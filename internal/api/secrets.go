@@ -31,6 +31,7 @@ type ListSecretsCredentialsFindingsInput struct {
 	IsResolved *bool `url:"isResolved,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
 	SecretType *string `url:"secretType,omitempty" json:"-"`
 	Sort *string `url:"sort,omitempty" json:"-"`
 	SortBy *string `url:"sortBy,omitempty" json:"-"`
@@ -69,6 +70,9 @@ func (c *Client) ListSecretsCredentialsFindings(ctx context.Context, in ListSecr
 	}
 	if in.IsFalsePositive != nil {
 		query.Set("isFalsePositive", strconv.FormatBool(*in.IsFalsePositive))
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
 	}
 	if in.SortBy != nil {
 		query.Set("sortBy", string(*in.SortBy))
@@ -825,6 +829,7 @@ type ListSecretsFindingsInput struct {
 	IsResolved *bool `url:"isResolved,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
 	SecretType *string `url:"secretType,omitempty" json:"-"`
 	Sort *string `url:"sort,omitempty" json:"-"`
 	SortBy *string `url:"sortBy,omitempty" json:"-"`
@@ -863,6 +868,9 @@ func (c *Client) ListSecretsFindings(ctx context.Context, in ListSecretsFindings
 	}
 	if in.IsFalsePositive != nil {
 		query.Set("isFalsePositive", strconv.FormatBool(*in.IsFalsePositive))
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
 	}
 	if in.SortBy != nil {
 		query.Set("sortBy", string(*in.SortBy))
@@ -1029,6 +1037,7 @@ type ListSecretsFindingsPreviewInput struct {
 	IsResolved *bool `url:"isResolved,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
 	SecretType *string `url:"secretType,omitempty" json:"-"`
 	Sort *string `url:"sort,omitempty" json:"-"`
 	SortBy *string `url:"sortBy,omitempty" json:"-"`
@@ -1067,6 +1076,9 @@ func (c *Client) ListSecretsFindingsPreview(ctx context.Context, in ListSecretsF
 	}
 	if in.IsFalsePositive != nil {
 		query.Set("isFalsePositive", strconv.FormatBool(*in.IsFalsePositive))
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
 	}
 	if in.SortBy != nil {
 		query.Set("sortBy", string(*in.SortBy))

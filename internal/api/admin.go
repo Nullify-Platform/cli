@@ -21,6 +21,42 @@ var _ = fmt.Sprintf
 var _ = url.PathEscape
 var _ = models.RequestScope{}
 
+// ListAdminAccessAdminsInput is the input for ListAdminAccessAdmins — List Tenant Admins.
+type ListAdminAccessAdminsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminAccessAdmins - List Tenant Admins
+// GET /admin/access/admins
+func (c *Client) ListAdminAccessAdmins(ctx context.Context, in ListAdminAccessAdminsInput) (*models.EndpointsAdminListTenantAdminsOutput, error) {
+	path := "/admin/access/admins"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminListTenantAdminsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminAccessMeInput is the input for ListAdminAccessMe — Get Caller Access.
 type ListAdminAccessMeInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -1678,6 +1714,224 @@ func (c *Client) CreateAdminIdentityEntraSignIn(ctx context.Context, in CreateAd
 	return &out, nil
 }
 
+// DeleteAdminIdentityGoogleWorkspaceInput is the input for DeleteAdminIdentityGoogleWorkspace — Disconnect Google Workspace.
+type DeleteAdminIdentityGoogleWorkspaceInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteAdminIdentityGoogleWorkspace - Disconnect Google Workspace
+// DELETE /admin/identity/google-workspace
+func (c *Client) DeleteAdminIdentityGoogleWorkspace(ctx context.Context, in DeleteAdminIdentityGoogleWorkspaceInput) ([]byte, error) {
+	path := "/admin/identity/google-workspace"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	return data, err
+}
+
+// ListAdminIdentityGoogleWorkspaceInput is the input for ListAdminIdentityGoogleWorkspace — Get Google Workspace connection.
+type ListAdminIdentityGoogleWorkspaceInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminIdentityGoogleWorkspace - Get Google Workspace connection
+// GET /admin/identity/google-workspace
+func (c *Client) ListAdminIdentityGoogleWorkspace(ctx context.Context, in ListAdminIdentityGoogleWorkspaceInput) (*models.EndpointsIdentityGoogleWorkspaceGetOutput, error) {
+	path := "/admin/identity/google-workspace"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsIdentityGoogleWorkspaceGetOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminIdentityGoogleWorkspaceAccessInput is the input for ListAdminIdentityGoogleWorkspaceAccess — Get Google Workspace member access.
+type ListAdminIdentityGoogleWorkspaceAccessInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminIdentityGoogleWorkspaceAccess - Get Google Workspace member access
+// GET /admin/identity/google-workspace/access
+func (c *Client) ListAdminIdentityGoogleWorkspaceAccess(ctx context.Context, in ListAdminIdentityGoogleWorkspaceAccessInput) (*models.EndpointsIdentityGoogleWorkspaceAccess, error) {
+	path := "/admin/identity/google-workspace/access"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsIdentityGoogleWorkspaceAccess
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminIdentityGoogleWorkspaceAccessInput is the input for UpdateAdminIdentityGoogleWorkspaceAccess — Set Google Workspace member access.
+type UpdateAdminIdentityGoogleWorkspaceAccessInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	DefaultRole *string `json:"defaultRole,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminIdentityGoogleWorkspaceAccess - Set Google Workspace member access
+// PUT /admin/identity/google-workspace/access
+func (c *Client) UpdateAdminIdentityGoogleWorkspaceAccess(ctx context.Context, in UpdateAdminIdentityGoogleWorkspaceAccessInput) (*models.EndpointsIdentityGoogleWorkspaceAccess, error) {
+	path := "/admin/identity/google-workspace/access"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		DefaultRole *string `json:"defaultRole,omitempty"`
+	}{
+		DefaultRole: in.DefaultRole,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsIdentityGoogleWorkspaceAccess
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminIdentityGoogleWorkspaceConnectInput is the input for CreateAdminIdentityGoogleWorkspaceConnect — Start Google Workspace connect.
+type CreateAdminIdentityGoogleWorkspaceConnectInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateAdminIdentityGoogleWorkspaceConnect - Start Google Workspace connect
+// POST /admin/identity/google-workspace/connect
+func (c *Client) CreateAdminIdentityGoogleWorkspaceConnect(ctx context.Context, in CreateAdminIdentityGoogleWorkspaceConnectInput) (*models.EndpointsIdentityGoogleWorkspaceConnectPostOutput, error) {
+	path := "/admin/identity/google-workspace/connect"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsIdentityGoogleWorkspaceConnectPostOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminIdentityGoogleWorkspaceSignInInput is the input for CreateAdminIdentityGoogleWorkspaceSignIn — Join a workspace with Google Workspace.
+type CreateAdminIdentityGoogleWorkspaceSignInInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateAdminIdentityGoogleWorkspaceSignIn - Join a workspace with Google Workspace
+// POST /admin/identity/google-workspace/sign-in
+func (c *Client) CreateAdminIdentityGoogleWorkspaceSignIn(ctx context.Context, in CreateAdminIdentityGoogleWorkspaceSignInInput) (*models.EndpointsIdentityGoogleWorkspaceSignInPostOutput, error) {
+	path := "/admin/identity/google-workspace/sign-in"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsIdentityGoogleWorkspaceSignInPostOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminIdentityScimInput is the input for ListAdminIdentityScim — Get SCIM Identity Settings.
 type ListAdminIdentityScimInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -2021,6 +2275,54 @@ func (c *Client) DeleteAdminIdentitySlackLinksMeDirectoryIdSlackUserId(ctx conte
 
 	data, err := c.do(ctx, "DELETE", fullURL, nil)
 	return data, err
+}
+
+// CreateAdminIdentitySlackLinksPrelinkInput is the input for CreateAdminIdentitySlackLinksPrelink — Link Slack accounts by email.
+type CreateAdminIdentitySlackLinksPrelinkInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	DirectoryID *string `json:"directoryId,omitempty"`
+	DryRun *bool `json:"dryRun,omitempty"`
+	models.RequestScope
+}
+
+// CreateAdminIdentitySlackLinksPrelink - Link Slack accounts by email
+// POST /admin/identity/slack/links/prelink
+func (c *Client) CreateAdminIdentitySlackLinksPrelink(ctx context.Context, in CreateAdminIdentitySlackLinksPrelinkInput) (*models.EndpointsPostSlackPreLinkOutput, error) {
+	path := "/admin/identity/slack/links/prelink"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		DirectoryID *string `json:"directoryId,omitempty"`
+		DryRun *bool `json:"dryRun,omitempty"`
+	}{
+		DirectoryID: in.DirectoryID,
+		DryRun: in.DryRun,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostSlackPreLinkOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
 }
 
 // DeleteAdminIdentitySlackLinksDirectoryIdSlackUserIdInput is the input for DeleteAdminIdentitySlackLinksDirectoryIdSlackUserId — Revoke a Slack account link.
@@ -4114,6 +4416,42 @@ func (c *Client) CreateAdminIntegrationsCloudK8sSettings(ctx context.Context, in
 	return &out, nil
 }
 
+// ListAdminIntegrationsCloudK8sSetupInput is the input for ListAdminIntegrationsCloudK8sSetup — Get Kubernetes Collector Setup.
+type ListAdminIntegrationsCloudK8sSetupInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminIntegrationsCloudK8sSetup - Get Kubernetes Collector Setup
+// GET /admin/integrations/cloud/k8s/setup
+func (c *Client) ListAdminIntegrationsCloudK8sSetup(ctx context.Context, in ListAdminIntegrationsCloudK8sSetupInput) (*models.EndpointsAdminGetK8SSetupOutput, error) {
+	path := "/admin/integrations/cloud/k8s/setup"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminGetK8SSetupOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminIntegrationsCloudK8sWhitelistInput is the input for ListAdminIntegrationsCloudK8sWhitelist — Read collector account access.
 type ListAdminIntegrationsCloudK8sWhitelistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -5354,6 +5692,50 @@ func (c *Client) CreateAdminIntegrationsSlackKey(ctx context.Context, in CreateA
 	return &out, nil
 }
 
+// ListAdminIntegrationsSlackTeamChannelsInput is the input for ListAdminIntegrationsSlackTeamChannels — List Team Slack Channels.
+type ListAdminIntegrationsSlackTeamChannelsInput struct {
+	ChannelID *string `url:"channelId,omitempty" json:"-"`
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminIntegrationsSlackTeamChannels - List Team Slack Channels
+// GET /admin/integrations/slack/team-channels
+func (c *Client) ListAdminIntegrationsSlackTeamChannels(ctx context.Context, in ListAdminIntegrationsSlackTeamChannelsInput) (*models.EndpointsGetSlackChannelsOutput, error) {
+	path := "/admin/integrations/slack/team-channels"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	if in.ChannelID != nil {
+		query.Set("channelId", string(*in.ChannelID))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSlackChannelsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminIntegrationsTeamsInput is the input for ListAdminIntegrationsTeams — Get Integration Teams.
 type ListAdminIntegrationsTeamsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -5833,6 +6215,7 @@ type UpdateAdminManagerSettingsInput struct {
 	AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 	AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
 	BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
+	ChatRetentionDays *int `json:"chatRetentionDays,omitempty"`
 	DailyUpdatesEnabled *bool `json:"dailyUpdatesEnabled,omitempty"`
 	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
 	GroundRules *string `json:"groundRules,omitempty"`
@@ -5865,6 +6248,7 @@ func (c *Client) UpdateAdminManagerSettings(ctx context.Context, in UpdateAdminM
 		AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 		AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
 		BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
+		ChatRetentionDays *int `json:"chatRetentionDays,omitempty"`
 		DailyUpdatesEnabled *bool `json:"dailyUpdatesEnabled,omitempty"`
 		ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
 		GroundRules *string `json:"groundRules,omitempty"`
@@ -5875,6 +6259,7 @@ func (c *Client) UpdateAdminManagerSettings(ctx context.Context, in UpdateAdminM
 		AppSecTeamID: in.AppSecTeamID,
 		AutomatedThreatInvestigations: in.AutomatedThreatInvestigations,
 		BlockedActionTypes: in.BlockedActionTypes,
+		ChatRetentionDays: in.ChatRetentionDays,
 		DailyUpdatesEnabled: in.DailyUpdatesEnabled,
 		ExpectedUpdatedAt: in.ExpectedUpdatedAt,
 		GroundRules: in.GroundRules,
@@ -6698,22 +7083,27 @@ func (c *Client) ListAdminPrGateSettings(ctx context.Context, in ListAdminPrGate
 // UpdateAdminPrGateSettingsInput is the input for UpdateAdminPrGateSettings — Put PR Gate Settings.
 type UpdateAdminPrGateSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AllowApprovingReviews *bool `json:"allowApprovingReviews,omitempty"`
 	AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 	CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 	Enabled bool `json:"enabled"`
 	ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 	ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
+	ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
 	FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 	FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MinPriority models.ModelsPriorityEnum `json:"minPriority"`
+	MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
+	MinSeverityConfidence *models.EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
 	Mode *string `json:"mode,omitempty"`
 	PrReviewsEnabled *bool `json:"prReviewsEnabled,omitempty"`
 	PrScansEnabled *bool `json:"prScansEnabled,omitempty"`
 	PushScansEnabled *bool `json:"pushScansEnabled,omitempty"`
+	RescanWhileChangesRequested *bool `json:"rescanWhileChangesRequested,omitempty"`
 	ScaBlockCvssThreshold *float64 `json:"scaBlockCvssThreshold,omitempty"`
 	SecretsEnforcement *bool `json:"secretsEnforcement,omitempty"`
+	SkipUnlikelyExploitability *bool `json:"skipUnlikelyExploitability,omitempty"`
 	models.RequestScope
 }
 
@@ -6737,39 +7127,49 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AllowApprovingReviews *bool `json:"allowApprovingReviews,omitempty"`
 		AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 		CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 		Enabled bool `json:"enabled"`
 		ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 		ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
+		ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
 		FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 		FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
+		HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 		MinPriority models.ModelsPriorityEnum `json:"minPriority"`
+		MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
+		MinSeverityConfidence *models.EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
 		Mode *string `json:"mode,omitempty"`
 		PrReviewsEnabled *bool `json:"prReviewsEnabled,omitempty"`
 		PrScansEnabled *bool `json:"prScansEnabled,omitempty"`
 		PushScansEnabled *bool `json:"pushScansEnabled,omitempty"`
+		RescanWhileChangesRequested *bool `json:"rescanWhileChangesRequested,omitempty"`
 		ScaBlockCvssThreshold *float64 `json:"scaBlockCvssThreshold,omitempty"`
 		SecretsEnforcement *bool `json:"secretsEnforcement,omitempty"`
+		SkipUnlikelyExploitability *bool `json:"skipUnlikelyExploitability,omitempty"`
 	}{
-		AllowApprovingReviews: in.AllowApprovingReviews,
 		AllowRequestChangesReviews: in.AllowRequestChangesReviews,
 		CvssEnforcement: in.CvssEnforcement,
 		DependencyExclusions: in.DependencyExclusions,
 		Enabled: in.Enabled,
 		ExpectedPrScansEnabled: in.ExpectedPrScansEnabled,
 		ExpectedPushScansEnabled: in.ExpectedPushScansEnabled,
+		ExpectedRescanWhileChangesRequested: in.ExpectedRescanWhileChangesRequested,
 		FailOnIncompleteCoverage: in.FailOnIncompleteCoverage,
 		FindingsPolicy: in.FindingsPolicy,
+		HoldUnprovenReachability: in.HoldUnprovenReachability,
 		MinPriority: in.MinPriority,
+		MinSeverity: in.MinSeverity,
+		MinSeverityConfidence: in.MinSeverityConfidence,
 		Mode: in.Mode,
 		PrReviewsEnabled: in.PrReviewsEnabled,
 		PrScansEnabled: in.PrScansEnabled,
 		PushScansEnabled: in.PushScansEnabled,
+		RescanWhileChangesRequested: in.RescanWhileChangesRequested,
 		ScaBlockCvssThreshold: in.ScaBlockCvssThreshold,
 		SecretsEnforcement: in.SecretsEnforcement,
+		SkipUnlikelyExploitability: in.SkipUnlikelyExploitability,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)
@@ -6779,6 +7179,54 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		return nil, err
 	}
 	var out models.EndpointsAdminPutPRGateSettingsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminPrGateSettingsDependencyExclusionsInput is the input for UpdateAdminPrGateSettingsDependencyExclusions — Put Dependency Exclusions.
+type UpdateAdminPrGateSettingsDependencyExclusionsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminPrGateSettingsDependencyExclusions - Put Dependency Exclusions
+// PUT /admin/pr-gate-settings/dependency-exclusions
+func (c *Client) UpdateAdminPrGateSettingsDependencyExclusions(ctx context.Context, in UpdateAdminPrGateSettingsDependencyExclusionsInput) (*models.EndpointsAdminPutDependencyExclusionsOutput, error) {
+	path := "/admin/pr-gate-settings/dependency-exclusions"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+		HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
+	}{
+		DependencyExclusions: in.DependencyExclusions,
+		HoldUnprovenReachability: in.HoldUnprovenReachability,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminPutDependencyExclusionsOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -7850,9 +8298,12 @@ func (c *Client) ListAdminServiceAccounts(ctx context.Context, in ListAdminServi
 // CreateAdminServiceAccountsInput is the input for CreateAdminServiceAccounts — Create Service Account.
 type CreateAdminServiceAccountsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
 	Name string `json:"name"`
 	Platform models.ModelsProviderID `json:"platform"`
 	Role *string `json:"role,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
 	models.RequestScope
 }
 
@@ -7876,13 +8327,19 @@ func (c *Client) CreateAdminServiceAccounts(ctx context.Context, in CreateAdminS
 	}
 
 	bodyBytes, err := json.Marshal(struct {
+		ExpiresAt *string `json:"expiresAt,omitempty"`
+		ExpiresInDays *int `json:"expiresInDays,omitempty"`
 		Name string `json:"name"`
 		Platform models.ModelsProviderID `json:"platform"`
 		Role *string `json:"role,omitempty"`
+		Scopes []string `json:"scopes,omitempty"`
 	}{
+		ExpiresAt: in.ExpiresAt,
+		ExpiresInDays: in.ExpiresInDays,
 		Name: in.Name,
 		Platform: in.Platform,
 		Role: in.Role,
+		Scopes: in.Scopes,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)
@@ -7892,6 +8349,264 @@ func (c *Client) CreateAdminServiceAccounts(ctx context.Context, in CreateAdminS
 		return nil, err
 	}
 	var out models.EndpointsPostServiceAccountOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminServiceAccountsPolicyInput is the input for ListAdminServiceAccountsPolicy — Get Service Account Token Policy.
+type ListAdminServiceAccountsPolicyInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminServiceAccountsPolicy - Get Service Account Token Policy
+// GET /admin/service_accounts/policy
+func (c *Client) ListAdminServiceAccountsPolicy(ctx context.Context, in ListAdminServiceAccountsPolicyInput) (*models.EndpointsGetServiceAccountTokenPolicyOutput, error) {
+	path := "/admin/service_accounts/policy"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetServiceAccountTokenPolicyOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminServiceAccountsPolicyInput is the input for UpdateAdminServiceAccountsPolicy — Set Service Account Token Policy.
+type UpdateAdminServiceAccountsPolicyInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	MaxTokenLifetimeDays *int `json:"maxTokenLifetimeDays,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminServiceAccountsPolicy - Set Service Account Token Policy
+// PUT /admin/service_accounts/policy
+func (c *Client) UpdateAdminServiceAccountsPolicy(ctx context.Context, in UpdateAdminServiceAccountsPolicyInput) (*models.EndpointsPutServiceAccountTokenPolicyOutput, error) {
+	path := "/admin/service_accounts/policy"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		MaxTokenLifetimeDays *int `json:"maxTokenLifetimeDays,omitempty"`
+	}{
+		MaxTokenLifetimeDays: in.MaxTokenLifetimeDays,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPutServiceAccountTokenPolicyOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminServiceAccountsScopesInput is the input for ListAdminServiceAccountsScopes — Get Service Account Role Scopes.
+type ListAdminServiceAccountsScopesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminServiceAccountsScopes - Get Service Account Role Scopes
+// GET /admin/service_accounts/scopes
+func (c *Client) ListAdminServiceAccountsScopes(ctx context.Context, in ListAdminServiceAccountsScopesInput) (*models.EndpointsGetServiceAccountRoleScopesOutput, error) {
+	path := "/admin/service_accounts/scopes"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetServiceAccountRoleScopesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// DeleteAdminServiceAccountsTokensInput is the input for DeleteAdminServiceAccountsTokens — Revoke Service Account Token.
+type DeleteAdminServiceAccountsTokensInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ServiceAccountID *string `url:"serviceAccountId,omitempty" json:"-"`
+	TokenID *string `url:"tokenId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteAdminServiceAccountsTokens - Revoke Service Account Token
+// DELETE /admin/service_accounts/tokens
+func (c *Client) DeleteAdminServiceAccountsTokens(ctx context.Context, in DeleteAdminServiceAccountsTokensInput) (*models.EndpointsDeleteServiceAccountTokenOutput, error) {
+	path := "/admin/service_accounts/tokens"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.ServiceAccountID != nil {
+		query.Set("serviceAccountId", string(*in.ServiceAccountID))
+	}
+	if in.TokenID != nil {
+		query.Set("tokenId", string(*in.TokenID))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsDeleteServiceAccountTokenOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminServiceAccountsTokensInput is the input for ListAdminServiceAccountsTokens — Get Service Account Tokens.
+type ListAdminServiceAccountsTokensInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ServiceAccountID *string `url:"serviceAccountId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminServiceAccountsTokens - Get Service Account Tokens
+// GET /admin/service_accounts/tokens
+func (c *Client) ListAdminServiceAccountsTokens(ctx context.Context, in ListAdminServiceAccountsTokensInput) (*models.EndpointsGetServiceAccountTokensOutput, error) {
+	path := "/admin/service_accounts/tokens"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.ServiceAccountID != nil {
+		query.Set("serviceAccountId", string(*in.ServiceAccountID))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetServiceAccountTokensOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminServiceAccountsTokensRotateInput is the input for CreateAdminServiceAccountsTokensRotate — Rotate Service Account Token.
+type CreateAdminServiceAccountsTokensRotateInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+	GraceHours *int `json:"graceHours,omitempty"`
+	ServiceAccountID string `json:"serviceAccountId"`
+	TokenID string `json:"tokenId"`
+	models.RequestScope
+}
+
+// CreateAdminServiceAccountsTokensRotate - Rotate Service Account Token
+// POST /admin/service_accounts/tokens/rotate
+func (c *Client) CreateAdminServiceAccountsTokensRotate(ctx context.Context, in CreateAdminServiceAccountsTokensRotateInput) (*models.EndpointsPostServiceAccountTokenRotateOutput, error) {
+	path := "/admin/service_accounts/tokens/rotate"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ExpiresAt *string `json:"expiresAt,omitempty"`
+		ExpiresInDays *int `json:"expiresInDays,omitempty"`
+		GraceHours *int `json:"graceHours,omitempty"`
+		ServiceAccountID string `json:"serviceAccountId"`
+		TokenID string `json:"tokenId"`
+	}{
+		ExpiresAt: in.ExpiresAt,
+		ExpiresInDays: in.ExpiresInDays,
+		GraceHours: in.GraceHours,
+		ServiceAccountID: in.ServiceAccountID,
+		TokenID: in.TokenID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostServiceAccountTokenRotateOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -8599,6 +9314,7 @@ type ListAdminTeamsInput struct {
 	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
 	Search *string `url:"search,omitempty" json:"-"`
 	SkipUserEnrichment *bool `url:"skipUserEnrichment,omitempty" json:"-"`
+	Source *string `url:"source,omitempty" json:"-"`
 	models.RequestScope
 }
 
@@ -8628,6 +9344,9 @@ func (c *Client) ListAdminTeams(ctx context.Context, in ListAdminTeamsInput) (*m
 	}
 	if in.RepositoryID != nil {
 		query.Set("repositoryId", string(*in.RepositoryID))
+	}
+	if in.Source != nil {
+		query.Set("source", string(*in.Source))
 	}
 	if in.SkipUserEnrichment != nil {
 		query.Set("skipUserEnrichment", strconv.FormatBool(*in.SkipUserEnrichment))
@@ -11046,6 +11765,54 @@ func (c *Client) CreateAdminUserMapping(ctx context.Context, in CreateAdminUserM
 		return nil, err
 	}
 	var out models.EndpointsPostUserMappingOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminUserMappingImportInput is the input for CreateAdminUserMappingImport — Import User Mappings.
+type CreateAdminUserMappingImportInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	DryRun *bool `json:"dryRun,omitempty"`
+	Rows []models.EndpointsUserMappingImportRow `json:"rows,omitempty"`
+	models.RequestScope
+}
+
+// CreateAdminUserMappingImport - Import User Mappings
+// POST /admin/user/mapping/import
+func (c *Client) CreateAdminUserMappingImport(ctx context.Context, in CreateAdminUserMappingImportInput) (*models.EndpointsPostUserMappingImportOutput, error) {
+	path := "/admin/user/mapping/import"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		DryRun *bool `json:"dryRun,omitempty"`
+		Rows []models.EndpointsUserMappingImportRow `json:"rows,omitempty"`
+	}{
+		DryRun: in.DryRun,
+		Rows: in.Rows,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostUserMappingImportOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

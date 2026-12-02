@@ -332,6 +332,7 @@ type ListContextApplicationsApplicationIdExecutionRecipeInput struct {
 	Docker *bool `url:"docker,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	InputHash *string `url:"inputHash,omitempty" json:"-"`
+	RecipeCapabilities *string `url:"recipeCapabilities,omitempty" json:"-"`
 	models.RequestScope
 }
 
@@ -359,6 +360,9 @@ func (c *Client) ListContextApplicationsApplicationIdExecutionRecipe(ctx context
 	}
 	if in.AllowEdits != nil {
 		query.Set("allowEdits", strconv.FormatBool(*in.AllowEdits))
+	}
+	if in.RecipeCapabilities != nil {
+		query.Set("recipeCapabilities", string(*in.RecipeCapabilities))
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
@@ -1956,6 +1960,7 @@ type ListContextAssetInventoryClusterInput struct {
 	Active *bool `url:"active,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
+	KubernetesVersion *string `url:"kubernetesVersion,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
 	Provider *string `url:"provider,omitempty" json:"-"`
@@ -1998,6 +2003,9 @@ func (c *Client) ListContextAssetInventoryCluster(ctx context.Context, in ListCo
 	if in.InternetReachable != nil {
 		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
 	}
+	if in.KubernetesVersion != nil {
+		query.Set("kubernetesVersion", string(*in.KubernetesVersion))
+	}
 	if in.NextToken != nil {
 		query.Set("nextToken", string(*in.NextToken))
 	}
@@ -2016,6 +2024,78 @@ func (c *Client) ListContextAssetInventoryCluster(ctx context.Context, in ListCo
 		return nil, err
 	}
 	var out models.EndpointsListClusterAssetsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAssetInventoryClusterFactGroupsInput is the input for ListContextAssetInventoryClusterFactGroups — Group Cluster Asset Facts.
+type ListContextAssetInventoryClusterFactGroupsInput struct {
+	AccountID *string `url:"accountId,omitempty" json:"-"`
+	Active *bool `url:"active,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	GroupBy *models.EndpointsClusterFactGroupBy `url:"groupBy,omitempty" json:"-"`
+	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
+	KubernetesVersion *string `url:"kubernetesVersion,omitempty" json:"-"`
+	Provider *string `url:"provider,omitempty" json:"-"`
+	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
+	Region *string `url:"region,omitempty" json:"-"`
+	SubType *string `url:"subType,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAssetInventoryClusterFactGroups - Group Cluster Asset Facts
+// GET /context/asset-inventory/cluster/fact-groups
+func (c *Client) ListContextAssetInventoryClusterFactGroups(ctx context.Context, in ListContextAssetInventoryClusterFactGroupsInput) (*models.EndpointsAssetFactGroupsOutput, error) {
+	path := "/context/asset-inventory/cluster/fact-groups"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.SubType != nil {
+		query.Set("subType", string(*in.SubType))
+	}
+	if in.Provider != nil {
+		query.Set("provider", string(*in.Provider))
+	}
+	if in.AccountID != nil {
+		query.Set("accountId", string(*in.AccountID))
+	}
+	if in.Region != nil {
+		query.Set("region", string(*in.Region))
+	}
+	if in.Active != nil {
+		query.Set("active", strconv.FormatBool(*in.Active))
+	}
+	if in.PublicFacing != nil {
+		query.Set("publicFacing", strconv.FormatBool(*in.PublicFacing))
+	}
+	if in.InternetReachable != nil {
+		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
+	}
+	if in.KubernetesVersion != nil {
+		query.Set("kubernetesVersion", string(*in.KubernetesVersion))
+	}
+	if in.GroupBy != nil {
+		query.Set("groupBy", string(*in.GroupBy))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAssetFactGroupsOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -2064,10 +2144,15 @@ func (c *Client) GetContextAssetInventoryClusterId(ctx context.Context, in GetCo
 type ListContextAssetInventoryComputeInput struct {
 	AccountID *string `url:"accountId,omitempty" json:"-"`
 	Active *bool `url:"active,omitempty" json:"-"`
+	Architecture *models.ModelsWorkloadArchitecture `url:"architecture,omitempty" json:"-"`
+	DistroID *string `url:"distroId,omitempty" json:"-"`
+	DistroVersion *string `url:"distroVersion,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	OsFamily *models.ModelsWorkloadOSFamily `url:"osFamily,omitempty" json:"-"`
+	OsSource *models.ModelsWorkloadOSSource `url:"osSource,omitempty" json:"-"`
 	Provider *string `url:"provider,omitempty" json:"-"`
 	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
 	Region *string `url:"region,omitempty" json:"-"`
@@ -2108,6 +2193,21 @@ func (c *Client) ListContextAssetInventoryCompute(ctx context.Context, in ListCo
 	if in.InternetReachable != nil {
 		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
 	}
+	if in.Architecture != nil {
+		query.Set("architecture", string(*in.Architecture))
+	}
+	if in.OsFamily != nil {
+		query.Set("osFamily", string(*in.OsFamily))
+	}
+	if in.DistroID != nil {
+		query.Set("distroId", string(*in.DistroID))
+	}
+	if in.DistroVersion != nil {
+		query.Set("distroVersion", string(*in.DistroVersion))
+	}
+	if in.OsSource != nil {
+		query.Set("osSource", string(*in.OsSource))
+	}
 	if in.NextToken != nil {
 		query.Set("nextToken", string(*in.NextToken))
 	}
@@ -2126,6 +2226,94 @@ func (c *Client) ListContextAssetInventoryCompute(ctx context.Context, in ListCo
 		return nil, err
 	}
 	var out models.EndpointsListComputeAssetsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAssetInventoryComputeFactGroupsInput is the input for ListContextAssetInventoryComputeFactGroups — Group Compute Asset Facts.
+type ListContextAssetInventoryComputeFactGroupsInput struct {
+	AccountID *string `url:"accountId,omitempty" json:"-"`
+	Active *bool `url:"active,omitempty" json:"-"`
+	Architecture *models.ModelsWorkloadArchitecture `url:"architecture,omitempty" json:"-"`
+	DistroID *string `url:"distroId,omitempty" json:"-"`
+	DistroVersion *string `url:"distroVersion,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	GroupBy *models.EndpointsComputeFactGroupBy `url:"groupBy,omitempty" json:"-"`
+	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
+	OsFamily *models.ModelsWorkloadOSFamily `url:"osFamily,omitempty" json:"-"`
+	OsSource *models.ModelsWorkloadOSSource `url:"osSource,omitempty" json:"-"`
+	Provider *string `url:"provider,omitempty" json:"-"`
+	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
+	Region *string `url:"region,omitempty" json:"-"`
+	SubType *string `url:"subType,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAssetInventoryComputeFactGroups - Group Compute Asset Facts
+// GET /context/asset-inventory/compute/fact-groups
+func (c *Client) ListContextAssetInventoryComputeFactGroups(ctx context.Context, in ListContextAssetInventoryComputeFactGroupsInput) (*models.EndpointsAssetFactGroupsOutput, error) {
+	path := "/context/asset-inventory/compute/fact-groups"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.SubType != nil {
+		query.Set("subType", string(*in.SubType))
+	}
+	if in.Provider != nil {
+		query.Set("provider", string(*in.Provider))
+	}
+	if in.AccountID != nil {
+		query.Set("accountId", string(*in.AccountID))
+	}
+	if in.Region != nil {
+		query.Set("region", string(*in.Region))
+	}
+	if in.Active != nil {
+		query.Set("active", strconv.FormatBool(*in.Active))
+	}
+	if in.PublicFacing != nil {
+		query.Set("publicFacing", strconv.FormatBool(*in.PublicFacing))
+	}
+	if in.InternetReachable != nil {
+		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
+	}
+	if in.Architecture != nil {
+		query.Set("architecture", string(*in.Architecture))
+	}
+	if in.OsFamily != nil {
+		query.Set("osFamily", string(*in.OsFamily))
+	}
+	if in.DistroID != nil {
+		query.Set("distroId", string(*in.DistroID))
+	}
+	if in.DistroVersion != nil {
+		query.Set("distroVersion", string(*in.DistroVersion))
+	}
+	if in.OsSource != nil {
+		query.Set("osSource", string(*in.OsSource))
+	}
+	if in.GroupBy != nil {
+		query.Set("groupBy", string(*in.GroupBy))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAssetFactGroupsOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -2284,10 +2472,12 @@ func (c *Client) GetContextAssetInventoryConnectivityId(ctx context.Context, in 
 type ListContextAssetInventoryContainerInput struct {
 	AccountID *string `url:"accountId,omitempty" json:"-"`
 	Active *bool `url:"active,omitempty" json:"-"`
+	Architecture *models.ModelsWorkloadArchitecture `url:"architecture,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	OsFamily *models.ModelsWorkloadOSFamily `url:"osFamily,omitempty" json:"-"`
 	Provider *string `url:"provider,omitempty" json:"-"`
 	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
 	Region *string `url:"region,omitempty" json:"-"`
@@ -2328,6 +2518,12 @@ func (c *Client) ListContextAssetInventoryContainer(ctx context.Context, in List
 	if in.InternetReachable != nil {
 		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
 	}
+	if in.Architecture != nil {
+		query.Set("architecture", string(*in.Architecture))
+	}
+	if in.OsFamily != nil {
+		query.Set("osFamily", string(*in.OsFamily))
+	}
 	if in.NextToken != nil {
 		query.Set("nextToken", string(*in.NextToken))
 	}
@@ -2346,6 +2542,82 @@ func (c *Client) ListContextAssetInventoryContainer(ctx context.Context, in List
 		return nil, err
 	}
 	var out models.EndpointsListContainerAssetsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAssetInventoryContainerFactGroupsInput is the input for ListContextAssetInventoryContainerFactGroups — Group Container Asset Facts.
+type ListContextAssetInventoryContainerFactGroupsInput struct {
+	AccountID *string `url:"accountId,omitempty" json:"-"`
+	Active *bool `url:"active,omitempty" json:"-"`
+	Architecture *models.ModelsWorkloadArchitecture `url:"architecture,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	GroupBy *models.EndpointsContainerFactGroupBy `url:"groupBy,omitempty" json:"-"`
+	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
+	OsFamily *models.ModelsWorkloadOSFamily `url:"osFamily,omitempty" json:"-"`
+	Provider *string `url:"provider,omitempty" json:"-"`
+	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
+	Region *string `url:"region,omitempty" json:"-"`
+	SubType *string `url:"subType,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAssetInventoryContainerFactGroups - Group Container Asset Facts
+// GET /context/asset-inventory/container/fact-groups
+func (c *Client) ListContextAssetInventoryContainerFactGroups(ctx context.Context, in ListContextAssetInventoryContainerFactGroupsInput) (*models.EndpointsAssetFactGroupsOutput, error) {
+	path := "/context/asset-inventory/container/fact-groups"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.SubType != nil {
+		query.Set("subType", string(*in.SubType))
+	}
+	if in.Provider != nil {
+		query.Set("provider", string(*in.Provider))
+	}
+	if in.AccountID != nil {
+		query.Set("accountId", string(*in.AccountID))
+	}
+	if in.Region != nil {
+		query.Set("region", string(*in.Region))
+	}
+	if in.Active != nil {
+		query.Set("active", strconv.FormatBool(*in.Active))
+	}
+	if in.PublicFacing != nil {
+		query.Set("publicFacing", strconv.FormatBool(*in.PublicFacing))
+	}
+	if in.InternetReachable != nil {
+		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
+	}
+	if in.Architecture != nil {
+		query.Set("architecture", string(*in.Architecture))
+	}
+	if in.OsFamily != nil {
+		query.Set("osFamily", string(*in.OsFamily))
+	}
+	if in.GroupBy != nil {
+		query.Set("groupBy", string(*in.GroupBy))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAssetFactGroupsOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -3782,6 +4054,7 @@ func (c *Client) GetContextAssetInventorySecurityId(ctx context.Context, in GetC
 type ListContextAssetInventoryServerlessInput struct {
 	AccountID *string `url:"accountId,omitempty" json:"-"`
 	Active *bool `url:"active,omitempty" json:"-"`
+	Architecture *models.ModelsWorkloadArchitecture `url:"architecture,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
@@ -3789,6 +4062,8 @@ type ListContextAssetInventoryServerlessInput struct {
 	Provider *string `url:"provider,omitempty" json:"-"`
 	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
 	Region *string `url:"region,omitempty" json:"-"`
+	RuntimeLanguage *models.ModelsWorkloadRuntimeLanguage `url:"runtimeLanguage,omitempty" json:"-"`
+	RuntimeVersion *string `url:"runtimeVersion,omitempty" json:"-"`
 	SubType *string `url:"subType,omitempty" json:"-"`
 	models.RequestScope
 }
@@ -3826,6 +4101,15 @@ func (c *Client) ListContextAssetInventoryServerless(ctx context.Context, in Lis
 	if in.InternetReachable != nil {
 		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
 	}
+	if in.Architecture != nil {
+		query.Set("architecture", string(*in.Architecture))
+	}
+	if in.RuntimeLanguage != nil {
+		query.Set("runtimeLanguage", string(*in.RuntimeLanguage))
+	}
+	if in.RuntimeVersion != nil {
+		query.Set("runtimeVersion", string(*in.RuntimeVersion))
+	}
 	if in.NextToken != nil {
 		query.Set("nextToken", string(*in.NextToken))
 	}
@@ -3844,6 +4128,130 @@ func (c *Client) ListContextAssetInventoryServerless(ctx context.Context, in Lis
 		return nil, err
 	}
 	var out models.EndpointsListServerlessAssetsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAssetInventoryServerlessFactGroupsInput is the input for ListContextAssetInventoryServerlessFactGroups — Group Serverless Asset Facts.
+type ListContextAssetInventoryServerlessFactGroupsInput struct {
+	AccountID *string `url:"accountId,omitempty" json:"-"`
+	Active *bool `url:"active,omitempty" json:"-"`
+	Architecture *models.ModelsWorkloadArchitecture `url:"architecture,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	GroupBy *models.EndpointsServerlessFactGroupBy `url:"groupBy,omitempty" json:"-"`
+	InternetReachable *bool `url:"internetReachable,omitempty" json:"-"`
+	Provider *string `url:"provider,omitempty" json:"-"`
+	PublicFacing *bool `url:"publicFacing,omitempty" json:"-"`
+	Region *string `url:"region,omitempty" json:"-"`
+	RuntimeLanguage *models.ModelsWorkloadRuntimeLanguage `url:"runtimeLanguage,omitempty" json:"-"`
+	RuntimeVersion *string `url:"runtimeVersion,omitempty" json:"-"`
+	SubType *string `url:"subType,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAssetInventoryServerlessFactGroups - Group Serverless Asset Facts
+// GET /context/asset-inventory/serverless/fact-groups
+func (c *Client) ListContextAssetInventoryServerlessFactGroups(ctx context.Context, in ListContextAssetInventoryServerlessFactGroupsInput) (*models.EndpointsAssetFactGroupsOutput, error) {
+	path := "/context/asset-inventory/serverless/fact-groups"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.SubType != nil {
+		query.Set("subType", string(*in.SubType))
+	}
+	if in.Provider != nil {
+		query.Set("provider", string(*in.Provider))
+	}
+	if in.AccountID != nil {
+		query.Set("accountId", string(*in.AccountID))
+	}
+	if in.Region != nil {
+		query.Set("region", string(*in.Region))
+	}
+	if in.Active != nil {
+		query.Set("active", strconv.FormatBool(*in.Active))
+	}
+	if in.PublicFacing != nil {
+		query.Set("publicFacing", strconv.FormatBool(*in.PublicFacing))
+	}
+	if in.InternetReachable != nil {
+		query.Set("internetReachable", strconv.FormatBool(*in.InternetReachable))
+	}
+	if in.Architecture != nil {
+		query.Set("architecture", string(*in.Architecture))
+	}
+	if in.RuntimeLanguage != nil {
+		query.Set("runtimeLanguage", string(*in.RuntimeLanguage))
+	}
+	if in.RuntimeVersion != nil {
+		query.Set("runtimeVersion", string(*in.RuntimeVersion))
+	}
+	if in.GroupBy != nil {
+		query.Set("groupBy", string(*in.GroupBy))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAssetFactGroupsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAssetInventoryServerlessRuntimesWithoutFactsInput is the input for ListContextAssetInventoryServerlessRuntimesWithoutFacts — Group Serverless Runtimes Without Facts.
+type ListContextAssetInventoryServerlessRuntimesWithoutFactsInput struct {
+	AccountID []string `url:"accountId,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	SubType []string `url:"subType,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAssetInventoryServerlessRuntimesWithoutFacts - Group Serverless Runtimes Without Facts
+// GET /context/asset-inventory/serverless/runtimes-without-facts
+func (c *Client) ListContextAssetInventoryServerlessRuntimesWithoutFacts(ctx context.Context, in ListContextAssetInventoryServerlessRuntimesWithoutFactsInput) (*models.EndpointsGroupServerlessRuntimesWithoutFactsOutput, error) {
+	path := "/context/asset-inventory/serverless/runtimes-without-facts"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	for _, v := range in.SubType {
+		query.Add("subType", string(v))
+	}
+	for _, v := range in.AccountID {
+		query.Add("accountId", string(v))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGroupServerlessRuntimesWithoutFactsOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -4133,6 +4541,263 @@ func (c *Client) PatchContextAssetInventoryCategoryIdTags(ctx context.Context, i
 		return nil, err
 	}
 	var out models.EndpointsPatchAssetTagsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateContextAzureConnectorPrRunsInput is the input for CreateContextAzureConnectorPrRuns — Start Azure Connector PR Run.
+type CreateContextAzureConnectorPrRunsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Digest *string `json:"digest,omitempty"`
+	ExpectedRunID *string `json:"expectedRunId,omitempty"`
+	models.RequestScope
+}
+
+// CreateContextAzureConnectorPrRuns - Start Azure Connector PR Run
+// POST /context/azure-connector-pr/runs
+func (c *Client) CreateContextAzureConnectorPrRuns(ctx context.Context, in CreateContextAzureConnectorPrRunsInput) (*models.EndpointsContextStartCloudConnectorPRRunOutput, error) {
+	path := "/context/azure-connector-pr/runs"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Digest *string `json:"digest,omitempty"`
+		ExpectedRunID *string `json:"expectedRunId,omitempty"`
+	}{
+		Digest: in.Digest,
+		ExpectedRunID: in.ExpectedRunID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextStartCloudConnectorPRRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetContextAzureConnectorPrRunsRunIdInput is the input for GetContextAzureConnectorPrRunsRunId — Get Azure Connector PR Run.
+type GetContextAzureConnectorPrRunsRunIdInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetContextAzureConnectorPrRunsRunId - Get Azure Connector PR Run
+// GET /context/azure-connector-pr/runs/{runId}
+func (c *Client) GetContextAzureConnectorPrRunsRunId(ctx context.Context, in GetContextAzureConnectorPrRunsRunIdInput) (*models.EndpointsContextGetCloudConnectorPRRunOutput, error) {
+	path := "/context/azure-connector-pr/runs/{runId}"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextGetCloudConnectorPRRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateContextAzureConnectorPrRunsRunIdApproveInput is the input for CreateContextAzureConnectorPrRunsRunIdApprove — Create approved Azure connector draft PR.
+type CreateContextAzureConnectorPrRunsRunIdApproveInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Digest string `json:"digest"`
+	models.RequestScope
+}
+
+// CreateContextAzureConnectorPrRunsRunIdApprove - Create approved Azure connector draft PR
+// POST /context/azure-connector-pr/runs/{runId}/approve
+func (c *Client) CreateContextAzureConnectorPrRunsRunIdApprove(ctx context.Context, in CreateContextAzureConnectorPrRunsRunIdApproveInput) (*models.EndpointsContextApproveCloudConnectorProposalOutput, error) {
+	path := "/context/azure-connector-pr/runs/{runId}/approve"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Digest string `json:"digest"`
+	}{
+		Digest: in.Digest,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextApproveCloudConnectorProposalOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAzureConnectorPrRunsRunIdProposalInput is the input for ListContextAzureConnectorPrRunsRunIdProposal — Review Azure connector proposal.
+type ListContextAzureConnectorPrRunsRunIdProposalInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAzureConnectorPrRunsRunIdProposal - Review Azure connector proposal
+// GET /context/azure-connector-pr/runs/{runId}/proposal
+func (c *Client) ListContextAzureConnectorPrRunsRunIdProposal(ctx context.Context, in ListContextAzureConnectorPrRunsRunIdProposalInput) (*models.EndpointsContextGetCloudConnectorProposalOutput, error) {
+	path := "/context/azure-connector-pr/runs/{runId}/proposal"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextGetCloudConnectorProposalOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateContextAzureConnectorPrRunsRunIdRecoverInput is the input for CreateContextAzureConnectorPrRunsRunIdRecover — Recover unresolved Azure connector publication.
+type CreateContextAzureConnectorPrRunsRunIdRecoverInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
+	Digest string `json:"digest"`
+	models.RequestScope
+}
+
+// CreateContextAzureConnectorPrRunsRunIdRecover - Recover unresolved Azure connector publication
+// POST /context/azure-connector-pr/runs/{runId}/recover
+func (c *Client) CreateContextAzureConnectorPrRunsRunIdRecover(ctx context.Context, in CreateContextAzureConnectorPrRunsRunIdRecoverInput) (*models.EndpointsContextRecoverCloudConnectorProposalOutput, error) {
+	path := "/context/azure-connector-pr/runs/{runId}/recover"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
+		Digest string `json:"digest"`
+	}{
+		ConfirmNoPullRequest: in.ConfirmNoPullRequest,
+		Digest: in.Digest,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextRecoverCloudConnectorProposalOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextAzureConnectorPrStatusInput is the input for ListContextAzureConnectorPrStatus — Get Azure Connector PR Status.
+type ListContextAzureConnectorPrStatusInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextAzureConnectorPrStatus - Get Azure Connector PR Status
+// GET /context/azure-connector-pr/status
+func (c *Client) ListContextAzureConnectorPrStatus(ctx context.Context, in ListContextAzureConnectorPrStatusInput) (*models.EndpointsContextGetCloudConnectorPRStatusOutput, error) {
+	path := "/context/azure-connector-pr/status"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextGetCloudConnectorPRStatusOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -6098,6 +6763,263 @@ func (c *Client) GetContextEntrypointsEntrypointId(ctx context.Context, in GetCo
 	return &out, nil
 }
 
+// CreateContextGcpConnectorPrRunsInput is the input for CreateContextGcpConnectorPrRuns — Start GCP Connector PR Run.
+type CreateContextGcpConnectorPrRunsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Digest *string `json:"digest,omitempty"`
+	ExpectedRunID *string `json:"expectedRunId,omitempty"`
+	models.RequestScope
+}
+
+// CreateContextGcpConnectorPrRuns - Start GCP Connector PR Run
+// POST /context/gcp-connector-pr/runs
+func (c *Client) CreateContextGcpConnectorPrRuns(ctx context.Context, in CreateContextGcpConnectorPrRunsInput) (*models.EndpointsContextStartCloudConnectorPRRunOutput, error) {
+	path := "/context/gcp-connector-pr/runs"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Digest *string `json:"digest,omitempty"`
+		ExpectedRunID *string `json:"expectedRunId,omitempty"`
+	}{
+		Digest: in.Digest,
+		ExpectedRunID: in.ExpectedRunID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextStartCloudConnectorPRRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetContextGcpConnectorPrRunsRunIdInput is the input for GetContextGcpConnectorPrRunsRunId — Get GCP Connector PR Run.
+type GetContextGcpConnectorPrRunsRunIdInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetContextGcpConnectorPrRunsRunId - Get GCP Connector PR Run
+// GET /context/gcp-connector-pr/runs/{runId}
+func (c *Client) GetContextGcpConnectorPrRunsRunId(ctx context.Context, in GetContextGcpConnectorPrRunsRunIdInput) (*models.EndpointsContextGetCloudConnectorPRRunOutput, error) {
+	path := "/context/gcp-connector-pr/runs/{runId}"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextGetCloudConnectorPRRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateContextGcpConnectorPrRunsRunIdApproveInput is the input for CreateContextGcpConnectorPrRunsRunIdApprove — Create approved GCP connector draft PR.
+type CreateContextGcpConnectorPrRunsRunIdApproveInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Digest string `json:"digest"`
+	models.RequestScope
+}
+
+// CreateContextGcpConnectorPrRunsRunIdApprove - Create approved GCP connector draft PR
+// POST /context/gcp-connector-pr/runs/{runId}/approve
+func (c *Client) CreateContextGcpConnectorPrRunsRunIdApprove(ctx context.Context, in CreateContextGcpConnectorPrRunsRunIdApproveInput) (*models.EndpointsContextApproveCloudConnectorProposalOutput, error) {
+	path := "/context/gcp-connector-pr/runs/{runId}/approve"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Digest string `json:"digest"`
+	}{
+		Digest: in.Digest,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextApproveCloudConnectorProposalOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextGcpConnectorPrRunsRunIdProposalInput is the input for ListContextGcpConnectorPrRunsRunIdProposal — Review GCP connector proposal.
+type ListContextGcpConnectorPrRunsRunIdProposalInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextGcpConnectorPrRunsRunIdProposal - Review GCP connector proposal
+// GET /context/gcp-connector-pr/runs/{runId}/proposal
+func (c *Client) ListContextGcpConnectorPrRunsRunIdProposal(ctx context.Context, in ListContextGcpConnectorPrRunsRunIdProposalInput) (*models.EndpointsContextGetCloudConnectorProposalOutput, error) {
+	path := "/context/gcp-connector-pr/runs/{runId}/proposal"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextGetCloudConnectorProposalOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateContextGcpConnectorPrRunsRunIdRecoverInput is the input for CreateContextGcpConnectorPrRunsRunIdRecover — Recover unresolved GCP connector publication.
+type CreateContextGcpConnectorPrRunsRunIdRecoverInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
+	Digest string `json:"digest"`
+	models.RequestScope
+}
+
+// CreateContextGcpConnectorPrRunsRunIdRecover - Recover unresolved GCP connector publication
+// POST /context/gcp-connector-pr/runs/{runId}/recover
+func (c *Client) CreateContextGcpConnectorPrRunsRunIdRecover(ctx context.Context, in CreateContextGcpConnectorPrRunsRunIdRecoverInput) (*models.EndpointsContextRecoverCloudConnectorProposalOutput, error) {
+	path := "/context/gcp-connector-pr/runs/{runId}/recover"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
+		Digest string `json:"digest"`
+	}{
+		ConfirmNoPullRequest: in.ConfirmNoPullRequest,
+		Digest: in.Digest,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextRecoverCloudConnectorProposalOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextGcpConnectorPrStatusInput is the input for ListContextGcpConnectorPrStatus — Get GCP Connector PR Status.
+type ListContextGcpConnectorPrStatusInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextGcpConnectorPrStatus - Get GCP Connector PR Status
+// GET /context/gcp-connector-pr/status
+func (c *Client) ListContextGcpConnectorPrStatus(ctx context.Context, in ListContextGcpConnectorPrStatusInput) (*models.EndpointsContextGetCloudConnectorPRStatusOutput, error) {
+	path := "/context/gcp-connector-pr/status"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsContextGetCloudConnectorPRStatusOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListContextInfrastructureGraphsInput is the input for ListContextInfrastructureGraphs — List Infrastructure Graphs.
 type ListContextInfrastructureGraphsInput struct {
 	AccountsOnly *bool `url:"accountsOnly,omitempty" json:"-"`
@@ -6184,6 +7106,7 @@ func (c *Client) ListContextInfrastructureGraphsInfo(ctx context.Context, in Lis
 
 // ListContextInfrastructureGraphsSummaryInput is the input for ListContextInfrastructureGraphsSummary — Get Infrastructure Graph Summary.
 type ListContextInfrastructureGraphsSummaryInput struct {
+	AcceptsPartialGraphs *bool `url:"acceptsPartialGraphs,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	models.RequestScope
 }
@@ -6196,6 +7119,9 @@ func (c *Client) ListContextInfrastructureGraphsSummary(ctx context.Context, in 
 	query := url.Values{}
 	for k, v := range c.DefaultParams {
 		query.Set(k, v)
+	}
+	if in.AcceptsPartialGraphs != nil {
+		query.Set("acceptsPartialGraphs", strconv.FormatBool(*in.AcceptsPartialGraphs))
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
@@ -8178,6 +9104,7 @@ type ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput st
 	Docker *bool `url:"docker,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	InputHash *string `url:"inputHash,omitempty" json:"-"`
+	RecipeCapabilities *string `url:"recipeCapabilities,omitempty" json:"-"`
 	models.RequestScope
 }
 
@@ -8206,6 +9133,9 @@ func (c *Client) ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRe
 	}
 	if in.AllowEdits != nil {
 		query.Set("allowEdits", strconv.FormatBool(*in.AllowEdits))
+	}
+	if in.RecipeCapabilities != nil {
+		query.Set("recipeCapabilities", string(*in.RecipeCapabilities))
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
@@ -8911,6 +9841,7 @@ type CreateContextSbomsResolveInput struct {
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
 	TenantID *string `json:"tenantID,omitempty"`
 	Timestamp *string `json:"timestamp,omitempty"`
+	UndatedLockfileSetHash *string `json:"undatedLockfileSetHash,omitempty"`
 	models.RequestScope
 }
 
@@ -8948,6 +9879,7 @@ func (c *Client) CreateContextSbomsResolve(ctx context.Context, in CreateContext
 		ScannerVersion *string `json:"scannerVersion,omitempty"`
 		TenantID *string `json:"tenantID,omitempty"`
 		Timestamp *string `json:"timestamp,omitempty"`
+		UndatedLockfileSetHash *string `json:"undatedLockfileSetHash,omitempty"`
 	}{
 		BaselineOnly: in.BaselineOnly,
 		Branch: in.Branch,
@@ -8963,6 +9895,7 @@ func (c *Client) CreateContextSbomsResolve(ctx context.Context, in CreateContext
 		ScannerVersion: in.ScannerVersion,
 		TenantID: in.TenantID,
 		Timestamp: in.Timestamp,
+		UndatedLockfileSetHash: in.UndatedLockfileSetHash,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)

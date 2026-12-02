@@ -448,6 +448,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.InputHash = &x
 				}
+				if v, _ := cmd.Flags().GetString("recipe-capabilities"); v != "" {
+					x := string(v)
+					in.RecipeCapabilities = &x
+				}
 				out, err := client.ListContextApplicationsApplicationIdExecutionRecipe(cmd.Context(), in)
 				if err != nil {
 					return err
@@ -467,6 +471,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("docker", "", "Whether the caller's sandbox provides a Docker daemon")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("input-hash", "", "The build input hash the caller computed from its own checkout, used when Context has never observed the commit")
+		cmd.Flags().String("recipe-capabilities", "", "Comma separated recipe capabilities the caller needs, such as build,unit_test. The last known good version then skips only versions where one of them is stale. Without it, the last known good version skips versions with any stale capability")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -2319,6 +2324,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					b := v == "true"
 					in.InternetReachable = &b
 				}
+				if v, _ := cmd.Flags().GetString("kubernetes-version"); v != "" {
+					x := string(v)
+					in.KubernetesVersion = &x
+				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
 						return fmt.Errorf("limit"+": %w", err)
@@ -2361,11 +2370,93 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/asset-inventory/cluster")
 		cmd.Flags().String("account-id", "", "")
-		cmd.Flags().String("active", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("internet-reachable", "", "")
+		cmd.Flags().String("kubernetes-version", "", "Filter by Kubernetes version as major.minor only, for example 1.29. It matches 1.29 and each 1.29 patch version, such as 1.29.4.")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("provider", "", "")
+		cmd.Flags().String("public-facing", "", "")
+		cmd.Flags().String("region", "", "")
+		cmd.Flags().String("sub-type", "", "")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-asset-inventory-cluster-fact-groups",
+			Short: "Group Cluster Asset Facts",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAssetInventoryClusterFactGroupsInput{}
+				if v, _ := cmd.Flags().GetString("account-id"); v != "" {
+					x := string(v)
+					in.AccountID = &x
+				}
+				if v, _ := cmd.Flags().GetString("active"); v != "" {
+					b := v == "true"
+					in.Active = &b
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("group-by"); v != "" {
+					x := models.EndpointsClusterFactGroupBy(v)
+					in.GroupBy = &x
+				}
+				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
+					b := v == "true"
+					in.InternetReachable = &b
+				}
+				if v, _ := cmd.Flags().GetString("kubernetes-version"); v != "" {
+					x := string(v)
+					in.KubernetesVersion = &x
+				}
+				if v, _ := cmd.Flags().GetString("provider"); v != "" {
+					x := string(v)
+					in.Provider = &x
+				}
+				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
+					b := v == "true"
+					in.PublicFacing = &b
+				}
+				if v, _ := cmd.Flags().GetString("region"); v != "" {
+					x := string(v)
+					in.Region = &x
+				}
+				if v, _ := cmd.Flags().GetString("sub-type"); v != "" {
+					x := string(v)
+					in.SubType = &x
+				}
+				out, err := client.ListContextAssetInventoryClusterFactGroups(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/asset-inventory/cluster/fact-groups")
+		cmd.Flags().String("account-id", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("group-by", "", "The fact to group by. Kubernetes version keys can be major.minor or major.minor.patch, as the provider reports them.")
+		cmd.Flags().String("internet-reachable", "", "")
+		cmd.Flags().String("kubernetes-version", "", "Filter by Kubernetes version as major.minor only, for example 1.29. It matches 1.29 and each 1.29 patch version, such as 1.29.4.")
 		cmd.Flags().String("provider", "", "")
 		cmd.Flags().String("public-facing", "", "")
 		cmd.Flags().String("region", "", "")
@@ -2430,6 +2521,18 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					b := v == "true"
 					in.Active = &b
 				}
+				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
+					x := models.ModelsWorkloadArchitecture(v)
+					in.Architecture = &x
+				}
+				if v, _ := cmd.Flags().GetString("distro-id"); v != "" {
+					x := string(v)
+					in.DistroID = &x
+				}
+				if v, _ := cmd.Flags().GetString("distro-version"); v != "" {
+					x := string(v)
+					in.DistroVersion = &x
+				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
 						return fmt.Errorf("githubInstallationId"+": %w", err)
@@ -2453,6 +2556,14 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 				if v, _ := cmd.Flags().GetString("next-token"); v != "" {
 					x := string(v)
 					in.NextToken = &x
+				}
+				if v, _ := cmd.Flags().GetString("os-family"); v != "" {
+					x := models.ModelsWorkloadOSFamily(v)
+					in.OsFamily = &x
+				}
+				if v, _ := cmd.Flags().GetString("os-source"); v != "" {
+					x := models.ModelsWorkloadOSSource(v)
+					in.OsSource = &x
 				}
 				if v, _ := cmd.Flags().GetString("provider"); v != "" {
 					x := string(v)
@@ -2484,15 +2595,121 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/asset-inventory/compute")
 		cmd.Flags().String("account-id", "", "")
-		cmd.Flags().String("active", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
+		cmd.Flags().String("distro-id", "", "Filter by Linux distribution id, as in os-release ID, for example amzn or ubuntu")
+		cmd.Flags().String("distro-version", "", "Filter by Linux distribution version, as in os-release VERSION_ID, for example 2023 or 22.04. A launch-image version (osSource ami) of an ubuntu host, and any version from an SSM agent that is not online (osSource ssm_stale), can be out of date: when it is different, the asset is counted in unknown.")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("os-family", "", "Filter by operating system family")
+		cmd.Flags().String("os-source", "", "Filter by the source of the OS facts")
 		cmd.Flags().String("provider", "", "")
 		cmd.Flags().String("public-facing", "", "")
 		cmd.Flags().String("region", "", "")
-		cmd.Flags().String("sub-type", "", "")
+		cmd.Flags().String("sub-type", "", "Filter by sub-type. The group sub-types AWS_AUTOSCALING_GROUP, GCP_MIG and AZURE_VMSS are not in a fact read unless subType selects them.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-asset-inventory-compute-fact-groups",
+			Short: "Group Compute Asset Facts",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAssetInventoryComputeFactGroupsInput{}
+				if v, _ := cmd.Flags().GetString("account-id"); v != "" {
+					x := string(v)
+					in.AccountID = &x
+				}
+				if v, _ := cmd.Flags().GetString("active"); v != "" {
+					b := v == "true"
+					in.Active = &b
+				}
+				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
+					x := models.ModelsWorkloadArchitecture(v)
+					in.Architecture = &x
+				}
+				if v, _ := cmd.Flags().GetString("distro-id"); v != "" {
+					x := string(v)
+					in.DistroID = &x
+				}
+				if v, _ := cmd.Flags().GetString("distro-version"); v != "" {
+					x := string(v)
+					in.DistroVersion = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("group-by"); v != "" {
+					x := models.EndpointsComputeFactGroupBy(v)
+					in.GroupBy = &x
+				}
+				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
+					b := v == "true"
+					in.InternetReachable = &b
+				}
+				if v, _ := cmd.Flags().GetString("os-family"); v != "" {
+					x := models.ModelsWorkloadOSFamily(v)
+					in.OsFamily = &x
+				}
+				if v, _ := cmd.Flags().GetString("os-source"); v != "" {
+					x := models.ModelsWorkloadOSSource(v)
+					in.OsSource = &x
+				}
+				if v, _ := cmd.Flags().GetString("provider"); v != "" {
+					x := string(v)
+					in.Provider = &x
+				}
+				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
+					b := v == "true"
+					in.PublicFacing = &b
+				}
+				if v, _ := cmd.Flags().GetString("region"); v != "" {
+					x := string(v)
+					in.Region = &x
+				}
+				if v, _ := cmd.Flags().GetString("sub-type"); v != "" {
+					x := string(v)
+					in.SubType = &x
+				}
+				out, err := client.ListContextAssetInventoryComputeFactGroups(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/asset-inventory/compute/fact-groups")
+		cmd.Flags().String("account-id", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
+		cmd.Flags().String("distro-id", "", "Filter by Linux distribution id, as in os-release ID, for example amzn or ubuntu")
+		cmd.Flags().String("distro-version", "", "Filter by Linux distribution version, as in os-release VERSION_ID, for example 2023 or 22.04. A launch-image version (osSource ami) of an ubuntu host, and any version from an SSM agent that is not online (osSource ssm_stale), can be out of date: when it is different, the asset is counted in unknown.")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("group-by", "", "The fact to group by")
+		cmd.Flags().String("internet-reachable", "", "")
+		cmd.Flags().String("os-family", "", "Filter by operating system family")
+		cmd.Flags().String("os-source", "", "Filter by the source of the OS facts")
+		cmd.Flags().String("provider", "", "")
+		cmd.Flags().String("public-facing", "", "")
+		cmd.Flags().String("region", "", "")
+		cmd.Flags().String("sub-type", "", "Filter by sub-type. The group sub-types AWS_AUTOSCALING_GROUP, GCP_MIG and AZURE_VMSS are not in a fact read unless subType selects them.")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -2676,6 +2893,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					b := v == "true"
 					in.Active = &b
 				}
+				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
+					x := models.ModelsWorkloadArchitecture(v)
+					in.Architecture = &x
+				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
 						return fmt.Errorf("githubInstallationId"+": %w", err)
@@ -2699,6 +2920,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 				if v, _ := cmd.Flags().GetString("next-token"); v != "" {
 					x := string(v)
 					in.NextToken = &x
+				}
+				if v, _ := cmd.Flags().GetString("os-family"); v != "" {
+					x := models.ModelsWorkloadOSFamily(v)
+					in.OsFamily = &x
 				}
 				if v, _ := cmd.Flags().GetString("provider"); v != "" {
 					x := string(v)
@@ -2730,11 +2955,99 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/asset-inventory/container")
 		cmd.Flags().String("account-id", "", "")
-		cmd.Flags().String("active", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("os-family", "", "Filter by operating system family")
+		cmd.Flags().String("provider", "", "")
+		cmd.Flags().String("public-facing", "", "")
+		cmd.Flags().String("region", "", "")
+		cmd.Flags().String("sub-type", "", "")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-asset-inventory-container-fact-groups",
+			Short: "Group Container Asset Facts",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAssetInventoryContainerFactGroupsInput{}
+				if v, _ := cmd.Flags().GetString("account-id"); v != "" {
+					x := string(v)
+					in.AccountID = &x
+				}
+				if v, _ := cmd.Flags().GetString("active"); v != "" {
+					b := v == "true"
+					in.Active = &b
+				}
+				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
+					x := models.ModelsWorkloadArchitecture(v)
+					in.Architecture = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("group-by"); v != "" {
+					x := models.EndpointsContainerFactGroupBy(v)
+					in.GroupBy = &x
+				}
+				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
+					b := v == "true"
+					in.InternetReachable = &b
+				}
+				if v, _ := cmd.Flags().GetString("os-family"); v != "" {
+					x := models.ModelsWorkloadOSFamily(v)
+					in.OsFamily = &x
+				}
+				if v, _ := cmd.Flags().GetString("provider"); v != "" {
+					x := string(v)
+					in.Provider = &x
+				}
+				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
+					b := v == "true"
+					in.PublicFacing = &b
+				}
+				if v, _ := cmd.Flags().GetString("region"); v != "" {
+					x := string(v)
+					in.Region = &x
+				}
+				if v, _ := cmd.Flags().GetString("sub-type"); v != "" {
+					x := string(v)
+					in.SubType = &x
+				}
+				out, err := client.ListContextAssetInventoryContainerFactGroups(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/asset-inventory/container/fact-groups")
+		cmd.Flags().String("account-id", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("group-by", "", "The fact to group by")
+		cmd.Flags().String("internet-reachable", "", "")
+		cmd.Flags().String("os-family", "", "Filter by operating system family")
 		cmd.Flags().String("provider", "", "")
 		cmd.Flags().String("public-facing", "", "")
 		cmd.Flags().String("region", "", "")
@@ -4355,6 +4668,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					b := v == "true"
 					in.Active = &b
 				}
+				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
+					x := models.ModelsWorkloadArchitecture(v)
+					in.Architecture = &x
+				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
 						return fmt.Errorf("githubInstallationId"+": %w", err)
@@ -4391,6 +4708,14 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Region = &x
 				}
+				if v, _ := cmd.Flags().GetString("runtime-language"); v != "" {
+					x := models.ModelsWorkloadRuntimeLanguage(v)
+					in.RuntimeLanguage = &x
+				}
+				if v, _ := cmd.Flags().GetString("runtime-version"); v != "" {
+					x := string(v)
+					in.RuntimeVersion = &x
+				}
 				if v, _ := cmd.Flags().GetString("sub-type"); v != "" {
 					x := string(v)
 					in.SubType = &x
@@ -4409,7 +4734,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/asset-inventory/serverless")
 		cmd.Flags().String("account-id", "", "")
-		cmd.Flags().String("active", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("limit", "", "")
@@ -4417,7 +4743,148 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("provider", "", "")
 		cmd.Flags().String("public-facing", "", "")
 		cmd.Flags().String("region", "", "")
+		cmd.Flags().String("runtime-language", "", "Filter by runtime language")
+		cmd.Flags().String("runtime-version", "", "Filter by runtime version, as the provider names it, for example 3.12 for python or 20 for node. AWS Lambda facts are for the $LATEST version only.")
 		cmd.Flags().String("sub-type", "", "")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-asset-inventory-serverless-fact-groups",
+			Short: "Group Serverless Asset Facts",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAssetInventoryServerlessFactGroupsInput{}
+				if v, _ := cmd.Flags().GetString("account-id"); v != "" {
+					x := string(v)
+					in.AccountID = &x
+				}
+				if v, _ := cmd.Flags().GetString("active"); v != "" {
+					b := v == "true"
+					in.Active = &b
+				}
+				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
+					x := models.ModelsWorkloadArchitecture(v)
+					in.Architecture = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("group-by"); v != "" {
+					x := models.EndpointsServerlessFactGroupBy(v)
+					in.GroupBy = &x
+				}
+				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
+					b := v == "true"
+					in.InternetReachable = &b
+				}
+				if v, _ := cmd.Flags().GetString("provider"); v != "" {
+					x := string(v)
+					in.Provider = &x
+				}
+				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
+					b := v == "true"
+					in.PublicFacing = &b
+				}
+				if v, _ := cmd.Flags().GetString("region"); v != "" {
+					x := string(v)
+					in.Region = &x
+				}
+				if v, _ := cmd.Flags().GetString("runtime-language"); v != "" {
+					x := models.ModelsWorkloadRuntimeLanguage(v)
+					in.RuntimeLanguage = &x
+				}
+				if v, _ := cmd.Flags().GetString("runtime-version"); v != "" {
+					x := string(v)
+					in.RuntimeVersion = &x
+				}
+				if v, _ := cmd.Flags().GetString("sub-type"); v != "" {
+					x := string(v)
+					in.SubType = &x
+				}
+				out, err := client.ListContextAssetInventoryServerlessFactGroups(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/asset-inventory/serverless/fact-groups")
+		cmd.Flags().String("account-id", "", "")
+		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
+		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("group-by", "", "The fact to group by")
+		cmd.Flags().String("internet-reachable", "", "")
+		cmd.Flags().String("provider", "", "")
+		cmd.Flags().String("public-facing", "", "")
+		cmd.Flags().String("region", "", "")
+		cmd.Flags().String("runtime-language", "", "Filter by runtime language")
+		cmd.Flags().String("runtime-version", "", "Filter by runtime version, as the provider names it, for example 3.12 for python or 20 for node. AWS Lambda facts are for the $LATEST version only.")
+		cmd.Flags().String("sub-type", "", "")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-runtimes-without-facts",
+			Short: "Group Serverless Runtimes Without Facts",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAssetInventoryServerlessRuntimesWithoutFactsInput{}
+				if v, _ := cmd.Flags().GetString("account-id"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.AccountID = append(in.AccountID, string(s))
+					}
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("sub-type"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.SubType = append(in.SubType, string(s))
+					}
+				}
+				out, err := client.ListContextAssetInventoryServerlessRuntimesWithoutFacts(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/asset-inventory/serverless/runtimes-without-facts")
+		cmd.Flags().String("account-id", "", "Count only these accounts. Repeat the parameter for each account, at most 100.")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("sub-type", "", "Count only these sub-types. Repeat the parameter for each sub-type. Every sub-type that can have a runtime is counted when omitted.")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -4760,6 +5227,326 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("data", "", "Request body as a raw JSON string")
 		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "create-azure-connector-pr-runs",
+			Short: "Start Azure Connector PR Run",
+			Long: "Request body (JSON) fields: digest (string), expectedRunId (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateContextAzureConnectorPrRunsInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateContextAzureConnectorPrRuns(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /context/azure-connector-pr/runs")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-azure-connector-pr-runs <runId>",
+			Short: "Get Azure Connector PR Run",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.GetContextAzureConnectorPrRunsRunIdInput{}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.GetContextAzureConnectorPrRunsRunId(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/azure-connector-pr/runs/{runId}")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "create-azure-connector-pr-runs-approve-by-id <runId>",
+			Short: "Create approved Azure connector draft PR",
+			Long: "Request body (JSON) fields: digest (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateContextAzureConnectorPrRunsRunIdApproveInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateContextAzureConnectorPrRunsRunIdApprove(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /context/azure-connector-pr/runs/{runId}/approve")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-azure-connector-pr-runs-proposal <runId>",
+			Short: "Review Azure connector proposal",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAzureConnectorPrRunsRunIdProposalInput{}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListContextAzureConnectorPrRunsRunIdProposal(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/azure-connector-pr/runs/{runId}/proposal")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "create-azure-connector-pr-runs-recover-by-id <runId>",
+			Short: "Recover unresolved Azure connector publication",
+			Long: "Request body (JSON) fields: confirmNoPullRequest (boolean, required), digest (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateContextAzureConnectorPrRunsRunIdRecoverInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateContextAzureConnectorPrRunsRunIdRecover(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /context/azure-connector-pr/runs/{runId}/recover")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-azure-connector-pr-status",
+			Short: "Get Azure Connector PR Status",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextAzureConnectorPrStatusInput{}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListContextAzureConnectorPrStatus(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/azure-connector-pr/status")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -6880,6 +7667,326 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "create-gcp-connector-pr-runs",
+			Short: "Start GCP Connector PR Run",
+			Long: "Request body (JSON) fields: digest (string), expectedRunId (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateContextGcpConnectorPrRunsInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateContextGcpConnectorPrRuns(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /context/gcp-connector-pr/runs")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-gcp-connector-pr-runs <runId>",
+			Short: "Get GCP Connector PR Run",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.GetContextGcpConnectorPrRunsRunIdInput{}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.GetContextGcpConnectorPrRunsRunId(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/gcp-connector-pr/runs/{runId}")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "create-gcp-connector-pr-runs-approve-by-id <runId>",
+			Short: "Create approved GCP connector draft PR",
+			Long: "Request body (JSON) fields: digest (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateContextGcpConnectorPrRunsRunIdApproveInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateContextGcpConnectorPrRunsRunIdApprove(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /context/gcp-connector-pr/runs/{runId}/approve")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-gcp-connector-pr-runs-proposal <runId>",
+			Short: "Review GCP connector proposal",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextGcpConnectorPrRunsRunIdProposalInput{}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListContextGcpConnectorPrRunsRunIdProposal(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/gcp-connector-pr/runs/{runId}/proposal")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "create-gcp-connector-pr-runs-recover-by-id <runId>",
+			Short: "Recover unresolved GCP connector publication",
+			Long: "Request body (JSON) fields: confirmNoPullRequest (boolean, required), digest (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateContextGcpConnectorPrRunsRunIdRecoverInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				in.RunID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateContextGcpConnectorPrRunsRunIdRecover(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /context/gcp-connector-pr/runs/{runId}/recover")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-gcp-connector-pr-status",
+			Short: "Get GCP Connector PR Status",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextGcpConnectorPrStatusInput{}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListContextGcpConnectorPrStatus(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/gcp-connector-pr/status")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "list-graphs",
 			Short: "List Infrastructure Graphs",
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -6976,6 +8083,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListContextInfrastructureGraphsSummaryInput{}
+				if v, _ := cmd.Flags().GetString("accepts-partial-graphs"); v != "" {
+					b := v == "true"
+					in.AcceptsPartialGraphs = &b
+				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
 						return fmt.Errorf("githubInstallationId"+": %w", err)
@@ -6997,6 +8108,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/infrastructure/graphs/summary")
+		cmd.Flags().String("accepts-partial-graphs", "", "The caller reads partialAccounts and the collectionCoverage of each graph. Without it, an account whose graph misses some cloud services is in failedAccounts.")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -9223,6 +10335,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.InputHash = &x
 				}
+				if v, _ := cmd.Flags().GetString("recipe-capabilities"); v != "" {
+					x := string(v)
+					in.RecipeCapabilities = &x
+				}
 				out, err := client.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(cmd.Context(), in)
 				if err != nil {
 					return err
@@ -9242,6 +10358,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("docker", "", "Whether the caller's sandbox provides a Docker daemon")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("input-hash", "", "The build input hash the caller computed from its own checkout, used when Context has never observed the commit")
+		cmd.Flags().String("recipe-capabilities", "", "Comma separated recipe capabilities the caller needs, such as build,unit_test. The last known good version then skips only versions where one of them is stale. Without it, the last known good version skips versions with any stale capability")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -10019,7 +11136,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-resolve",
 			Short: "Get or generate SBOM",
-			Long: "Request body (JSON) fields: baselineOnly (boolean), branch (string), cdxgenMajor (integer), cloneURL (string), commitSHA (string), isDefaultBranchPush (boolean), lockfileSetHash (string), manifestOnly (boolean), ownerProvider (object), repositoryID (string), repositoryProvider (object), scannerVersion (string), tenantID (string), timestamp (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: baselineOnly (boolean), branch (string), cdxgenMajor (integer), cloneURL (string), commitSHA (string), isDefaultBranchPush (boolean), lockfileSetHash (string), manifestOnly (boolean), ownerProvider (object), repositoryID (string), repositoryProvider (object), scannerVersion (string), tenantID (string), timestamp (string), undatedLockfileSetHash (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

@@ -2883,6 +2883,42 @@ func (c *Client) DeleteManagerIdentityClassificationsProviderProviderUserId(ctx 
 	return &out, nil
 }
 
+// ListManagerMessagingHealthInput is the input for ListManagerMessagingHealth — Get Manager messaging health.
+type ListManagerMessagingHealthInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerMessagingHealth - Get Manager messaging health
+// GET /manager/messaging/health
+func (c *Client) ListManagerMessagingHealth(ctx context.Context, in ListManagerMessagingHealthInput) (*models.EndpointsGetManagerMessagingHealthOutput, error) {
+	path := "/manager/messaging/health"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetManagerMessagingHealthOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerMetricsInput is the input for ListManagerMetrics — Get Metrics.
 type ListManagerMetricsInput struct {
 	AsOf *string `url:"asOf,omitempty" json:"-"`
@@ -2917,54 +2953,6 @@ func (c *Client) ListManagerMetrics(ctx context.Context, in ListManagerMetricsIn
 		return nil, err
 	}
 	var out models.EndpointsGetManagerMetricsOutput
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &out, nil
-}
-
-// CreateManagerOnboardingWizardProgressInput is the input for CreateManagerOnboardingWizardProgress — Onboarding Wizard Progress.
-type CreateManagerOnboardingWizardProgressInput struct {
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Detail *string `json:"detail,omitempty"`
-	Step models.ModelsOnboardingWizardStep `json:"step"`
-	models.RequestScope
-}
-
-// CreateManagerOnboardingWizardProgress - Onboarding Wizard Progress
-// POST /manager/onboarding/wizard-progress
-func (c *Client) CreateManagerOnboardingWizardProgress(ctx context.Context, in CreateManagerOnboardingWizardProgressInput) (*models.EndpointsWizardProgressOutput, error) {
-	path := "/manager/onboarding/wizard-progress"
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	bodyBytes, err := json.Marshal(struct {
-		Detail *string `json:"detail,omitempty"`
-		Step models.ModelsOnboardingWizardStep `json:"step"`
-	}{
-		Detail: in.Detail,
-		Step: in.Step,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal body: %w", err)
-	}
-	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	var out models.EndpointsWizardProgressOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -3061,6 +3049,7 @@ type PatchManagerProgramInput struct {
 	AnnounceWindowDays int `json:"announceWindowDays"`
 	Autonomy string `json:"autonomy"`
 	CapacityPerWeek *int `json:"capacityPerWeek,omitempty"`
+	CapacityPointsPerWeek *int `json:"capacityPointsPerWeek,omitempty"`
 	DefaultCampaignDays int `json:"defaultCampaignDays"`
 	MaxConcurrentCampaigns int `json:"maxConcurrentCampaigns"`
 	MinCoveragePerGoal int `json:"minCoveragePerGoal"`
@@ -3091,6 +3080,7 @@ func (c *Client) PatchManagerProgram(ctx context.Context, in PatchManagerProgram
 		AnnounceWindowDays int `json:"announceWindowDays"`
 		Autonomy string `json:"autonomy"`
 		CapacityPerWeek *int `json:"capacityPerWeek,omitempty"`
+		CapacityPointsPerWeek *int `json:"capacityPointsPerWeek,omitempty"`
 		DefaultCampaignDays int `json:"defaultCampaignDays"`
 		MaxConcurrentCampaigns int `json:"maxConcurrentCampaigns"`
 		MinCoveragePerGoal int `json:"minCoveragePerGoal"`
@@ -3099,6 +3089,7 @@ func (c *Client) PatchManagerProgram(ctx context.Context, in PatchManagerProgram
 		AnnounceWindowDays: in.AnnounceWindowDays,
 		Autonomy: in.Autonomy,
 		CapacityPerWeek: in.CapacityPerWeek,
+		CapacityPointsPerWeek: in.CapacityPointsPerWeek,
 		DefaultCampaignDays: in.DefaultCampaignDays,
 		MaxConcurrentCampaigns: in.MaxConcurrentCampaigns,
 		MinCoveragePerGoal: in.MinCoveragePerGoal,
@@ -3642,6 +3633,7 @@ type ListManagerThreatInvestigationsInput struct {
 	AffectedOnly *bool `url:"affectedOnly,omitempty" json:"-"`
 	Ecosystem *string `url:"ecosystem,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	HasLimits *bool `url:"hasLimits,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	Offset *int `url:"offset,omitempty" json:"-"`
 	Page *int `url:"page,omitempty" json:"-"`
@@ -3691,6 +3683,9 @@ func (c *Client) ListManagerThreatInvestigations(ctx context.Context, in ListMan
 	}
 	if in.AffectedOnly != nil {
 		query.Set("affectedOnly", strconv.FormatBool(*in.AffectedOnly))
+	}
+	if in.HasLimits != nil {
+		query.Set("hasLimits", strconv.FormatBool(*in.HasLimits))
 	}
 	if in.Sort != nil {
 		query.Set("sort", string(*in.Sort))
