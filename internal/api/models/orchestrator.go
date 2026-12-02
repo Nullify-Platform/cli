@@ -65,6 +65,77 @@ type EndpointsCodeReviewCheck struct {
 	OverriddenBy *string `json:"overriddenBy,omitempty"`
 }
 
+type EndpointsCodeReviewCheckBlockingAdvisory struct {
+	Advisory string `json:"advisory"`
+	Cvss float64 `json:"cvss"`
+	Input *string `json:"input,omitempty"`
+	Location *string `json:"location,omitempty"`
+	Package *string `json:"package,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsCodeReviewCheckBlockingFinding struct {
+	Confidence *string `json:"confidence,omitempty"`
+	FindingType string `json:"findingType"`
+	ID *string `json:"id,omitempty"`
+	Location *string `json:"location,omitempty"`
+	RuleURL *string `json:"ruleUrl,omitempty"`
+	Scanner string `json:"scanner"`
+	Title *string `json:"title,omitempty"`
+	Verdict string `json:"verdict"`
+}
+
+type EndpointsCodeReviewCheckBlockingGroup struct {
+	Advisories []EndpointsCodeReviewCheckBlockingAdvisory `json:"advisories,omitempty"`
+	AdvisoryNote *string `json:"advisoryNote,omitempty"`
+	Findings []EndpointsCodeReviewCheckBlockingFinding `json:"findings,omitempty"`
+	MoreAdvisories *int `json:"moreAdvisories,omitempty"`
+	MoreFindings *int `json:"moreFindings,omitempty"`
+	Reason string `json:"reason"`
+	Rule string `json:"rule"`
+}
+
+type EndpointsCodeReviewCheckNotice struct {
+	Body *string `json:"body,omitempty"`
+	Items []EndpointsCodeReviewCheckNoticeItem `json:"items,omitempty"`
+	Kind string `json:"kind"`
+	MoreItems *int `json:"moreItems,omitempty"`
+	Note *string `json:"note,omitempty"`
+	Title *string `json:"title,omitempty"`
+}
+
+type EndpointsCodeReviewCheckNoticeFact struct {
+	Label string `json:"label"`
+	Text string `json:"text"`
+}
+
+type EndpointsCodeReviewCheckNoticeItem struct {
+	Facts []EndpointsCodeReviewCheckNoticeFact `json:"facts,omitempty"`
+	Label *string `json:"label,omitempty"`
+	MoreNames *int `json:"moreNames,omitempty"`
+	Names []string `json:"names,omitempty"`
+	Text *string `json:"text,omitempty"`
+}
+
+type EndpointsCodeReviewCheckReport struct {
+	Blocking []EndpointsCodeReviewCheckBlockingGroup `json:"blocking,omitempty"`
+	Confidence *string `json:"confidence,omitempty"`
+	Coverage []EndpointsCodeReviewCheckNotice `json:"coverage,omitempty"`
+	FindingsNote *string `json:"findingsNote,omitempty"`
+	Notices []EndpointsCodeReviewCheckNotice `json:"notices,omitempty"`
+	ScannedBranch *string `json:"scannedBranch,omitempty"`
+	Scanners []EndpointsCodeReviewCheckScanner `json:"scanners,omitempty"`
+	Verdict string `json:"verdict"`
+}
+
+type EndpointsCodeReviewCheckScanner struct {
+	Findings *int `json:"findings,omitempty"`
+	HighestSeverity *string `json:"highestSeverity,omitempty"`
+	Label string `json:"label"`
+	Stage string `json:"stage"`
+	Status string `json:"status"`
+}
+
 type EndpointsCodeReviewScan struct {
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ErrorMessage *string `json:"errorMessage,omitempty"`
@@ -95,6 +166,7 @@ type EndpointsCodeReviewsResponse struct {
 	CheckName *string `json:"checkName,omitempty"`
 	CheckOverriddenAt *string `json:"checkOverriddenAt,omitempty"`
 	CheckOverriddenBy *string `json:"checkOverriddenBy,omitempty"`
+	CheckReport *EndpointsCodeReviewCheckReport `json:"checkReport,omitempty"`
 	Checks []EndpointsCodeReviewCheck `json:"checks,omitempty"`
 	CommitSha string `json:"commitSha"`
 	CompletedAt *string `json:"completedAt,omitempty"`
@@ -124,6 +196,27 @@ type EndpointsCodeReviewsResponse struct {
 	Status string `json:"status"`
 	TargetBranch *string `json:"targetBranch,omitempty"`
 	TotalFindings *int `json:"totalFindings,omitempty"`
+}
+
+type EndpointsExemptPullRequestInput struct {
+	HeadSha string `json:"headSha"`
+	Reason string `json:"reason"`
+}
+
+type EndpointsExemptPullRequestOutput struct {
+	AuditRecorded bool `json:"auditRecorded"`
+	CommentPosted bool `json:"commentPosted"`
+	Exemption *EndpointsPullRequestExemption `json:"exemption,omitempty"`
+	HeadSha string `json:"headSha"`
+	Message *string `json:"message,omitempty"`
+	NotOverridden []string `json:"notOverridden,omitempty"`
+	Overridden []EndpointsCheckRunResponse `json:"overridden,omitempty"`
+	Partial bool `json:"partial"`
+	PartlyOverridden []string `json:"partlyOverridden,omitempty"`
+	PullRequestNumber int `json:"pullRequestNumber"`
+	RepositoryID string `json:"repositoryId"`
+	Reviews *EndpointsPostCodeReviewOverrideOutput `json:"reviews,omitempty"`
+	Unchanged []string `json:"unchanged,omitempty"`
 }
 
 type EndpointsFindingTypeQuery string
@@ -157,6 +250,7 @@ type EndpointsGetBatchAutofixStatusOutput struct {
 
 type EndpointsGetCheckRunsOutput struct {
 	CheckRuns []EndpointsCheckRunResponse `json:"checkRuns,omitempty"`
+	NextAzurePullRequestOffset *int `json:"nextAzurePullRequestOffset,omitempty"`
 	Partial bool `json:"partial"`
 	RepositoriesRead int `json:"repositoriesRead"`
 	ScopeTruncated bool `json:"scopeTruncated"`
@@ -203,6 +297,10 @@ type EndpointsGetOnboardingStatusOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGetOnboardingTeamCoverageInput struct {
+	RepositoryIds []string `json:"repositoryIds,omitempty"`
+}
+
 type EndpointsGetRepositoryScanOutput struct {
 	Branch string `json:"branch"`
 	CommitSha string `json:"commitSha"`
@@ -235,6 +333,10 @@ type EndpointsGetRunControlCapabilitiesOutput struct {
 	Steer bool `json:"steer"`
 	Stop bool `json:"stop"`
 	StopVia string `json:"stopVia"`
+}
+
+type EndpointsListPullRequestExemptionsOutput struct {
+	Exemptions []EndpointsPullRequestExemption `json:"exemptions,omitempty"`
 }
 
 type EndpointsManualOnboardingCompletion struct {
@@ -290,6 +392,22 @@ type EndpointsOnboardingStatusResponse struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
+type EndpointsOnboardingTeamCoverageOutput struct {
+	Complete bool `json:"complete"`
+	LeaderlessTeamIds []string `json:"leaderlessTeamIds,omitempty"`
+	People []EndpointsOnboardingTeamPerson `json:"people,omitempty"`
+	UnmappedTeamIds []string `json:"unmappedTeamIds,omitempty"`
+	UnownedRepositoryIds []string `json:"unownedRepositoryIds,omitempty"`
+}
+
+type EndpointsOnboardingTeamPerson struct {
+	Detail string `json:"detail"`
+	EligibleLead bool `json:"eligibleLead"`
+	EligibleMember bool `json:"eligibleMember"`
+	ID string `json:"id"`
+	Name string `json:"name"`
+}
+
 type EndpointsPostBatchAutofixInput struct {
 	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
 	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
@@ -316,6 +434,8 @@ type EndpointsPostCheckRunOverrideInput struct {
 type EndpointsPostCheckRunOverrideOutput struct {
 	AuditRecorded bool `json:"auditRecorded"`
 	CheckRun EndpointsCheckRunResponse `json:"checkRun"`
+	Message *string `json:"message,omitempty"`
+	Partial bool `json:"partial"`
 }
 
 type EndpointsPostCloseFindingTicketInput struct {
@@ -390,6 +510,36 @@ type EndpointsPostRunControlInput struct {
 type EndpointsPostRunControlOutput struct {
 	ControlID string `json:"controlId"`
 	Duplicate bool `json:"duplicate"`
+}
+
+type EndpointsPullRequestExemption struct {
+	GrantedAt string `json:"grantedAt"`
+	GrantedBy string `json:"grantedBy"`
+	HeadSha string `json:"headSha"`
+	ID string `json:"id"`
+	OverriddenChecks []string `json:"overriddenChecks,omitempty"`
+	PullRequestNumber int `json:"pullRequestNumber"`
+	Reason string `json:"reason"`
+	RemovedAt *string `json:"removedAt,omitempty"`
+	RemovedBy *string `json:"removedBy,omitempty"`
+	RemovedReason *string `json:"removedReason,omitempty"`
+	RepositoryID string `json:"repositoryId"`
+	RepositoryName string `json:"repositoryName"`
+}
+
+type EndpointsRemovePullRequestExemptionInput struct {
+	ExemptionID string `json:"exemptionId"`
+	Reason string `json:"reason"`
+}
+
+type EndpointsRemovePullRequestExemptionOutput struct {
+	CommentPosted bool `json:"commentPosted"`
+	Exemption EndpointsPullRequestExemption `json:"exemption"`
+	Message *string `json:"message,omitempty"`
+	NotReverted []string `json:"notReverted,omitempty"`
+	Partial bool `json:"partial"`
+	Removed bool `json:"removed"`
+	Reverted []string `json:"reverted,omitempty"`
 }
 
 type EndpointsRepositoryScanRun struct {
@@ -646,6 +796,8 @@ type ModelsPullRequest struct {
 	Reviewers []ModelsUser `json:"reviewers,omitempty"`
 	Reviews []ModelsPullRequestReview `json:"reviews,omitempty"`
 	ReviewsIncomplete *bool `json:"reviewsIncomplete,omitempty"`
+	ReviewsUnavailable *bool `json:"reviewsUnavailable,omitempty"`
+	ReviewsUnsupported *bool `json:"reviewsUnsupported,omitempty"`
 	SourceBranch string `json:"sourceBranch"`
 	SourceHead string `json:"sourceHead"`
 	TargetBranch string `json:"targetBranch"`
@@ -672,8 +824,11 @@ type ModelsPullRequestReviewDiffThread struct {
 	EndLine int `json:"endLine"`
 	FilePath string `json:"filePath"`
 	IsNullifyAuthored *bool `json:"isNullifyAuthored,omitempty"`
+	IsOutdated *bool `json:"isOutdated,omitempty"`
 	IsResolved bool `json:"isResolved"`
 	NewComment *ModelsComment `json:"newComment,omitempty"`
+	OriginalEndLine *int `json:"originalEndLine,omitempty"`
+	OriginalStartLine *int `json:"originalStartLine,omitempty"`
 	Provider ModelsCommentProvider `json:"provider"`
 	SnapshotIncomplete *bool `json:"snapshotIncomplete,omitempty"`
 	StartLine int `json:"startLine"`
@@ -734,6 +889,7 @@ type ModelsRetriageMessage struct {
 	Push *ModelsPush `json:"push,omitempty"`
 	RepoSizeGiB *int32 `json:"repoSizeGiB,omitempty"`
 	Requester *ModelsRetriageRequester `json:"requester,omitempty"`
+	ReviewerContext *string `json:"reviewerContext,omitempty"`
 	ScanCommitSHA *string `json:"scanCommitSHA,omitempty"`
 	SkipScanHistory *bool `json:"skipScanHistory,omitempty"`
 	TicketProvider ModelsTicketProvider `json:"ticketProvider"`

@@ -112,11 +112,14 @@ type EndpointsAWSEC2DetailsView struct {
 	Hypervisor *string `json:"hypervisor,omitempty"`
 	IamInstanceProfile *string `json:"iamInstanceProfile,omitempty"`
 	KernelID *string `json:"kernelId,omitempty"`
+	LaunchImage *EndpointsEC2LaunchImageView `json:"launchImage,omitempty"`
 	LaunchTime *string `json:"launchTime,omitempty"`
 	Monitoring *string `json:"monitoring,omitempty"`
 	NetworkInterfaceIds []string `json:"networkInterfaceIds,omitempty"`
+	PlatformDetails *string `json:"platformDetails,omitempty"`
 	RootDeviceType *string `json:"rootDeviceType,omitempty"`
 	SecurityGroupIds []string `json:"securityGroupIds,omitempty"`
+	Ssm *EndpointsEC2SSMFactsView `json:"ssm,omitempty"`
 	Tenancy *string `json:"tenancy,omitempty"`
 	UserDataSha256 *string `json:"userDataSha256,omitempty"`
 }
@@ -128,12 +131,21 @@ type EndpointsAWSECSClusterDetailsView struct {
 }
 
 type EndpointsAWSECSServiceDetailsView struct {
+	LaunchType *string `json:"launchType,omitempty"`
+	PlatformVersion *string `json:"platformVersion,omitempty"`
 }
 
 type EndpointsAWSECSTaskDefinitionDetailsView struct {
+	CpuArchitecture *string `json:"cpuArchitecture,omitempty"`
+	OperatingSystemFamily *string `json:"operatingSystemFamily,omitempty"`
+	RequiresCompatibilities []string `json:"requiresCompatibilities,omitempty"`
 }
 
 type EndpointsAWSECSTaskDetailsView struct {
+	CpuArchitectureAttribute *string `json:"cpuArchitectureAttribute,omitempty"`
+	LaunchType *string `json:"launchType,omitempty"`
+	PlatformFamily *string `json:"platformFamily,omitempty"`
+	PlatformVersion *string `json:"platformVersion,omitempty"`
 }
 
 type EndpointsAWSEFSDetailsView struct {
@@ -143,6 +155,10 @@ type EndpointsAWSEIPDetailsView struct {
 }
 
 type EndpointsAWSEKSClusterDetailsView struct {
+	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
+	NodeGroups []EndpointsEKSNodeGroupFactsView `json:"nodeGroups,omitempty"`
+	NodeGroupsRead *ModelsEKSNodeGroupsRead `json:"nodeGroupsRead,omitempty"`
+	PlatformVersion *string `json:"platformVersion,omitempty"`
 }
 
 type EndpointsAWSEMRDetailsView struct {
@@ -185,6 +201,12 @@ type EndpointsAWSKinesisDetailsView struct {
 }
 
 type EndpointsAWSLambdaDetailsView struct {
+	Architectures []string `json:"architectures,omitempty"`
+	ImageDigest *string `json:"imageDigest,omitempty"`
+	ImageURI *string `json:"imageUri,omitempty"`
+	Layers []string `json:"layers,omitempty"`
+	PackageType *string `json:"packageType,omitempty"`
+	RuntimeVersionArn *string `json:"runtimeVersionArn,omitempty"`
 }
 
 type EndpointsAWSMQDetailsView struct {
@@ -529,6 +551,17 @@ type EndpointsAssessmentContextReadiness struct {
 	State *string `json:"state,omitempty"`
 }
 
+type EndpointsAssetFactGroupView struct {
+	Count int `json:"count"`
+	Key string `json:"key"`
+}
+
+type EndpointsAssetFactGroupsOutput struct {
+	Groups []EndpointsAssetFactGroupView `json:"groups,omitempty"`
+	Unknown *int `json:"unknown,omitempty"`
+	Version string `json:"version"`
+}
+
 type EndpointsAssetGraphComponent struct {
 	AccountType *string `json:"accountType,omitempty"`
 	ComponentType string `json:"componentType"`
@@ -537,9 +570,11 @@ type EndpointsAssetGraphComponent struct {
 	ExpiresAt string `json:"expiresAt"`
 	ID string `json:"id"`
 	LastUpdated *string `json:"lastUpdated,omitempty"`
+	MissingServices []string `json:"missingServices,omitempty"`
 	Name *string `json:"name,omitempty"`
 	NodeCount int `json:"nodeCount"`
 	OwnerID *string `json:"ownerId,omitempty"`
+	Partial *bool `json:"partial,omitempty"`
 	Platform *string `json:"platform,omitempty"`
 	Services []string `json:"services,omitempty"`
 }
@@ -737,6 +772,7 @@ type EndpointsAzureADUserDetailsView struct {
 }
 
 type EndpointsAzureAKSDetailsView struct {
+	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
 }
 
 type EndpointsAzureAPIManagementDetailsView struct {
@@ -884,12 +920,14 @@ type EndpointsAzureVMDetailsView struct {
 	DataDisks []string `json:"dataDisks,omitempty"`
 	NetworkProfile *string `json:"networkProfile,omitempty"`
 	OsDisk *string `json:"osDisk,omitempty"`
+	OsType *string `json:"osType,omitempty"`
 	ResourceGroup *string `json:"resourceGroup,omitempty"`
 	VmSize *string `json:"vmSize,omitempty"`
 }
 
 type EndpointsAzureVMSSDetailsView struct {
 	Capacity *int `json:"capacity,omitempty"`
+	OsType *string `json:"osType,omitempty"`
 	OverProvision *bool `json:"overProvision,omitempty"`
 	ResourceGroup *string `json:"resourceGroup,omitempty"`
 	SkuName *string `json:"skuName,omitempty"`
@@ -1399,6 +1437,16 @@ type EndpointsCloudReconTrustedServiceDTO struct {
 	ServiceType *string `json:"serviceType,omitempty"`
 }
 
+type EndpointsCloudflareWorkerDetailsView struct {
+	DeploymentID *string `json:"deploymentId,omitempty"`
+	DomainsComplete *bool `json:"domainsComplete,omitempty"`
+	DomainsError *string `json:"domainsError,omitempty"`
+	Hostnames []string `json:"hostnames,omitempty"`
+	InternetExposureUnknownReason *string `json:"internetExposureUnknownReason,omitempty"`
+	Script *string `json:"script,omitempty"`
+	Versions []string `json:"versions,omitempty"`
+}
+
 type EndpointsClusterAssetDetailsView struct {
 	AwsEcsCluster *EndpointsAWSECSClusterDetailsView `json:"awsEcsCluster,omitempty"`
 	AwsEksCluster *EndpointsAWSEKSClusterDetailsView `json:"awsEksCluster,omitempty"`
@@ -1437,6 +1485,12 @@ type EndpointsClusterAssetView struct {
 	Tags map[string]string `json:"tags,omitempty"`
 }
 
+type EndpointsClusterFactGroupBy string
+
+const (
+	EndpointsClusterFactGroupByKubernetesversion EndpointsClusterFactGroupBy = "kubernetesVersion"
+)
+
 type EndpointsCodeDeclaredHostDetailsView struct {
 }
 
@@ -1455,7 +1509,10 @@ type EndpointsComputeAssetDetailsView struct {
 
 type EndpointsComputeAssetView struct {
 	AccountID *string `json:"accountId,omitempty"`
+	Architecture *ModelsWorkloadArchitecture `json:"architecture,omitempty"`
 	DeletedAtScanID *string `json:"deletedAtScanId,omitempty"`
+	DistroID *string `json:"distroId,omitempty"`
+	DistroVersion *string `json:"distroVersion,omitempty"`
 	ExternalID *string `json:"externalId,omitempty"`
 	FirstFoundScanID string `json:"firstFoundScanId"`
 	FirstSeenAt string `json:"firstSeenAt"`
@@ -1468,7 +1525,9 @@ type EndpointsComputeAssetView struct {
 	IsPublicFacing bool `json:"isPublicFacing"`
 	LastSeenAt string `json:"lastSeenAt"`
 	Name string `json:"name"`
+	OsFamily *ModelsWorkloadOSFamily `json:"osFamily,omitempty"`
 	OsPlatform *string `json:"osPlatform,omitempty"`
+	OsSource *ModelsWorkloadOSSource `json:"osSource,omitempty"`
 	PrivateIp *string `json:"privateIp,omitempty"`
 	Provider ModelsCloudProvider `json:"provider"`
 	PublicIp *string `json:"publicIp,omitempty"`
@@ -1482,6 +1541,16 @@ type EndpointsComputeAssetView struct {
 	VpcID *string `json:"vpcId,omitempty"`
 	WorkloadType *ModelsComputeWorkloadType `json:"workloadType,omitempty"`
 }
+
+type EndpointsComputeFactGroupBy string
+
+const (
+	EndpointsComputeFactGroupByArchitecture EndpointsComputeFactGroupBy = "architecture"
+	EndpointsComputeFactGroupByOsfamily EndpointsComputeFactGroupBy = "osFamily"
+	EndpointsComputeFactGroupByDistroid EndpointsComputeFactGroupBy = "distroId"
+	EndpointsComputeFactGroupByDistroversion EndpointsComputeFactGroupBy = "distroVersion"
+	EndpointsComputeFactGroupByOssource EndpointsComputeFactGroupBy = "osSource"
+)
 
 type EndpointsConnectivityAssetDetailsView struct {
 	AwsDirectConnect *EndpointsAWSDirectConnectDetailsView `json:"awsDirectConnect,omitempty"`
@@ -1546,6 +1615,7 @@ type EndpointsContainerAssetDetailsView struct {
 
 type EndpointsContainerAssetView struct {
 	AccountID *string `json:"accountId,omitempty"`
+	Architecture *ModelsWorkloadArchitecture `json:"architecture,omitempty"`
 	ClusterID *string `json:"clusterId,omitempty"`
 	DeletedAtScanID *string `json:"deletedAtScanId,omitempty"`
 	DeployedBy *string `json:"deployedBy,omitempty"`
@@ -1562,6 +1632,7 @@ type EndpointsContainerAssetView struct {
 	LastSeenAt string `json:"lastSeenAt"`
 	Name string `json:"name"`
 	Namespace *string `json:"namespace,omitempty"`
+	OsFamily *ModelsWorkloadOSFamily `json:"osFamily,omitempty"`
 	Provider ModelsCloudProvider `json:"provider"`
 	Region *string `json:"region,omitempty"`
 	Replicas *int `json:"replicas,omitempty"`
@@ -1574,12 +1645,27 @@ type EndpointsContainerAssetView struct {
 	WorkloadKind *string `json:"workloadKind,omitempty"`
 }
 
+type EndpointsContainerFactGroupBy string
+
+const (
+	EndpointsContainerFactGroupByArchitecture EndpointsContainerFactGroupBy = "architecture"
+	EndpointsContainerFactGroupByOsfamily EndpointsContainerFactGroupBy = "osFamily"
+)
+
+type EndpointsContextApproveAzureConnectorProposalInput struct {
+	Digest string `json:"digest"`
+}
+
 type EndpointsContextApproveCloudConnectorProposalInput struct {
 	Digest string `json:"digest"`
 }
 
 type EndpointsContextApproveCloudConnectorProposalOutput struct {
 	PrURL string `json:"prUrl"`
+}
+
+type EndpointsContextApproveGCPConnectorProposalInput struct {
+	Digest string `json:"digest"`
 }
 
 type EndpointsContextApproveWAFAllowlistProposalInput struct {
@@ -1615,6 +1701,26 @@ type EndpointsContextGetCloudScanStatusOutput struct {
 	ScanID string `json:"scanId"`
 }
 
+type EndpointsContextRecoverAzureConnectorProposalInput struct {
+	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
+	Digest string `json:"digest"`
+}
+
+type EndpointsContextRecoverCloudConnectorProposalOutput struct {
+	PrURL *string `json:"prUrl,omitempty"`
+	Recovered bool `json:"recovered"`
+}
+
+type EndpointsContextRecoverGCPConnectorProposalInput struct {
+	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
+	Digest string `json:"digest"`
+}
+
+type EndpointsContextStartAzureConnectorPRRunInput struct {
+	Digest *string `json:"digest,omitempty"`
+	ExpectedRunID *string `json:"expectedRunId,omitempty"`
+}
+
 type EndpointsContextStartCloudConnectorPRRunInput struct {
 	Digest *string `json:"digest,omitempty"`
 	ExpectedRunID *string `json:"expectedRunId,omitempty"`
@@ -1631,6 +1737,11 @@ type EndpointsContextStartCloudScanOutput struct {
 	RunID *string `json:"runId,omitempty"`
 	ScanID *string `json:"scanId,omitempty"`
 	StatusCode *int `json:"statusCode,omitempty"`
+}
+
+type EndpointsContextStartGCPConnectorPRRunInput struct {
+	Digest *string `json:"digest,omitempty"`
+	ExpectedRunID *string `json:"expectedRunId,omitempty"`
 }
 
 type EndpointsContextStartRepoScopeScanInput struct {
@@ -1684,6 +1795,7 @@ type EndpointsDataPipelineAssetDetailsView struct {
 	AzureDatabricks *EndpointsAzureDatabricksDetailsView `json:"azureDatabricks,omitempty"`
 	AzureHdInsight *EndpointsAzureHDInsightDetailsView `json:"azureHdInsight,omitempty"`
 	AzureSynapse *EndpointsAzureSynapseDetailsView `json:"azureSynapse,omitempty"`
+	DatabricksJobTask *EndpointsDatabricksJobTaskDetailsView `json:"databricksJobTask,omitempty"`
 	GcpCloudBatch *EndpointsGCPCloudBatchDetailsView `json:"gcpCloudBatch,omitempty"`
 	GcpDataflow *EndpointsGCPDataflowDetailsView `json:"gcpDataflow,omitempty"`
 	GcpDataproc *EndpointsGCPDataprocDetailsView `json:"gcpDataproc,omitempty"`
@@ -1700,9 +1812,10 @@ type EndpointsDataPipelineAssetView struct {
 	FirstSeenAt string `json:"firstSeenAt"`
 	IamRoleArn *string `json:"iamRoleArn,omitempty"`
 	ID string `json:"id"`
+	InternetExposureUnknownReason *string `json:"internetExposureUnknownReason,omitempty"`
 	IsActive bool `json:"isActive"`
-	IsInternetReachable bool `json:"isInternetReachable"`
-	IsPublicFacing bool `json:"isPublicFacing"`
+	IsInternetReachable *bool `json:"isInternetReachable,omitempty"`
+	IsPublicFacing *bool `json:"isPublicFacing,omitempty"`
 	LastRunAt *string `json:"lastRunAt,omitempty"`
 	LastRunStatus *string `json:"lastRunStatus,omitempty"`
 	LastSeenAt string `json:"lastSeenAt"`
@@ -1774,6 +1887,9 @@ type EndpointsDatabaseAssetView struct {
 	Tags map[string]string `json:"tags,omitempty"`
 }
 
+type EndpointsDatabricksJobTaskDetailsView struct {
+}
+
 type EndpointsDecideSetupPentestAssessmentRecommendationOutput struct {
 	Recommendation EndpointsSetupPentestAssessmentRecommendation `json:"recommendation"`
 }
@@ -1841,6 +1957,40 @@ type EndpointsDockerHubDetailsView struct {
 }
 
 type EndpointsDockerImageDetailsView struct {
+}
+
+type EndpointsEC2LaunchImageView struct {
+	Architecture *string `json:"architecture,omitempty"`
+	CreationDate *string `json:"creationDate,omitempty"`
+	DeprecationTime *string `json:"deprecationTime,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Name *string `json:"name,omitempty"`
+	OwnerAlias *string `json:"ownerAlias,omitempty"`
+	OwnerID *string `json:"ownerId,omitempty"`
+	PlatformDetails *string `json:"platformDetails,omitempty"`
+}
+
+type EndpointsEC2SSMFactsView struct {
+	AgentVersion *string `json:"agentVersion,omitempty"`
+	LastPingAt *string `json:"lastPingAt,omitempty"`
+	PingStatus *string `json:"pingStatus,omitempty"`
+	PlatformName *string `json:"platformName,omitempty"`
+	PlatformType *string `json:"platformType,omitempty"`
+	PlatformVersion *string `json:"platformVersion,omitempty"`
+}
+
+type EndpointsEKSNodeGroupFactsView struct {
+	AmiType *string `json:"amiType,omitempty"`
+	Architecture *ModelsWorkloadArchitecture `json:"architecture,omitempty"`
+	CapacityType *string `json:"capacityType,omitempty"`
+	DistroID *string `json:"distroId,omitempty"`
+	DistroVersion *string `json:"distroVersion,omitempty"`
+	InstanceTypes []string `json:"instanceTypes,omitempty"`
+	KubernetesVersion *string `json:"kubernetesVersion,omitempty"`
+	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
+	Name *string `json:"name,omitempty"`
+	OsFamily *ModelsWorkloadOSFamily `json:"osFamily,omitempty"`
+	ReleaseVersion *string `json:"releaseVersion,omitempty"`
 }
 
 type EndpointsEditApplicationFoldersInput struct {
@@ -1970,6 +2120,7 @@ type EndpointsGCPFirewallRuleDetailsView struct {
 }
 
 type EndpointsGCPGCEDetailsView struct {
+	Architecture *string `json:"architecture,omitempty"`
 	DiskNames []string `json:"diskNames,omitempty"`
 	Labels map[string]string `json:"labels,omitempty"`
 	MachineType *string `json:"machineType,omitempty"`
@@ -1983,6 +2134,7 @@ type EndpointsGCPGCSBucketDetailsView struct {
 }
 
 type EndpointsGCPGKEDetailsView struct {
+	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
 }
 
 type EndpointsGCPKMSDetailsView struct {
@@ -2186,6 +2338,7 @@ type EndpointsGetAssetGraphSubgraphOutput struct {
 
 type EndpointsGetAssetGraphSummaryOutput struct {
 	AccountCount int `json:"accountCount"`
+	CloudGraphBuiltAt *string `json:"cloudGraphBuiltAt,omitempty"`
 	CombinedGraphExpiresAt *string `json:"combinedGraphExpiresAt,omitempty"`
 	CombinedGraphURL *string `json:"combinedGraphUrl,omitempty"`
 	FailedAccounts []string `json:"failedAccounts,omitempty"`
@@ -2198,8 +2351,10 @@ type EndpointsGetAssetGraphSummaryOutput struct {
 	MergedGraphExpiresAt *string `json:"mergedGraphExpiresAt,omitempty"`
 	MergedGraphNodeCount *int `json:"mergedGraphNodeCount,omitempty"`
 	MergedGraphURL *string `json:"mergedGraphUrl,omitempty"`
+	PartialAccounts []string `json:"partialAccounts,omitempty"`
 	PendingAccounts []string `json:"pendingAccounts,omitempty"`
 	RepoContextGraphs []EndpointsAssetGraphComponent `json:"repoContextGraphs,omitempty"`
+	SyncCoverage *EndpointsAssetGraphSyncCoverage `json:"syncCoverage,omitempty"`
 	TotalInfraEdges int `json:"totalInfraEdges"`
 	TotalInfraNodes int `json:"totalInfraNodes"`
 	TotalRepoGraphs int `json:"totalRepoGraphs"`
@@ -2416,6 +2571,7 @@ type EndpointsGetInfrastructureGraphSummaryOutput struct {
 	Graphs []EndpointsInfrastructureGraphDownloadInfo `json:"graphs,omitempty"`
 	IntegrationStatus EndpointsIntegrationStatus `json:"integrationStatus"`
 	LastUpdated string `json:"lastUpdated"`
+	PartialAccounts []string `json:"partialAccounts,omitempty"`
 	PendingAccounts []string `json:"pendingAccounts,omitempty"`
 	TotalEdgeCount int `json:"totalEdgeCount"`
 	TotalNodeCount int `json:"totalNodeCount"`
@@ -2739,6 +2895,14 @@ type EndpointsGrepMemoriesOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGroupServerlessRuntimesWithoutFactsOutput struct {
+	GroupCount int `json:"groupCount"`
+	Groups []EndpointsServerlessRuntimeGroupView `json:"groups,omitempty"`
+	RowCount int `json:"rowCount"`
+	Truncated bool `json:"truncated"`
+	Version string `json:"version"`
+}
+
 type EndpointsIdentityAssetDetailsView struct {
 	AwsCognitoUserPool *EndpointsAWSCognitoUserPoolDetailsView `json:"awsCognitoUserPool,omitempty"`
 	AwsIamGroup *EndpointsAWSIAMGroupDetailsView `json:"awsIamGroup,omitempty"`
@@ -2851,13 +3015,16 @@ type EndpointsInfrastructureEdgeStatistics struct {
 }
 
 type EndpointsInfrastructureGraphDownloadInfo struct {
+	AccountCoverage *ModelsGraphAccountCoverage `json:"accountCoverage,omitempty"`
 	AccountID string `json:"accountId"`
-	DownloadURL string `json:"downloadUrl"`
+	CollectionCoverage *ModelsGraphCollectionCoverage `json:"collectionCoverage,omitempty"`
+	DownloadURL *string `json:"downloadUrl,omitempty"`
 	EdgeCount int `json:"edgeCount"`
-	ExpiresAt string `json:"expiresAt"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 	GeneratedAt string `json:"generatedAt"`
 	GraphID *string `json:"graphId,omitempty"`
 	GraphType *string `json:"graphType,omitempty"`
+	InlineGraph *GraphGraph `json:"inlineGraph,omitempty"`
 	NodeCount int `json:"nodeCount"`
 	Region *string `json:"region,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -2938,6 +3105,7 @@ type EndpointsJenkinsDetailsView struct {
 }
 
 type EndpointsK8SClusterDetailsView struct {
+	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
 }
 
 type EndpointsK8SCollectorClusterView struct {
@@ -2977,6 +3145,7 @@ type EndpointsK8SNamespaceDetailsView struct {
 
 type EndpointsK8SNodeDetailsView struct {
 	Allocatable map[string]string `json:"allocatable,omitempty"`
+	Architecture *string `json:"architecture,omitempty"`
 	Capacity map[string]string `json:"capacity,omitempty"`
 	ClusterName *string `json:"clusterName,omitempty"`
 	ContainerRuntime *string `json:"containerRuntime,omitempty"`
@@ -2984,10 +3153,14 @@ type EndpointsK8SNodeDetailsView struct {
 	KubeletVersion *string `json:"kubeletVersion,omitempty"`
 	Labels map[string]string `json:"labels,omitempty"`
 	NodeName *string `json:"nodeName,omitempty"`
+	OperatingSystem *string `json:"operatingSystem,omitempty"`
+	OsImage *string `json:"osImage,omitempty"`
 	Taints []string `json:"taints,omitempty"`
 }
 
 type EndpointsK8SPodDetailsView struct {
+	NodeID *string `json:"nodeId,omitempty"`
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 type EndpointsK8SRoleBindingDetailsView struct {
@@ -3088,15 +3261,19 @@ type EndpointsListCiCdAssetsOutput struct {
 
 type EndpointsListClusterAssetsOutput struct {
 	Assets []EndpointsClusterAssetView `json:"assets,omitempty"`
+	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
+	Unknown *int `json:"unknown,omitempty"`
 	Version string `json:"version"`
 }
 
 type EndpointsListComputeAssetsOutput struct {
 	Assets []EndpointsComputeAssetView `json:"assets,omitempty"`
+	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
+	Unknown *int `json:"unknown,omitempty"`
 	Version string `json:"version"`
 }
 
@@ -3109,8 +3286,10 @@ type EndpointsListConnectivityAssetsOutput struct {
 
 type EndpointsListContainerAssetsOutput struct {
 	Assets []EndpointsContainerAssetView `json:"assets,omitempty"`
+	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
+	Unknown *int `json:"unknown,omitempty"`
 	Version string `json:"version"`
 }
 
@@ -3265,8 +3444,10 @@ type EndpointsListSecurityAssetsOutput struct {
 
 type EndpointsListServerlessAssetsOutput struct {
 	Assets []EndpointsServerlessAssetView `json:"assets,omitempty"`
+	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
+	Unknown *int `json:"unknown,omitempty"`
 	Version string `json:"version"`
 }
 
@@ -3742,6 +3923,7 @@ type EndpointsPostSBOMResolveInput struct {
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
 	TenantID *string `json:"tenantID,omitempty"`
 	Timestamp *string `json:"timestamp,omitempty"`
+	UndatedLockfileSetHash *string `json:"undatedLockfileSetHash,omitempty"`
 }
 
 type EndpointsPostSBOMResolveOutput struct {
@@ -4183,6 +4365,7 @@ type EndpointsServerlessAssetDetailsView struct {
 	AwsStepFunction *EndpointsAWSStepFunctionDetailsView `json:"awsStepFunction,omitempty"`
 	AzureFunction *EndpointsAzureFunctionDetailsView `json:"azureFunction,omitempty"`
 	AzureLogicApps *EndpointsAzureLogicAppsDetailsView `json:"azureLogicApps,omitempty"`
+	CloudflareWorker *EndpointsCloudflareWorkerDetailsView `json:"cloudflareWorker,omitempty"`
 	GcpAppEngine *EndpointsGCPAppEngineDetailsView `json:"gcpAppEngine,omitempty"`
 	GcpCloudFunction *EndpointsGCPCloudFunctionDetailsView `json:"gcpCloudFunction,omitempty"`
 	GcpCloudRun *EndpointsGCPCloudRunDetailsView `json:"gcpCloudRun,omitempty"`
@@ -4191,6 +4374,7 @@ type EndpointsServerlessAssetDetailsView struct {
 
 type EndpointsServerlessAssetView struct {
 	AccountID *string `json:"accountId,omitempty"`
+	Architecture *ModelsWorkloadArchitecture `json:"architecture,omitempty"`
 	CodeSigningEnabled *bool `json:"codeSigningEnabled,omitempty"`
 	DeletedAtScanID *string `json:"deletedAtScanId,omitempty"`
 	ExternalID *string `json:"externalId,omitempty"`
@@ -4199,9 +4383,10 @@ type EndpointsServerlessAssetView struct {
 	Handler *string `json:"handler,omitempty"`
 	IamRoleArn *string `json:"iamRoleArn,omitempty"`
 	ID string `json:"id"`
+	InternetExposureUnknownReason *string `json:"internetExposureUnknownReason,omitempty"`
 	IsActive bool `json:"isActive"`
-	IsInternetReachable bool `json:"isInternetReachable"`
-	IsPublicFacing bool `json:"isPublicFacing"`
+	IsInternetReachable *bool `json:"isInternetReachable,omitempty"`
+	IsPublicFacing *bool `json:"isPublicFacing,omitempty"`
 	LastInvocationAt *string `json:"lastInvocationAt,omitempty"`
 	LastSeenAt string `json:"lastSeenAt"`
 	MemoryMb *int `json:"memoryMb,omitempty"`
@@ -4209,6 +4394,8 @@ type EndpointsServerlessAssetView struct {
 	Provider ModelsCloudProvider `json:"provider"`
 	Region *string `json:"region,omitempty"`
 	Runtime *string `json:"runtime,omitempty"`
+	RuntimeLanguage *ModelsWorkloadRuntimeLanguage `json:"runtimeLanguage,omitempty"`
+	RuntimeVersion *string `json:"runtimeVersion,omitempty"`
 	SourceScanID string `json:"sourceScanId"`
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
@@ -4218,6 +4405,20 @@ type EndpointsServerlessAssetView struct {
 	TriggerSources []string `json:"triggerSources,omitempty"`
 	UrlEnabled *bool `json:"urlEnabled,omitempty"`
 	VpcAttached *bool `json:"vpcAttached,omitempty"`
+}
+
+type EndpointsServerlessFactGroupBy string
+
+const (
+	EndpointsServerlessFactGroupByArchitecture EndpointsServerlessFactGroupBy = "architecture"
+	EndpointsServerlessFactGroupByRuntimelanguage EndpointsServerlessFactGroupBy = "runtimeLanguage"
+	EndpointsServerlessFactGroupByRuntimeversion EndpointsServerlessFactGroupBy = "runtimeVersion"
+)
+
+type EndpointsServerlessRuntimeGroupView struct {
+	Count int `json:"count"`
+	Runtime string `json:"runtime"`
+	SubType ModelsServerlessSubType `json:"subType"`
 }
 
 type EndpointsSetupAssessmentBlocker struct {
@@ -4425,9 +4626,10 @@ type EndpointsUnifiedAssetView struct {
 	FirstFoundScanID string `json:"firstFoundScanId"`
 	FirstSeenAt string `json:"firstSeenAt"`
 	ID string `json:"id"`
+	InternetExposureUnknownReason *string `json:"internetExposureUnknownReason,omitempty"`
 	IsActive bool `json:"isActive"`
-	IsInternetReachable bool `json:"isInternetReachable"`
-	IsPublicFacing bool `json:"isPublicFacing"`
+	IsInternetReachable *bool `json:"isInternetReachable,omitempty"`
+	IsPublicFacing *bool `json:"isPublicFacing,omitempty"`
 	LastSeenAt string `json:"lastSeenAt"`
 	Name string `json:"name"`
 	Provider ModelsCloudProvider `json:"provider"`
@@ -4494,6 +4696,22 @@ type EndpointsVaultSearchResult struct {
 }
 
 type EndpointsWheelDetailsView struct {
+}
+
+type FixturesDependency struct {
+	Disposition *string `json:"disposition,omitempty"`
+	Name *string `json:"name,omitempty"`
+	SubstituteRef *string `json:"substituteRef,omitempty"`
+}
+
+type FixturesIdentity struct {
+	CookieFile *string `json:"cookieFile,omitempty"`
+	ID *string `json:"id,omitempty"`
+	PrincipalField *string `json:"principalField,omitempty"`
+	PrincipalID *string `json:"principalId,omitempty"`
+	PrincipalPath *string `json:"principalPath,omitempty"`
+	Role *string `json:"role,omitempty"`
+	RolePath *string `json:"rolePath,omitempty"`
 }
 
 type GraphBuildArtifactRepositoryType string
@@ -5031,6 +5249,68 @@ type ModelsCDXTool struct {
 	Version string `json:"version"`
 }
 
+type ModelsCSPMCoverageAccount struct {
+	AccountID *string `json:"accountId,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	ExpectedRegions []string `json:"expectedRegions,omitempty"`
+	Regions []ModelsCSPMCoverageRegion `json:"regions,omitempty"`
+	ServiceSummaries []ModelsCSPMCoverageServiceSummary `json:"serviceSummaries,omitempty"`
+}
+
+type ModelsCSPMCoverageError struct {
+	Code *string `json:"code,omitempty"`
+	Retryable *bool `json:"retryable,omitempty"`
+}
+
+type ModelsCSPMCoverageManifest struct {
+	Authoritative *bool `json:"authoritative,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	GeneratedAt *string `json:"generatedAt,omitempty"`
+	GraphInputs *ModelsCSPMCoverageProvider `json:"graphInputs,omitempty"`
+	Providers []ModelsCSPMCoverageProvider `json:"providers,omitempty"`
+	ScanID *string `json:"scanId,omitempty"`
+	TenantID *string `json:"tenantId,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type ModelsCSPMCoverageOutcome string
+
+const (
+	ModelsCSPMCoverageOutcomeAttempted ModelsCSPMCoverageOutcome = "attempted"
+	ModelsCSPMCoverageOutcomeSuccess ModelsCSPMCoverageOutcome = "success"
+	ModelsCSPMCoverageOutcomeUnsupported ModelsCSPMCoverageOutcome = "unsupported"
+	ModelsCSPMCoverageOutcomeFailed ModelsCSPMCoverageOutcome = "failed"
+	ModelsCSPMCoverageOutcomePartial ModelsCSPMCoverageOutcome = "partial"
+)
+
+type ModelsCSPMCoverageProvider struct {
+	Accounts []ModelsCSPMCoverageAccount `json:"accounts,omitempty"`
+	CloudProvider *ModelsCloudProvider `json:"cloudProvider,omitempty"`
+	DiscoveredAccounts []string `json:"discoveredAccounts,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	RequestedAccounts []string `json:"requestedAccounts,omitempty"`
+}
+
+type ModelsCSPMCoverageRegion struct {
+	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	Region *string `json:"region,omitempty"`
+	Services []ModelsCSPMCoverageService `json:"services,omitempty"`
+}
+
+type ModelsCSPMCoverageService struct {
+	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	Notes []ModelsCSPMCoverageError `json:"notes,omitempty"`
+	Outcome *ModelsCSPMCoverageOutcome `json:"outcome,omitempty"`
+	ResourceCount *int `json:"resourceCount,omitempty"`
+	Service *string `json:"service,omitempty"`
+}
+
+type ModelsCSPMCoverageServiceSummary struct {
+	DeniedRegions []string `json:"deniedRegions,omitempty"`
+	Outcome *ModelsCSPMCoverageOutcome `json:"outcome,omitempty"`
+	Service *string `json:"service,omitempty"`
+}
+
 type ModelsCiCdSubType string
 
 const (
@@ -5166,6 +5446,7 @@ const (
 	ModelsDataPipelineSubTypeAzureBatch ModelsDataPipelineSubType = "AZURE_BATCH"
 	ModelsDataPipelineSubTypeGcpCloudBatch ModelsDataPipelineSubType = "GCP_CLOUD_BATCH"
 	ModelsDataPipelineSubTypeGcpWorkflows ModelsDataPipelineSubType = "GCP_WORKFLOWS"
+	ModelsDataPipelineSubTypeDatabricksJobTask ModelsDataPipelineSubType = "DATABRICKS_JOB_TASK"
 )
 
 type ModelsDatabaseSubType string
@@ -5250,6 +5531,14 @@ type ModelsDependencyWindow struct {
 	Version string `json:"version"`
 }
 
+type ModelsEKSNodeGroupsRead string
+
+const (
+	ModelsEKSNodeGroupsReadComplete ModelsEKSNodeGroupsRead = "complete"
+	ModelsEKSNodeGroupsReadPartial ModelsEKSNodeGroupsRead = "partial"
+	ModelsEKSNodeGroupsReadFailed ModelsEKSNodeGroupsRead = "failed"
+)
+
 type ModelsEndpointSourceType string
 
 const (
@@ -5323,6 +5612,7 @@ type ModelsExecutionRecipe struct {
 	Edits []ModelsExecutionRecipeFileEdit `json:"edits,omitempty"`
 	EnvNames []string `json:"envNames,omitempty"`
 	FailureCode *string `json:"failureCode,omitempty"`
+	FixtureVersion *string `json:"fixtureVersion,omitempty"`
 	ID string `json:"id"`
 	InputHash string `json:"inputHash"`
 	Kind string `json:"kind"`
@@ -5350,9 +5640,15 @@ type ModelsExecutionRecipe struct {
 }
 
 type ModelsExecutionRecipeCapability struct {
+	Executable *bool `json:"executable,omitempty"`
+	Freshness *string `json:"freshness,omitempty"`
+	PassingTests *bool `json:"passingTests,omitempty"`
+	Prerequisites []string `json:"prerequisites,omitempty"`
 	Reason *string `json:"reason,omitempty"`
+	StaleAt *string `json:"staleAt,omitempty"`
 	Status string `json:"status"`
 	TestOutcome *string `json:"testOutcome,omitempty"`
+	ValidatedAt *string `json:"validatedAt,omitempty"`
 }
 
 type ModelsExecutionRecipeComponent struct {
@@ -5404,9 +5700,11 @@ type ModelsExecutionRecipeResolution struct {
 type ModelsExecutionRecipeStep struct {
 	Background *bool `json:"background,omitempty"`
 	Command string `json:"command"`
+	Dependency *FixturesDependency `json:"dependency,omitempty"`
 	EnvNames []string `json:"envNames,omitempty"`
 	ExpectedExitCode *int `json:"expectedExitCode,omitempty"`
 	ID *string `json:"id,omitempty"`
+	Identity *FixturesIdentity `json:"identity,omitempty"`
 	Ordinal int `json:"ordinal"`
 	Phase string `json:"phase"`
 	ReadinessProven *bool `json:"readinessProven,omitempty"`
@@ -5452,6 +5750,27 @@ type ModelsGCPProjectDiscoverySnapshot struct {
 	IdentityKey string `json:"identityKey"`
 	ProjectIds []string `json:"projectIds,omitempty"`
 	ScanID string `json:"scanId"`
+}
+
+type ModelsGraphAccountCoverage struct {
+	AccountID *string `json:"accountId,omitempty"`
+	CollectedAt *string `json:"collectedAt,omitempty"`
+	Provider *ModelsCloudProvider `json:"provider,omitempty"`
+	ScanID *string `json:"scanId,omitempty"`
+	TenantID *string `json:"tenantId,omitempty"`
+	WrittenAt *string `json:"writtenAt,omitempty"`
+}
+
+type ModelsGraphCollectionCell struct {
+	Region *string `json:"region,omitempty"`
+	Service *string `json:"service,omitempty"`
+}
+
+type ModelsGraphCollectionCoverage struct {
+	AccountID *string `json:"accountId,omitempty"`
+	FreshCells []ModelsGraphCollectionCell `json:"freshCells,omitempty"`
+	Manifest *ModelsCSPMCoverageManifest `json:"manifest,omitempty"`
+	WrittenAt *string `json:"writtenAt,omitempty"`
 }
 
 type ModelsIdentitySubType string
@@ -6042,6 +6361,8 @@ type ModelsSBOMProvenance struct {
 }
 
 type ModelsSBOMRepository struct {
+	LatestCommit *string `json:"latestCommit,omitempty"`
+	LatestStoredAt *string `json:"latestStoredAt,omitempty"`
 	Projects []ModelsSBOMProject `json:"projects,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	RepositoryName *string `json:"repositoryName,omitempty"`
@@ -6133,6 +6454,7 @@ const (
 	ModelsServerlessSubTypeAzureFunction ModelsServerlessSubType = "AZURE_FUNCTION"
 	ModelsServerlessSubTypeAzureLogicApps ModelsServerlessSubType = "AZURE_LOGIC_APPS"
 	ModelsServerlessSubTypeGcpAppEngine ModelsServerlessSubType = "GCP_APP_ENGINE"
+	ModelsServerlessSubTypeCloudflareWorker ModelsServerlessSubType = "CLOUDFLARE_WORKER"
 )
 
 type ModelsSharedInfrastructureRef struct {
@@ -6157,6 +6479,48 @@ const (
 	ModelsStorageAndBackupSubTypeAzureDisk ModelsStorageAndBackupSubType = "AZURE_DISK"
 	ModelsStorageAndBackupSubTypeAzureFiles ModelsStorageAndBackupSubType = "AZURE_FILES"
 	ModelsStorageAndBackupSubTypeAzureStorageAccount ModelsStorageAndBackupSubType = "AZURE_STORAGE_ACCOUNT"
+)
+
+type ModelsWorkloadArchitecture string
+
+const (
+	ModelsWorkloadArchitectureAmd64 ModelsWorkloadArchitecture = "amd64"
+	ModelsWorkloadArchitectureArm64 ModelsWorkloadArchitecture = "arm64"
+	ModelsWorkloadArchitectureV386 ModelsWorkloadArchitecture = "386"
+	ModelsWorkloadArchitectureArm ModelsWorkloadArchitecture = "arm"
+	ModelsWorkloadArchitecturePpc64le ModelsWorkloadArchitecture = "ppc64le"
+	ModelsWorkloadArchitectureS390x ModelsWorkloadArchitecture = "s390x"
+)
+
+type ModelsWorkloadOSFamily string
+
+const (
+	ModelsWorkloadOSFamilyLinux ModelsWorkloadOSFamily = "linux"
+	ModelsWorkloadOSFamilyWindows ModelsWorkloadOSFamily = "windows"
+	ModelsWorkloadOSFamilyDarwin ModelsWorkloadOSFamily = "darwin"
+)
+
+type ModelsWorkloadOSSource string
+
+const (
+	ModelsWorkloadOSSourceSsm ModelsWorkloadOSSource = "ssm"
+	ModelsWorkloadOSSourceSsmStale ModelsWorkloadOSSource = "ssm_stale"
+	ModelsWorkloadOSSourceAmi ModelsWorkloadOSSource = "ami"
+	ModelsWorkloadOSSourceKubelet ModelsWorkloadOSSource = "kubelet"
+	ModelsWorkloadOSSourceNone ModelsWorkloadOSSource = "none"
+)
+
+type ModelsWorkloadRuntimeLanguage string
+
+const (
+	ModelsWorkloadRuntimeLanguageNode ModelsWorkloadRuntimeLanguage = "node"
+	ModelsWorkloadRuntimeLanguagePython ModelsWorkloadRuntimeLanguage = "python"
+	ModelsWorkloadRuntimeLanguageJava ModelsWorkloadRuntimeLanguage = "java"
+	ModelsWorkloadRuntimeLanguageDotnet ModelsWorkloadRuntimeLanguage = "dotnet"
+	ModelsWorkloadRuntimeLanguageRuby ModelsWorkloadRuntimeLanguage = "ruby"
+	ModelsWorkloadRuntimeLanguageGo ModelsWorkloadRuntimeLanguage = "go"
+	ModelsWorkloadRuntimeLanguagePhp ModelsWorkloadRuntimeLanguage = "php"
+	ModelsWorkloadRuntimeLanguagePowershell ModelsWorkloadRuntimeLanguage = "powershell"
 )
 
 type RepocontextAPISchema struct {
@@ -6255,6 +6619,7 @@ const (
 type RepocontextArtifactLink struct {
 	ArtifactID *string `json:"artifactId,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
+	DeployedCommit *string `json:"deployedCommit,omitempty"`
 	Description *string `json:"description,omitempty"`
 	EntrypointID *string `json:"entrypointId,omitempty"`
 	EvidencePaths []string `json:"evidencePaths,omitempty"`
@@ -7296,6 +7661,8 @@ const (
 type RepocontextProjectContextTestCoverage struct {
 	HasIntegrationTests *bool `json:"hasIntegrationTests,omitempty"`
 	HasTests *bool `json:"hasTests,omitempty"`
+	ObservedAt *string `json:"observedAt,omitempty"`
+	Partial *bool `json:"partial,omitempty"`
 	TestFileCount *int `json:"testFileCount,omitempty"`
 	TestFrameworks []string `json:"testFrameworks,omitempty"`
 }

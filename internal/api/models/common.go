@@ -451,6 +451,7 @@ const (
 	ModelsAutofixFailureReasonPrCreateFailed ModelsAutofixFailureReason = "PR_CREATE_FAILED"
 	ModelsAutofixFailureReasonNoVerifiedTarget ModelsAutofixFailureReason = "NO_VERIFIED_TARGET"
 	ModelsAutofixFailureReasonRegistryConnectionRequired ModelsAutofixFailureReason = "REGISTRY_CONNECTION_REQUIRED"
+	ModelsAutofixFailureReasonAlreadyFixedAtHead ModelsAutofixFailureReason = "ALREADY_FIXED_AT_HEAD"
 )
 
 type ModelsCandidate struct {
@@ -465,6 +466,8 @@ const (
 	ModelsCloudProviderAzure ModelsCloudProvider = "AZURE"
 	ModelsCloudProviderGcp ModelsCloudProvider = "GCP"
 	ModelsCloudProviderK8s ModelsCloudProvider = "K8S"
+	ModelsCloudProviderCloudflare ModelsCloudProvider = "CLOUDFLARE"
+	ModelsCloudProviderDatabricks ModelsCloudProvider = "DATABRICKS"
 	ModelsCloudProviderOther ModelsCloudProvider = "OTHER"
 )
 
@@ -723,6 +726,8 @@ const (
 	ModelsProviderIDAws ModelsProviderID = "AWS"
 	ModelsProviderIDAzurecloud ModelsProviderID = "AzureCloud"
 	ModelsProviderIDGcp ModelsProviderID = "GCP"
+	ModelsProviderIDCloudflare ModelsProviderID = "Cloudflare"
+	ModelsProviderIDDatabricks ModelsProviderID = "Databricks"
 	ModelsProviderIDAlibaba ModelsProviderID = "Alibaba"
 	ModelsProviderIDOracle ModelsProviderID = "Oracle"
 	ModelsProviderIDIbm ModelsProviderID = "IBM"
@@ -901,6 +906,9 @@ const (
 	ModelsScanStatusHumanFallback ModelsScanStatus = "human_fallback"
 	ModelsScanStatusAwaitingManual ModelsScanStatus = "awaiting_manual"
 	ModelsScanStatusSkipped ModelsScanStatus = "skipped"
+	ModelsScanStatusPausing ModelsScanStatus = "pausing"
+	ModelsScanStatusPaused ModelsScanStatus = "paused"
+	ModelsScanStatusResuming ModelsScanStatus = "resuming"
 )
 
 type ModelsSecretsValidationResult string
@@ -953,7 +961,6 @@ type ModelsTriage struct {
 	CustomerQuestions *ModelsCustomerQuestionSet `json:"customerQuestions,omitempty"`
 	Description *string `json:"description,omitempty"`
 	DescriptionSummary *string `json:"descriptionSummary,omitempty"`
-	DevDescription *string `json:"devDescription,omitempty"`
 	DismissalBasis *string `json:"dismissalBasis,omitempty"`
 	DismissalEvidence *string `json:"dismissalEvidence,omitempty"`
 	Evidence *GraphGraph `json:"evidence,omitempty"`
@@ -980,6 +987,7 @@ type ModelsTriage struct {
 	StopReason *ModelsTriageStopReason `json:"stopReason,omitempty"`
 	Thoughts *string `json:"thoughts,omitempty"`
 	Title *string `json:"title,omitempty"`
+	ValidationFeedback *ModelsTriageValidationFeedback `json:"validationFeedback,omitempty"`
 	VerdictHoldReason *string `json:"verdictHoldReason,omitempty"`
 	Version *int `json:"version,omitempty"`
 }

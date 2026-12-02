@@ -37,7 +37,8 @@ var privateRoutes = map[string]string{
 }
 
 // specRoutes maps each spec path, with its parameters written as {}, to the
-// methods the spec lists for it.
+// methods the spec lists for it. Paths that differ only in parameter names
+// share one entry.
 type specRoutes map[string]map[string]bool
 
 func loadSpecRoutes(t *testing.T) specRoutes {
@@ -53,11 +54,13 @@ func loadSpecRoutes(t *testing.T) specRoutes {
 
 	routes := specRoutes{}
 	for path, operations := range spec.Paths {
-		methods := map[string]bool{}
-		for method := range operations {
-			methods[strings.ToUpper(method)] = true
+		key := specParam.ReplaceAllString(path, "{}")
+		if routes[key] == nil {
+			routes[key] = map[string]bool{}
 		}
-		routes[specParam.ReplaceAllString(path, "{}")] = methods
+		for method := range operations {
+			routes[key][strings.ToUpper(method)] = true
+		}
 	}
 	return routes
 }
@@ -249,6 +252,35 @@ func TestPrivateRoutesAreStillCalledAndStillPrivate(t *testing.T) {
 		require.True(t, called[path], "%s is no longer called; drop it from privateRoutes", path)
 		require.False(t, spec.has("", path), "%s is now in the spec; drop it from privateRoutes", path)
 	}
+}
+
+const surfaceFile = "../../spec/command-surface.tsv"
+
+// TestCommandSurfaceRoutesAreInTheSpec checks that every command in the
+// committed surface calls a route the vendored spec lists. A spec update that
+// drops a route must also drop or record each command that calls it.
+func TestCommandSurfaceRoutesAreInTheSpec(t *testing.T) {
+	spec := loadSpecRoutes(t)
+	data, err := os.ReadFile(surfaceFile)
+	require.NoError(t, err)
+
+	var missing []string
+	checked := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 3 || fields[2] == "" {
+			continue
+		}
+		method, path, ok := strings.Cut(fields[2], " ")
+		require.True(t, ok, "route %q has no method", fields[2])
+
+		checked++
+		if !spec.has(method, specParam.ReplaceAllString(path, "{}")) {
+			missing = append(missing, fields[0]+": "+fields[2])
+		}
+	}
+	require.NotZero(t, checked, "found no routes in %s, so the scan is broken", surfaceFile)
+	require.Empty(t, missing, "commands call routes that the spec does not list; record each removal in internal/commands/surface_decisions.go and run make command-surface")
 }
 
 // TestSpecContractCatchesAStalePath runs the check on the code that called

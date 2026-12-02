@@ -80,6 +80,10 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.NextToken = &x
 				}
+				if v, _ := cmd.Flags().GetString("repository-id"); v != "" {
+					x := string(v)
+					in.RepositoryID = &x
+				}
 				if v, _ := cmd.Flags().GetString("secret-type"); v != "" {
 					x := string(v)
 					in.SecretType = &x
@@ -113,6 +117,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("is-resolved", "", "")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("repository-id", "", "if set, only findings for this repository are returned")
 		cmd.Flags().String("secret-type", "", "")
 		cmd.Flags().String("sort", "", "")
 		cmd.Flags().String("sort-by", "", "")
@@ -1031,6 +1036,10 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.NextToken = &x
 				}
+				if v, _ := cmd.Flags().GetString("repository-id"); v != "" {
+					x := string(v)
+					in.RepositoryID = &x
+				}
 				if v, _ := cmd.Flags().GetString("secret-type"); v != "" {
 					x := string(v)
 					in.SecretType = &x
@@ -1064,6 +1073,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("is-resolved", "", "")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("repository-id", "", "if set, only findings for this repository are returned")
 		cmd.Flags().String("secret-type", "", "")
 		cmd.Flags().String("sort", "", "")
 		cmd.Flags().String("sort-by", "", "")
@@ -1288,6 +1298,10 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.NextToken = &x
 				}
+				if v, _ := cmd.Flags().GetString("repository-id"); v != "" {
+					x := string(v)
+					in.RepositoryID = &x
+				}
 				if v, _ := cmd.Flags().GetString("secret-type"); v != "" {
 					x := string(v)
 					in.SecretType = &x
@@ -1321,6 +1335,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("is-resolved", "", "")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("repository-id", "", "if set, only findings for this repository are returned")
 		cmd.Flags().String("secret-type", "", "")
 		cmd.Flags().String("sort", "", "")
 		cmd.Flags().String("sort-by", "", "")

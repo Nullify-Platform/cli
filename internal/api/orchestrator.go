@@ -178,6 +178,7 @@ func (c *Client) CreateOrchestratorAutofixIteratePr(ctx context.Context, in Crea
 
 // ListOrchestratorCheckrunsInput is the input for ListOrchestratorCheckruns — Get Check Runs.
 type ListOrchestratorCheckrunsInput struct {
+	AzurePullRequestOffset *int `url:"azurePullRequestOffset,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	IncludeDefaultBranch *bool `url:"includeDefaultBranch,omitempty" json:"-"`
 	MaxRepositories *int `url:"maxRepositories,omitempty" json:"-"`
@@ -204,6 +205,9 @@ func (c *Client) ListOrchestratorCheckruns(ctx context.Context, in ListOrchestra
 	}
 	if in.MaxRepositories != nil {
 		query.Set("maxRepositories", strconv.Itoa(int(*in.MaxRepositories)))
+	}
+	if in.AzurePullRequestOffset != nil {
+		query.Set("azurePullRequestOffset", strconv.Itoa(int(*in.AzurePullRequestOffset)))
 	}
 	for _, v := range in.RepositoryID {
 		query.Add("repositoryId", string(v))
@@ -826,6 +830,195 @@ func (c *Client) ListOrchestratorOnboardingStatus(ctx context.Context, in ListOr
 		return nil, err
 	}
 	var out models.EndpointsGetOnboardingStatusOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorOnboardingTeamCoverageInput is the input for CreateOrchestratorOnboardingTeamCoverage — Get Selected Onboarding Team Coverage.
+type CreateOrchestratorOnboardingTeamCoverageInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	models.RequestScope
+}
+
+// CreateOrchestratorOnboardingTeamCoverage - Get Selected Onboarding Team Coverage
+// POST /orchestrator/onboarding/team-coverage
+func (c *Client) CreateOrchestratorOnboardingTeamCoverage(ctx context.Context, in CreateOrchestratorOnboardingTeamCoverageInput) (*models.EndpointsOnboardingTeamCoverageOutput, error) {
+	path := "/orchestrator/onboarding/team-coverage"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		RepositoryIds []string `json:"repositoryIds,omitempty"`
+	}{
+		RepositoryIds: in.RepositoryIds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsOnboardingTeamCoverageOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListOrchestratorPullRequestExemptionsInput is the input for ListOrchestratorPullRequestExemptions — List Pull Request Exemptions.
+type ListOrchestratorPullRequestExemptionsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListOrchestratorPullRequestExemptions - List Pull Request Exemptions
+// GET /orchestrator/pull-request-exemptions
+func (c *Client) ListOrchestratorPullRequestExemptions(ctx context.Context, in ListOrchestratorPullRequestExemptionsInput) (*models.EndpointsListPullRequestExemptionsOutput, error) {
+	path := "/orchestrator/pull-request-exemptions"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListPullRequestExemptionsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberExemptInput is the input for CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberExempt — Exempt Pull Request.
+type CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberExemptInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	Number int `path:"number" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	HeadSha string `json:"headSha"`
+	Reason string `json:"reason"`
+	models.RequestScope
+}
+
+// CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberExempt - Exempt Pull Request
+// POST /orchestrator/repositories/{repositoryId}/pull-requests/{number}/exempt
+func (c *Client) CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberExempt(ctx context.Context, in CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberExemptInput) (*models.EndpointsExemptPullRequestOutput, error) {
+	path := "/orchestrator/repositories/{repositoryId}/pull-requests/{number}/exempt"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+	path = strings.Replace(path, "{number}", url.PathEscape(strconv.Itoa(in.Number)), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		HeadSha string `json:"headSha"`
+		Reason string `json:"reason"`
+	}{
+		HeadSha: in.HeadSha,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsExemptPullRequestOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberRemoveExemptionInput is the input for CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberRemoveExemption — Remove Pull Request Exemption.
+type CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberRemoveExemptionInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	Number int `path:"number" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExemptionID string `json:"exemptionId"`
+	Reason string `json:"reason"`
+	models.RequestScope
+}
+
+// CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberRemoveExemption - Remove Pull Request Exemption
+// POST /orchestrator/repositories/{repositoryId}/pull-requests/{number}/remove-exemption
+func (c *Client) CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberRemoveExemption(ctx context.Context, in CreateOrchestratorRepositoriesRepositoryIdPullRequestsNumberRemoveExemptionInput) (*models.EndpointsRemovePullRequestExemptionOutput, error) {
+	path := "/orchestrator/repositories/{repositoryId}/pull-requests/{number}/remove-exemption"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+	path = strings.Replace(path, "{number}", url.PathEscape(strconv.Itoa(in.Number)), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ExemptionID string `json:"exemptionId"`
+		Reason string `json:"reason"`
+	}{
+		ExemptionID: in.ExemptionID,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsRemovePullRequestExemptionOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

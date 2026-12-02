@@ -559,7 +559,6 @@ type PatchSastFindingsFindingIdInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	PriorityOverride *models.ModelsPriorityLabel `json:"priorityOverride,omitempty"`
-	SeverityOverride *models.ModelsSeverity `json:"severityOverride,omitempty"`
 	models.RequestScope
 }
 
@@ -588,10 +587,8 @@ func (c *Client) PatchSastFindingsFindingId(ctx context.Context, in PatchSastFin
 
 	bodyBytes, err := json.Marshal(struct {
 		PriorityOverride *models.ModelsPriorityLabel `json:"priorityOverride,omitempty"`
-		SeverityOverride *models.ModelsSeverity `json:"severityOverride,omitempty"`
 	}{
 		PriorityOverride: in.PriorityOverride,
-		SeverityOverride: in.SeverityOverride,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)

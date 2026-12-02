@@ -2213,6 +2213,7 @@ type CreateDastCredentialsCredentialIdSessionLeaseInput struct {
 	Purpose string `json:"purpose"`
 	RunAttempt *string `json:"runAttempt,omitempty"`
 	ScanID *string `json:"scanId,omitempty"`
+	SessionLayout *int `json:"sessionLayout,omitempty"`
 	Target *string `json:"target,omitempty"`
 	models.RequestScope
 }
@@ -2242,12 +2243,14 @@ func (c *Client) CreateDastCredentialsCredentialIdSessionLease(ctx context.Conte
 		Purpose string `json:"purpose"`
 		RunAttempt *string `json:"runAttempt,omitempty"`
 		ScanID *string `json:"scanId,omitempty"`
+		SessionLayout *int `json:"sessionLayout,omitempty"`
 		Target *string `json:"target,omitempty"`
 	}{
 		EndedGeneration: in.EndedGeneration,
 		Purpose: in.Purpose,
 		RunAttempt: in.RunAttempt,
 		ScanID: in.ScanID,
+		SessionLayout: in.SessionLayout,
 		Target: in.Target,
 	})
 	if err != nil {
@@ -2933,6 +2936,42 @@ func (c *Client) GetDastExploitValidationRunsRunId(ctx context.Context, in GetDa
 	return &out, nil
 }
 
+// ListDastPentestAccessPolicyWarningInput is the input for ListDastPentestAccessPolicyWarning — Create Interactor [].
+type ListDastPentestAccessPolicyWarningInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListDastPentestAccessPolicyWarning - Create Interactor []
+// GET /dast/pentest/access-policy-warning
+func (c *Client) ListDastPentestAccessPolicyWarning(ctx context.Context, in ListDastPentestAccessPolicyWarningInput) (*models.EndpointsGetAccessPolicyWarningOutput, error) {
+	path := "/dast/pentest/access-policy-warning"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetAccessPolicyWarningOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListDastPentestApplicationsInput is the input for ListDastPentestApplications — Get Pentest App Configs.
 type ListDastPentestApplicationsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -3198,6 +3237,139 @@ func (c *Client) UpdateDastPentestApplicationsApplicationId(ctx context.Context,
 		return nil, err
 	}
 	var out models.EndpointsPutPentestAppConfigOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// DeleteDastPentestApplicationsApplicationIdAccessPolicyInput is the input for DeleteDastPentestApplicationsApplicationIdAccessPolicy — Create Interactor [].
+type DeleteDastPentestApplicationsApplicationIdAccessPolicyInput struct {
+	ApplicationID string `path:"applicationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Reason *string `url:"reason,omitempty" json:"-"`
+	Revision *string `url:"revision,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteDastPentestApplicationsApplicationIdAccessPolicy - Create Interactor []
+// DELETE /dast/pentest/applications/{applicationId}/access-policy
+func (c *Client) DeleteDastPentestApplicationsApplicationIdAccessPolicy(ctx context.Context, in DeleteDastPentestApplicationsApplicationIdAccessPolicyInput) ([]byte, error) {
+	path := "/dast/pentest/applications/{applicationId}/access-policy"
+	path = strings.Replace(path, "{applicationId}", url.PathEscape(in.ApplicationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Revision != nil {
+		query.Set("revision", string(*in.Revision))
+	}
+	if in.Reason != nil {
+		query.Set("reason", string(*in.Reason))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	return data, err
+}
+
+// ListDastPentestApplicationsApplicationIdAccessPolicyInput is the input for ListDastPentestApplicationsApplicationIdAccessPolicy — Create Interactor [].
+type ListDastPentestApplicationsApplicationIdAccessPolicyInput struct {
+	ApplicationID string `path:"applicationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListDastPentestApplicationsApplicationIdAccessPolicy - Create Interactor []
+// GET /dast/pentest/applications/{applicationId}/access-policy
+func (c *Client) ListDastPentestApplicationsApplicationIdAccessPolicy(ctx context.Context, in ListDastPentestApplicationsApplicationIdAccessPolicyInput) (*models.EndpointsGetAccessPolicyOutput, error) {
+	path := "/dast/pentest/applications/{applicationId}/access-policy"
+	path = strings.Replace(path, "{applicationId}", url.PathEscape(in.ApplicationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetAccessPolicyOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateDastPentestApplicationsApplicationIdAccessPolicyInput is the input for UpdateDastPentestApplicationsApplicationIdAccessPolicy — Create Interactor [].
+type UpdateDastPentestApplicationsApplicationIdAccessPolicyInput struct {
+	ApplicationID string `path:"applicationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Policy models.ModelsDASTAccessPolicy `json:"policy"`
+	Reason *string `json:"reason,omitempty"`
+	Revision *string `json:"revision,omitempty"`
+	WarningVersion *string `json:"warningVersion,omitempty"`
+	models.RequestScope
+}
+
+// UpdateDastPentestApplicationsApplicationIdAccessPolicy - Create Interactor []
+// PUT /dast/pentest/applications/{applicationId}/access-policy
+func (c *Client) UpdateDastPentestApplicationsApplicationIdAccessPolicy(ctx context.Context, in UpdateDastPentestApplicationsApplicationIdAccessPolicyInput) (*models.EndpointsPutAccessPolicyOutput, error) {
+	path := "/dast/pentest/applications/{applicationId}/access-policy"
+	path = strings.Replace(path, "{applicationId}", url.PathEscape(in.ApplicationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Policy models.ModelsDASTAccessPolicy `json:"policy"`
+		Reason *string `json:"reason,omitempty"`
+		Revision *string `json:"revision,omitempty"`
+		WarningVersion *string `json:"warningVersion,omitempty"`
+	}{
+		Policy: in.Policy,
+		Reason: in.Reason,
+		Revision: in.Revision,
+		WarningVersion: in.WarningVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPutAccessPolicyOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

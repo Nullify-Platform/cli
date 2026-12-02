@@ -630,6 +630,59 @@ func (c *Client) ListCspmFindingsFindingIdAutofixStatus(ctx context.Context, in 
 	return &out, nil
 }
 
+// ListCspmFindingsFindingIdInstancesInput is the input for ListCspmFindingsFindingIdInstances — Get CSPM Finding Instances.
+type ListCspmFindingsFindingIdInstancesInput struct {
+	FindingID string `path:"findingId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	IncludeLeft *bool `url:"includeLeft,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Offset *int `url:"offset,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// SetFindingID sets the finding that the request targets.
+func (in *ListCspmFindingsFindingIdInstancesInput) SetFindingID(id string) { in.FindingID = id }
+
+// ListCspmFindingsFindingIdInstances - Get CSPM Finding Instances
+// GET /cspm/findings/{findingId}/instances
+func (c *Client) ListCspmFindingsFindingIdInstances(ctx context.Context, in ListCspmFindingsFindingIdInstancesInput) (*models.EndpointsGetCSPMFindingInstancesOutput, error) {
+	path := "/cspm/findings/{findingId}/instances"
+	path = strings.Replace(path, "{findingId}", url.PathEscape(in.FindingID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.IncludeLeft != nil {
+		query.Set("includeLeft", strconv.FormatBool(*in.IncludeLeft))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetCSPMFindingInstancesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateCspmFindingsFindingIdMarkFalsePositiveInput is the input for CreateCspmFindingsFindingIdMarkFalsePositive — Mark CSPM Finding as False Positive.
 type CreateCspmFindingsFindingIdMarkFalsePositiveInput struct {
 	FindingID string `path:"findingId" json:"-"`

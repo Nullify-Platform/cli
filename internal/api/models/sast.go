@@ -89,7 +89,6 @@ type EndpointsGetSASTRepositoryOutput struct {
 
 type EndpointsPatchSASTFindingInput struct {
 	PriorityOverride *ModelsPriorityLabel `json:"priorityOverride,omitempty"`
-	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
 }
 
 type EndpointsPatchSASTFindingOutput struct {
@@ -227,6 +226,7 @@ type ModelsSASTFinding struct {
 	AllowlistReason *string `json:"allowlistReason,omitempty"`
 	AllowlistState *ModelsAllowlistState `json:"allowlistState,omitempty"`
 	AllowlistType *ModelsAllowlistType `json:"allowlistType,omitempty"`
+	AssessmentComplete *bool `json:"assessmentComplete,omitempty"`
 	AutoFixCurrentActivity *string `json:"autoFixCurrentActivity,omitempty"`
 	AutoFixDurationMs *int `json:"autoFixDurationMs,omitempty"`
 	AutoFixEndTime *string `json:"autoFixEndTime,omitempty"`
@@ -253,7 +253,6 @@ type ModelsSASTFinding struct {
 	CweIds []int `json:"cweIds,omitempty"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
-	DevDescription *string `json:"devDescription,omitempty"`
 	EndLine *int `json:"endLine,omitempty"`
 	EndLines []int `json:"endLines,omitempty"`
 	Entrypoint *string `json:"entrypoint,omitempty"`
@@ -381,6 +380,8 @@ type ModelsSASTFindingPreview struct {
 	RuleURL string `json:"ruleUrl"`
 	RuleUrls []string `json:"ruleUrls,omitempty"`
 	Severity ModelsSeverity `json:"severity"`
+	SeverityLabel *ModelsSeverity `json:"severityLabel,omitempty"`
+	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
 	StartLine int `json:"startLine"`
 	StartLines []int `json:"startLines,omitempty"`
 	TenantID string `json:"tenantId"`
