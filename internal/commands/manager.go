@@ -3292,6 +3292,42 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "list-health",
+			Short: "Get Manager messaging health",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListManagerMessagingHealthInput{}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListManagerMessagingHealth(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /manager/messaging/health")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "list-metrics",
 			Short: "Get Metrics",
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -3328,74 +3364,6 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "GET /manager/metrics")
 		cmd.Flags().String("as-of", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		serviceCmd.AddCommand(cmd)
-	}
-
-	{
-		cmd := &cobra.Command{
-			Use:   "create-wizard-progress",
-			Short: "Onboarding Wizard Progress",
-			Long: "Request body (JSON) fields: detail (string), step (object, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
-			RunE: func(cmd *cobra.Command, args []string) error {
-				client, err := getClient(cmd.Context())
-				if err != nil {
-					cmd.SilenceUsage = true
-					return err
-				}
-				in := api.CreateManagerOnboardingWizardProgressInput{}
-				dataFlag, _ := cmd.Flags().GetString("data")
-				dataFile, _ := cmd.Flags().GetString("data-file")
-				switch {
-				case dataFlag != "":
-					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
-						return fmt.Errorf("decode --data: %w", err)
-					}
-				case dataFile == "-":
-					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
-						return fmt.Errorf("decode --data-file stdin: %w", err)
-					}
-				case dataFile != "":
-					f, err := os.Open(dataFile)
-					if err != nil {
-						return fmt.Errorf("open --data-file: %w", err)
-					}
-					dec := json.NewDecoder(f)
-					decErr := dec.Decode(&in)
-					f.Close()
-					if decErr != nil {
-						return fmt.Errorf("decode --data-file: %w", decErr)
-					}
-				default:
-					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
-						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
-							return fmt.Errorf("decode body from stdin: %w", err)
-						}
-					}
-				}
-				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
-					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
-						return fmt.Errorf("githubInstallationId"+": %w", err)
-					} else {
-						x := n
-						in.GithubInstallationID = &x
-					}
-				}
-				out, err := client.CreateManagerOnboardingWizardProgress(cmd.Context(), in)
-				if err != nil {
-					return err
-				}
-				data, err := json.Marshal(out)
-				if err != nil {
-					return err
-				}
-				return output.Print(cmd, data)
-			},
-		}
-		preserveRuntimeUsage(cmd)
-		setRoute(cmd, "POST /manager/onboarding/wizard-progress")
-		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("data", "", "Request body as a raw JSON string")
-		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -3498,7 +3466,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "patch-program",
 			Short: "State Security Program",
-			Long: "Request body (JSON) fields: announceWindowDays (integer, required), autonomy (string, required), capacityPerWeek (integer), defaultCampaignDays (integer, required), maxConcurrentCampaigns (integer, required), minCoveragePerGoal (integer, required), reviewCadenceDays (integer, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: announceWindowDays (integer, required), autonomy (string, required), capacityPerWeek (integer), capacityPointsPerWeek (integer), defaultCampaignDays (integer, required), maxConcurrentCampaigns (integer, required), minCoveragePerGoal (integer, required), reviewCadenceDays (integer, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -4191,6 +4159,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
+				if v, _ := cmd.Flags().GetString("has-limits"); v != "" {
+					b := v == "true"
+					in.HasLimits = &b
+				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
 						return fmt.Errorf("limit"+": %w", err)
@@ -4252,16 +4224,17 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /manager/threat-investigations")
-		cmd.Flags().String("affected-only", "", "Only investigations with at least one affected repository")
+		cmd.Flags().String("affected-only", "", "Only investigations with at least one affected repository or cloud workload")
 		cmd.Flags().String("ecosystem", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("has-limits", "", "Only investigations with a standing limit: something no scan can see, such as packages installed on hosts")
 		cmd.Flags().String("limit", "", "Maximum number of investigations to return; overrides pageSize when set")
 		cmd.Flags().String("offset", "", "Number of investigations to skip; overrides page when set")
 		cmd.Flags().String("page", "", "")
 		cmd.Flags().String("page-size", "", "")
 		cmd.Flags().String("search", "", "Case-insensitive title, CVE, package or ecosystem substring")
 		cmd.Flags().String("severity", "", "")
-		cmd.Flags().String("sort", "", "recent (default) or affected: most affected repositories first")
+		cmd.Flags().String("sort", "", "recent (default) or affected: affected investigations first, most affected repositories first, then possibly affected ones")
 		cmd.Flags().String("status", "", "Case-insensitive status: PENDING, INVESTIGATING, INVESTIGATED, REMEDIATING, RESOLVED, FAILED, NEEDS_REINVESTIGATION or WITHDRAWN")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -4839,7 +4812,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("q", "", "Case-insensitive search over threat title, CVE/GHSA/MAL identifiers and affected package names")
 		cmd.Flags().String("severity", "", "")
 		cmd.Flags().String("sort", "", "published (default) lists the newest advisory publication first; researched the newest research")
-		cmd.Flags().String("verdict", "", "affected keeps threats your assessment found affecting a repository")
+		cmd.Flags().String("verdict", "", "affected keeps threats your assessment found affecting a repository or cloud workload; possibly_affected keeps threats it found possibly affecting one, with none affected")
 		serviceCmd.AddCommand(cmd)
 	}
 

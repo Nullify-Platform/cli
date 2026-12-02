@@ -27,7 +27,6 @@ type EndpointsGetSecretsFindingEventsOutput struct {
 
 type EndpointsGetSecretsFindingOutput struct {
 	Finding ModelsSecretsCredentialsFinding `json:"finding"`
-	PresignedURL *string `json:"presignedUrl,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -58,7 +57,6 @@ type EndpointsGetSecretsFindingsOutput struct {
 
 type EndpointsGetSecretsSensitiveDataFindingOutput struct {
 	Finding ModelsSecretsSensitiveDataFinding `json:"finding"`
-	PresignedURL *string `json:"presignedUrl,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -201,6 +199,40 @@ type EndpointsPostUnallowlistSecretsSensitiveDataFindingInput struct {
 	UnallowlistType *ModelsAllowlistType `json:"unallowlistType,omitempty"`
 }
 
+type ModelsFindingLifecycleReason string
+
+const (
+	ModelsFindingLifecycleReasonCredentialExposure ModelsFindingLifecycleReason = "credential_exposure"
+	ModelsFindingLifecycleReasonCredentialRotation ModelsFindingLifecycleReason = "credential_rotation"
+	ModelsFindingLifecycleReasonCredentialRotatedOrRevoked ModelsFindingLifecycleReason = "credential_rotated_or_revoked"
+	ModelsFindingLifecycleReasonRemediationRequired ModelsFindingLifecycleReason = "remediation_required"
+	ModelsFindingLifecycleReasonFixed ModelsFindingLifecycleReason = "fixed"
+	ModelsFindingLifecycleReasonSuperseded ModelsFindingLifecycleReason = "superseded"
+	ModelsFindingLifecycleReasonLegacyResolved ModelsFindingLifecycleReason = "legacy_resolved"
+	ModelsFindingLifecycleReasonArchived ModelsFindingLifecycleReason = "archived"
+	ModelsFindingLifecycleReasonAllowlisted ModelsFindingLifecycleReason = "allowlisted"
+	ModelsFindingLifecycleReasonFalsePositive ModelsFindingLifecycleReason = "false_positive"
+	ModelsFindingLifecycleReasonDuplicate ModelsFindingLifecycleReason = "duplicate"
+)
+
+type ModelsFindingLifecycleState string
+
+const (
+	ModelsFindingLifecycleStateOpen ModelsFindingLifecycleState = "open"
+	ModelsFindingLifecycleStateAwaitingConfirmation ModelsFindingLifecycleState = "awaiting_confirmation"
+	ModelsFindingLifecycleStateResolved ModelsFindingLifecycleState = "resolved"
+	ModelsFindingLifecycleStateDismissed ModelsFindingLifecycleState = "dismissed"
+)
+
+type ModelsFindingRequiredAction string
+
+const (
+	ModelsFindingRequiredActionNone ModelsFindingRequiredAction = "none"
+	ModelsFindingRequiredActionRemediate ModelsFindingRequiredAction = "remediate"
+	ModelsFindingRequiredActionRemoveCredential ModelsFindingRequiredAction = "remove_credential"
+	ModelsFindingRequiredActionConfirmRotation ModelsFindingRequiredAction = "confirm_rotation"
+)
+
 type ModelsSecretsCredentialsFinding struct {
 	AiTitle *string `json:"aiTitle,omitempty"`
 	AllowlistReason *string `json:"allowlistReason,omitempty"`
@@ -215,7 +247,6 @@ type ModelsSecretsCredentialsFinding struct {
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	DeletedTraceID *string `json:"deletedTraceId,omitempty"`
 	Description *string `json:"description,omitempty"`
-	DevDescription *string `json:"devDescription,omitempty"`
 	EndColumn int `json:"endColumn"`
 	EndLine int `json:"endLine"`
 	Entropy float64 `json:"entropy"`
@@ -235,7 +266,13 @@ type ModelsSecretsCredentialsFinding struct {
 	IsDeleted bool `json:"isDeleted"`
 	IsDuplicate *bool `json:"isDuplicate,omitempty"`
 	IsFalsePositive *bool `json:"isFalsePositive,omitempty"`
+	IsFixed *bool `json:"isFixed,omitempty"`
 	IsResolved bool `json:"isResolved"`
+	LifecycleChangedAt *string `json:"lifecycleChangedAt,omitempty"`
+	LifecycleContractVersion *int `json:"lifecycleContractVersion,omitempty"`
+	LifecycleReason *ModelsFindingLifecycleReason `json:"lifecycleReason,omitempty"`
+	LifecycleRevision *int `json:"lifecycleRevision,omitempty"`
+	LifecycleState *ModelsFindingLifecycleState `json:"lifecycleState,omitempty"`
 	Match string `json:"match"`
 	Owner string `json:"owner"`
 	OwnerType string `json:"ownerType"`
@@ -250,6 +287,7 @@ type ModelsSecretsCredentialsFinding struct {
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
 	RepositoryName string `json:"repositoryName"`
+	RequiredAction *ModelsFindingRequiredAction `json:"requiredAction,omitempty"`
 	ResolvedAt *string `json:"resolvedAt,omitempty"`
 	RuleID string `json:"ruleId"`
 	ScannedCommitSha *string `json:"scannedCommitSha,omitempty"`
@@ -301,7 +339,14 @@ type ModelsSecretsCredentialsFindingPreview struct {
 	IsAllowlisted bool `json:"isAllowlisted"`
 	IsArchived bool `json:"isArchived"`
 	IsDefaultBranch bool `json:"isDefaultBranch"`
+	IsDuplicate *bool `json:"isDuplicate,omitempty"`
 	IsFalsePositive bool `json:"isFalsePositive"`
+	IsFixed *bool `json:"isFixed,omitempty"`
+	LifecycleChangedAt *string `json:"lifecycleChangedAt,omitempty"`
+	LifecycleContractVersion *int `json:"lifecycleContractVersion,omitempty"`
+	LifecycleReason *ModelsFindingLifecycleReason `json:"lifecycleReason,omitempty"`
+	LifecycleRevision *int `json:"lifecycleRevision,omitempty"`
+	LifecycleState *ModelsFindingLifecycleState `json:"lifecycleState,omitempty"`
 	Match string `json:"match"`
 	Owner string `json:"owner"`
 	OwnerType string `json:"ownerType"`
@@ -314,6 +359,7 @@ type ModelsSecretsCredentialsFindingPreview struct {
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
 	RepositoryName string `json:"repositoryName"`
+	RequiredAction *ModelsFindingRequiredAction `json:"requiredAction,omitempty"`
 	RuleID string `json:"ruleId"`
 	Scopes []string `json:"scopes,omitempty"`
 	SecretHash string `json:"secretHash"`
@@ -410,6 +456,7 @@ type ModelsSecretsSensitiveDataFinding struct {
 	IsDeleted bool `json:"isDeleted"`
 	IsDuplicate bool `json:"isDuplicate"`
 	IsFalsePositive bool `json:"isFalsePositive"`
+	IsFixed *bool `json:"isFixed,omitempty"`
 	IsResolved bool `json:"isResolved"`
 	IsTriaged *bool `json:"isTriaged,omitempty"`
 	Owner string `json:"owner"`
@@ -457,6 +504,7 @@ type ModelsSecretsSensitiveDataFindingPreview struct {
 	IsArchived bool `json:"isArchived"`
 	IsDefaultBranch bool `json:"isDefaultBranch"`
 	IsFalsePositive bool `json:"isFalsePositive"`
+	IsFixed *bool `json:"isFixed,omitempty"`
 	IsResolved bool `json:"isResolved"`
 	Match string `json:"match"`
 	Owner string `json:"owner"`

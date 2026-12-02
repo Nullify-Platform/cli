@@ -271,6 +271,7 @@ type EndpointsExploitValidationConsentOutput struct {
 	AcceptedByKind *string `json:"acceptedByKind,omitempty"`
 	AcceptedByName *string `json:"acceptedByName,omitempty"`
 	AcceptedWarningVersion *string `json:"acceptedWarningVersion,omitempty"`
+	AgentWritesForNewRuns bool `json:"agentWritesForNewRuns"`
 	BlockedReason *string `json:"blockedReason,omitempty"`
 	CanAccept bool `json:"canAccept"`
 	Classification string `json:"classification"`
@@ -303,6 +304,21 @@ type EndpointsExploitValidationRunAttempt struct {
 	WebServiceID *string `json:"webServiceId,omitempty"`
 }
 
+type EndpointsGetAccessPolicyOutput struct {
+	Acknowledged bool `json:"acknowledged"`
+	NeedsReconfirm bool `json:"needsReconfirm"`
+	Policy *ModelsDASTAccessPolicy `json:"policy,omitempty"`
+	Revision string `json:"revision"`
+	SetAt *string `json:"setAt,omitempty"`
+	SetBy *string `json:"setBy,omitempty"`
+	WarningVersion *string `json:"warningVersion,omitempty"`
+}
+
+type EndpointsGetAccessPolicyWarningOutput struct {
+	Text string `json:"text"`
+	Version string `json:"version"`
+}
+
 type EndpointsGetAuthMatrixHypothesesOutput struct {
 	Hypotheses []ModelsPentestAuthMatrixHypothesis `json:"hypotheses,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -321,6 +337,7 @@ type EndpointsGetBugHuntFindingOutput struct {
 }
 
 type EndpointsGetBugHuntFindingTriageOutput struct {
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
 	Triage *ModelsTriage `json:"triage,omitempty"`
 	VulnManagementFrameworks *FrameworksVulnManagementFrameworks `json:"vulnManagementFrameworks,omitempty"`
 }
@@ -937,6 +954,7 @@ type EndpointsPostDASTCredentialSessionLeaseInput struct {
 	Purpose string `json:"purpose"`
 	RunAttempt *string `json:"runAttempt,omitempty"`
 	ScanID *string `json:"scanId,omitempty"`
+	SessionLayout *int `json:"sessionLayout,omitempty"`
 	Target *string `json:"target,omitempty"`
 }
 
@@ -1065,6 +1083,23 @@ type EndpointsPostUnallowlistBugHuntFindingInput struct {
 
 type EndpointsPostUnallowlistPentestFindingInput struct {
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
+}
+
+type EndpointsPutAccessPolicyInput struct {
+	Policy ModelsDASTAccessPolicy `json:"policy"`
+	Reason *string `json:"reason,omitempty"`
+	Revision *string `json:"revision,omitempty"`
+	WarningVersion *string `json:"warningVersion,omitempty"`
+}
+
+type EndpointsPutAccessPolicyOutput struct {
+	Acknowledged bool `json:"acknowledged"`
+	NeedsReconfirm bool `json:"needsReconfirm"`
+	Policy *ModelsDASTAccessPolicy `json:"policy,omitempty"`
+	Revision string `json:"revision"`
+	SetAt *string `json:"setAt,omitempty"`
+	SetBy *string `json:"setBy,omitempty"`
+	WarningVersion *string `json:"warningVersion,omitempty"`
 }
 
 type EndpointsPutBugHuntConfigInput struct {
@@ -1202,6 +1237,7 @@ type EndpointsPutTargetClassificationInput struct {
 type EndpointsStartExploitValidationOutput struct {
 	ExecutionArn *string `json:"executionArn,omitempty"`
 	ExecutionArns []string `json:"executionArns,omitempty"`
+	Queued *bool `json:"queued,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	RunID *string `json:"runId,omitempty"`
 	Started *bool `json:"started,omitempty"`
@@ -1312,6 +1348,43 @@ const (
 	ModelsAPITypeGraphql ModelsAPIType = "GraphQL"
 )
 
+type ModelsAppContextAuthModelAccessAllUsersReadAll string
+
+const (
+	ModelsAppContextAuthModelAccessAllUsersReadAllNo ModelsAppContextAuthModelAccessAllUsersReadAll = "no"
+	ModelsAppContextAuthModelAccessAllUsersReadAllUnknown ModelsAppContextAuthModelAccessAllUsersReadAll = "unknown"
+	ModelsAppContextAuthModelAccessAllUsersReadAllYes ModelsAppContextAuthModelAccessAllUsersReadAll = "yes"
+)
+
+type ModelsAppContextAuthModelAccessMultiTenant string
+
+const (
+	ModelsAppContextAuthModelAccessMultiTenantNo ModelsAppContextAuthModelAccessMultiTenant = "no"
+	ModelsAppContextAuthModelAccessMultiTenantUnknown ModelsAppContextAuthModelAccessMultiTenant = "unknown"
+	ModelsAppContextAuthModelAccessMultiTenantYes ModelsAppContextAuthModelAccessMultiTenant = "yes"
+)
+
+type ModelsAppContextResourceModelValueNecessaryElem struct {
+	Kind *ModelsAppContextResourceModelValueNecessaryElemKind `json:"kind,omitempty"`
+	Record *ModelsAppContextResourceModelValueNecessaryElemRecord `json:"record,omitempty"`
+	UnitCollection *string `json:"unitCollection,omitempty"`
+}
+
+type ModelsAppContextResourceModelValueNecessaryElemKind string
+
+const (
+	ModelsAppContextResourceModelValueNecessaryElemKindMembership ModelsAppContextResourceModelValueNecessaryElemKind = "membership"
+	ModelsAppContextResourceModelValueNecessaryElemKindOwner ModelsAppContextResourceModelValueNecessaryElemKind = "owner"
+	ModelsAppContextResourceModelValueNecessaryElemKindTenant ModelsAppContextResourceModelValueNecessaryElemKind = "tenant"
+)
+
+type ModelsAppContextResourceModelValueNecessaryElemRecord struct {
+	BodyPointer *string `json:"bodyPointer,omitempty"`
+	ItemSelector *string `json:"itemSelector,omitempty"`
+	Operation *string `json:"operation,omitempty"`
+	PathParam *string `json:"pathParam,omitempty"`
+}
+
 type ModelsAppendices struct {
 	AuthMatrixCoverage []ModelsAppendixAuthMatrixCoverage `json:"authMatrixCoverage,omitempty"`
 	AuthMatrixHypotheses []ModelsAppendixAuthMatrixHypothesis `json:"authMatrixHypotheses,omitempty"`
@@ -1351,6 +1424,8 @@ type ModelsApplicationPentestConfig struct {
 	ID *string `json:"id,omitempty"`
 	MutationAckAt *string `json:"mutationAckAt,omitempty"`
 	MutationAckBy *string `json:"mutationAckBy,omitempty"`
+	MutationDisabledAt *string `json:"mutationDisabledAt,omitempty"`
+	MutationDisabledBy *string `json:"mutationDisabledBy,omitempty"`
 	MutationWarningVersion *string `json:"mutationWarningVersion,omitempty"`
 	Targets []ModelsApplicationPentestTarget `json:"targets,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
@@ -1526,6 +1601,7 @@ type ModelsAuthMatrixExperiment struct {
 	OperationID *string `json:"operationId,omitempty"`
 	OwnerID *string `json:"ownerId,omitempty"`
 	Publication *ModelsAuthMatrixExperimentPublication `json:"publication,omitempty"`
+	RecordBoundary *ModelsAuthMatrixRecordBoundary `json:"recordBoundary,omitempty"`
 	RequestDigest *string `json:"requestDigest,omitempty"`
 	ResourceRefs []string `json:"resourceRefs,omitempty"`
 	StateVersions []ModelsAuthMatrixStateVersion `json:"stateVersions,omitempty"`
@@ -1679,6 +1755,29 @@ type ModelsAuthMatrixOverride struct {
 	MaxRoles *int `json:"maxRoles,omitempty"`
 }
 
+type ModelsAuthMatrixRecordBoundary struct {
+	Condition *ModelsAuthMatrixRecordBoundaryCondition `json:"condition,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	RecordValue *string `json:"recordValue,omitempty"`
+	ResourceKind *string `json:"resourceKind,omitempty"`
+	Status *ModelsAuthMatrixRecordBoundaryStatus `json:"status,omitempty"`
+}
+
+type ModelsAuthMatrixRecordBoundaryCondition string
+
+const (
+	ModelsAuthMatrixRecordBoundaryConditionMembership ModelsAuthMatrixRecordBoundaryCondition = "membership"
+	ModelsAuthMatrixRecordBoundaryConditionOwner ModelsAuthMatrixRecordBoundaryCondition = "owner"
+	ModelsAuthMatrixRecordBoundaryConditionTenant ModelsAuthMatrixRecordBoundaryCondition = "tenant"
+)
+
+type ModelsAuthMatrixRecordBoundaryStatus string
+
+const (
+	ModelsAuthMatrixRecordBoundaryStatusCrossed ModelsAuthMatrixRecordBoundaryStatus = "crossed"
+	ModelsAuthMatrixRecordBoundaryStatusUnknown ModelsAuthMatrixRecordBoundaryStatus = "unknown"
+)
+
 type ModelsAuthMatrixRequestTemplate struct {
 	Body *string `json:"body,omitempty"`
 	ContentType *string `json:"contentType,omitempty"`
@@ -1761,7 +1860,6 @@ type ModelsBugHuntFinding struct {
 	AllowlistType *string `json:"allowlistType,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	Description string `json:"description"`
-	DevDescription *string `json:"devDescription,omitempty"`
 	Evidence map[string]json.RawMessage `json:"evidence,omitempty"`
 	FirstSeenAt *string `json:"firstSeenAt,omitempty"`
 	Host string `json:"host"`
@@ -2278,6 +2376,13 @@ const (
 	ModelsCredentialBindingScopeWildcard ModelsCredentialBindingScope = "wildcard"
 )
 
+type ModelsCredentialCheckPage struct {
+	ExpectedSubject *string `json:"expectedSubject,omitempty"`
+	ReachabilityOnly *bool `json:"reachabilityOnly,omitempty"`
+	SubjectPath []string `json:"subjectPath,omitempty"`
+	URL *string `json:"url,omitempty"`
+}
+
 type ModelsCredentialConfig struct {
 	ApiKey *string `json:"apiKey,omitempty"`
 	ApiKeyParamName *string `json:"apiKeyParamName,omitempty"`
@@ -2287,6 +2392,7 @@ type ModelsCredentialConfig struct {
 	Auth0Tenant *string `json:"auth0Tenant,omitempty"`
 	AuthPolicy *ModelsCredentialAuthPolicy `json:"authPolicy,omitempty"`
 	AuthURL *string `json:"authUrl,omitempty"`
+	CheckPages []ModelsCredentialCheckPage `json:"checkPages,omitempty"`
 	ClientID *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
 	Connection *string `json:"connection,omitempty"`
@@ -2312,6 +2418,7 @@ type ModelsCredentialConfig struct {
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Token *string `json:"token,omitempty"`
+	TokenHeader *string `json:"tokenHeader,omitempty"`
 	TokenPath *string `json:"tokenPath,omitempty"`
 	TokenType *string `json:"tokenType,omitempty"`
 	TokenURL *string `json:"tokenUrl,omitempty"`
@@ -2360,6 +2467,22 @@ const (
 	ModelsCredentialTypeSso ModelsCredentialType = "sso"
 )
 
+type ModelsDASTAccessAnswers struct {
+	AllUsersReadAll *ModelsAppContextAuthModelAccessAllUsersReadAll `json:"allUsersReadAll,omitempty"`
+	MultiTenant *ModelsAppContextAuthModelAccessMultiTenant `json:"multiTenant,omitempty"`
+}
+
+type ModelsDASTAccessPolicy struct {
+	Access *ModelsDASTAccessAnswers `json:"access,omitempty"`
+	ResourceModel map[string]ModelsDASTAccessRecordKind `json:"resourceModel,omitempty"`
+}
+
+type ModelsDASTAccessRecordKind struct {
+	Necessary []ModelsAppContextResourceModelValueNecessaryElem `json:"necessary,omitempty"`
+	Operations []string `json:"operations,omitempty"`
+	Shared *bool `json:"shared,omitempty"`
+}
+
 type ModelsDASTApplication struct {
 	AllowMutationTesting bool `json:"allowMutationTesting"`
 	CreatedAt string `json:"createdAt"`
@@ -2368,6 +2491,8 @@ type ModelsDASTApplication struct {
 	MembershipRevision *string `json:"membershipRevision,omitempty"`
 	MutationAckAt *string `json:"mutationAckAt,omitempty"`
 	MutationAckBy *string `json:"mutationAckBy,omitempty"`
+	MutationDisabledAt *string `json:"mutationDisabledAt,omitempty"`
+	MutationDisabledBy *string `json:"mutationDisabledBy,omitempty"`
 	MutationWarningVersion *string `json:"mutationWarningVersion,omitempty"`
 	Name *string `json:"name,omitempty"`
 	ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitempty"`
@@ -2394,6 +2519,7 @@ type ModelsDASTExploitValidationFindingType string
 const (
 	ModelsDASTExploitValidationFindingTypeSast ModelsDASTExploitValidationFindingType = "sast"
 	ModelsDASTExploitValidationFindingTypeScaDependencies ModelsDASTExploitValidationFindingType = "sca_dependencies"
+	ModelsDASTExploitValidationFindingTypeDastPentest ModelsDASTExploitValidationFindingType = "dast_pentest"
 )
 
 type ModelsDASTExploitValidationPolicy struct {
@@ -2784,6 +2910,8 @@ type ModelsLoginDefinition struct {
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Secrets []ModelsSecretRef `json:"secrets,omitempty"`
+	TokenHeader *string `json:"tokenHeader,omitempty"`
+	TokenPath *string `json:"tokenPath,omitempty"`
 	TokenURL *string `json:"tokenUrl,omitempty"`
 	Username *string `json:"username,omitempty"`
 	UsernameField *string `json:"usernameField,omitempty"`
@@ -2794,18 +2922,23 @@ type ModelsLoginDefinitionPatch struct {
 	ApiKeyParamName *string `json:"apiKeyParamName,omitempty"`
 	ApiKeyPlacement *ModelsAPIKeyPlacement `json:"apiKeyPlacement,omitempty"`
 	Audience *string `json:"audience,omitempty"`
+	BodyFormat *string `json:"bodyFormat,omitempty"`
 	ClientID *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
 	Gateway *ModelsLoginGatewayPatch `json:"gateway,omitempty"`
 	Hint *string `json:"hint,omitempty"`
 	LoginURL *string `json:"loginUrl,omitempty"`
 	Password *string `json:"password,omitempty"`
+	PasswordField *string `json:"passwordField,omitempty"`
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Shape ModelsLoginShape `json:"shape"`
+	TokenHeader *string `json:"tokenHeader,omitempty"`
+	TokenPath *string `json:"tokenPath,omitempty"`
 	TokenURL *string `json:"tokenUrl,omitempty"`
 	TotpSeed *string `json:"totpSeed,omitempty"`
 	Username *string `json:"username,omitempty"`
+	UsernameField *string `json:"usernameField,omitempty"`
 }
 
 type ModelsLoginGatewayPatch struct {
@@ -2944,6 +3077,7 @@ const (
 	ModelsPentestAbortCodeAgentCrashUnknown ModelsPentestAbortCode = "agent_crash_unknown"
 	ModelsPentestAbortCodeBudgetExhausted ModelsPentestAbortCode = "budget_exhausted"
 	ModelsPentestAbortCodeConcurrencyLimited ModelsPentestAbortCode = "concurrency_limited"
+	ModelsPentestAbortCodeModelProviderUnavailable ModelsPentestAbortCode = "model_provider_unavailable"
 	ModelsPentestAbortCodeMutationCapabilityInvalid ModelsPentestAbortCode = "mutation_capability_invalid"
 	ModelsPentestAbortCodeResumeConfigChanged ModelsPentestAbortCode = "resume_config_changed"
 	ModelsPentestAbortCodeRunInterrupted ModelsPentestAbortCode = "run_interrupted"
@@ -3004,6 +3138,13 @@ type ModelsPentestAuthMatrixIdentityCoverage struct {
 	Requested int `json:"requested"`
 	Unavailable int `json:"unavailable"`
 }
+
+type ModelsPentestAuthMatrixRecordBoundary string
+
+const (
+	ModelsPentestAuthMatrixRecordBoundaryCrossed ModelsPentestAuthMatrixRecordBoundary = "crossed"
+	ModelsPentestAuthMatrixRecordBoundaryUnknown ModelsPentestAuthMatrixRecordBoundary = "unknown"
+)
 
 type ModelsPentestAuthMatrixResult struct {
 	CaseManifest *ModelsAuthMatrixAgentResponseCaseManifest `json:"caseManifest,omitempty"`
@@ -3116,6 +3257,7 @@ type ModelsPentestFinding struct {
 	FixEvidence *ModelsFixEvidence `json:"fixEvidence,omitempty"`
 	Host string `json:"host"`
 	ID string `json:"id"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
 	IsAllowlisted bool `json:"isAllowlisted"`
 	IsArchived bool `json:"isArchived"`
 	IsAutoFixable bool `json:"isAutoFixable"`
@@ -3123,6 +3265,7 @@ type ModelsPentestFinding struct {
 	IsFalsePositive bool `json:"isFalsePositive"`
 	IsFixed bool `json:"isFixed"`
 	IsLatest bool `json:"isLatest"`
+	Origin *ModelsPentestFindingOrigin `json:"origin,omitempty"`
 	PriorityLabel ModelsPriorityLabel `json:"priorityLabel"`
 	PriorityLabelReason *string `json:"priorityLabelReason,omitempty"`
 	PriorityOverride *ModelsPriorityLabel `json:"priorityOverride,omitempty"`
@@ -3133,6 +3276,7 @@ type ModelsPentestFinding struct {
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	RepositoryName *string `json:"repositoryName,omitempty"`
 	RepositoryPath *string `json:"repositoryPath,omitempty"`
+	Retest *ModelsPentestFindingRetest `json:"retest,omitempty"`
 	ScanInfo ModelsPentestFindingScanInfo `json:"scanInfo"`
 	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
 	SinkLocation *ModelsPentestFindingCodeLocation `json:"sinkLocation,omitempty"`
@@ -3144,9 +3288,11 @@ type ModelsPentestFinding struct {
 	Title string `json:"title"`
 	Triage *ModelsTriage `json:"triage,omitempty"`
 	TriageAgentVersion *string `json:"triageAgentVersion,omitempty"`
+	TriageModel *string `json:"triageModel,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
 	UserRole *string `json:"userRole,omitempty"`
 	UserRoleDescription *string `json:"userRoleDescription,omitempty"`
+	ValidatedBy *ModelsPentestFindingValidator `json:"validatedBy,omitempty"`
 	Writeup *ModelsPentestFindingWriteup `json:"writeup,omitempty"`
 }
 
@@ -3179,12 +3325,16 @@ type ModelsPentestFindingAuthMatrix struct {
 	FailureIdentity *ModelsPentestAuthMatrixFailureIdentity `json:"failureIdentity,omitempty"`
 	Hypothesis string `json:"hypothesis"`
 	LegacyFindingIds []string `json:"legacyFindingIds,omitempty"`
+	ObjectRef *string `json:"objectRef,omitempty"`
+	Owner *ModelsPentestFindingAuthMatrixPrincipal `json:"owner,omitempty"`
 	Principal *ModelsPentestFindingAuthMatrixPrincipal `json:"principal,omitempty"`
+	RecordBoundary *ModelsPentestAuthMatrixRecordBoundary `json:"recordBoundary,omitempty"`
 	User *ModelsPentestFindingAuthMatrixUser `json:"user,omitempty"`
 }
 
 type ModelsPentestFindingAuthMatrixPrincipal struct {
 	CredentialID *string `json:"credentialId,omitempty"`
+	SubjectSha256 *string `json:"subjectSha256,omitempty"`
 	Unauthenticated *bool `json:"unauthenticated,omitempty"`
 }
 
@@ -3222,6 +3372,12 @@ type ModelsPentestFindingMetrics struct {
 	ValidatedExternal *int `json:"validatedExternal,omitempty"`
 }
 
+type ModelsPentestFindingOrigin string
+
+const (
+	ModelsPentestFindingOriginAuthMatrix ModelsPentestFindingOrigin = "auth_matrix"
+)
+
 type ModelsPentestFindingProofExchange struct {
 	Body *string `json:"body,omitempty"`
 	Method *string `json:"method,omitempty"`
@@ -3238,6 +3394,27 @@ type ModelsPentestFindingRESTRequestHeader struct {
 
 type ModelsPentestFindingRESTResponseHeader struct {
 }
+
+type ModelsPentestFindingRetest struct {
+	LastVerdict *ModelsPentestFindingRetestLastVerdict `json:"lastVerdict,omitempty"`
+	Status *string `json:"status,omitempty"`
+}
+
+type ModelsPentestFindingRetestLastVerdict struct {
+	CompletedAt string `json:"completedAt"`
+	CredentialIds []string `json:"credentialIds,omitempty"`
+	Report *string `json:"report,omitempty"`
+	TargetID *string `json:"targetId,omitempty"`
+	Verdict ModelsPentestFindingRetestVerdict `json:"verdict"`
+}
+
+type ModelsPentestFindingRetestVerdict string
+
+const (
+	ModelsPentestFindingRetestVerdictStillExploitable ModelsPentestFindingRetestVerdict = "still_exploitable"
+	ModelsPentestFindingRetestVerdictNotReproduced ModelsPentestFindingRetestVerdict = "not_reproduced"
+	ModelsPentestFindingRetestVerdictCouldNotDetermine ModelsPentestFindingRetestVerdict = "could_not_determine"
+)
 
 type ModelsPentestFindingScanCoverage struct {
 }
@@ -3283,6 +3460,13 @@ const (
 	ModelsPentestFindingStatusUnfixed ModelsPentestFindingStatus = "unfixed"
 	ModelsPentestFindingStatusValidatedExternal ModelsPentestFindingStatus = "validated_external"
 	ModelsPentestFindingStatusValidatedExternalUnconfirmed ModelsPentestFindingStatus = "validated_external_unconfirmed"
+)
+
+type ModelsPentestFindingValidator string
+
+const (
+	ModelsPentestFindingValidatorExploitAnalysis ModelsPentestFindingValidator = "exploit_analysis"
+	ModelsPentestFindingValidatorMatrixProof ModelsPentestFindingValidator = "matrix_proof"
 )
 
 type ModelsPentestFindingWriteup struct {
@@ -3778,6 +3962,7 @@ const (
 	ModelsPentestStageModelSourceTenant ModelsPentestStageModelSource = "tenant"
 	ModelsPentestStageModelSourceDefault ModelsPentestStageModelSource = "default"
 	ModelsPentestStageModelSourceFixed ModelsPentestStageModelSource = "fixed"
+	ModelsPentestStageModelSourceDevProof ModelsPentestStageModelSource = "dev-proof"
 )
 
 type ModelsPentestStageNotRun struct {
@@ -3851,6 +4036,7 @@ type ModelsReportMetadata struct {
 	ClaimedFindings map[string]string `json:"claimedFindings,omitempty"`
 	Classification string `json:"classification"`
 	Client string `json:"client"`
+	RecordedVerdictDiffers map[string]string `json:"recordedVerdictDiffers,omitempty"`
 	ReportVersion string `json:"reportVersion"`
 	Title string `json:"title"`
 	VerdictBasis map[string]string `json:"verdictBasis,omitempty"`
@@ -3978,9 +4164,20 @@ type ModelsSessionCookie struct {
 }
 
 type ModelsSessionHeader struct {
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 	Name *string `json:"name,omitempty"`
+	Origins []string `json:"origins,omitempty"`
+	Source *ModelsSessionHeaderSource `json:"source,omitempty"`
+	Unlisted *bool `json:"unlisted,omitempty"`
 	Value *string `json:"value,omitempty"`
 }
+
+type ModelsSessionHeaderSource string
+
+const (
+	ModelsSessionHeaderSourceObserved ModelsSessionHeaderSource = "observed"
+	ModelsSessionHeaderSourceDeclared ModelsSessionHeaderSource = "declared"
+)
 
 type ModelsSessionPart struct {
 	Dual *bool `json:"dual,omitempty"`

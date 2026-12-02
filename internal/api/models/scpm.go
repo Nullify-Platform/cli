@@ -306,6 +306,8 @@ type ModelsSCPMFinding struct {
 	Description *string `json:"description,omitempty"`
 	EndLine *int `json:"endLine,omitempty"`
 	Enforcement *ModelsSCPMEnforcement `json:"enforcement,omitempty"`
+	ExploitabilityConfidence *string `json:"exploitabilityConfidence,omitempty"`
+	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
 	FalsePositiveReason *string `json:"falsePositiveReason,omitempty"`
 	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
@@ -313,6 +315,8 @@ type ModelsSCPMFinding struct {
 	FindingType *ModelsSCPMFindingType `json:"findingType,omitempty"`
 	FirstSeenCommit *string `json:"firstSeenCommit,omitempty"`
 	ID *string `json:"id,omitempty"`
+	ImpactConfidence *string `json:"impactConfidence,omitempty"`
+	ImpactLabel *string `json:"impactLabel,omitempty"`
 	InstallationID string `json:"installationId"`
 	IsAllowlisted bool `json:"isAllowlisted"`
 	IsArchived bool `json:"isArchived"`
@@ -347,7 +351,10 @@ type ModelsSCPMFinding struct {
 	RuleSourceID *string `json:"ruleSourceId,omitempty"`
 	RuleURL *string `json:"ruleUrl,omitempty"`
 	Severity *ModelsSeverity `json:"severity,omitempty"`
+	SeverityConfidence *string `json:"severityConfidence,omitempty"`
+	SeverityLabel *ModelsSeverity `json:"severityLabel,omitempty"`
 	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
+	SeverityScore *int `json:"severityScore,omitempty"`
 	StartLine *int `json:"startLine,omitempty"`
 	TenantID *string `json:"tenantId,omitempty"`
 	Ticket *ModelsTicketProvider `json:"ticket,omitempty"`

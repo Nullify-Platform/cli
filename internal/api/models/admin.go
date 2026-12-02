@@ -208,6 +208,7 @@ type EndpointsAdminAzureHookFailure struct {
 }
 
 type EndpointsAdminAzureInstallation struct {
+	AccessRequired *bool `json:"accessRequired,omitempty"`
 	AdminDisabledAt *string `json:"adminDisabledAt,omitempty"`
 	AdminDisabledBy *string `json:"adminDisabledBy,omitempty"`
 	CreatedAt string `json:"createdAt"`
@@ -461,6 +462,7 @@ type EndpointsAdminFixEffortMapOutput struct {
 
 type EndpointsAdminGetAWSSettingsOutput struct {
 	AwsAccounts []ModelsAWSAccountWithStatus `json:"awsAccounts,omitempty"`
+	CollectorUploadPrefix *string `json:"collectorUploadPrefix,omitempty"`
 	ConnectorPermissionGaps []ModelsAWSConnectorPermissionGap `json:"connectorPermissionGaps,omitempty"`
 	ConnectorPermissionProbe *EndpointsConnectorPermissionProbeStatus `json:"connectorPermissionProbe,omitempty"`
 	CreatedAt string `json:"createdAt"`
@@ -604,6 +606,7 @@ type EndpointsAdminGetJiraConfigOutput struct {
 
 type EndpointsAdminGetK8SCollectorAccountsOutput struct {
 	AccountIds []string `json:"accountIds,omitempty"`
+	CollectorUploadPrefix *string `json:"collectorUploadPrefix,omitempty"`
 	Initialized bool `json:"initialized"`
 	LegacyAccessPreserved bool `json:"legacyAccessPreserved"`
 	Revision int64 `json:"revision"`
@@ -617,6 +620,16 @@ type EndpointsAdminGetK8SSettingsOutput struct {
 	LastValidationStatus *string `json:"lastValidationStatus,omitempty"`
 	NullifyRoleArn *string `json:"nullifyRoleArn,omitempty"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
+}
+
+type EndpointsAdminGetK8SSetupOutput struct {
+	AwsRegion string `json:"awsRegion"`
+	ChartVersion string `json:"chartVersion"`
+	CollectorImageTag string `json:"collectorImageTag"`
+	CollectorUploadPrefix string `json:"collectorUploadPrefix"`
+	GkeAwsRoleArn *string `json:"gkeAwsRoleArn,omitempty"`
+	KmsKeyArn string `json:"kmsKeyArn"`
+	S3Bucket string `json:"s3Bucket"`
 }
 
 type EndpointsAdminGetLinearConfigOutput struct {
@@ -645,22 +658,29 @@ type EndpointsAdminGetOrganizationOutput struct {
 }
 
 type EndpointsAdminGetPRGateSettingsOutput struct {
-	AllowApprovingReviews *bool `json:"allowApprovingReviews,omitempty"`
 	AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 	DependencyExclusions []DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	DependencyExclusionsEnforced *bool `json:"dependencyExclusionsEnforced,omitempty"`
 	Enabled bool `json:"enabled"`
 	FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 	FindingsPolicy EndpointsPRGateFindingsPolicy `json:"findingsPolicy"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MinPriority ModelsPriorityEnum `json:"minPriority"`
+	MinSeverity *EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
+	MinSeverityConfidence *EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
 	Mode *string `json:"mode,omitempty"`
+	PrAiSpendCeilingCents *int `json:"prAiSpendCeilingCents,omitempty"`
+	PrHumanReplyReserveCents *int `json:"prHumanReplyReserveCents,omitempty"`
 	PrReviewsEnabled *bool `json:"prReviewsEnabled,omitempty"`
 	PrScansEnabled *bool `json:"prScansEnabled,omitempty"`
 	PushScansEnabled *bool `json:"pushScansEnabled,omitempty"`
+	RescanWhileChangesRequested *bool `json:"rescanWhileChangesRequested,omitempty"`
 	ScaBlockCvssThreshold *float64 `json:"scaBlockCvssThreshold,omitempty"`
 	SCPM *EndpointsEffectiveSCPMGateSettings `json:"scpm,omitempty"`
 	SecretsEnforcement *bool `json:"secretsEnforcement,omitempty"`
+	SkipUnlikelyExploitability *bool `json:"skipUnlikelyExploitability,omitempty"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
@@ -705,6 +725,7 @@ type EndpointsAdminGetThreatNotificationDestinationsOutput struct {
 
 type EndpointsAdminGetUserInstallationsOutput struct {
 	Installations []EndpointsAdminInstallationOutput `json:"installations,omitempty"`
+	UnavailableProviders []ModelsProviderID `json:"unavailableProviders,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -787,6 +808,7 @@ type EndpointsAdminLinearTeam struct {
 }
 
 type EndpointsAdminListAzureInstallationsOutput struct {
+	CleanupWarnings []string `json:"cleanupWarnings,omitempty"`
 	Installations []EndpointsAdminAzureInstallation `json:"installations,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
@@ -797,6 +819,11 @@ type EndpointsAdminListIntegrationConnectionsOutput struct {
 
 type EndpointsAdminListOrgOwnersOutput struct {
 	UserIds []string `json:"userIds,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsAdminListTenantAdminsOutput struct {
+	Admins []EndpointsAdminTenantAdmin `json:"admins,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -975,6 +1002,16 @@ type EndpointsAdminPostLinearTicketConfigOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsAdminPutDependencyExclusionsInput struct {
+	DependencyExclusions []DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
+}
+
+type EndpointsAdminPutDependencyExclusionsOutput struct {
+	DependencyExclusions []DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
+}
+
 type EndpointsAdminPutFixEffortInput struct {
 	FixEffort EndpointsAdminFixEffortMapInput `json:"fixEffort"`
 }
@@ -984,40 +1021,52 @@ type EndpointsAdminPutFixEffortOutput struct {
 }
 
 type EndpointsAdminPutPRGateSettingsInput struct {
-	AllowApprovingReviews *bool `json:"allowApprovingReviews,omitempty"`
 	AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 	CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 	DependencyExclusions []DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 	Enabled bool `json:"enabled"`
 	ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 	ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
+	ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
 	FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 	FindingsPolicy *EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MinPriority ModelsPriorityEnum `json:"minPriority"`
+	MinSeverity *EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
+	MinSeverityConfidence *EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
 	Mode *string `json:"mode,omitempty"`
 	PrReviewsEnabled *bool `json:"prReviewsEnabled,omitempty"`
 	PrScansEnabled *bool `json:"prScansEnabled,omitempty"`
 	PushScansEnabled *bool `json:"pushScansEnabled,omitempty"`
+	RescanWhileChangesRequested *bool `json:"rescanWhileChangesRequested,omitempty"`
 	ScaBlockCvssThreshold *float64 `json:"scaBlockCvssThreshold,omitempty"`
 	SecretsEnforcement *bool `json:"secretsEnforcement,omitempty"`
+	SkipUnlikelyExploitability *bool `json:"skipUnlikelyExploitability,omitempty"`
 }
 
 type EndpointsAdminPutPRGateSettingsOutput struct {
-	AllowApprovingReviews *bool `json:"allowApprovingReviews,omitempty"`
 	AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 	DependencyExclusions []DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	DependencyExclusionsEnforced *bool `json:"dependencyExclusionsEnforced,omitempty"`
 	Enabled bool `json:"enabled"`
 	FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 	FindingsPolicy EndpointsPRGateFindingsPolicy `json:"findingsPolicy"`
+	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MinPriority ModelsPriorityEnum `json:"minPriority"`
+	MinSeverity *EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
+	MinSeverityConfidence *EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
 	Mode *string `json:"mode,omitempty"`
+	PrAiSpendCeilingCents *int `json:"prAiSpendCeilingCents,omitempty"`
+	PrHumanReplyReserveCents *int `json:"prHumanReplyReserveCents,omitempty"`
 	PrReviewsEnabled *bool `json:"prReviewsEnabled,omitempty"`
 	PrScansEnabled *bool `json:"prScansEnabled,omitempty"`
 	PushScansEnabled *bool `json:"pushScansEnabled,omitempty"`
+	RescanWhileChangesRequested *bool `json:"rescanWhileChangesRequested,omitempty"`
 	ScaBlockCvssThreshold *float64 `json:"scaBlockCvssThreshold,omitempty"`
 	SecretsEnforcement *bool `json:"secretsEnforcement,omitempty"`
+	SkipUnlikelyExploitability *bool `json:"skipUnlikelyExploitability,omitempty"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
@@ -1247,6 +1296,11 @@ type EndpointsAdminSuspendAzureInstallationOutput struct {
 	SubscriptionsAffected int `json:"subscriptionsAffected"`
 	Suspended bool `json:"suspended"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsAdminTenantAdmin struct {
+	Email *string `json:"email,omitempty"`
+	Name string `json:"name"`
 }
 
 type EndpointsAdminTestAzureInstallationInput struct {
@@ -1488,10 +1542,12 @@ type EndpointsAdminUserWithRole struct {
 	Gitlab *ModelsGitLabUserProvider `json:"gitlab,omitempty"`
 	GoogleWorkspace *ModelsGoogleWorkspaceUserProvider `json:"googleWorkspace,omitempty"`
 	ID string `json:"id"`
+	IsActivated *bool `json:"isActivated,omitempty"`
 	IsBot bool `json:"isBot"`
 	IsRestricted *bool `json:"isRestricted,omitempty"`
 	Jira *ModelsJiraUserProvider `json:"jira,omitempty"`
 	LastUpdatedBy *string `json:"lastUpdatedBy,omitempty"`
+	LifecycleState *string `json:"lifecycleState,omitempty"`
 	Linear *ModelsLinearUserProvider `json:"linear,omitempty"`
 	Name string `json:"name"`
 	Okta *ModelsOktaUserProvider `json:"okta,omitempty"`
@@ -1847,6 +1903,11 @@ type EndpointsDeleteServiceAccountOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsDeleteServiceAccountTokenOutput struct {
+	Token EndpointsServiceAccountToken `json:"token"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsDeleteTeamOutput struct {
 	Version *string `json:"version,omitempty"`
 }
@@ -1872,7 +1933,7 @@ type EndpointsDeleteUserMappingOutput struct {
 }
 
 type EndpointsEffectiveSCPMGateSettings struct {
-	DetectionsFeatureFlagKey string `json:"detectionsFeatureFlagKey"`
+	DetectionsCapability string `json:"detectionsCapability"`
 	ExemptRuleGatePriority ModelsPriorityLabel `json:"exemptRuleGatePriority"`
 	FindingsPolicy EndpointsPRGateFindingsPolicy `json:"findingsPolicy"`
 	FloorExemptRuleIds []string `json:"floorExemptRuleIds,omitempty"`
@@ -2123,6 +2184,21 @@ type EndpointsGetScanCoverageOutput struct {
 	TotalCount *int `json:"totalCount,omitempty"`
 }
 
+type EndpointsGetServiceAccountRoleScopesOutput struct {
+	Roles []EndpointsServiceAccountRoleScopes `json:"roles,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetServiceAccountTokenPolicyOutput struct {
+	Policy EndpointsServiceAccountTokenPolicy `json:"policy"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetServiceAccountTokensOutput struct {
+	Tokens []EndpointsServiceAccountToken `json:"tokens,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsGetServiceAccountsOutput struct {
 	ServiceAccounts []EndpointsServiceAccount `json:"serviceAccounts,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -2130,7 +2206,9 @@ type EndpointsGetServiceAccountsOutput struct {
 
 type EndpointsGetSlackChannelsOutput struct {
 	Channels []ServiceSlackChannel `json:"channels,omitempty"`
+	Connected bool `json:"connected"`
 	NextCursor string `json:"nextCursor"`
+	Truncated bool `json:"truncated"`
 }
 
 type EndpointsGetSlackConfigOutput struct {
@@ -2309,6 +2387,30 @@ type EndpointsIdentityEntraSignInPostOutput struct {
 	Upgraded bool `json:"upgraded"`
 }
 
+type EndpointsIdentityGoogleWorkspaceAccess struct {
+	DefaultRole *string `json:"defaultRole,omitempty"`
+}
+
+type EndpointsIdentityGoogleWorkspaceAccessPutInput struct {
+	DefaultRole *string `json:"defaultRole,omitempty"`
+}
+
+type EndpointsIdentityGoogleWorkspaceConnectPostOutput struct {
+	RedirectURL string `json:"redirectUrl"`
+}
+
+type EndpointsIdentityGoogleWorkspaceGetOutput struct {
+	Configured bool `json:"configured"`
+	Connected bool `json:"connected"`
+	Domain *string `json:"domain,omitempty"`
+	Status *string `json:"status,omitempty"`
+	VerifiedAt *string `json:"verifiedAt,omitempty"`
+}
+
+type EndpointsIdentityGoogleWorkspaceSignInPostOutput struct {
+	Result string `json:"result"`
+}
+
 type EndpointsIncorrectPermission struct {
 	Actual string `json:"actual"`
 	Expected string `json:"expected"`
@@ -2365,6 +2467,7 @@ type EndpointsManagerSettings struct {
 	AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 	AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
 	BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
+	ChatRetentionDays *int32 `json:"chatRetentionDays,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	DailyUpdatesEnabled *bool `json:"dailyUpdatesEnabled,omitempty"`
 	GroundRules *string `json:"groundRules,omitempty"`
@@ -2448,6 +2551,23 @@ type EndpointsPRGateFindingsPolicy string
 const (
 	EndpointsPRGateFindingsPolicyNone EndpointsPRGateFindingsPolicy = "none"
 	EndpointsPRGateFindingsPolicyConfirmed EndpointsPRGateFindingsPolicy = "confirmed"
+)
+
+type EndpointsPRGateMinConfidence string
+
+const (
+	EndpointsPRGateMinConfidenceAny EndpointsPRGateMinConfidence = "ANY"
+	EndpointsPRGateMinConfidenceMedium EndpointsPRGateMinConfidence = "MEDIUM"
+	EndpointsPRGateMinConfidenceHigh EndpointsPRGateMinConfidence = "HIGH"
+)
+
+type EndpointsPRGateMinSeverity string
+
+const (
+	EndpointsPRGateMinSeverityAny EndpointsPRGateMinSeverity = "ANY"
+	EndpointsPRGateMinSeverityMedium EndpointsPRGateMinSeverity = "MEDIUM"
+	EndpointsPRGateMinSeverityHigh EndpointsPRGateMinSeverity = "HIGH"
+	EndpointsPRGateMinSeverityCritical EndpointsPRGateMinSeverity = "CRITICAL"
 )
 
 type EndpointsPatchSLAInput struct {
@@ -2728,13 +2848,31 @@ type EndpointsPostSLAOutput struct {
 }
 
 type EndpointsPostServiceAccountInput struct {
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
 	Name string `json:"name"`
 	Platform ModelsProviderID `json:"platform"`
 	Role *string `json:"role,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 type EndpointsPostServiceAccountOutput struct {
 	ServiceAccount EndpointsServiceAccount `json:"serviceAccount"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsPostServiceAccountTokenRotateInput struct {
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+	GraceHours *int `json:"graceHours,omitempty"`
+	ServiceAccountID string `json:"serviceAccountId"`
+	TokenID string `json:"tokenId"`
+}
+
+type EndpointsPostServiceAccountTokenRotateOutput struct {
+	NewToken EndpointsServiceAccountToken `json:"newToken"`
+	PreviousToken EndpointsServiceAccountToken `json:"previousToken"`
+	Token string `json:"token"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2769,6 +2907,20 @@ type EndpointsPostSlackLinkPreviewOutput struct {
 	SlackName string `json:"slackName"`
 	SlackUserID string `json:"slackUserId"`
 	WorkspaceName string `json:"workspaceName"`
+}
+
+type EndpointsPostSlackPreLinkInput struct {
+	DirectoryID *string `json:"directoryId,omitempty"`
+	DryRun *bool `json:"dryRun,omitempty"`
+}
+
+type EndpointsPostSlackPreLinkOutput struct {
+	DirectoryID string `json:"directoryId"`
+	DryRun bool `json:"dryRun"`
+	Linked int `json:"linked"`
+	Rows []EndpointsSlackPreLinkRow `json:"rows,omitempty"`
+	Skipped int `json:"skipped"`
+	WouldLink int `json:"wouldLink"`
 }
 
 type EndpointsPostTeamCodeOwnershipInput struct {
@@ -2902,6 +3054,18 @@ type EndpointsPostUserInput struct {
 	User EndpointsUserInput `json:"user"`
 }
 
+type EndpointsPostUserMappingImportInput struct {
+	DryRun *bool `json:"dryRun,omitempty"`
+	Rows []EndpointsUserMappingImportRow `json:"rows,omitempty"`
+}
+
+type EndpointsPostUserMappingImportOutput struct {
+	DryRun bool `json:"dryRun"`
+	Results []EndpointsUserMappingImportResult `json:"results,omitempty"`
+	Summary EndpointsUserMappingImportSummary `json:"summary"`
+	Unavailable []EndpointsPlatformUnavailable `json:"unavailable,omitempty"`
+}
+
 type EndpointsPostUserMappingInput struct {
 	UseSuggestions bool `json:"useSuggestions"`
 	UserMappings []EndpointsUserMappingInput `json:"userMappings,omitempty"`
@@ -2983,6 +3147,7 @@ type EndpointsPutManagerSettingsInput struct {
 	AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 	AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
 	BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
+	ChatRetentionDays *int `json:"chatRetentionDays,omitempty"`
 	DailyUpdatesEnabled *bool `json:"dailyUpdatesEnabled,omitempty"`
 	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
 	GroundRules *string `json:"groundRules,omitempty"`
@@ -3021,6 +3186,15 @@ type EndpointsPutScanScopeInput struct {
 type EndpointsPutScanScopeOutput struct {
 	Backfill []EndpointsScanScopeBackfill `json:"backfill,omitempty"`
 	Entitlement EndpointsScanEntitlementView `json:"entitlement"`
+}
+
+type EndpointsPutServiceAccountTokenPolicyInput struct {
+	MaxTokenLifetimeDays *int `json:"maxTokenLifetimeDays,omitempty"`
+}
+
+type EndpointsPutServiceAccountTokenPolicyOutput struct {
+	Policy EndpointsServiceAccountTokenPolicy `json:"policy"`
+	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsPutTeamSourcePreferencesInput struct {
@@ -3138,9 +3312,11 @@ type EndpointsRepositoryPropertyTeamKey struct {
 }
 
 type EndpointsRepositoryScanScopeChange struct {
+	ClearExcludedUntil *bool `json:"clearExcludedUntil,omitempty"`
 	CodeEnrolled *bool `json:"codeEnrolled,omitempty"`
 	CodePaths *ModelsPathScope `json:"codePaths,omitempty"`
 	Excluded *bool `json:"excluded,omitempty"`
+	ExcludedUntil *string `json:"excludedUntil,omitempty"`
 	ExpectedScopeUpdatedAt *string `json:"expectedScopeUpdatedAt,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	SecretsEnrolled *bool `json:"secretsEnrolled,omitempty"`
@@ -3151,6 +3327,7 @@ type EndpointsRepositoryScanScopeView struct {
 	CodeEnrolled bool `json:"codeEnrolled"`
 	CodePaths ModelsPathScope `json:"codePaths"`
 	Excluded bool `json:"excluded"`
+	ExcludedUntil *string `json:"excludedUntil,omitempty"`
 	Owner string `json:"owner"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
@@ -3309,12 +3486,36 @@ type EndpointsScimCredentialView struct {
 
 type EndpointsServiceAccount struct {
 	CreatedAt string `json:"createdAt"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 	Name string `json:"name"`
 	Platform ModelsProviderID `json:"platform"`
 	Role *string `json:"role,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
 	ServiceAccountID string `json:"serviceAccountId"`
 	TenantID string `json:"tenantId"`
 	Token *string `json:"token,omitempty"`
+}
+
+type EndpointsServiceAccountRoleScopes struct {
+	Role string `json:"role"`
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+type EndpointsServiceAccountToken struct {
+	CreatedAt string `json:"createdAt"`
+	CreatedBy string `json:"createdBy"`
+	ExpiresAt string `json:"expiresAt"`
+	LastUsedAt *string `json:"lastUsedAt,omitempty"`
+	RevokedAt *string `json:"revokedAt,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
+	ServiceAccountID string `json:"serviceAccountId"`
+	Status string `json:"status"`
+	TokenID string `json:"tokenId"`
+}
+
+type EndpointsServiceAccountTokenPolicy struct {
+	DefaultTokenLifetimeDays int `json:"defaultTokenLifetimeDays"`
+	MaxTokenLifetimeDays *int `json:"maxTokenLifetimeDays,omitempty"`
 }
 
 type EndpointsSkippedUserMapping struct {
@@ -3343,6 +3544,14 @@ type EndpointsSlackLinkedAccount struct {
 	UserEmail *string `json:"userEmail,omitempty"`
 	UserID string `json:"userId"`
 	UserName *string `json:"userName,omitempty"`
+}
+
+type EndpointsSlackPreLinkRow struct {
+	Outcome string `json:"outcome"`
+	Reason *string `json:"reason,omitempty"`
+	SlackUserID *string `json:"slackUserId,omitempty"`
+	UserEmail string `json:"userEmail"`
+	UserID string `json:"userId"`
 }
 
 type EndpointsSourceImpactCount struct {
@@ -3587,6 +3796,47 @@ type EndpointsUserInput struct {
 	Username string `json:"username"`
 }
 
+type EndpointsUserMappingImportAccount struct {
+	Email *string `json:"email,omitempty"`
+	ID string `json:"id"`
+	Name *string `json:"name,omitempty"`
+}
+
+type EndpointsUserMappingImportChange struct {
+	Field string `json:"field"`
+	From *EndpointsUserMappingImportAccount `json:"from,omitempty"`
+	To EndpointsUserMappingImportAccount `json:"to"`
+}
+
+type EndpointsUserMappingImportProblem struct {
+	Field string `json:"field"`
+	Reason string `json:"reason"`
+	Value string `json:"value"`
+}
+
+type EndpointsUserMappingImportResult struct {
+	Changes []EndpointsUserMappingImportChange `json:"changes,omitempty"`
+	Git *EndpointsUserMappingImportAccount `json:"git,omitempty"`
+	MappingID *string `json:"mappingId,omitempty"`
+	Outcome string `json:"outcome"`
+	Problems []EndpointsUserMappingImportProblem `json:"problems,omitempty"`
+	Row int `json:"row"`
+}
+
+type EndpointsUserMappingImportRow struct {
+	Git string `json:"git"`
+	Jira *string `json:"jira,omitempty"`
+	Slack *string `json:"slack,omitempty"`
+	Teams *string `json:"teams,omitempty"`
+}
+
+type EndpointsUserMappingImportSummary struct {
+	Create int `json:"create"`
+	Refused int `json:"refused"`
+	Unchanged int `json:"unchanged"`
+	Update int `json:"update"`
+}
+
 type EndpointsUserMappingInput struct {
 	Azure *ModelsAzureUserProvider `json:"azure,omitempty"`
 	Bitbucket *ModelsBitbucketUserProvider `json:"bitbucket,omitempty"`
@@ -3796,6 +4046,7 @@ type ModelsAzureTicketProject struct {
 }
 
 type ModelsAzureTicketProvider struct {
+	OrganizationID *string `json:"organizationId,omitempty"`
 	URL string `json:"url"`
 	WorkItemID int `json:"workItemId"`
 }
@@ -3819,6 +4070,7 @@ type ModelsBitbucketOwnerProvider struct {
 	AppKey string `json:"appKey"`
 	BaseURL string `json:"baseUrl"`
 	ClientKey string `json:"clientKey"`
+	Forge *bool `json:"forge,omitempty"`
 	OwnerID string `json:"ownerId"`
 	OwnerName string `json:"ownerName"`
 	SharedSecret string `json:"sharedSecret"`
@@ -3857,6 +4109,22 @@ type ModelsContainerImageMetadata struct {
 type ModelsDataMap struct {
 }
 
+type ModelsDependencyAssessment string
+
+const (
+	ModelsDependencyAssessmentComplete ModelsDependencyAssessment = "complete"
+	ModelsDependencyAssessmentIncomplete ModelsDependencyAssessment = "incomplete"
+	ModelsDependencyAssessmentUnknown ModelsDependencyAssessment = "unknown"
+)
+
+type ModelsDependencyPolicy string
+
+const (
+	ModelsDependencyPolicyExcluded ModelsDependencyPolicy = "excluded"
+	ModelsDependencyPolicyHeld ModelsDependencyPolicy = "held"
+	ModelsDependencyPolicyAll ModelsDependencyPolicy = "all"
+)
+
 type ModelsDeploymentType string
 
 const (
@@ -3884,6 +4152,15 @@ type ModelsDiffRange struct {
 	Lines []ModelsDiffLine `json:"lines,omitempty"`
 	Start int `json:"start"`
 }
+
+type ModelsExploitState string
+
+const (
+	ModelsExploitStateValidated ModelsExploitState = "validated"
+	ModelsExploitStateValidating ModelsExploitState = "validating"
+	ModelsExploitStateNotProven ModelsExploitState = "not_proven"
+	ModelsExploitStateNotTested ModelsExploitState = "not_tested"
+)
 
 type ModelsExternalOwnerProvider struct {
 	InstallationID string `json:"installationId"`
@@ -3970,6 +4247,9 @@ const (
 	ModelsFindingsGroupByLanguage ModelsFindingsGroupBy = "language"
 	ModelsFindingsGroupByRuleCluster ModelsFindingsGroupBy = "rule_cluster"
 	ModelsFindingsGroupByWorkload ModelsFindingsGroupBy = "workload"
+	ModelsFindingsGroupByFixstate ModelsFindingsGroupBy = "fixState"
+	ModelsFindingsGroupByCampaign ModelsFindingsGroupBy = "campaign"
+	ModelsFindingsGroupByExploitstate ModelsFindingsGroupBy = "exploitState"
 )
 
 type ModelsFindingsRepositoryMetrics struct {
@@ -4281,8 +4561,12 @@ type ModelsLimitedUnifiedFindingsQuery struct {
 	CampaignID *string `json:"campaignId,omitempty"`
 	Cve []string `json:"cve,omitempty"`
 	Cwe []string `json:"cwe,omitempty"`
+	DependencyAssessment *ModelsDependencyAssessment `json:"dependencyAssessment,omitempty"`
+	DependencyPolicy *ModelsDependencyPolicy `json:"dependencyPolicy,omitempty"`
+	DisplayedCampaignID *string `json:"displayedCampaignId,omitempty"`
 	ExceptCampaignID *string `json:"exceptCampaignId,omitempty"`
 	ExcludeActiveCampaignFindings *bool `json:"excludeActiveCampaignFindings,omitempty"`
+	ExploitState []string `json:"exploitState,omitempty"`
 	ExploitValidated *bool `json:"exploitValidated,omitempty"`
 	FileOwner []string `json:"fileOwner,omitempty"`
 	FindingID []string `json:"findingId,omitempty"`
@@ -4362,6 +4646,7 @@ type ModelsLinearOwnerProvider struct {
 }
 
 type ModelsLinearTicketProject struct {
+	CyclePointCap *int `json:"cyclePointCap,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	TeamID string `json:"teamId"`
 	TeamKey string `json:"teamKey"`
@@ -4656,7 +4941,8 @@ type ModelsPullRequestCIObservation struct {
 	State *ModelsPullRequestCIState `json:"state,omitempty"`
 }
 
-type ModelsPullRequestDefinitions struct {
+type ModelsPullRequestMetricDefinitions struct {
+	BlockedFromMerging *int `json:"blockedFromMerging,omitempty"`
 	ByType ModelsPullRequestTypeCounts `json:"byType"`
 	Closed int64 `json:"closed"`
 	ClosedUnmergedInPeriod int64 `json:"closedUnmergedInPeriod"`
@@ -4673,7 +4959,7 @@ type ModelsPullRequestDefinitions struct {
 }
 
 type ModelsPullRequestMetrics struct {
-	Definitions ModelsPullRequestDefinitions `json:"definitions"`
+	Definitions ModelsPullRequestMetricDefinitions `json:"definitions"`
 	Period MetricdefsPeriod `json:"period"`
 }
 
@@ -4934,6 +5220,7 @@ type ModelsTeamCodeOwnership struct {
 	DataSource ModelsTeamCodeOwnershipDataSource `json:"dataSource"`
 	GlobPatterns []string `json:"globPatterns,omitempty"`
 	Repository *ModelsGitRepositoryProvider `json:"repository,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
 }
 
 type ModelsTeamCodeOwnershipDataSource string
@@ -5132,6 +5419,7 @@ type ModelsUnifiedFindingPreview struct {
 	AllowlistType *ModelsAllowlistType `json:"allowlistType,omitempty"`
 	AppName string `json:"appName"`
 	AppType string `json:"appType"`
+	AssessmentComplete *bool `json:"assessmentComplete,omitempty"`
 	AssessmentFactors map[string]string `json:"assessmentFactors,omitempty"`
 	AssignedTeamID *string `json:"assignedTeamId,omitempty"`
 	AssignedTeamName *string `json:"assignedTeamName,omitempty"`
@@ -5153,6 +5441,7 @@ type ModelsUnifiedFindingPreview struct {
 	ConcurrencyLimit *int `json:"concurrencyLimit,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	Cwe string `json:"cwe"`
+	DependencyExclusion *DependencyexclusionRule `json:"dependencyExclusion,omitempty"`
 	EffectivePriority ModelsPriorityLabel `json:"effectivePriority"`
 	EndLine int `json:"endLine"`
 	EndpointMethod string `json:"endpointMethod"`
@@ -5162,6 +5451,7 @@ type ModelsUnifiedFindingPreview struct {
 	Entrypoint string `json:"entrypoint"`
 	ErrorDescription string `json:"errorDescription"`
 	ErrorType string `json:"errorType"`
+	ExploitState *ModelsExploitState `json:"exploitState,omitempty"`
 	ExploitValidated *bool `json:"exploitValidated,omitempty"`
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
@@ -5171,6 +5461,7 @@ type ModelsUnifiedFindingPreview struct {
 	FirstSeenCommit string `json:"firstSeenCommit"`
 	GraphExists *bool `json:"graphExists,omitempty"`
 	HasReachableCVEs bool `json:"hasReachableCVEs"`
+	HeldForUnprovenReachability *bool `json:"heldForUnprovenReachability,omitempty"`
 	Host string `json:"host"`
 	HttpVersion string `json:"httpVersion"`
 	Hypothesis string `json:"hypothesis"`
@@ -5295,8 +5586,12 @@ type ModelsUnifiedFindingsQuery struct {
 	CampaignID *string `json:"campaignId,omitempty"`
 	Cve []string `json:"cve,omitempty"`
 	Cwe []string `json:"cwe,omitempty"`
+	DependencyAssessment *string `json:"dependencyAssessment,omitempty"`
+	DependencyPolicy *string `json:"dependencyPolicy,omitempty"`
+	DisplayedCampaignID *string `json:"displayedCampaignId,omitempty"`
 	ExceptCampaignID *string `json:"exceptCampaignId,omitempty"`
 	ExcludeActiveCampaignFindings *bool `json:"excludeActiveCampaignFindings,omitempty"`
+	ExploitState []string `json:"exploitState,omitempty"`
 	ExploitValidated *bool `json:"exploitValidated,omitempty"`
 	FileOwner []string `json:"fileOwner,omitempty"`
 	FindingID []string `json:"findingId,omitempty"`
@@ -5376,6 +5671,14 @@ const (
 	ModelsUnifiedFindingsSortPresetSeverityConfidenceAsc ModelsUnifiedFindingsSortPreset = "severity_confidence_asc"
 	ModelsUnifiedFindingsSortPresetFixStageAsc ModelsUnifiedFindingsSortPreset = "fix_stage_asc"
 	ModelsUnifiedFindingsSortPresetFixStageDesc ModelsUnifiedFindingsSortPreset = "fix_stage_desc"
+	ModelsUnifiedFindingsSortPresetRepositoryAsc ModelsUnifiedFindingsSortPreset = "repository_asc"
+	ModelsUnifiedFindingsSortPresetRepositoryDesc ModelsUnifiedFindingsSortPreset = "repository_desc"
+	ModelsUnifiedFindingsSortPresetTeamAsc ModelsUnifiedFindingsSortPreset = "team_asc"
+	ModelsUnifiedFindingsSortPresetTeamDesc ModelsUnifiedFindingsSortPreset = "team_desc"
+	ModelsUnifiedFindingsSortPresetExploitValidatedDesc ModelsUnifiedFindingsSortPreset = "exploit_validated_desc"
+	ModelsUnifiedFindingsSortPresetExploitValidatedAsc ModelsUnifiedFindingsSortPreset = "exploit_validated_asc"
+	ModelsUnifiedFindingsSortPresetInternetReachableDesc ModelsUnifiedFindingsSortPreset = "internet_reachable_desc"
+	ModelsUnifiedFindingsSortPresetInternetReachableAsc ModelsUnifiedFindingsSortPreset = "internet_reachable_asc"
 )
 
 type ModelsUserMapping struct {
@@ -5493,8 +5796,14 @@ const (
 	RunsnapshotStageStateFailed RunsnapshotStageState = "failed"
 )
 
+type ScannergapAdvisory struct {
+	Cve *string `json:"cve,omitempty"`
+	Package *string `json:"package,omitempty"`
+}
+
 type ScannergapComparison struct {
 	Finding *ScannergapFinding `json:"finding,omitempty"`
+	FirstDetection *ScannergapFirstDetection `json:"firstDetection,omitempty"`
 	NativeIds []string `json:"nativeIds,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	Status *string `json:"status,omitempty"`
@@ -5502,24 +5811,40 @@ type ScannergapComparison struct {
 
 type ScannergapFinding struct {
 	Account *string `json:"account,omitempty"`
+	Advisories []ScannergapAdvisory `json:"advisories,omitempty"`
+	BaseImage *string `json:"baseImage,omitempty"`
+	CurrentRepository *string `json:"currentRepository,omitempty"`
 	Cves []string `json:"cves,omitempty"`
 	Description *string `json:"description,omitempty"`
 	FilePath *string `json:"filePath,omitempty"`
+	FirstDetectedAt *string `json:"firstDetectedAt,omitempty"`
 	Freshness *string `json:"freshness,omitempty"`
 	ID *string `json:"id,omitempty"`
+	ImageEvidence *bool `json:"imageEvidence,omitempty"`
 	ObservedAt *string `json:"observedAt,omitempty"`
 	Package *string `json:"package,omitempty"`
 	Provider *string `json:"provider,omitempty"`
 	Raw *json.RawMessage `json:"raw,omitempty"`
 	Region *string `json:"region,omitempty"`
 	Repository *string `json:"repository,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	RepositoryNames []string `json:"repositoryNames,omitempty"`
+	RepositoryNamesTruncated *bool `json:"repositoryNamesTruncated,omitempty"`
 	RuleID *string `json:"ruleId,omitempty"`
 	Severity *string `json:"severity,omitempty"`
+	Source *string `json:"source,omitempty"`
 	Status *string `json:"status,omitempty"`
 	Targets []string `json:"targets,omitempty"`
 	Title *string `json:"title,omitempty"`
 	URL *string `json:"url,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type ScannergapFirstDetection struct {
+	First *string `json:"first,omitempty"`
+	LeadDays *int `json:"leadDays,omitempty"`
+	NullifyFirstDetectedAt *string `json:"nullifyFirstDetectedAt,omitempty"`
+	VendorFirstDetectedAt *string `json:"vendorFirstDetectedAt,omitempty"`
 }
 
 type ScannermirrorEntry struct {

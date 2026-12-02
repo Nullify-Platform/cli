@@ -4,6 +4,7 @@
 
 ### Changed
 
+- `nullify api` follows the API that prod serves (bundle of 1 December 2026). `nullify api manager create-wizard-progress` is removed: prod no longer serves `POST /manager/onboarding/wizard-progress`, so every call failed. `nullify api admin update-pr-gate-settings` no longer documents `allowApprovingReviews`, which the API ignores, and `nullify api sast patch-findings` no longer documents `severityOverride`, which the API rejects because only Nullify staff can set it.
 - `nullify ci gate` and `nullify ci report` now cover the repository being built. They sent `repository=<name>`, which no findings route reads, so every repository's gate counted every other repository's findings. They now read the repository's ID from GitHub Actions, GitLab CI, Bitbucket Pipelines or Azure Pipelines (Azure Repos), and send it the way each route scopes a request. Elsewhere, pass `--repository-id`, or `--all-repositories` for every repository. With neither, they exit 4 rather than count other repositories' findings. Pentest, bug hunt and CSPM findings have no repository and still count in every gate.
 - `--severity-threshold` on `ci gate` and `ci report` applies to every scanner. It used to apply to SAST and CSPM only, so a low SCA, secrets, pentest or bug hunt finding failed a `critical` gate. Secrets findings carry no severity, so they count at any threshold, as do findings of unknown severity.
 - Exit codes of `ci gate` and `ci report`: 2 now covers a scanner that refuses access (401 or 403), which exited 3, and the new 4 means invalid flags, which exited 1 like a failed gate.
@@ -32,6 +33,7 @@
 
 ### Added
 
+- `nullify api` adds 45 commands from the 1 December 2026 bundle, including service account tokens, scopes and policy, Google Workspace identity, Azure and GCP connector pull request runs, pentest application access policies, pull request exemptions and asset inventory fact groups. Existing commands gain the filters the API added, such as `--repository-id` on secrets finding lists.
 - `nullify api` follows the API that prod serves (bundle of 19 November 2026). New commands include batch allowlist and unallowlist for every scanner, pentest schedules, credential login status and runs, Slack identity links, application folders, scanner mirror reads and code review overrides.
 - `ci gate` and `ci report`: `--repository-id` and `--all-repositories`.
 - The install script takes `--version <tag>` to install a specific release, sends `GITHUB_TOKEN` to the GitHub API when it is set, and has `--help`.

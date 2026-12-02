@@ -99,6 +99,13 @@ type EndpointsGetCSPMFindingAutofixStatusOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGetCSPMFindingInstancesOutput struct {
+	Instances []ModelsCSPMFindingInstance `json:"instances,omitempty"`
+	OpenCount int `json:"openCount"`
+	TotalCount int `json:"totalCount"`
+	Version string `json:"version"`
+}
+
 type EndpointsGetCSPMFindingOutput struct {
 	Finding ModelsCSPMFinding `json:"finding"`
 	Version string `json:"version"`
@@ -359,7 +366,6 @@ type ModelsCSPMFinding struct {
 	CurrentConfig map[string]json.RawMessage `json:"currentConfig,omitempty"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
-	DevDescription *string `json:"devDescription,omitempty"`
 	ExpectedConfig map[string]json.RawMessage `json:"expectedConfig,omitempty"`
 	ExploitabilityConfidence *string `json:"exploitabilityConfidence,omitempty"`
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
@@ -373,6 +379,7 @@ type ModelsCSPMFinding struct {
 	ImpactConfidence *string `json:"impactConfidence,omitempty"`
 	ImpactLabel *string `json:"impactLabel,omitempty"`
 	InstallationID string `json:"installationId"`
+	InstanceCount *int `json:"instanceCount,omitempty"`
 	IsAllowlisted *bool `json:"isAllowlisted,omitempty"`
 	IsArchived *bool `json:"isArchived,omitempty"`
 	IsAutoFixableAgentVerdict *bool `json:"isAutoFixableAgentVerdict,omitempty"`
@@ -424,6 +431,22 @@ type ModelsCSPMFinding struct {
 	UserNotes *string `json:"userNotes,omitempty"`
 }
 
+type ModelsCSPMFindingInstance struct {
+	EvidenceDigest *string `json:"evidenceDigest,omitempty"`
+	ExposureClass *string `json:"exposureClass,omitempty"`
+	FirstSeenAt string `json:"firstSeenAt"`
+	LastSeenAt string `json:"lastSeenAt"`
+	LeftAt *string `json:"leftAt,omitempty"`
+	LeftReason *ModelsCSPMInstanceLeftReason `json:"leftReason,omitempty"`
+	Message *string `json:"message,omitempty"`
+	PresentAtTriage *bool `json:"presentAtTriage,omitempty"`
+	Region *string `json:"region,omitempty"`
+	ResourceArn string `json:"resourceArn"`
+	ResourceID *string `json:"resourceId,omitempty"`
+	ResourceName *string `json:"resourceName,omitempty"`
+	ResourceTags map[string]string `json:"resourceTags,omitempty"`
+}
+
 type ModelsCSPMFindingPreview struct {
 	AccountID *string `json:"accountId,omitempty"`
 	AccountName *string `json:"accountName,omitempty"`
@@ -436,6 +459,7 @@ type ModelsCSPMFindingPreview struct {
 	CreatedAt string `json:"createdAt"`
 	FalsePositiveReason *string `json:"falsePositiveReason,omitempty"`
 	ID string `json:"id"`
+	InstanceCount *int `json:"instanceCount,omitempty"`
 	IsAllowlisted *bool `json:"isAllowlisted,omitempty"`
 	IsArchived *bool `json:"isArchived,omitempty"`
 	IsFalsePositive *bool `json:"isFalsePositive,omitempty"`
@@ -465,6 +489,13 @@ type ModelsCSPMFindingPreview struct {
 	UpdatedAt string `json:"updatedAt"`
 	UserNotes *string `json:"userNotes,omitempty"`
 }
+
+type ModelsCSPMInstanceLeftReason string
+
+const (
+	ModelsCSPMInstanceLeftReasonFixed ModelsCSPMInstanceLeftReason = "fixed"
+	ModelsCSPMInstanceLeftReasonMoved ModelsCSPMInstanceLeftReason = "moved"
+)
 
 type ModelsCSPMScan struct {
 	AccountID *string `json:"accountId,omitempty"`
@@ -1423,9 +1454,13 @@ type ModelsTriageSeverity struct {
 type ModelsTriageStopReason string
 
 const (
+	ModelsTriageStopReasonAdmissionLockBusy ModelsTriageStopReason = "admission_lock_busy"
+	ModelsTriageStopReasonAdmissionUnavailable ModelsTriageStopReason = "admission_unavailable"
 	ModelsTriageStopReasonCostCap ModelsTriageStopReason = "cost_cap"
 	ModelsTriageStopReasonHeldWithoutContext ModelsTriageStopReason = "held_without_context"
+	ModelsTriageStopReasonLandingSuperseded ModelsTriageStopReason = "landing_superseded"
 	ModelsTriageStopReasonNoSubmission ModelsTriageStopReason = "no_submission"
+	ModelsTriageStopReasonProviderAccountUnavailable ModelsTriageStopReason = "provider_account_unavailable"
 	ModelsTriageStopReasonProviderError ModelsTriageStopReason = "provider_error"
 	ModelsTriageStopReasonReachabilityUnproven ModelsTriageStopReason = "reachability_unproven"
 	ModelsTriageStopReasonReachabilityUnprovenRetried ModelsTriageStopReason = "reachability_unproven_retried"
@@ -1434,6 +1469,18 @@ const (
 	ModelsTriageStopReasonTenantBudget ModelsTriageStopReason = "tenant_budget"
 	ModelsTriageStopReasonWallTimeout ModelsTriageStopReason = "wall_timeout"
 )
+
+type ModelsTriageValidationFeedback struct {
+	Acknowledged []ModelsTriageValidationFeedbackAcknowledgedElem `json:"acknowledged,omitempty"`
+	RedactedAcknowledgedCount *int `json:"redactedAcknowledgedCount,omitempty"`
+	RedactedUnresolvedCount *int `json:"redactedUnresolvedCount,omitempty"`
+	UnresolvedIds []string `json:"unresolvedIds,omitempty"`
+}
+
+type ModelsTriageValidationFeedbackAcknowledgedElem struct {
+	ID *string `json:"id,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+}
 
 type ModelsTriagedCSPMFinding struct {
 	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitempty"`

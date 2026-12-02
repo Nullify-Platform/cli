@@ -777,6 +777,7 @@ type ModelsSCAContainerfileArtifact struct {
 type ModelsSCAContainerfileFinding struct {
 	AiTitle string `json:"aiTitle"`
 	AllowlistReason string `json:"allowlistReason"`
+	AssessmentComplete *bool `json:"assessmentComplete,omitempty"`
 	AutoFixCurrentActivity *string `json:"autoFixCurrentActivity,omitempty"`
 	AutoFixEndTime *string `json:"autoFixEndTime,omitempty"`
 	AutoFixStartTime *string `json:"autoFixStartTime,omitempty"`
@@ -792,7 +793,6 @@ type ModelsSCAContainerfileFinding struct {
 	ConcurrencyLimit *int `json:"concurrencyLimit,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	Description string `json:"description"`
-	DevDescription string `json:"devDescription"`
 	Dossier *ModelsDossier `json:"dossier,omitempty"`
 	ExploitabilityConfidence string `json:"exploitabilityConfidence"`
 	ExploitabilityLabel string `json:"exploitabilityLabel"`
@@ -927,6 +927,7 @@ type ModelsSCAContainerfileVulnerability struct {
 type ModelsSCADependencyFinding struct {
 	AiTitle string `json:"aiTitle"`
 	AllowlistReason string `json:"allowlistReason"`
+	AssessmentComplete *bool `json:"assessmentComplete,omitempty"`
 	AutoFixCurrentActivity *string `json:"autoFixCurrentActivity,omitempty"`
 	AutoFixEndTime *string `json:"autoFixEndTime,omitempty"`
 	AutoFixStartTime *string `json:"autoFixStartTime,omitempty"`
@@ -943,7 +944,6 @@ type ModelsSCADependencyFinding struct {
 	CreatePRRequested *bool `json:"createPRRequested,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	Description string `json:"description"`
-	DevDescription string `json:"devDescription"`
 	Dossier *ModelsDossier `json:"dossier,omitempty"`
 	ExploitabilityConfidence string `json:"exploitabilityConfidence"`
 	ExploitabilityLabel string `json:"exploitabilityLabel"`

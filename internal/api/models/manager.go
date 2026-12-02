@@ -110,6 +110,8 @@ type EndpointsActionItem struct {
 	MessageProvider *ModelsProviderID `json:"messageProvider,omitempty"`
 	MessageThreadRootID *string `json:"messageThreadRootId,omitempty"`
 	PullRequests []EndpointsActionItemPullRequest `json:"pullRequests,omitempty"`
+	RegistryAccess *bool `json:"registryAccess,omitempty"`
+	RegistryTestPackage *string `json:"registryTestPackage,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	ResolutionMode *ModelsActionItemResolutionMode `json:"resolutionMode,omitempty"`
 	ResolutionReason *string `json:"resolutionReason,omitempty"`
@@ -536,6 +538,11 @@ type EndpointsGetManagerGroundRulesOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGetManagerMessagingHealthOutput struct {
+	Gaps []ModelsMessagingSetupGap `json:"gaps,omitempty"`
+	Version string `json:"version"`
+}
+
 type EndpointsGetManagerMetricsOutput struct {
 	BacklogSearches *int `json:"backlogSearches,omitempty"`
 	EscalatedFindings *int `json:"escalatedFindings,omitempty"`
@@ -643,6 +650,7 @@ type EndpointsGetThreatInvestigationProgressOutput struct {
 type EndpointsGetThreatInvestigationsOutput struct {
 	AffectedInvestigations int `json:"affectedInvestigations"`
 	AffectedRepos int `json:"affectedRepos"`
+	CleanWithLimitsInvestigations *int `json:"cleanWithLimitsInvestigations,omitempty"`
 	LinkedFindings int `json:"linkedFindings"`
 	NumItems int `json:"numItems"`
 	ThreatInvestigations []ModelsThreatInvestigation `json:"threatInvestigations,omitempty"`
@@ -786,6 +794,7 @@ type EndpointsPatchSecurityProgramInput struct {
 	AnnounceWindowDays int `json:"announceWindowDays"`
 	Autonomy string `json:"autonomy"`
 	CapacityPerWeek *int `json:"capacityPerWeek,omitempty"`
+	CapacityPointsPerWeek *int `json:"capacityPointsPerWeek,omitempty"`
 	DefaultCampaignDays int `json:"defaultCampaignDays"`
 	MaxConcurrentCampaigns int `json:"maxConcurrentCampaigns"`
 	MinCoveragePerGoal int `json:"minCoveragePerGoal"`
@@ -1007,16 +1016,24 @@ type EndpointsSnoozeActionItemOutput struct {
 }
 
 type EndpointsThreatCatalogEntry struct {
+	AffectedWorkloadCount *int `json:"affectedWorkloadCount,omitempty"`
+	DependencyRuleApplies *bool `json:"dependencyRuleApplies,omitempty"`
 	FailureCategory *string `json:"failureCategory,omitempty"`
 	FailureMessage *string `json:"failureMessage,omitempty"`
+	ImageUnknownRepoCount *int `json:"imageUnknownRepoCount,omitempty"`
 	InventoryFreshness string `json:"inventoryFreshness"`
 	InvestigationID *string `json:"investigationId,omitempty"`
 	IsOutdated bool `json:"isOutdated"`
 	JobStatus *string `json:"jobStatus,omitempty"`
+	Limits []ModelsThreatComponentLimit `json:"limits,omitempty"`
+	PossiblyAffectedRepoCount *int `json:"possiblyAffectedRepoCount,omitempty"`
+	PossiblyAffectedWorkloadCount *int `json:"possiblyAffectedWorkloadCount,omitempty"`
 	ResearchVersion *string `json:"researchVersion,omitempty"`
 	RunStatus *string `json:"runStatus,omitempty"`
 	Status string `json:"status"`
 	Threat EndpointsVulnDBThreatSummary `json:"threat"`
+	TotalWorkloadCount *int `json:"totalWorkloadCount,omitempty"`
+	UnknownWorkloadCount *int `json:"unknownWorkloadCount,omitempty"`
 }
 
 type EndpointsThreatInvestigationProgressCounts struct {
@@ -1125,17 +1142,6 @@ type EndpointsVulnDBThreatSummary struct {
 	Title *string `json:"title,omitempty"`
 	TriggerReason *string `json:"trigger_reason,omitempty"`
 	Withdrawn *bool `json:"withdrawn,omitempty"`
-}
-
-type EndpointsWizardProgressInput struct {
-	Detail *string `json:"detail,omitempty"`
-	Step ModelsOnboardingWizardStep `json:"step"`
-}
-
-type EndpointsWizardProgressOutput struct {
-	Posted bool `json:"posted"`
-	SkipReason string `json:"skipReason"`
-	Version string `json:"version"`
 }
 
 type ModelsActionItemKind string
@@ -1418,6 +1424,20 @@ type ModelsGitLabCommentProvider struct {
 	ThreadID string `json:"threadId"`
 }
 
+type ModelsImageExposureReason string
+
+const (
+	ModelsImageExposureReasonOutOfScope ModelsImageExposureReason = "out_of_scope"
+	ModelsImageExposureReasonNoScan ModelsImageExposureReason = "no_scan"
+	ModelsImageExposureReasonReferencesNotRecorded ModelsImageExposureReason = "references_not_recorded"
+	ModelsImageExposureReasonScanNotCurrent ModelsImageExposureReason = "scan_not_current"
+	ModelsImageExposureReasonUnreadFiles ModelsImageExposureReason = "unread_files"
+	ModelsImageExposureReasonReferenceNotSeenByLatestScan ModelsImageExposureReason = "reference_not_seen_by_latest_scan"
+	ModelsImageExposureReasonUnresolvedReference ModelsImageExposureReason = "unresolved_reference"
+	ModelsImageExposureReasonCatalogMissing ModelsImageExposureReason = "catalog_missing"
+	ModelsImageExposureReasonCatalogIncomplete ModelsImageExposureReason = "catalog_incomplete"
+)
+
 type ModelsJiraCommentProvider struct {
 	CommentID string `json:"commentId"`
 }
@@ -1473,6 +1493,24 @@ type ModelsManagerState struct {
 
 type ModelsManagerStates = []ModelsManagerState
 
+type ModelsMessagingSetupGap struct {
+	ActionItemID string `json:"actionItemId"`
+	Detail string `json:"detail"`
+	FailedPosts int64 `json:"failedPosts"`
+	Kind ModelsMessagingSetupGapKind `json:"kind"`
+	LastDeliveredAt *string `json:"lastDeliveredAt,omitempty"`
+	Provider *ModelsProviderID `json:"provider,omitempty"`
+	RaisedAt string `json:"raisedAt"`
+	Title string `json:"title"`
+}
+
+type ModelsMessagingSetupGapKind string
+
+const (
+	ModelsMessagingSetupGapKindWorkspace ModelsMessagingSetupGapKind = "workspace"
+	ModelsMessagingSetupGapKindChannel ModelsMessagingSetupGapKind = "channel"
+)
+
 type ModelsMetrics struct {
 	BacklogSearches *int `json:"backlogSearches,omitempty"`
 	EscalatedFindings *int `json:"escalatedFindings,omitempty"`
@@ -1495,20 +1533,11 @@ type ModelsMetrics struct {
 	TimeSavedAssigning *int `json:"timeSavedAssigning,omitempty"`
 }
 
-type ModelsOnboardingWizardStep string
-
-const (
-	ModelsOnboardingWizardStepConnectCodebases ModelsOnboardingWizardStep = "connect-codebases"
-	ModelsOnboardingWizardStepSelectRepositories ModelsOnboardingWizardStep = "select-repositories"
-	ModelsOnboardingWizardStepConnectWorkflows ModelsOnboardingWizardStep = "connect-workflows"
-	ModelsOnboardingWizardStepConfigureCloud ModelsOnboardingWizardStep = "configure-cloud"
-	ModelsOnboardingWizardStepQuestionnaire ModelsOnboardingWizardStep = "questionnaire"
-	ModelsOnboardingWizardStepReadyToStart ModelsOnboardingWizardStep = "ready-to-start"
-)
-
 type ModelsPaceEstimate struct {
 	ObservedPerWeek *float64 `json:"observedPerWeek,omitempty"`
+	ObservedPointsPerWeek *float64 `json:"observedPointsPerWeek,omitempty"`
 	RequiredPerWeek *float64 `json:"requiredPerWeek,omitempty"`
+	RequiredPointsPerWeek *float64 `json:"requiredPointsPerWeek,omitempty"`
 	Verdict *ModelsPaceVerdict `json:"verdict,omitempty"`
 }
 
@@ -1733,6 +1762,7 @@ type ModelsSecurityProgram struct {
 	AnnounceWindowDays *int `json:"announceWindowDays,omitempty"`
 	Autonomy *ModelsAutonomyPolicy `json:"autonomy,omitempty"`
 	CapacityPerWeek *int `json:"capacityPerWeek,omitempty"`
+	CapacityPointsPerWeek *int `json:"capacityPointsPerWeek,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	CreatedBy *string `json:"createdBy,omitempty"`
 	DefaultCampaignDays *int `json:"defaultCampaignDays,omitempty"`
@@ -1817,6 +1847,45 @@ type ModelsThreatCILogRepo struct {
 	WindowTo *string `json:"windowTo,omitempty"`
 }
 
+type ModelsThreatComponentLimit struct {
+	Count *int `json:"count,omitempty"`
+	Limit ModelsThreatSourceLimit `json:"limit"`
+}
+
+type ModelsThreatComponentSource struct {
+	Detail []ModelsImageExposureReason `json:"detail,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	Source ModelsThreatComponentSourceName `json:"source"`
+	Status ModelsThreatSourceStatus `json:"status"`
+	UnknownCount *int `json:"unknownCount,omitempty"`
+}
+
+type ModelsThreatComponentSourceName string
+
+const (
+	ModelsThreatComponentSourceNameDependency ModelsThreatComponentSourceName = "dependency"
+	ModelsThreatComponentSourceNameImage ModelsThreatComponentSourceName = "image"
+	ModelsThreatComponentSourceNameCloud ModelsThreatComponentSourceName = "cloud"
+)
+
+type ModelsThreatImageJudgment string
+
+const (
+	ModelsThreatImageJudgmentAffected ModelsThreatImageJudgment = "affected"
+	ModelsThreatImageJudgmentNoDistroAdvisory ModelsThreatImageJudgment = "no_distro_advisory"
+	ModelsThreatImageJudgmentUncomparable ModelsThreatImageJudgment = "uncomparable"
+	ModelsThreatImageJudgmentUnresolved ModelsThreatImageJudgment = "unresolved"
+)
+
+type ModelsThreatImageMatchBasis string
+
+const (
+	ModelsThreatImageMatchBasisDistroAdvisory ModelsThreatImageMatchBasis = "distro_advisory"
+	ModelsThreatImageMatchBasisUpstreamRange ModelsThreatImageMatchBasis = "upstream_range"
+	ModelsThreatImageMatchBasisPresenceOnly ModelsThreatImageMatchBasis = "presence_only"
+	ModelsThreatImageMatchBasisContainerFinding ModelsThreatImageMatchBasis = "container_finding"
+)
+
 type ModelsThreatInvestigation struct {
 	Advice *string `json:"advice,omitempty"`
 	ClientImpact *ModelsThreatInvestigationClientImpact `json:"clientImpact,omitempty"`
@@ -1850,36 +1919,77 @@ type ModelsThreatInvestigation struct {
 
 type ModelsThreatInvestigationAffectedPackage struct {
 	AffectedRange *string `json:"affectedRange,omitempty"`
+	Aliases []string `json:"aliases,omitempty"`
 	AttributionProvenance *string `json:"attributionProvenance,omitempty"`
 	AttributionType *string `json:"attributionType,omitempty"`
+	ComponentKind *string `json:"componentKind,omitempty"`
 	Ecosystem *string `json:"ecosystem,omitempty"`
 	Name *string `json:"name,omitempty"`
+	RuntimeLanguage *string `json:"runtimeLanguage,omitempty"`
 	Source *string `json:"source,omitempty"`
 	SourceQuote *string `json:"sourceQuote,omitempty"`
 	SourceURL *string `json:"sourceUrl,omitempty"`
 }
 
 type ModelsThreatInvestigationAffectedRepo struct {
+	AdvisoryID *string `json:"advisoryId,omitempty"`
 	CiActivity *ModelsThreatInvestigationCIActivity `json:"ciActivity,omitempty"`
+	ComponentKind *string `json:"componentKind,omitempty"`
+	DistroID *string `json:"distroId,omitempty"`
+	DistroVersion *string `json:"distroVersion,omitempty"`
+	DockerfileLine *int `json:"dockerfileLine,omitempty"`
+	EvidenceKey *string `json:"evidenceKey,omitempty"`
 	EvidenceSource *string `json:"evidenceSource,omitempty"`
 	FindingID *string `json:"findingId,omitempty"`
 	FirstSeen *string `json:"firstSeen,omitempty"`
+	FixedVersion *string `json:"fixedVersion,omitempty"`
+	ImagePackageName *string `json:"imagePackageName,omitempty"`
+	ImagePlatform *string `json:"imagePlatform,omitempty"`
+	ImageReference *string `json:"imageReference,omitempty"`
+	Instruction *string `json:"instruction,omitempty"`
 	IntroducedCommit *string `json:"introducedCommit,omitempty"`
 	IsArchived *bool `json:"isArchived,omitempty"`
 	IsAutoFixable *bool `json:"isAutoFixable,omitempty"`
 	IsDirect *bool `json:"isDirect,omitempty"`
 	IsRemediated *bool `json:"isRemediated,omitempty"`
+	Judgment *ModelsThreatImageJudgment `json:"judgment,omitempty"`
 	LastScannedAt *string `json:"lastScannedAt,omitempty"`
 	LastSeen *string `json:"lastSeen,omitempty"`
+	ManifestDigest *string `json:"manifestDigest,omitempty"`
 	ManifestFile *string `json:"manifestFile,omitempty"`
 	ManifestPath *string `json:"manifestPath,omitempty"`
+	MatchBasis *ModelsThreatImageMatchBasis `json:"matchBasis,omitempty"`
+	ModularityLabel *string `json:"modularityLabel,omitempty"`
 	PackageName *string `json:"packageName,omitempty"`
+	PackagePurl *string `json:"packagePurl,omitempty"`
+	PackageType *string `json:"packageType,omitempty"`
+	ReferenceRole *string `json:"referenceRole,omitempty"`
 	RemovedCommit *string `json:"removedCommit,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	RepositoryName *string `json:"repositoryName,omitempty"`
 	RepositoryOwner *string `json:"repositoryOwner,omitempty"`
 	ResolvedWithoutLockfile *bool `json:"resolvedWithoutLockfile,omitempty"`
+	SeenByLatestScan *bool `json:"seenByLatestScan,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type ModelsThreatInvestigationAffectedWorkload struct {
+	AccountID *string `json:"accountId,omitempty"`
+	AssetCategory string `json:"assetCategory"`
+	AssetID string `json:"assetId"`
+	AssetSubType *string `json:"assetSubType,omitempty"`
+	ComponentKind *string `json:"componentKind,omitempty"`
+	ComponentPart *string `json:"componentPart,omitempty"`
+	FactValue *string `json:"factValue,omitempty"`
+	IsInternetReachable *bool `json:"isInternetReachable,omitempty"`
+	LastSeen *string `json:"lastSeen,omitempty"`
+	MatchBasis ModelsThreatWorkloadMatchBasis `json:"matchBasis"`
+	Name *string `json:"name,omitempty"`
+	Outcome ModelsThreatWorkloadOutcome `json:"outcome"`
+	PackageName string `json:"packageName"`
+	Provider *string `json:"provider,omitempty"`
+	Region *string `json:"region,omitempty"`
+	ScanID *string `json:"scanId,omitempty"`
 }
 
 type ModelsThreatInvestigationCIActivity struct {
@@ -1892,9 +2002,13 @@ type ModelsThreatInvestigationCIActivity struct {
 type ModelsThreatInvestigationClientImpact struct {
 	AffectedRepoCount *int `json:"affectedRepoCount,omitempty"`
 	AffectedRepos []ModelsThreatInvestigationAffectedRepo `json:"affectedRepos,omitempty"`
+	AffectedWorkloadCount *int `json:"affectedWorkloadCount,omitempty"`
+	AffectedWorkloads []ModelsThreatInvestigationAffectedWorkload `json:"affectedWorkloads,omitempty"`
 	AssessedRepoCount *int `json:"assessedRepoCount,omitempty"`
 	CiLogCheck *ModelsThreatCILogCheck `json:"ciLogCheck,omitempty"`
+	DependencyRuleApplies *bool `json:"dependencyRuleApplies,omitempty"`
 	FindingIds []string `json:"findingIds,omitempty"`
+	ImageUnknownRepoCount *int `json:"imageUnknownRepoCount,omitempty"`
 	ImpactIncomplete *bool `json:"impactIncomplete,omitempty"`
 	ImpactIncompleteReason *string `json:"impactIncompleteReason,omitempty"`
 	InventoryCheckedAt *string `json:"inventoryCheckedAt,omitempty"`
@@ -1903,9 +2017,15 @@ type ModelsThreatInvestigationClientImpact struct {
 	OutOfScopeRepoCount *int `json:"outOfScopeRepoCount,omitempty"`
 	PackageVerdicts []ModelsThreatInvestigationPackageVerdict `json:"packageVerdicts,omitempty"`
 	PendingFindingRepoCount *int `json:"pendingFindingRepoCount,omitempty"`
+	PossiblyAffectedRepoCount *int `json:"possiblyAffectedRepoCount,omitempty"`
+	PossiblyAffectedWorkloadCount *int `json:"possiblyAffectedWorkloadCount,omitempty"`
+	ProviderPatchedWorkloadCount *int `json:"providerPatchedWorkloadCount,omitempty"`
+	RecheckUntil *string `json:"recheckUntil,omitempty"`
 	TotalRepoCount *int `json:"totalRepoCount,omitempty"`
+	TotalWorkloadCount *int `json:"totalWorkloadCount,omitempty"`
 	UnaffectedRepoCount *int `json:"unaffectedRepoCount,omitempty"`
 	UnknownRepoCount *int `json:"unknownRepoCount,omitempty"`
+	UnknownWorkloadCount *int `json:"unknownWorkloadCount,omitempty"`
 }
 
 type ModelsThreatInvestigationGeneralInfo struct {
@@ -1935,9 +2055,15 @@ type ModelsThreatInvestigationLegacyCVE struct {
 
 type ModelsThreatInvestigationPackageVerdict struct {
 	CheckedAt *string `json:"checkedAt,omitempty"`
+	ComponentKind *string `json:"componentKind,omitempty"`
+	ComponentPart *string `json:"componentPart,omitempty"`
 	Ecosystem *string `json:"ecosystem,omitempty"`
 	Error *string `json:"error,omitempty"`
+	Limits []ModelsThreatComponentLimit `json:"limits,omitempty"`
+	Notes *string `json:"notes,omitempty"`
 	PackageName *string `json:"packageName,omitempty"`
+	ProvisionalCount *int `json:"provisionalCount,omitempty"`
+	Sources []ModelsThreatComponentSource `json:"sources,omitempty"`
 	UnknownReason *string `json:"unknownReason,omitempty"`
 	Verdict *string `json:"verdict,omitempty"`
 }
@@ -1984,6 +2110,42 @@ type ModelsThreatSource struct {
 	Title *string `json:"title,omitempty"`
 	URL *string `json:"url,omitempty"`
 }
+
+type ModelsThreatSourceLimit string
+
+const (
+	ModelsThreatSourceLimitHostPackagesNotVisible ModelsThreatSourceLimit = "host_packages_not_visible"
+	ModelsThreatSourceLimitBuildStepPackages ModelsThreatSourceLimit = "build_step_packages"
+	ModelsThreatSourceLimitImagesWithoutDockerfile ModelsThreatSourceLimit = "images_without_dockerfile"
+	ModelsThreatSourceLimitImageScanningNotSetUp ModelsThreatSourceLimit = "image_scanning_not_set_up"
+	ModelsThreatSourceLimitImageInventoryOff ModelsThreatSourceLimit = "image_inventory_off"
+	ModelsThreatSourceLimitLambdaLatestOnly ModelsThreatSourceLimit = "lambda_latest_only"
+	ModelsThreatSourceLimitServerlessRuntimeNotVisible ModelsThreatSourceLimit = "serverless_runtime_not_visible"
+	ModelsThreatSourceLimitNodeVersionsNotChecked ModelsThreatSourceLimit = "node_versions_not_checked"
+)
+
+type ModelsThreatSourceStatus string
+
+const (
+	ModelsThreatSourceStatusChecked ModelsThreatSourceStatus = "checked"
+	ModelsThreatSourceStatusNotApplicable ModelsThreatSourceStatus = "not_applicable"
+	ModelsThreatSourceStatusUnknown ModelsThreatSourceStatus = "unknown"
+)
+
+type ModelsThreatWorkloadMatchBasis string
+
+const (
+	ModelsThreatWorkloadMatchBasisUpstreamRange ModelsThreatWorkloadMatchBasis = "upstream_range"
+	ModelsThreatWorkloadMatchBasisProviderPatched ModelsThreatWorkloadMatchBasis = "provider_patched"
+	ModelsThreatWorkloadMatchBasisVersionPrecision ModelsThreatWorkloadMatchBasis = "version_precision"
+)
+
+type ModelsThreatWorkloadOutcome string
+
+const (
+	ModelsThreatWorkloadOutcomeAffected ModelsThreatWorkloadOutcome = "affected"
+	ModelsThreatWorkloadOutcomePossiblyAffected ModelsThreatWorkloadOutcome = "possibly_affected"
+)
 
 type SessionsChatSession struct {
 	CreatedAt string `json:"createdAt"`
