@@ -13,23 +13,25 @@ import (
 
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/logger"
 )
 
 var ErrNoToken = errors.New("no token detected")
 
-var errRouterGitHubExchange = errors.New("GitHub Actions token exchange is not available through nullify.ai - set --host or NULLIFY_HOST to <instance>.nullify.ai")
+var errRouterGitHubExchange = errors.New("GitHub Actions token exchange is not available through nullify.ai - set --host or NULLIFY_HOST to <instance>.nullify.ai or the URL of your self-hosted install")
 
 type githubToken struct {
 	Token string `json:"accessToken"`
 }
 
-// githubTokenURL is the exchange endpoint on the instance's API host. The
-// bare instance name ("acme.nullify.ai") is not the API: it points at the
-// marketing site, so the exchange must name "api.acme.nullify.ai". It is a
-// var so tests can point it at a local server.
+// githubTokenURL is the exchange endpoint on the instance's API. The bare
+// instance name ("acme.nullify.ai") is not the API: it points at the
+// marketing site, so the exchange must name "api.acme.nullify.ai". A
+// self-hosted install serves it under its API path. It is a var so tests can
+// point it at a local server.
 var githubTokenURL = func(nullifyHost string) string {
-	return "https://api." + strings.TrimPrefix(nullifyHost, "api.") + "/auth/github_token"
+	return instance.BaseURL(nullifyHost) + "/auth/github_token"
 }
 
 // GetNullifyToken resolves a token from the first source that provides one:

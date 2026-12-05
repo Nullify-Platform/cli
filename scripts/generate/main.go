@@ -489,10 +489,10 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/instance"
 )
 
 // Version is set at build time via ldflags.
@@ -521,13 +521,9 @@ func WithHTTPClient(hc *http.Client) ClientOption {
 // NewClient creates a new Nullify API client. By default it retries on 429 and
 // 5xx responses (callers get retries without passing WithHTTPClient).
 func NewClient(host string, token string, defaultParams map[string]string, opts ...ClientOption) *Client {
-	apiHost := host
-	if !strings.HasPrefix(host, "api.") {
-		apiHost = "api." + host
-	}
 	c := &Client{
-		host:          apiHost,
-		BaseURL:       "https://" + apiHost,
+		host:          instance.APIHost(host),
+		BaseURL:       instance.BaseURL(host),
 		Token:         token,
 		DefaultParams: defaultParams,
 		HTTPClient: &http.Client{

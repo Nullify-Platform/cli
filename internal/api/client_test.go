@@ -99,7 +99,7 @@ func TestClientDo_5xxError(t *testing.T) {
 }
 
 func TestNewClient_DefaultsToRetryingClient(t *testing.T) {
-	c := NewClient("example.com", "tok", nil)
+	c := NewClient("acme.nullify.ai", "tok", nil)
 	if c.HTTPClient == nil {
 		t.Fatal("expected default HTTPClient to be non-nil")
 	}
@@ -109,8 +109,8 @@ func TestNewClient_DefaultsToRetryingClient(t *testing.T) {
 	if c.HTTPClient.Timeout != client.DefaultHTTPTimeout {
 		t.Errorf("Timeout = %v, want %v", c.HTTPClient.Timeout, client.DefaultHTTPTimeout)
 	}
-	if c.BaseURL != "https://api.example.com" {
-		t.Errorf("BaseURL = %q, want %q", c.BaseURL, "https://api.example.com")
+	if c.BaseURL != "https://api.acme.nullify.ai" {
+		t.Errorf("BaseURL = %q, want %q", c.BaseURL, "https://api.acme.nullify.ai")
 	}
 }
 

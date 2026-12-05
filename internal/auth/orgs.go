@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/apierror"
+	"github.com/nullify-platform/cli/internal/instance"
 )
 
 // Org is one organization a request can be scoped to on an API host. Key and
@@ -100,7 +101,9 @@ func ListOrgs(ctx context.Context, host, listHost, token string) (OrgList, error
 
 // fetchOrgs reads every installation listHost reports for token. On a router
 // an org's Host is set only when its base URL is one of that router's tenant
-// origins; any other base URL marks the org unavailable and is never used.
+// origins; any other base URL marks the org unavailable and is never used. A
+// self-hosted install serves every org it lists, so its base URLs are not
+// read and sortOrgs gives its orgs the host they were listed on.
 func fetchOrgs(ctx context.Context, listHost, token string) ([]Org, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authBaseURL(listHost)+"/admin/installations", nil)
 	if err != nil {
@@ -139,7 +142,7 @@ func fetchOrgs(ctx context.Context, listHost, token string) ([]Org, error) {
 		}
 		org := Org{Name: inst.Name, Provider: family, Key: key, ID: id, Status: inst.ProvisioningStatus}
 
-		if inst.NullifyBaseURL != nil {
+		if inst.NullifyBaseURL != nil && !instance.IsSelfHosted(listHost) {
 			if !onRouter {
 				org.Host = baseURLHost(*inst.NullifyBaseURL)
 			} else if dataHost, err := router.dataHost(strings.TrimSpace(*inst.NullifyBaseURL)); err == nil {
@@ -399,7 +402,7 @@ func notFound(host string, list OrgList, ref, source string) error {
 			return fmt.Errorf("%w: %s %q: %s on %s is not ready for use yet (status %s); try again later", ErrOrgNotFound, source, ref, o.Name, o.Host, o.Status)
 		}
 		if o.Matches(ref) {
-			return fmt.Errorf("%w: %s %q: %s is served by %s, not %s; use --host %s", ErrOrgNotFound, source, ref, o.Name, o.Host, apiHost(host), strings.TrimPrefix(o.Host, "api."))
+			return fmt.Errorf("%w: %s %q: %s is served by %s, not %s; use --host %s", ErrOrgNotFound, source, ref, o.Name, o.Host, apiHost(host), CredentialKey(o.Host))
 		}
 	}
 	return fmt.Errorf("%w: %s %q is not one of your organizations on %s (%s)", ErrOrgNotFound, source, ref, apiHost(host), describeOrgs(list.Orgs))

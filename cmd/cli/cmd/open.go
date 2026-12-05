@@ -3,9 +3,9 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/spf13/cobra"
 )
 
@@ -46,7 +46,8 @@ func init() {
 // dashboardURL is the dashboard for commandHost. An instance's dashboard is
 // app.<instance>: the bare instance name points at the marketing site. An
 // instance that signs in through a router shares that router's dashboard,
-// since it may have no dashboard host of its own.
+// since it may have no dashboard host of its own. A self-hosted install
+// serves its dashboard beside its API; see instance.DashboardURL.
 func dashboardURL(commandHost string) string {
 	if router, ok := auth.RouterFor(commandHost); ok {
 		return router.AppURL
@@ -56,5 +57,5 @@ func dashboardURL(commandHost string) string {
 			return router.AppURL
 		}
 	}
-	return "https://app." + strings.TrimPrefix(commandHost, "api.")
+	return instance.DashboardURL(commandHost)
 }

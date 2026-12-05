@@ -13,7 +13,8 @@ Usage: install.sh [--host <instance>] [--version <tag>]
 Installs the Nullify CLI. Without --version it installs the latest release.
 
 Options:
-  --host <instance>  Save your Nullify instance, for example acme.nullify.ai
+  --host <instance>  Save your Nullify instance, for example acme.nullify.ai or
+                     https://nullify.example.com for a self-hosted install
   --version <tag>    Install this release instead of the latest, for example v1.2.3
   -h, --help         Show this help
 
