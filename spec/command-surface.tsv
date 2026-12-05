@@ -1,4 +1,4 @@
-nullify			debug,github-token,host,no-color,nullify-token,org,output,quiet,verbose	active
+nullify			ca-bundle,debug,github-token,host,no-color,nullify-token,org,output,quiet,verbose	active
 nullify api				active
 nullify api admin				active
 nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active

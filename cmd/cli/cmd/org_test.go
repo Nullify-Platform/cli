@@ -299,7 +299,7 @@ func TestAuthStatusUsesTheEffectiveHost(t *testing.T) {
 	require.Contains(t, out, "Host: other.nullify.ai")
 	require.Contains(t, out, "Status: not authenticated")
 
-	host = "acme.example.com"
+	host = "http://acme.example.com"
 	require.ErrorContains(t, statusCmd.RunE(statusCmd, nil), "invalid host")
 }
 
