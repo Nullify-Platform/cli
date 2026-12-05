@@ -114,3 +114,31 @@ func TestDeleteHostCredentials_FromMap(t *testing.T) {
 		t.Error("expected host2 to still exist")
 	}
 }
+
+func TestLoadCredentialsKeepsSelfHostedKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		stored  string
+		wantKey string
+	}{
+		{name: "nullify.ai api key moves to the bare key", stored: "api.acme.nullify.ai", wantKey: "acme.nullify.ai"},
+		{name: "self-hosted api host stays", stored: "api.nullify.example.com/", wantKey: "api.nullify.example.com/"},
+		{name: "self-hosted API path stays", stored: "nullify.example.com/api", wantKey: "nullify.example.com/api"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			if err := SaveCredentials(Credentials{tt.stored: {AccessToken: "token", ExpiresAt: 100}}); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+
+			creds, err := LoadCredentials()
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if len(creds) != 1 || creds[tt.wantKey].AccessToken != "token" {
+				t.Errorf("credentials = %v, want only %q", creds, tt.wantKey)
+			}
+		})
+	}
+}

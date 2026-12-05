@@ -6,7 +6,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/nullify-platform/cli/internal/instance"
 )
 
 type HostCredentials struct {
@@ -50,7 +51,7 @@ func LoadCredentials() (Credentials, error) {
 	// started normalizing to the bare form.
 	migrated := false
 	for k, v := range creds {
-		bare := strings.TrimPrefix(k, "api.")
+		bare := CredentialKey(k)
 		if bare != k {
 			if existing, exists := creds[bare]; !exists || v.ExpiresAt > existing.ExpiresAt {
 				creds[bare] = v
@@ -112,9 +113,10 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 
 // CredentialKey normalizes a host to its bare form (without "api." prefix)
 // so that credentials are stored and looked up consistently regardless of
-// whether the caller passes "acme.nullify.ai" or "api.acme.nullify.ai".
+// whether the caller passes "acme.nullify.ai" or "api.acme.nullify.ai". A
+// self-hosted host is its own key; see instance.Key.
 func CredentialKey(host string) string {
-	return strings.TrimPrefix(host, "api.")
+	return instance.Key(host)
 }
 
 func SaveHostCredentials(host string, hostCreds HostCredentials) error {

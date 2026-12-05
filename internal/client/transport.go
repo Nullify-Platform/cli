@@ -2,9 +2,8 @@ package client
 
 import (
 	"net/http"
-	"net/url"
-	"strings"
 
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/logger"
 )
 
@@ -50,19 +49,5 @@ func bearerAllowed(nullifyHost string, req *http.Request) bool {
 	if req.Response != nil {
 		return false
 	}
-	return isAPIOrigin(nullifyHost, req.URL)
-}
-
-func isAPIOrigin(nullifyHost string, u *url.URL) bool {
-	if u == nil || u.Scheme != "https" || u.User != nil {
-		return false
-	}
-	if port := u.Port(); port != "" && port != "443" {
-		return false
-	}
-	apiHost := strings.ToLower(nullifyHost)
-	if !strings.HasPrefix(apiHost, "api.") {
-		apiHost = "api." + apiHost
-	}
-	return strings.ToLower(u.Hostname()) == apiHost
+	return instance.IsAPIOrigin(nullifyHost, req.URL)
 }

@@ -26,7 +26,8 @@ var loginCmd = &cobra.Command{
 	Short: "Log in to Nullify",
 	Long: "Authenticate with Nullify. Opens your browser to log in with your identity provider. An instance that " +
 		"signs in through the Nullify router hands the login to the router, and one router login then covers every " +
-		"instance the router lists for you. Without --host, logs in where your configured instance says, or through " +
+		"instance the router lists for you. A self-hosted install signs in through its own identity provider: pass " +
+		"--host https://<your-install>. Without --host, logs in where your configured instance says, or through " +
 		"nullify.ai. --org chooses the organization to start with.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -58,7 +59,7 @@ func resolveLoginHost() (string, error) {
 		if envHost := os.Getenv("NULLIFY_HOST"); envHost != "" {
 			sanitized, err := lib.SanitizeNullifyHost(envHost)
 			if err != nil {
-				return "", fmt.Errorf("invalid NULLIFY_HOST %q - must be nullify.ai or <your-instance>.nullify.ai", envHost)
+				return "", fmt.Errorf("invalid NULLIFY_HOST %q, %s: %w", envHost, hostFormats, err)
 			}
 			return sanitized, nil
 		}
@@ -75,7 +76,7 @@ func resolveLoginHost() (string, error) {
 
 	sanitizedHost, err := lib.SanitizeNullifyHost(loginHost)
 	if err != nil {
-		return "", fmt.Errorf("invalid host %q - must be nullify.ai or <your-instance>.nullify.ai", loginHost)
+		return "", fmt.Errorf("invalid host %q, %s: %w", loginHost, hostFormats, err)
 	}
 	return sanitizedHost, nil
 }
