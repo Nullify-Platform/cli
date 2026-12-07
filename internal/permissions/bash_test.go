@@ -1,21 +1,24 @@
 package permissions
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// credentialLinks has links to an SSH key in the project and in its sub folder.
+// credentialLinks has links to an SSH key in the project and in its sub folder, a second sub folder with a plain
+// file, and plain files with no links.
 var credentialLinks = fixture{
-	files:    map[string]string{"{home}/.ssh/id_rsa": "key", "main.go": "package main"},
+	files: map[string]string{"{home}/.ssh/id_rsa": "key", "main.go": "package main", "a.txt": "a", "b.txt": "b",
+		"sub2/key2": ""},
 	symlinks: map[string]string{"key": "{home}/.ssh/id_rsa", "sub/key2": "{home}/.ssh/id_rsa"},
 }
 
-// linksOut returns a project with a link to an SSH key and the user allow rule rule.
-func linksOut(rule string) fixture {
+// linksOut returns a project with links to an SSH key and the user allow rules rules.
+func linksOut(rules ...string) fixture {
 	f := credentialLinks
-	f.user = map[string][]string{"allow": {rule}}
+	f.user = map[string][]string{"allow": rules}
 	return f
 }
 
@@ -267,6 +270,41 @@ func TestShellDecisions(t *testing.T) {
 			command: "cpio -pd out", want: Ask},
 		{name: "grep -r asks when the project links to the home folder", fixture: fixture{symlinks: map[string]string{"h": "{home}"},
 			user: map[string][]string{"allow": {"Bash(grep *)"}}}, command: "grep -r BEGIN .", want: Ask},
+		{name: "diff of two folders asks when the project links to a credential store", fixture: linksOut("Bash(diff *)"),
+			command: "diff sub sub2", want: Ask},
+		{name: "diff -q of two folders asks when the project links to a credential store", fixture: linksOut("Bash(diff *)"),
+			command: "diff -q sub sub2", want: Ask},
+		{name: "diff with a folder in an option value asks when the project links to a credential store",
+			fixture: linksOut("Bash(diff *)"), command: "diff --from-file=sub sub2", want: Ask},
+		{name: "zip that reads names from a pipe asks when the project links to a credential store",
+			fixture: linksOut("Bash(ls *)", "Bash(zip *)"), command: "ls | zip -@ out.zip", want: Ask},
+		{name: "zip that reads names from git asks when the project links to a credential store",
+			fixture: linksOut("Bash(git *)", "Bash(zip *)"), command: "git ls-files -o | zip -@ o.zip", want: Ask},
+		{name: "zip --names-stdin asks when the project links to a credential store",
+			fixture: linksOut("Bash(ls *)", "Bash(zip *)"), command: "ls | zip --names-stdin out.zip", want: Ask},
+		{name: "wc --files0-from asks when the project links to a credential store",
+			fixture: linksOut("Bash(ls *)", "Bash(wc *)"), command: "ls | wc --files0-from=-", want: Ask},
+		{name: "a checksum check asks when the project links to a credential store",
+			fixture: linksOut("Bash(sha256sum *)"), command: "sha256sum -c a.txt", want: Ask},
+		{name: "rsync --files-from asks when the project links to a credential store",
+			fixture: linksOut("Bash(ls *)", "Bash(rsync *)"), command: "ls | rsync --files-from=- . out", want: Ask},
+		{name: "a folder named in a .git folder is searched", fixture: fixture{
+			symlinks: map[string]string{".git/hooks/h": "{home}"}, user: map[string][]string{"allow": {"Bash(zip -r o.zip .git/hooks)"}}},
+			command: "zip -r o.zip .git/hooks", want: Ask},
+		{name: "a link in a .git folder below the project does not make a folder command ask", fixture: fixture{
+			dirs: []string{"sub"}, symlinks: map[string]string{".git/h": "{home}"}, user: map[string][]string{"allow": {"Bash(ls *)"}}},
+			command: "ls sub", want: Allow, wantRule: "Bash(ls *)"},
+		{name: "go test stays allowed when the project links to a credential store", fixture: linksOut("Bash(go test *)"),
+			command: "go test ./...", want: Allow, wantRule: "Bash(go test *)"},
+		{name: "git status stays allowed when the project links to a credential store", fixture: linksOut("Bash(git status)"),
+			command: "git status", want: Allow, wantRule: "Bash(git status)"},
+		{name: "cat of a file stays allowed when the project links to a credential store", fixture: linksOut("Bash(cat *)"),
+			command: "cat main.go", want: Allow, wantRule: "Bash(cat *)"},
+		{name: "diff of two files stays allowed when the project links to a credential store", fixture: linksOut("Bash(diff *)"),
+			command: "diff a.txt b.txt", want: Allow, wantRule: "Bash(diff *)"},
+		{name: "a folder command stays allowed when no link leaves the project", fixture: fixture{dirs: []string{"sub"},
+			symlinks: map[string]string{"sub/self": "{root}/main.go"}, files: map[string]string{"main.go": "package main"},
+			user: map[string][]string{"allow": {"Bash(ls *)"}}}, command: "ls sub", want: Allow, wantRule: "Bash(ls *)"},
 
 		// Words matched by a wildcard that look like paths.
 		{name: "wildcard path outside the project", fixture: fixture{user: map[string][]string{"allow": {"Bash(git diff *)"}}},
@@ -414,10 +452,10 @@ func TestShellDecisions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e, fx := loadFixture(t, tt.fixture)
 			for _, p := range tt.priorEdits {
-				e.Decide("edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, p, true)}})
+				e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, p, true)}})
 			}
 
-			d, grant := e.Decide("call-1", Request{Tool: ToolBash, Command: fx.expand(tt.command)})
+			d, grant := e.Decide(context.Background(), "call-1", Request{Tool: ToolBash, Command: fx.expand(tt.command)})
 
 			require.Equal(t, tt.want, d.Behavior, d.Reason)
 			require.Equal(t, tt.wantRule, ruleText(d.Rule))
@@ -450,7 +488,7 @@ func TestShellSuggestionRunsCode(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e, _ := loadFixture(t, fixture{})
 
-			d, _ := e.Decide("c", Request{Tool: ToolBash, Command: tt.command})
+			d, _ := e.Decide(context.Background(), "c", Request{Tool: ToolBash, Command: tt.command})
 
 			require.Equal(t, tt.want, d.Suggestions)
 		})

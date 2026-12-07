@@ -164,9 +164,10 @@ type Engine struct {
 // Load reads the settings files and returns an engine. Invalid settings return an error that names the file.
 func Load(ctx context.Context, opts Options) (*Engine, error) { return load(ctx, opts) }
 
-// Decide returns the decision for req. The grant is non-nil only when the decision is Allow.
-func (e *Engine) Decide(callID string, req Request) (Decision, *Grant) {
-	return e.impl.decide(callID, req)
+// Decide returns the decision for req. The grant is non-nil only when the decision is Allow. When ctx is cancelled,
+// a command that needs a search for symbolic links gets Ask.
+func (e *Engine) Decide(ctx context.Context, callID string, req Request) (Decision, *Grant) {
+	return e.impl.decide(ctx, callID, req)
 }
 
 // Approve returns a grant after the user approved an Ask decision. s is the chosen suggestion, nil for "once".

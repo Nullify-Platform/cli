@@ -469,7 +469,7 @@ func abbreviates(w string, names ...string) bool {
 // walkingCommands read folders recursively without a recursive option.
 var walkingCommands = map[string]bool{
 	"rg": true, "find": true, "fd": true, "fdfind": true, "tar": true, "bsdtar": true, "du": true, "tree": true,
-	"ag": true, "ack": true, "7z": true, "7za": true, "7zr": true, "cpio": true,
+	"ag": true, "ack": true, "7z": true, "7za": true, "7zr": true, "cpio": true, "pax": true, "afio": true,
 }
 
 // linkSafeCommands never follow a symbolic link to a folder when they read folders.
@@ -496,6 +496,32 @@ func mayWalkFolders(words []string) bool {
 				return true
 			}
 		case strings.HasPrefix(w, "-") && strings.ContainsAny(w[1:], "rRLH"):
+			return true
+		}
+	}
+	return false
+}
+
+// readsFileNames reports whether a call reads the names of the files to open from its input or from a list file,
+// and so can open a symbolic link that no word of the command names: zip -@, tar -T, file -f, a checksum program
+// with -c, or an option such as --files-from, --files0-from or --names-stdin.
+func readsFileNames(words []string) bool {
+	name := path.Base(words[0])
+	for i, w := range words[1:] {
+		long := strings.HasPrefix(w, "--")
+		short := strings.HasPrefix(w, "-") && !long
+		switch {
+		case long && abbreviates(w, "--files-from", "--files0-from", "--names-stdin"):
+			return true
+		case long && strings.HasSuffix(name, "sum") && abbreviates(w, "--check"):
+			return true
+		case short && name == "zip" && strings.Contains(w, "@"):
+			return true
+		case short && name == "file" && strings.Contains(w, "f"):
+			return true
+		case short && strings.HasSuffix(name, "sum") && strings.Contains(w, "c"):
+			return true
+		case (name == "tar" || name == "bsdtar") && (short || (i == 0 && !long)) && strings.Contains(w, "T"):
 			return true
 		}
 	}

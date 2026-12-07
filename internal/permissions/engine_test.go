@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -207,7 +208,7 @@ func TestFileDecisions(t *testing.T) {
 				labels = append(labels, fx.expand(l))
 			}
 
-			d, grant := e.Decide("call-1", Request{Tool: tt.tool, Paths: paths})
+			d, grant := e.Decide(context.Background(), "call-1", Request{Tool: tt.tool, Paths: paths})
 
 			require.Equal(t, tt.want, d.Behavior, d.Reason)
 			require.Equal(t, fx.expand(tt.wantReason), d.Reason)
@@ -266,13 +267,13 @@ func TestApprove(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e, fx := loadFixture(t, fixture{})
 			req := tt.req(fx)
-			d, _ := e.Decide("call-1", req)
+			d, _ := e.Decide(context.Background(), "call-1", req)
 
 			grant, err := e.Approve("call-1", req, d, tt.suggestion(d))
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantErr == nil, grant != nil)
-			after, _ := e.Decide("call-2", req)
+			after, _ := e.Decide(context.Background(), "call-2", req)
 			require.Equal(t, tt.wantAfter, after.Behavior)
 			require.Equal(t, tt.wantMode, e.Mode())
 			data, _ := os.ReadFile(filepath.Join(localSettingsDir(fx.home, fx.root), "settings.json"))
@@ -303,7 +304,7 @@ func TestApproveForgedAskDecision(t *testing.T) {
 func TestGrantCallID(t *testing.T) {
 	e, _ := loadFixture(t, fixture{user: map[string][]string{"allow": {"Bash(make)"}}})
 
-	_, grant := e.Decide("call-7", Request{Tool: ToolBash, Command: "make"})
+	_, grant := e.Decide(context.Background(), "call-7", Request{Tool: ToolBash, Command: "make"})
 
 	require.Equal(t, "call-7", grant.CallID())
 }
@@ -326,11 +327,11 @@ func TestModeNext(t *testing.T) {
 
 func TestBeginTurnLiftsSuspension(t *testing.T) {
 	e, fx := loadFixture(t, fixture{mode: ModeAcceptEdits, user: map[string][]string{"allow": {"Bash(make)"}}})
-	e.Decide("edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "a.go", true)}})
-	suspended, _ := e.Decide("c1", Request{Tool: ToolBash, Command: "make"})
+	e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "a.go", true)}})
+	suspended, _ := e.Decide(context.Background(), "c1", Request{Tool: ToolBash, Command: "make"})
 
 	e.BeginTurn()
-	lifted, _ := e.Decide("c2", Request{Tool: ToolBash, Command: "make"})
+	lifted, _ := e.Decide(context.Background(), "c2", Request{Tool: ToolBash, Command: "make"})
 
 	require.Equal(t, []Behavior{Ask, Allow}, []Behavior{suspended.Behavior, lifted.Behavior})
 }
@@ -378,10 +379,47 @@ func TestWindowsPaths(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e, _ := loadFixture(t, fixture{goos: "windows"})
 
-			d, _ := e.Decide("c", Request{Tool: tt.tool, Paths: []Access{{Requested: tt.path, Resolved: tt.path}}})
+			d, _ := e.Decide(context.Background(), "c", Request{Tool: tt.tool, Paths: []Access{{Requested: tt.path, Resolved: tt.path}}})
 
 			require.Equal(t, tt.want, d.Behavior)
 			require.Equal(t, tt.wantReason, d.Reason)
 		})
 	}
+}
+
+func TestShellLinkSearchStopsWithTheTurn(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want Behavior
+	}{
+		{name: "a running turn searches and allows", ctx: context.Background(), want: Allow},
+		{name: "a cancelled turn stops the search and asks", ctx: cancelled, want: Ask},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, _ := loadFixture(t, fixture{dirs: []string{"sub", "sub2"},
+				user: map[string][]string{"allow": {"Bash(diff *)"}}})
+
+			d, grant := e.Decide(tt.ctx, "c", Request{Tool: ToolBash, Command: "diff sub sub2"})
+
+			require.Equal(t, tt.want, d.Behavior, d.Reason)
+			require.Equal(t, tt.want == Allow, grant != nil)
+		})
+	}
+}
+
+func TestShellLinkSearchSeesLinksAfterAnAllowedCommand(t *testing.T) {
+	e, fx := loadFixture(t, fixture{dirs: []string{"sub", "sub2"}, files: map[string]string{"{home}/.ssh/id_rsa": "key"},
+		user: map[string][]string{"allow": {"Bash(diff *)"}}})
+	req := Request{Tool: ToolBash, Command: "diff sub sub2"}
+	before, _ := e.Decide(context.Background(), "c1", req)
+
+	err := os.Symlink(filepath.Join(fx.home, ".ssh", "id_rsa"), filepath.Join(fx.root, "key"))
+	require.ErrorIs(t, err, nil)
+	after, _ := e.Decide(context.Background(), "c2", req)
+
+	require.Equal(t, []Behavior{Allow, Ask}, []Behavior{before.Behavior, after.Behavior})
 }

@@ -107,7 +107,7 @@ func TestAddLocalRuleKeepsOtherRules(t *testing.T) {
 	require.JSONEq(t, `{"root":"`+fx.root+`","permissions":{"allow":["Bash(make)"],"deny":["Bash(curl *)"]}}`, string(data))
 	reloaded, err := Load(context.Background(), Options{Root: fx.root, Cwd: fx.root, Home: fx.home, GOOS: "linux"})
 	require.NoError(t, err)
-	d, _ := reloaded.Decide("c", Request{Tool: ToolBash, Command: "make"})
+	d, _ := reloaded.Decide(context.Background(), "c", Request{Tool: ToolBash, Command: "make"})
 	require.Equal(t, Allow, d.Behavior)
 }
 

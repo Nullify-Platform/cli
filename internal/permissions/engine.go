@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // planMessage is the denial reason for changes in plan mode. It is sent to the model.
@@ -30,7 +31,7 @@ const (
 	reasonUnparsed      = "This command could not be parsed, so it needs your approval."
 	reasonSuspended     = "Commands ask again after edits were accepted automatically in this turn."
 	reasonCommandDenied = "A word in this command names one of your credential stores or Nullify's own folder."
-	reasonLinkOut       = "This command can read folders that hold a symbolic link to a credential store or to a folder outside the project, so it needs your approval."
+	reasonLinkOut       = "This command can read a symbolic link to a credential store or to a folder outside the project, or the check for such links did not complete, so it needs your approval."
 	reasonWindowsPrefix = "The path is not allowed: "
 	reasonDeniedByRule  = "A deny rule blocks this: "
 	reasonAskedByRule   = "An ask rule needs approval for this: "
@@ -42,8 +43,10 @@ type engineImpl struct {
 	anchors map[Source]pathAnchors
 	guards  guards
 
+	current atomic.Pointer[Mode]
+	links   linkScans
+
 	mu               sync.Mutex
-	current          Mode
 	sets             map[Source]ruleSet
 	editAutoApproved bool
 }
@@ -92,52 +95,58 @@ func load(ctx context.Context, opts Options) (*Engine, error) {
 		e.sets[src] = rs
 	}
 
-	e.current = ModeDefault
+	m := ModeDefault
 	switch {
 	case opts.Mode != "":
-		e.current = opts.Mode
+		m = opts.Mode
 	case e.sets[SourceLocal].defaultMode != "":
-		e.current = e.sets[SourceLocal].defaultMode
+		m = e.sets[SourceLocal].defaultMode
 	case e.sets[SourceUser].defaultMode != "":
-		e.current = e.sets[SourceUser].defaultMode
+		m = e.sets[SourceUser].defaultMode
 	}
-	if _, err := ParseMode(string(e.current)); err != nil {
-		return nil, fmt.Errorf("mode %q: %w", e.current, err)
+	if _, err := ParseMode(string(m)); err != nil {
+		return nil, fmt.Errorf("mode %q: %w", m, err)
 	}
+	e.current.Store(&m)
 	return &Engine{impl: e}, nil
 }
 
 func (e *engineImpl) mode() Mode {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.current
+	return *e.current.Load()
 }
 
 func (e *engineImpl) setMode(m Mode) {
 	if _, err := ParseMode(string(m)); err != nil {
 		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.current = m
+	e.current.Store(&m)
 }
 
 func (e *engineImpl) beginTurn() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.editAutoApproved = false
+	e.mu.Unlock()
+
+	e.links.clear()
 }
 
-func (e *engineImpl) decide(callID string, req Request) (Decision, *Grant) {
+// decide evaluates req under e.mu. The search for symbolic links that an allowed command still needs runs after
+// e.mu is released, so the search never blocks the other methods of the engine.
+func (e *engineImpl) decide(ctx context.Context, callID string, req Request) (Decision, *Grant) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	d, autoEdit := e.evaluate(req)
+	d, autoEdit, links := e.evaluate(req)
+	if d.Behavior == Allow && autoEdit {
+		e.editAutoApproved = true
+	}
+	e.mu.Unlock()
+
+	if d.Behavior == Allow && links != nil && e.linksOut(ctx, *links) {
+		d = Decision{Behavior: Ask, Reason: reasonLinkOut, Source: SourceNullify}
+	}
 	if d.Behavior != Allow {
 		return d, nil
 	}
-	if autoEdit {
-		e.editAutoApproved = true
-	}
+	e.links.clearIfChanges(req)
 	return d, &Grant{callID: callID}
 }
 
@@ -146,7 +155,7 @@ func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggesti
 		return nil, ErrDenied
 	}
 	e.mu.Lock()
-	fresh, _ := e.evaluate(req)
+	fresh, _, _ := e.evaluate(req)
 	e.mu.Unlock()
 	if fresh.Behavior == Deny {
 		return nil, ErrDenied
@@ -171,6 +180,7 @@ func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggesti
 			e.setMode(s.Mode)
 		}
 	}
+	e.links.clearIfChanges(req)
 	return &Grant{callID: callID}, nil
 }
 
@@ -248,16 +258,18 @@ func (e *engineImpl) rules() []RuleEntry {
 	return out
 }
 
-// evaluate returns the decision for req. autoEdit is true when an edit is allowed only by acceptEdits mode.
-// The caller holds e.mu.
-func (e *engineImpl) evaluate(req Request) (Decision, bool) {
+// evaluate returns the decision for req. autoEdit is true when an edit is allowed only by acceptEdits mode. links
+// is the search for symbolic links that an allowed command still needs, or nil. The caller holds e.mu.
+func (e *engineImpl) evaluate(req Request) (Decision, bool, *linkQuery) {
 	switch req.Tool {
 	case ToolBash:
-		return e.evaluateShell(req.Command), false
+		d, links := e.evaluateShell(req.Command)
+		return d, false, links
 	case ToolRead, ToolEdit:
-		return e.evaluatePaths(req)
+		d, autoEdit := e.evaluatePaths(req)
+		return d, autoEdit, nil
 	default:
-		return Decision{Behavior: Deny, Reason: "Unknown tool.", Source: SourceNullify}, false
+		return Decision{Behavior: Deny, Reason: "Unknown tool.", Source: SourceNullify}, false, nil
 	}
 }
 
@@ -323,7 +335,7 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		return d, false
 	}
 
-	if write && e.current == ModePlan {
+	if write && e.mode() == ModePlan {
 		return Decision{Behavior: Deny, Reason: planMessage, Source: SourceNullify}, false
 	}
 
@@ -339,7 +351,7 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		if d, ok := e.matchPathRules(both, []ToolKind{ToolEdit}, Allow, true); ok {
 			return d, false
 		}
-		if e.current == ModeAcceptEdits {
+		if e.mode() == ModeAcceptEdits {
 			return Decision{Behavior: Allow, Reason: "Accepted automatically in accept edits mode.", Source: SourceNullify}, true
 		}
 		return Decision{Behavior: Ask, Reason: reasonEdit, Source: SourceNullify, Suggestions: []Suggestion{{

@@ -143,7 +143,7 @@ func (x *executorImpl) runGrep(ctx context.Context, t *grepTool, isDir bool) Res
 			if !t.wanted(e.rel) {
 				return true
 			}
-			if !x.mayRead(e, t.approved) {
+			if !x.mayRead(ctx, e, t.approved) {
 				skips.needApproval = append(skips.needApproval, e.rel)
 				return true
 			}
@@ -190,12 +190,12 @@ func (t *grepTool) wanted(rel string) bool {
 // mayRead reports whether a file found in a search may be read without asking. In a search the user approved,
 // a file that asks only because it is outside the project is read; a sensitive file or one that a rule makes ask
 // is not.
-func (x *executorImpl) mayRead(e walkEntry, approved bool) bool {
+func (x *executorImpl) mayRead(ctx context.Context, e walkEntry, approved bool) bool {
 	resolved, err := permissions.ResolvePath(e.abs)
 	if err != nil {
 		return false
 	}
-	d, _ := x.engine.Decide("search", permissions.Request{Tool: permissions.ToolRead,
+	d, _ := x.engine.Decide(ctx, "search", permissions.Request{Tool: permissions.ToolRead,
 		Paths: []permissions.Access{{Requested: e.abs, Resolved: resolved}}})
 	switch d.Behavior {
 	case permissions.Allow:

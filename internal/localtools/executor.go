@@ -101,7 +101,7 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	if err != nil {
 		return errorResult(fmt.Errorf("local_%s: %w", call.Name, err))
 	}
-	d, grant := x.engine.Decide(call.ID, req)
+	d, grant := x.engine.Decide(ctx, call.ID, req)
 	if d.Behavior == permissions.Deny {
 		return deniedResult(denialText(d), "Denied: "+d.Reason)
 	}
