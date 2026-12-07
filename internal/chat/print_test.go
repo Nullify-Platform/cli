@@ -60,7 +60,7 @@ func localCall(requestID, callID, tool string) string {
 var finished = frame("chat.response", `{"requestId":"r1","status":"Finished","message":"Done: main.go has 3 lines."}`)
 
 func TestRunTurn(t *testing.T) {
-	readOK := LocalToolOutcome{Outcome: OutcomeOK, Output: "package main", Summary: "Read 3 lines"}
+	readOK := LocalToolOutcome{Outcome: OutcomeOK, Output: "package main", Summary: "Read 3 lines", Ran: true}
 	tests := []struct {
 		name         string
 		attempts     []wsAttempt
@@ -109,6 +109,19 @@ func TestRunTurn(t *testing.T) {
 			wantProgress: []string{"Read 3 lines", NotAwaitedNotice},
 			wantStatus:   StatusFinished,
 			wantTools:    []TurnToolCall{{Name: "read", Local: true, Success: true, Summary: "Read 3 lines"}},
+		},
+		{
+			name:        "404 after an invalid call is quiet",
+			attempts:    []wsAttempt{turnAttempt(wsReply{frames: []string{localCall("r1", "c1", "read"), finished}})},
+			restStatus:  map[string]int{"c1": http.StatusNotFound},
+			outcome:     LocalToolOutcome{Outcome: OutcomeError, Output: "local_read: invalid input", Summary: "local_read: invalid input"},
+			wantHandled: []string{"c1"},
+			wantPosts: []string{
+				`POST /manager/chat/sessions/01JCHAT/local-tool-calls/c1?githubOwnerId=42 {"requestId":"r1","outcome":"error","output":"local_read: invalid input"}`,
+			},
+			wantProgress: []string{"local_read: invalid input"},
+			wantStatus:   StatusFinished,
+			wantTools:    []TurnToolCall{{Name: "read", Local: true, Summary: "local_read: invalid input"}},
 		},
 		{
 			name:        "409 is quiet",

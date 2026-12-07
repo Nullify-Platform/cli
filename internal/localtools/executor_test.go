@@ -19,6 +19,13 @@ const mainGoRead = "     1\tpackage main\n     2\t\n     3\tfunc main() {}\n"
 
 func failed(msg string) Result { return errorResult(errors.New(msg)) }
 
+// failedRun is the result of a call that started and then failed.
+func failedRun(msg string) Result {
+	r := failed(msg)
+	r.Ran = true
+	return r
+}
+
 func TestHandleValidation(t *testing.T) {
 	tests := []struct {
 		name  string

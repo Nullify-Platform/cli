@@ -140,7 +140,7 @@ func (x *executorImpl) readFile(path string, in readInput) (string, string, erro
 
 	var hash [32]byte
 	copy(hash[:], hasher.Sum(nil))
-	x.ledger[path] = readRecord{hash: hash, partial: partial}
+	x.ledger[path] = x.ledger[path].addRead(hash, lineSpan{first: offset, last: last}, total)
 
 	switch {
 	case total == 0:

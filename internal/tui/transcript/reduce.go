@@ -25,8 +25,10 @@ type State struct {
 
 // Turn is the live state of a running turn.
 type Turn struct {
-	RequestID  string
-	Started    time.Time
+	RequestID string
+	Started   time.Time
+	// LastFrame is when the chat connection last delivered a frame, or when local work last kept the turn busy.
+	LastFrame  time.Time
 	Guard      *chat.CallGuard
 	Stream     string
 	Status     string
@@ -76,9 +78,10 @@ type Received struct {
 	At    time.Time
 }
 
-// LocalDone reports that a local tool call finished.
+// LocalDone reports that a local tool call finished. Ran is set when the call ran on this computer.
 type LocalDone struct {
 	Call    chat.LocalToolCallFrame
+	Ran     bool
 	Outcome string
 	Output  string
 	Label   string
@@ -99,6 +102,13 @@ type Dropped struct{}
 // Interrupt reports that the user asked to stop the running turn.
 type Interrupt struct{}
 
+// Tick reports the time while a turn runs, for the reply watchdogs. LocalBusy is set while a local tool call runs or
+// waits for the user's approval.
+type Tick struct {
+	At        time.Time
+	LocalBusy bool
+}
+
 func (Sent) isEvent()         {}
 func (SendFailed) isEvent()   {}
 func (Received) isEvent()     {}
@@ -106,6 +116,7 @@ func (LocalDone) isEvent()    {}
 func (ResultPosted) isEvent() {}
 func (Dropped) isEvent()      {}
 func (Interrupt) isEvent()    {}
+func (Tick) isEvent()         {}
 
 // Effect is an action that the UI carries out for Reduce.
 type Effect interface {
@@ -142,6 +153,9 @@ type AskServer struct {
 	Action chat.PendingActionFrame
 }
 
+// Reconnect drops the chat connection and connects again, because it stopped delivering frames.
+type Reconnect struct{}
+
 // Debug writes a debug log line.
 type Debug struct {
 	Message string
@@ -155,12 +169,23 @@ func (PostResult) isEffect() {}
 func (CancelTurn) isEffect() {}
 func (StopLocal) isEffect()  {}
 func (AskServer) isEffect()  {}
+func (Reconnect) isEffect()  {}
 func (Debug) isEffect()      {}
 
 // Texts shown in the transcript.
 const (
 	InterruptedText = "Interrupted · What should Nullify do instead?"
 	DroppedText     = "The connection dropped during the reply, so it was stopped. Ask again to continue."
+	NoReplyText     = "No reply from Nullify after 16 minutes. /resume to reload this chat."
+)
+
+// Reply watchdogs. The server sends a frame at least every 20 seconds while a reply runs, and it stops a reply after
+// 14 minutes.
+const (
+	// StallLimit is the longest time without a frame before the chat connects again.
+	StallLimit = 120 * time.Second
+	// TurnLimit is the longest time a reply can run before the chat stops waiting for it.
+	TurnLimit = 16 * time.Minute
 )
 
 // Reduce applies ev to s and returns the new state and the effects to carry out. It does not change s.
@@ -169,7 +194,7 @@ func Reduce(s State, ev Event) (State, []Effect) {
 
 	switch ev := ev.(type) {
 	case Sent:
-		s.Turn = &Turn{RequestID: ev.RequestID, Started: ev.At, Guard: chat.NewCallGuard(ev.RequestID, ev.Declared)}
+		s.Turn = &Turn{RequestID: ev.RequestID, Started: ev.At, LastFrame: ev.At, Guard: chat.NewCallGuard(ev.RequestID, ev.Declared)}
 		s.Pending = nil
 		return s, []Effect{Print{Item: UserItem{Text: ev.Text}}}
 	case SendFailed:
@@ -202,12 +227,44 @@ func Reduce(s State, ev Event) (State, []Effect) {
 		s.Turn.Cancelling = true
 		s.Turn.Status = "Stopping…"
 		return s, []Effect{StopLocal{}, CancelTurn{RequestID: s.Turn.RequestID}}
+	case Tick:
+		return tick(s, ev)
 	default:
 		return s, nil
 	}
 }
 
+// tick runs the reply watchdogs. A turn with no frame for StallLimit makes the chat connect again, which stops the
+// turn when the connection comes back. A turn older than TurnLimit ends.
+func tick(s State, ev Tick) (State, []Effect) {
+	if s.Turn == nil {
+		return s, nil
+	}
+	if ev.At.Sub(s.Turn.Started) >= TurnLimit {
+		requestID := s.Turn.RequestID
+		s.Turn = nil
+		return s, []Effect{
+			StopLocal{},
+			CancelTurn{RequestID: requestID},
+			Print{Item: NoticeItem{Kind: NoticeError, Text: NoReplyText}},
+		}
+	}
+	if ev.LocalBusy {
+		s.Turn.LastFrame = ev.At
+		return s, nil
+	}
+	if ev.At.Sub(s.Turn.LastFrame) >= StallLimit {
+		s.Turn.LastFrame = ev.At
+		return s, []Effect{Reconnect{}}
+	}
+	return s, nil
+}
+
 func receive(s State, ev Received) (State, []Effect) {
+	if s.Turn != nil {
+		s.Turn.LastFrame = ev.At
+	}
+
 	switch f := ev.Frame.(type) {
 	case chat.TitleFrame:
 		s.Title = chat.SafeLine(f.Title)
@@ -374,7 +431,7 @@ func localDone(s State, ev LocalDone) (State, []Effect) {
 			Failed:  ev.Outcome != chat.OutcomeOK,
 			Detail:  ev.Detail,
 		}},
-		PostResult{CallID: ev.Call.CallID, Result: result, Ran: ev.Outcome != chat.OutcomeDenied},
+		PostResult{CallID: ev.Call.CallID, Result: result, Ran: ev.Ran},
 	}
 }
 

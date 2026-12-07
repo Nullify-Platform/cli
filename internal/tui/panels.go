@@ -144,7 +144,7 @@ func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer, no
 	options := []approvalOption{{label: "Yes", answer: localtools.Answer{Allow: true}}}
 	for i := range prompt.Decision.Suggestions {
 		suggestion := prompt.Decision.Suggestions[i]
-		label := "Yes, and " + chat.SafeLine(suggestion.Label)
+		label := chat.SafeLine(suggestion.Label)
 		if suggestion.RunsCode {
 			label += " (runs code from this folder)"
 		}
@@ -165,6 +165,9 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	p := m.localPanel
 	key := k.String()
 	if m.now().Sub(p.openedAt) < keyGuard {
+		return m, nil
+	}
+	if !m.localPanelFits() && key != "esc" {
 		return m, nil
 	}
 

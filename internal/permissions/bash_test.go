@@ -225,6 +225,12 @@ func TestShellDecisions(t *testing.T) {
 		{name: "wildcard option value outside", fixture: fixture{user: map[string][]string{"allow": {"Bash(go test *)"}}},
 			command: "go test -coverprofile=/tmp/c.out", want: Ask,
 			wantLabels: []string{"Yes, and don't ask again for: go test -coverprofile=/tmp/c.out"}},
+		{name: "wildcard nested option value outside", fixture: fixture{user: map[string][]string{"allow": {"Bash(go test *)"}}},
+			command: "go test -gcflags=-I=/etc ./...", want: Ask,
+			wantLabels: []string{"Yes, and don't ask again for: go test -gcflags=-I=/etc ./..."}},
+		{name: "wildcard assignment value outside", fixture: fixture{user: map[string][]string{"allow": {"Bash(make *)"}}},
+			command: "make DIR=/etc", want: Ask,
+			wantLabels: []string{"Yes, and don't ask again for: make DIR=/etc"}},
 		{name: "wildcard attached option path", fixture: fixture{user: map[string][]string{"allow": {"Bash(go build *)"}}},
 			command: "go build -o/tmp/x", want: Ask,
 			wantLabels: []string{"Yes, and don't ask again for: go build -o/tmp/x"}},
@@ -248,6 +254,10 @@ func TestShellDecisions(t *testing.T) {
 		{name: "credential store through a symlink", fixture: fixture{
 			files: map[string]string{"{home}/.ssh/id_rsa": "key"}, symlinks: map[string]string{"k": "{home}/.ssh/id_rsa"}},
 			command: "cat ./k", want: Deny},
+		{name: "credential store through a symlink with a bare name", fixture: fixture{
+			files: map[string]string{"{home}/.ssh/id_rsa": "key"}, symlinks: map[string]string{"key": "{home}/.ssh/id_rsa"}},
+			command: "cat key", want: Deny},
+		{name: "credential store as a nested option value", command: "go test -gcflags=-I={home}/.ssh ./...", want: Deny},
 		{name: "credential store in an unparsable command", command: "cat ~/.ssh/id_rsa &&", want: Deny},
 
 		// Deny and ask rules.

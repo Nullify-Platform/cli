@@ -23,6 +23,8 @@ type LocalToolOutcome struct {
 	Output string
 	// Summary is one line for the user.
 	Summary string
+	// Ran is set when the tool ran on this computer. It is false for a call that was refused or invalid.
+	Ran bool
 }
 
 // LocalToolHandler runs one admitted local tool call. ctx ends when the server stops waiting for the call.
@@ -175,7 +177,7 @@ func runLocalCall(ctx context.Context, results *REST, t Turn, guard *CallGuard, 
 	})
 	progress(outcome.Summary)
 
-	submitLocalResult(ctx, results, t.ChatID, f.CallID, result, outcome.Outcome != OutcomeDenied, progress)
+	submitLocalResult(ctx, results, t.ChatID, f.CallID, result, outcome.Ran, progress)
 	return res
 }
 

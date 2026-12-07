@@ -14,19 +14,26 @@ func SafeText(s string) string {
 	s = ansi.Strip(s)
 
 	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\t':
-			return r
-		case r < 0x20 || r == 0x7f:
+		if IsUnsafeRune(r) {
 			return -1
-		case r >= 0x80 && r <= 0x9f:
-			return -1
-		case isBidiControl(r):
-			return -1
-		default:
-			return r
 		}
+		return r
 	}, s)
+}
+
+// IsUnsafeRune reports whether r is a character that SafeText removes: a C0 or C1 control character other than
+// newline and tab, DEL or a Unicode bidirectional control.
+func IsUnsafeRune(r rune) bool {
+	switch {
+	case r == '\n' || r == '\t':
+		return false
+	case r < 0x20 || r == 0x7f:
+		return true
+	case r >= 0x80 && r <= 0x9f:
+		return true
+	default:
+		return isBidiControl(r)
+	}
 }
 
 // SafeLine returns SafeText(s) with newlines and tabs replaced by spaces, for one-line display.

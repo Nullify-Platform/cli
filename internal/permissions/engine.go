@@ -137,7 +137,7 @@ func (e *engineImpl) decide(callID string, req Request) (Decision, *Grant) {
 	if autoEdit {
 		e.editAutoApproved = true
 	}
-	return d, &Grant{callID: callID, req: req}
+	return d, &Grant{callID: callID}
 }
 
 func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggestion) (*Grant, error) {
@@ -170,7 +170,7 @@ func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggesti
 			e.setMode(s.Mode)
 		}
 	}
-	return &Grant{callID: callID, req: req}, nil
+	return &Grant{callID: callID}, nil
 }
 
 func (e *engineImpl) addRule(scope Scope, b Behavior, r Rule) error {
@@ -456,7 +456,9 @@ func containsKind(kinds []ToolKind, k ToolKind) bool {
 	return false
 }
 
-// readSuggestion offers a rule for a read that asks: the file itself for a sensitive file, else its folder.
+// readSuggestion offers a rule for a read that asks: the file itself for a sensitive file, else its folder. A folder
+// that would cover far more than the user asked for is never offered: the file itself is offered instead, or nothing
+// for a folder.
 func (e *engineImpl) readSuggestion(a Access, file bool) []Suggestion {
 	if a.Resolved == "" || filepath.VolumeName(a.Resolved) != "" {
 		return nil
@@ -464,9 +466,17 @@ func (e *engineImpl) readSuggestion(a Access, file bool) []Suggestion {
 	target := filepath.ToSlash(filepath.Clean(a.Resolved))
 	spec := "/" + target
 	if !file {
-		spec = "/" + path.Dir(target) + "/**"
-		if info, err := os.Stat(a.Resolved); err == nil && info.IsDir() {
-			spec = "/" + target + "/**"
+		dir := path.Dir(target)
+		info, err := os.Stat(a.Resolved)
+		isDir := err == nil && info.IsDir()
+		if isDir {
+			dir = target
+		}
+		switch {
+		case !e.broadFolder(dir):
+			spec = "/" + dir + "/**"
+		case isDir:
+			return nil
 		}
 	}
 	if hasGlobMeta(strings.TrimSuffix(spec, "/**")) {
@@ -481,4 +491,25 @@ func (e *engineImpl) readSuggestion(a Access, file bool) []Suggestion {
 		Rules: []Rule{r},
 		Scope: ScopeLocal,
 	}}
+}
+
+// broadFolder reports whether a rule for every file in dir would cover far more than one request: the top folder,
+// the home folder or a folder that holds it, a system folder one or two levels below the top, or a settings folder at
+// the top of the home folder, such as ~/.config or ~/Library.
+func (e *engineImpl) broadFolder(dir string) bool {
+	dir = foldString(slashClean(dir), e.fold)
+	homes := []string{e.opts.Home}
+	if resolved, err := filepath.EvalSymlinks(e.opts.Home); err == nil {
+		homes = append(homes, resolved)
+	}
+	for _, h := range homes {
+		home := foldString(slashClean(h), e.fold)
+		if _, ok := relWithin(dir, home); ok {
+			return true
+		}
+		if rel, ok := relWithin(home, dir); ok {
+			return !strings.Contains(rel, "/") && (strings.HasPrefix(rel, ".") || strings.EqualFold(rel, "Library"))
+		}
+	}
+	return strings.Count(strings.Trim(dir, "/"), "/") < 2
 }

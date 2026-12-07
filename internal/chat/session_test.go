@@ -25,10 +25,13 @@ func TestMain(m *testing.M) {
 
 const testChatID = "01JCHAT"
 
-// wsReply is what the scripted server sends after it reads one action.
+// wsReply is what the scripted server sends after it reads one action. When reached is set, the server closes it
+// and waits for release before it sends the frames.
 type wsReply struct {
-	frames []string
-	drop   bool
+	frames  []string
+	drop    bool
+	reached chan struct{}
+	release chan struct{}
 }
 
 // wsAttempt is one handshake the scripted server answers: a refusal status, or a connection that answers actions.
@@ -91,6 +94,14 @@ func (s *wsServer) handle(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 
 		reply := attempt.replies[action.Action]
+		if reply.reached != nil {
+			close(reply.reached)
+			select {
+			case <-reply.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		for _, frame := range reply.frames {
 			if err := conn.Write(r.Context(), websocket.MessageText, []byte(frame)); err != nil {
 				return
@@ -222,6 +233,56 @@ func TestSessionResumesFromTheLastCursor(t *testing.T) {
 		FrameEvent{Frame: StatusMessageFrame{RequestID: "r1", Status: StatusInProgress, Message: "Reading"}},
 	}, got)
 	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, srv.actions()[2])
+}
+
+func TestCloseDuringReconnect(t *testing.T) {
+	reached, release := make(chan struct{}), make(chan struct{})
+	srv := newWSServer(t,
+		wsAttempt{replies: map[string]wsReply{
+			"subscribe":   {frames: []string{ack}},
+			"sendMessage": {drop: true},
+		}},
+		wsAttempt{replies: map[string]wsReply{
+			"subscribe": {frames: []string{ack}, reached: reached, release: release},
+		}},
+	)
+	defer close(release)
+	sess, err := Open(context.Background(), srv.config(testTokens))
+	require.NoError(t, err)
+	require.NoError(t, sess.SendMessage(context.Background(), Message{RequestID: "r1", Text: "hi"}))
+	<-reached
+
+	closed := make(chan struct{})
+	go func() {
+		sess.Close()
+		close(closed)
+	}()
+
+	require.Eventually(t, func() bool {
+		select {
+		case <-closed:
+			return true
+		default:
+			return false
+		}
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestReconnectResumes(t *testing.T) {
+	first := frameWithID("chat.statusMessage", "f1", "v1:00000000000000000042", `{"requestId":"r1","status":"In Progress","message":"Searching"}`)
+	srv := newWSServer(t,
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack, first}}}},
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
+	)
+	sess, err := Open(context.Background(), srv.config(testTokens))
+	require.NoError(t, err)
+	defer sess.Close()
+	require.Equal(t, FrameEvent{Frame: StatusMessageFrame{RequestID: "r1", Status: StatusInProgress, Message: "Searching"}}, <-sess.Events())
+
+	sess.Reconnect()
+
+	require.Equal(t, []Event{Reconnecting{Attempt: 1, Max: 6}, Connected{Resumed: true}}, []Event{stripErr(<-sess.Events()), <-sess.Events()})
+	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, srv.actions()[1])
 }
 
 func stripErr(ev Event) Event {

@@ -17,5 +17,5 @@ func TestReadFIFOIsRefused(t *testing.T) {
 
 	got := x.Handle(context.Background(), Call{ID: "c", Name: "read", Input: json.RawMessage(`{"file_path":"pipe"}`)}, nil, nil)
 
-	require.Equal(t, failed("local_read: the path is not a regular file"), got)
+	require.Equal(t, failedRun("local_read: the path is not a regular file"), got)
 }

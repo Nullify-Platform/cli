@@ -31,6 +31,10 @@ func (t *shellTool) request(_ *executorImpl, raw json.RawMessage) (permissions.R
 	if err := checkSize("command", t.in.Command, maxShellCommand); err != nil {
 		return permissions.Request{}, err
 	}
+	if lines := strings.Count(t.in.Command, "\n") + 1; lines > maxShellLines {
+		return permissions.Request{}, fmt.Errorf("%w: it has %d lines and the limit is %d, so that the user sees all of it "+
+			"before approving; split it into shorter commands", ErrCommandTooLong, lines, maxShellLines)
+	}
 	if err := checkSize("description", t.in.Description, maxDescription); err != nil {
 		return permissions.Request{}, err
 	}
@@ -61,9 +65,9 @@ func (t *shellTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 	}, nil
 }
 
+// runUserCommand runs a command that the user typed. It does not take the lock of model calls, so a new turn never
+// waits for it.
 func (x *executorImpl) runUserCommand(ctx context.Context, command string) Result {
-	x.mu.Lock()
-	defer x.mu.Unlock()
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}
@@ -100,6 +104,9 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return Result{Output: "[Interrupted by the user.]", Outcome: OutcomeError, Summary: "Interrupted"}
+		}
 		return errorResult(fmt.Errorf("start the command: %w", err))
 	}
 

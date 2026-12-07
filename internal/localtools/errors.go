@@ -8,7 +8,7 @@ var (
 	// ErrInvalidInput is returned for input that does not match the tool's schema or limits.
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrNotRead is returned for a change to an existing file that was not read in this turn.
-	ErrNotRead = errors.New("read the file with local_read first; changes to an existing file need a read since the user's last message that was not cut short")
+	ErrNotRead = errors.New("read the file with local_read first; changes to an existing file need reads since the user's last message that show every line of it")
 	// ErrFileChanged is returned when a file changed after it was read.
 	ErrFileChanged = errors.New("the file changed after it was read; read it again")
 	// ErrNoMatch is returned when old_string is not in the file.
@@ -35,6 +35,8 @@ var (
 	ErrSymlinkTarget = errors.New("the path is a symbolic link")
 	// ErrReadOnlyFile is returned for a change to a file with no write permission.
 	ErrReadOnlyFile = errors.New("the file is read-only")
+	// ErrCommandTooLong is returned for a shell command with more lines than the approval panel shows.
+	ErrCommandTooLong = errors.New("the command is too long to show to the user")
 	// ErrShellUnsupported is returned for a command on a system where the shell tool is not available.
 	ErrShellUnsupported = errors.New("shell commands are not available on this system")
 )

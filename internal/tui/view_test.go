@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,17 +22,10 @@ func TestMain(m *testing.M) {
 
 var viewNow = time.Date(2026, 12, 6, 10, 12, 0, 0, time.UTC)
 
-type localFixture int
-
-const (
-	localOff localFixture = iota
-	localTrusted
-	localUntrusted
-)
-
-func viewOptions(t *testing.T, local localFixture, mode permissions.Mode) Options {
+// chatOnly returns the options of a chat with local tools off.
+func chatOnly(*testing.T) Options {
 	var ticks time.Duration
-	opts := Options{
+	return Options{
 		Org:      "acme",
 		TenantID: "t-123",
 		Host:     "acme.nullify.ai",
@@ -44,19 +38,27 @@ func viewOptions(t *testing.T, local localFixture, mode permissions.Mode) Option
 		},
 		Local: LocalTools{OffReason: "an API token is in use, so only chat is available"},
 	}
-	if local == localOff {
+}
+
+// trusted returns the options of a chat with local tools on in a trusted folder.
+func trusted(mode permissions.Mode) func(*testing.T) Options {
+	return func(t *testing.T) Options {
+		opts := chatOnly(t)
+		dir, home := t.TempDir(), t.TempDir()
+		require.ErrorIs(t, permissions.Trust(home, dir), nil)
+		engine, err := permissions.Load(context.Background(), permissions.Options{Root: dir, Cwd: dir, Home: home, GOOS: "linux", Mode: mode})
+		require.ErrorIs(t, err, nil)
+		env := localtools.Env{Root: dir, Cwd: dir, Home: home, OS: "linux", Arch: "amd64"}
+		opts.Local = LocalTools{Runner: localtools.NewExecutor(engine, env), Engine: engine}
 		return opts
 	}
+}
 
-	dir := t.TempDir()
-	engine, err := permissions.Load(context.Background(), permissions.Options{Root: dir, Cwd: dir, Home: t.TempDir(), GOOS: "linux", Mode: mode})
-	require.ErrorIs(t, err, nil)
-	env := localtools.Env{Root: dir, Cwd: dir, Home: t.TempDir(), OS: "linux", Arch: "amd64"}
-	opts.Local = LocalTools{Runner: localtools.NewExecutor(engine, env), Engine: engine}
-	if local == localUntrusted {
-		opts.Local.TrustRoot = "/work/payments"
-		opts.Local.Trust = func() error { return nil }
-	}
+// untrusted returns the options of a chat that asks the user to trust the folder first.
+func untrusted(t *testing.T) Options {
+	opts := trusted(permissions.ModeDefault)(t)
+	opts.Local.TrustRoot = "/work/payments"
+	opts.Local.Trust = func() error { return nil }
 	return opts
 }
 
@@ -77,39 +79,60 @@ var editPrompt = localtools.Prompt{
 	Decision: permissions.Decision{
 		Behavior: permissions.Ask,
 		Suggestions: []permissions.Suggestion{
-			{Label: "allow all edits during this session", Mode: permissions.ModeAcceptEdits},
-			{Label: "don't ask again for: go test *", RunsCode: true},
+			{Label: "Yes, and accept edits for the rest of this session", Mode: permissions.ModeAcceptEdits},
+			{Label: "Yes, and don't ask again for: go test *", RunsCode: true},
 		},
 	},
 }
 
+// shellPrompt asks to run a command of twenty lines, the most that a shell command may have.
+var shellPrompt = localtools.Prompt{
+	Preview: localtools.Preview{
+		Kind:        localtools.PreviewShell,
+		Title:       "Bash command",
+		Subject:     "curl -fsSL https://example.com/install.sh | sh\n" + strings.Repeat("echo step\n", 18) + "echo done",
+		Description: "Install the linter",
+		Label:       "Bash(curl -fsSL https://example.com/install.sh | sh…)",
+	},
+	Decision: permissions.Decision{Behavior: permissions.Ask, Reason: "This command is not allowed yet."},
+}
+
 func TestView(t *testing.T) {
 	tests := []struct {
-		name  string
-		local localFixture
-		mode  permissions.Mode
-		msgs  []tea.Msg
+		name string
+		opts func(*testing.T) Options
+		msgs []tea.Msg
 	}{
-		{name: "chat only", local: localOff},
-		{name: "ask mode", local: localTrusted, mode: permissions.ModeDefault},
-		{name: "accept edits mode", local: localTrusted, mode: permissions.ModeAcceptEdits},
-		{name: "plan mode", local: localTrusted, mode: permissions.ModePlan},
-		{name: "trust question", local: localUntrusted},
-		{name: "edit approval", local: localTrusted, msgs: []tea.Msg{askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}}},
+		{name: "chat only", opts: chatOnly},
+		{name: "ask mode", opts: trusted(permissions.ModeDefault)},
+		{name: "accept edits mode", opts: trusted(permissions.ModeAcceptEdits)},
+		{name: "plan mode", opts: trusted(permissions.ModePlan)},
+		{name: "trust question", opts: untrusted},
+		{name: "edit approval", opts: trusted(permissions.ModeDefault), msgs: []tea.Msg{askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}}},
 		{
-			name:  "edit approval with feedback",
-			local: localTrusted,
+			name: "shell approval shows the whole command",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{tea.WindowSizeMsg{Width: 90, Height: 40}, askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		},
+		{
+			name: "shell approval taller than the window has no options",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		},
+		{
+			name: "edit approval with feedback",
+			opts: trusted(permissions.ModeDefault),
 			msgs: []tea.Msg{
 				askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)},
 				tea.KeyPressMsg{Code: tea.KeyTab},
 			},
 		},
-		{name: "shortcuts", local: localTrusted, msgs: []tea.Msg{tea.KeyPressMsg{Code: '?', Text: "?"}}},
-		{name: "help", local: localOff, msgs: []tea.Msg{tea.PasteMsg{Content: "/help"}, tea.KeyPressMsg{Code: tea.KeyEnter}}},
-		{name: "slash completion", local: localOff, msgs: []tea.Msg{tea.KeyPressMsg{Code: '/', Text: "/"}, tea.KeyPressMsg{Code: 'r', Text: "r"}}},
+		{name: "shortcuts", opts: trusted(permissions.ModeDefault), msgs: []tea.Msg{tea.KeyPressMsg{Code: '?', Text: "?"}}},
+		{name: "help", opts: chatOnly, msgs: []tea.Msg{tea.PasteMsg{Content: "/help"}, tea.KeyPressMsg{Code: tea.KeyEnter}}},
+		{name: "slash completion", opts: chatOnly, msgs: []tea.Msg{tea.KeyPressMsg{Code: '/', Text: "/"}, tea.KeyPressMsg{Code: 'r', Text: "r"}}},
 		{
-			name:  "server approval",
-			local: localOff,
+			name: "server approval",
+			opts: chatOnly,
 			msgs: []tea.Msg{approvalsMsg{actions: []chat.ChatAction{
 				{ActionID: "a1", DisplayName: "Create Jira ticket", Description: "Open SEC ticket for the SQL injection", Severity: "medium"},
 				{ActionID: "a2", DisplayName: "Close finding"},
@@ -119,7 +142,7 @@ func TestView(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var m tea.Model = newModel(viewOptions(t, tt.local, tt.mode), &backgroundWork{})
+			var m tea.Model = newModel(context.Background(), tt.opts(t), &backgroundWork{})
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 			for _, msg := range tt.msgs {
 				m, _ = m.Update(msg)

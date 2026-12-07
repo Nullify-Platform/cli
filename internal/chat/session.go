@@ -222,6 +222,19 @@ func (s *Session) Deny(ctx context.Context, actionID string) error {
 	return s.send(ctx, controlAction{Action: "denyAction", ChatID: s.cfg.ChatID, TenantID: s.cfg.Tenant.ID, ActionID: actionID})
 }
 
+// Reconnect drops the connection and connects again, for a connection that stopped delivering frames. The session
+// reports Reconnecting and then Connected with Resumed set, as after a dropped connection.
+func (s *Session) Reconnect() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed || !s.isReady {
+		return
+	}
+	s.markNotReadyLocked()
+	_ = s.conn.CloseNow()
+}
+
 // Close closes the connection, stops every goroutine of the session and closes the events channel.
 func (s *Session) Close() {
 	s.mu.Lock()
@@ -292,16 +305,22 @@ func (s *Session) reconnectIfOld() {
 	_ = s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
-func (s *Session) markReady(conn *websocket.Conn) {
+// markReady makes conn the connection of the session. It returns false when the session is closed, and the caller
+// then closes conn.
+func (s *Session) markReady(conn *websocket.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return false
+	}
 	s.conn = conn
 	s.connectedAt = s.cfg.Now()
 	if !s.isReady {
 		close(s.ready)
 		s.isReady = true
 	}
+	return true
 }
 
 func (s *Session) markNotReadyLocked() {
@@ -339,16 +358,24 @@ func (s *Session) supervise(conn *websocket.Conn) {
 		if next == nil {
 			return
 		}
-		s.markReady(next)
+		if !s.markReady(next) {
+			_ = next.CloseNow()
+			return
+		}
 		s.emit(Connected{Resumed: true, Planned: planned})
 		conn = next
 	}
 }
 
+// reconnect dials again until a connection is subscribed, the attempts run out or the session closes. It returns a
+// nil connection and a nil error when the session closes.
 func (s *Session) reconnect(cause error, planned bool) (*websocket.Conn, error) {
+	ctx, cancel := s.untilClosed()
+	defer cancel()
+
 	attempt := 0
 	if planned {
-		conn, err := s.connect(context.Background(), true)
+		conn, err := s.connect(ctx, true)
 		if err == nil {
 			return conn, nil
 		}
@@ -367,9 +394,12 @@ func (s *Session) reconnect(cause error, planned bool) (*websocket.Conn, error) 
 			return nil, nil
 		}
 
-		conn, err := s.connect(context.Background(), true)
+		conn, err := s.connect(ctx, true)
 		if err == nil {
 			return conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, nil
 		}
 		if isFatal(err) {
 			return nil, err
@@ -377,6 +407,19 @@ func (s *Session) reconnect(cause error, planned bool) (*websocket.Conn, error) 
 		cause = err
 	}
 	return nil, fmt.Errorf("%w after %d attempts: %w", ErrReconnectsExhausted, attempt, cause)
+}
+
+// untilClosed returns a context that ends when the session closes.
+func (s *Session) untilClosed() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-s.quit:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 func (s *Session) backoff(attempt int) time.Duration {

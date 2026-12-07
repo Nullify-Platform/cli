@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -47,27 +48,29 @@ func trustRoot(dir string) (string, error) {
 	}
 }
 
-// trustRefusal returns why root cannot be trusted, or "".
-func trustRefusal(home, root string) string {
+// trustRefusal returns why root cannot be trusted, or "". fold compares paths without case, as the file systems of
+// macOS and Windows do.
+func trustRefusal(home, root string, fold bool) string {
 	if h, err := filepath.EvalSymlinks(home); err == nil {
 		home = h
 	}
-	home = filepath.Clean(home)
+	home = foldString(filepath.ToSlash(filepath.Clean(home)), fold)
 	if filepath.Dir(root) == root {
 		return "Nullify does not run local tools in the top folder of a drive. Open a project folder instead."
 	}
+	root = foldString(filepath.ToSlash(root), fold)
 	if root == home {
 		return "Nullify does not run local tools in your home folder. Open a project folder instead."
 	}
-	if rel, ok := relWithin(filepath.ToSlash(root), filepath.ToSlash(home)); ok && rel != "." {
+	if rel, ok := relWithin(root, home); ok && rel != "." {
 		return "Nullify does not run local tools in a folder that holds your home folder. Open a project folder instead."
 	}
-	rel, ok := relWithin(filepath.ToSlash(home), filepath.ToSlash(root))
+	rel, ok := relWithin(home, root)
 	if !ok {
 		return ""
 	}
 	first, _, _ := strings.Cut(rel, "/")
-	if first == "Library" || strings.HasPrefix(first, ".") {
+	if first == foldString("Library", fold) || strings.HasPrefix(first, ".") {
 		return "Nullify does not run local tools in application or settings folders. Open a project folder instead."
 	}
 	return ""
@@ -78,7 +81,7 @@ func checkTrust(home, dir string) (TrustStatus, error) {
 	if err != nil {
 		return TrustStatus{}, fmt.Errorf("find the project folder of %s: %w", dir, err)
 	}
-	st := TrustStatus{Root: root, Refused: trustRefusal(home, root)}
+	st := TrustStatus{Root: root, Refused: trustRefusal(home, root, foldCase(runtime.GOOS))}
 	if st.Refused != "" {
 		return st, nil
 	}
@@ -95,7 +98,7 @@ func trust(home, dir string) error {
 	if err != nil {
 		return fmt.Errorf("find the project folder of %s: %w", dir, err)
 	}
-	if reason := trustRefusal(home, root); reason != "" {
+	if reason := trustRefusal(home, root, foldCase(runtime.GOOS)); reason != "" {
 		return fmt.Errorf("%w: %s", ErrTrustRefused, reason)
 	}
 	ndir := nullifyDir(home)

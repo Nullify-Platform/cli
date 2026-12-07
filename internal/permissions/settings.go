@@ -71,15 +71,39 @@ func localSettingsDir(home, root string) string {
 	return filepath.Join(nullifyDir(home), "projects", hex.EncodeToString(sum[:])[:16])
 }
 
-// readSettings reads and strictly decodes a settings file. A missing file is empty.
+// maxSettingsBytes is the largest settings file that Load reads.
+const maxSettingsBytes = 1 << 20
+
+// readSettings reads and strictly decodes a settings file. A missing file is empty. A file that is not a regular
+// file, such as a pipe or a device, or that is larger than maxSettingsBytes is invalid, so a repository cannot make
+// the start of the chat wait or use all memory.
 func readSettings(file string) (settingsFile, error) {
-	data, err := os.ReadFile(file)
+	info, err := os.Stat(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return settingsFile{}, nil
 	}
 	if err != nil {
 		return settingsFile{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
 	}
+	if !info.Mode().IsRegular() {
+		return settingsFile{}, fmt.Errorf("%w: %s: not a regular file", ErrInvalidSettings, file)
+	}
+	if info.Size() > maxSettingsBytes {
+		return settingsFile{}, fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidSettings, file, maxSettingsBytes)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return settingsFile{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
+	if err != nil {
+		return settingsFile{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
+	}
+	if len(data) > maxSettingsBytes {
+		return settingsFile{}, fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidSettings, file, maxSettingsBytes)
+	}
+
 	var s settingsFile
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

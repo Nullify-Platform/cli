@@ -181,19 +181,26 @@ func (e *engineImpl) specAllows(spec string, words []string) bool {
 	return e.patternAllows(compiledRule{rule: Rule{Tool: ToolBash, Specifier: spec}, bash: p}, words)
 }
 
-// pathCandidates returns the parts of a word that may name a path: the word, or the value of an --option=value.
-// ok is false for an option word that holds a path in a form that cannot be split, such as -o/tmp/x.
+// pathCandidates returns the parts of a word that may name a path: the word and the value after each "=", with the
+// option names removed. ok is false for an option word that holds a path in a form that cannot be split, such as
+// -o/tmp/x.
 func pathCandidates(w string) ([]string, bool) {
-	if !strings.HasPrefix(w, "-") {
+	if strings.HasPrefix(w, "-") {
+		_, v, ok := strings.Cut(w, "=")
+		if !ok {
+			return nil, !strings.ContainsAny(w, `/\`)
+		}
+		return pathCandidates(v)
+	}
+	_, v, ok := strings.Cut(w, "=")
+	if !ok {
 		return []string{w}, true
 	}
-	if _, v, ok := strings.Cut(w, "="); ok {
-		return []string{v}, true
-	}
-	if strings.ContainsAny(w, `/\`) {
+	rest, ok := pathCandidates(v)
+	if !ok {
 		return nil, false
 	}
-	return nil, true
+	return append([]string{w}, rest...), true
 }
 
 // looksLikePath reports whether a command word may name a file.
@@ -255,20 +262,18 @@ func (e *engineImpl) wildcardWordOK(w string) bool {
 	return true
 }
 
-// wordHardDenied reports whether a command word names a credential store or Nullify's own folder.
+// wordHardDenied reports whether a command word names a credential store or Nullify's own folder. A bare name counts
+// when a file of that name exists, because it can be a link to a store.
 func (e *engineImpl) wordHardDenied(w string) bool {
-	candidates := []string{w}
-	if _, v, ok := strings.Cut(w, "="); ok {
-		candidates = append(candidates, v)
-	}
+	candidates, _ := pathCandidates(w)
+	candidates = append(candidates, w)
 	for _, c := range candidates {
 		if v, ok := strings.CutPrefix(c, "@"); ok {
 			candidates = append(candidates, v)
 		}
 	}
 	for _, v := range candidates {
-		if !strings.ContainsAny(v, `/\`) && !strings.HasPrefix(v, "~") && !strings.HasPrefix(v, "$HOME") &&
-			!strings.HasPrefix(v, "${HOME}") {
+		if !e.looksLikePath(v) && !strings.HasPrefix(v, "$HOME") && !strings.HasPrefix(v, "${HOME}") {
 			continue
 		}
 		lexical, resolved := e.wordPath(v)

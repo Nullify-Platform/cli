@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/chat"
@@ -59,6 +61,31 @@ func TestChatExitError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, ExitCodeForError(chatExitError(tt.err)))
+		})
+	}
+}
+
+func TestRootWithoutATerminal(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+	}{
+		{name: "no flags prints help", args: nil},
+		{name: "resume needs a terminal", args: []string{"--resume", "01JCHAT"}, wantCode: ExitUsageError},
+		{name: "permission mode needs a terminal", args: []string{"--permission-mode", "plan"}, wantCode: ExitUsageError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TERM", "dumb")
+			cmd := &cobra.Command{Use: "nullify"}
+			cmd.SetOut(io.Discard)
+			bindChatFlags(cmd.Flags(), &chatOptions{})
+			require.NoError(t, cmd.Flags().Parse(tt.args))
+
+			err := runRoot(cmd, nil)
+
+			require.Equal(t, tt.wantCode, ExitCodeForError(err))
 		})
 	}
 }

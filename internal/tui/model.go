@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -25,6 +26,8 @@ const (
 	userOutputBytes  = 8 * 1024
 	spinnerInterval  = 100 * time.Millisecond
 	maxPromptHistory = 200
+	// userCommandTimeout is the longest time a command typed after "!" runs.
+	userCommandTimeout = 10 * time.Minute
 )
 
 // placeholders are example prompts. One is picked per chat.
@@ -48,6 +51,7 @@ const (
 
 type model struct {
 	opts   Options
+	log    *logger.Logger
 	rt     *backgroundWork
 	render *transcript.Renderer
 	theme  transcript.Theme
@@ -86,6 +90,7 @@ type model struct {
 	spinner     int
 	ticking     bool
 	userCommand string
+	userRun     *userRun
 
 	hint      string
 	hintUntil time.Time
@@ -103,6 +108,12 @@ type runningCall struct {
 	cancel context.CancelFunc
 }
 
+// userRun is a command that the user typed after "!" and that still runs.
+type userRun struct {
+	command string
+	cancel  context.CancelFunc
+}
+
 type overlay int
 
 const (
@@ -112,7 +123,8 @@ const (
 	overlayPicker
 )
 
-func newModel(opts Options, rt *backgroundWork) model {
+// newModel returns the model of a chat. It writes log lines to the logger of ctx.
+func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
@@ -137,6 +149,7 @@ func newModel(opts Options, rt *backgroundWork) model {
 
 	m := model{
 		opts:        opts,
+		log:         logger.L(ctx),
 		rt:          rt,
 		theme:       theme,
 		render:      &transcript.Renderer{Theme: theme},
@@ -301,7 +314,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.spinner++
-		return m, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} })
+		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.running != nil})
+		return next, tea.Batch(cmd, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} }))
 	case printLineMsg:
 		return m, m.println(msg.text)
 	case reopenedMsg:
@@ -344,11 +358,11 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 		return m, nil
 	case chat.Reconnecting:
 		m.conn, m.connAttempt, m.connMax = connReconnecting, ev.Attempt, ev.Max
-		logger.L(context.Background()).Debug("chat reconnecting", logger.Int("attempt", ev.Attempt), logger.Err(ev.Err))
+		m.log.Debug("chat reconnecting", logger.Int("attempt", ev.Attempt), logger.Err(ev.Err))
 		return m, nil
 	case chat.Fatal:
 		m.conn = connDisconnected
-		logger.L(context.Background()).Warn("chat connection lost", logger.Err(ev.Err))
+		m.log.Warn("chat connection lost", logger.Err(ev.Err))
 		next, cmd := m.reduce(transcript.Dropped{})
 		nm := next.(model)
 		return nm, tea.Batch(cmd, nm.println(nm.render.Render(transcript.NoticeItem{
@@ -398,8 +412,12 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		m.serverQueue = append(m.serverQueue, e.Action)
 		m.openNextServerPanel()
 		return m, nil
+	case transcript.Reconnect:
+		m.log.Warn("no chat frame during a reply for too long; connecting again")
+		m.session.Reconnect()
+		return m, nil
 	case transcript.Debug:
-		logger.L(context.Background()).Debug(e.Message, logger.String("callId", e.CallID), logger.Err(e.Err))
+		m.log.Debug(e.Message, logger.String("callId", e.CallID), logger.Err(e.Err))
 		return m, nil
 	default:
 		return m, nil
@@ -443,12 +461,13 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		m.userCommand = ""
 	}
 	declared := []string{}
+	var runner ToolRunner
 	if m.localOn {
 		message.LocalTools = m.opts.Local.Declarations
 		for _, d := range m.opts.Local.Declarations {
 			declared = append(declared, d.Name)
 		}
-		m.opts.Local.Runner.BeginTurn(message.RequestID)
+		runner = m.opts.Local.Runner
 	}
 	message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
 		Cwd:        m.opts.Cwd,
@@ -463,6 +482,9 @@ func (m model) submit(text string) (model, tea.Cmd) {
 	nm.progress = ""
 	session := nm.session
 	send := func() tea.Msg {
+		if runner != nil {
+			runner.BeginTurn(message.RequestID)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
 		return sendDoneMsg{requestID: message.RequestID, err: session.SendMessage(ctx, message)}
@@ -537,6 +559,7 @@ func (m model) localDone(msg localDoneMsg) (tea.Model, tea.Cmd) {
 	}
 	next, cmd := m.reduce(transcript.LocalDone{
 		Call:    msg.call,
+		Ran:     msg.result.Ran,
 		Outcome: string(msg.result.Outcome),
 		Output:  msg.result.Output,
 		Label:   label,
@@ -547,6 +570,7 @@ func (m model) localDone(msg localDoneMsg) (tea.Model, tea.Cmd) {
 	return nm, tea.Batch(cmd, startCmd)
 }
 
+// runUserCommand runs a command that the user typed after "!". Esc, ctrl+c and exit stop it.
 func (m model) runUserCommand(command string) (model, tea.Cmd) {
 	if command == "" {
 		return m, nil
@@ -555,17 +579,26 @@ func (m model) runUserCommand(command string) (model, tea.Cmd) {
 		m.setHint("Commands with ! need local tools, which are off: " + m.offText())
 		return m, nil
 	}
+	if m.userRun != nil {
+		m.setHint("A command is already running. Press esc to stop it.")
+		return m, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), userCommandTimeout)
+	m.userRun = &userRun{command: command, cancel: cancel}
 	runner := m.opts.Local.Runner
-	echo := m.render.Render(transcript.UserItem{Text: "! " + command}, m.width)
 	run := m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		return userCommandMsg{command: command, result: runner.RunUserCommand(ctx, command)}
 	})
-	return m, tea.Sequence(m.println(echo), run)
+	return m, run
 }
 
 func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
+	if m.userRun != nil && m.userRun.command == msg.command {
+		m.userRun = nil
+	}
+	echo := m.render.Render(transcript.UserItem{Text: "! " + msg.command}, m.width)
 	output := chat.SafeText(msg.result.Output)
 	var detail []transcript.DetailLine
 	for _, line := range strings.Split(strings.TrimRight(output, "\n"), "\n") {
@@ -575,10 +608,14 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 
 	kept := output
 	if len(kept) > userOutputBytes {
-		kept = "…" + kept[len(kept)-userOutputBytes:]
+		cut := len(kept) - userOutputBytes
+		for cut < len(kept) && !utf8.RuneStart(kept[cut]) {
+			cut++
+		}
+		kept = "…" + kept[cut:]
 	}
 	m.userCommand = "<local-command cmd=\"" + strings.ReplaceAll(msg.command, `"`, "'") + "\">\n" + kept + "\n</local-command>"
-	return m, m.println(m.render.Render(item, m.width))
+	return m, m.println(echo + "\n" + m.render.Render(item, m.width))
 }
 
 func (m model) mode() permissions.Mode {
@@ -614,6 +651,9 @@ func (m model) offText() string {
 func (m model) shutdown() {
 	if m.running != nil {
 		m.running.cancel()
+	}
+	if m.userRun != nil {
+		m.userRun.cancel()
 	}
 	if m.session == nil {
 		return

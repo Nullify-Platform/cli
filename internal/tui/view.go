@@ -15,12 +15,28 @@ import (
 
 var spinnerFrames = []string{"·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"}
 
-// View draws the live part of the screen: the running turn, a panel or the input, and the footer.
+// View draws the live part of the screen: the running turn, a panel or the input, and the footer. An approval panel
+// that is taller than the window is drawn short, without its options, so the user never answers a request that the
+// terminal shows only in part.
 func (m model) View() tea.View {
 	if m.quitting {
 		return tea.NewView("")
 	}
 
+	content := m.screen(true)
+	if m.localPanel != nil && !m.fits(content) {
+		content = m.screen(false)
+	}
+	v := tea.NewView(content)
+	v.WindowTitle = "Nullify"
+	if m.state.Title != "" {
+		v.WindowTitle = "Nullify · " + m.state.Title
+	}
+	return v
+}
+
+// screen returns the text of the live part of the screen. fullPanel draws the local approval panel in full.
+func (m model) screen(fullPanel bool) string {
 	var sections []string
 	switch {
 	case m.trust != nil:
@@ -31,7 +47,7 @@ func (m model) View() tea.View {
 		}
 		switch {
 		case m.localPanel != nil:
-			sections = append(sections, m.localPanelView())
+			sections = append(sections, m.localPanelView(fullPanel))
 		case m.serverPanel != nil:
 			sections = append(sections, m.choiceView(m.serverPanel))
 		case m.overlay == overlayHelp:
@@ -46,18 +62,22 @@ func (m model) View() tea.View {
 		}
 	}
 	sections = append(sections, m.footerView())
+	return strings.Join(sections, "\n")
+}
 
-	v := tea.NewView(strings.Join(sections, "\n"))
-	v.WindowTitle = "Nullify"
-	if m.state.Title != "" {
-		v.WindowTitle = "Nullify · " + m.state.Title
-	}
-	return v
+// fits reports whether the terminal shows every line of screen. The terminal drops the top lines of a taller screen.
+func (m model) fits(screen string) bool {
+	return strings.Count(screen, "\n")+1 <= m.height
+}
+
+// localPanelFits reports whether the full local approval panel is on the screen. Only then can the user approve.
+func (m model) localPanelFits() bool {
+	return m.fits(m.screen(true))
 }
 
 func (m model) liveView() string {
 	t := m.state.Turn
-	if t == nil && m.running == nil {
+	if t == nil && m.running == nil && m.userRun == nil {
 		return ""
 	}
 
@@ -78,6 +98,10 @@ func (m model) liveView() string {
 		if m.progress != "" {
 			lines = append(lines, m.theme.Muted.Render("  ⎿ "+ansi.Truncate(m.progress, m.width-4, "…")))
 		}
+	}
+	if m.userRun != nil {
+		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-17, "…")+
+			m.theme.Muted.Render("(esc to stop)"))
 	}
 	if t != nil && t.Stream != "" {
 		lines = append(lines, m.streamTail(t.Stream)...)
@@ -250,13 +274,19 @@ func (m model) optionLine(i int, label string, selected bool) string {
 	return "  " + line
 }
 
-func (m model) localPanelView() string {
+func (m model) localPanelView(full bool) string {
 	p := m.localPanel
 	width := min(max(m.width, 40), 120)
 	inner := width - 4
 	preview := p.prompt.Preview
 
 	body := []string{m.theme.Bold.Render(chat.SafeLine(preview.Title))}
+	if !full {
+		body = append(body, "")
+		body = append(body, wrapText("This window is too short to show all of this request. Make the window taller to "+
+			"see it and answer, or press esc to refuse.", inner)...)
+		return box(body, width, m.theme)
+	}
 	if preview.Subject != "" {
 		body = append(body, wrapText(chat.SafeText(preview.Subject), inner)...)
 	}

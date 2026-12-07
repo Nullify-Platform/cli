@@ -24,7 +24,7 @@ const readDescription = `Reads a text file on the user's computer and returns it
 - Lines longer than 2000 characters are cut. When output is cut short, a note at the end gives the offset to continue from.
 - Only regular text files can be read. Binary files and folders are refused. Use local_glob to list files.
 - Some files need the user's approval: files outside the working directory, and files likely to hold secrets such as .env. If the user declines, do not try to read the file another way.
-- local_edit and local_write fail on an existing file unless you read it with this tool since the user's last message. A read cut short by the output limit does not count. You can read several files in a row.`
+- local_edit and local_write fail on an existing file unless you read it with this tool since the user's last message. The reads must show every line of the file: a range, or a read cut short by the output limit, counts only for the lines it showed. You can read several files in a row.`
 
 const writeDescription = `Writes a file on the user's computer.
 

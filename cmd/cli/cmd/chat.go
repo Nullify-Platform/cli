@@ -83,10 +83,14 @@ func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
 	fs.StringVar(&opts.permissionMode, "permission-mode", string(permissions.ModeDefault), "Permission mode for local tools: default, acceptEdits or plan")
 }
 
-// runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise.
+// runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise. A chat flag
+// without a terminal is a usage error, because the chat cannot open.
 func runRoot(cmd *cobra.Command, _ []string) error {
 	if cmd.Flags().Changed("print") {
 		return runChatPrint(cmd, chatFlags)
+	}
+	if !chatTerminal() && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("permission-mode")) {
+		return usageError("the chat needs a terminal; use 'nullify -p \"<prompt>\"' with --resume or --permission-mode in scripts")
 	}
 	if !chatTerminal() {
 		return cmd.Help()
@@ -408,7 +412,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		local.executor.BeginTurn(turn.Message.RequestID)
 		turn.Handle = func(ctx context.Context, call chat.LocalToolCallFrame) chat.LocalToolOutcome {
 			result := local.executor.Handle(ctx, localtools.Call{ID: call.CallID, Name: call.ToolName, Input: call.Input}, printAsker{}, nil)
-			return chat.LocalToolOutcome{Outcome: string(result.Outcome), Output: result.Output, Summary: result.Summary}
+			return chat.LocalToolOutcome{Outcome: string(result.Outcome), Output: result.Output, Summary: result.Summary, Ran: result.Ran}
 		}
 	} else {
 		turn.Message.LocalTools = nil

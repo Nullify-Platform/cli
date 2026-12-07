@@ -38,8 +38,14 @@ func TestShell(t *testing.T) {
 		{name: "escape sequences and carriage returns are cleaned", timeout: 60000, command: `printf '\033[31mred\033[0m\n10%%\r50%%\r100%%\n\001\n'`,
 			want: okResult("red\n100%\n\\u0001\n", "Exit 0 · 3 lines")},
 		{name: "timeout", command: "sleep 30", timeout: 1000,
-			want: Result{Output: "[The command timed out after 1s and was stopped.]", Outcome: OutcomeError, Summary: "Timed out after 1s"}},
+			want: Result{Output: "[The command timed out after 1s and was stopped.]", Outcome: OutcomeError, Summary: "Timed out after 1s", Ran: true}},
 		{name: "stdin is empty", timeout: 60000, command: "cat", want: okResult("(no output)", "Exit 0 · 0 lines")},
+		{name: "a command of twenty lines runs", timeout: 60000, command: strings.Repeat("true\n", 19) + "echo done",
+			want: okResult("done\n", "Exit 0 · 1 line")},
+		{name: "a command of more than twenty lines is refused", timeout: 60000, command: "echo hidden\n" + strings.Repeat("true\n", 20),
+			want: Result{Outcome: OutcomeDenied, Summary: "Denied: the command is too long to show",
+				Output: "local_shell: the command is too long to show to the user: it has 22 lines and the limit is 20, so that " +
+					"the user sees all of it before approving; split it into shorter commands"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -103,7 +109,7 @@ func TestShellInterrupted(t *testing.T) {
 
 	got := x.Handle(ctx, Call{ID: "c", Name: "shell", Input: input}, approveAll(), progress)
 
-	require.Equal(t, Result{Output: "started\n[Interrupted by the user.]", Outcome: OutcomeError, Summary: "Interrupted"}, got)
+	require.Equal(t, Result{Output: "started\n[Interrupted by the user.]", Outcome: OutcomeError, Summary: "Interrupted", Ran: true}, got)
 	require.Equal(t, []string{"started"}, lines)
 }
 

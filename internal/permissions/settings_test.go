@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,6 +41,8 @@ func TestLoadSettings(t *testing.T) {
 		{name: "compound bash rule", userRaw: `{"permissions":{"allow":["Bash(a && b)"]}}`, wantErr: ErrInvalidSettings},
 		{name: "bad glob", userRaw: `{"permissions":{"deny":["Read(src/[)"]}}`, wantErr: ErrInvalidSettings},
 		{name: "invalid project file", files: map[string]string{"project": `{"permissions":{"deny":"Bash(rm *)"}}`}, wantErr: ErrInvalidSettings},
+		{name: "oversized project file", files: map[string]string{"project": "{" + strings.Repeat(" ", maxSettingsBytes) + "}"},
+			wantErr: ErrInvalidSettings},
 		{name: "write alias", userRaw: `{"permissions":{"allow":["Write(/src/**)"]}}`, wantMode: ModeDefault},
 	}
 	for _, tt := range tests {

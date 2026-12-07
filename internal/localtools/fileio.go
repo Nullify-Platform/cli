@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -179,20 +180,57 @@ func writeAndClose(f *os.File, data []byte) error {
 	return f.Close()
 }
 
-// readRecord is what the ledger knows about a file read or written in this turn.
+// readRecord is what the ledger knows about a file read or written in this turn. A file is complete when the reads
+// of its current content showed every line, or when this turn wrote it.
 type readRecord struct {
-	hash    [32]byte
-	partial bool
+	hash     [32]byte
+	complete bool
+	seen     []lineSpan
+}
+
+// lineSpan is a range of lines, from first to last, that a read showed.
+type lineSpan struct {
+	first, last int
+}
+
+// addRead returns the record after a read of the lines in s of a file of total lines with the given hash. A read of
+// changed content starts a new record.
+func (r readRecord) addRead(hash [32]byte, s lineSpan, total int) readRecord {
+	if r.hash != hash {
+		r = readRecord{hash: hash}
+	}
+	if s.last >= s.first {
+		r.seen = mergeSpan(r.seen, s)
+	}
+	r.complete = r.complete || total == 0 || (len(r.seen) == 1 && r.seen[0].first <= 1 && r.seen[0].last >= total)
+	return r
+}
+
+// mergeSpan adds s to the sorted, separate spans and joins the spans that touch.
+func mergeSpan(spans []lineSpan, s lineSpan) []lineSpan {
+	all := append(append([]lineSpan(nil), spans...), s)
+	sort.Slice(all, func(i, j int) bool { return all[i].first < all[j].first })
+	merged := []lineSpan{all[0]}
+	for _, sp := range all[1:] {
+		top := &merged[len(merged)-1]
+		if sp.first <= top.last+1 {
+			top.last = max(top.last, sp.last)
+			continue
+		}
+		merged = append(merged, sp)
+	}
+	return merged
 }
 
 // ledger holds the files read or written in the current turn. The executor runs one call at a time, so it needs
 // no lock.
 type ledger map[string]readRecord
 
-// check returns nil when the file at path was read in full in this turn and has not changed since.
+// check returns nil when the reads of the file at path in this turn showed every line and the file has not changed
+// since.
 func (l ledger) check(path string, current [32]byte) error {
 	rec, ok := l[path]
-	if !ok || rec.partial {
+	if !ok || !rec.complete {
 		return ErrNotRead
 	}
 	if rec.hash != current {

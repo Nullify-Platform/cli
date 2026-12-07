@@ -95,6 +95,9 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 
 	// Validate, decide, prepare.
 	req, err := t.request(x, call.Input)
+	if errors.Is(err, ErrCommandTooLong) {
+		return deniedResult(fmt.Sprintf("local_%s: %s", call.Name, err), "Denied: the command is too long to show")
+	}
 	if err != nil {
 		return errorResult(fmt.Errorf("local_%s: %w", call.Name, err))
 	}
@@ -122,6 +125,7 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	}
 	r := p.run(ctx, progress)
 	r.Output = boundOutput(r.Output)
+	r.Ran = true
 	return r
 }
 
@@ -213,7 +217,7 @@ func deniedResult(output, summary string) Result {
 }
 
 func okResult(output, summary string) Result {
-	return Result{Output: output, Outcome: OutcomeOK, Summary: summary}
+	return Result{Output: output, Outcome: OutcomeOK, Summary: summary, Ran: true}
 }
 
 // resolve returns the absolute requested path and the path with links resolved.
@@ -244,6 +248,18 @@ func (x *executorImpl) displayPath(p string) string {
 		return displaySafe("~/"+filepath.ToSlash(rel), false)
 	}
 	return displaySafe(p, false)
+}
+
+// changeSubject returns the display path of a change. When a link sends the change to a file at another place, it
+// adds that file after an arrow, so the user sees the file that is written.
+func (x *executorImpl) changeSubject(requested, resolved string) string {
+	display := x.displayPath(requested)
+	from, errFrom := filepath.Rel(x.env.Root, requested)
+	to, errTo := filepath.Rel(x.writeBase(), resolved)
+	if requested == resolved || (errFrom == nil && errTo == nil && from == to) {
+		return display
+	}
+	return display + " → " + x.displayPath(resolved)
 }
 
 // writeBase is the folder that writes are confined to: the trusted root.

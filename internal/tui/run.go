@@ -26,6 +26,8 @@ type ChatSession interface {
 	CancelTurn(ctx context.Context, requestID string) error
 	Approve(ctx context.Context, actionID string) error
 	Deny(ctx context.Context, actionID string) error
+	// Reconnect drops the connection and connects again. It must not block.
+	Reconnect()
 	Close()
 }
 
@@ -96,7 +98,7 @@ type Options struct {
 // Run runs the chat until the user exits. It closes the session.
 func Run(ctx context.Context, opts Options) error {
 	shared := &backgroundWork{}
-	m := newModel(opts, shared)
+	m := newModel(ctx, opts, shared)
 
 	programOpts := []tea.ProgramOption{tea.WithContext(ctx)}
 	if !opts.Color {

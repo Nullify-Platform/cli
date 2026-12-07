@@ -21,9 +21,11 @@ const (
 	maxWriteContent    = 12 << 10
 	maxEditStrings     = 12 << 10
 	maxShellCommand    = 8 << 10
-	maxDescription     = 200
-	maxPathBytes       = 4096
-	maxPatternBytes    = 2048
+	// maxShellLines is the most lines a command can have, so the approval panel always shows all of it.
+	maxShellLines   = 20
+	maxDescription  = 200
+	maxPathBytes    = 4096
+	maxPatternBytes = 2048
 
 	globMaxPaths = 100
 

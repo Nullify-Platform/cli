@@ -130,7 +130,6 @@ type Request struct {
 // Grant lets one prepared call run. Only Engine creates a Grant.
 type Grant struct {
 	callID string
-	req    Request
 }
 
 // CallID returns the call the grant was issued for.

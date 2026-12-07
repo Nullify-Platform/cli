@@ -150,7 +150,7 @@ func (r *Renderer) Render(item Item, width int) string {
 	case UserItem:
 		return r.Theme.Accent.Render("❯ ") + indentRest(ansi.Wrap(chat.SafeText(it.Text), width-2, " "), "  ")
 	case AnswerItem:
-		return r.Theme.Accent.Render("● ") + indentRest(r.markdownText(chat.SafeText(it.Markdown), width-2), "  ")
+		return r.Theme.Accent.Render("● ") + indentRest(r.markdownText(it.Markdown, width-2), "  ")
 	case ToolItem:
 		return r.tool(it, width)
 	case CardsItem:
@@ -352,8 +352,11 @@ func safeURL(raw string) string {
 	return link
 }
 
-// markdownText renders markdown for width columns. Links show their real URL, and images are never loaded.
+// markdownText renders markdown for width columns. Links show their real URL, and images are never loaded. The
+// rendered text keeps only colours and web links, because the renderer decodes character references into control
+// characters.
 func (r *Renderer) markdownText(markdown string, width int) string {
+	markdown = chat.SafeText(dropControlReferences(markdown))
 	renderer, err := r.markdownRenderer(width)
 	if err != nil {
 		return ansi.Wrap(markdown, width, " ")
@@ -362,7 +365,7 @@ func (r *Renderer) markdownText(markdown string, width int) string {
 	if err != nil {
 		return ansi.Wrap(markdown, width, " ")
 	}
-	return strings.Trim(out, "\n")
+	return terminalSafe(strings.Trim(out, "\n"))
 }
 
 func (r *Renderer) markdownRenderer(width int) (*glamour.TermRenderer, error) {

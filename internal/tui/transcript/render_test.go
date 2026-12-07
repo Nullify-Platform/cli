@@ -25,6 +25,17 @@ func TestRender(t *testing.T) {
 		},
 		{name: "answer with colour", item: AnswerItem{Markdown: "Done: **2** files changed."}, color: true},
 		{
+			name: "answer with encoded escape codes",
+			item: AnswerItem{Markdown: "hello &#x1b;]0;PWNED&#x07; world `code &#x1b;[31m` &#27[2J &#X1B;]52;c;ZXZpbA==&#7 bell&#007;\n\n" +
+				"&amp;#x1b; stays text, &#x41; is A"},
+			color: true,
+		},
+		{
+			name:  "answer with unsafe links",
+			item:  AnswerItem{Markdown: "[run](javascript:alert(1)) [open](file:///etc/passwd) [docs](https://docs.nullify.ai)"},
+			color: true,
+		},
+		{
 			name: "edit with diff",
 			item: ToolItem{Name: "Update(main.go)", Summary: "Added 1 line, removed 1 line", Detail: []DetailLine{
 				{Kind: DetailContext, Line: 3, Text: "func main() {"},

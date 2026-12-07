@@ -124,12 +124,15 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		return m, nil
 	case m.state.Turn != nil:
 		return m.reduce(transcript.Interrupt{})
+	case m.userRun != nil:
+		m.userRun.cancel()
+		return m, nil
 	}
 	return m, nil
 }
 
 func (m model) esc() (tea.Model, tea.Cmd) {
-	if m.overlay != overlayNone || len(m.completions) > 0 || m.state.Turn != nil {
+	if m.overlay != overlayNone || len(m.completions) > 0 || m.state.Turn != nil || m.userRun != nil {
 		return m.escape()
 	}
 	if m.input.Value() != "" && !m.lastEsc.IsZero() && m.now().Sub(m.lastEsc) < doubleEscWindow {

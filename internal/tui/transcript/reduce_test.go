@@ -59,7 +59,7 @@ func TestReduce(t *testing.T) {
 			events: []Event{
 				sent("read"),
 				recv(readCall),
-				LocalDone{Call: readCall, Outcome: chat.OutcomeOK, Output: "package main", Label: "Read(main.go)", Summary: "Read 1 line"},
+				LocalDone{Call: readCall, Ran: true, Outcome: chat.OutcomeOK, Output: "package main", Label: "Read(main.go)", Summary: "Read 1 line"},
 			},
 			want: []Effect{
 				userPrint,
@@ -74,7 +74,7 @@ func TestReduce(t *testing.T) {
 			events: []Event{
 				sent("read"),
 				recv(readCall),
-				LocalDone{Call: readCall, Outcome: chat.OutcomeOK, Output: "package main", Label: "Read(main.go)", Summary: "Read 1 line"},
+				LocalDone{Call: readCall, Ran: true, Outcome: chat.OutcomeOK, Output: "package main", Label: "Read(main.go)", Summary: "Read 1 line"},
 				recv(readCall),
 			},
 			want: []Effect{
@@ -98,6 +98,21 @@ func TestReduce(t *testing.T) {
 				RunLocal{Call: readCall},
 				Print{Item: ToolItem{Name: "Read(main.go)", Summary: "Declined by you", Failed: true}},
 				PostResult{CallID: "c1", Result: chat.LocalToolResult{RequestID: "r1", Outcome: chat.OutcomeDenied, Output: "The user declined."}},
+			},
+			wantInFlight: true,
+		},
+		{
+			name: "an invalid call is posted as not run",
+			events: []Event{
+				sent("read"),
+				recv(readCall),
+				LocalDone{Call: readCall, Outcome: chat.OutcomeError, Output: "local_read: invalid input", Label: "Read(main.go)", Summary: "Invalid input"},
+			},
+			want: []Effect{
+				userPrint,
+				RunLocal{Call: readCall},
+				Print{Item: ToolItem{Name: "Read(main.go)", Summary: "Invalid input", Failed: true}},
+				PostResult{CallID: "c1", Result: chat.LocalToolResult{RequestID: "r1", Outcome: chat.OutcomeError, Output: "local_read: invalid input"}},
 			},
 			wantInFlight: true,
 		},
@@ -220,6 +235,62 @@ func TestReduce(t *testing.T) {
 			name:   "a failed submission is shown",
 			events: []Event{ResultPosted{CallID: "c1", Ran: true, Err: chat.ErrResultNotSent}},
 			want:   []Effect{Print{Item: NoticeItem{Kind: NoticeError, Text: "Could not send the result to Nullify"}}},
+		},
+		{
+			name:         "no frame for two minutes connects again",
+			events:       []Event{sent(), Tick{At: t0.Add(119 * time.Second)}, Tick{At: t0.Add(120 * time.Second)}},
+			want:         []Effect{userPrint, Reconnect{}},
+			wantInFlight: true,
+		},
+		{
+			name: "a stalled turn connects again once and stops when the connection comes back",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(120 * time.Second)},
+				Tick{At: t0.Add(121 * time.Second)},
+				Dropped{},
+			},
+			want: []Effect{
+				userPrint,
+				Reconnect{},
+				StopLocal{},
+				CancelTurn{RequestID: "r1"},
+				Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}},
+			},
+		},
+		{
+			name: "any frame restarts the stall clock",
+			events: []Event{
+				sent(),
+				recv(chat.TitleFrame{Title: "SQL injection"}),
+				Tick{At: t1.Add(119 * time.Second)},
+			},
+			want:         []Effect{userPrint},
+			wantInFlight: true,
+		},
+		{
+			name: "local work restarts the stall clock",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(10 * time.Minute), LocalBusy: true},
+				Tick{At: t0.Add(10*time.Minute + 119*time.Second)},
+			},
+			want:         []Effect{userPrint},
+			wantInFlight: true,
+		},
+		{
+			name:   "a turn ends after sixteen minutes",
+			events: []Event{sent(), Tick{At: t0.Add(16*time.Minute - time.Second), LocalBusy: true}, Tick{At: t0.Add(16 * time.Minute), LocalBusy: true}},
+			want: []Effect{
+				userPrint,
+				StopLocal{},
+				CancelTurn{RequestID: "r1"},
+				Print{Item: NoticeItem{Kind: NoticeError, Text: "No reply from Nullify after 16 minutes. /resume to reload this chat."}},
+			},
+		},
+		{
+			name:   "ticks without a turn do nothing",
+			events: []Event{Tick{At: t0.Add(time.Hour)}},
 		},
 	}
 

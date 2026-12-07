@@ -9,7 +9,7 @@
 │                                                                                        │
 │ Do you want to make this change?                                                       │
 │ ❯ 1. Yes                                                                               │
-│   2. Yes, and allow all edits during this session                                      │
+│   2. Yes, and accept edits for the rest of this session                                │
 │   3. Yes, and don't ask again for: go test * (runs code from this folder)              │
 │   4. No                                                                                │
 │                                                                                        │

@@ -97,16 +97,24 @@ func TestTrustRefusalReasons(t *testing.T) {
 		name string
 		home string
 		root string
+		fold bool
 		want string
 	}{
 		{name: "root", home: "/home/u", root: "/", want: "Nullify does not run local tools in the top folder of a drive. Open a project folder instead."},
 		{name: "ancestor", home: "/home/u", root: "/home", want: "Nullify does not run local tools in a folder that holds your home folder. Open a project folder instead."},
 		{name: "project", home: "/home/u", root: "/home/u/src/x", want: ""},
 		{name: "other user", home: "/home/u", root: "/home/v", want: ""},
+		{name: "home in other letter case", home: "/Users/u", root: "/users/u", fold: true,
+			want: "Nullify does not run local tools in your home folder. Open a project folder instead."},
+		{name: "ancestor in other letter case", home: "/Users/u", root: "/USERS", fold: true,
+			want: "Nullify does not run local tools in a folder that holds your home folder. Open a project folder instead."},
+		{name: "library in other letter case", home: "/Users/u", root: "/USERS/u/library/Caches", fold: true,
+			want: "Nullify does not run local tools in application or settings folders. Open a project folder instead."},
+		{name: "letter case counts where the file system keeps it", home: "/home/u", root: "/home/U", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, trustRefusal(tt.home, tt.root))
+			require.Equal(t, tt.want, trustRefusal(tt.home, tt.root, tt.fold))
 		})
 	}
 }

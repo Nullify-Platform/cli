@@ -167,6 +167,9 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 
+	if msg.clear || msg.session.ChatID() != m.chatID {
+		m.userCommand = ""
+	}
 	m.session = msg.session
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected

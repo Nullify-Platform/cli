@@ -50,7 +50,7 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 		}
 		data := []byte(t.in.Content)
 		return preparedCall{
-			preview: Preview{Kind: PreviewWrite, Title: "Create file", Subject: display,
+			preview: Preview{Kind: PreviewWrite, Title: "Create file", Subject: x.changeSubject(t.requested, t.resolved),
 				Body: displaySafe(t.in.Content, true), Label: "Create(" + display + ")"},
 			run: func(context.Context, func(string)) Result {
 				if _, err := os.Lstat(t.requested); err == nil {
@@ -91,7 +91,7 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 	data := tf.encode(after)
 	base := tf.hash
 	return preparedCall{
-		preview: Preview{Kind: PreviewWrite, Title: title, Subject: display, Diff: diff, Label: label},
+		preview: Preview{Kind: PreviewWrite, Title: title, Subject: x.changeSubject(t.requested, t.resolved), Diff: diff, Label: label},
 		run: func(context.Context, func(string)) Result {
 			return x.commitWrite(t.resolved, data, tf.mode, &base, changeSummary(diff))
 		},
@@ -129,6 +129,6 @@ func (x *executorImpl) commitWrite(path string, data []byte, mode fs.FileMode, b
 	if err := writeAtomic(x.writeBase(), filepath.Clean(path), data, mode); err != nil {
 		return errorResult(fmt.Errorf("write %s: %w", x.displayPath(path), err))
 	}
-	x.ledger[path] = readRecord{hash: sha256.Sum256(data)}
+	x.ledger[path] = readRecord{hash: sha256.Sum256(data), complete: true}
 	return okResult(summary+".", summary)
 }

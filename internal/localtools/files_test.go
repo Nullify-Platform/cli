@@ -68,17 +68,17 @@ func TestRead(t *testing.T) {
 			input: `{"file_path":"e.txt"}`, want: okResult("<file is empty>", "Read 0 lines")},
 		{name: "offset past the end", fixture: fixture{files: map[string]string{"s.txt": "a\nb\n"}},
 			input: `{"file_path":"s.txt","offset":9}`,
-			want:  failed("local_read: invalid input: the file has 2 lines; offset 9 is past the end")},
+			want:  failedRun("local_read: invalid input: the file has 2 lines; offset 9 is past the end")},
 		{name: "binary by content", fixture: fixture{files: map[string]string{"b.dat": "ab\x00cd"}},
-			input: `{"file_path":"b.dat"}`, want: failed("local_read: binary file (5 bytes); not shown")},
+			input: `{"file_path":"b.dat"}`, want: failedRun("local_read: binary file (5 bytes); not shown")},
 		{name: "binary by extension", fixture: fixture{files: map[string]string{"logo.png": "png"}},
-			input: `{"file_path":"logo.png"}`, want: failed("local_read: binary file (3 bytes); not shown")},
+			input: `{"file_path":"logo.png"}`, want: failedRun("local_read: binary file (3 bytes); not shown")},
 		{name: "folder", fixture: fixture{files: map[string]string{"pkg/a.go": "x"}},
-			input: `{"file_path":"pkg"}`, want: failed("local_read: the path is a folder; use local_glob to list files")},
-		{name: "missing file", input: `{"file_path":"nope.txt"}`, want: failed("local_read: the path does not exist")},
+			input: `{"file_path":"pkg"}`, want: failedRun("local_read: the path is a folder; use local_glob to list files")},
+		{name: "missing file", input: `{"file_path":"nope.txt"}`, want: failedRun("local_read: the path does not exist")},
 		{name: "whole read of a large file", fixture: fixture{files: map[string]string{"huge.txt": strings.Repeat("a\n", 140000)}},
 			input: `{"file_path":"huge.txt"}`,
-			want:  failed("local_read: the file is too large: 280000 bytes; read a range with offset and limit")},
+			want:  failedRun("local_read: the file is too large: 280000 bytes; read a range with offset and limit")},
 		{name: "device file is denied", input: `{"file_path":"/dev/zero"}`,
 			want: deniedResult("Permission denied: Local tools cannot use system device and process files. Do not retry; ask the user if this is needed.",
 				"Denied: Local tools cannot use system device and process files.")},
@@ -124,6 +124,30 @@ func TestChanges(t *testing.T) {
 					want: failed("local_edit: " + ErrNotRead.Error())},
 			},
 			wantFiles: map[string]string{"wide.txt": lines(400, wideLine)}},
+		{name: "range read from the second line does not count", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "edit", input: readEdit, want: failed("local_edit: " + ErrNotRead.Error())},
+			},
+			wantFiles: map[string]string{"main.go": mainGo}},
+		{name: "range read of the first lines does not count", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
+					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
+				{tool: "edit", input: readEdit, want: failed("local_edit: " + ErrNotRead.Error())},
+			},
+			wantFiles: map[string]string{"main.go": mainGo}},
+		{name: "range reads that show every line count", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
+					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
+				{tool: "edit", input: readEdit, want: edited},
+			},
+			wantFiles: map[string]string{"main.go": "package main\n\nfunc main() { run() }\n"}},
+		{name: "range read of the whole file counts", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps:     []step{{tool: "read", input: `{"file_path":"main.go","offset":1,"limit":10}`, want: okResult(mainGoRead, "Read 3 lines")}, {tool: "edit", input: readEdit, want: edited}},
+			wantFiles: map[string]string{"main.go": "package main\n\nfunc main() { run() }\n"}},
 		{name: "not unique", fixture: fixture{files: map[string]string{"a.txt": "x\nx\n"}},
 			steps: []step{
 				{tool: "read", input: `{"file_path":"a.txt"}`, want: okResult("     1\tx\n     2\tx\n", "Read 2 lines")},
@@ -255,7 +279,7 @@ func TestFileSwappedDuringApproval(t *testing.T) {
 
 	got := x.Handle(context.Background(), Call{ID: "c", Name: "edit", Input: json.RawMessage(readEdit)}, asker, nil)
 
-	require.Equal(t, failed("local: the file changed after it was read; read it again (it changed while waiting for approval)"), got)
+	require.Equal(t, failedRun("local: the file changed after it was read; read it again (it changed while waiting for approval)"), got)
 	require.Equal(t, map[string]string{"main.go": "package other\n"}, readFiles(t, env, []string{"main.go"}))
 }
 
@@ -278,4 +302,49 @@ func TestEditPreview(t *testing.T) {
 			{Kind: DiffAdd, Text: "func main() { run() }"},
 		}}}},
 	}, asker.prompts[0].Preview)
+}
+
+func TestChangePreviewShowsTheLinkTarget(t *testing.T) {
+	tests := []struct {
+		name  string
+		calls []Call
+		want  string
+	}{
+		{
+			name:  "write through a linked folder",
+			calls: []Call{{ID: "w", Name: "write", Input: json.RawMessage(`{"file_path":"docs/new.md","content":"x"}`)}},
+			want:  "docs/new.md → ~/elsewhere/new.md",
+		},
+		{
+			name: "edit through a linked folder",
+			calls: []Call{
+				{ID: "r", Name: "read", Input: json.RawMessage(`{"file_path":"docs/a.md"}`)},
+				{ID: "e", Name: "edit", Input: json.RawMessage(`{"file_path":"docs/a.md","old_string":"a","new_string":"b"}`)},
+			},
+			want: "docs/a.md → ~/elsewhere/a.md",
+		},
+		{
+			name: "edit inside the project",
+			calls: []Call{
+				{ID: "r", Name: "read", Input: json.RawMessage(`{"file_path":"main.go"}`)},
+				{ID: "e", Name: "edit", Input: json.RawMessage(readEdit)},
+			},
+			want: "main.go",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, _ := newTestExecutor(t, fixture{
+				files:    map[string]string{"main.go": mainGo, "{home}/elsewhere/a.md": "a"},
+				symlinks: map[string]string{"docs": "{home}/elsewhere"},
+			})
+			asker := &scriptedAsker{answer: Answer{Allow: true}}
+
+			for _, c := range tt.calls {
+				x.Handle(context.Background(), c, asker, nil)
+			}
+
+			require.Equal(t, tt.want, asker.prompts[len(asker.prompts)-1].Preview.Subject)
+		})
+	}
 }

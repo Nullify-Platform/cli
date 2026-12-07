@@ -123,6 +123,7 @@ type Result struct {
 	Output  string // sent to the model, bounded
 	Outcome Outcome
 	Summary string // one line for the transcript
+	Ran     bool   // the tool ran on the user's computer; false when it was refused or invalid
 }
 
 // Executor validates and runs calls.
