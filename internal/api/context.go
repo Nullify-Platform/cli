@@ -9718,6 +9718,48 @@ func (c *Client) CreateContextSbomsGenerate(ctx context.Context, in CreateContex
 	return &out, nil
 }
 
+// ListContextSbomsRepositoryRepositoryIdExportInput is the input for ListContextSbomsRepositoryRepositoryIdExport — Export Repository SBOM.
+type ListContextSbomsRepositoryRepositoryIdExportInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	CommitSha *string `url:"commitSha,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextSbomsRepositoryRepositoryIdExport - Export Repository SBOM
+// GET /context/sboms/repository/{repositoryId}/export
+func (c *Client) ListContextSbomsRepositoryRepositoryIdExport(ctx context.Context, in ListContextSbomsRepositoryRepositoryIdExportInput) (*models.EndpointsGetRepositorySBOMExportOutput, error) {
+	path := "/context/sboms/repository/{repositoryId}/export"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.CommitSha != nil {
+		query.Set("commitSha", string(*in.CommitSha))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetRepositorySBOMExportOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListContextSbomsRepositoryRepositoryIdLatestInput is the input for ListContextSbomsRepositoryRepositoryIdLatest — Get Latest SBOMs for Repository.
 type ListContextSbomsRepositoryRepositoryIdLatestInput struct {
 	RepositoryID string `path:"repositoryId" json:"-"`
@@ -9835,7 +9877,6 @@ type CreateContextSbomsResolveInput struct {
 	IsDefaultBranchPush *bool `json:"isDefaultBranchPush,omitempty"`
 	LockfileSetHash *string `json:"lockfileSetHash,omitempty"`
 	ManifestOnly *bool `json:"manifestOnly,omitempty"`
-	OwnerProvider *models.ModelsOwnerProvider `json:"ownerProvider,omitempty"`
 	RepositoryID *string `json:"repositoryID,omitempty"`
 	RepositoryProvider *models.ModelsGitRepositoryProvider `json:"repositoryProvider,omitempty"`
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
@@ -9873,7 +9914,6 @@ func (c *Client) CreateContextSbomsResolve(ctx context.Context, in CreateContext
 		IsDefaultBranchPush *bool `json:"isDefaultBranchPush,omitempty"`
 		LockfileSetHash *string `json:"lockfileSetHash,omitempty"`
 		ManifestOnly *bool `json:"manifestOnly,omitempty"`
-		OwnerProvider *models.ModelsOwnerProvider `json:"ownerProvider,omitempty"`
 		RepositoryID *string `json:"repositoryID,omitempty"`
 		RepositoryProvider *models.ModelsGitRepositoryProvider `json:"repositoryProvider,omitempty"`
 		ScannerVersion *string `json:"scannerVersion,omitempty"`
@@ -9889,7 +9929,6 @@ func (c *Client) CreateContextSbomsResolve(ctx context.Context, in CreateContext
 		IsDefaultBranchPush: in.IsDefaultBranchPush,
 		LockfileSetHash: in.LockfileSetHash,
 		ManifestOnly: in.ManifestOnly,
-		OwnerProvider: in.OwnerProvider,
 		RepositoryID: in.RepositoryID,
 		RepositoryProvider: in.RepositoryProvider,
 		ScannerVersion: in.ScannerVersion,

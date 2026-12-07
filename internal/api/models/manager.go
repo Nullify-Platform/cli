@@ -86,6 +86,7 @@ type EndpointsActionItem struct {
 	AnswerSpec *ActionitemanswerSpec `json:"answerSpec,omitempty"`
 	AnswerType string `json:"answerType"`
 	Blocked *bool `json:"blocked,omitempty"`
+	CallerMayDecide *bool `json:"callerMayDecide,omitempty"`
 	ChatID *string `json:"chatId,omitempty"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	CreatedAt string `json:"createdAt"`

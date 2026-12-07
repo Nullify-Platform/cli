@@ -11014,6 +11014,49 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "get-export <repositoryId>",
+			Short: "Export Repository SBOM",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextSbomsRepositoryRepositoryIdExportInput{}
+				in.RepositoryID = args[0]
+				if v, _ := cmd.Flags().GetString("commit-sha"); v != "" {
+					x := string(v)
+					in.CommitSha = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListContextSbomsRepositoryRepositoryIdExport(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/sboms/repository/{repositoryId}/export")
+		cmd.Flags().String("commit-sha", "", "Commit to export. Defaults to the newest default-branch commit with a stored SBOM.")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "get-sboms-repository-latest <repositoryId>",
 			Short: "Get Latest SBOMs for Repository",
 			Args:  cobra.ExactArgs(1),
@@ -11136,7 +11179,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-resolve",
 			Short: "Get or generate SBOM",
-			Long: "Request body (JSON) fields: baselineOnly (boolean), branch (string), cdxgenMajor (integer), cloneURL (string), commitSHA (string), isDefaultBranchPush (boolean), lockfileSetHash (string), manifestOnly (boolean), ownerProvider (object), repositoryID (string), repositoryProvider (object), scannerVersion (string), tenantID (string), timestamp (string), undatedLockfileSetHash (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: baselineOnly (boolean), branch (string), cdxgenMajor (integer), cloneURL (string), commitSHA (string), isDefaultBranchPush (boolean), lockfileSetHash (string), manifestOnly (boolean), repositoryID (string), repositoryProvider (object), scannerVersion (string), tenantID (string), timestamp (string), undatedLockfileSetHash (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

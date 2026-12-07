@@ -904,6 +904,12 @@ type ModelsSCAContainerfileFindingPreview struct {
 	Workflow string `json:"workflow"`
 }
 
+type ModelsSCAContainerfileScoreProvenance struct {
+	Cvss *ModelsSeverityOrigin `json:"cvss,omitempty"`
+	CvssMatchesSeverity *bool `json:"cvssMatchesSeverity,omitempty"`
+	Severity *ModelsSeverityOrigin `json:"severity,omitempty"`
+}
+
 type ModelsSCAContainerfileSuggestion struct {
 	ImageMetadata ModelsImageMetadata `json:"imageMetadata"`
 	NumCritical int `json:"numCritical"`
@@ -921,6 +927,7 @@ type ModelsSCAContainerfileVulnerability struct {
 	Cves ModelsCVE `json:"cves"`
 	Fixed string `json:"fixed"`
 	HasFix bool `json:"hasFix"`
+	Provenance *ModelsSCAContainerfileScoreProvenance `json:"provenance,omitempty"`
 	Severity ModelsSeverity `json:"severity"`
 }
 
@@ -1202,6 +1209,13 @@ type ModelsSCAVulnerableContainerPackage struct {
 	Purl string `json:"purl"`
 	Type string `json:"type"`
 	Version string `json:"version"`
+}
+
+type ModelsSeverityOrigin struct {
+	Assigner *string `json:"assigner,omitempty"`
+	CvssVersion *string `json:"cvssVersion,omitempty"`
+	Source string `json:"source"`
+	Type *string `json:"type,omitempty"`
 }
 
 type ModelsTriagedContainerFinding struct {

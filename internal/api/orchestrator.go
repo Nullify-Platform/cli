@@ -26,7 +26,6 @@ type CreateOrchestratorAutofixBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
 	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
-	OwnerProvider models.ModelsOwnerProvider `json:"ownerProvider"`
 	SastFindingIDs []string `json:"sastFindingIDs,omitempty"`
 	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitempty"`
 	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitempty"`
@@ -55,14 +54,12 @@ func (c *Client) CreateOrchestratorAutofixBatch(ctx context.Context, in CreateOr
 	bodyBytes, err := json.Marshal(struct {
 		DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
 		DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
-		OwnerProvider models.ModelsOwnerProvider `json:"ownerProvider"`
 		SastFindingIDs []string `json:"sastFindingIDs,omitempty"`
 		ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitempty"`
 		ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitempty"`
 	}{
 		DastBugHuntFindingIDs: in.DastBugHuntFindingIDs,
 		DastPentestFindingIDs: in.DastPentestFindingIDs,
-		OwnerProvider: in.OwnerProvider,
 		SastFindingIDs: in.SastFindingIDs,
 		ScaContainerFindingIDs: in.ScaContainerFindingIDs,
 		ScaDependencyFindingIDs: in.ScaDependencyFindingIDs,
@@ -122,7 +119,7 @@ func (c *Client) GetOrchestratorAutofixBatchExecutionId(ctx context.Context, in 
 // CreateOrchestratorAutofixIteratePrInput is the input for CreateOrchestratorAutofixIteratePr — Iterate Autofix PR.
 type CreateOrchestratorAutofixIteratePrInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	OwnerProvider models.ModelsOwnerProvider `json:"ownerProvider"`
+	OwnerProvider *json.RawMessage `json:"ownerProvider,omitempty"`
 	PullRequest models.ModelsGitPullRequestProvider `json:"pullRequest"`
 	Reason *string `json:"reason,omitempty"`
 	RepairInstructions *string `json:"repairInstructions,omitempty"`
@@ -150,7 +147,7 @@ func (c *Client) CreateOrchestratorAutofixIteratePr(ctx context.Context, in Crea
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		OwnerProvider models.ModelsOwnerProvider `json:"ownerProvider"`
+		OwnerProvider *json.RawMessage `json:"ownerProvider,omitempty"`
 		PullRequest models.ModelsGitPullRequestProvider `json:"pullRequest"`
 		Reason *string `json:"reason,omitempty"`
 		RepairInstructions *string `json:"repairInstructions,omitempty"`
@@ -749,7 +746,7 @@ type CreateOrchestratorOnboardingStartInput struct {
 	AllRepositories *bool `json:"allRepositories,omitempty"`
 	BypassRequirements *bool `json:"bypassRequirements,omitempty"`
 	Force *bool `json:"force,omitempty"`
-	GitOwnerProvider models.ModelsOwnerProvider `json:"gitOwnerProvider"`
+	GitOwnerProvider *json.RawMessage `json:"gitOwnerProvider,omitempty"`
 	RepositoryIds []string `json:"repositoryIds,omitempty"`
 	models.RequestScope
 }
@@ -777,7 +774,7 @@ func (c *Client) CreateOrchestratorOnboardingStart(ctx context.Context, in Creat
 		AllRepositories *bool `json:"allRepositories,omitempty"`
 		BypassRequirements *bool `json:"bypassRequirements,omitempty"`
 		Force *bool `json:"force,omitempty"`
-		GitOwnerProvider models.ModelsOwnerProvider `json:"gitOwnerProvider"`
+		GitOwnerProvider *json.RawMessage `json:"gitOwnerProvider,omitempty"`
 		RepositoryIds []string `json:"repositoryIds,omitempty"`
 	}{
 		AllRepositories: in.AllRepositories,

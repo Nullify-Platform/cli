@@ -2205,6 +2205,84 @@ func (c *Client) ListDastCredentialsCredentialIdLoginStatus(ctx context.Context,
 	return &out, nil
 }
 
+// CreateDastCredentialsCredentialIdRunMailboxInput is the input for CreateDastCredentialsCredentialIdRunMailbox — Allocate Credential Run Mailbox.
+type CreateDastCredentialsCredentialIdRunMailboxInput struct {
+	CredentialID string `path:"credentialId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateDastCredentialsCredentialIdRunMailbox - Allocate Credential Run Mailbox
+// POST /dast/credentials/{credentialId}/run-mailbox
+func (c *Client) CreateDastCredentialsCredentialIdRunMailbox(ctx context.Context, in CreateDastCredentialsCredentialIdRunMailboxInput) (*models.EndpointsDASTCredentialRunMailbox, error) {
+	path := "/dast/credentials/{credentialId}/run-mailbox"
+	path = strings.Replace(path, "{credentialId}", url.PathEscape(in.CredentialID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsDASTCredentialRunMailbox
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateDastCredentialsCredentialIdRunMailboxMailboxIdExtendInput is the input for CreateDastCredentialsCredentialIdRunMailboxMailboxIdExtend — Extend Credential Run Mailbox.
+type CreateDastCredentialsCredentialIdRunMailboxMailboxIdExtendInput struct {
+	CredentialID string `path:"credentialId" json:"-"`
+	MailboxID string `path:"mailboxId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateDastCredentialsCredentialIdRunMailboxMailboxIdExtend - Extend Credential Run Mailbox
+// POST /dast/credentials/{credentialId}/run-mailbox/{mailboxId}/extend
+func (c *Client) CreateDastCredentialsCredentialIdRunMailboxMailboxIdExtend(ctx context.Context, in CreateDastCredentialsCredentialIdRunMailboxMailboxIdExtendInput) (*models.EndpointsDASTCredentialRunMailbox, error) {
+	path := "/dast/credentials/{credentialId}/run-mailbox/{mailboxId}/extend"
+	path = strings.Replace(path, "{credentialId}", url.PathEscape(in.CredentialID), 1)
+	path = strings.Replace(path, "{mailboxId}", url.PathEscape(in.MailboxID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsDASTCredentialRunMailbox
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateDastCredentialsCredentialIdSessionLeaseInput is the input for CreateDastCredentialsCredentialIdSessionLease — Lease Credential Session.
 type CreateDastCredentialsCredentialIdSessionLeaseInput struct {
 	CredentialID string `path:"credentialId" json:"-"`
