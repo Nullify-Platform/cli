@@ -285,6 +285,35 @@ func TestReconnectResumes(t *testing.T) {
 	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, srv.actions()[1])
 }
 
+func TestReconnectDoesNotWaitForAClosingConnection(t *testing.T) {
+	reached, release := make(chan struct{}), make(chan struct{})
+	srv := newWSServer(t,
+		wsAttempt{replies: map[string]wsReply{
+			"subscribe":     {frames: []string{ack}},
+			"approveAction": {reached: reached, release: release},
+		}},
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
+	)
+	cfg := srv.config(testTokens)
+	cfg.MaxSocketAge = time.Nanosecond
+	sess, err := Open(context.Background(), cfg)
+	require.NoError(t, err)
+	require.NoError(t, sess.Approve(context.Background(), "a1"))
+	<-reached
+	sent := make(chan error, 1)
+	go func() { sent <- sess.SendMessage(context.Background(), Message{RequestID: "r1", Text: "hi"}) }()
+	time.Sleep(200 * time.Millisecond)
+
+	start := time.Now()
+	sess.Reconnect()
+	took := time.Since(start)
+
+	close(release)
+	require.NoError(t, <-sent)
+	sess.Close()
+	require.Less(t, took, time.Second)
+}
+
 func stripErr(ev Event) Event {
 	r, ok := ev.(Reconnecting)
 	if !ok {

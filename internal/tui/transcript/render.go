@@ -224,14 +224,33 @@ func (r *Renderer) DetailLine(line DetailLine, width int) string {
 	}
 	switch line.Kind {
 	case DetailAdd:
-		return r.Theme.Add.Render(ansi.Truncate(number+"+ "+text, width, "…"))
+		return r.Theme.Add.Render(TruncateCells(number+"+ "+text, width))
 	case DetailDel:
-		return r.Theme.Del.Render(ansi.Truncate(number+"- "+text, width, "…"))
+		return r.Theme.Del.Render(TruncateCells(number+"- "+text, width))
 	case DetailContext:
-		return r.Theme.Muted.Render(ansi.Truncate(number+"  "+text, width, "…"))
+		return r.Theme.Muted.Render(TruncateCells(number+"  "+text, width))
 	default:
-		return r.Theme.Muted.Render(ansi.Truncate(text, width, "…"))
+		return r.Theme.Muted.Render(TruncateCells(text, width))
 	}
+}
+
+// TruncateCells cuts plain text to at most width cells and ends a cut text with "…". Each rune counts by its own
+// width, as a terminal without grapheme support counts it, so the text never takes more cells than that.
+func TruncateCells(text string, width int) string {
+	if ansi.StringWidthWc(text) <= width {
+		return text
+	}
+	var b strings.Builder
+	used := 0
+	for _, r := range text {
+		w := ansi.StringWidthWc(string(r))
+		if used+w > width-1 {
+			break
+		}
+		b.WriteRune(r)
+		used += w
+	}
+	return b.String() + "…"
 }
 
 func (r *Renderer) notice(it NoticeItem, width int) string {

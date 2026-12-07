@@ -92,6 +92,11 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// minJS is a minified file of one line that is longer than local_read shows.
+var minJS = "var x=1;" + strings.Repeat("a", 2500) + "\n"
+
+var minJSRead = okResult("     1\tvar x=1;"+strings.Repeat("a", 1992)+" [line cut]\n", "Read 1 line")
+
 func TestChanges(t *testing.T) {
 	read := step{tool: "read", input: `{"file_path":"main.go"}`, want: okResult(mainGoRead, "Read 3 lines")}
 	edited := okResult("Added 1 line, removed 1 line.", "Added 1 line, removed 1 line")
@@ -116,38 +121,60 @@ func TestChanges(t *testing.T) {
 			steps: []step{read, {tool: "edit", input: readEdit, files: map[string]string{"main.go": mainGo + "// x\n"},
 				want: failed("local_edit: " + ErrFileChanged.Error())}},
 			wantFiles: map[string]string{"main.go": mainGo + "// x\n"}},
-		{name: "partial read does not count", fixture: fixture{files: map[string]string{"wide.txt": lines(400, wideLine)}},
+		{name: "a read cut short by the output limit counts for an edit", fixture: fixture{files: map[string]string{"wide.txt": lines(400, wideLine)}},
 			steps: []step{
 				{tool: "read", input: `{"file_path":"wide.txt"}`, want: okResult(numbered(1, 260, wideLine)+
 					"[Showing lines 1-260 of 400. Output limit reached; call local_read with offset=261 to continue.]\n", "Read 260 lines")},
-				{tool: "edit", input: `{"file_path":"wide.txt","old_string":"0001 ","new_string":"0000 "}`,
-					want: failed("local_edit: " + ErrNotRead.Error())},
+				{tool: "edit", input: `{"file_path":"wide.txt","old_string":"0001 ","new_string":"0000 "}`, want: edited},
+			},
+			wantFiles: map[string]string{"wide.txt": strings.Replace(lines(400, wideLine), "0001 ", "0000 ", 1)}},
+		{name: "a read cut short by the output limit does not count for a write", fixture: fixture{files: map[string]string{"wide.txt": lines(400, wideLine)}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"wide.txt"}`, want: okResult(numbered(1, 260, wideLine)+
+					"[Showing lines 1-260 of 400. Output limit reached; call local_read with offset=261 to continue.]\n", "Read 260 lines")},
+				{tool: "write", input: `{"file_path":"wide.txt","content":"x\n"}`, want: failed("local_write: " + ErrNotReadInFull.Error())},
 			},
 			wantFiles: map[string]string{"wide.txt": lines(400, wideLine)}},
-		{name: "range read from the second line does not count", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+		{name: "a range read counts for an edit", fixture: fixture{files: map[string]string{"main.go": mainGo}},
 			steps: []step{
 				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
-				{tool: "edit", input: readEdit, want: failed("local_edit: " + ErrNotRead.Error())},
-			},
-			wantFiles: map[string]string{"main.go": mainGo}},
-		{name: "range read of the first lines does not count", fixture: fixture{files: map[string]string{"main.go": mainGo}},
-			steps: []step{
-				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
-					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
-				{tool: "edit", input: readEdit, want: failed("local_edit: " + ErrNotRead.Error())},
-			},
-			wantFiles: map[string]string{"main.go": mainGo}},
-		{name: "range reads that show every line count", fixture: fixture{files: map[string]string{"main.go": mainGo}},
-			steps: []step{
-				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
-				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
-					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
 				{tool: "edit", input: readEdit, want: edited},
 			},
 			wantFiles: map[string]string{"main.go": "package main\n\nfunc main() { run() }\n"}},
-		{name: "range read of the whole file counts", fixture: fixture{files: map[string]string{"main.go": mainGo}},
-			steps:     []step{{tool: "read", input: `{"file_path":"main.go","offset":1,"limit":10}`, want: okResult(mainGoRead, "Read 3 lines")}, {tool: "edit", input: readEdit, want: edited}},
-			wantFiles: map[string]string{"main.go": "package main\n\nfunc main() { run() }\n"}},
+		{name: "a range read of the first lines does not count for a write", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
+					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
+				{tool: "write", input: `{"file_path":"main.go","content":"x\n"}`, want: failed("local_write: " + ErrNotReadInFull.Error())},
+			},
+			wantFiles: map[string]string{"main.go": mainGo}},
+		{name: "a range read does not count for an append", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "write", input: `{"file_path":"main.go","content":"x\n","append":true}`, want: failed("local_write: " + ErrNotReadInFull.Error())},
+			},
+			wantFiles: map[string]string{"main.go": mainGo}},
+		{name: "range reads that show every line count for a write", fixture: fixture{files: map[string]string{"main.go": mainGo}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
+					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
+				{tool: "write", input: `{"file_path":"main.go","content":"package main\n"}`,
+					want: okResult("Added 0 lines, removed 2 lines.", "Added 0 lines, removed 2 lines")},
+			},
+			wantFiles: map[string]string{"main.go": "package main\n"}},
+		{name: "a line cut at 2000 characters does not count for a write", fixture: fixture{files: map[string]string{"min.js": minJS}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"min.js","offset":1,"limit":1}`, want: minJSRead},
+				{tool: "write", input: `{"file_path":"min.js","content":"x\n"}`, want: failed("local_write: " + ErrNotReadInFull.Error())},
+			},
+			wantFiles: map[string]string{"min.js": minJS}},
+		{name: "a line cut at 2000 characters counts for an edit", fixture: fixture{files: map[string]string{"min.js": minJS}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"min.js","offset":1,"limit":1}`, want: minJSRead},
+				{tool: "edit", input: `{"file_path":"min.js","old_string":"var x=1","new_string":"var x=2"}`, want: edited},
+			},
+			wantFiles: map[string]string{"min.js": strings.Replace(minJS, "var x=1", "var x=2", 1)}},
 		{name: "not unique", fixture: fixture{files: map[string]string{"a.txt": "x\nx\n"}},
 			steps: []step{
 				{tool: "read", input: `{"file_path":"a.txt"}`, want: okResult("     1\tx\n     2\tx\n", "Read 2 lines")},
@@ -213,7 +240,7 @@ func TestChanges(t *testing.T) {
 			wantFiles: map[string]string{"main.go": "package main\n"}},
 		{name: "write over an unread file", fixture: fixture{files: map[string]string{"main.go": mainGo}},
 			steps: []step{{tool: "write", input: `{"file_path":"main.go","content":"x"}`,
-				want: failed("local_write: " + ErrNotRead.Error())}},
+				want: failed("local_write: " + ErrNotReadInFull.Error())}},
 			wantFiles: map[string]string{"main.go": mainGo}},
 		{name: "write in parts with append", steps: []step{
 			{tool: "write", input: `{"file_path":"big.txt","content":"part 1\n"}`,

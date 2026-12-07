@@ -49,7 +49,7 @@ func (t *editTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCal
 		return preparedCall{}, fmt.Errorf("%w; use local_write to create a file", ErrNotFound)
 	}
 	current, _ := fileHash(t.resolved)
-	if err := x.ledger.check(t.resolved, current); err != nil {
+	if err := x.ledger.check(t.resolved, current, false); err != nil {
 		return preparedCall{}, err
 	}
 	tf, err := loadText(t.resolved, info)

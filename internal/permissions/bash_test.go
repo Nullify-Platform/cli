@@ -6,6 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// credentialLinks has links to an SSH key in the project and in its sub folder.
+var credentialLinks = fixture{
+	files:    map[string]string{"{home}/.ssh/id_rsa": "key", "main.go": "package main"},
+	symlinks: map[string]string{"key": "{home}/.ssh/id_rsa", "sub/key2": "{home}/.ssh/id_rsa"},
+}
+
 func TestShellDecisions(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -206,6 +212,33 @@ func TestShellDecisions(t *testing.T) {
 		{name: "sort --compress-program", fixture: fixture{user: map[string][]string{"allow": {"Bash(sort *)"}}},
 			command: "sort --compress-program=sh a", want: Ask},
 
+		// Options that follow symbolic links.
+		{name: "grep -R", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}}, command: "grep -R BEGIN .", want: Ask},
+		{name: "grep -R into a folder", fixture: fixture{dirs: []string{"sub"}, user: map[string][]string{"allow": {"Bash(grep *)"}}},
+			command: "grep -R BEGIN sub", want: Ask},
+		{name: "grep bundled R", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}}, command: "grep -nR BEGIN .", want: Ask},
+		{name: "grep --dereference-recursive", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}},
+			command: "grep --dereference-recursive BEGIN .", want: Ask},
+		{name: "rg -L", fixture: fixture{user: map[string][]string{"allow": {"Bash(rg *)"}}}, command: "rg -L BEGIN", want: Ask},
+		{name: "rg --follow", fixture: fixture{user: map[string][]string{"allow": {"Bash(rg *)"}}}, command: "rg --follow BEGIN", want: Ask},
+		{name: "find -L", fixture: fixture{user: map[string][]string{"allow": {"Bash(find *)"}}}, command: "find -L . -name x", want: Ask},
+		{name: "find -H", fixture: fixture{user: map[string][]string{"allow": {"Bash(find *)"}}}, command: "find -H . -name x", want: Ask},
+		{name: "find -follow", fixture: fixture{user: map[string][]string{"allow": {"Bash(find *)"}}}, command: "find . -follow -name x", want: Ask},
+		{name: "ls -L", fixture: fixture{user: map[string][]string{"allow": {"Bash(ls *)"}}}, command: "ls -lL", want: Ask},
+		{name: "ls -H", fixture: fixture{user: map[string][]string{"allow": {"Bash(ls *)"}}}, command: "ls -H", want: Ask},
+		{name: "tar -h", fixture: fixture{user: map[string][]string{"allow": {"Bash(tar *)"}}}, command: "tar -chf a.tar .", want: Ask},
+		{name: "tar bundled h without a dash", fixture: fixture{user: map[string][]string{"allow": {"Bash(tar *)"}}}, command: "tar chf a.tar .", want: Ask},
+		{name: "tar --dereference", fixture: fixture{user: map[string][]string{"allow": {"Bash(tar *)"}}},
+			command: "tar --dereference -cf a.tar .", want: Ask},
+		{name: "cp -L", fixture: fixture{user: map[string][]string{"allow": {"Bash(cp *)"}}}, command: "cp -rL a b", want: Ask},
+		{name: "cp -H", fixture: fixture{user: map[string][]string{"allow": {"Bash(cp *)"}}}, command: "cp -RH a b", want: Ask},
+		{name: "du -L", fixture: fixture{user: map[string][]string{"allow": {"Bash(du *)"}}}, command: "du -sL .", want: Ask},
+		{name: "rsync -L", fixture: fixture{user: map[string][]string{"allow": {"Bash(rsync *)"}}}, command: "rsync -aL a b", want: Ask},
+		{name: "rsync --copy-links", fixture: fixture{user: map[string][]string{"allow": {"Bash(rsync *)"}}}, command: "rsync -a --copy-links a b", want: Ask},
+		{name: "rsync -k", fixture: fixture{user: map[string][]string{"allow": {"Bash(rsync *)"}}}, command: "rsync -ak a b", want: Ask},
+		{name: "options that do not follow links stay allowed", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}},
+			command: "grep -rn BEGIN .", want: Allow, wantRule: "Bash(grep *)"},
+
 		// Words matched by a wildcard that look like paths.
 		{name: "wildcard path outside the project", fixture: fixture{user: map[string][]string{"allow": {"Bash(git diff *)"}}},
 			command: "git diff ../other", want: Ask,
@@ -259,6 +292,21 @@ func TestShellDecisions(t *testing.T) {
 			command: "cat key", want: Deny},
 		{name: "credential store as a nested option value", command: "go test -gcflags=-I={home}/.ssh ./...", want: Deny},
 		{name: "credential store in an unparsable command", command: "cat ~/.ssh/id_rsa &&", want: Deny},
+		{name: "credential link matched by ?", fixture: credentialLinks, command: "cat ke?", want: Deny},
+		{name: "credential link matched by *", fixture: credentialLinks, command: "cat k*", want: Deny},
+		{name: "credential link matched by a bracket", fixture: credentialLinks, command: "cat [k]ey", want: Deny},
+		{name: "credential link named by a brace", fixture: credentialLinks, command: "cat {k,x}ey", want: Deny},
+		{name: "credential link matched by a glob in a redirect", fixture: credentialLinks, command: "cat < k*", want: Deny},
+		{name: "credential link matched by a glob in an unparsable command", fixture: credentialLinks, command: "cat k* &&", want: Deny},
+		{name: "credential link after cd", fixture: credentialLinks, command: "cd sub && cat key2", want: Deny},
+		{name: "credential link after cd and a semicolon", fixture: credentialLinks, command: "cd sub; cat key2", want: Deny},
+		{name: "credential link matched by a glob after cd", fixture: credentialLinks, command: "cd sub && cat k*", want: Deny},
+		{name: "credential store after cd to its folder", command: "cd ~/.aws && cat credentials", want: Deny},
+		{name: "glob with no credential match asks", fixture: credentialLinks, command: "cat *.go", want: Ask},
+		{name: "quoted glob is not expanded", fixture: credentialLinks, command: "cat 'k*'", want: Ask,
+			wantLabels: []string{"Yes, and don't ask again for: cat 'k*'"}},
+		{name: "wildcard word after cd out of the project", fixture: fixture{user: map[string][]string{"allow": {"Bash(cd *)", "Bash(cat *)"}}},
+			command: "cd /tmp && cat notes", want: Ask, wantLabels: []string{"Yes, and don't ask again for: cd /tmp, cat notes"}},
 
 		// Deny and ask rules.
 		{name: "deny inside command substitution", fixture: fixture{user: map[string][]string{"deny": {"Bash(rm *)"}}},

@@ -180,28 +180,32 @@ func writeAndClose(f *os.File, data []byte) error {
 	return f.Close()
 }
 
-// readRecord is what the ledger knows about a file read or written in this turn. A file is complete when the reads
-// of its current content showed every line, or when this turn wrote it.
+// readRecord is what the ledger knows about a file read or written in this turn. A file is read when a read of its
+// current content showed at least part of it. It is complete when the reads of its current content showed every line
+// in full, or when this turn wrote it.
 type readRecord struct {
 	hash     [32]byte
+	read     bool
 	complete bool
 	seen     []lineSpan
 }
 
-// lineSpan is a range of lines, from first to last, that a read showed.
+// lineSpan is a range of lines, from first to last, that a read showed in full.
 type lineSpan struct {
 	first, last int
 }
 
-// addRead returns the record after a read of the lines in s of a file of total lines with the given hash. A read of
-// changed content starts a new record.
-func (r readRecord) addRead(hash [32]byte, s lineSpan, total int) readRecord {
+// addRead returns the record after a read of a file of total lines with the given hash. shown is the spans of lines
+// that the read showed in full, and partly reports that it showed part of a line. A read of changed content starts a
+// new record.
+func (r readRecord) addRead(hash [32]byte, shown []lineSpan, partly bool, total int) readRecord {
 	if r.hash != hash {
 		r = readRecord{hash: hash}
 	}
-	if s.last >= s.first {
+	for _, s := range shown {
 		r.seen = mergeSpan(r.seen, s)
 	}
+	r.read = r.read || partly || len(shown) > 0 || total == 0
 	r.complete = r.complete || total == 0 || (len(r.seen) == 1 && r.seen[0].first <= 1 && r.seen[0].last >= total)
 	return r
 }
@@ -226,15 +230,21 @@ func mergeSpan(spans []lineSpan, s lineSpan) []lineSpan {
 // no lock.
 type ledger map[string]readRecord
 
-// check returns nil when the reads of the file at path in this turn showed every line and the file has not changed
-// since.
-func (l ledger) check(path string, current [32]byte) error {
+// check returns nil when the file at path was read in this turn and has not changed since. whole also needs reads
+// that showed every line in full.
+func (l ledger) check(path string, current [32]byte, whole bool) error {
 	rec, ok := l[path]
-	if !ok || !rec.complete {
+	switch {
+	case !ok && whole:
+		return ErrNotReadInFull
+	case !ok:
 		return ErrNotRead
-	}
-	if rec.hash != current {
+	case rec.hash != current:
 		return ErrFileChanged
+	case whole && !rec.complete:
+		return ErrNotReadInFull
+	case !rec.read && !rec.complete:
+		return ErrNotRead
 	}
 	return nil
 }

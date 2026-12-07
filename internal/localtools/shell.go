@@ -28,12 +28,10 @@ func (t *shellTool) request(_ *executorImpl, raw json.RawMessage) (permissions.R
 	if strings.ContainsRune(t.in.Command, 0) {
 		return permissions.Request{}, fmt.Errorf("%w: command must not contain a NUL byte", ErrInvalidInput)
 	}
-	if err := checkSize("command", t.in.Command, maxShellCommand); err != nil {
-		return permissions.Request{}, err
-	}
-	if lines := strings.Count(t.in.Command, "\n") + 1; lines > maxShellLines {
-		return permissions.Request{}, fmt.Errorf("%w: it has %d lines and the limit is %d, so that the user sees all of it "+
-			"before approving; split it into shorter commands", ErrCommandTooLong, lines, maxShellLines)
+	if lines := strings.Count(t.in.Command, "\n") + 1; lines > maxShellLines || len(t.in.Command) > maxShellCommand {
+		return permissions.Request{}, fmt.Errorf("%w: it has %s and %d bytes, and the limits are %d lines and %d bytes, "+
+			"so that the user sees all of it before approving; split it into shorter commands", ErrCommandTooLong,
+			plural(lines, "line", "lines"), len(t.in.Command), maxShellLines, maxShellCommand)
 	}
 	if err := checkSize("description", t.in.Description, maxDescription); err != nil {
 		return permissions.Request{}, err
@@ -55,7 +53,7 @@ func (t *shellTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 		preview: Preview{
 			Kind:        PreviewShell,
 			Title:       "Bash command",
-			Subject:     displaySafe(t.in.Command, true),
+			Subject:     visibleCommand(t.in.Command),
 			Description: displaySafe(t.in.Description, false),
 			Label:       "Bash(" + cutRunes(oneLine, labelMaxRunes) + ")",
 		},
@@ -82,6 +80,7 @@ func (x *executorImpl) runUserCommand(ctx context.Context, command string) Resul
 	}
 	r := x.runShell(ctx, command, shellDefaultTimeout, nil)
 	r.Output = boundOutput(r.Output)
+	r.notStarted = false
 	return r
 }
 
@@ -104,10 +103,12 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
+		r := errorResult(fmt.Errorf("start the command: %w", err))
 		if ctx.Err() != nil {
-			return Result{Output: "[Interrupted by the user.]", Outcome: OutcomeError, Summary: "Interrupted"}
+			r = Result{Output: "[Interrupted by the user.]", Outcome: OutcomeError, Summary: "Interrupted"}
 		}
-		return errorResult(fmt.Errorf("start the command: %w", err))
+		r.notStarted = true
+		return r
 	}
 
 	done := make(chan error, 1)
@@ -142,6 +143,24 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 		text = "(no output)"
 	}
 	return okResult(text, fmt.Sprintf("Exit %d · %s", code, plural(lines, "line", "lines")))
+}
+
+// visibleCommand returns a command for the approval panel. Newlines stay. A tab shows as \t and every other rune
+// outside printable ASCII shows as \u{XXXX}, so that each character on the screen takes one cell and nothing is
+// hidden.
+func visibleCommand(command string) string {
+	var b strings.Builder
+	for _, r := range command {
+		switch {
+		case r == '\n' || (r >= 0x20 && r < 0x7f):
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteString(`\t`)
+		default:
+			fmt.Fprintf(&b, `\u{%04X}`, r)
+		}
+	}
+	return b.String()
 }
 
 // waitWithProgress waits for the command and passes its current output line to progress from this goroutine.

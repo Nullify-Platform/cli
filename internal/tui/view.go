@@ -16,17 +16,14 @@ import (
 var spinnerFrames = []string{"·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"}
 
 // View draws the live part of the screen: the running turn, a panel or the input, and the footer. An approval panel
-// that is taller than the window is drawn short, without its options, so the user never answers a request that the
-// terminal shows only in part.
+// that the window cannot show in full is drawn short, without its options, so the user never answers a request that
+// the terminal shows only in part.
 func (m model) View() tea.View {
 	if m.quitting {
 		return tea.NewView("")
 	}
 
-	content := m.screen(true)
-	if m.localPanel != nil && !m.fits(content) {
-		content = m.screen(false)
-	}
+	content := m.screen(m.trust != nil || !m.approvalOpen() || m.approvalFits())
 	v := tea.NewView(content)
 	v.WindowTitle = "Nullify"
 	if m.state.Title != "" {
@@ -35,21 +32,22 @@ func (m model) View() tea.View {
 	return v
 }
 
-// screen returns the text of the live part of the screen. fullPanel draws the local approval panel in full.
+// screen returns the text of the live part of the screen. fullPanel draws an approval panel in full. While an
+// approval panel is open, the reply text is left out, so that it does not push the panel off the screen.
 func (m model) screen(fullPanel bool) string {
 	var sections []string
 	switch {
 	case m.trust != nil:
-		sections = append(sections, m.choiceView(m.trust))
+		lines, width := m.choiceBody(m.trust, true)
+		sections = append(sections, box(lines, width, m.theme))
 	default:
-		if live := m.liveView(); live != "" {
+		if live := m.liveView(!m.approvalOpen()); live != "" {
 			sections = append(sections, live)
 		}
 		switch {
-		case m.localPanel != nil:
-			sections = append(sections, m.localPanelView(fullPanel))
-		case m.serverPanel != nil:
-			sections = append(sections, m.choiceView(m.serverPanel))
+		case m.approvalOpen():
+			lines, width := m.approvalBody(fullPanel)
+			sections = append(sections, box(lines, width, m.theme))
 		case m.overlay == overlayHelp:
 			sections = append(sections, m.helpView())
 		case m.overlay == overlayPicker:
@@ -65,17 +63,44 @@ func (m model) screen(fullPanel bool) string {
 	return strings.Join(sections, "\n")
 }
 
-// fits reports whether the terminal shows every line of screen. The terminal drops the top lines of a taller screen.
-func (m model) fits(screen string) bool {
-	return strings.Count(screen, "\n")+1 <= m.height
+// approvalOpen reports whether a local or a server approval panel is open.
+func (m model) approvalOpen() bool {
+	return m.localPanel != nil || m.serverPanel != nil
 }
 
-// localPanelFits reports whether the full local approval panel is on the screen. Only then can the user approve.
-func (m model) localPanelFits() bool {
-	return m.fits(m.screen(true))
+// approvalBody returns the lines inside the border of the open approval panel, and the width of the panel.
+func (m model) approvalBody(full bool) ([]string, int) {
+	if m.localPanel != nil {
+		return m.localPanelBody(full)
+	}
+	return m.choiceBody(m.serverPanel, full)
 }
 
-func (m model) liveView() string {
+// approvalFits reports whether the terminal shows the open approval panel in full: the panel and the footer fit in
+// the rows of the window, and no line is wider than the window or than the inside of the panel. Only then can the
+// user answer the panel. Widths are measured as the renderer measures them.
+func (m model) approvalFits() bool {
+	lines, width := m.approvalBody(true)
+	footer := strings.Split(m.footerView(), "\n")
+	if width > m.width || len(lines)+2+len(footer) > m.height {
+		return false
+	}
+	for _, line := range lines {
+		if ansi.StringWidthWc(line) > width-4 {
+			return false
+		}
+	}
+	for _, line := range footer {
+		if ansi.StringWidthWc(line) > m.width {
+			return false
+		}
+	}
+	return true
+}
+
+// liveView returns the running turn: subtasks, tools, local work, the reply text when withStream is set, and the
+// spinner.
+func (m model) liveView(withStream bool) string {
 	t := m.state.Turn
 	if t == nil && m.running == nil && m.userRun == nil {
 		return ""
@@ -103,7 +128,7 @@ func (m model) liveView() string {
 		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-17, "…")+
 			m.theme.Muted.Render("(esc to stop)"))
 	}
-	if t != nil && t.Stream != "" {
+	if t != nil && t.Stream != "" && withStream {
 		lines = append(lines, m.streamTail(t.Stream)...)
 	}
 	if t != nil {
@@ -248,50 +273,79 @@ func plural(n int, word string) string {
 	return word + "s"
 }
 
-func (m model) choiceView(p *choicePanel) string {
-	inner := min(max(m.width, 40), 100) - 4
-	body := []string{m.theme.Bold.Render(p.title)}
+// choiceBody returns the lines inside the border of a choice panel, and the width of the panel. A panel that is not
+// full shows only its title and a note, without options.
+func (m model) choiceBody(p *choicePanel, full bool) ([]string, int) {
+	width := max(min(m.width, 100), 4)
+	inner := width - 4
+	body := styleLines(m.theme.Bold.Render, wrapText(p.title, inner))
+	if !full {
+		body = append(body, "")
+		body = append(body, wrapText("This window is too small to show all of this request. Make the window larger to "+
+			"see it and answer, or press esc to decide later.", inner)...)
+		return body, width
+	}
 	for _, line := range p.body {
 		body = append(body, wrapText(line, inner)...)
 	}
 	body = append(body, "")
 	for i, option := range p.options {
-		body = append(body, m.optionLine(i, option, i == p.selected))
+		body = append(body, m.optionLines(i, option, i == p.selected, inner)...)
 	}
 	escape := "decide later"
 	if p == m.trust {
 		escape = "exit"
 	}
-	body = append(body, "", m.theme.Muted.Render("Enter to choose · esc to "+escape))
-	return box(body, min(max(m.width, 40), 100), m.theme)
+	body = append(body, "")
+	body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to choose · esc to "+escape, inner))...)
+	return body, width
 }
 
-func (m model) optionLine(i int, label string, selected bool) string {
-	line := fmt.Sprintf("%d. %s", i+1, label)
-	if selected {
-		return m.theme.Accent.Render("❯ " + line)
+// styleLines applies a style to each line.
+func styleLines(style func(...string) string, lines []string) []string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = style(line)
 	}
-	return "  " + line
+	return out
 }
 
-func (m model) localPanelView(full bool) string {
+// optionLines returns a numbered option, wrapped to width.
+func (m model) optionLines(i int, label string, selected bool, width int) []string {
+	lines := wrapText(fmt.Sprintf("%d. %s", i+1, label), width-2)
+	for j := range lines {
+		prefix := "  "
+		if j == 0 && selected {
+			prefix = "❯ "
+		}
+		lines[j] = prefix + lines[j]
+		if selected {
+			lines[j] = m.theme.Accent.Render(lines[j])
+		}
+	}
+	return lines
+}
+
+// localPanelBody returns the lines inside the border of the local approval panel, and the width of the panel. A
+// panel that is not full shows only its title and a note, without options.
+func (m model) localPanelBody(full bool) ([]string, int) {
 	p := m.localPanel
-	width := min(max(m.width, 40), 120)
+	width := max(min(m.width, 120), 4)
 	inner := width - 4
 	preview := p.prompt.Preview
 
-	body := []string{m.theme.Bold.Render(chat.SafeLine(preview.Title))}
+	body := styleLines(m.theme.Bold.Render, wrapText(chat.SafeLine(preview.Title), inner))
 	if !full {
 		body = append(body, "")
-		body = append(body, wrapText("This window is too short to show all of this request. Make the window taller to "+
+		body = append(body, wrapText("This window is too small to show all of this request. Make the window larger to "+
 			"see it and answer, or press esc to refuse.", inner)...)
-		return box(body, width, m.theme)
+		return body, width
 	}
 	if preview.Subject != "" {
 		body = append(body, wrapText(chat.SafeText(preview.Subject), inner)...)
 	}
 	if preview.Description != "" {
-		body = append(body, m.theme.Muted.Render("Nullify says: ")+ansi.Truncate(chat.SafeLine(preview.Description), inner-14, "…"))
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Nullify says: "+chat.SafeLine(preview.Description), inner))...)
 	}
 	if preview.Diff != nil {
 		body = append(body, "")
@@ -302,24 +356,27 @@ func (m model) localPanelView(full bool) string {
 	} else if preview.Body != "" {
 		body = append(body, "")
 		for _, line := range limitStrings(strings.Split(chat.SafeText(preview.Body), "\n"), max(m.height-16, 6)) {
-			body = append(body, m.theme.Muted.Render(ansi.Truncate(line, inner, "…")))
+			body = append(body, m.theme.Muted.Render(transcript.TruncateCells(line, inner)))
 		}
 	}
 	if reason := chat.SafeLine(p.prompt.Decision.Reason); reason != "" {
-		body = append(body, "", m.theme.Muted.Render(reason))
+		body = append(body, "")
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText(reason, inner))...)
 	}
 
-	body = append(body, "", questionFor(preview))
+	body = append(body, "")
+	body = append(body, wrapText(questionFor(preview), inner)...)
 	for i, option := range p.options {
-		body = append(body, m.optionLine(i, option.label, i == p.selected))
+		body = append(body, m.optionLines(i, option.label, i == p.selected, inner)...)
 	}
+	body = append(body, "")
 	if p.amending {
-		body = append(body, "", m.theme.Accent.Render("Tell Nullify what to do instead: ")+p.amend+"▏")
-		body = append(body, m.theme.Muted.Render("Enter to send · esc to go back"))
+		body = append(body, wrapText(m.theme.Accent.Render("Tell Nullify what to do instead: ")+p.amend+"▏", inner)...)
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to send · esc to go back", inner))...)
 	} else {
-		body = append(body, "", m.theme.Muted.Render("Esc to refuse · Tab to say what to do instead"))
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Esc to refuse · Tab to say what to do instead", inner))...)
 	}
-	return box(body, width, m.theme)
+	return body, width
 }
 
 func questionFor(p localtools.Preview) string {
@@ -408,20 +465,22 @@ func box(lines []string, width int, theme transcript.Theme) string {
 	border := theme.Muted
 	out := []string{border.Render("╭" + strings.Repeat("─", width-2) + "╮")}
 	for _, line := range lines {
-		line = ansi.Truncate(line, inner, "…")
-		pad := inner - ansi.StringWidth(line)
+		line = ansi.TruncateWc(line, inner, "…")
+		pad := inner - ansi.StringWidthWc(line)
 		out = append(out, border.Render("│")+" "+line+strings.Repeat(" ", max(pad, 0))+" "+border.Render("│"))
 	}
 	out = append(out, border.Render("╰"+strings.Repeat("─", width-2)+"╯"))
 	return strings.Join(out, "\n")
 }
 
+// wrapText wraps text to width cells, measured as the renderer measures them. It keeps the indent of the text on
+// every line.
 func wrapText(text string, width int) []string {
 	if text == "" {
 		return []string{""}
 	}
 	body := strings.TrimLeft(text, " ")
 	indent := text[:len(text)-len(body)]
-	lines := strings.Split(ansi.Wrap(body, max(width-len(indent), 10), " "), "\n")
+	lines := strings.Split(ansi.WrapWc(body, max(width-len(indent), 1), " "), "\n")
 	return prefixLines(lines, indent)
 }

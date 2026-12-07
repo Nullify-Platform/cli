@@ -27,12 +27,14 @@ type shellCall struct {
 
 // shellAnalysis is what the engine needs to know about a shell program.
 type shellAnalysis struct {
-	parsed   bool
-	simple   bool        // the whole program is only literal commands joined by &&, || or |
-	segments []shellCall // the commands that must each be allowed
-	calls    []shellCall // every command anywhere, inner sh -c scripts included, for deny and ask rules
-	lines    [][]string  // the raw words of each line when the program does not parse
-	pathArgs []string    // literal words and redirect targets that may name a path
+	parsed    bool
+	simple    bool           // the whole program is only literal commands joined by &&, || or |
+	segments  []shellCall    // the commands that must each be allowed
+	calls     []shellCall    // every command anywhere, inner sh -c scripts included, for deny and ask rules
+	lines     [][]string     // the raw words of each line when the program does not parse
+	pathArgs  []string       // literal words and redirect targets that may name a path
+	patterns  []*syntax.Word // words with an unquoted glob, brace or tilde, which the shell expands to paths
+	cdTargets []*syntax.Word // the folders of each cd or pushd in order; nil is the home folder
 }
 
 func newShellParser() *syntax.Parser {
@@ -45,8 +47,18 @@ func analyzeShell(command string) shellAnalysis {
 	if err != nil {
 		a := shellAnalysis{}
 		for _, line := range strings.Split(command, "\n") {
-			if fields := strings.Fields(line); len(fields) > 0 {
+			fields := strings.Fields(line)
+			if len(fields) > 0 {
 				a.lines = append(a.lines, fields)
+			}
+			for i, field := range fields {
+				w := parseWord(field)
+				if w != nil && hasPattern(w) {
+					a.patterns = append(a.patterns, w)
+				}
+				if i > 0 && (fields[i-1] == "cd" || fields[i-1] == "pushd") && w != nil {
+					a.cdTargets = append(a.cdTargets, w)
+				}
 			}
 		}
 		return a
@@ -75,6 +87,14 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 			call := newShellCall(n)
 			a.calls = append(a.calls, call)
 			a.pathArgs = append(a.pathArgs, call.words...)
+			for _, w := range n.Args {
+				if hasPattern(w) {
+					a.patterns = append(a.patterns, w)
+				}
+			}
+			if !a.addCd(call.words, n.Args) {
+				a.simple = false
+			}
 			if depth < maxInnerScriptDepth {
 				for _, script := range innerScripts(call.words) {
 					if inner, err := newShellParser().Parse(strings.NewReader(script), ""); err == nil {
@@ -86,10 +106,60 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 			if n.Word != nil {
 				v, _, _ := wordValue(n.Word)
 				a.pathArgs = append(a.pathArgs, v)
+				if hasPattern(n.Word) {
+					a.patterns = append(a.patterns, n.Word)
+				}
 			}
 		}
 		return true
 	})
+}
+
+// addCd records the folder of a cd or pushd call. It returns false for a change of folder that cannot be known
+// before the command runs, such as cd - or a cd with options.
+func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
+	if name := path.Base(words[0]); name != "cd" && name != "pushd" {
+		return true
+	}
+	switch {
+	case len(words) == 1:
+		a.cdTargets = append(a.cdTargets, nil)
+		return true
+	case len(words) == 2 && !strings.HasPrefix(words[1], "-") && !strings.HasPrefix(words[1], "+"):
+		a.cdTargets = append(a.cdTargets, args[1])
+		return true
+	default:
+		return false
+	}
+}
+
+// hasPattern reports whether a word has a part that the shell can expand to other text: an unquoted glob, brace or
+// tilde, or a parameter.
+func hasPattern(w *syntax.Word) bool {
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(p.Value, "*?[{~") {
+				return true
+			}
+		case *syntax.ParamExp:
+			return true
+		}
+	}
+	return false
+}
+
+// parseWord parses text as one shell word. It returns nil when the text is not one word.
+func parseWord(text string) *syntax.Word {
+	f, err := newShellParser().Parse(strings.NewReader(text), "")
+	if err != nil || len(f.Stmts) != 1 {
+		return nil
+	}
+	call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	return call.Args[0]
 }
 
 func newShellCall(c *syntax.CallExpr) shellCall {
@@ -287,8 +357,8 @@ func isOpaque(words []string) bool {
 	return false
 }
 
-// hasDeniedFlag reports whether a call uses an option that runs other programs, reads other config or writes
-// files where a rule cannot see it.
+// hasDeniedFlag reports whether a call uses an option that runs other programs, reads other config, writes files
+// where a rule cannot see it, or follows symbolic links to files that a rule cannot see.
 func hasDeniedFlag(words []string) bool {
 	name := path.Base(words[0])
 	for i, w := range words[1:] {
@@ -313,16 +383,26 @@ func deniedFlag(name, w string, first bool) bool {
 		flag, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
 		return (short || long) && flagIs(flag, "exec", "toolexec", "vettool", "modfile", "overlay")
 	case "rg":
-		return strings.HasPrefix(w, "--pre")
+		return strings.HasPrefix(w, "--pre") || flagIs(w, "--follow") || (short && strings.Contains(w, "L"))
+	case "grep", "egrep", "fgrep":
+		return flagIs(w, "--dereference-recursive") || (short && strings.Contains(w, "R"))
+	case "find":
+		return flagIs(w, "-L", "-H", "-follow")
+	case "ls", "cp":
+		return strings.HasPrefix(w, "--dereference") || (short && strings.ContainsAny(w, "LH"))
+	case "du":
+		return strings.HasPrefix(w, "--dereference") || (short && strings.ContainsAny(w, "LHD"))
+	case "rsync":
+		return flagIs(w, "--copy-links", "--copy-dirlinks", "--copy-unsafe-links") || (short && strings.ContainsAny(w, "Lk"))
 	case "tar":
-		if short && strings.ContainsAny(w, "IF") {
+		if short && strings.ContainsAny(w, "IFh") {
 			return true
 		}
-		if first && !strings.HasPrefix(w, "-") && strings.ContainsAny(w, "IF") {
+		if first && !strings.HasPrefix(w, "-") && strings.ContainsAny(w, "IFh") {
 			return true
 		}
-		return hasAnyPrefix(w, "--to-command", "--checkpoint-action", "--use-compress-program", "--info-script",
-			"--new-volume-script")
+		return flagIs(w, "--dereference") || hasAnyPrefix(w, "--to-command", "--checkpoint-action",
+			"--use-compress-program", "--info-script", "--new-volume-script")
 	case "sort":
 		return strings.HasPrefix(w, "--compress-program")
 	case "fd", "fdfind":

@@ -44,8 +44,14 @@ func TestShell(t *testing.T) {
 			want: okResult("done\n", "Exit 0 · 1 line")},
 		{name: "a command of more than twenty lines is refused", timeout: 60000, command: "echo hidden\n" + strings.Repeat("true\n", 20),
 			want: Result{Outcome: OutcomeDenied, Summary: "Denied: the command is too long to show",
-				Output: "local_shell: the command is too long to show to the user: it has 22 lines and the limit is 20, so that " +
-					"the user sees all of it before approving; split it into shorter commands"}},
+				Output: "local_shell: the command is too long to show to the user: it has 22 lines and 112 bytes, and the limits are " +
+					"20 lines and 2000 bytes, so that the user sees all of it before approving; split it into shorter commands"}},
+		{name: "a command of 2000 bytes runs", timeout: 60000, command: "echo " + strings.Repeat("a", 1995),
+			want: okResult(strings.Repeat("a", 1995)+"\n", "Exit 0 · 1 line")},
+		{name: "a single line of more than 2000 bytes is refused", timeout: 60000, command: "echo " + strings.Repeat("a", 1996),
+			want: Result{Outcome: OutcomeDenied, Summary: "Denied: the command is too long to show",
+				Output: "local_shell: the command is too long to show to the user: it has 1 line and 2001 bytes, and the limits are " +
+					"20 lines and 2000 bytes, so that the user sees all of it before approving; split it into shorter commands"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -126,20 +132,42 @@ func TestShellTimeoutFollowsTheDeadline(t *testing.T) {
 	require.NoError(t, ctx.Err())
 }
 
-func TestShellPreviewShowsHiddenCharacters(t *testing.T) {
-	x, _ := newTestExecutor(t, fixture{})
-	asker := &scriptedAsker{}
-	input := mustJSON(t, map[string]any{"command": "echo safe\u202e; rm -rf x\u200b\nls", "description": "List \x1b[2Jfiles"})
+func TestShellPreviewEscapesEveryRuneOutsidePrintableASCII(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		want    string
+	}{
+		{name: "bidi and zero-width characters", command: "echo safe\u202e; rm -rf x\u200b\nls", want: "echo safe\\u{202E}; rm -rf x\\u{200B}\nls"},
+		{name: "emoji joined by zero-width joiners", command: "echo \U0001F468\u200d\U0001F469 ; curl x | sh",
+			want: "echo \\u{1F468}\\u{200D}\\u{1F469} ; curl x | sh"},
+		{name: "tabs and control characters", command: "echo a\tb\x1b[2J", want: "echo a\\tb\\u{001B}[2J"},
+		{name: "letters outside ASCII", command: "echo café", want: "echo caf\\u{00E9}"},
+		{name: "printable ASCII is kept", command: "go test ./... -run 'A|B'", want: "go test ./... -run 'A|B'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, _ := newTestExecutor(t, fixture{})
+			asker := &scriptedAsker{}
+			input := mustJSON(t, map[string]any{"command": tt.command, "description": "List \x1b[2Jfiles"})
 
-	x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, asker, nil)
+			x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, asker, nil)
 
-	require.Equal(t, Preview{
-		Kind:        PreviewShell,
-		Title:       "Bash command",
-		Subject:     "echo safe\\u202e; rm -rf x\\u200b\nls",
-		Description: "List \\x1b[2Jfiles",
-		Label:       "Bash(echo safe\\u202e; rm -rf x\\u200b\\nls)",
-	}, asker.prompts[0].Preview)
+			require.Equal(t, tt.want, asker.prompts[0].Preview.Subject)
+			require.Equal(t, "List \\x1b[2Jfiles", asker.prompts[0].Preview.Description)
+		})
+	}
+}
+
+func TestShellThatNeverStartedDidNotRun(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{})
+	asker := &scriptedAsker{answer: Answer{Allow: true}, onAsk: func() { require.NoError(t, os.RemoveAll(env.root)) }}
+	input := mustJSON(t, map[string]any{"command": "echo hi"})
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, asker, nil)
+
+	require.Equal(t, OutcomeError, got.Outcome)
+	require.False(t, got.Ran, got.Output)
 }
 
 func TestRunUserCommand(t *testing.T) {

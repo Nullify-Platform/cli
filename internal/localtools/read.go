@@ -100,6 +100,7 @@ func (x *executorImpl) readFile(path string, in readInput) (string, string, erro
 	}
 
 	var out strings.Builder
+	var shown []lineSpan
 	lineNo, last := 0, 0
 	partial, notUTF8, more := false, false, false
 	for {
@@ -121,7 +122,8 @@ func (x *executorImpl) readFile(path string, in readInput) (string, string, erro
 				notUTF8 = true
 			}
 			text := cleanFileText(line)
-			if utf8.RuneCountInString(text) > readMaxLineRunes {
+			cut := utf8.RuneCountInString(text) > readMaxLineRunes
+			if cut {
 				text = string([]rune(text)[:readMaxLineRunes]) + " [line cut]"
 			}
 			entry := fmt.Sprintf("%6d\t%s\n", lineNo, text)
@@ -131,6 +133,11 @@ func (x *executorImpl) readFile(path string, in readInput) (string, string, erro
 			}
 			out.WriteString(entry)
 			last = lineNo
+			if n := len(shown); !cut && n > 0 && shown[n-1].last == lineNo-1 {
+				shown[n-1].last = lineNo
+			} else if !cut {
+				shown = append(shown, lineSpan{first: lineNo, last: lineNo})
+			}
 		}
 		if err != nil {
 			break
@@ -140,7 +147,7 @@ func (x *executorImpl) readFile(path string, in readInput) (string, string, erro
 
 	var hash [32]byte
 	copy(hash[:], hasher.Sum(nil))
-	x.ledger[path] = x.ledger[path].addRead(hash, lineSpan{first: offset, last: last}, total)
+	x.ledger[path] = x.ledger[path].addRead(hash, shown, last >= offset, total)
 
 	switch {
 	case total == 0:

@@ -131,6 +131,21 @@ func TestView(t *testing.T) {
 		{name: "help", opts: chatOnly, msgs: []tea.Msg{tea.PasteMsg{Content: "/help"}, tea.KeyPressMsg{Code: tea.KeyEnter}}},
 		{name: "slash completion", opts: chatOnly, msgs: []tea.Msg{tea.KeyPressMsg{Code: '/', Text: "/"}, tea.KeyPressMsg{Code: 'r', Text: "r"}}},
 		{
+			name: "shell approval in a narrow window",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{tea.WindowSizeMsg{Width: 30, Height: 60}, askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		},
+		{
+			name: "shell approval in a window too narrow to show it",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{tea.WindowSizeMsg{Width: 6, Height: 200}, askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		},
+		{
+			name: "server approval taller than the window has no options",
+			opts: chatOnly,
+			msgs: []tea.Msg{approvalsMsg{actions: []chat.ChatAction{tallAction}}},
+		},
+		{
 			name: "server approval",
 			opts: chatOnly,
 			msgs: []tea.Msg{approvalsMsg{actions: []chat.ChatAction{

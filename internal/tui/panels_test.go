@@ -2,14 +2,18 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
 func TestLocalApprovalKeys(t *testing.T) {
@@ -62,6 +66,129 @@ func TestLocalApprovalKeys(t *testing.T) {
 
 			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.panel, m.(model).localPanel != nil)
+		})
+	}
+}
+
+// longReply is sixty lines of reply text that the model wrote before it asked for a tool.
+var longReply = strings.Repeat("The handler builds the query from the request.\n", 60)
+
+// tallAction is a server action whose description is taller than a window of 30 lines.
+var tallAction = chat.ChatAction{ActionID: "a1", DisplayName: "Create Jira ticket", Description: strings.Repeat("step\n", 40)}
+
+// wideEditPrompt asks to change a line of 30 emoji joined by zero-width joiners.
+var wideEditPrompt = localtools.Prompt{
+	Preview: localtools.Preview{
+		Kind:    localtools.PreviewEdit,
+		Title:   "Update(README.md)",
+		Subject: "README.md",
+		Diff: &localtools.Diff{Path: "README.md", Added: 1, Removed: 1, Hunks: []localtools.Hunk{{
+			FromLine: 1, ToLine: 1, Lines: []localtools.DiffLine{
+				{Kind: localtools.DiffDel, Text: "team"},
+				{Kind: localtools.DiffAdd, Text: strings.Repeat("\U0001F468\u200d\U0001F469\u200d\U0001F467", 30) + " team"},
+			},
+		}}},
+	},
+	Decision: permissions.Decision{Behavior: permissions.Ask},
+}
+
+func TestApprovalPanelFits(t *testing.T) {
+	tests := []struct {
+		name   string
+		width  int
+		height int
+		stream string
+		msg    tea.Msg
+		want   bool
+	}{
+		{name: "edit after a long reply in 30 lines", width: 90, height: 30, stream: longReply,
+			msg: askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}, want: true},
+		{name: "edit after a long reply in 40 lines", width: 90, height: 40, stream: longReply,
+			msg: askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}, want: true},
+		{name: "shell command in 30 columns", width: 30, height: 60,
+			msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}, want: true},
+		{name: "shell command taller than the window", width: 90, height: 30,
+			msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}, want: false},
+		{name: "shell command in a window too narrow to wrap it", width: 6, height: 200,
+			msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}, want: false},
+		{name: "edit with wide characters", width: 90, height: 40,
+			msg: askMsg{prompt: wideEditPrompt, reply: make(chan localtools.Answer, 1)}, want: true},
+		{name: "server action after a long reply", width: 90, height: 30, stream: longReply,
+			msg: approvalsMsg{actions: []chat.ChatAction{{ActionID: "a1", DisplayName: "Close finding"}}}, want: true},
+		{name: "server action taller than the window", width: 90, height: 30,
+			msg: approvalsMsg{actions: []chat.ChatAction{tallAction}}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var m tea.Model = newModel(context.Background(), trusted(permissions.ModeDefault)(t), &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})
+			withTurn := m.(model)
+			withTurn.state.Turn = &transcript.Turn{RequestID: "r1", Stream: tt.stream}
+			m, _ = withTurn.Update(tt.msg)
+
+			require.Equal(t, tt.want, m.(model).approvalFits())
+		})
+	}
+}
+
+func TestServerApprovalKeys(t *testing.T) {
+	tests := []struct {
+		name   string
+		action chat.ChatAction
+		height int
+		key    tea.KeyPressMsg
+		panel  bool
+	}{
+		{name: "a number answers a panel that fits", action: chat.ChatAction{ActionID: "a1", DisplayName: "Close finding"}, height: 30,
+			key: tea.KeyPressMsg{Code: '1', Text: "1"}, panel: false},
+		{name: "a panel taller than the window ignores a number", action: tallAction, height: 30,
+			key: tea.KeyPressMsg{Code: '1', Text: "1"}, panel: true},
+		{name: "a panel taller than the window closes on esc", action: tallAction, height: 30,
+			key: tea.KeyPressMsg{Code: tea.KeyEscape}, panel: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ticks time.Duration
+			opts := chatOnly(t)
+			opts.Now = func() time.Time {
+				ticks += time.Second
+				return viewNow.Add(ticks)
+			}
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: tt.height})
+			m, _ = m.Update(approvalsMsg{actions: []chat.ChatAction{tt.action}})
+
+			m, _ = m.Update(tt.key)
+
+			require.Equal(t, tt.panel, m.(model).serverPanel != nil)
+		})
+	}
+}
+
+func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
+	tests := []struct {
+		name   string
+		width  int
+		height int
+		msg    tea.Msg
+	}{
+		{name: "shell command in 30 columns", width: 30, height: 60, msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "shell command in 30 columns and 20 lines", width: 30, height: 20, msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "edit with wide characters", width: 90, height: 40, msg: askMsg{prompt: wideEditPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "edit in 24 columns", width: 24, height: 60, msg: askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "server action in 30 columns", width: 30, height: 60, msg: approvalsMsg{actions: []chat.ChatAction{
+			{ActionID: "a1", DisplayName: "Create Jira ticket", Description: "Open SEC ticket " + strings.Repeat("x", 80)},
+		}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var m tea.Model = newModel(context.Background(), trusted(permissions.ModeDefault)(t), &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})
+			m, _ = m.Update(tt.msg)
+
+			for _, line := range strings.Split(m.View().Content, "\n") {
+				require.LessOrEqual(t, ansi.StringWidthWc(line), tt.width, line)
+			}
 		})
 	}
 }

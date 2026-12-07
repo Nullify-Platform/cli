@@ -124,6 +124,8 @@ type Result struct {
 	Outcome Outcome
 	Summary string // one line for the transcript
 	Ran     bool   // the tool ran on the user's computer; false when it was refused or invalid
+
+	notStarted bool // the tool was approved but could not start, so it did not run
 }
 
 // Executor validates and runs calls.

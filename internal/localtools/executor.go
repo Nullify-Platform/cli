@@ -125,7 +125,8 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	}
 	r := p.run(ctx, progress)
 	r.Output = boundOutput(r.Output)
-	r.Ran = true
+	r.Ran = !r.notStarted
+	r.notStarted = false
 	return r
 }
 

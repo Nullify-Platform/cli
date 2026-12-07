@@ -64,7 +64,7 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 
 	// An existing file: replace or append.
 	current, _ := fileHash(t.resolved)
-	if err := x.ledger.check(t.resolved, current); err != nil {
+	if err := x.ledger.check(t.resolved, current, true); err != nil {
 		return preparedCall{}, err
 	}
 	tf, err := loadText(t.resolved, info)

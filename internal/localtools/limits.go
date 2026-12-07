@@ -20,8 +20,9 @@ const (
 	maxChangeFileBytes = 10 << 20
 	maxWriteContent    = 12 << 10
 	maxEditStrings     = 12 << 10
-	maxShellCommand    = 8 << 10
-	// maxShellLines is the most lines a command can have, so the approval panel always shows all of it.
+	// maxShellCommand and maxShellLines are the most bytes and lines a command can have, so the approval panel
+	// always shows all of it.
+	maxShellCommand = 2000
 	maxShellLines   = 20
 	maxDescription  = 200
 	maxPathBytes    = 4096

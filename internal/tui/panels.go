@@ -167,7 +167,7 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.now().Sub(p.openedAt) < keyGuard {
 		return m, nil
 	}
-	if !m.localPanelFits() && key != "esc" {
+	if !m.approvalFits() && key != "esc" {
 		return m, nil
 	}
 
@@ -236,6 +236,9 @@ func (m model) trustKey(key string) (tea.Model, tea.Cmd) {
 
 func (m model) serverPanelKey(key string) (tea.Model, tea.Cmd) {
 	p := m.serverPanel
+	if !m.approvalFits() && key != "esc" {
+		return m, nil
+	}
 	if key == "esc" {
 		key = "3"
 	}

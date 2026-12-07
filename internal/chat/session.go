@@ -223,7 +223,8 @@ func (s *Session) Deny(ctx context.Context, actionID string) error {
 }
 
 // Reconnect drops the connection and connects again, for a connection that stopped delivering frames. The session
-// reports Reconnecting and then Connected with Resumed set, as after a dropped connection.
+// reports Reconnecting and then Connected with Resumed set, as after a dropped connection. Reconnect does not block:
+// the connection closes on its own goroutine.
 func (s *Session) Reconnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -232,7 +233,12 @@ func (s *Session) Reconnect() {
 		return
 	}
 	s.markNotReadyLocked()
-	_ = s.conn.CloseNow()
+	conn := s.conn
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		_ = conn.CloseNow()
+	}()
 }
 
 // Close closes the connection, stops every goroutine of the session and closes the events channel.
@@ -295,14 +301,16 @@ func (s *Session) waitReady(ctx context.Context) (*websocket.Conn, error) {
 
 func (s *Session) reconnectIfOld() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if !s.isReady || s.cfg.MaxSocketAge <= 0 || s.cfg.Now().Sub(s.connectedAt) < s.cfg.MaxSocketAge {
+		s.mu.Unlock()
 		return
 	}
 	s.planned = true
 	s.markNotReadyLocked()
-	_ = s.conn.Close(websocket.StatusNormalClosure, "")
+	conn := s.conn
+	s.mu.Unlock()
+
+	_ = conn.Close(websocket.StatusNormalClosure, "")
 }
 
 // markReady makes conn the connection of the session. It returns false when the session is closed, and the caller
