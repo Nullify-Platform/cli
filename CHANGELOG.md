@@ -33,6 +33,7 @@
 
 ### Added
 
+- `make compat` checks a CLI binary against a live instance. It reads `NULLIFY_HOST` and `NULLIFY_TOKEN` from the environment, runs every `nullify api` GET command that needs no path parameter, starts `nullify mcp serve --tools all`, checks that every tool in `spec/mcp-tools.tsv` is served, and calls every read-only tool that needs no argument. It prints a JSON report with each check's status, HTTP status, error and duration, and exits 1 when a check fails. It never sends a write: other commands and tools are reported as skipped. `--bin` checks another binary, such as a release.
 - `nullify api` adds 45 commands from the 1 December 2026 bundle, including service account tokens, scopes and policy, Google Workspace identity, Azure and GCP connector pull request runs, pentest application access policies, pull request exemptions and asset inventory fact groups. Existing commands gain the filters the API added, such as `--repository-id` on secrets finding lists.
 - `nullify api` follows the API that prod serves (bundle of 19 November 2026). New commands include batch allowlist and unallowlist for every scanner, pentest schedules, credential login status and runs, Slack identity links, application folders, scanner mirror reads and code review overrides.
 - `ci gate` and `ci report`: `--repository-id` and `--all-repositories`.
