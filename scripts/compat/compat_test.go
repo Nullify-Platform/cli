@@ -287,3 +287,27 @@ func cliServer(fake *httptest.Server) *server.MCPServer {
 	}
 	return climcp.NewServer(apiClient, climcp.ToolSetAll, orgs, climcp.Defaults{})
 }
+
+func TestCommandSkipReason(t *testing.T) {
+	tests := []struct {
+		route, args string
+		skip        bool
+	}{
+		{"GET /admin/me", "", false},
+		{"POST /admin/things", "", true},
+		{"DELETE /admin/things", "", true},
+		{"GET /admin/things/{id}", "<id>", true},
+		{"GET /manager/campaigns/metrics/refresh", "", true},
+		{"GET /admin/integrations/jira/install", "", true},
+		{"GET /admin/integrations/linear/install", "", true},
+		{"GET /admin/integrations/slack/install", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.route, func(t *testing.T) {
+			reason := commandSkipReason(commands.SurfaceEntry{Command: "nullify api x", Route: tt.route, Args: tt.args})
+			if (reason != "") != tt.skip {
+				t.Errorf("commandSkipReason(%q) = %q, want skip %v", tt.route, reason, tt.skip)
+			}
+		})
+	}
+}

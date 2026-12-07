@@ -50,7 +50,7 @@ func main() {
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
-	flag.DurationVar(&cfg.timeout, "timeout", time.Minute, "time limit for one command or tool call")
+	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
 	flag.Parse()
 

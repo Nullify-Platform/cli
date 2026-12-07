@@ -30,12 +30,24 @@ func execRunner(bin string) runFunc {
 	}
 }
 
+// stateChangingGETs lists GET routes that change stored state. They are never
+// sent, like any other write.
+var stateChangingGETs = map[string]string{
+	"/manager/campaigns/metrics/refresh": "recomputes and stores campaign metrics",
+	"/admin/integrations/jira/install":   "stores an OAuth state",
+	"/admin/integrations/linear/install": "stores an OAuth state",
+	"/admin/integrations/slack/install":  "stores an OAuth state",
+}
+
 // commandSkipReason returns why an API command is not run, "" when it is run.
 func commandSkipReason(e commands.SurfaceEntry) string {
 	method, path, _ := strings.Cut(e.Route, " ")
+	writes, changesState := stateChangingGETs[path]
 	switch {
 	case method != http.MethodGet:
 		return "not a GET request: never sent"
+	case changesState:
+		return "GET that " + writes + ": never sent"
 	case e.Args != "" || strings.Contains(path, "{"):
 		return "needs a path parameter"
 	}
