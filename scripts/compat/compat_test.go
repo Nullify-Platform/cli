@@ -301,6 +301,9 @@ func TestCommandSkipReason(t *testing.T) {
 		{"GET /admin/integrations/jira/install", "", true},
 		{"GET /admin/integrations/linear/install", "", true},
 		{"GET /admin/integrations/slack/install", "", true},
+		{"GET /admin/access/me", "", true},
+		{"GET /admin/teams/appzip", "", true},
+		{"GET /dast/bughunt/config", "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.route, func(t *testing.T) {

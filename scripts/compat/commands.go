@@ -37,6 +37,9 @@ var stateChangingGETs = map[string]string{
 	"/admin/integrations/jira/install":   "stores an OAuth state",
 	"/admin/integrations/linear/install": "stores an OAuth state",
 	"/admin/integrations/slack/install":  "stores an OAuth state",
+	"/admin/access/me":                   "can create the caller's user record and record a first-login admin grant",
+	"/admin/teams/appzip":                "uploads the Teams app package to storage",
+	"/dast/bughunt/config":               "creates a default config when none exists",
 }
 
 // commandSkipReason returns why an API command is not run, "" when it is run.
