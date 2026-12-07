@@ -1,0 +1,638 @@
+package chat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	// maxOutboundBytes is the largest action the client sends. The server accepts 128 KB.
+	maxOutboundBytes = 120 * 1000
+	// writeChunkBytes is the largest websocket frame the client writes. API Gateway refuses frames over 32 KB.
+	writeChunkBytes = 16 * 1024
+	// readLimitBytes is the largest message the client reads. Server frames are at most 128 KB.
+	readLimitBytes = 1 << 20
+	// recentIDCount is how many frame ids the client keeps to drop replayed frames.
+	recentIDCount = 4096
+)
+
+// DefaultOrigin is the Origin header of the chat connection. Every Nullify stack accepts it.
+const DefaultOrigin = "https://app.nullify.ai"
+
+// TokenSource gives the token for the chat connection.
+type TokenSource interface {
+	// Token returns a valid token. It may return a stored token.
+	Token(ctx context.Context) (string, error)
+	// Refresh returns a new token, ignoring any stored expiry.
+	Refresh(ctx context.Context) (string, error)
+}
+
+// TokenFuncs adapts two functions to a TokenSource.
+type TokenFuncs struct {
+	Get   func(ctx context.Context) (string, error)
+	Fresh func(ctx context.Context) (string, error)
+}
+
+// Token calls Get.
+func (f TokenFuncs) Token(ctx context.Context) (string, error) { return f.Get(ctx) }
+
+// Refresh calls Fresh.
+func (f TokenFuncs) Refresh(ctx context.Context) (string, error) { return f.Fresh(ctx) }
+
+// Config configures a Session.
+type Config struct {
+	// URL is the broadcast websocket URL, see BroadcastURL.
+	URL string
+	// Origin is the Origin header.
+	Origin string
+	// UserAgent is the User-Agent header.
+	UserAgent string
+	// Tenant is the tenant of the chat.
+	Tenant Tenant
+	// ChatID is the chat to subscribe to.
+	ChatID string
+	// Tokens gives the token for each dial.
+	Tokens TokenSource
+	// HTTPClient makes the handshake request. It must not add a bearer header.
+	HTTPClient *http.Client
+	// PingInterval is the time between keep-alive pings.
+	PingInterval time.Duration
+	// MaxSocketAge is the age after which SendMessage opens a new connection first. The server closes connections
+	// after two hours.
+	MaxSocketAge time.Duration
+	// AckTimeout is the longest wait for the subscription acknowledgement.
+	AckTimeout time.Duration
+	// BackoffBase and BackoffCap bound the full-jitter reconnect backoff.
+	BackoffBase time.Duration
+	BackoffCap  time.Duration
+	// MaxAttempts is the number of reconnect attempts before the session gives up.
+	MaxAttempts int
+	// Now returns the current time.
+	Now func() time.Time
+}
+
+// DefaultConfig returns the production settings. The caller sets URL, Tenant, ChatID and Tokens.
+func DefaultConfig() Config {
+	return Config{
+		Origin:       DefaultOrigin,
+		HTTPClient:   &http.Client{},
+		PingInterval: 20 * time.Second,
+		MaxSocketAge: time.Hour + 45*time.Minute,
+		AckTimeout:   30 * time.Second,
+		BackoffBase:  time.Second,
+		BackoffCap:   30 * time.Second,
+		MaxAttempts:  6,
+		Now:          time.Now,
+	}
+}
+
+// BroadcastURL returns the chat websocket URL for a data host, for example acme.nullify.ai.
+func BroadcastURL(dataHost, tenantID string) string {
+	apiHost := dataHost
+	if !strings.HasPrefix(apiHost, "api.") {
+		apiHost = "api." + apiHost
+	}
+	return "wss://" + apiHost + "/broadcast?tenantId=" + url.QueryEscape(tenantID)
+}
+
+// Event is one event from a Session.
+type Event interface {
+	isEvent()
+}
+
+// Connected reports that the session is subscribed. Resumed is set after a reconnect. Planned is set when the
+// session reconnected on purpose before a send, so no frame was lost.
+type Connected struct {
+	Resumed bool
+	Planned bool
+}
+
+// Reconnecting reports a reconnect attempt after the connection dropped.
+type Reconnecting struct {
+	Attempt int
+	Max     int
+	Err     error
+}
+
+// FrameEvent carries one chat frame.
+type FrameEvent struct {
+	Frame Frame
+}
+
+// Fatal reports that the session stopped. The session sends no more events.
+type Fatal struct {
+	Err error
+}
+
+func (Connected) isEvent()    {}
+func (Reconnecting) isEvent() {}
+func (FrameEvent) isEvent()   {}
+func (Fatal) isEvent()        {}
+
+// Session is a subscription to one chat over the broadcast websocket. It reconnects after errors and resumes from
+// the last replay cursor.
+type Session struct {
+	cfg    Config
+	events chan Event
+	quit   chan struct{}
+	wg     sync.WaitGroup
+	seen   *recentIDs
+
+	mu          sync.Mutex
+	conn        *websocket.Conn
+	ready       chan struct{}
+	isReady     bool
+	connectedAt time.Time
+	cursor      string
+	planned     bool
+	closed      bool
+}
+
+// Open dials the chat websocket, subscribes to cfg.ChatID and waits for the acknowledgement. A refused handshake
+// returns ErrHandshakeRefused and a refused subscription returns ErrChatRefused.
+func Open(ctx context.Context, cfg Config) (*Session, error) {
+	s := &Session{
+		cfg:    cfg,
+		events: make(chan Event, 256),
+		quit:   make(chan struct{}),
+		seen:   newRecentIDs(recentIDCount),
+		ready:  make(chan struct{}),
+	}
+
+	conn, err := s.connect(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	s.markReady(conn)
+
+	s.wg.Add(1)
+	go s.supervise(conn)
+	return s, nil
+}
+
+// Events returns the session events. The channel closes after Close.
+func (s *Session) Events() <-chan Event {
+	return s.events
+}
+
+// ChatID returns the chat of the session.
+func (s *Session) ChatID() string {
+	return s.cfg.ChatID
+}
+
+// SendMessage sends one user message. When the connection is older than MaxSocketAge it reconnects first.
+func (s *Session) SendMessage(ctx context.Context, m Message) error {
+	s.reconnectIfOld()
+
+	return s.send(ctx, sendMessageAction{
+		Action:            "sendMessage",
+		ChatID:            s.cfg.ChatID,
+		RequestID:         m.RequestID,
+		Message:           m.Text,
+		ExtraSystemPrompt: m.ExtraSystemPrompt,
+		OwnerProvider:     s.cfg.Tenant.Owner,
+		ApprovalsEnabled:  true,
+		LocalTools:        m.LocalTools,
+	})
+}
+
+// CancelTurn asks the server to stop turn requestID.
+func (s *Session) CancelTurn(ctx context.Context, requestID string) error {
+	return s.send(ctx, controlAction{Action: "cancelTurn", ChatID: s.cfg.ChatID, TenantID: s.cfg.Tenant.ID, RequestID: requestID})
+}
+
+// Approve approves a pending server action.
+func (s *Session) Approve(ctx context.Context, actionID string) error {
+	return s.send(ctx, controlAction{Action: "approveAction", ChatID: s.cfg.ChatID, TenantID: s.cfg.Tenant.ID, ActionID: actionID})
+}
+
+// Deny denies a pending server action.
+func (s *Session) Deny(ctx context.Context, actionID string) error {
+	return s.send(ctx, controlAction{Action: "denyAction", ChatID: s.cfg.ChatID, TenantID: s.cfg.Tenant.ID, ActionID: actionID})
+}
+
+// Close closes the connection, stops every goroutine of the session and closes the events channel.
+func (s *Session) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	close(s.quit)
+	conn := s.conn
+	s.mu.Unlock()
+
+	if conn != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}
+	s.wg.Wait()
+	close(s.events)
+}
+
+func (s *Session) send(ctx context.Context, action any) error {
+	payload, err := json.Marshal(action)
+	if err != nil {
+		return fmt.Errorf("encode action: %w", err)
+	}
+	if len(payload) > maxOutboundBytes {
+		return fmt.Errorf("%w (%d bytes, limit %d)", ErrMessageTooLarge, len(payload), maxOutboundBytes)
+	}
+
+	conn, err := s.waitReady(ctx)
+	if err != nil {
+		return err
+	}
+	return writeFragmented(ctx, conn, payload)
+}
+
+func (s *Session) waitReady(ctx context.Context) (*websocket.Conn, error) {
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, ErrClosed
+		}
+		ready, conn, isReady := s.ready, s.conn, s.isReady
+		s.mu.Unlock()
+
+		if isReady {
+			return conn, nil
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.quit:
+			return nil, ErrClosed
+		}
+	}
+}
+
+func (s *Session) reconnectIfOld() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.isReady || s.cfg.MaxSocketAge <= 0 || s.cfg.Now().Sub(s.connectedAt) < s.cfg.MaxSocketAge {
+		return
+	}
+	s.planned = true
+	s.markNotReadyLocked()
+	_ = s.conn.Close(websocket.StatusNormalClosure, "")
+}
+
+func (s *Session) markReady(conn *websocket.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.conn = conn
+	s.connectedAt = s.cfg.Now()
+	if !s.isReady {
+		close(s.ready)
+		s.isReady = true
+	}
+}
+
+func (s *Session) markNotReadyLocked() {
+	if s.isReady {
+		s.ready = make(chan struct{})
+		s.isReady = false
+	}
+}
+
+// supervise serves the connection and reconnects after it fails, until the session closes or gives up.
+func (s *Session) supervise(conn *websocket.Conn) {
+	defer s.wg.Done()
+
+	for {
+		err := s.serve(conn)
+
+		s.mu.Lock()
+		closed, planned := s.closed, s.planned
+		s.planned = false
+		s.markNotReadyLocked()
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		if isFatal(err) {
+			s.emit(Fatal{Err: err})
+			return
+		}
+
+		next, err := s.reconnect(err, planned)
+		if err != nil {
+			s.emit(Fatal{Err: err})
+			return
+		}
+		if next == nil {
+			return
+		}
+		s.markReady(next)
+		s.emit(Connected{Resumed: true, Planned: planned})
+		conn = next
+	}
+}
+
+func (s *Session) reconnect(cause error, planned bool) (*websocket.Conn, error) {
+	attempt := 0
+	if planned {
+		conn, err := s.connect(context.Background(), true)
+		if err == nil {
+			return conn, nil
+		}
+		cause = err
+	}
+
+	for attempt < s.cfg.MaxAttempts {
+		attempt++
+		s.emit(Reconnecting{Attempt: attempt, Max: s.cfg.MaxAttempts, Err: cause})
+
+		timer := time.NewTimer(s.backoff(attempt))
+		select {
+		case <-timer.C:
+		case <-s.quit:
+			timer.Stop()
+			return nil, nil
+		}
+
+		conn, err := s.connect(context.Background(), true)
+		if err == nil {
+			return conn, nil
+		}
+		if isFatal(err) {
+			return nil, err
+		}
+		cause = err
+	}
+	return nil, fmt.Errorf("%w after %d attempts: %w", ErrReconnectsExhausted, attempt, cause)
+}
+
+func (s *Session) backoff(attempt int) time.Duration {
+	ceiling := s.cfg.BackoffBase << (attempt - 1)
+	if ceiling <= 0 || ceiling > s.cfg.BackoffCap {
+		ceiling = s.cfg.BackoffCap
+	}
+	if ceiling <= 0 {
+		return 0
+	}
+	return rand.N(ceiling) + 1
+}
+
+func isFatal(err error) bool {
+	return errors.Is(err, ErrHandshakeRefused) || errors.Is(err, ErrChatRefused) || errors.Is(err, ErrProtocolVersion)
+}
+
+// connect dials, subscribes and reads until the subscription is acknowledged. Chat frames read before the
+// acknowledgement are delivered as events.
+func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, error) {
+	conn, err := s.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	subscribe := subscribeAction{Action: "subscribe", RunKind: "chat", RunID: s.cfg.ChatID, StartAtLatest: true}
+	s.mu.Lock()
+	if resume && s.cursor != "" {
+		subscribe.SinceID, subscribe.StartAtLatest = s.cursor, false
+	}
+	s.mu.Unlock()
+
+	ackCtx, cancel := context.WithTimeout(ctx, s.cfg.AckTimeout)
+	defer cancel()
+
+	payload, err := json.Marshal(subscribe)
+	if err != nil {
+		_ = conn.CloseNow()
+		return nil, fmt.Errorf("encode subscribe: %w", err)
+	}
+	if err := writeFragmented(ackCtx, conn, payload); err != nil {
+		_ = conn.CloseNow()
+		return nil, fmt.Errorf("subscribe: %w", err)
+	}
+
+	for {
+		_, data, err := conn.Read(ackCtx)
+		if err != nil {
+			_ = conn.CloseNow()
+			return nil, fmt.Errorf("wait for subscription: %w", err)
+		}
+
+		frame, ok, err := s.decode(data)
+		if err != nil {
+			_ = conn.CloseNow()
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		switch f := frame.(type) {
+		case SubscriptionCursorFrame:
+			return conn, nil
+		case SubscriptionErrorFrame:
+			_ = conn.CloseNow()
+			return nil, subscribeError(f)
+		default:
+			s.emit(FrameEvent{Frame: frame})
+		}
+	}
+}
+
+func subscribeError(f SubscriptionErrorFrame) error {
+	if f.Code == "not_found" {
+		return ErrChatRefused
+	}
+	return fmt.Errorf("%w: %s: %s", errSubscribeFailed, f.Code, SafeLine(f.Message))
+}
+
+func (s *Session) dial(ctx context.Context) (*websocket.Conn, error) {
+	token, err := s.cfg.Tokens.Token(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get token: %w", err)
+	}
+
+	conn, status, err := s.dialWith(ctx, token)
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return conn, err
+	}
+
+	token, refreshErr := s.cfg.Tokens.Refresh(ctx)
+	if refreshErr != nil {
+		return nil, fmt.Errorf("%w (refresh: %w)", ErrHandshakeRefused, refreshErr)
+	}
+	conn, status, err = s.dialWith(ctx, token)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrHandshakeRefused, status)
+	}
+	return conn, err
+}
+
+func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, int, error) {
+	header := http.Header{}
+	header.Set("Cookie", "access_token="+url.QueryEscape(token))
+	header.Set("Origin", s.cfg.Origin)
+	if s.cfg.UserAgent != "" {
+		header.Set("User-Agent", s.cfg.UserAgent)
+	}
+
+	conn, resp, err := websocket.Dial(ctx, s.cfg.URL, &websocket.DialOptions{
+		HTTPClient:      s.cfg.HTTPClient,
+		HTTPHeader:      header,
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+		if resp.Body != nil && err != nil {
+			_ = resp.Body.Close()
+		}
+	}
+	if err != nil {
+		return nil, status, fmt.Errorf("connect to Nullify: %w", err)
+	}
+	conn.SetReadLimit(readLimitBytes)
+	return conn, status, nil
+}
+
+// serve reads frames until the connection fails or the session closes. It pings the server while it runs.
+func (s *Session) serve(conn *websocket.Conn) error {
+	done := make(chan struct{})
+	var pinger sync.WaitGroup
+	pinger.Go(func() { s.ping(conn, done) })
+	defer func() {
+		close(done)
+		pinger.Wait()
+	}()
+
+	for {
+		_, data, err := conn.Read(context.Background())
+		if err != nil {
+			_ = conn.CloseNow()
+			return fmt.Errorf("read: %w", err)
+		}
+
+		frame, ok, err := s.decode(data)
+		if err != nil {
+			_ = conn.CloseNow()
+			return err
+		}
+		if !ok {
+			continue
+		}
+		switch frame.(type) {
+		case SubscriptionCursorFrame, SubscriptionErrorFrame:
+			continue
+		}
+		s.emit(FrameEvent{Frame: frame})
+	}
+}
+
+func (s *Session) ping(conn *websocket.Conn, done <-chan struct{}) {
+	if s.cfg.PingInterval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(s.cfg.PingInterval)
+	defer ticker.Stop()
+
+	payload, _ := json.Marshal(pingAction{Action: "ping"})
+	for {
+		select {
+		case <-done:
+			return
+		case <-s.quit:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := writeFragmented(ctx, conn, payload)
+			cancel()
+			if err != nil {
+				_ = conn.CloseNow()
+				return
+			}
+		}
+	}
+}
+
+// decode returns the frame in data. ok is false for frames of other topics and for replayed frames.
+func (s *Session) decode(data []byte) (Frame, bool, error) {
+	var env Envelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		return nil, false, nil
+	}
+	if env.Topic != "chat#"+s.cfg.ChatID {
+		return nil, false, nil
+	}
+	if env.ID != "" && !s.seen.add(env.ID) {
+		return nil, false, nil
+	}
+
+	frame, err := Decode(env)
+	if err != nil {
+		if errors.Is(err, ErrProtocolVersion) {
+			return nil, false, err
+		}
+		return nil, false, nil
+	}
+
+	if isReplayCursor(env.Cursor) {
+		s.mu.Lock()
+		if env.Cursor > s.cursor {
+			s.cursor = env.Cursor
+		}
+		s.mu.Unlock()
+	}
+	return frame, true, nil
+}
+
+func isReplayCursor(cursor string) bool {
+	digits, ok := strings.CutPrefix(cursor, "v1:")
+	if !ok || len(digits) != 20 {
+		return false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Session) emit(ev Event) {
+	select {
+	case s.events <- ev:
+	case <-s.quit:
+	}
+}
+
+// writeFragmented writes payload as one text message in frames of at most writeChunkBytes.
+func writeFragmented(ctx context.Context, conn *websocket.Conn, payload []byte) error {
+	w, err := conn.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+
+	r := bytes.NewReader(payload)
+	chunk := make([]byte, writeChunkBytes)
+	for r.Len() > 0 {
+		n, _ := r.Read(chunk)
+		if _, err := w.Write(chunk[:n]); err != nil {
+			_ = w.Close()
+			return fmt.Errorf("write: %w", err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	return nil
+}

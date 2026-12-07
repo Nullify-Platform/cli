@@ -1,0 +1,202 @@
+package localtools
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+)
+
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
+
+// lineEnding is the line ending style of a file.
+type lineEnding int
+
+const (
+	eolLF lineEnding = iota
+	eolCRLF
+	eolMixed
+)
+
+// textFile is an existing UTF-8 text file loaded for a change.
+type textFile struct {
+	text string // without the byte-order mark, line endings as in the file
+	bom  bool
+	eol  lineEnding
+	mode fs.FileMode
+	hash [32]byte
+}
+
+// statTarget returns the file info of a path that a change will replace, refusing links, folders and special
+// files. exists is false when the file does not exist yet.
+func statTarget(path string) (info fs.FileInfo, exists bool, err error) {
+	info, err = os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, _ := os.Readlink(path)
+		return nil, true, fmt.Errorf("%w to %s; change %s instead", ErrSymlinkTarget, target, target)
+	case info.IsDir():
+		return nil, true, ErrIsDirectory
+	case !info.Mode().IsRegular():
+		return nil, true, ErrNotRegular
+	case info.Size() > maxChangeFileBytes:
+		return nil, true, fmt.Errorf("%w: %d bytes; files over %d bytes cannot be changed", ErrTooLarge, info.Size(),
+			maxChangeFileBytes)
+	}
+	return info, true, nil
+}
+
+// loadText reads an existing file for a change.
+func loadText(path string, info fs.FileInfo) (textFile, error) {
+	if info.Mode().Perm()&0o200 == 0 {
+		return textFile{}, ErrReadOnlyFile
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return textFile{}, err
+	}
+	tf := textFile{mode: info.Mode().Perm(), hash: sha256.Sum256(data)}
+	if rest, ok := bytes.CutPrefix(data, utf8BOM); ok {
+		tf.bom = true
+		data = rest
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return textFile{}, ErrBinary
+	}
+	if !utf8.Valid(data) {
+		return textFile{}, ErrNotUTF8
+	}
+	tf.text = string(data)
+	tf.eol = detectLineEnding(tf.text)
+	return tf, nil
+}
+
+func detectLineEnding(s string) lineEnding {
+	crlf := strings.Count(s, "\r\n")
+	lf := strings.Count(s, "\n")
+	switch crlf {
+	case 0:
+		return eolLF
+	case lf:
+		return eolCRLF
+	default:
+		return eolMixed
+	}
+}
+
+// encode returns the bytes to write for text in the style of tf: LF becomes CRLF in a CRLF file, and the
+// byte-order mark is kept.
+func (tf textFile) encode(text string) []byte {
+	if tf.eol == eolCRLF {
+		text = toCRLF(text)
+	}
+	if tf.bom {
+		return append(append([]byte(nil), utf8BOM...), text...)
+	}
+	return []byte(text)
+}
+
+func toCRLF(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// fileHash returns the sha256 of a file, or false when it cannot be read.
+func fileHash(path string) ([32]byte, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256(data), true
+}
+
+// writeAtomic writes data to a temporary file next to path and renames it over path. The file operations go
+// through an os.Root opened at base, so a symbolic link swapped in after the permission decision cannot move the
+// write outside base.
+func writeAtomic(base, path string, data []byte, mode fs.FileMode) error {
+	rel, err := filepath.Rel(base, path)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+		base, rel = filepath.Dir(path), filepath.Base(path)
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			return err
+		}
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	dir := filepath.Dir(rel)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "."+filepath.Base(rel)+".nullify-"+hex.EncodeToString(suffix[:]))
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := writeAndClose(f, data); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	if err := root.Chmod(tmp, mode); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	if err := root.Rename(tmp, rel); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func writeAndClose(f *os.File, data []byte) error {
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// readRecord is what the ledger knows about a file read or written in this turn.
+type readRecord struct {
+	hash    [32]byte
+	partial bool
+}
+
+// ledger holds the files read or written in the current turn. The executor runs one call at a time, so it needs
+// no lock.
+type ledger map[string]readRecord
+
+// check returns nil when the file at path was read in full in this turn and has not changed since.
+func (l ledger) check(path string, current [32]byte) error {
+	rec, ok := l[path]
+	if !ok || rec.partial {
+		return ErrNotRead
+	}
+	if rec.hash != current {
+		return ErrFileChanged
+	}
+	return nil
+}

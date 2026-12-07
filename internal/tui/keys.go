@@ -1,0 +1,314 @@
+package tui
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/tui/transcript"
+)
+
+const (
+	maxCompletions = 8
+	maxWalkFiles   = 10000
+)
+
+type filesMsg struct{ files []string }
+
+func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := k.String()
+	if key == "ctrl+c" {
+		return m.ctrlC()
+	}
+
+	switch {
+	case m.trust != nil:
+		return m.trustKey(key)
+	case m.localPanel != nil:
+		return m.localPanelKey(k)
+	case m.serverPanel != nil:
+		return m.serverPanelKey(key)
+	case m.overlay == overlayPicker:
+		return m.pickerKey(key)
+	case m.overlay == overlayHelp:
+		return m.helpKey(key)
+	}
+
+	switch key {
+	case "esc":
+		return m.esc()
+	case "enter":
+		return m.enter()
+	case "tab":
+		m.complete()
+		return m, nil
+	case "shift+tab":
+		return m.cycleMode()
+	case "ctrl+d":
+		if m.input.Value() == "" {
+			m.quitting = true
+			return m, tea.Quit
+		}
+	case "ctrl+o":
+		m.render.Verbose = !m.render.Verbose
+		m.setHint("Showing short details for new items.")
+		if m.render.Verbose {
+			m.setHint("Showing full details for new items.")
+		}
+		return m, nil
+	case "ctrl+l":
+		return m, tea.ClearScreen
+	case "ctrl+r":
+		return m.reconnect()
+	case "?":
+		if m.input.Value() == "" && m.overlay == overlayShortcuts {
+			m.overlay = overlayNone
+			return m, nil
+		}
+		if m.input.Value() == "" {
+			m.overlay = overlayShortcuts
+			return m, nil
+		}
+	case "up", "down":
+		if m.input.LineCount() <= 1 && len(m.history) > 0 {
+			return m.browseHistory(key), nil
+		}
+	}
+
+	if m.overlay == overlayShortcuts {
+		m.overlay = overlayNone
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(k)
+	return m, tea.Batch(cmd, m.refreshCompletions())
+}
+
+func (m model) ctrlC() (tea.Model, tea.Cmd) {
+	if m.input.Value() != "" && m.trust == nil && m.localPanel == nil && m.serverPanel == nil {
+		m.input.Reset()
+		m.completions = nil
+		return m, nil
+	}
+	if !m.lastCtrlC.IsZero() && m.now().Sub(m.lastCtrlC) < exitArmWindow {
+		m.quitting = true
+		return m, tea.Quit
+	}
+	m.lastCtrlC = m.now()
+
+	next, cmd := m.escape()
+	nm := next.(model)
+	nm.setHint("Press ctrl+c again to exit.")
+	return nm, cmd
+}
+
+// escape does what esc does in the current state, without the double-esc clear.
+func (m model) escape() (tea.Model, tea.Cmd) {
+	switch {
+	case m.trust != nil:
+		return m, nil
+	case m.localPanel != nil:
+		m.localPanel.answer(m.localPanel.options[len(m.localPanel.options)-1].answer)
+		m.localPanel = nil
+		return m, nil
+	case m.serverPanel != nil:
+		return m.serverPanelKey("3")
+	case m.overlay != overlayNone || len(m.completions) > 0:
+		m.overlay, m.completions = overlayNone, nil
+		return m, nil
+	case m.state.Turn != nil:
+		return m.reduce(transcript.Interrupt{})
+	}
+	return m, nil
+}
+
+func (m model) esc() (tea.Model, tea.Cmd) {
+	if m.overlay != overlayNone || len(m.completions) > 0 || m.state.Turn != nil {
+		return m.escape()
+	}
+	if m.input.Value() != "" && !m.lastEsc.IsZero() && m.now().Sub(m.lastEsc) < doubleEscWindow {
+		m.input.Reset()
+		m.lastEsc = time.Time{}
+		return m, nil
+	}
+	m.lastEsc = m.now()
+	if m.input.Value() != "" {
+		m.setHint("Press esc again to clear the input.")
+	}
+	return m, nil
+}
+
+func (m model) enter() (tea.Model, tea.Cmd) {
+	value := m.input.Value()
+	if strings.HasSuffix(value, `\`) {
+		m.input.SetValue(strings.TrimSuffix(value, `\`) + "\n")
+		return m, nil
+	}
+	if len(m.completions) > 0 && strings.HasPrefix(value, "/") && !strings.Contains(value, " ") {
+		value = m.completions[0]
+	}
+
+	m.input.Reset()
+	m.completions = nil
+	m.overlay = overlayNone
+	next, cmd := m.submit(value)
+	return next, cmd
+}
+
+func (m model) cycleMode() (tea.Model, tea.Cmd) {
+	if !m.localOn || m.opts.Local.Engine == nil {
+		m.setHint("Modes need local tools, which are off: " + m.offText())
+		return m, nil
+	}
+	m.opts.Local.Engine.SetMode(m.opts.Local.Engine.Mode().Next())
+	return m, nil
+}
+
+func (m model) browseHistory(key string) model {
+	switch key {
+	case "up":
+		m.historyPos = max(m.historyPos-1, 0)
+	default:
+		m.historyPos = min(m.historyPos+1, len(m.history))
+	}
+	if m.historyPos == len(m.history) {
+		m.input.Reset()
+		return m
+	}
+	m.input.SetValue(m.history[m.historyPos])
+	m.input.CursorEnd()
+	return m
+}
+
+func (m model) reconnect() (tea.Model, tea.Cmd) {
+	if m.conn != connDisconnected || m.opts.Reopen == nil {
+		return m, nil
+	}
+	m.conn = connReconnecting
+	return m, m.reopen(m.chatID, false, false)
+}
+
+// refreshCompletions updates the / command list and the @ file list for the current input.
+func (m *model) refreshCompletions() tea.Cmd {
+	value := m.input.Value()
+	m.completions = nil
+
+	if strings.HasPrefix(value, "/") && !strings.Contains(value, " ") {
+		for _, c := range commandTable {
+			if strings.HasPrefix("/"+c.name, value) {
+				m.completions = append(m.completions, "/"+c.name)
+			}
+		}
+		return nil
+	}
+
+	word := lastWord(value)
+	if !strings.HasPrefix(word, "@") {
+		return nil
+	}
+	if m.files == nil {
+		m.files = []string{}
+		return loadFiles(m.opts.Cwd)
+	}
+	query := strings.ToLower(strings.TrimPrefix(word, "@"))
+	for _, f := range m.files {
+		if strings.Contains(strings.ToLower(f), query) {
+			m.completions = append(m.completions, "@"+f)
+			if len(m.completions) == maxCompletions {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func (m *model) complete() {
+	if len(m.completions) == 0 {
+		return
+	}
+	value := m.input.Value()
+	choice := m.completions[0]
+	if strings.HasPrefix(choice, "/") {
+		m.input.SetValue(choice + " ")
+	} else {
+		m.input.SetValue(strings.TrimSuffix(value, lastWord(value)) + choice + " ")
+	}
+	m.input.CursorEnd()
+	m.completions = nil
+}
+
+func lastWord(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 || strings.HasSuffix(s, " ") || strings.HasSuffix(s, "\n") {
+		return ""
+	}
+	return fields[len(fields)-1]
+}
+
+// loadFiles lists the files under dir for @ completion with a plain walk, so no git command runs before the user
+// trusts the folder. It skips .git and node_modules and stops after 10,000 files.
+func loadFiles(dir string) tea.Cmd {
+	return func() tea.Msg {
+		var files []string
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return nil
+			}
+			files = append(files, filepath.ToSlash(rel))
+			if len(files) >= maxWalkFiles {
+				return fs.SkipAll
+			}
+			return nil
+		})
+		sort.Strings(files)
+		return filesMsg{files: files}
+	}
+}
+
+func homeRelative(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if rel, ok := strings.CutPrefix(path, home); ok && (rel == "" || strings.HasPrefix(rel, string(filepath.Separator))) {
+		return "~" + filepath.ToSlash(rel)
+	}
+	return path
+}
+
+func (m model) reopen(chatID string, withHistory, clear bool) tea.Cmd {
+	reopen, api, old := m.opts.Reopen, m.opts.API, m.session
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		session, err := reopen(ctx, chatID)
+		if err != nil {
+			return reopenedMsg{err: err}
+		}
+		if old != nil {
+			old.Close()
+		}
+		var history []chat.HistoryMessage
+		if withHistory {
+			history, err = api.History(ctx, chatID, 20)
+		}
+		return reopenedMsg{session: session, history: history, err: err, clear: clear}
+	}
+}

@@ -1,0 +1,36 @@
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ [General]  Commands   Shortcuts                                                        │
+│                                                                                        │
+│ Nullify is your security engineer in the terminal.                                     │
+│                                                                                        │
+│ Work on this repository                                                                │
+│   Ask Nullify to read and search the code here, edit files and run commands such as    │
+│   tests.                                                                               │
+│   It asks before it changes a file or runs a command, unless a rule or the mode allows │
+│   it.                                                                                  │
+│   Press shift+tab to switch mode: ask before edits and commands, accept edits, or plan │
+│   (read only).                                                                         │
+│   Type @ to point at a file, and ! to run a command yourself and share its output.     │
+│                                                                                        │
+│ Ask about everything Nullify knows about your organisation                             │
+│   Findings and their triage, pentests, campaigns, fixes and pull requests, and your    │
+│   security posture.                                                                    │
+│   Some actions, such as opening a ticket, wait for your approval first.                │
+│                                                                                        │
+│ Examples                                                                               │
+│   what are my critical findings in this repo?                                          │
+│   fix the SQL injection in api/users.go and run the tests                              │
+│   how did the last pentest go?                                                         │
+│   which campaigns are behind schedule?                                                 │
+│                                                                                        │
+│ What leaves your computer                                                              │
+│   Your messages, and the files and command output that Nullify reads here, go to       │
+│   Nullify.                                                                             │
+│   Files that often hold secrets ask first. Nothing runs here unless you trust this     │
+│   folder.                                                                              │
+│                                                                                        │
+│ Docs: https://docs.nullify.ai                                                          │
+│                                                                                        │
+│ Tab to switch · esc to close                                                           │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+  chat only · local tools off                                           ● connected · acme

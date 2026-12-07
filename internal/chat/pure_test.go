@@ -1,0 +1,352 @@
+package chat
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestTenantFromQuery(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     map[string]string
+		wantID    string
+		wantOwner string
+		wantErr   error
+	}{
+		{
+			name:      "github",
+			query:     map[string]string{QueryGitHub: "42"},
+			wantID:    "GitHub-42",
+			wantOwner: `{"id":"GitHub","github":{"ownerId":42}}`,
+		},
+		{
+			name:      "gitlab",
+			query:     map[string]string{QueryGitLab: "7"},
+			wantID:    "GitLab-7",
+			wantOwner: `{"id":"GitLab","gitlab":{"groupId":7}}`,
+		},
+		{
+			name:      "azure id is lower case in the tenant only",
+			query:     map[string]string{QueryAzure: "AbC-1"},
+			wantID:    "Azure-abc-1",
+			wantOwner: `{"id":"Azure","azure":{"organizationId":"AbC-1"}}`,
+		},
+		{
+			name:      "bitbucket braces are trimmed",
+			query:     map[string]string{QueryBitbucket: "{5f2c-uuid}"},
+			wantID:    "Bitbucket-5f2c-uuid",
+			wantOwner: `{"id":"Bitbucket","bitbucket":{"ownerId":"5f2c-uuid"}}`,
+		},
+		{
+			name:      "no scope",
+			query:     map[string]string{},
+			wantOwner: `{"id":""}`,
+			wantErr:   ErrOrgRequired,
+		},
+		{
+			name:      "two scopes",
+			query:     map[string]string{QueryGitHub: "1", QueryGitLab: "2"},
+			wantOwner: `{"id":""}`,
+			wantErr:   ErrAmbiguousOrg,
+		},
+		{
+			name:      "github id is not a number",
+			query:     map[string]string{QueryGitHub: "acme"},
+			wantOwner: `{"id":""}`,
+			wantErr:   ErrUnsupportedOrg,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := TenantFromQuery(tt.query)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantID, got.ID)
+			owner, err := json.Marshal(got.Owner)
+			require.NoError(t, err)
+			require.JSONEq(t, tt.wantOwner, string(owner))
+		})
+	}
+}
+
+func TestSafeText(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain text with newline and tab", in: "a\tb\nc", want: "a\tb\nc"},
+		{name: "colour sequence", in: "\x1b[31mred\x1b[0m", want: "red"},
+		{name: "clipboard write", in: "x\x1b]52;c;ZXZpbA==\x07y", want: "xy"},
+		{name: "spoofed link", in: "\x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\", want: "click"},
+		{name: "carriage return and bell", in: "a\rb\x07", want: "ab"},
+		{name: "c1 controls", in: "a\u0085b\u009bc", want: "abc"},
+		{name: "bidi override", in: "user\u202egnp.exe", want: "usergnp.exe"},
+		{name: "invalid utf-8", in: "a\xffb", want: "a\uFFFDb"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, SafeText(tt.in))
+		})
+	}
+}
+
+func TestEndOfTurn(t *testing.T) {
+	tests := []struct {
+		name  string
+		frame Frame
+		want  TurnEnd
+	}{
+		{
+			name:  "streaming snapshot",
+			frame: ResponseFrame{RequestID: "r1", Status: StatusInProgress, Message: "part"},
+			want:  TurnEnd{},
+		},
+		{
+			name:  "finished",
+			frame: ResponseFrame{RequestID: "r1", Status: StatusFinished, Message: "done"},
+			want:  TurnEnd{Ended: true, Status: StatusFinished, Message: "done"},
+		},
+		{
+			name:  "another turn",
+			frame: ResponseFrame{RequestID: "r2", Status: StatusFinished, Message: "other"},
+			want:  TurnEnd{},
+		},
+		{
+			name:  "cancelled",
+			frame: ResponseFrame{RequestID: "r1", Status: StatusCancelled},
+			want:  TurnEnd{Ended: true, Status: StatusCancelled},
+		},
+		{
+			name:  "turn error",
+			frame: ErrorFrame{RequestID: "r1", Status: StatusErrored, Message: "budget"},
+			want:  TurnEnd{Ended: true, Status: StatusErrored, Message: "budget"},
+		},
+		{
+			name:  "error with a finished status still errors",
+			frame: ErrorFrame{RequestID: "r1", Status: StatusFinished, Message: "failed"},
+			want:  TurnEnd{Ended: true, Status: StatusErrored, Message: "failed"},
+		},
+		{
+			name:  "approval error does not end the turn",
+			frame: ErrorFrame{RequestID: "r1", ActionID: "a1", Status: StatusErrored},
+			want:  TurnEnd{},
+		},
+		{
+			name:  "refused stop does not end the turn",
+			frame: ErrorFrame{RequestID: "r1", CancelRequestID: "r1", Status: StatusErrored},
+			want:  TurnEnd{},
+		},
+		{
+			name:  "other frame",
+			frame: StatusMessageFrame{RequestID: "r1", Status: StatusFinished},
+			want:  TurnEnd{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, EndOfTurn("r1", tt.frame))
+		})
+	}
+}
+
+func TestCallGuard(t *testing.T) {
+	type step struct {
+		frame      LocalToolCallFrame
+		done       []LocalToolResult
+		wantAdmit  Admission
+		wantResult LocalToolResult
+	}
+	ok := LocalToolResult{RequestID: "r1", Outcome: OutcomeOK, Output: "package main"}
+	tests := []struct {
+		name  string
+		steps []step
+	}{
+		{
+			name: "own call runs once and a repeat re-posts the result",
+			steps: []step{
+				{frame: LocalToolCallFrame{RequestID: "r1", CallID: "c1", ToolName: "read"}, wantAdmit: AdmitRun, done: []LocalToolResult{ok}},
+				{frame: LocalToolCallFrame{RequestID: "r1", CallID: "c1", ToolName: "read"}, wantAdmit: AdmitRepost, wantResult: ok},
+			},
+		},
+		{
+			name: "repeat while running is ignored",
+			steps: []step{
+				{frame: LocalToolCallFrame{RequestID: "r1", CallID: "c1", ToolName: "read"}, wantAdmit: AdmitRun},
+				{frame: LocalToolCallFrame{RequestID: "r1", CallID: "c1", ToolName: "read"}, wantAdmit: AdmitIgnore},
+			},
+		},
+		{
+			name: "another turn never runs",
+			steps: []step{
+				{frame: LocalToolCallFrame{RequestID: "r9", CallID: "c1", ToolName: "read"}, wantAdmit: AdmitIgnore},
+			},
+		},
+		{
+			name: "undeclared tool is rejected",
+			steps: []step{
+				{
+					frame:      LocalToolCallFrame{RequestID: "r1", CallID: "c2", ToolName: "shell"},
+					wantAdmit:  AdmitReject,
+					wantResult: LocalToolResult{RequestID: "r1", Outcome: OutcomeError, Output: `The tool "shell" was not offered in this turn.`},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			guard := NewCallGuard("r1", []string{"read", "edit"})
+			for _, s := range tt.steps {
+				admit, result := guard.Admit(s.frame)
+				require.Equal(t, s.wantAdmit, admit)
+				require.Equal(t, s.wantResult, result)
+				for _, result := range s.done {
+					guard.Done(s.frame.CallID, result)
+				}
+			}
+		})
+	}
+}
+
+func TestCallBudget(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		deadline string
+		want     time.Duration
+	}{
+		{name: "two minutes left", deadline: "2026-12-06T10:02:00Z", want: 2 * time.Minute},
+		{name: "past deadline keeps the floor", deadline: "2026-12-06T09:59:00Z", want: 15 * time.Second},
+		{name: "far deadline is capped", deadline: "2026-12-06T11:00:00Z", want: 10 * time.Minute},
+		{name: "invalid deadline", deadline: "soon", want: 15 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, CallBudget(tt.deadline, now))
+		})
+	}
+}
+
+func TestRemoteName(t *testing.T) {
+	tests := []struct {
+		name   string
+		remote string
+		want   string
+	}{
+		{name: "https", remote: "https://github.com/acme/payments.git", want: "github.com/acme/payments"},
+		{name: "token in url is dropped", remote: "https://x-access-token:ghs_secret@github.com/acme/payments.git", want: "github.com/acme/payments"},
+		{name: "scp form", remote: "git@gitlab.com:group/sub/app.git", want: "gitlab.com/group/sub/app"},
+		{name: "ssh url with port", remote: "ssh://git@bitbucket.org:22/ws/repo", want: "bitbucket.org/ws/repo"},
+		{name: "local path", remote: "/srv/git/repo.git", want: ""},
+		{name: "windows path", remote: `C:\repos\app`, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, RemoteName(tt.remote))
+		})
+	}
+}
+
+func TestReadRepo(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		sub   string
+		want  Repo
+	}{
+		{
+			name: "branch and origin from a sub folder",
+			files: map[string]string{
+				".git/HEAD":   "ref: refs/heads/feat/login\n",
+				".git/config": "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://github.com/other/x\n[remote \"origin\"]\n\turl = git@github.com:acme/payments.git\n",
+			},
+			sub:  "api/users",
+			want: Repo{Branch: "feat/login", Remote: "github.com/acme/payments"},
+		},
+		{
+			name: "detached head",
+			files: map[string]string{
+				".git/HEAD":   "4b825dc642cb6eb9a060e54bf8d69288fbee4904\n",
+				".git/config": "",
+			},
+			want: Repo{},
+		},
+		{
+			name: "worktree file points to its git directory",
+			files: map[string]string{
+				"main/.git/config":                 "[remote \"origin\"]\n\turl = https://github.com/acme/app\n",
+				"main/.git/worktrees/wt/HEAD":      "ref: refs/heads/wt-branch\n",
+				"main/.git/worktrees/wt/commondir": "../..\n",
+				"wt/.git":                          "gitdir: ../main/.git/worktrees/wt\n",
+				"wt/README.md":                     "# app\n",
+				"main/.git/HEAD":                   "ref: refs/heads/main\n",
+			},
+			sub:  "wt",
+			want: Repo{Branch: "wt-branch", Remote: "github.com/acme/app"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range tt.files {
+				path := filepath.Join(root, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			}
+			dir := filepath.Join(root, tt.sub)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+
+			got := ReadRepo(dir)
+			got.Root = ""
+
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestExtraSystemPrompt(t *testing.T) {
+	repo := Repo{Remote: "github.com/acme/payments", Branch: "main"}
+	tests := []struct {
+		name string
+		pc   PromptContext
+		want string
+	}{
+		{
+			name: "plan mode",
+			pc:   PromptContext{Cwd: "/src/payments", Repo: repo, OS: "linux", Mode: "plan", LocalTools: true},
+			want: "Terminal session in the Nullify CLI. cwd=/src/payments; repo=github.com/acme/payments branch=main; os=linux. " +
+				"Mode: plan. Plan mode: do not change files or run commands; read what you need and give a plan. " +
+				"If NULLIFY.md exists in cwd, read it before working on code.",
+		},
+		{
+			name: "local tools off",
+			pc:   PromptContext{Cwd: "/tmp", OS: "darwin", Mode: "default"},
+			want: "Terminal session in the Nullify CLI. cwd=/tmp; os=darwin. " +
+				"Local tools are off in this session: you cannot read or change files on the user's computer.",
+		},
+		{
+			name: "long path is cut at 900 bytes",
+			pc:   PromptContext{Cwd: "/" + strings.Repeat("é", 600), OS: "linux", Mode: "default", LocalTools: true},
+			want: truncateUTF8("Terminal session in the Nullify CLI. cwd=/"+strings.Repeat("é", 600), 900),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, ExtraSystemPrompt(tt.pc))
+		})
+	}
+}

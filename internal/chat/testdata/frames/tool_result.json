@@ -1,0 +1,1 @@
+{"v":1,"type":"chat.toolCallResult","topic":"chat#01JCHAT","id":"01JX5","data":{"requestId":"01JREQ","status":"In Progress","message":"","taskId":"t1","toolName":"search_findings","displayName":"Search findings","success":true,"summary":"Found 3 findings","durationMs":1200,"request":{},"response":{}}}

@@ -1,0 +1,134 @@
+package localtools
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/nullify-platform/cli/internal/permissions"
+)
+
+type writeTool struct {
+	in        writeInput
+	requested string
+	resolved  string
+}
+
+func (t *writeTool) request(x *executorImpl, raw json.RawMessage) (permissions.Request, error) {
+	if err := decodeInput(raw, []string{"file_path", "content"}, &t.in); err != nil {
+		return permissions.Request{}, err
+	}
+	if err := checkPath("file_path", t.in.FilePath, true); err != nil {
+		return permissions.Request{}, err
+	}
+	if err := checkSize("content", t.in.Content, maxWriteContent); err != nil {
+		return permissions.Request{}, fmt.Errorf("%w; write the first part, then add the rest with append set to true", err)
+	}
+	var err error
+	if t.requested, t.resolved, err = x.resolve(t.in.FilePath); err != nil {
+		return permissions.Request{}, err
+	}
+	return permissions.Request{Tool: permissions.ToolEdit,
+		Paths: []permissions.Access{{Requested: t.requested, Resolved: t.resolved, Write: true}}}, nil
+}
+
+func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+	display := x.displayPath(t.requested)
+	info, exists, err := statTarget(t.requested)
+	if err != nil {
+		return preparedCall{}, err
+	}
+
+	// A new file.
+	if !exists {
+		if t.in.Append {
+			return preparedCall{}, fmt.Errorf("%w; append needs a file that was read or written in this turn", ErrNotFound)
+		}
+		data := []byte(t.in.Content)
+		return preparedCall{
+			preview: Preview{Kind: PreviewWrite, Title: "Create file", Subject: display,
+				Body: displaySafe(t.in.Content, true), Label: "Create(" + display + ")"},
+			run: func(context.Context, func(string)) Result {
+				if _, err := os.Lstat(t.requested); err == nil {
+					return errorResult(fmt.Errorf("local_write: %w", ErrFileChanged))
+				}
+				return x.commitWrite(t.resolved, data, 0o644, nil,
+					"Created "+display+" ("+plural(countLines(t.in.Content), "line", "lines")+")")
+			},
+		}, nil
+	}
+
+	// An existing file: replace or append.
+	current, _ := fileHash(t.resolved)
+	if err := x.ledger.check(t.resolved, current); err != nil {
+		return preparedCall{}, err
+	}
+	tf, err := loadText(t.resolved, info)
+	if err != nil {
+		return preparedCall{}, err
+	}
+	if tf.hash != current {
+		return preparedCall{}, ErrFileChanged
+	}
+	before := normalizeEOL(tf)
+	after := t.in.Content
+	title, label := "Overwrite file", "Write("+display+")"
+	if t.in.Append {
+		after = before + t.in.Content
+		title, label = "Append to file", "Append("+display+")"
+	}
+	if after == before {
+		return preparedCall{}, ErrNoChange
+	}
+	diff, err := buildDiff(display, before, after)
+	if err != nil {
+		return preparedCall{}, err
+	}
+	data := tf.encode(after)
+	base := tf.hash
+	return preparedCall{
+		preview: Preview{Kind: PreviewWrite, Title: title, Subject: display, Diff: diff, Label: label},
+		run: func(context.Context, func(string)) Result {
+			return x.commitWrite(t.resolved, data, tf.mode, &base, changeSummary(diff))
+		},
+	}, nil
+}
+
+// normalizeEOL returns the text of a CRLF file with LF line endings, so a change written with \n matches.
+func normalizeEOL(tf textFile) string {
+	if tf.eol == eolCRLF {
+		return toLF(tf.text)
+	}
+	return tf.text
+}
+
+func toLF(s string) string {
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+			continue
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
+}
+
+// commitWrite checks that the file did not change since the preview, writes it and records the new content in the
+// ledger. base is nil for a new file.
+func (x *executorImpl) commitWrite(path string, data []byte, mode fs.FileMode, base *[32]byte, summary string) Result {
+	if base != nil {
+		current, ok := fileHash(path)
+		if !ok || current != *base {
+			return errorResult(fmt.Errorf("local: %w (it changed while waiting for approval)", ErrFileChanged))
+		}
+	}
+	if err := writeAtomic(x.writeBase(), filepath.Clean(path), data, mode); err != nil {
+		return errorResult(fmt.Errorf("write %s: %w", x.displayPath(path), err))
+	}
+	x.ledger[path] = readRecord{hash: sha256.Sum256(data)}
+	return okResult(summary+".", summary)
+}

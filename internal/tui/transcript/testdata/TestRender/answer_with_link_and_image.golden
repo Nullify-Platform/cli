@@ -1,0 +1,9 @@
+●   ## Result                                                                 
+                                                                              
+    Three **critical** findings. See ]8;id=1154441733;https://app.nullify.ai/findingsthe dashboard]8;;                            
+    ]8;id=1154441733;https://app.nullify.ai/findingshttps://app.nullify.ai/findings]8;;.                                          
+                                                                              
+    Image: ]8;id=739097682;https://evil.example/pixel.pngchart]8;; → ]8;id=739097682;https://evil.example/pixel.pnghttps://evil.example/pixel.png]8;;                             
+                                                                              
+    • api/users.go:42 SQL injection                                           
+    • api/auth.go:7 hard-coded key                                            

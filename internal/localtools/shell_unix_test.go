@@ -1,0 +1,172 @@
+//go:build !windows
+
+package localtools
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
+)
+
+func TestShell(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		timeout int
+		env     map[string]string
+		want    Result
+	}{
+		{name: "output and exit code zero", timeout: 60000, command: "echo hello", want: okResult("hello\n", "Exit 0 · 1 line")},
+		{name: "non-zero exit is still ok", timeout: 60000, command: "echo oops; exit 3",
+			want: okResult("oops\n[exit code 3]", "Exit 3 · 1 line")},
+		{name: "stderr is merged", timeout: 60000, command: "echo out; echo err >&2", want: okResult("out\nerr\n", "Exit 0 · 2 lines")},
+		{name: "no output", timeout: 60000, command: "true", want: okResult("(no output)", "Exit 0 · 0 lines")},
+		{name: "token is removed and pagers are off", timeout: 60000, command: `echo "[$NULLIFY_TOKEN][$BASH_ENV][$GIT_PAGER][$TERM]"`,
+			env:  map[string]string{"NULLIFY_TOKEN": "secret", "BASH_ENV": "/tmp/x"},
+			want: okResult("[][][cat][dumb]\n", "Exit 0 · 1 line")},
+		{name: "head and tail of large output", timeout: 60000, command: "head -c 100000 /dev/zero | tr '\\0' a",
+			want: okResult(strings.Repeat("a", shellHeadBytes)+"\n[… 73376 bytes omitted …]\n"+strings.Repeat("a", shellTailBytes)+
+				"\n[100000 bytes of output in total.]", "Exit 0 · 3 lines")},
+		{name: "escape sequences and carriage returns are cleaned", timeout: 60000, command: `printf '\033[31mred\033[0m\n10%%\r50%%\r100%%\n\001\n'`,
+			want: okResult("red\n100%\n\\u0001\n", "Exit 0 · 3 lines")},
+		{name: "timeout", command: "sleep 30", timeout: 1000,
+			want: Result{Output: "[The command timed out after 1s and was stopped.]", Outcome: OutcomeError, Summary: "Timed out after 1s"}},
+		{name: "stdin is empty", timeout: 60000, command: "cat", want: okResult("(no output)", "Exit 0 · 0 lines")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer goleak.VerifyNone(t)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			x, _ := newTestExecutor(t, fixture{})
+			input := map[string]any{"command": tt.command, "timeout": tt.timeout}
+
+			got := x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: mustJSON(t, input)}, approveAll(), nil)
+
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestShellTimeoutKillsBackgroundChildren(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	x, env := newTestExecutor(t, fixture{})
+	pidFile := env.path("child.pid")
+	input := mustJSON(t, map[string]any{"command": "sleep 60 & echo $! > " + pidFile + "; wait", "timeout": 1000})
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, approveAll(), nil)
+
+	require.Equal(t, OutcomeError, got.Outcome)
+	require.Eventually(t, func() bool { return !processAlive(t, pidFile) }, 5*time.Second, 50*time.Millisecond)
+}
+
+func TestShellBackgroundJobIsStoppedAfterExit(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	x, env := newTestExecutor(t, fixture{})
+	pidFile := env.path("child.pid")
+	input := mustJSON(t, map[string]any{"command": "sleep 60 >/dev/null 2>&1 & echo $! > " + pidFile})
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, approveAll(), nil)
+
+	require.Equal(t, okResult("(no output)", "Exit 0 · 0 lines"), got)
+	require.Eventually(t, func() bool { return !processAlive(t, pidFile) }, 5*time.Second, 50*time.Millisecond)
+}
+
+func processAlive(t *testing.T, pidFile string) bool {
+	t.Helper()
+	data, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	return syscall.Kill(pid, 0) == nil
+}
+
+func TestShellInterrupted(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	x, _ := newTestExecutor(t, fixture{})
+	ctx, cancel := context.WithCancel(context.Background())
+	var lines []string
+	progress := func(line string) {
+		lines = append(lines, line)
+		cancel()
+	}
+	input := mustJSON(t, map[string]any{"command": "echo started; sleep 30"})
+
+	got := x.Handle(ctx, Call{ID: "c", Name: "shell", Input: input}, approveAll(), progress)
+
+	require.Equal(t, Result{Output: "started\n[Interrupted by the user.]", Outcome: OutcomeError, Summary: "Interrupted"}, got)
+	require.Equal(t, []string{"started"}, lines)
+}
+
+func TestShellTimeoutFollowsTheDeadline(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{})
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+	input := mustJSON(t, map[string]any{"command": "sleep 30", "timeout": 600000})
+
+	got := x.Handle(ctx, Call{ID: "c", Name: "shell", Input: input}, approveAll(), nil)
+
+	require.Equal(t, OutcomeError, got.Outcome)
+	require.True(t, strings.HasPrefix(got.Summary, "Timed out after "), got.Summary)
+	require.NoError(t, ctx.Err())
+}
+
+func TestShellPreviewShowsHiddenCharacters(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{})
+	asker := &scriptedAsker{}
+	input := mustJSON(t, map[string]any{"command": "echo safe\u202e; rm -rf x\u200b\nls", "description": "List \x1b[2Jfiles"})
+
+	x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, asker, nil)
+
+	require.Equal(t, Preview{
+		Kind:        PreviewShell,
+		Title:       "Bash command",
+		Subject:     "echo safe\\u202e; rm -rf x\\u200b\nls",
+		Description: "List \\x1b[2Jfiles",
+		Label:       "Bash(echo safe\\u202e; rm -rf x\\u200b\\nls)",
+	}, asker.prompts[0].Preview)
+}
+
+func TestRunUserCommand(t *testing.T) {
+	tests := []struct {
+		name      string
+		untrusted bool
+		want      Result
+	}{
+		{name: "trusted folder runs without approval", want: okResult("hi\n", "Exit 0 · 1 line")},
+		{name: "untrusted folder", untrusted: true,
+			want: deniedResult("This folder is not trusted, so commands cannot run here.", "Not trusted")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, _ := newTestExecutor(t, fixture{untrusted: tt.untrusted})
+
+			got := x.RunUserCommand(context.Background(), "echo hi")
+
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestShellOutputIsBounded(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{})
+	input := mustJSON(t, map[string]any{"command": "seq 1 200000"})
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, approveAll(), nil)
+
+	require.LessOrEqual(t, len(got.Output), maxOutputBytes)
+	require.True(t, strings.HasSuffix(got.Output, fmt.Sprintf("[%d bytes of output in total.]", 1288895)), got.Output[len(got.Output)-80:])
+}
+
+func approveAll() *scriptedAsker {
+	return &scriptedAsker{answer: Answer{Allow: true}}
+}

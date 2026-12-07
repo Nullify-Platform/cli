@@ -1,0 +1,9 @@
+▌ SQL injection in api/users.go [critical]
+  Repository: acme/payments
+  Exposed: yes
+  User input reaches a raw query.
+  Open → https://app.nullify.ai/f/1
+  Bad → (link removed)
+  Reply with:
+  1. Fix it
+  2. Open a ticket

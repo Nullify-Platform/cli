@@ -1,0 +1,602 @@
+package permissions
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+var (
+	errNotOneCommand = errors.New("a command rule must be one simple command")
+	errDynamicRule   = errors.New("a command rule can hold only literal words")
+)
+
+// maxInnerScriptDepth bounds how deep sh -c and eval scripts are parsed for deny and ask rules.
+const maxInnerScriptDepth = 3
+
+// shellCall is one simple command found in a shell program.
+type shellCall struct {
+	words  []string // unquoted values; the source text for a word that is not literal
+	simple bool     // every word is a plain literal and the call has no assignments
+}
+
+// shellAnalysis is what the engine needs to know about a shell program.
+type shellAnalysis struct {
+	parsed   bool
+	simple   bool        // the whole program is only literal commands joined by &&, || or |
+	segments []shellCall // the commands that must each be allowed
+	calls    []shellCall // every command anywhere, inner sh -c scripts included, for deny and ask rules
+	lines    [][]string  // the raw words of each line when the program does not parse
+	pathArgs []string    // literal words and redirect targets that may name a path
+}
+
+func newShellParser() *syntax.Parser {
+	return syntax.NewParser(syntax.Variant(syntax.LangBash))
+}
+
+// analyzeShell parses a command and collects its calls. A program that does not parse is not simple.
+func analyzeShell(command string) shellAnalysis {
+	f, err := newShellParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		a := shellAnalysis{}
+		for _, line := range strings.Split(command, "\n") {
+			if fields := strings.Fields(line); len(fields) > 0 {
+				a.lines = append(a.lines, fields)
+			}
+		}
+		return a
+	}
+	a := shellAnalysis{parsed: true, simple: len(f.Stmts) > 0}
+	for _, s := range f.Stmts {
+		if !simpleStmt(s) {
+			a.simple = false
+		}
+	}
+	a.collect(f, 0)
+	if a.simple {
+		a.segments = a.calls
+	}
+	return a
+}
+
+// collect adds every call in node to a.calls, and parses literal sh -c and eval scripts.
+func (a *shellAnalysis) collect(node syntax.Node, depth int) {
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				return true
+			}
+			call := newShellCall(n)
+			a.calls = append(a.calls, call)
+			a.pathArgs = append(a.pathArgs, call.words...)
+			if depth < maxInnerScriptDepth {
+				for _, script := range innerScripts(call.words) {
+					if inner, err := newShellParser().Parse(strings.NewReader(script), ""); err == nil {
+						a.collect(inner, depth+1)
+					}
+				}
+			}
+		case *syntax.Redirect:
+			if n.Word != nil {
+				v, _, _ := wordValue(n.Word)
+				a.pathArgs = append(a.pathArgs, v)
+			}
+		}
+		return true
+	})
+}
+
+func newShellCall(c *syntax.CallExpr) shellCall {
+	call := shellCall{simple: len(c.Assigns) == 0}
+	for _, w := range c.Args {
+		v, _, simple := wordValue(w)
+		call.words = append(call.words, v)
+		if !simple {
+			call.simple = false
+		}
+	}
+	return call
+}
+
+// innerScripts returns the literal scripts that a call runs through a shell -c option or eval.
+func innerScripts(words []string) []string {
+	name := path.Base(words[0])
+	if name == "eval" {
+		return []string{strings.Join(words[1:], " ")}
+	}
+	if !shellNames[name] {
+		return nil
+	}
+	for i := 1; i < len(words)-1; i++ {
+		w := words[i]
+		if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c") {
+			return []string{words[i+1]}
+		}
+	}
+	return nil
+}
+
+var shellNames = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "pwsh": true,
+	"powershell": true, "cmd": true,
+}
+
+// simpleStmt reports whether a statement is only literal calls joined by &&, || or |, with no background jobs and
+// only harmless redirects.
+func simpleStmt(s *syntax.Stmt) bool {
+	if s == nil || s.Background || s.Coprocess || s.Disown {
+		return false
+	}
+	for _, r := range s.Redirs {
+		if !harmlessRedirect(r) {
+			return false
+		}
+	}
+	switch c := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		return len(c.Assigns) == 0 && len(c.Args) > 0 && newShellCall(c).simple
+	case *syntax.BinaryCmd:
+		if c.Op != syntax.AndStmt && c.Op != syntax.OrStmt && c.Op != syntax.Pipe {
+			return false
+		}
+		return simpleStmt(c.X) && simpleStmt(c.Y)
+	default:
+		return false
+	}
+}
+
+// harmlessRedirect allows output to /dev/null and file descriptor duplicates such as 2>&1.
+func harmlessRedirect(r *syntax.Redirect) bool {
+	if r.N != nil && !isDigits(r.N.Value) {
+		return false
+	}
+	if r.Word == nil || r.Hdoc != nil {
+		return false
+	}
+	target, _, simple := wordValue(r.Word)
+	if !simple {
+		return false
+	}
+	switch r.Op {
+	case syntax.RdrOut, syntax.AppOut:
+		return target == "/dev/null"
+	case syntax.DplOut, syntax.DplIn:
+		return isDigits(target) || target == "-"
+	default:
+		return false
+	}
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// wordValue returns the unquoted value of a word. literal is false when the word holds an expansion; then the
+// value is the source text. simple is true only for a literal word with no unquoted tilde, brace, glob or escape.
+func wordValue(w *syntax.Word) (value string, literal, simple bool) {
+	var b strings.Builder
+	literal, simple = true, true
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(p.Value, "~{}*?[\\$") {
+				simple = false
+			}
+			b.WriteString(unescapeLit(p.Value))
+		case *syntax.SglQuoted:
+			if p.Dollar {
+				literal, simple = false, false
+			}
+			b.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			if p.Dollar {
+				literal, simple = false, false
+			}
+			for _, inner := range p.Parts {
+				lit, ok := inner.(*syntax.Lit)
+				if !ok {
+					literal, simple = false, false
+					continue
+				}
+				if strings.Contains(lit.Value, `\`) {
+					simple = false
+				}
+				b.WriteString(lit.Value)
+			}
+		default:
+			literal, simple = false, false
+		}
+	}
+	if !literal {
+		return printNode(w), false, false
+	}
+	return b.String(), true, simple
+}
+
+// unescapeLit removes the backslashes of an unquoted literal.
+func unescapeLit(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	escaped := false
+	for _, r := range s {
+		if r == '\\' && !escaped {
+			escaped = true
+			continue
+		}
+		escaped = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func printNode(n syntax.Node) string {
+	var buf bytes.Buffer
+	if err := syntax.NewPrinter().Print(&buf, n); err != nil {
+		return ""
+	}
+	return buf.String()
+}
+
+// opaqueCommands run other commands or scripts, so no allow rule can vouch for them.
+var opaqueCommands = map[string]bool{
+	"eval": true, "exec": true, "source": true, ".": true,
+	"sudo": true, "doas": true, "su": true,
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "pwsh": true,
+	"powershell": true, "cmd": true,
+	"xargs": true, "watch": true, "setsid": true, "nohup": true, "time": true, "timeout": true, "nice": true,
+	"stdbuf": true, "command": true, "builtin": true, "ionice": true, "flock": true, "parallel": true,
+}
+
+// findActions are find options that run commands, delete files or write files.
+var findActions = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fls", "-files0-from"}
+
+// isOpaque reports whether a call runs another program in a way that a rule cannot see.
+func isOpaque(words []string) bool {
+	name := path.Base(words[0])
+	if opaqueCommands[name] {
+		return true
+	}
+	switch name {
+	case "env":
+		return len(words) > 1
+	case "find":
+		for _, w := range words[1:] {
+			for _, a := range findActions {
+				if strings.HasPrefix(w, a) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasDeniedFlag reports whether a call uses an option that runs other programs, reads other config or writes
+// files where a rule cannot see it.
+func hasDeniedFlag(words []string) bool {
+	name := path.Base(words[0])
+	for i, w := range words[1:] {
+		if deniedFlag(name, w, i == 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func deniedFlag(name, w string, first bool) bool {
+	long := strings.HasPrefix(w, "--")
+	short := strings.HasPrefix(w, "-") && !long
+	switch name {
+	case "git":
+		if short && (strings.HasPrefix(w, "-c") || strings.HasPrefix(w, "-C") || strings.HasPrefix(w, "-O")) {
+			return true
+		}
+		return hasAnyPrefix(w, "--git-dir", "--work-tree", "--exec-path", "--config-env", "--open-files-in-pager",
+			"--output") || flagIs(w, "--ext-diff", "--textconv", "--no-index")
+	case "go":
+		flag, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
+		return (short || long) && flagIs(flag, "exec", "toolexec", "vettool", "modfile", "overlay")
+	case "rg":
+		return strings.HasPrefix(w, "--pre")
+	case "tar":
+		if short && strings.ContainsAny(w, "IF") {
+			return true
+		}
+		if first && !strings.HasPrefix(w, "-") && strings.ContainsAny(w, "IF") {
+			return true
+		}
+		return hasAnyPrefix(w, "--to-command", "--checkpoint-action", "--use-compress-program", "--info-script",
+			"--new-volume-script")
+	case "sort":
+		return strings.HasPrefix(w, "--compress-program")
+	case "fd", "fdfind":
+		return flagIs(w, "-x", "-X") || strings.HasPrefix(w, "--exec")
+	}
+	return false
+}
+
+func hasAnyPrefix(w string, prefixes ...string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(w, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// flagIs reports whether w is one of names, alone or with an =value.
+func flagIs(w string, names ...string) bool {
+	flag, _, _ := strings.Cut(w, "=")
+	for _, n := range names {
+		if flag == n {
+			return true
+		}
+	}
+	return false
+}
+
+// bashPattern is a compiled Bash rule specifier.
+type bashPattern struct {
+	words []patternWord
+	re    *regexp.Regexp // the whole pattern as one string, for deny and ask rules
+}
+
+// patternWord is one word of a pattern. A lone unquoted * matches any number of words; another word matches one
+// word, with each unquoted * matching any run of characters inside it.
+type patternWord struct {
+	rest   bool
+	pieces []string // literal text between stars; one piece means no star
+}
+
+func compileBashPattern(spec string) (bashPattern, error) {
+	f, err := newShellParser().Parse(strings.NewReader(spec), "")
+	if err != nil {
+		return bashPattern{}, err
+	}
+	if len(f.Stmts) != 1 {
+		return bashPattern{}, errNotOneCommand
+	}
+	s := f.Stmts[0]
+	call, ok := s.Cmd.(*syntax.CallExpr)
+	if !ok || s.Background || s.Negated || len(s.Redirs) > 0 || len(call.Assigns) > 0 || len(call.Args) == 0 {
+		return bashPattern{}, errNotOneCommand
+	}
+
+	var p bashPattern
+	var re strings.Builder
+	re.WriteString("^")
+	for i, w := range call.Args {
+		pw, err := newPatternWord(w)
+		if err != nil {
+			return bashPattern{}, err
+		}
+		p.words = append(p.words, pw)
+		switch {
+		case pw.rest && i == 0:
+			re.WriteString(".*")
+		case pw.rest:
+			re.WriteString("(?: .*)?")
+		default:
+			if i > 0 {
+				re.WriteString(" ")
+			}
+			quoted := make([]string, len(pw.pieces))
+			for j, piece := range pw.pieces {
+				quoted[j] = regexp.QuoteMeta(piece)
+			}
+			re.WriteString(strings.Join(quoted, ".*"))
+		}
+	}
+	re.WriteString("$")
+	p.re, err = regexp.Compile(re.String())
+	if err != nil {
+		return bashPattern{}, err
+	}
+	return p, nil
+}
+
+func newPatternWord(w *syntax.Word) (patternWord, error) {
+	pieces := []string{""}
+	appendText := func(s string) { pieces[len(pieces)-1] += s }
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			escaped := false
+			for _, r := range p.Value {
+				switch {
+				case escaped:
+					appendText(string(r))
+					escaped = false
+				case r == '\\':
+					escaped = true
+				case r == '*':
+					pieces = append(pieces, "")
+				default:
+					appendText(string(r))
+				}
+			}
+		case *syntax.SglQuoted:
+			if p.Dollar {
+				return patternWord{}, errDynamicRule
+			}
+			appendText(p.Value)
+		case *syntax.DblQuoted:
+			for _, inner := range p.Parts {
+				lit, ok := inner.(*syntax.Lit)
+				if !ok || p.Dollar {
+					return patternWord{}, errDynamicRule
+				}
+				appendText(lit.Value)
+			}
+		default:
+			return patternWord{}, fmt.Errorf("%w: %s", errDynamicRule, printNode(w))
+		}
+	}
+	if len(pieces) == 2 && pieces[0] == "" && pieces[1] == "" {
+		return patternWord{rest: true}, nil
+	}
+	return patternWord{pieces: pieces}, nil
+}
+
+// matchString matches the pattern against a call written as one string, as deny and ask rules do.
+func (p bashPattern) matchString(s string) bool {
+	return p.re.MatchString(s)
+}
+
+// matchWords matches the pattern word by word, as allow rules do. It returns the indexes of the words that a star
+// matched.
+func (p bashPattern) matchWords(words []string) ([]int, bool) {
+	return matchFrom(p.words, words, 0, nil)
+}
+
+func matchFrom(pattern []patternWord, words []string, offset int, wild []int) ([]int, bool) {
+	if len(pattern) == 0 {
+		return wild, len(words) == 0
+	}
+	pw := pattern[0]
+	if pw.rest {
+		for k := 0; k <= len(words); k++ {
+			w := append(append([]int(nil), wild...), indexRange(offset, k)...)
+			if got, ok := matchFrom(pattern[1:], words[k:], offset+k, w); ok {
+				return got, true
+			}
+		}
+		return nil, false
+	}
+	if len(words) == 0 || !pw.matchWord(words[0]) {
+		return nil, false
+	}
+	if len(pw.pieces) > 1 {
+		wild = append(append([]int(nil), wild...), offset)
+	}
+	return matchFrom(pattern[1:], words[1:], offset+1, wild)
+}
+
+func indexRange(offset, n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = offset + i
+	}
+	return out
+}
+
+func (pw patternWord) matchWord(w string) bool {
+	if len(pw.pieces) == 1 {
+		return w == pw.pieces[0]
+	}
+	first, last := pw.pieces[0], pw.pieces[len(pw.pieces)-1]
+	if !strings.HasPrefix(w, first) || len(w) < len(first)+len(last) || !strings.HasSuffix(w, last) {
+		return false
+	}
+	middle := w[len(first) : len(w)-len(last)]
+	for _, piece := range pw.pieces[1 : len(pw.pieces)-1] {
+		i := strings.Index(middle, piece)
+		if i < 0 {
+			return false
+		}
+		middle = middle[i+len(piece):]
+	}
+	return true
+}
+
+// wrapperCommands run the command that follows them. Deny and ask rules also match the command without them.
+var wrapperCommands = map[string]bool{
+	"timeout": true, "time": true, "nice": true, "nohup": true, "stdbuf": true, "command": true, "builtin": true,
+	"env": true, "sudo": true, "doas": true, "exec": true, "xargs": true, "setsid": true, "ionice": true,
+	"noglob": true, "watch": true,
+}
+
+// denyForms returns the strings that deny and ask rules match for a call: the call as written, with the program
+// name as a base name, and with each leading wrapper removed.
+func denyForms(words []string) []string {
+	var forms []string
+	for len(words) > 0 {
+		forms = append(forms, strings.Join(words, " "))
+		if base := path.Base(words[0]); base != words[0] {
+			forms = append(forms, strings.Join(append([]string{base}, words[1:]...), " "))
+		}
+		name := path.Base(words[0])
+		if !wrapperCommands[name] {
+			break
+		}
+		words = words[1:]
+		for len(words) > 0 && (strings.HasPrefix(words[0], "-") || strings.Contains(words[0], "=") ||
+			(name == "timeout" || name == "nice") && isDurationOrNumber(words[0])) {
+			words = words[1:]
+		}
+	}
+	return forms
+}
+
+func isDurationOrNumber(s string) bool {
+	s = strings.TrimRight(s, "smhd")
+	return isDigits(strings.Replace(s, ".", "", 1))
+}
+
+// quoteWord writes a word so that a rule parses back to the same word, with no wildcard.
+func quoteWord(w string) string {
+	if w != "" && !strings.ContainsAny(w, ";\"'()$|&><`\\ \t\r\n#{}~*?[]") {
+		return w
+	}
+	q, err := syntax.Quote(w, syntax.LangBash)
+	if err != nil {
+		return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+	}
+	return q
+}
+
+// exactSpec returns a rule specifier that matches exactly the given words.
+func exactSpec(words []string) string {
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = quoteWord(w)
+	}
+	return strings.Join(quoted, " ")
+}
+
+// curatedWildcard returns the wildcard rule offered for a call, if there is one, and whether that rule lets
+// commands run code from the folder.
+func curatedWildcard(words []string) (string, bool, bool) {
+	if len(words) < 2 {
+		return "", false, false
+	}
+	switch words[0] {
+	case "git":
+		switch words[1] {
+		case "status", "diff", "log", "show", "branch", "blame", "rev-parse", "ls-files":
+			return "git " + words[1] + " *", false, true
+		}
+	case "go":
+		switch words[1] {
+		case "test", "build", "vet":
+			return "go " + words[1] + " *", true, true
+		}
+	case "npm", "pnpm", "yarn":
+		if words[1] == "test" {
+			return words[0] + " test *", true, true
+		}
+	}
+	return "", false, false
+}
+
+// gitWildcards stay active after an edit was accepted automatically, because they cannot run code from the folder.
+var gitWildcards = map[string]bool{
+	"git status *": true, "git diff *": true, "git log *": true, "git show *": true, "git branch *": true,
+	"git blame *": true, "git rev-parse *": true, "git ls-files *": true,
+}

@@ -1,0 +1,396 @@
+package transcript
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"charm.land/glamour/v2"
+	glamouransi "charm.land/glamour/v2/ansi"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/nullify-platform/cli/internal/chat"
+)
+
+// Item is one finished transcript entry.
+type Item interface {
+	isItem()
+}
+
+// UserItem is a message the user sent.
+type UserItem struct {
+	Text string
+}
+
+// AnswerItem is the final reply of a turn, in markdown.
+type AnswerItem struct {
+	Markdown string
+}
+
+// ToolItem is a finished tool call, sub-task or local tool call.
+type ToolItem struct {
+	Name    string
+	Summary string
+	Failed  bool
+	Nested  bool
+	Detail  []DetailLine
+}
+
+// DetailKind is the kind of one detail line.
+type DetailKind int
+
+const (
+	DetailText DetailKind = iota
+	DetailContext
+	DetailAdd
+	DetailDel
+)
+
+// DetailLine is one line under a tool item, such as a diff line or a line of command output.
+type DetailLine struct {
+	Kind DetailKind
+	Line int
+	Text string
+}
+
+// CardsItem holds the answer cards of a reply.
+type CardsItem struct {
+	Cards []chat.AnswerCard
+}
+
+// ResultCardsItem holds the result cards of a reply.
+type ResultCardsItem struct {
+	Cards []chat.ResultCard
+}
+
+// NoticeKind selects how a notice looks.
+type NoticeKind int
+
+const (
+	NoticeDim NoticeKind = iota
+	NoticeError
+	NoticeSuccess
+)
+
+// NoticeItem is a one-line notice.
+type NoticeItem struct {
+	Kind NoticeKind
+	Text string
+}
+
+// DoneItem closes a finished turn.
+type DoneItem struct {
+	Verb    string
+	Elapsed time.Duration
+	At      time.Time
+}
+
+func (UserItem) isItem()        {}
+func (AnswerItem) isItem()      {}
+func (ToolItem) isItem()        {}
+func (CardsItem) isItem()       {}
+func (ResultCardsItem) isItem() {}
+func (NoticeItem) isItem()      {}
+func (DoneItem) isItem()        {}
+
+// Theme holds the styles of the chat.
+type Theme struct {
+	Color   bool
+	Accent  lipgloss.Style
+	Muted   lipgloss.Style
+	Error   lipgloss.Style
+	Success lipgloss.Style
+	Bold    lipgloss.Style
+	Add     lipgloss.Style
+	Del     lipgloss.Style
+}
+
+// NewTheme returns the chat styles. Without colour every style is plain. The colours are ANSI palette entries, so
+// the terminal's own theme applies.
+func NewTheme(color bool) Theme {
+	if !color {
+		plain := lipgloss.NewStyle()
+		return Theme{Accent: plain, Muted: plain, Error: plain, Success: plain, Bold: plain, Add: plain, Del: plain}
+	}
+	return Theme{
+		Color:   true,
+		Accent:  lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(3)),
+		Muted:   lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(8)),
+		Error:   lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(1)),
+		Success: lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(2)),
+		Bold:    lipgloss.NewStyle().Bold(true),
+		Add:     lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(2)),
+		Del:     lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(1)),
+	}
+}
+
+// Renderer renders items at a terminal width.
+type Renderer struct {
+	Theme   Theme
+	Verbose bool
+
+	mu       sync.Mutex
+	markdown map[int]*glamour.TermRenderer
+}
+
+const (
+	maxDetailLines  = 6
+	maxCardFacts    = 6
+	maxCardBodyRows = 3
+)
+
+// Render returns item as terminal text for width columns. Every server string is made safe first.
+func (r *Renderer) Render(item Item, width int) string {
+	width = max(width, 20)
+
+	switch it := item.(type) {
+	case UserItem:
+		return r.Theme.Accent.Render("❯ ") + indentRest(ansi.Wrap(chat.SafeText(it.Text), width-2, " "), "  ")
+	case AnswerItem:
+		return r.Theme.Accent.Render("● ") + indentRest(r.markdownText(chat.SafeText(it.Markdown), width-2), "  ")
+	case ToolItem:
+		return r.tool(it, width)
+	case CardsItem:
+		return r.cards(it.Cards, width)
+	case ResultCardsItem:
+		return r.resultCards(it.Cards, width)
+	case NoticeItem:
+		return r.notice(it, width)
+	case DoneItem:
+		return r.Theme.Muted.Render(fmt.Sprintf("✻ %s for %s · done %s", it.Verb, FormatElapsed(it.Elapsed), it.At.Format("15:04")))
+	default:
+		return ""
+	}
+}
+
+// FormatElapsed returns d as 12s, 3m 4s or 1h 2m.
+func FormatElapsed(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+}
+
+func (r *Renderer) tool(it ToolItem, width int) string {
+	prefix := ""
+	if it.Nested {
+		prefix = "  "
+	}
+
+	var b strings.Builder
+	bullet := r.Theme.Success.Render("● ")
+	if it.Failed {
+		bullet = r.Theme.Error.Render("● ")
+	}
+	b.WriteString(prefix + bullet + r.Theme.Bold.Render(ansi.Truncate(chat.SafeLine(it.Name), width-len(prefix)-2, "…")))
+
+	if it.Summary != "" {
+		summary := ansi.Truncate(chat.SafeLine(it.Summary), width-len(prefix)-4, "…")
+		if it.Failed {
+			summary = r.Theme.Error.Render(summary)
+		}
+		b.WriteString("\n" + prefix + r.Theme.Muted.Render("  ⎿ ") + summary)
+	}
+
+	detail := it.Detail
+	hidden := 0
+	if !r.Verbose && len(detail) > maxDetailLines {
+		hidden = len(detail) - maxDetailLines
+		detail = detail[:maxDetailLines]
+	}
+	for _, line := range detail {
+		b.WriteString("\n" + prefix + "    " + r.DetailLine(line, width-len(prefix)-4))
+	}
+	if hidden > 0 {
+		b.WriteString("\n" + prefix + r.Theme.Muted.Render(fmt.Sprintf("    … %d more lines (ctrl+o to show all for later items)", hidden)))
+	}
+	return b.String()
+}
+
+// DetailLine renders one detail line, such as a diff line, for width columns.
+func (r *Renderer) DetailLine(line DetailLine, width int) string {
+	text := strings.NewReplacer("\t", "    ", "\n", " ", "\r", " ").Replace(chat.SafeText(line.Text))
+	number := ""
+	if line.Line > 0 {
+		number = fmt.Sprintf("%4d ", line.Line)
+	}
+	switch line.Kind {
+	case DetailAdd:
+		return r.Theme.Add.Render(ansi.Truncate(number+"+ "+text, width, "…"))
+	case DetailDel:
+		return r.Theme.Del.Render(ansi.Truncate(number+"- "+text, width, "…"))
+	case DetailContext:
+		return r.Theme.Muted.Render(ansi.Truncate(number+"  "+text, width, "…"))
+	default:
+		return r.Theme.Muted.Render(ansi.Truncate(text, width, "…"))
+	}
+}
+
+func (r *Renderer) notice(it NoticeItem, width int) string {
+	text := ansi.Wrap(chat.SafeText(it.Text), width-2, " ")
+	switch it.Kind {
+	case NoticeError:
+		return r.Theme.Error.Render("✗ " + indentRest(text, "  "))
+	case NoticeSuccess:
+		return r.Theme.Success.Render("✓ ") + indentRest(text, "  ")
+	default:
+		return r.Theme.Muted.Render(text)
+	}
+}
+
+func (r *Renderer) cards(cards []chat.AnswerCard, width int) string {
+	var blocks []string
+	for _, card := range cards {
+		var b strings.Builder
+		headline := chat.SafeLine(card.Headline)
+		if card.Severity != "" {
+			headline += " " + r.Theme.Muted.Render("["+chat.SafeLine(card.Severity)+"]")
+		}
+		b.WriteString(r.Theme.Accent.Render("▌ ") + r.Theme.Bold.Render(headline))
+
+		for i, fact := range card.Facts {
+			if i == maxCardFacts {
+				break
+			}
+			b.WriteString("\n  " + r.Theme.Muted.Render(chat.SafeLine(fact.Label)+": ") + ansi.Truncate(chat.SafeLine(fact.Value), width-4, "…"))
+		}
+		for _, text := range []string{card.Callout, card.Body} {
+			body := strings.Split(ansi.Wrap(chat.SafeText(text), width-2, " "), "\n")
+			for i, row := range body {
+				if row == "" || i == maxCardBodyRows {
+					continue
+				}
+				b.WriteString("\n  " + row)
+			}
+		}
+		for _, action := range card.Actions {
+			b.WriteString("\n  " + chat.SafeLine(action.Label) + r.Theme.Muted.Render(" → ") + safeURL(action.URL))
+		}
+		if len(card.Options) > 0 {
+			prompt := chat.SafeLine(card.OptionsPrompt)
+			if prompt == "" {
+				prompt = "Reply with:"
+			}
+			b.WriteString("\n  " + r.Theme.Muted.Render(prompt))
+			for i, option := range card.Options {
+				fmt.Fprintf(&b, "\n  %d. %s", i+1, chat.SafeLine(option))
+			}
+		}
+		blocks = append(blocks, b.String())
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func (r *Renderer) resultCards(cards []chat.ResultCard, width int) string {
+	var lines []string
+	for _, card := range cards {
+		var data map[string]any
+		_ = json.Unmarshal(card.Data, &data)
+
+		parts := []string{resultTitle(card.Type)}
+		for _, key := range []string{"ticketKey", "title", "repo", "findingId"} {
+			if value, ok := data[key].(string); ok && value != "" {
+				parts = append(parts, chat.SafeLine(value))
+				break
+			}
+		}
+		if link, ok := data["url"].(string); ok && link != "" {
+			parts = append(parts, safeURL(link))
+		}
+		lines = append(lines, r.Theme.Success.Render("✓ ")+ansi.Truncate(strings.Join(parts, " · "), width-2, "…"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+var resultTitles = map[string]string{
+	"campaignCreated":         "Campaign created",
+	"campaignUpdated":         "Campaign updated",
+	"ticketCreated":           "Ticket created",
+	"ticketCommented":         "Ticket commented",
+	"ticketClosed":            "Ticket closed",
+	"ticketReassigned":        "Ticket reassigned",
+	"prAutofixBatch":          "Fix pull requests opened",
+	"prCommented":             "Pull request commented",
+	"prClosed":                "Pull request closed",
+	"prReassigned":            "Pull request reassigned",
+	"findingAllowlisted":      "Finding allowlisted",
+	"findingUnallowlisted":    "Finding no longer allowlisted",
+	"autofixTriggered":        "Fix started",
+	"findingEscalated":        "Finding escalated",
+	"messageSent":             "Message sent",
+	"configUpdated":           "Settings updated",
+	"groundRulesUpdated":      "Ground rules updated",
+	"userMappingConfirmed":    "User mapping confirmed",
+	"actionItemStatusChanged": "Action item updated",
+	"teamProposed":            "Team proposed",
+	"findingReference":        "Finding",
+	"pentestReference":        "Pentest",
+	"actionItemReference":     "Action item",
+}
+
+func resultTitle(cardType string) string {
+	if title, ok := resultTitles[cardType]; ok {
+		return title
+	}
+	return chat.SafeLine(cardType)
+}
+
+// safeURL returns the URL as plain text when it is http or https, so the user sees the real target.
+func safeURL(raw string) string {
+	link := chat.SafeLine(raw)
+	if !strings.HasPrefix(link, "https://") && !strings.HasPrefix(link, "http://") {
+		return "(link removed)"
+	}
+	return link
+}
+
+// markdownText renders markdown for width columns. Links show their real URL, and images are never loaded.
+func (r *Renderer) markdownText(markdown string, width int) string {
+	renderer, err := r.markdownRenderer(width)
+	if err != nil {
+		return ansi.Wrap(markdown, width, " ")
+	}
+	out, err := renderer.Render(markdown)
+	if err != nil {
+		return ansi.Wrap(markdown, width, " ")
+	}
+	return strings.Trim(out, "\n")
+}
+
+func (r *Renderer) markdownRenderer(width int) (*glamour.TermRenderer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if tr, ok := r.markdown[width]; ok {
+		return tr, nil
+	}
+	style := "notty"
+	if r.Theme.Color {
+		style = "dark"
+	}
+	tr, err := glamour.NewTermRenderer(
+		glamour.WithStandardStyle(style),
+		glamour.WithWordWrap(width),
+		glamour.WithHyperlinkMode(glamouransi.HyperlinkModeAuto),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if r.markdown == nil {
+		r.markdown = map[int]*glamour.TermRenderer{}
+	}
+	r.markdown[width] = tr
+	return tr, nil
+}
+
+func indentRest(s, indent string) string {
+	return strings.ReplaceAll(s, "\n", "\n"+indent)
+}

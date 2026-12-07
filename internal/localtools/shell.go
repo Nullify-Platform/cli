@@ -1,0 +1,184 @@
+package localtools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/permissions"
+)
+
+type shellTool struct {
+	in      shellInput
+	timeout time.Duration
+}
+
+func (t *shellTool) request(_ *executorImpl, raw json.RawMessage) (permissions.Request, error) {
+	if err := decodeInput(raw, []string{"command"}, &t.in); err != nil {
+		return permissions.Request{}, err
+	}
+	if strings.TrimSpace(t.in.Command) == "" {
+		return permissions.Request{}, fmt.Errorf("%w: command must not be empty", ErrInvalidInput)
+	}
+	if strings.ContainsRune(t.in.Command, 0) {
+		return permissions.Request{}, fmt.Errorf("%w: command must not contain a NUL byte", ErrInvalidInput)
+	}
+	if err := checkSize("command", t.in.Command, maxShellCommand); err != nil {
+		return permissions.Request{}, err
+	}
+	if err := checkSize("description", t.in.Description, maxDescription); err != nil {
+		return permissions.Request{}, err
+	}
+	if err := checkRange("timeout", t.in.Timeout, int(shellMinTimeout/time.Millisecond),
+		int(shellMaxTimeout/time.Millisecond)); err != nil {
+		return permissions.Request{}, err
+	}
+	t.timeout = shellDefaultTimeout
+	if t.in.Timeout != nil {
+		t.timeout = time.Duration(*t.in.Timeout) * time.Millisecond
+	}
+	return permissions.Request{Tool: permissions.ToolBash, Command: t.in.Command}, nil
+}
+
+func (t *shellTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+	oneLine := displaySafe(strings.TrimSpace(t.in.Command), false)
+	return preparedCall{
+		preview: Preview{
+			Kind:        PreviewShell,
+			Title:       "Bash command",
+			Subject:     displaySafe(t.in.Command, true),
+			Description: displaySafe(t.in.Description, false),
+			Label:       "Bash(" + cutRunes(oneLine, labelMaxRunes) + ")",
+		},
+		run: func(ctx context.Context, progress func(string)) Result {
+			return x.runShell(ctx, t.in.Command, t.timeout, progress)
+		},
+	}, nil
+}
+
+func (x *executorImpl) runUserCommand(ctx context.Context, command string) Result {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if r, ok := checkTimeLeft(ctx); !ok {
+		return r
+	}
+	if err := x.checkTrust(); err != nil {
+		return deniedResult("This folder is not trusted, so commands cannot run here.", "Not trusted")
+	}
+	if !hasShell(x.env.OS) {
+		return errorResult(ErrShellUnsupported)
+	}
+	if strings.TrimSpace(command) == "" {
+		return errorResult(fmt.Errorf("%w: the command is empty", ErrInvalidInput))
+	}
+	r := x.runShell(ctx, command, shellDefaultTimeout, nil)
+	r.Output = boundOutput(r.Output)
+	return r
+}
+
+// runShell runs a command in the working directory and waits for it. The timeout is cut so that the command ends
+// minTimeLeft before the server stops waiting. Every process the command started is stopped when it ends.
+func (x *executorImpl) runShell(ctx context.Context, command string, timeout time.Duration, progress func(string)) Result {
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline)-minTimeLeft)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd, err := shellCommand(runCtx, command)
+	if err != nil {
+		return errorResult(err)
+	}
+	out := &capture{}
+	cmd.Dir = x.env.Cwd
+	cmd.Env = childEnv(os.Environ())
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		return errorResult(fmt.Errorf("start the command: %w", err))
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	waitErr := waitWithProgress(done, out, progress)
+	stopProcessGroup(cmd)
+
+	text, total := out.output()
+	lines := countLines(text)
+	if total > int64(shellHeadBytes+shellTailBytes) {
+		text += fmt.Sprintf("\n[%d bytes of output in total.]", total)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return Result{Output: appendNote(text, "[Interrupted by the user.]"), Outcome: OutcomeError, Summary: "Interrupted"}
+	case runCtx.Err() != nil:
+		note := fmt.Sprintf("[The command timed out after %s and was stopped.]", timeout.Round(time.Second))
+		return Result{Output: appendNote(text, note), Outcome: OutcomeError,
+			Summary: "Timed out after " + timeout.Round(time.Second).String()}
+	}
+	code := 0
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		code = exitErr.ExitCode()
+	} else if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
+		return errorResult(fmt.Errorf("run the command: %w", waitErr))
+	}
+	if code != 0 {
+		text = appendNote(text, fmt.Sprintf("[exit code %d]", code))
+	}
+	if strings.TrimSpace(text) == "" {
+		text = "(no output)"
+	}
+	return okResult(text, fmt.Sprintf("Exit %d · %s", code, plural(lines, "line", "lines")))
+}
+
+// waitWithProgress waits for the command and passes its current output line to progress from this goroutine.
+func waitWithProgress(done <-chan error, out *capture, progress func(string)) error {
+	if progress == nil {
+		return <-done
+	}
+	ticker := time.NewTicker(shellProgressEvery)
+	defer ticker.Stop()
+	last := ""
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ticker.C:
+			if line := out.progressLine(); line != last {
+				last = line
+				progress(line)
+			}
+		}
+	}
+}
+
+func appendNote(text, note string) string {
+	if text == "" {
+		return note
+	}
+	return strings.TrimRight(text, "\n") + "\n" + note
+}
+
+// childEnv removes the Nullify token and variables that make a shell run startup files, and turns off pagers and
+// prompts.
+func childEnv(environ []string) []string {
+	drop := map[string]bool{
+		"NULLIFY_TOKEN": true, "CDPATH": true, "BASH_ENV": true, "ENV": true, "PROMPT_COMMAND": true,
+		"GIT_PAGER": true, "PAGER": true, "GIT_TERMINAL_PROMPT": true, "TERM": true,
+	}
+	out := make([]string, 0, len(environ)+4)
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if drop[name] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GIT_PAGER=cat", "PAGER=cat", "GIT_TERMINAL_PROMPT=0", "TERM=dumb")
+}
