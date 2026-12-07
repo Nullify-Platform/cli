@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,15 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "a panel taller than the window ignores enter", prompt: shellPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}, {Code: '1', Text: "1"}}, panel: true},
 		{name: "a panel taller than the window refuses on esc", prompt: shellPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "ctrl+c refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: 'c', Mod: tea.ModCtrl}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "enter works after scrolling to the end of a tall panel", prompt: shellPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "down scrolls a tall panel before it moves between the options", prompt: shellPrompt, step: time.Second,
+			keys: append(slices.Repeat([]tea.KeyPressMsg{{Code: tea.KeyDown}}, 4), tea.KeyPressMsg{Code: tea.KeyEnter}),
+			want: []localtools.Answer{{Allow: true}}},
+		{name: "long feedback keeps enter and backspace working", prompt: editPrompt, step: time.Second,
+			keys: slices.Concat([]tea.KeyPressMsg{{Code: tea.KeyTab}}, slices.Repeat([]tea.KeyPressMsg{{Code: 'x', Text: "x"}}, 1500),
+				[]tea.KeyPressMsg{{Code: tea.KeyBackspace}, {Code: tea.KeyEnter}}),
+			want: []localtools.Answer{{Allow: false, Feedback: strings.Repeat("x", 1499)}}},
 	}
 
 	for _, tt := range tests {
@@ -92,6 +102,93 @@ var wideEditPrompt = localtools.Prompt{
 	Decision: permissions.Decision{Behavior: permissions.Ask},
 }
 
+// emojiEditPrompt asks to add a line of 60 emoji with a variation selector, each one cell for a terminal that counts
+// runes and two cells for a terminal that counts grapheme clusters.
+var emojiEditPrompt = localtools.Prompt{
+	Preview: localtools.Preview{
+		Kind:    localtools.PreviewEdit,
+		Title:   "Update(README.md)",
+		Subject: "README.md",
+		Diff: &localtools.Diff{Path: "README.md", Added: 1, Hunks: []localtools.Hunk{{
+			FromLine: 1, ToLine: 1, Lines: []localtools.DiffLine{{Kind: localtools.DiffAdd, Text: strings.Repeat("\u263a\ufe0f", 60)}},
+		}}},
+	},
+	Decision: permissions.Decision{Behavior: permissions.Ask},
+}
+
+// longestCommand is the widest preview of a command that the shell tool accepts: 2000 bytes of a letter outside
+// ASCII, each shown as an eight-cell mark.
+var longestCommand = localtools.Prompt{
+	Preview: localtools.Preview{
+		Kind:    localtools.PreviewShell,
+		Title:   "Bash command",
+		Subject: strings.Repeat("‹U+00E9›", 1000),
+	},
+	Decision: permissions.Decision{Behavior: permissions.Ask},
+}
+
+func TestLongestCommandCanBeReadAndApprovedIn80By24(t *testing.T) {
+	var ticks time.Duration
+	opts := trusted(permissions.ModeDefault)(t)
+	opts.Now = func() time.Time {
+		ticks += time.Second
+		return viewNow.Add(ticks)
+	}
+	reply := make(chan localtools.Answer, 1)
+	var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = m.Update(askMsg{prompt: longestCommand, reply: reply})
+
+	var seen strings.Builder
+	for range 200 {
+		seen.WriteString(m.View().Content)
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	for _, row := range commandRows(longestCommand.Preview.Subject, 76) {
+		require.Contains(t, seen.String(), row)
+	}
+	require.Equal(t, localtools.Answer{Allow: true}, <-reply)
+	require.Nil(t, m.(model).localPanel)
+}
+
+func TestCommandRows(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+		want    []string
+	}{
+		{name: "a space at a wrap point starts the next row", command: "rm -rf abc ~", want: []string{"  rm -rf abc", "↪  ~"}},
+		{name: "no space at a wrap point", command: "rm -rf abc~", want: []string{"  rm -rf abc", "↪ ~"}},
+		{name: "a newline at a wrap point", command: "rm -rf abc\n~", want: []string{"  rm -rf abc", "  ~"}},
+		{name: "spaces at the end of a line show", command: "ls \\  \nrm x", want: []string{"  ls \\··", "  rm x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, commandRows(tt.command, 12))
+		})
+	}
+}
+
+func TestWrapText(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		width int
+		want  []string
+	}{
+		{name: "each line keeps its own indent", text: "  a\nb", width: 10, want: []string{"  a", "b"}},
+		{name: "a word wider than the row is cut into rows", text: strings.Repeat("\u263a\ufe0f", 3), width: 4,
+			want: []string{"\u263a\ufe0f\u263a\ufe0f", "\u263a\ufe0f"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, wrapText(tt.text, tt.width))
+		})
+	}
+}
+
 func TestApprovalPanelFits(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -136,15 +233,17 @@ func TestServerApprovalKeys(t *testing.T) {
 		name   string
 		action chat.ChatAction
 		height int
-		key    tea.KeyPressMsg
+		keys   []tea.KeyPressMsg
 		panel  bool
 	}{
 		{name: "a number answers a panel that fits", action: chat.ChatAction{ActionID: "a1", DisplayName: "Close finding"}, height: 30,
-			key: tea.KeyPressMsg{Code: '1', Text: "1"}, panel: false},
+			keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, panel: false},
 		{name: "a panel taller than the window ignores a number", action: tallAction, height: 30,
-			key: tea.KeyPressMsg{Code: '1', Text: "1"}, panel: true},
+			keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, panel: true},
+		{name: "a number answers a panel taller than the window after scrolling to its end", action: tallAction, height: 30,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: '1', Text: "1"}}, panel: false},
 		{name: "a panel taller than the window closes on esc", action: tallAction, height: 30,
-			key: tea.KeyPressMsg{Code: tea.KeyEscape}, panel: false},
+			keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, panel: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -158,7 +257,9 @@ func TestServerApprovalKeys(t *testing.T) {
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: tt.height})
 			m, _ = m.Update(approvalsMsg{actions: []chat.ChatAction{tt.action}})
 
-			m, _ = m.Update(tt.key)
+			for _, k := range tt.keys {
+				m, _ = m.Update(k)
+			}
 
 			require.Equal(t, tt.panel, m.(model).serverPanel != nil)
 		})
@@ -179,6 +280,8 @@ func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
 		{name: "server action in 30 columns", width: 30, height: 60, msg: approvalsMsg{actions: []chat.ChatAction{
 			{ActionID: "a1", DisplayName: "Create Jira ticket", Description: "Open SEC ticket " + strings.Repeat("x", 80)},
 		}}},
+		{name: "edit with emoji that a grapheme terminal draws wider", width: 90, height: 40,
+			msg: askMsg{prompt: emojiEditPrompt, reply: make(chan localtools.Answer, 1)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,6 +291,7 @@ func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
 
 			for _, line := range strings.Split(m.View().Content, "\n") {
 				require.LessOrEqual(t, ansi.StringWidthWc(line), tt.width, line)
+				require.LessOrEqual(t, ansi.StringWidth(line), tt.width, line)
 			}
 		})
 	}

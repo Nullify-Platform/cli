@@ -21,10 +21,16 @@ const (
 	maxPatternMatches = 1000
 	// maxPatternEntries is the most folder entries that the expansion of one word reads.
 	maxPatternEntries = 10000
+	// maxLinkScanEntries is the most folder entries that the search for links out of the project reads.
+	maxLinkScanEntries = 200000
 )
 
-// errPatternTooLarge is returned for a word that expands to more paths than the checks examine.
-var errPatternTooLarge = errors.New("the word expands to too many paths")
+var (
+	// errPatternTooLarge is returned for a word that expands to more paths than the checks examine.
+	errPatternTooLarge = errors.New("the word expands to too many paths")
+	// errLinkOut stops the search for links when it finds a link out of the project.
+	errLinkOut = errors.New("a symbolic link leads out of the project")
+)
 
 // evaluateShell decides a shell command. The caller holds e.mu.
 func (e *engineImpl) evaluateShell(command string) Decision {
@@ -64,6 +70,9 @@ func (e *engineImpl) evaluateShell(command string) Decision {
 		last = d
 	}
 	if len(missing) == 0 {
+		if e.walksIntoLinkOut(a.segments, dirs) {
+			return Decision{Behavior: Ask, Reason: reasonLinkOut, Source: SourceNullify}
+		}
 		return last
 	}
 	reason := reasonCommand
@@ -382,4 +391,61 @@ func (e *engineImpl) wordHardDenied(dir, w string) bool {
 		}
 	}
 	return false
+}
+
+// walksIntoLinkOut reports whether a call of the command can read folders recursively while a folder it can read
+// holds a symbolic link out of the project. A program that reads folders can follow such a link without an option
+// that a rule can see.
+func (e *engineImpl) walksIntoLinkOut(segments []shellCall, dirs []string) bool {
+	walks := false
+	for _, seg := range segments {
+		walks = walks || mayWalkFolders(seg.words)
+	}
+	if !walks {
+		return false
+	}
+
+	folders := []string{e.opts.Root}
+	for _, dir := range dirs {
+		if !e.guards.insideRoot(foldString(slashClean(dir), e.fold)) {
+			folders = append(folders, dir)
+		}
+	}
+	entries := 0
+	for _, folder := range folders {
+		err := filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if entries++; entries > maxLinkScanEntries {
+				return errPatternTooLarge
+			}
+			if d.Type()&fs.ModeSymlink != 0 && e.linkOut(p) {
+				return errLinkOut
+			}
+			return nil
+		})
+		if err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// linkOut reports whether the symbolic link at p leads to a credential store, or to a folder outside the project,
+// which can hold a credential store or more links. A broken link leads nowhere.
+func (e *engineImpl) linkOut(p string) bool {
+	target, err := ResolvePath(p)
+	if err != nil {
+		return false
+	}
+	folded := foldString(slashClean(target), e.fold)
+	if e.guards.insideRoot(folded) {
+		return false
+	}
+	if e.guards.hardDenied(folded, false) {
+		return true
+	}
+	info, err := os.Stat(target)
+	return err == nil && info.IsDir()
 }

@@ -115,9 +115,32 @@ func TestView(t *testing.T) {
 			msgs: []tea.Msg{tea.WindowSizeMsg{Width: 90, Height: 40}, askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
 		},
 		{
-			name: "shell approval taller than the window has no options",
+			name: "shell approval taller than the window scrolls",
 			opts: trusted(permissions.ModeDefault),
 			msgs: []tea.Msg{askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		},
+		{
+			name: "shell approval scrolled to its end",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{
+				askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)},
+				tea.KeyPressMsg{Code: tea.KeyPgDown},
+				tea.KeyPressMsg{Code: tea.KeyPgDown},
+			},
+		},
+		{
+			name: "shell approval starts from the top again after a resize",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{
+				askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)},
+				tea.KeyPressMsg{Code: tea.KeyPgDown},
+				tea.WindowSizeMsg{Width: 90, Height: 30},
+			},
+		},
+		{
+			name: "shell approval in a window too short to scroll",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{tea.WindowSizeMsg{Width: 90, Height: 5}, askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
 		},
 		{
 			name: "edit approval with feedback",
@@ -141,7 +164,7 @@ func TestView(t *testing.T) {
 			msgs: []tea.Msg{tea.WindowSizeMsg{Width: 6, Height: 200}, askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
 		},
 		{
-			name: "server approval taller than the window has no options",
+			name: "server approval taller than the window scrolls",
 			opts: chatOnly,
 			msgs: []tea.Msg{approvalsMsg{actions: []chat.ChatAction{tallAction}}},
 		},

@@ -306,7 +306,7 @@ func TestFileSwappedDuringApproval(t *testing.T) {
 
 	got := x.Handle(context.Background(), Call{ID: "c", Name: "edit", Input: json.RawMessage(readEdit)}, asker, nil)
 
-	require.Equal(t, failedRun("local: the file changed after it was read; read it again (it changed while waiting for approval)"), got)
+	require.Equal(t, failed("local: the file changed after it was read; read it again (it changed while waiting for approval)"), got)
 	require.Equal(t, map[string]string{"main.go": "package other\n"}, readFiles(t, env, []string{"main.go"}))
 }
 

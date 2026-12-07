@@ -15,16 +15,19 @@ import (
 
 var spinnerFrames = []string{"·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"}
 
+// minScrollRows is the fewest rows inside the border of an approval panel that scrolls, the scroll note included.
+const minScrollRows = 4
+
 // View draws the live part of the screen: the running turn, a panel or the input, and the footer. An approval panel
-// that the window cannot show in full is drawn short, without its options, so the user never answers a request that
+// that is taller than the window scrolls, and its options work only after the user has scrolled to its end. A panel
+// that the window cannot show even so is drawn short, without its options, so the user never answers a request that
 // the terminal shows only in part.
 func (m model) View() tea.View {
 	if m.quitting {
 		return tea.NewView("")
 	}
 
-	content := m.screen(m.trust != nil || !m.approvalOpen() || m.approvalFits())
-	v := tea.NewView(content)
+	v := tea.NewView(m.screen())
 	v.WindowTitle = "Nullify"
 	if m.state.Title != "" {
 		v.WindowTitle = "Nullify · " + m.state.Title
@@ -32,9 +35,9 @@ func (m model) View() tea.View {
 	return v
 }
 
-// screen returns the text of the live part of the screen. fullPanel draws an approval panel in full. While an
-// approval panel is open, the reply text is left out, so that it does not push the panel off the screen.
-func (m model) screen(fullPanel bool) string {
+// screen returns the text of the live part of the screen. While an approval panel is open, the reply text is left
+// out, so that it does not push the panel off the screen.
+func (m model) screen() string {
 	var sections []string
 	switch {
 	case m.trust != nil:
@@ -46,8 +49,7 @@ func (m model) screen(fullPanel bool) string {
 		}
 		switch {
 		case m.approvalOpen():
-			lines, width := m.approvalBody(fullPanel)
-			sections = append(sections, box(lines, width, m.theme))
+			sections = append(sections, m.approvalView())
 		case m.overlay == overlayHelp:
 			sections = append(sections, m.helpView())
 		case m.overlay == overlayPicker:
@@ -76,26 +78,117 @@ func (m model) approvalBody(full bool) ([]string, int) {
 	return m.choiceBody(m.serverPanel, full)
 }
 
-// approvalFits reports whether the terminal shows the open approval panel in full: the panel and the footer fit in
-// the rows of the window, and no line is wider than the window or than the inside of the panel. Only then can the
-// user answer the panel. Widths are measured as the renderer measures them.
-func (m model) approvalFits() bool {
+// panelLayout is how the open approval panel fits in the window.
+type panelLayout struct {
+	lines  []string // every line inside the border
+	width  int
+	window int  // the lines that show at a time when the panel scrolls; 0 when every line shows
+	maxTop int  // the first line that shows when the panel is scrolled to its end
+	short  bool // the window cannot show the panel, so only its title and a note show
+}
+
+// approvalLayout returns how the open approval panel fits in the rows and columns of the window, with the footer
+// below it. Widths are measured as either method of the renderer can measure them.
+func (m model) approvalLayout() panelLayout {
 	lines, width := m.approvalBody(true)
 	footer := strings.Split(m.footerView(), "\n")
-	if width > m.width || len(lines)+2+len(footer) > m.height {
-		return false
+	l := panelLayout{lines: lines, width: width}
+	if width > m.width || !fitCells(lines, width-4) || !fitCells(footer, m.width) {
+		l.short = true
+		return l
 	}
+	rows := m.height - 2 - len(footer)
+	switch {
+	case len(lines) <= rows:
+	case rows < minScrollRows:
+		l.short = true
+	default:
+		l.window = rows - 1
+		l.maxTop = len(lines) - l.window
+	}
+	return l
+}
+
+// fitCells reports whether no line is wider than width cells.
+func fitCells(lines []string, width int) bool {
 	for _, line := range lines {
-		if ansi.StringWidthWc(line) > width-4 {
-			return false
-		}
-	}
-	for _, line := range footer {
-		if ansi.StringWidthWc(line) > m.width {
+		if transcript.Cells(line) > width {
 			return false
 		}
 	}
 	return true
+}
+
+// panelTop returns the first line that shows of the open approval panel when it scrolls.
+func (m model) panelTop() *int {
+	if m.localPanel != nil {
+		return &m.localPanel.top
+	}
+	return &m.serverPanel.top
+}
+
+// approvalFits reports whether the user can answer the open approval panel: the window shows all of it, or the user
+// has scrolled from its start to its end.
+func (m model) approvalFits() bool {
+	l := m.approvalLayout()
+	return !l.short && min(*m.panelTop(), l.maxTop) == l.maxTop
+}
+
+// scrollPanel scrolls the open approval panel for a scroll key and reports whether key was one. A page keeps one
+// line of the page before it, so no line is skipped. Up and down scroll until the end of the panel shows, and then
+// move between the options. typing is set while the user types text into the panel.
+func (m model) scrollPanel(key string, typing bool) bool {
+	l := m.approvalLayout()
+	if l.short || l.window == 0 {
+		return false
+	}
+	top := m.panelTop()
+	*top = min(*top, l.maxTop)
+	page := max(l.window-1, 1)
+	step := 0
+	switch key {
+	case "pgdown":
+		step = page
+	case "pgup":
+		step = -page
+	case "space":
+		step = page
+	case "down", "j":
+		step = 1
+	case "up", "k":
+		step = -1
+	default:
+		return false
+	}
+	if typing && key != "pgdown" && key != "pgup" {
+		return false
+	}
+	if (step == 1 || step == -1) && *top == l.maxTop {
+		return false
+	}
+	*top = min(max(*top+step, 0), l.maxTop)
+	return true
+}
+
+// approvalView draws the open approval panel. A panel that scrolls shows a window of its lines and a note that says
+// how to scroll.
+func (m model) approvalView() string {
+	l := m.approvalLayout()
+	switch {
+	case l.short:
+		lines, _ := m.approvalBody(false)
+		return box(lines, l.width, m.theme)
+	case l.window == 0:
+		return box(l.lines, l.width, m.theme)
+	}
+	top := min(*m.panelTop(), l.maxTop)
+	note := "↑ PgUp to scroll back"
+	if top < l.maxTop {
+		note = fmt.Sprintf("↓ %d more %s · PgDn or space to read on · the options work at the end", l.maxTop-top,
+			plural(l.maxTop-top, "line"))
+	}
+	shown := append(l.lines[top:top+l.window:top+l.window], m.theme.Muted.Render(note))
+	return box(shown, l.width, m.theme)
 }
 
 // liveView returns the running turn: subtasks, tools, local work, the reply text when withStream is set, and the
@@ -341,7 +434,11 @@ func (m model) localPanelBody(full bool) ([]string, int) {
 			"see it and answer, or press esc to refuse.", inner)...)
 		return body, width
 	}
-	if preview.Subject != "" {
+	switch {
+	case preview.Subject == "":
+	case preview.Kind == localtools.PreviewShell:
+		body = append(body, commandRows(preview.Subject, inner)...)
+	default:
 		body = append(body, wrapText(chat.SafeText(preview.Subject), inner)...)
 	}
 	if preview.Description != "" {
@@ -371,7 +468,9 @@ func (m model) localPanelBody(full bool) ([]string, int) {
 	}
 	body = append(body, "")
 	if p.amending {
-		body = append(body, wrapText(m.theme.Accent.Render("Tell Nullify what to do instead: ")+p.amend+"▏", inner)...)
+		label := "Tell Nullify what to do instead: "
+		typed := transcript.TailCells(chat.SafeLine(p.amend), inner-transcript.Cells(label)-1)
+		body = append(body, m.theme.Accent.Render(label)+typed+"▏")
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to send · esc to go back", inner))...)
 	} else {
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Esc to refuse · Tab to say what to do instead", inner))...)
@@ -465,22 +564,45 @@ func box(lines []string, width int, theme transcript.Theme) string {
 	border := theme.Muted
 	out := []string{border.Render("╭" + strings.Repeat("─", width-2) + "╮")}
 	for _, line := range lines {
-		line = ansi.TruncateWc(line, inner, "…")
-		pad := inner - ansi.StringWidthWc(line)
+		line = transcript.FitCells(line, inner)
+		pad := inner - transcript.Cells(line)
 		out = append(out, border.Render("│")+" "+line+strings.Repeat(" ", max(pad, 0))+" "+border.Render("│"))
 	}
 	out = append(out, border.Render("╰"+strings.Repeat("─", width-2)+"╯"))
 	return strings.Join(out, "\n")
 }
 
-// wrapText wraps text to width cells, measured as the renderer measures them. It keeps the indent of the text on
-// every line.
+// wrapText wraps plain text to width cells, measured as either method of the renderer can measure them. Each line
+// of the text keeps its own indent on the rows it wraps to.
 func wrapText(text string, width int) []string {
-	if text == "" {
-		return []string{""}
+	var rows []string
+	for _, line := range strings.Split(text, "\n") {
+		body := strings.TrimLeft(line, " ")
+		indent := line[:len(line)-len(body)]
+		room := max(width-len(indent), 1)
+		for _, row := range strings.Split(ansi.WrapWc(body, room, " "), "\n") {
+			rows = append(rows, prefixLines(transcript.HardWrapCells(row, room), indent)...)
+		}
 	}
-	body := strings.TrimLeft(text, " ")
-	indent := text[:len(text)-len(body)]
-	lines := strings.Split(ansi.WrapWc(body, max(width-len(indent), 1), " "), "\n")
-	return prefixLines(lines, indent)
+	return rows
+}
+
+// commandRows returns the rows of a shell command in a panel width cells wide. The first row of each line of the
+// command starts with two spaces, and each row that continues a line too long for one row starts with "↪ ". Spaces at
+// the end of a line show as "·". The command holds only printable ASCII, so these marks cannot come from it, and two
+// commands that are not the same never show the same rows.
+func commandRows(command string, width int) []string {
+	var rows []string
+	for _, line := range strings.Split(command, "\n") {
+		text := strings.TrimRight(line, " ")
+		text += strings.Repeat("·", len(line)-len(text))
+		for i, part := range transcript.HardWrapCells(text, max(width-2, 1)) {
+			mark := "  "
+			if i > 0 {
+				mark = "↪ "
+			}
+			rows = append(rows, mark+part)
+		}
+	}
+	return rows
 }

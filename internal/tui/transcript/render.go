@@ -234,25 +234,6 @@ func (r *Renderer) DetailLine(line DetailLine, width int) string {
 	}
 }
 
-// TruncateCells cuts plain text to at most width cells and ends a cut text with "…". Each rune counts by its own
-// width, as a terminal without grapheme support counts it, so the text never takes more cells than that.
-func TruncateCells(text string, width int) string {
-	if ansi.StringWidthWc(text) <= width {
-		return text
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range text {
-		w := ansi.StringWidthWc(string(r))
-		if used+w > width-1 {
-			break
-		}
-		b.WriteRune(r)
-		used += w
-	}
-	return b.String() + "…"
-}
-
 func (r *Renderer) notice(it NoticeItem, width int) string {
 	text := ansi.Wrap(chat.SafeText(it.Text), width-2, " ")
 	switch it.Kind {

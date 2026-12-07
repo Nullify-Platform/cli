@@ -1,9 +1,5 @@
 // Package localtools runs the tools that the Nullify chat calls on the user's computer: read, write, edit, glob,
 // grep and shell. Every call goes through the permissions engine.
-//
-// CONTRACT FILE: the types and signatures below are shared by the local tools lane and the TUI lane. The local tools
-// lane implements the bodies and may add unexported code and new files, but must not change these exported
-// signatures without telling the coordinator.
 package localtools
 
 import (

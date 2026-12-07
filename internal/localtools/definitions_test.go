@@ -54,7 +54,7 @@ var (
 )
 
 func TestDefinitionsFitServerLimits(t *testing.T) {
-	envs := []Env{goldenEnv, {Root: "/a", Cwd: "/a/very/long/working/directory/path/that/users/may/have/on/their/machine/for/a/monorepo/checkout", Home: "/home/u", OS: "darwin", Arch: "arm64"}}
+	envs := []Env{goldenEnv, {Root: "/a", Cwd: "/a/very/long/working/directory/path/that/users/may/have/on/their/machine/for/a/large/checkout", Home: "/home/u", OS: "darwin", Arch: "arm64"}}
 	for _, env := range envs {
 		t.Run(env.OS, func(t *testing.T) {
 			defs := Definitions(env)

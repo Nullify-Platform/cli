@@ -294,24 +294,25 @@ func TestReconnectDoesNotWaitForAClosingConnection(t *testing.T) {
 		}},
 		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
 	)
-	cfg := srv.config(testTokens)
-	cfg.MaxSocketAge = time.Nanosecond
-	sess, err := Open(context.Background(), cfg)
-	require.NoError(t, err)
-	require.NoError(t, sess.Approve(context.Background(), "a1"))
+	sess, err := Open(context.Background(), srv.config(testTokens))
+	require.ErrorIs(t, err, nil)
+	defer sess.Close()
+	require.ErrorIs(t, sess.Approve(context.Background(), "a1"), nil)
 	<-reached
-	sent := make(chan error, 1)
-	go func() { sent <- sess.SendMessage(context.Background(), Message{RequestID: "r1", Text: "hi"}) }()
-	time.Sleep(200 * time.Millisecond)
 
-	start := time.Now()
+	sess.mu.Lock()
+	conn := sess.conn
+	sess.mu.Unlock()
+	closed := make(chan error, 1)
+	go func() { closed <- conn.Close(websocket.StatusNormalClosure, "") }()
+	require.Eventually(t, func() bool {
+		return conn.Write(context.Background(), websocket.MessageText, []byte(`{}`)) != nil
+	}, 5*time.Second, time.Millisecond)
+
 	sess.Reconnect()
-	took := time.Since(start)
-
 	close(release)
-	require.NoError(t, <-sent)
-	sess.Close()
-	require.Less(t, took, time.Second)
+
+	require.ErrorIs(t, <-closed, nil)
 }
 
 func stripErr(ev Event) Event {

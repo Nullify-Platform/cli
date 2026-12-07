@@ -1,9 +1,5 @@
 // Package permissions decides whether a local tool call may run: allow, ask the user, or deny. It owns permission
 // modes, allow/ask/deny rules from settings files and workspace trust.
-//
-// CONTRACT FILE: the types and signatures below are shared by the local tools lane and the TUI lane. The local tools
-// lane implements the bodies and may add unexported code and new files, but must not change these exported
-// signatures without telling the coordinator.
 package permissions
 
 import (

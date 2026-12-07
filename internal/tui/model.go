@@ -254,6 +254,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.localPanel != nil {
+			m.localPanel.top = 0
+		}
+		if m.serverPanel != nil {
+			m.serverPanel.top = 0
+		}
 		m.input.SetWidth(max(msg.Width-4, 10))
 		if !m.welcomed && m.trust == nil {
 			return m.start()

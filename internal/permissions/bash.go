@@ -116,25 +116,43 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 }
 
 // addCd records the folder of a cd or pushd call. It returns false for a change of folder that cannot be known
-// before the command runs, such as cd - or a cd with options.
+// before the command runs, such as cd - or pushd +1. The cd options -L, -P, -e and -@ and the end of options -- do
+// not change the folder.
 func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
-	if name := path.Base(words[0]); name != "cd" && name != "pushd" {
+	name := path.Base(words[0])
+	if name != "cd" && name != "pushd" {
 		return true
 	}
+	i := 1
+	for i < len(words) {
+		if words[i] == "--" {
+			i++
+			break
+		}
+		if name != "cd" || !cdOption(words[i]) {
+			break
+		}
+		i++
+	}
 	switch {
-	case len(words) == 1:
+	case i == len(words):
 		a.cdTargets = append(a.cdTargets, nil)
 		return true
-	case len(words) == 2 && !strings.HasPrefix(words[1], "-") && !strings.HasPrefix(words[1], "+"):
-		a.cdTargets = append(a.cdTargets, args[1])
+	case i == len(words)-1 && !strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "+"):
+		a.cdTargets = append(a.cdTargets, args[i])
 		return true
 	default:
 		return false
 	}
 }
 
+// cdOption reports whether w is a group of the cd options that only change how links in the path are read.
+func cdOption(w string) bool {
+	return len(w) > 1 && strings.HasPrefix(w, "-") && strings.Trim(w[1:], "LPe@") == ""
+}
+
 // hasPattern reports whether a word has a part that the shell can expand to other text: an unquoted glob, brace or
-// tilde, or a parameter.
+// tilde, or a parameter, also inside double quotes.
 func hasPattern(w *syntax.Word) bool {
 	for _, part := range w.Parts {
 		switch p := part.(type) {
@@ -144,6 +162,12 @@ func hasPattern(w *syntax.Word) bool {
 			}
 		case *syntax.ParamExp:
 			return true
+		case *syntax.DblQuoted:
+			for _, inner := range p.Parts {
+				if _, ok := inner.(*syntax.ParamExp); ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -378,22 +402,28 @@ func deniedFlag(name, w string, first bool) bool {
 			return true
 		}
 		return hasAnyPrefix(w, "--git-dir", "--work-tree", "--exec-path", "--config-env", "--open-files-in-pager",
-			"--output") || flagIs(w, "--ext-diff", "--textconv", "--no-index")
+			"--output") || abbreviates(w, "--git-dir", "--work-tree", "--exec-path", "--config-env",
+			"--open-files-in-pager", "--output", "--ext-diff", "--textconv", "--no-index")
 	case "go":
 		flag, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
 		return (short || long) && flagIs(flag, "exec", "toolexec", "vettool", "modfile", "overlay")
 	case "rg":
-		return strings.HasPrefix(w, "--pre") || flagIs(w, "--follow") || (short && strings.Contains(w, "L"))
+		return strings.HasPrefix(w, "--pre") || abbreviates(w, "--pre", "--follow") || (short && strings.Contains(w, "L"))
 	case "grep", "egrep", "fgrep":
-		return flagIs(w, "--dereference-recursive") || (short && strings.Contains(w, "R"))
+		return abbreviates(w, "--dereference-recursive") || (short && strings.Contains(w, "R"))
 	case "find":
 		return flagIs(w, "-L", "-H", "-follow")
-	case "ls", "cp":
-		return strings.HasPrefix(w, "--dereference") || (short && strings.ContainsAny(w, "LH"))
-	case "du":
-		return strings.HasPrefix(w, "--dereference") || (short && strings.ContainsAny(w, "LHD"))
+	case "ls", "cp", "du":
+		letters := "LH"
+		if name == "du" {
+			letters = "LHD"
+		}
+		return strings.HasPrefix(w, "--dereference") || abbreviates(w, "--dereference", "--dereference-args",
+			"--dereference-command-line", "--dereference-command-line-symlink-to-dir") ||
+			(short && strings.ContainsAny(w, letters))
 	case "rsync":
-		return flagIs(w, "--copy-links", "--copy-dirlinks", "--copy-unsafe-links") || (short && strings.ContainsAny(w, "Lk"))
+		return abbreviates(w, "--copy-links", "--copy-dirlinks", "--copy-unsafe-links") ||
+			(short && strings.ContainsAny(w, "Lk"))
 	case "tar":
 		if short && strings.ContainsAny(w, "IFh") {
 			return true
@@ -401,12 +431,13 @@ func deniedFlag(name, w string, first bool) bool {
 		if first && !strings.HasPrefix(w, "-") && strings.ContainsAny(w, "IFh") {
 			return true
 		}
-		return flagIs(w, "--dereference") || hasAnyPrefix(w, "--to-command", "--checkpoint-action",
+		return hasAnyPrefix(w, "--to-command", "--checkpoint-action", "--use-compress-program", "--info-script",
+			"--new-volume-script") || abbreviates(w, "--dereference", "--to-command", "--checkpoint-action",
 			"--use-compress-program", "--info-script", "--new-volume-script")
 	case "sort":
-		return strings.HasPrefix(w, "--compress-program")
+		return strings.HasPrefix(w, "--compress-program") || abbreviates(w, "--compress-program")
 	case "fd", "fdfind":
-		return flagIs(w, "-x", "-X") || strings.HasPrefix(w, "--exec")
+		return flagIs(w, "-x", "-X") || strings.HasPrefix(w, "--exec") || abbreviates(w, "--exec", "--exec-batch")
 	}
 	return false
 }
@@ -414,6 +445,57 @@ func deniedFlag(name, w string, first bool) bool {
 func hasAnyPrefix(w string, prefixes ...string) bool {
 	for _, p := range prefixes {
 		if strings.HasPrefix(w, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// abbreviates reports whether w is a long option that is one of names or the start of one, alone or with an
+// =value. GNU programs accept any start of a long option that names only one option.
+func abbreviates(w string, names ...string) bool {
+	flag, _, _ := strings.Cut(w, "=")
+	if len(flag) < 3 || !strings.HasPrefix(flag, "--") {
+		return false
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, flag) {
+			return true
+		}
+	}
+	return false
+}
+
+// walkingCommands read folders recursively without a recursive option.
+var walkingCommands = map[string]bool{
+	"rg": true, "find": true, "fd": true, "fdfind": true, "tar": true, "bsdtar": true, "du": true, "tree": true,
+	"ag": true, "ack": true, "7z": true, "7za": true, "7zr": true, "cpio": true,
+}
+
+// linkSafeCommands never follow a symbolic link to a folder when they read folders.
+var linkSafeCommands = map[string]bool{"git": true, "go": true}
+
+// mayWalkFolders reports whether a call can read folders recursively, and so follow a symbolic link in them: a
+// program that walks folders by default, a short option group with r, R, L or H, or a long option that starts a
+// recursive or link-following option name.
+func mayWalkFolders(words []string) bool {
+	name := path.Base(words[0])
+	if walkingCommands[name] {
+		return true
+	}
+	if linkSafeCommands[name] {
+		return false
+	}
+	for _, w := range words[1:] {
+		switch {
+		case w == "--":
+			return false
+		case strings.HasPrefix(w, "--"):
+			if abbreviates(w, "--recursive", "--recurse", "--recurse-paths", "--recurse-patterns",
+				"--dereference", "--dereference-recursive", "--follow", "--copy-links", "--copy-dirlinks") {
+				return true
+			}
+		case strings.HasPrefix(w, "-") && strings.ContainsAny(w[1:], "rRLH"):
 			return true
 		}
 	}

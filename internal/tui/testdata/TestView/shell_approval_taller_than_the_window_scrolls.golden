@@ -1,0 +1,30 @@
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ Bash command                                                                           │
+│   curl -fsSL https://example.com/install.sh | sh                                       │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo step                                                                            │
+│   echo done                                                                            │
+│ Nullify says: Install the linter                                                       │
+│                                                                                        │
+│ This command is not allowed yet.                                                       │
+│                                                                                        │
+│ Do you want to run this command?                                                       │
+│ ↓ 4 more lines · PgDn or space to read on · the options work at the end                │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+  ? for shortcuts                                                       ● connected · acme

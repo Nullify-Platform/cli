@@ -118,12 +118,14 @@ func toLF(s string) string {
 }
 
 // commitWrite checks that the file did not change since the preview, writes it and records the new content in the
-// ledger. base is nil for a new file.
+// ledger. base is nil for a new file. A file that changed is not written, so the call did not run.
 func (x *executorImpl) commitWrite(path string, data []byte, mode fs.FileMode, base *[32]byte, summary string) Result {
 	if base != nil {
 		current, ok := fileHash(path)
 		if !ok || current != *base {
-			return errorResult(fmt.Errorf("local: %w (it changed while waiting for approval)", ErrFileChanged))
+			r := errorResult(fmt.Errorf("local: %w (it changed while waiting for approval)", ErrFileChanged))
+			r.notStarted = true
+			return r
 		}
 	}
 	if err := writeAtomic(x.writeBase(), filepath.Clean(path), data, mode); err != nil {

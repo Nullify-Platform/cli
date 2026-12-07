@@ -30,6 +30,7 @@ const (
 	reasonUnparsed      = "This command could not be parsed, so it needs your approval."
 	reasonSuspended     = "Commands ask again after edits were accepted automatically in this turn."
 	reasonCommandDenied = "A word in this command names one of your credential stores or Nullify's own folder."
+	reasonLinkOut       = "This command can read folders that hold a symbolic link to a credential store or to a folder outside the project, so it needs your approval."
 	reasonWindowsPrefix = "The path is not allowed: "
 	reasonDeniedByRule  = "A deny rule blocks this: "
 	reasonAskedByRule   = "An ask rule needs approval for this: "

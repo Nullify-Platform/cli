@@ -145,9 +145,9 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 	return okResult(text, fmt.Sprintf("Exit %d · %s", code, plural(lines, "line", "lines")))
 }
 
-// visibleCommand returns a command for the approval panel. Newlines stay. A tab shows as \t and every other rune
-// outside printable ASCII shows as \u{XXXX}, so that each character on the screen takes one cell and nothing is
-// hidden.
+// visibleCommand returns a command for the approval panel. Newlines stay. A tab shows as ‹tab› and every other rune
+// outside printable ASCII shows as ‹U+XXXX›, so that each character on the screen takes one cell and nothing is
+// hidden. The marks are outside ASCII, so text that the command holds cannot look like them.
 func visibleCommand(command string) string {
 	var b strings.Builder
 	for _, r := range command {
@@ -155,9 +155,9 @@ func visibleCommand(command string) string {
 		case r == '\n' || (r >= 0x20 && r < 0x7f):
 			b.WriteRune(r)
 		case r == '\t':
-			b.WriteString(`\t`)
+			b.WriteString("‹tab›")
 		default:
-			fmt.Fprintf(&b, `\u{%04X}`, r)
+			fmt.Fprintf(&b, "‹U+%04X›", r)
 		}
 	}
 	return b.String()

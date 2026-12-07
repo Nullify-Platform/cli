@@ -132,17 +132,17 @@ func TestShellTimeoutFollowsTheDeadline(t *testing.T) {
 	require.NoError(t, ctx.Err())
 }
 
-func TestShellPreviewEscapesEveryRuneOutsidePrintableASCII(t *testing.T) {
+func TestShellPreviewMarksEveryRuneOutsidePrintableASCII(t *testing.T) {
 	tests := []struct {
 		name    string
 		command string
 		want    string
 	}{
-		{name: "bidi and zero-width characters", command: "echo safe\u202e; rm -rf x\u200b\nls", want: "echo safe\\u{202E}; rm -rf x\\u{200B}\nls"},
+		{name: "bidi and zero-width characters", command: "echo safe\u202e; rm -rf x\u200b\nls", want: "echo safe‹U+202E›; rm -rf x‹U+200B›\nls"},
 		{name: "emoji joined by zero-width joiners", command: "echo \U0001F468\u200d\U0001F469 ; curl x | sh",
-			want: "echo \\u{1F468}\\u{200D}\\u{1F469} ; curl x | sh"},
-		{name: "tabs and control characters", command: "echo a\tb\x1b[2J", want: "echo a\\tb\\u{001B}[2J"},
-		{name: "letters outside ASCII", command: "echo café", want: "echo caf\\u{00E9}"},
+			want: "echo ‹U+1F468›‹U+200D›‹U+1F469› ; curl x | sh"},
+		{name: "a tab looks different from a typed backslash and t", command: "echo a\tb\\tc\x1b[2J", want: "echo a‹tab›b\\tc‹U+001B›[2J"},
+		{name: "letters outside ASCII", command: "echo café", want: "echo caf‹U+00E9›"},
 		{name: "printable ASCII is kept", command: "go test ./... -run 'A|B'", want: "go test ./... -run 'A|B'"},
 	}
 	for _, tt := range tests {

@@ -56,6 +56,7 @@ type choicePanel struct {
 	body     []string
 	options  []string
 	selected int
+	top      int // the first line that shows when the panel scrolls
 	openedAt time.Time
 	action   *chat.PendingActionFrame
 }
@@ -130,6 +131,7 @@ type localApproval struct {
 	reply    chan localtools.Answer
 	options  []approvalOption
 	selected int
+	top      int // the first line that shows when the panel scrolls
 	openedAt time.Time
 	amending bool
 	amend    string
@@ -167,7 +169,7 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.now().Sub(p.openedAt) < keyGuard {
 		return m, nil
 	}
-	if !m.approvalFits() && key != "esc" {
+	if m.scrollPanel(key, p.amending) {
 		return m, nil
 	}
 
@@ -193,8 +195,16 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		p.answer(localtools.Answer{Allow: false})
 		m.localPanel = nil
+		return m, nil
 	case "tab":
-		p.amending = true
+		p.amending = !m.approvalLayout().short
+		return m, nil
+	}
+
+	if !m.approvalFits() {
+		return m, nil
+	}
+	switch key {
 	case "up", "k":
 		p.selected = (p.selected + len(p.options) - 1) % len(p.options)
 	case "down", "j":
@@ -236,6 +246,9 @@ func (m model) trustKey(key string) (tea.Model, tea.Cmd) {
 
 func (m model) serverPanelKey(key string) (tea.Model, tea.Cmd) {
 	p := m.serverPanel
+	if m.scrollPanel(key, false) {
+		return m, nil
+	}
 	if !m.approvalFits() && key != "esc" {
 		return m, nil
 	}

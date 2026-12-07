@@ -12,6 +12,13 @@ var credentialLinks = fixture{
 	symlinks: map[string]string{"key": "{home}/.ssh/id_rsa", "sub/key2": "{home}/.ssh/id_rsa"},
 }
 
+// linksOut returns a project with a link to an SSH key and the user allow rule rule.
+func linksOut(rule string) fixture {
+	f := credentialLinks
+	f.user = map[string][]string{"allow": {rule}}
+	return f
+}
+
 func TestShellDecisions(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -238,6 +245,28 @@ func TestShellDecisions(t *testing.T) {
 		{name: "rsync -k", fixture: fixture{user: map[string][]string{"allow": {"Bash(rsync *)"}}}, command: "rsync -ak a b", want: Ask},
 		{name: "options that do not follow links stay allowed", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}},
 			command: "grep -rn BEGIN .", want: Allow, wantRule: "Bash(grep *)"},
+		{name: "an abbreviated option that follows links asks", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}},
+			command: "grep --deref BEGIN .", want: Ask},
+		{name: "a longer abbreviation of an option that follows links asks", fixture: fixture{user: map[string][]string{"allow": {"Bash(grep *)"}}},
+			command: "grep --dereference-rec BEGIN .", want: Ask},
+		{name: "tar with an abbreviated dereference option asks", fixture: fixture{user: map[string][]string{"allow": {"Bash(tar *)"}}},
+			command: "tar --deref -cf a.tar .", want: Ask},
+		{name: "cp with an abbreviated dereference option asks", fixture: fixture{user: map[string][]string{"allow": {"Bash(cp *)"}}},
+			command: "cp --deref -r a b", want: Ask},
+		{name: "git with an abbreviated external diff option asks", fixture: fixture{user: map[string][]string{"allow": {"Bash(git diff *)"}}},
+			command: "git diff --ext", want: Ask},
+		{name: "grep -r asks when the project links to a credential store", fixture: linksOut("Bash(grep *)"),
+			command: "grep -r BEGIN .", want: Ask},
+		{name: "diff -r asks when the project links to a credential store", fixture: linksOut("Bash(diff *)"),
+			command: "diff -r a b", want: Ask},
+		{name: "zip -r asks when the project links to a credential store", fixture: linksOut("Bash(zip *)"),
+			command: "zip -r out.zip .", want: Ask},
+		{name: "7z asks when the project links to a credential store", fixture: linksOut("Bash(7z *)"),
+			command: "7z a out.7z .", want: Ask},
+		{name: "cpio asks when the project links to a credential store", fixture: linksOut("Bash(cpio *)"),
+			command: "cpio -pd out", want: Ask},
+		{name: "grep -r asks when the project links to the home folder", fixture: fixture{symlinks: map[string]string{"h": "{home}"},
+			user: map[string][]string{"allow": {"Bash(grep *)"}}}, command: "grep -r BEGIN .", want: Ask},
 
 		// Words matched by a wildcard that look like paths.
 		{name: "wildcard path outside the project", fixture: fixture{user: map[string][]string{"allow": {"Bash(git diff *)"}}},
@@ -302,6 +331,10 @@ func TestShellDecisions(t *testing.T) {
 		{name: "credential link after cd and a semicolon", fixture: credentialLinks, command: "cd sub; cat key2", want: Deny},
 		{name: "credential link matched by a glob after cd", fixture: credentialLinks, command: "cd sub && cat k*", want: Deny},
 		{name: "credential store after cd to its folder", command: "cd ~/.aws && cat credentials", want: Deny},
+		{name: "credential link after cd -P", fixture: credentialLinks, command: "cd -P sub && cat key2", want: Deny},
+		{name: "credential link after cd --", fixture: credentialLinks, command: "cd -- sub && cat key2", want: Deny},
+		{name: "credential store named through HOME in double quotes", command: `cat "$HOME/.ssh/id_rsa"`, want: Deny},
+		{name: "credential store named through braced HOME in double quotes", command: `cat "${HOME}"/.aws/credentials`, want: Deny},
 		{name: "glob with no credential match asks", fixture: credentialLinks, command: "cat *.go", want: Ask},
 		{name: "quoted glob is not expanded", fixture: credentialLinks, command: "cat 'k*'", want: Ask,
 			wantLabels: []string{"Yes, and don't ask again for: cat 'k*'"}},
