@@ -29,8 +29,8 @@ import (
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
-// maxPromptBytes is the largest prompt that -p reads from standard input.
-const maxPromptBytes = 100 * 1000
+// maxPromptBytes is the largest prompt that -p reads from standard input: the largest message that Nullify accepts.
+const maxPromptBytes = 64 << 10
 
 // chatOptions are the flags of the interactive chat, on the root command and on 'nullify chat'.
 type chatOptions struct {
@@ -407,6 +407,8 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		Progress:   progress,
 		Now:        time.Now,
 		CancelWait: 5 * time.Second,
+		StallLimit: chat.StallLimit,
+		TurnLimit:  chat.TurnLimit,
 	}
 	if local.executor != nil {
 		local.executor.BeginTurn(turn.Message.RequestID)
@@ -433,7 +435,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	case runErr != nil:
 		return chatExitError(runErr)
 	case result.Status != chat.StatusFinished:
-		return withExitCode(1, fmt.Errorf("the reply did not finish (%s): %s", strings.ToLower(result.Status), chat.SafeLine(result.Reply)))
+		return withExitCode(1, fmt.Errorf("the reply did not finish (%s): %s", strings.ToLower(chat.SafeLine(result.Status)), chat.SafeLine(result.Reply)))
 	}
 	return nil
 }
@@ -471,26 +473,28 @@ func writePrintResult(cmd *cobra.Command, result chat.TurnResult) error {
 	return err
 }
 
-// chatExitError gives chat errors the CLI's exit codes: 2 for sign-in and access, 3 for the network.
+// chatExitError gives chat errors the CLI's exit codes: 1 when the reply fails or stops, 2 for sign-in and access, 3
+// for the network and server failures, and 4 for a message that is too large to send.
 func chatExitError(err error) error {
 	var coded exitCoder
+	var apiErr *client.APIError
 	switch {
 	case errors.As(err, &coded):
 		return err
 	case errors.Is(err, chat.ErrHandshakeRefused), errors.Is(err, chat.ErrChatRefused):
 		return withExitCode(ExitAuthError, err)
+	case errors.Is(err, chat.ErrMessageTooLarge):
+		return withExitCode(ExitUsageError, err)
 	case errors.Is(err, context.Canceled):
 		return withExitCode(1, errors.New("stopped"))
-	case errors.Is(err, chat.ErrConnectionDropped), errors.Is(err, chat.ErrReconnectsExhausted), errors.Is(err, chat.ErrClosed):
-		return withExitCode(ExitNetworkError, err)
+	case errors.Is(err, chat.ErrProtocolVersion), errors.Is(err, chat.ErrUnexpectedResponse),
+		errors.Is(err, chat.ErrReplyStalled), errors.Is(err, chat.ErrNoReply):
+		return withExitCode(1, err)
+	case errors.As(err, &apiErr) && (apiErr.StatusCode == 401 || apiErr.StatusCode == 403):
+		return withExitCode(ExitAuthError, err)
+	case errors.As(err, &apiErr) && apiErr.StatusCode < 500 && apiErr.StatusCode != 429:
+		return withExitCode(1, err)
 	default:
-		var apiErr *client.APIError
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == 401 || apiErr.StatusCode == 403) {
-			return withExitCode(ExitAuthError, err)
-		}
-		if errors.As(err, &apiErr) {
-			return err
-		}
 		return withExitCode(ExitNetworkError, err)
 	}
 }

@@ -251,10 +251,11 @@ func matchAny(patterns []pathPattern, p string) bool {
 	return false
 }
 
-// gitHooksPath returns the core.hooksPath folder of the repository at root, read from the git config file without
-// running git, or "".
+// gitHooksPath returns the core.hooksPath folder of the repository at root, read from the git config files of the
+// repository and then of the user without running git, or "". A relative folder is relative to root.
 func gitHooksPath(root, home string) string {
-	for _, cfg := range gitConfigFiles(root) {
+	files := append(gitConfigFiles(root), filepath.Join(home, ".gitconfig"), filepath.Join(home, ".config", "git", "config"))
+	for _, cfg := range files {
 		v := readHooksPath(cfg)
 		if v == "" {
 			continue

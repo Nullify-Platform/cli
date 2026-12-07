@@ -29,7 +29,8 @@ const (
 	reasonCommand       = "This command needs your approval."
 	reasonComplex       = "This command uses shell features (expansions, redirects, subshells, background jobs) that rules cannot check, so it needs your approval."
 	reasonUnparsed      = "This command could not be parsed, so it needs your approval."
-	reasonSuspended     = "Commands ask again after edits were accepted automatically in this turn."
+	reasonSuspended     = "Commands ask again after edits were accepted automatically, until you approve a command."
+	reasonPathDenyRule  = "A word in this command names a path that a deny rule blocks, so it needs your approval: "
 	reasonCommandDenied = "A word in this command names one of your credential stores or Nullify's own folder."
 	reasonLinkOut       = "This command can read a symbolic link to a credential store or to a folder outside the project, or the check for such links did not complete, so it needs your approval."
 	reasonWindowsPrefix = "The path is not allowed: "
@@ -46,9 +47,22 @@ type engineImpl struct {
 	current atomic.Pointer[Mode]
 	links   linkScans
 
-	mu               sync.Mutex
-	sets             map[Source]ruleSet
+	mu   sync.Mutex
+	sets map[Source]ruleSet
+	// editAutoApproved makes allow rules that can run code ask, except the rules in lifted.
 	editAutoApproved bool
+	// lifted holds the rules that the user approved a suspended command for after the last automatic edit.
+	lifted map[ruleKey]bool
+	// edits counts the edits accepted automatically.
+	edits uint64
+
+	git *gitCheck
+}
+
+// ruleKey names one rule of one source.
+type ruleKey struct {
+	source Source
+	rule   Rule
 }
 
 // sourceOrder is the order in which rules are listed and checked.
@@ -75,6 +89,7 @@ func load(ctx context.Context, opts Options) (*Engine, error) {
 			SourceSession: {base: opts.Root, cwd: opts.Cwd, home: opts.Home},
 		},
 		guards: newGuards(opts.Root, opts.Home, opts.GOOS),
+		git:    newGitCheck(),
 		sets:   map[Source]ruleSet{SourceSession: {source: SourceSession}},
 	}
 
@@ -123,22 +138,29 @@ func (e *engineImpl) setMode(m Mode) {
 }
 
 func (e *engineImpl) beginTurn() {
-	e.mu.Lock()
-	e.editAutoApproved = false
-	e.mu.Unlock()
-
 	e.links.clear()
 }
 
 // decide evaluates req under e.mu. The search for symbolic links that an allowed command still needs runs after
-// e.mu is released, so the search never blocks the other methods of the engine.
+// e.mu is released, and the check of the git version runs in the background, so neither blocks the other methods
+// of the engine. A command waits for a check of the git version that is running.
 func (e *engineImpl) decide(ctx context.Context, callID string, req Request) (Decision, *Grant) {
+	if req.Tool == ToolBash {
+		e.git.wait(ctx)
+	}
+
 	e.mu.Lock()
 	d, autoEdit, links := e.evaluate(req)
 	if d.Behavior == Allow && autoEdit {
 		e.editAutoApproved = true
+		e.lifted = nil
+		e.edits++
 	}
 	e.mu.Unlock()
+
+	if d.Behavior == Allow && autoEdit {
+		e.git.start(e.pathReachesProject())
+	}
 
 	if d.Behavior == Allow && links != nil && e.linksOut(ctx, *links) {
 		d = Decision{Behavior: Ask, Reason: reasonLinkOut, Source: SourceNullify}
@@ -156,6 +178,7 @@ func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggesti
 	}
 	e.mu.Lock()
 	fresh, _, _ := e.evaluate(req)
+	edits := e.edits
 	e.mu.Unlock()
 	if fresh.Behavior == Deny {
 		return nil, ErrDenied
@@ -180,8 +203,27 @@ func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggesti
 			e.setMode(s.Mode)
 		}
 	}
+	if fresh.Reason == reasonSuspended {
+		e.liftSuspension(req.Command, edits)
+	}
 	e.links.clearIfChanges(req)
 	return &Grant{callID: callID}, nil
+}
+
+// liftSuspension ends the suspension of the allow rules that match command, after the user approved it. It does
+// nothing when an edit was accepted automatically after the approval was checked, because the user did not see it.
+func (e *engineImpl) liftSuspension(command string, edits uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.edits != edits {
+		return
+	}
+	if e.lifted == nil {
+		e.lifted = map[ruleKey]bool{}
+	}
+	for _, key := range e.suspendedRules(command) {
+		e.lifted[key] = true
+	}
 }
 
 func (e *engineImpl) addRule(scope Scope, b Behavior, r Rule) error {

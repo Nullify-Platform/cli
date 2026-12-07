@@ -30,6 +30,9 @@ func TestPathPatternMatch(t *testing.T) {
 		{name: "relative path with a slash is anchored", spec: "a/b.txt", path: "/proj/sub/x/a/b.txt", want: false},
 		{name: "case folded", spec: "./Secret/**", fold: true, path: "/proj/sub/secret/a", want: true},
 		{name: "case kept", spec: "./Secret/**", fold: false, path: "/proj/sub/secret/a", want: false},
+		{name: "long s folds to s", spec: "./secrets/**", fold: true, path: "/proj/sub/ſecrets/a", want: true},
+		{name: "sharp s folds to ss", spec: "./pass/**", fold: true, path: "/proj/sub/paß/a", want: true},
+		{name: "decomposed name matches composed", spec: "./caf\u00e9/**", fold: true, path: "/proj/sub/cafe\u0301/a", want: true},
 		{name: "brace alternatives", spec: "./*.{pem,key}", path: "/proj/sub/a.key", want: true},
 	}
 	for _, tt := range tests {
@@ -129,6 +132,8 @@ func TestIsSensitive(t *testing.T) {
 		{path: "/p/.env.example", goos: "linux", want: false},
 		{path: "/p/.ENV", goos: "darwin", want: true},
 		{path: "/p/.ENV", goos: "linux", want: false},
+		{path: "/p/credentialſ.json", goos: "darwin", want: true},
+		{path: "/p/x.tfﬆate", goos: "darwin", want: true},
 		{path: "/p/.git/config", goos: "linux", want: true},
 		{path: "/p/certs/server.pem", goos: "linux", want: true},
 		{path: "/p/id_rsa.pub", goos: "linux", want: false},

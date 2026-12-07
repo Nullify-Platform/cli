@@ -1,0 +1,1 @@
+{"v":1,"type":"chat.answerCards","topic":"chat#01JCHAT","id":"01JX7","data":{"requestId":"01JREQ","status":"In Progress","cards":[{"kind":"finding","severity":"critical","headline":"SQL injection in api/users.go","options":["Fix it"],"cta":"Ask me to fix it"}]}}

@@ -114,6 +114,29 @@ func toCRLF(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
 }
 
+// pinFileID makes info hold the identity of the file now. On Windows, os.SameFile reads the file ID of a stat result
+// on first use by opening the path again, so without this a file put in place later would be compared instead.
+func pinFileID(info fs.FileInfo) fs.FileInfo {
+	os.SameFile(info, info)
+	return info
+}
+
+// openChecked opens a file for reading that was checked as want. open gets the flags to use. The open does not wait,
+// so a pipe or device put in place of the file after the check cannot block it. The file is refused with
+// ErrPathChanged when it is not a regular file or is not the file that want describes.
+func openChecked(open func(flag int) (*os.File, error), want fs.FileInfo) (*os.File, error) {
+	f, err := open(os.O_RDONLY | openNoWait)
+	if err != nil {
+		return nil, err
+	}
+	got, err := f.Stat()
+	if err != nil || !got.Mode().IsRegular() || !os.SameFile(want, got) {
+		_ = f.Close()
+		return nil, ErrPathChanged
+	}
+	return f, nil
+}
+
 // fileHash returns the sha256 of a file, or false when it cannot be read.
 func fileHash(path string) ([32]byte, bool) {
 	data, err := os.ReadFile(path)
@@ -125,8 +148,9 @@ func fileHash(path string) ([32]byte, bool) {
 
 // writeAtomic writes data to a temporary file next to path and renames it over path. The file operations go
 // through an os.Root opened at base, so a symbolic link swapped in after the permission decision cannot move the
-// write outside base.
-func writeAtomic(base, path string, data []byte, mode fs.FileMode) error {
+// write outside base. mode is the permission bits of the file that is replaced; it is nil for a new file, which gets
+// 0666 less the umask.
+func writeAtomic(base, path string, data []byte, mode *fs.FileMode) error {
 	rel, err := filepath.Rel(base, path)
 	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
 		base, rel = filepath.Dir(path), filepath.Base(path)
@@ -149,7 +173,11 @@ func writeAtomic(base, path string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	tmp := filepath.Join(dir, "."+filepath.Base(rel)+".nullify-"+hex.EncodeToString(suffix[:]))
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	perm := fs.FileMode(0o666)
+	if mode != nil {
+		perm = 0o600
+	}
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}
@@ -157,9 +185,11 @@ func writeAtomic(base, path string, data []byte, mode fs.FileMode) error {
 		_ = root.Remove(tmp)
 		return err
 	}
-	if err := root.Chmod(tmp, mode); err != nil {
-		_ = root.Remove(tmp)
-		return err
+	if mode != nil {
+		if err := root.Chmod(tmp, *mode); err != nil {
+			_ = root.Remove(tmp)
+			return err
+		}
 	}
 	if err := root.Rename(tmp, rel); err != nil {
 		_ = root.Remove(tmp)

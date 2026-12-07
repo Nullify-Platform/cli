@@ -2,9 +2,9 @@
 │ Create Jira ticket [medium impact]                                                     │
 │ Open SEC ticket for the SQL injection                                                  │
 │                                                                                        │
-│ ❯ 1. Approve                                                                           │
+│   1. Approve                                                                           │
 │   2. Deny                                                                              │
-│   3. Decide later                                                                      │
+│ ❯ 3. Decide later                                                                      │
 │                                                                                        │
 │ Enter to choose · esc to decide later                                                  │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯

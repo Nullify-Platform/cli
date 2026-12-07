@@ -24,6 +24,7 @@ type stubSession struct {
 	id         string
 	events     chan chat.Event
 	reconnects int
+	offset     time.Duration
 }
 
 func newStubSession(id string) *stubSession {
@@ -37,6 +38,7 @@ func (s *stubSession) CancelTurn(context.Context, string) error        { return 
 func (s *stubSession) Approve(context.Context, string) error           { return nil }
 func (s *stubSession) Deny(context.Context, string) error              { return nil }
 func (s *stubSession) Reconnect()                                      { s.reconnects++ }
+func (s *stubSession) ClockOffset() time.Duration                      { return s.offset }
 func (s *stubSession) Close()                                          {}
 
 func TestModelWritesToTheChatLog(t *testing.T) {
@@ -47,6 +49,7 @@ func TestModelWritesToTheChatLog(t *testing.T) {
 	}{
 		{name: "lost connection", event: chat.Fatal{Err: errors.New("reconnects exhausted")}, want: "chat connection lost"},
 		{name: "reconnect attempt", event: chat.Reconnecting{Attempt: 2, Max: 6, Err: errors.New("read: EOF")}, want: "chat reconnecting"},
+		{name: "clock skew", event: chat.ClockSkew{Offset: time.Hour}, want: "local clock differs from the server clock"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,6 +153,48 @@ func TestStalledReplyReconnects(t *testing.T) {
 			m.Update(tickMsg{})
 
 			require.Equal(t, tt.wantReconnects, session.reconnects)
+		})
+	}
+}
+
+func TestQueuedCallsStartOnlyBeforeTheirDeadline(t *testing.T) {
+	tests := []struct {
+		name        string
+		deadline    time.Duration
+		offset      time.Duration
+		wantRunning bool
+	}{
+		{name: "a queued call with time left starts after the call before it", deadline: 5 * time.Minute, wantRunning: true},
+		{name: "a queued call with too little time left does not start", deadline: 40 * time.Second},
+		{name: "a queued call whose deadline passed while it waited does not start", deadline: 20 * time.Second},
+		{name: "a local clock 8 minutes ahead of the server still runs the call", deadline: 5 * time.Minute, offset: -8 * time.Minute, wantRunning: true},
+		{name: "a local clock 8 minutes behind the server still skips a late call", deadline: 20 * time.Second, offset: 8 * time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := viewNow
+			session := newStubSession("c1")
+			session.offset = tt.offset
+			opts := trusted(permissions.ModeDefault)(t)
+			opts.Session = session
+			opts.Now = func() time.Time { return now }
+			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "read"}}
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+			m, _ = m.Update(tea.PasteMsg{Content: "read main.go"})
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			requestID := m.(model).state.Turn.RequestID
+			serverNow := now.Add(tt.offset)
+			first := chat.LocalToolCallFrame{RequestID: requestID, CallID: "c1", ToolName: "read", Deadline: serverNow.Add(10 * time.Minute).Format(time.RFC3339)}
+			second := chat.LocalToolCallFrame{RequestID: requestID, CallID: "c2", ToolName: "read", Deadline: serverNow.Add(tt.deadline).Format(time.RFC3339)}
+			m, _ = m.Update(sessionEventMsg{session: session, event: chat.FrameEvent{Frame: first}})
+			m, _ = m.Update(sessionEventMsg{session: session, event: chat.FrameEvent{Frame: second}})
+
+			now = now.Add(30 * time.Second)
+			m, _ = m.Update(localDoneMsg{call: first, result: localtools.Result{Outcome: localtools.OutcomeOK, Ran: true}})
+
+			require.Equal(t, tt.wantRunning, m.(model).running != nil)
+			require.Empty(t, m.(model).calls)
 		})
 	}
 }

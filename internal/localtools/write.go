@@ -56,7 +56,7 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 				if _, err := os.Lstat(t.requested); err == nil {
 					return errorResult(fmt.Errorf("local_write: %w", ErrFileChanged))
 				}
-				return x.commitWrite(t.resolved, data, 0o644, nil,
+				return x.commitWrite(t.resolved, data, nil, nil,
 					"Created "+display+" ("+plural(countLines(t.in.Content), "line", "lines")+")")
 			},
 		}, nil
@@ -93,7 +93,7 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 	return preparedCall{
 		preview: Preview{Kind: PreviewWrite, Title: title, Subject: x.changeSubject(t.requested, t.resolved), Diff: diff, Label: label},
 		run: func(context.Context, func(string)) Result {
-			return x.commitWrite(t.resolved, data, tf.mode, &base, changeSummary(diff))
+			return x.commitWrite(t.resolved, data, &tf.mode, &base, changeSummary(diff))
 		},
 	}, nil
 }
@@ -118,8 +118,8 @@ func toLF(s string) string {
 }
 
 // commitWrite checks that the file did not change since the preview, writes it and records the new content in the
-// ledger. base is nil for a new file. A file that changed is not written, so the call did not run.
-func (x *executorImpl) commitWrite(path string, data []byte, mode fs.FileMode, base *[32]byte, summary string) Result {
+// ledger. mode and base are nil for a new file. A file that changed is not written, so the call did not run.
+func (x *executorImpl) commitWrite(path string, data []byte, mode *fs.FileMode, base *[32]byte, summary string) Result {
 	if base != nil {
 		current, ok := fileHash(path)
 		if !ok || current != *base {

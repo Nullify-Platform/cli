@@ -39,6 +39,12 @@ func TestGlob(t *testing.T) {
 		{name: "explicit path into an ignored folder", fixture: fixture{files: map[string]string{
 			".gitignore": "build/\n", "build/out.go": ""}},
 			input: `{"pattern":"*.go","path":"build"}`, want: okResult("out.go\n", "Found 1 file")},
+		{name: "gitignore that links to a file outside the folder is not used", fixture: fixture{
+			files: map[string]string{"{home}/outside/ignore": "*.go\n", "main.go": ""}, symlinks: map[string]string{".gitignore": "{home}/outside/ignore"}},
+			input: `{"pattern":"**/*.go"}`, want: okResult("main.go\n", "Found 1 file")},
+		{name: "gitignore over the size limit is not used", fixture: fixture{
+			files: map[string]string{".gitignore": "*.go\n" + strings.Repeat("#\n", ignoreFileMaxBytes/2), "main.go": ""}},
+			input: `{"pattern":"**/*.go"}`, want: okResult("main.go\n", "Found 1 file")},
 		{name: "git folder is skipped", fixture: fixture{files: map[string]string{".git/config": "", "main.go": ""}},
 			input: `{"pattern":"**"}`, want: okResult("main.go\n", "Found 1 file")},
 		{name: "symlinked folder is not followed", fixture: fixture{files: map[string]string{"{home}/outside/secret.go": "", "main.go": ""},
@@ -92,7 +98,7 @@ func TestGrep(t *testing.T) {
 		{name: "head limit and offset", input: `{"pattern":"func","output_mode":"content","glob":"*.go","head_limit":1,"offset":1}`,
 			want: okResult("a.go:4:func hello() {}\n", "Found 2 matching lines")},
 		{name: "head limit cuts with a note", input: `{"pattern":"func","output_mode":"content","glob":"*.go","head_limit":1}`,
-			want: okResult("a.go:3:func Hello() {}\n[Showing entries 1-1 of 2. Call again with offset=1 for more.]\n", "Found 2 matching lines")},
+			want: okResult("a.go:3:func Hello() {}\n[Showing entries 1-1; more entries follow. Call again with offset=1 for more.]\n", "Found 2 matching lines")},
 		{name: "multiline", input: `{"pattern":"Hello\\(\\) \\{\\}\\nfunc","multiline":true,"output_mode":"content"}`,
 			want: okResult("a.go:3:func Hello() {}\na.go:4:func hello() {}\n[Skipped 1 file that needs the user's approval to read: .env. Use local_read for one of them if needed.]\n",
 				"Found 1 matching line")},

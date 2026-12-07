@@ -2,6 +2,7 @@ package localtools
 
 import (
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -66,6 +67,7 @@ func walkFiles(ctx context.Context, dir string, visit func(walkEntry) bool) erro
 		if entry.info, err = d.Info(); err != nil {
 			return nil
 		}
+		pinFileID(entry.info)
 		if !visit(entry) {
 			stop = true
 			return filepath.SkipAll
@@ -86,14 +88,36 @@ type ignoreRule struct {
 // ignoreSet holds the rules of each .gitignore file by its folder, relative to the walk root ("" for the root).
 type ignoreSet map[string][]ignoreRule
 
+// load reads the .gitignore file in dir. It uses only a regular file that is not a symbolic link and is at most
+// ignoreFileMaxBytes. It ignores every other .gitignore without a note: a file that is not ignored is then found,
+// and that is safe.
 func (s ignoreSet) load(dir, rel string) {
-	data, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
-	if err != nil {
+	data, ok := readIgnoreFile(filepath.Join(dir, ".gitignore"))
+	if !ok {
 		return
 	}
 	if rules := parseIgnore(string(data)); len(rules) > 0 {
 		s[rel] = rules
 	}
+}
+
+func readIgnoreFile(name string) ([]byte, bool) {
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > ignoreFileMaxBytes {
+		return nil, false
+	}
+	pinFileID(info)
+	f, err := openChecked(func(flag int) (*os.File, error) { return os.OpenFile(name, flag|openNoLink, 0) }, info)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, ignoreFileMaxBytes+1))
+	if err != nil || len(data) > ignoreFileMaxBytes {
+		return nil, false
+	}
+	return data, true
 }
 
 func parseIgnore(data string) []ignoreRule {

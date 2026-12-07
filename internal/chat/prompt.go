@@ -151,31 +151,32 @@ type PromptContext struct {
 	LocalTools bool
 }
 
-// ExtraSystemPrompt returns the extra system prompt of a turn, at most 900 bytes.
+// ExtraSystemPrompt returns the extra system prompt of a turn, at most 900 bytes. The mode and local tool
+// instructions come first, so a long folder path cannot push them past the limit.
 func ExtraSystemPrompt(pc PromptContext) string {
 	var b strings.Builder
-	b.WriteString("Terminal session in the Nullify CLI. cwd=" + pc.Cwd)
+	b.WriteString("Terminal session in the Nullify CLI.")
+	if !pc.LocalTools {
+		b.WriteString(" Local tools are off in this session: you cannot read or change files on the user's computer.")
+	} else {
+		b.WriteString(" Mode: " + pc.Mode + ".")
+		switch pc.Mode {
+		case "plan":
+			b.WriteString(" Plan mode: do not change files or run commands; read what you need and give a plan.")
+		case "acceptEdits":
+			b.WriteString(" File edits in the folder run without asking; commands still ask.")
+		}
+		b.WriteString(" If NULLIFY.md exists in cwd, read it before working on code.")
+	}
+
+	b.WriteString(" os=" + pc.OS)
 	if pc.Repo.Remote != "" {
 		b.WriteString("; repo=" + pc.Repo.Remote)
 	}
 	if pc.Repo.Branch != "" {
 		b.WriteString(" branch=" + pc.Repo.Branch)
 	}
-	b.WriteString("; os=" + pc.OS + ".")
-
-	if !pc.LocalTools {
-		b.WriteString(" Local tools are off in this session: you cannot read or change files on the user's computer.")
-		return truncateUTF8(b.String(), maxExtraPromptBytes)
-	}
-
-	b.WriteString(" Mode: " + pc.Mode + ".")
-	switch pc.Mode {
-	case "plan":
-		b.WriteString(" Plan mode: do not change files or run commands; read what you need and give a plan.")
-	case "acceptEdits":
-		b.WriteString(" File edits in the folder run without asking; commands still ask.")
-	}
-	b.WriteString(" If NULLIFY.md exists in cwd, read it before working on code.")
+	b.WriteString("; cwd=" + pc.Cwd)
 	return truncateUTF8(b.String(), maxExtraPromptBytes)
 }
 

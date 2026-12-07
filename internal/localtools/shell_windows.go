@@ -17,3 +17,7 @@ func shellCommand(context.Context, string) (*exec.Cmd, error) {
 }
 
 func stopProcessGroup(*exec.Cmd) {}
+
+func exitSignal(*exec.ExitError) (string, bool) {
+	return "", false
+}

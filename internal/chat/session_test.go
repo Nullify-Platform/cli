@@ -37,6 +37,7 @@ type wsReply struct {
 // wsAttempt is one handshake the scripted server answers: a refusal status, or a connection that answers actions.
 type wsAttempt struct {
 	status  int
+	date    string
 	replies map[string]wsReply
 }
 
@@ -69,6 +70,9 @@ func (s *wsServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.agents = append(s.agents, r.Header.Get("User-Agent"))
 	s.mu.Unlock()
 
+	if attempt.date != "" {
+		w.Header().Set("Date", attempt.date)
+	}
 	if attempt.status != 0 {
 		w.WriteHeader(attempt.status)
 		return
@@ -331,7 +335,7 @@ func TestSendMessageShape(t *testing.T) {
 
 	require.NoError(t, sess.SendMessage(context.Background(), Message{
 		RequestID:         "r1",
-		Text:              "fix it",
+		Text:              "fix <script> & it",
 		ExtraSystemPrompt: "Terminal session.",
 		LocalTools:        []LocalToolDeclaration{{Name: "read", Description: "Read a file.", InputSchema: json.RawMessage(`{"type":"object"}`)}},
 	}))
@@ -340,22 +344,35 @@ func TestSendMessageShape(t *testing.T) {
 
 	require.Equal(t, []string{
 		`{"action":"subscribe","runKind":"chat","runId":"01JCHAT","startAtLatest":true}`,
-		`{"action":"sendMessage","chatID":"01JCHAT","requestId":"r1","message":"fix it","extraSystemPrompt":"Terminal session.",` +
+		`{"action":"sendMessage","chatID":"01JCHAT","requestId":"r1","message":"fix <script> & it","extraSystemPrompt":"Terminal session.",` +
 			`"ownerProvider":{"id":"GitHub","github":{"ownerId":42}},"approvalsEnabled":true,` +
 			`"localTools":[{"name":"read","description":"Read a file.","inputSchema":{"type":"object"}}]}`,
 		`{"action":"cancelTurn","chatID":"01JCHAT","tenantID":"GitHub-42","requestId":"r1"}`,
 	}, srv.actions())
 }
 
-func TestSendMessageTooLarge(t *testing.T) {
-	srv := newWSServer(t, wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}})
-	sess, err := Open(context.Background(), srv.config(testTokens))
-	require.NoError(t, err)
-	defer sess.Close()
+func TestSendMessageSize(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		wantErr error
+	}{
+		{name: "over the frame limit", text: strings.Repeat("a", 121_000), wantErr: ErrMessageTooLarge},
+		{name: "64 KiB of markup fits", text: strings.Repeat("<&>", 64<<10/3)},
+	}
 
-	err = sess.SendMessage(context.Background(), Message{RequestID: "r1", Text: strings.Repeat("a", 121_000)})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newWSServer(t, wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}})
+			sess, err := Open(context.Background(), srv.config(testTokens))
+			require.NoError(t, err)
+			defer sess.Close()
 
-	require.ErrorIs(t, err, ErrMessageTooLarge)
+			err = sess.SendMessage(context.Background(), Message{RequestID: "r1", Text: tt.text})
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
 }
 
 // frameRecorder records the bytes that the client writes to the network.
@@ -429,4 +446,95 @@ func dataFrameSizes(t *testing.T, stream []byte) []int {
 		}
 	}
 	return sizes[1:]
+}
+
+func TestClockOffset(t *testing.T) {
+	local := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		date string
+		want time.Duration
+	}{
+		{name: "server nine minutes ahead", date: "Sun, 06 Dec 2026 10:09:00 GMT", want: 9*time.Minute + 500*time.Millisecond},
+		{name: "server ten minutes behind", date: "Sun, 06 Dec 2026 09:50:00 GMT", want: -10*time.Minute + 500*time.Millisecond},
+		{name: "server an hour ahead is not believed", date: "Sun, 06 Dec 2026 11:00:00 GMT"},
+		{name: "server an hour behind is not believed", date: "Sun, 06 Dec 2026 09:00:00 GMT"},
+		{name: "invalid date", date: "soon"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newWSServer(t, wsAttempt{date: tt.date, replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}})
+			cfg := srv.config(testTokens)
+			cfg.Now = func() time.Time { return local }
+			sess, err := Open(context.Background(), cfg)
+			require.NoError(t, err)
+			defer sess.Close()
+
+			require.Equal(t, tt.want, sess.ClockOffset())
+		})
+	}
+}
+
+func TestClockOffsetKeepsTheLastGoodMeasurement(t *testing.T) {
+	local := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name  string
+		after []wsAttempt
+	}{
+		{name: "a failed handshake is not measured", after: []wsAttempt{
+			{status: http.StatusServiceUnavailable, date: "Sun, 06 Dec 2026 10:02:00 GMT"},
+			{date: "soon", replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
+		}},
+		{name: "an offset over ten minutes is not believed", after: []wsAttempt{
+			{date: "Sun, 06 Dec 2026 11:00:00 GMT", replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first := wsAttempt{date: "Sun, 06 Dec 2026 10:05:00 GMT", replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}}
+			srv := newWSServer(t, append([]wsAttempt{first}, tt.after...)...)
+			cfg := srv.config(testTokens)
+			cfg.Now = func() time.Time { return local }
+			sess, err := Open(context.Background(), cfg)
+			require.NoError(t, err)
+			defer sess.Close()
+
+			sess.Reconnect()
+			waitConnected(t, sess)
+
+			require.Equal(t, 5*time.Minute+500*time.Millisecond, sess.ClockOffset())
+		})
+	}
+}
+
+// waitConnected reads session events until the session connects again.
+func waitConnected(t *testing.T, sess *Session) {
+	t.Helper()
+	for ev := range sess.Events() {
+		if _, ok := ev.(Connected); ok {
+			return
+		}
+	}
+	t.Fatal("the session closed before it connected again")
+}
+
+func TestClockSkewIsReportedOnce(t *testing.T) {
+	srv := newWSServer(t,
+		wsAttempt{date: "Sun, 06 Dec 2026 11:00:00 GMT", replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
+		wsAttempt{date: "Sun, 06 Dec 2026 12:00:00 GMT", replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},
+	)
+	cfg := srv.config(testTokens)
+	cfg.Now = func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) }
+	sess, err := Open(context.Background(), cfg)
+	require.NoError(t, err)
+	defer sess.Close()
+
+	sess.Reconnect()
+
+	require.Equal(t,
+		[]Event{ClockSkew{Offset: time.Hour + 500*time.Millisecond}, Reconnecting{Attempt: 1, Max: 6}, Connected{Resumed: true}},
+		[]Event{<-sess.Events(), stripErr(<-sess.Events()), <-sess.Events()})
+	require.Equal(t, time.Duration(0), sess.ClockOffset())
 }

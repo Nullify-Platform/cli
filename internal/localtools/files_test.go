@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -374,4 +375,66 @@ func TestChangePreviewShowsTheLinkTarget(t *testing.T) {
 			require.Equal(t, tt.want, asker.prompts[len(asker.prompts)-1].Preview.Subject)
 		})
 	}
+}
+
+func TestPathSwappedForALinkDuringApproval(t *testing.T) {
+	tests := []struct {
+		name  string
+		tool  string
+		input string
+		want  Result
+	}{
+		{name: "read", tool: "read", input: `{"file_path":"sub/.env"}`,
+			want: failedRun("local_read: " + ErrPathChanged.Error())},
+		{name: "write", tool: "write", input: `{"file_path":"sub/new.txt","content":"x"}`,
+			want: failedRun("write sub/new.txt: mkdirat sub: statat sub: path escapes from parent")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, env := newTestExecutor(t, fixture{files: map[string]string{"sub/.env": "INSIDE\n", "{home}/outside/.env": "OUTSIDE\n"}})
+			asker := &scriptedAsker{answer: Answer{Allow: true}, onAsk: func() {
+				require.NoError(t, os.Rename(env.path("sub"), env.path("sub.old")))
+				require.NoError(t, os.Symlink(env.path("{home}/outside"), env.path("sub")))
+			}}
+
+			got := x.Handle(context.Background(), Call{ID: "c", Name: tt.tool, Input: json.RawMessage(tt.input)}, asker, nil)
+
+			require.Equal(t, tt.want, got)
+			outside, err := os.ReadDir(env.path("{home}/outside"))
+			require.NoError(t, err)
+			require.Len(t, outside, 1)
+		})
+	}
+}
+
+func TestReadOfAFileOverTheRangeLimit(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{files: map[string]string{"huge.log": ""}})
+	require.NoError(t, os.Truncate(env.path("huge.log"), readRangeFileMax+1))
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "read", Input: json.RawMessage(`{"file_path":"huge.log","offset":1,"limit":1}`)}, nil, nil)
+
+	require.Equal(t, failedRun(fmt.Sprintf("local_read: the file is too large: %d bytes; files over 64 MB cannot be read", readRangeFileMax+1)), got)
+}
+
+func TestReadOfALongLineUsesBoundedMemory(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{})
+	require.NoError(t, os.WriteFile(env.path("one-line.js"), []byte(strings.Repeat("a", 16<<20)), 0o644))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "read", Input: json.RawMessage(`{"file_path":"one-line.js","offset":1,"limit":1}`)}, nil, nil)
+
+	runtime.ReadMemStats(&after)
+	require.Equal(t, okResult("     1\t"+strings.Repeat("a", readMaxLineRunes)+" [line cut]\n", "Read 1 line"), got)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+}
+
+func TestReadStopsWhenTheContextEnds(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{files: map[string]string{"main.go": mainGo}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := x.impl.readFile(ctx, env.path("main.go"), readInput{})
+
+	require.ErrorIs(t, err, context.Canceled)
 }

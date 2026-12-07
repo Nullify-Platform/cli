@@ -67,6 +67,7 @@ func TestRender(t *testing.T) {
 				Body:     "User input reaches a raw query.",
 				Actions:  []chat.AnswerAction{{Label: "Open", URL: "https://app.nullify.ai/f/1"}, {Label: "Bad", URL: "javascript:alert(1)"}},
 				Options:  []string{"Fix it", "Open a ticket"},
+				CTA:      "Ask me to fix it\x1b[2J",
 			}}},
 		},
 		{

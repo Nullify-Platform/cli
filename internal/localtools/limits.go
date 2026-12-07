@@ -15,7 +15,15 @@ const (
 	readDefaultLines = 2000
 	readMaxLineRunes = 2000
 	readWholeFileMax = 256 << 10
-	sniffBytes       = 8 << 10
+	// readRangeFileMax is the largest file that a read of a range can use. A read goes through the whole file to
+	// count its lines and to hash it.
+	readRangeFileMax = 64 << 20
+	// readBufferBytes is the read buffer of a file read. It holds at least the bytes that are checked for binary data.
+	readBufferBytes = 64 << 10
+	// readKeepLineBytes is the most bytes of one line that a read keeps. It holds readMaxLineRunes runes of any size
+	// and a CRLF line ending.
+	readKeepLineBytes = readMaxLineRunes*4 + 2
+	sniffBytes        = 8 << 10
 
 	maxChangeFileBytes = 10 << 20
 	maxWriteContent    = 12 << 10
@@ -35,7 +43,9 @@ const (
 	grepMaxFileBytes = 5 << 20
 	grepMaxContext   = 20
 	grepMaxSkipNames = 20
-	searchTimeLimit  = 30 * time.Second
+	// ignoreFileMaxBytes is the largest .gitignore file that glob and grep use.
+	ignoreFileMaxBytes = 1 << 20
+	searchTimeLimit    = 30 * time.Second
 
 	shellDefaultTimeout = 120 * time.Second
 	shellMinTimeout     = time.Second

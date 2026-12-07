@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -178,11 +180,14 @@ func slashClean(p string) string {
 	return path.Clean(filepath.ToSlash(p))
 }
 
+// foldString returns s in the form that a file system which ignores case compares, when fold is true. It applies
+// Unicode full case folding between canonical decompositions, so that names such as "ſ", "ß" and "ﬆ" give the same
+// form as "s", "ss" and "st", as they do on APFS. The result can be longer than s.
 func foldString(s string, fold bool) string {
-	if fold {
-		return strings.ToLower(s)
+	if !fold {
+		return s
 	}
-	return s
+	return norm.NFD.String(cases.Fold().String(norm.NFD.String(s)))
 }
 
 func hasGlobMeta(s string) bool {

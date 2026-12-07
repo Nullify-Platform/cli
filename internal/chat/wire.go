@@ -186,6 +186,7 @@ type AnswerCard struct {
 	Actions       []AnswerAction `json:"actions,omitempty"`
 	Options       []string       `json:"options,omitempty"`
 	OptionsPrompt string         `json:"optionsPrompt,omitempty"`
+	CTA           string         `json:"cta,omitempty"`
 }
 
 // AnswerFact is one label and value of a card.

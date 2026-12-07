@@ -73,7 +73,7 @@ func (t *editTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCal
 	return preparedCall{
 		preview: Preview{Kind: PreviewEdit, Title: "Edit file", Subject: x.changeSubject(t.requested, t.resolved), Diff: diff, Label: "Update(" + display + ")"},
 		run: func(context.Context, func(string)) Result {
-			return x.commitWrite(t.resolved, data, tf.mode, &base, changeSummary(diff))
+			return x.commitWrite(t.resolved, data, &tf.mode, &base, changeSummary(diff))
 		},
 	}, nil
 }

@@ -33,6 +33,7 @@ type shellAnalysis struct {
 	calls     []shellCall    // every command anywhere, inner sh -c scripts included, for deny and ask rules
 	lines     [][]string     // the raw words of each line when the program does not parse
 	pathArgs  []string       // literal words and redirect targets that may name a path
+	ruleArgs  []string       // pathArgs without the words that pathWords removes, for Read and Edit deny rules
 	patterns  []*syntax.Word // words with an unquoted glob, brace or tilde, which the shell expands to paths
 	cdTargets []*syntax.Word // the folders of each cd or pushd in order; nil is the home folder
 }
@@ -87,6 +88,7 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 			call := newShellCall(n)
 			a.calls = append(a.calls, call)
 			a.pathArgs = append(a.pathArgs, call.words...)
+			a.ruleArgs = append(a.ruleArgs, pathWords(call.words)...)
 			for _, w := range n.Args {
 				if hasPattern(w) {
 					a.patterns = append(a.patterns, w)
@@ -106,6 +108,7 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 			if n.Word != nil {
 				v, _, _ := wordValue(n.Word)
 				a.pathArgs = append(a.pathArgs, v)
+				a.ruleArgs = append(a.ruleArgs, v)
 				if hasPattern(n.Word) {
 					a.patterns = append(a.patterns, n.Word)
 				}
@@ -196,6 +199,50 @@ func newShellCall(c *syntax.CallExpr) shellCall {
 		}
 	}
 	return call
+}
+
+// subcommandPrograms take the name of a subcommand as their first word that is not an option.
+var subcommandPrograms = map[string]bool{
+	"git": true, "go": true, "npm": true, "pnpm": true, "yarn": true, "bun": true, "deno": true, "cargo": true,
+	"docker": true, "podman": true, "kubectl": true, "helm": true, "terraform": true, "gh": true, "dotnet": true,
+	"uv": true, "poetry": true, "pip": true, "pip3": true, "brew": true, "nullify": true,
+}
+
+// targetPrograms take the names of targets or tasks, not paths, as their bare words.
+var targetPrograms = map[string]bool{
+	"make": true, "gmake": true, "mvn": true, "gradle": true, "gradlew": true, "just": true, "rake": true,
+	"ninja": true, "task": true,
+}
+
+// pathWords returns the words of a call that can name a path for Read and Edit deny rules. A program name counts
+// only with a slash, because the shell finds other names in PATH. The subcommand of a program such as go or git,
+// and the bare target names of a build program such as make, do not count. A bare word has no slash, no "=" and
+// does not start with "-", "." or "~". A word after an option word with no "=" always counts, because it can be the
+// value of the option, such as the folder of make -C.
+func pathWords(words []string) []string {
+	name := path.Base(words[0])
+	var out []string
+	if strings.ContainsAny(words[0], `/\`) {
+		out = append(out, words[0])
+	}
+	subcommand := subcommandPrograms[name]
+	afterOption := false
+	for _, w := range words[1:] {
+		option := strings.HasPrefix(w, "-")
+		bare := w != "" && !option && !strings.ContainsAny(w, `/\=`) && !strings.HasPrefix(w, ".") &&
+			!strings.HasPrefix(w, "~")
+		valueOK := bare && !afterOption
+		afterOption = option && !strings.Contains(w, "=")
+		switch {
+		case valueOK && subcommand:
+			subcommand = false
+			continue
+		case valueOK && targetPrograms[name]:
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 // innerScripts returns the literal scripts that a call runs through a shell -c option or eval.
@@ -783,8 +830,91 @@ func curatedWildcard(words []string) (string, bool, bool) {
 	return "", false, false
 }
 
-// gitWildcards stay active after an edit was accepted automatically, because they cannot run code from the folder.
+// gitWildcards are the curated git rules. They match only calls that change nothing (see gitReadOnly) and that name
+// paths only in plain words (see gitPlainWords). They do not stop a call that names no path, such as git log --all
+// -p, from showing the history of any tracked file, sensitive files and files that deny rules name included. They
+// stay active after an edit was accepted automatically, because a file that such an edit writes cannot make them run
+// code. These subcommands run no hooks. The code that they can run (fsmonitor, filter, diff and textconv drivers,
+// pagers) comes only from git config. The config of the repository is in .git, which is protected at every depth,
+// and a .gitattributes file, also protected, can only name drivers that config defines. A bare repository that an
+// edit plants in the folder is refused, because the shell sets safe.bareRepository=explicit. A program file that an
+// edit writes in a PATH folder inside the project can stand in for git, so then the rules are suspended as others
+// are (see pathReachesProject).
 var gitWildcards = map[string]bool{
 	"git status *": true, "git diff *": true, "git log *": true, "git show *": true, "git branch *": true,
 	"git blame *": true, "git rev-parse *": true, "git ls-files *": true,
+}
+
+// gitBranchListOptions are the long git branch options that only list branches. The value is true for an option
+// that makes the other words patterns of branch names, not the name of a new branch.
+var gitBranchListOptions = map[string]bool{
+	"--list": true, "--verbose": true, "--contains": true, "--no-contains": true, "--merged": true,
+	"--no-merged": true, "--points-at": true,
+	"--all": false, "--remotes": false, "--quiet": false, "--ignore-case": false, "--show-current": false,
+	"--sort": false, "--format": false, "--column": false, "--no-column": false, "--color": false,
+	"--no-color": false, "--abbrev": false, "--no-abbrev": false, "--omit-empty": false,
+}
+
+// gitBranchListLetters are the short git branch options that only list branches. l and v make the other words
+// patterns.
+const gitBranchListLetters = "alrvqi"
+
+// gitBranchValueOptions take the next word as their value when no value is attached.
+var gitBranchValueOptions = map[string]bool{
+	"--contains": true, "--no-contains": true, "--merged": true, "--no-merged": true, "--points-at": true,
+	"--sort": true, "--format": true,
+}
+
+// gitPlainWords reports whether every word of a git call that is not an option names a path, if it does, in a form
+// that the path checks read: no ":" as in a revision path (HEAD:a.txt, :0:a.txt) or pathspec magic (:(icase)a), and
+// no glob characters, which git expands itself. The words of git branch are branch names, not paths.
+func gitPlainWords(words []string) bool {
+	if len(words) < 2 || words[1] == "branch" {
+		return true
+	}
+	for _, w := range words[2:] {
+		if !strings.HasPrefix(w, "-") && strings.ContainsAny(w, ":*?[]{") {
+			return false
+		}
+	}
+	return true
+}
+
+// gitReadOnly reports whether a call of a curated git subcommand changes nothing. Only git branch can change
+// something: it deletes, moves, copies or creates branches, sets their upstream, and opens an editor for
+// --edit-description. A git branch call is read-only when every option only lists, and other words are patterns
+// after a listing option. An option that is not known asks.
+func gitReadOnly(words []string) bool {
+	if len(words) < 2 || words[1] != "branch" {
+		return true
+	}
+	listing, patterns := false, false
+	for i := 2; i < len(words); i++ {
+		w := words[i]
+		if !strings.HasPrefix(w, "-") || w == "-" {
+			patterns = true
+			continue
+		}
+		if w == "--" {
+			patterns = patterns || i < len(words)-1
+			break
+		}
+		if !strings.HasPrefix(w, "--") {
+			if strings.Trim(w[1:], gitBranchListLetters) != "" {
+				return false
+			}
+			listing = listing || strings.ContainsAny(w, "lv")
+			continue
+		}
+		name, _, attached := strings.Cut(w, "=")
+		makesPatterns, ok := gitBranchListOptions[name]
+		if !ok {
+			return false
+		}
+		listing = listing || makesPatterns
+		if gitBranchValueOptions[name] && !attached {
+			i++
+		}
+	}
+	return listing || !patterns
 }

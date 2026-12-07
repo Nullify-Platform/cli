@@ -38,10 +38,15 @@ type Turn struct {
 	Handle LocalToolHandler
 	// Progress receives one-line progress updates. It may be nil.
 	Progress func(line string)
-	// Now returns the current time.
+	// Now returns the current local time. RunTurn adds the server clock offset of the session to it before it compares
+	// it with the deadline of a local tool call.
 	Now func() time.Time
 	// CancelWait is how long RunTurn waits for the server to confirm a stop.
 	CancelWait time.Duration
+	// StallLimit is the longest time without a frame before RunTurn stops the turn with ErrReplyStalled.
+	StallLimit time.Duration
+	// TurnLimit is the longest time the turn can run before RunTurn stops it with ErrNoReply.
+	TurnLimit time.Duration
 }
 
 // TurnResult is the outcome of RunTurn.
@@ -71,8 +76,8 @@ type PendingSummary struct {
 }
 
 // RunTurn sends one message and waits for the end of its turn. It runs the turn's local tool calls with t.Handle,
-// one at a time, and posts their results. When ctx ends it asks the server to stop the turn and waits up to
-// t.CancelWait for the stop.
+// one at a time, and posts their results. When ctx ends, no frame comes for t.StallLimit or the turn runs for
+// t.TurnLimit, it asks the server to stop the turn and waits up to t.CancelWait for the stop.
 func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnResult, error) {
 	res := TurnResult{
 		ChatID:         t.ChatID,
@@ -87,6 +92,8 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 		declared = append(declared, d.Name)
 	}
 	guard := NewCallGuard(t.Message.RequestID, declared)
+	localNow := t.Now
+	t.Now = func() time.Time { return localNow().Add(sess.ClockOffset()) }
 	progress := func(line string) {
 		if t.Progress != nil {
 			t.Progress(line)
@@ -97,10 +104,19 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 		return res, fmt.Errorf("send message: %w", err)
 	}
 
+	stall := time.NewTimer(t.StallLimit)
+	defer stall.Stop()
+	limit := time.NewTimer(t.TurnLimit)
+	defer limit.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return stopTurn(sess, t, res, ctx.Err())
+		case <-stall.C:
+			return stopTurn(sess, t, res, ErrReplyStalled)
+		case <-limit.C:
+			return stopTurn(sess, t, res, ErrNoReply)
 		case ev, ok := <-sess.Events():
 			if !ok {
 				return res, ErrClosed
@@ -117,7 +133,10 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 				}
 			case Reconnecting:
 				progress(fmt.Sprintf("Reconnecting to Nullify (%d/%d)…", ev.Attempt, ev.Max))
+			case ClockSkew:
+				progress(ClockSkewNotice)
 			case FrameEvent:
+				stall.Reset(t.StallLimit)
 				if end := EndOfTurn(t.Message.RequestID, ev.Frame); end.Ended {
 					res.Status, res.Reply = end.Status, end.Message
 					return res, nil
@@ -126,6 +145,7 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 					continue
 				}
 				res = recordFrame(ctx, results, t, guard, res, ev.Frame, progress)
+				stall.Reset(t.StallLimit)
 			}
 		}
 	}
@@ -163,7 +183,12 @@ func runLocalCall(ctx context.Context, results *REST, t Turn, guard *CallGuard, 
 		return res
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, CallBudget(f.Deadline, t.Now()))
+	budget, err := CallBudget(f.Deadline, t.Now())
+	if err != nil {
+		return skipLocalCall(ctx, results, t, guard, res, f, err, progress)
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, budget)
 	outcome := t.Handle(callCtx, f)
 	cancel()
 
@@ -181,6 +206,20 @@ func runLocalCall(ctx context.Context, results *REST, t Turn, guard *CallGuard, 
 	return res
 }
 
+// skipLocalCall records a call that may not start because its deadline is too near or has passed, and posts its
+// result.
+func skipLocalCall(ctx context.Context, results *REST, t Turn, guard *CallGuard, res TurnResult, f LocalToolCallFrame, reason error, progress func(string)) TurnResult {
+	result := NotStarted(f)
+	guard.Done(f.CallID, result)
+
+	summary := "Not run: " + reason.Error()
+	res.ToolCalls = append(res.ToolCalls, TurnToolCall{Name: f.ToolName, Local: true, Summary: summary})
+	progress(summary)
+
+	submitLocalResult(ctx, results, t.ChatID, f.CallID, result, false, progress)
+	return res
+}
+
 func submitLocalResult(ctx context.Context, results *REST, chatID, callID string, result LocalToolResult, ran bool, progress func(string)) {
 	err := results.SubmitResult(ctx, chatID, callID, result)
 	switch {
@@ -190,7 +229,7 @@ func submitLocalResult(ctx context.Context, results *REST, chatID, callID string
 	case errors.Is(err, ErrCallAnswered), errors.Is(err, ErrCallNotAwaited):
 		logger.L(ctx).Debug("local tool result not awaited", logger.String("callId", callID), logger.Err(err))
 	default:
-		progress("✗ " + Sentence(err.Error()))
+		progress("✗ " + Sentence(SafeLine(err.Error())))
 	}
 }
 

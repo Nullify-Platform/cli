@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -170,6 +171,16 @@ func TestFileDecisions(t *testing.T) {
 		{name: "protected hooks path from git config", fixture: fixture{mode: ModeAcceptEdits,
 			files: map[string]string{".git/config": "[core]\n\thooksPath = tools/hooks\n"}}, tool: ToolEdit,
 			paths: []string{"tools/hooks/pre-commit"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected hooks path from the user git config", fixture: fixture{mode: ModeAcceptEdits,
+			files: map[string]string{"{home}/.gitconfig": "[core]\n\thooksPath = .githooks\n"}}, tool: ToolEdit,
+			paths: []string{".githooks/post-index-change"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected vscode with a long s on darwin", fixture: fixture{mode: ModeAcceptEdits, goos: "darwin"},
+			tool: ToolEdit, paths: []string{".vſcode/tasks.json"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected jenkinsfile with a ligature on darwin", fixture: fixture{mode: ModeAcceptEdits, goos: "darwin"},
+			tool: ToolEdit, paths: []string{"Jenkinsﬁle"}, want: Ask, wantReason: reasonProtected},
+		{name: "sensitive file with a long s on darwin", fixture: fixture{goos: "darwin"},
+			tool: ToolRead, paths: []string{"credentialſ.json"}, want: Ask, wantReason: reasonSensitive,
+			wantLabels: []string{"Yes, and don't ask again for: Read(/{root}/credentialſ.json)"}},
 		{name: "nested agents md is not protected", fixture: fixture{mode: ModeAcceptEdits}, tool: ToolEdit,
 			paths: []string{"docs/github/notes.md"}, want: Allow, wantReason: "Accepted automatically in accept edits mode."},
 
@@ -177,6 +188,10 @@ func TestFileDecisions(t *testing.T) {
 		{name: "read deny rule also denies edits", fixture: fixture{mode: ModeAcceptEdits,
 			user: map[string][]string{"deny": {"Read(./secrets/**)"}}},
 			tool: ToolEdit, paths: []string{"secrets/a.txt"}, want: Deny, wantReason: reasonDeniedByRule + "Read(./secrets/**)",
+			wantRule: "Read(./secrets/**)"},
+		{name: "read deny rule matches a long s on darwin", fixture: fixture{goos: "darwin",
+			user: map[string][]string{"deny": {"Read(./secrets/**)"}}},
+			tool: ToolRead, paths: []string{"ſecrets/a.txt"}, want: Deny, wantReason: reasonDeniedByRule + "Read(./secrets/**)",
 			wantRule: "Read(./secrets/**)"},
 		{name: "project deny rule", fixture: fixture{files: map[string]string{"gen/a.go": "x"},
 			project: map[string][]string{"deny": {"Read(gen)"}}},
@@ -325,15 +340,97 @@ func TestModeNext(t *testing.T) {
 	}
 }
 
-func TestBeginTurnLiftsSuspension(t *testing.T) {
-	e, fx := loadFixture(t, fixture{mode: ModeAcceptEdits, user: map[string][]string{"allow": {"Bash(make)"}}})
-	e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "a.go", true)}})
-	suspended, _ := e.Decide(context.Background(), "c1", Request{Tool: ToolBash, Command: "make"})
+func TestSuspensionLastsUntilASuspendedCommandIsApproved(t *testing.T) {
+	tests := []struct {
+		name       string
+		allow      []string
+		approved   string // the command approved once in the next turn
+		suggestion *Suggestion
+		wantErr    error
+		want       []Behavior
+	}{
+		{name: "approving a suspended command lifts the suspension", allow: []string{"Bash(make)"}, approved: "make",
+			want: []Behavior{Ask, Ask, Allow}},
+		{name: "approving another command keeps the suspension", allow: []string{"Bash(make)"}, approved: "ls",
+			want: []Behavior{Ask, Ask, Ask}},
+		{name: "approving a command of another suspended rule keeps the suspension",
+			allow: []string{"Bash(make)", "Bash(ls *)"}, approved: "ls -la", want: []Behavior{Ask, Ask, Ask}},
+		{name: "an approval with a suggestion that was not offered keeps the suspension", allow: []string{"Bash(make)"},
+			approved: "make", suggestion: &Suggestion{Rules: []Rule{{Tool: ToolBash, Specifier: "make *"}}, Scope: ScopeSession},
+			wantErr: ErrUnknownSuggestion, want: []Behavior{Ask, Ask, Ask}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, fx := loadFixture(t, fixture{mode: ModeAcceptEdits, user: map[string][]string{"allow": tt.allow}})
+			run := Request{Tool: ToolBash, Command: "make"}
+			e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "Makefile", true)}})
+			sameTurn, _ := e.Decide(context.Background(), "c1", run)
 
-	e.BeginTurn()
-	lifted, _ := e.Decide(context.Background(), "c2", Request{Tool: ToolBash, Command: "make"})
+			e.BeginTurn()
+			nextTurn, _ := e.Decide(context.Background(), "c2", run)
+			approved := Request{Tool: ToolBash, Command: tt.approved}
+			d, _ := e.Decide(context.Background(), "c3", approved)
+			_, err := e.Approve("c3", approved, d, tt.suggestion)
+			require.ErrorIs(t, err, tt.wantErr)
+			after, _ := e.Decide(context.Background(), "c4", run)
 
-	require.Equal(t, []Behavior{Ask, Allow}, []Behavior{suspended.Behavior, lifted.Behavior})
+			require.Equal(t, tt.want, []Behavior{sameTurn.Behavior, nextTurn.Behavior, after.Behavior})
+		})
+	}
+}
+
+func TestGitRulesAfterAnAutoEdit(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		version string // what the git file in {home}/bin prints
+		want    Behavior
+	}{
+		{name: "git 2.38 honours safe.bareRepository", path: "{home}/bin", version: "git version 2.38.0", want: Allow},
+		{name: "a later git honours safe.bareRepository", path: "{home}/bin", version: "git version 2.47.1 (Apple Git-154)",
+			want: Allow},
+		{name: "git before 2.38 ignores safe.bareRepository", path: "{home}/bin", version: "git version 2.34.1", want: Ask},
+		{name: "a git version that cannot be read", path: "{home}/bin", version: "unknown", want: Ask},
+		{name: "a PATH folder inside the project", path: "{root}/bin:{home}/bin", version: "git version 2.38.0", want: Ask},
+		{name: "a relative PATH folder", path: "bin:{home}/bin", version: "git version 2.38.0", want: Ask},
+		{name: "an empty PATH entry", path: "{home}/bin::/bin", version: "git version 2.38.0", want: Ask},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, fx := loadFixture(t, fixture{mode: ModeAcceptEdits, user: map[string][]string{"allow": {"Bash(git status *)"}},
+				files: map[string]string{"{home}/bin/git": "#!/bin/sh\necho '" + tt.version + "'\n"}})
+			require.ErrorIs(t, os.Chmod(filepath.Join(fx.home, "bin", "git"), 0o755), nil)
+			t.Setenv("PATH", fx.expand(tt.path))
+			e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "main.go", true)}})
+
+			d, _ := e.Decide(context.Background(), "c", Request{Tool: ToolBash, Command: "git status"})
+
+			require.Equal(t, tt.want, d.Behavior, d.Reason)
+		})
+	}
+}
+
+func TestGitVersionCheckDoesNotBlockOtherDecisions(t *testing.T) {
+	e, fx := loadFixture(t, fixture{mode: ModeAcceptEdits, user: map[string][]string{"allow": {"Bash(git status *)"}},
+		files: map[string]string{"main.go": "package main", "{home}/bin/git": "#!/bin/sh\nsleep 30\necho 'git version 2.40.0'\n"}})
+	require.ErrorIs(t, os.Chmod(filepath.Join(fx.home, "bin", "git"), 0o755), nil)
+	t.Setenv("PATH", fx.expand("{home}/bin")+":/bin:/usr/bin")
+	e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "main.go", true)}})
+
+	start := time.Now()
+	shell := make(chan Decision, 1)
+	go func() {
+		d, _ := e.Decide(context.Background(), "c", Request{Tool: ToolBash, Command: "git status"})
+		shell <- d
+	}()
+	read, _ := e.Decide(context.Background(), "r", Request{Tool: ToolRead, Paths: []Access{fx.access(t, "main.go", false)}})
+	readDone := time.Since(start)
+	git := <-shell
+	gitDone := time.Since(start)
+
+	require.Equal(t, []Behavior{Allow, Ask}, []Behavior{read.Behavior, git.Behavior})
+	require.Less(t, readDone, gitVersionTimeout)
+	require.Less(t, gitDone, 10*time.Second)
 }
 
 func TestRules(t *testing.T) {

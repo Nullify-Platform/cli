@@ -19,16 +19,53 @@ import (
 
 func TestLocalApprovalKeys(t *testing.T) {
 	suggestion := editPrompt.Decision.Suggestions[0]
+	dontAsk := editPrompt.Decision.Suggestions[1]
 	tests := []struct {
 		name   string
 		prompt localtools.Prompt
+		before time.Duration
 		step   time.Duration
 		keys   []tea.KeyPressMsg
+		pause  time.Duration
+		after  []tea.KeyPressMsg
 		want   []localtools.Answer
 		panel  bool
 	}{
+		{name: "typed ok does not move the selection", prompt: editPrompt, step: 120 * time.Millisecond,
+			keys: append(typed("ok"), tea.KeyPressMsg{Code: tea.KeyEnter}), pause: 1600 * time.Millisecond,
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "typed kk does not move the selection", prompt: editPrompt, step: 120 * time.Millisecond,
+			keys: append(typed("kk"), tea.KeyPressMsg{Code: tea.KeyEnter}), pause: 1600 * time.Millisecond,
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "a quiet k does not move the selection", prompt: editPrompt, step: 2 * time.Second,
+			keys: []tea.KeyPressMsg{{Code: 'k', Text: "k"}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "kill it typed after a pause does not move the selection", prompt: editPrompt, before: 2 * time.Second, step: 120 * time.Millisecond,
+			keys: typed("kill it"), pause: 2 * time.Second, after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "ignored typing puts the selection back on no", prompt: editPrompt, step: 120 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: 'x', Text: "x"}}, pause: 2 * time.Second,
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "the up arrow moves the selection while typing", prompt: editPrompt, step: 120 * time.Millisecond,
+			keys: append(typed("o"), tea.KeyPressMsg{Code: tea.KeyUp}), pause: 1600 * time.Millisecond,
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
 		{name: "keys in the first 400 ms are ignored", prompt: editPrompt, step: 100 * time.Millisecond, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: true},
-		{name: "enter allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "enter refuses, because no is selected", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "1 allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "down moves from no to yes, and enter allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "feedback typed at speed is kept", prompt: editPrompt, step: 120 * time.Millisecond,
+			keys: slices.Concat([]tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("please use rg"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
+			want: []localtools.Answer{{Allow: false, Feedback: "please use rg"}}},
+		{name: "moving the selection does not delay enter", prompt: editPrompt, step: 300 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "after ignored typing a short pause does not answer", prompt: editPrompt, step: 500 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}}, panel: true},
+		{name: "after ignored typing a long pause answers", prompt: editPrompt, step: 1600 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "after ignored typing feedback still works", prompt: editPrompt, step: 500 * time.Millisecond,
+			keys: slices.Concat(typed("x"), []tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("no"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
+			want: []localtools.Answer{{Allow: false, Feedback: "no"}}},
+		{name: "keys typed without a pause never answer", prompt: editPrompt, step: 150 * time.Millisecond, keys: []tea.KeyPressMsg{
+			{Code: 'h', Text: "h"}, {Code: 'i', Text: "i"}, {Code: ' ', Text: " "}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}, {Code: '1', Text: "1"},
+		}, panel: true},
 		{name: "a number picks a suggestion", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '2', Text: "2"}}, want: []localtools.Answer{{Allow: true, Suggestion: &suggestion}}},
 		{name: "esc refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, want: []localtools.Answer{{Allow: false}}},
 		{
@@ -41,11 +78,11 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "a panel taller than the window ignores enter", prompt: shellPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}, {Code: '1', Text: "1"}}, panel: true},
 		{name: "a panel taller than the window refuses on esc", prompt: shellPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "ctrl+c refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: 'c', Mod: tea.ModCtrl}}, want: []localtools.Answer{{Allow: false}}},
-		{name: "enter works after scrolling to the end of a tall panel", prompt: shellPrompt, step: time.Second,
-			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "1 works after scrolling to the end of a tall panel", prompt: shellPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
 		{name: "down scrolls a tall panel before it moves between the options", prompt: shellPrompt, step: time.Second,
 			keys: append(slices.Repeat([]tea.KeyPressMsg{{Code: tea.KeyDown}}, 4), tea.KeyPressMsg{Code: tea.KeyEnter}),
-			want: []localtools.Answer{{Allow: true}}},
+			want: []localtools.Answer{{Allow: false}}},
 		{name: "long feedback keeps enter and backspace working", prompt: editPrompt, step: time.Second,
 			keys: slices.Concat([]tea.KeyPressMsg{{Code: tea.KeyTab}}, slices.Repeat([]tea.KeyPressMsg{{Code: 'x', Text: "x"}}, 1500),
 				[]tea.KeyPressMsg{{Code: tea.KeyBackspace}, {Code: tea.KeyEnter}}),
@@ -65,7 +102,12 @@ func TestLocalApprovalKeys(t *testing.T) {
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 			m, _ = m.Update(askMsg{prompt: tt.prompt, reply: reply})
 
+			ticks += tt.before
 			for _, k := range tt.keys {
+				m, _ = m.Update(k)
+			}
+			ticks += tt.pause
+			for _, k := range tt.after {
 				m, _ = m.Update(k)
 			}
 			close(reply)
@@ -78,6 +120,15 @@ func TestLocalApprovalKeys(t *testing.T) {
 			require.Equal(t, tt.panel, m.(model).localPanel != nil)
 		})
 	}
+}
+
+// typed returns the key presses that type text.
+func typed(text string) []tea.KeyPressMsg {
+	var keys []tea.KeyPressMsg
+	for _, r := range text {
+		keys = append(keys, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return keys
 }
 
 // longReply is sixty lines of reply text that the model wrote before it asked for a tool.
@@ -144,7 +195,7 @@ func TestLongestCommandCanBeReadAndApprovedIn80By24(t *testing.T) {
 		seen.WriteString(m.View().Content)
 		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	}
-	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
 
 	for _, row := range commandRows(longestCommand.Preview.Subject, 76) {
 		require.Contains(t, seen.String(), row)
@@ -229,39 +280,68 @@ func TestApprovalPanelFits(t *testing.T) {
 }
 
 func TestServerApprovalKeys(t *testing.T) {
+	closeFinding := chat.ChatAction{ActionID: "a1", DisplayName: "Close finding"}
 	tests := []struct {
 		name   string
 		action chat.ChatAction
 		height int
+		before time.Duration
+		step   time.Duration
 		keys   []tea.KeyPressMsg
+		pause  time.Duration
+		after  []tea.KeyPressMsg
 		panel  bool
+		hint   string
 	}{
-		{name: "a number answers a panel that fits", action: chat.ChatAction{ActionID: "a1", DisplayName: "Close finding"}, height: 30,
+		{name: "typed ok does not move the selection", action: closeFinding, height: 30, step: 120 * time.Millisecond,
+			keys: append(typed("ok"), tea.KeyPressMsg{Code: tea.KeyEnter}), pause: 1600 * time.Millisecond,
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: false, hint: decideLaterHint},
+		{name: "just do it typed after a pause does not approve", action: closeFinding, height: 30, before: 2 * time.Second, step: 120 * time.Millisecond,
+			keys: typed("just do it"), pause: 2 * time.Second, after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: false, hint: decideLaterHint},
+		{name: "keep going typed after a pause does not deny", action: closeFinding, height: 30, before: 2 * time.Second, step: 120 * time.Millisecond,
+			keys: typed("keep going"), pause: 2 * time.Second, after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: false, hint: decideLaterHint},
+		{name: "a number answers a panel that fits", action: closeFinding, height: 30, step: time.Second,
 			keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, panel: false},
-		{name: "a panel taller than the window ignores a number", action: tallAction, height: 30,
+		{name: "enter decides later, because decide later is selected", action: closeFinding, height: 30, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: false, hint: decideLaterHint},
+		{name: "keys typed without a pause never answer", action: closeFinding, height: 30, step: 150 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: 'o', Text: "o"}, {Code: 'k', Text: "k"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}, {Code: '1', Text: "1"}}, panel: true},
+		{name: "after ignored typing a short pause does not answer", action: closeFinding, height: 30, step: 500 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}}, panel: true},
+		{name: "after ignored typing a long pause answers", action: closeFinding, height: 30, step: 1600 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}}, panel: false},
+		{name: "moving the selection does not delay enter", action: closeFinding, height: 30, step: 300 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, panel: false},
+		{name: "a panel taller than the window ignores a number", action: tallAction, height: 30, step: time.Second,
 			keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, panel: true},
-		{name: "a number answers a panel taller than the window after scrolling to its end", action: tallAction, height: 30,
+		{name: "a number answers a panel taller than the window after scrolling to its end", action: tallAction, height: 30, step: time.Second,
 			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: '1', Text: "1"}}, panel: false},
-		{name: "a panel taller than the window closes on esc", action: tallAction, height: 30,
-			keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, panel: false},
+		{name: "a panel taller than the window closes on esc", action: tallAction, height: 30, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, panel: false, hint: decideLaterHint},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var ticks time.Duration
 			opts := chatOnly(t)
 			opts.Now = func() time.Time {
-				ticks += time.Second
+				ticks += tt.step
 				return viewNow.Add(ticks)
 			}
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: tt.height})
 			m, _ = m.Update(approvalsMsg{actions: []chat.ChatAction{tt.action}})
 
+			ticks += tt.before
 			for _, k := range tt.keys {
+				m, _ = m.Update(k)
+			}
+			ticks += tt.pause
+			for _, k := range tt.after {
 				m, _ = m.Update(k)
 			}
 
 			require.Equal(t, tt.panel, m.(model).serverPanel != nil)
+			require.Equal(t, tt.hint, m.(model).hint)
 		})
 	}
 }
@@ -293,6 +373,48 @@ func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
 				require.LessOrEqual(t, ansi.StringWidthWc(line), tt.width, line)
 				require.LessOrEqual(t, ansi.StringWidth(line), tt.width, line)
 			}
+		})
+	}
+}
+
+func TestTrustPanelKeys(t *testing.T) {
+	tests := []struct {
+		name      string
+		before    time.Duration
+		step      time.Duration
+		keys      []tea.KeyPressMsg
+		pause     time.Duration
+		after     []tea.KeyPressMsg
+		wantLocal bool
+	}{
+		{name: "1 trusts the folder", step: time.Second, keys: typed("1"), wantLocal: true},
+		{name: "just look typed after a pause does not trust", before: 2 * time.Second, step: 120 * time.Millisecond,
+			keys: typed("just look"), pause: 2 * time.Second, after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}},
+		{name: "keep going typed after a pause does not trust", before: 2 * time.Second, step: 120 * time.Millisecond,
+			keys: typed("keep going"), pause: 2 * time.Second, after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ticks time.Duration
+			opts := untrusted(t)
+			opts.Now = func() time.Time {
+				ticks += tt.step
+				return viewNow.Add(ticks)
+			}
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+
+			ticks += tt.before
+			for _, k := range tt.keys {
+				m, _ = m.Update(k)
+			}
+			ticks += tt.pause
+			for _, k := range tt.after {
+				m, _ = m.Update(k)
+			}
+
+			require.Nil(t, m.(model).trust)
+			require.Equal(t, tt.wantLocal, m.(model).localOn)
 		})
 	}
 }

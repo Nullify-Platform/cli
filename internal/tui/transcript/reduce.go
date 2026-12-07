@@ -96,8 +96,18 @@ type ResultPosted struct {
 	Err    error
 }
 
-// Dropped reports that the connection dropped and came back, so frames may have been lost.
-type Dropped struct{}
+// Dropped reports that the connection dropped, so frames may have been lost. Lost is set when the connection will not
+// come back, so there is no connection to stop the turn on.
+type Dropped struct {
+	Lost bool
+}
+
+// NotStarted reports that a local tool call did not start because CallBudget refused it with Reason.
+type NotStarted struct {
+	Call   chat.LocalToolCallFrame
+	Label  string
+	Reason error
+}
 
 // Interrupt reports that the user asked to stop the running turn.
 type Interrupt struct{}
@@ -115,6 +125,7 @@ func (Received) isEvent()     {}
 func (LocalDone) isEvent()    {}
 func (ResultPosted) isEvent() {}
 func (Dropped) isEvent()      {}
+func (NotStarted) isEvent()   {}
 func (Interrupt) isEvent()    {}
 func (Tick) isEvent()         {}
 
@@ -179,15 +190,6 @@ const (
 	NoReplyText     = "No reply from Nullify after 16 minutes. /resume to reload this chat."
 )
 
-// Reply watchdogs. The server sends a frame at least every 20 seconds while a reply runs, and it stops a reply after
-// 14 minutes.
-const (
-	// StallLimit is the longest time without a frame before the chat connects again.
-	StallLimit = 120 * time.Second
-	// TurnLimit is the longest time a reply can run before the chat stops waiting for it.
-	TurnLimit = 16 * time.Minute
-)
-
 // Reduce applies ev to s and returns the new state and the effects to carry out. It does not change s.
 func Reduce(s State, ev Event) (State, []Effect) {
 	s = s.clone()
@@ -213,13 +215,15 @@ func Reduce(s State, ev Event) (State, []Effect) {
 		if s.Turn == nil {
 			return s, nil
 		}
-		requestID := s.Turn.RequestID
-		s.Turn = nil
-		return s, []Effect{
-			StopLocal{},
-			CancelTurn{RequestID: requestID},
-			Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}},
+		effects := []Effect{StopLocal{}}
+		if !ev.Lost {
+			effects = append(effects, CancelTurn{RequestID: s.Turn.RequestID})
 		}
+		s.Turn = nil
+		effects = append(effects, Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}})
+		return s, append(effects, pendingNotice(&s)...)
+	case NotStarted:
+		return notStarted(s, ev)
 	case Interrupt:
 		if s.Turn == nil || s.Turn.Cancelling {
 			return s, nil
@@ -234,26 +238,27 @@ func Reduce(s State, ev Event) (State, []Effect) {
 	}
 }
 
-// tick runs the reply watchdogs. A turn with no frame for StallLimit makes the chat connect again, which stops the
-// turn when the connection comes back. A turn older than TurnLimit ends.
+// tick runs the reply watchdogs. A turn with no frame for chat.StallLimit makes the chat connect again, which stops
+// the turn when the connection comes back. A turn older than chat.TurnLimit ends.
 func tick(s State, ev Tick) (State, []Effect) {
 	if s.Turn == nil {
 		return s, nil
 	}
-	if ev.At.Sub(s.Turn.Started) >= TurnLimit {
+	if ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
 		requestID := s.Turn.RequestID
 		s.Turn = nil
-		return s, []Effect{
+		effects := []Effect{
 			StopLocal{},
 			CancelTurn{RequestID: requestID},
 			Print{Item: NoticeItem{Kind: NoticeError, Text: NoReplyText}},
 		}
+		return s, append(effects, pendingNotice(&s)...)
 	}
 	if ev.LocalBusy {
 		s.Turn.LastFrame = ev.At
 		return s, nil
 	}
-	if ev.At.Sub(s.Turn.LastFrame) >= StallLimit {
+	if ev.At.Sub(s.Turn.LastFrame) >= chat.StallLimit {
 		s.Turn.LastFrame = ev.At
 		return s, []Effect{Reconnect{}}
 	}
@@ -432,6 +437,34 @@ func localDone(s State, ev LocalDone) (State, []Effect) {
 			Detail:  ev.Detail,
 		}},
 		PostResult{CallID: ev.Call.CallID, Result: result, Ran: ev.Ran},
+	}
+}
+
+// pendingNotice clears the server approvals of a turn that ended without its final frame and tells the user where to
+// find them.
+func pendingNotice(s *State) []Effect {
+	n := len(s.Pending)
+	s.Pending = nil
+	switch n {
+	case 0:
+		return nil
+	case 1:
+		return []Effect{Print{Item: NoticeItem{Kind: NoticeDim, Text: "1 action waits for your approval. Type /approvals to decide."}}}
+	default:
+		return []Effect{Print{Item: NoticeItem{Kind: NoticeDim, Text: fmt.Sprintf("%d actions wait for your approval. Type /approvals to decide.", n)}}}
+	}
+}
+
+// notStarted records a local tool call that may not start and posts its result.
+func notStarted(s State, ev NotStarted) (State, []Effect) {
+	result := chat.NotStarted(ev.Call)
+	if s.Turn != nil && s.Turn.RequestID == ev.Call.RequestID {
+		s.Turn.Guard.Done(ev.Call.CallID, result)
+	}
+
+	return s, []Effect{
+		Print{Item: ToolItem{Name: ev.Label, Summary: "Not run: " + ev.Reason.Error(), Failed: true}},
+		PostResult{CallID: ev.Call.CallID, Result: result},
 	}
 }
 

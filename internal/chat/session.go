@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -135,10 +136,21 @@ type Fatal struct {
 	Err error
 }
 
+// ClockSkew reports that the local clock differs from the server clock by more than maxClockOffset, so the session
+// could not correct local tool call deadlines for it. A session reports it once.
+type ClockSkew struct {
+	Offset time.Duration
+}
+
+// ClockSkewNotice is the line shown for ClockSkew.
+const ClockSkewNotice = "This computer's clock differs from Nullify's by more than 10 minutes, so local actions may not run. " +
+	"Set the clock to the correct time."
+
 func (Connected) isEvent()    {}
 func (Reconnecting) isEvent() {}
 func (FrameEvent) isEvent()   {}
 func (Fatal) isEvent()        {}
+func (ClockSkew) isEvent()    {}
 
 // Session is a subscription to one chat over the broadcast websocket. It reconnects after errors and resumes from
 // the last replay cursor.
@@ -148,6 +160,9 @@ type Session struct {
 	quit   chan struct{}
 	wg     sync.WaitGroup
 	seen   *recentIDs
+	// clockOffset is the server clock minus the local clock, in nanoseconds, from the last handshake.
+	clockOffset atomic.Int64
+	skewSent    atomic.Bool
 
 	mu          sync.Mutex
 	conn        *websocket.Conn
@@ -260,11 +275,15 @@ func (s *Session) Close() {
 	close(s.events)
 }
 
+// send writes action as JSON. It does not escape <, > and &, which would take six bytes each of the size limit.
 func (s *Session) send(ctx context.Context, action any) error {
-	payload, err := json.Marshal(action)
-	if err != nil {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(action); err != nil {
 		return fmt.Errorf("encode action: %w", err)
 	}
+	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if len(payload) > maxOutboundBytes {
 		return fmt.Errorf("%w (%d bytes, limit %d)", ErrMessageTooLarge, len(payload), maxOutboundBytes)
 	}
@@ -553,7 +572,37 @@ func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, 
 		return nil, status, fmt.Errorf("connect to Nullify: %w", err)
 	}
 	conn.SetReadLimit(readLimitBytes)
+	s.measureClock(resp.Header.Get("Date"))
 	return conn, status, nil
+}
+
+// ClockOffset returns how far the server clock is ahead of the local clock, from the Date header of the last
+// handshake. Local tool call deadlines are in server time, so the client adds the offset to its own time before it
+// compares them. It is zero when the server sent no valid Date header.
+func (s *Session) ClockOffset() time.Duration {
+	return time.Duration(s.clockOffset.Load())
+}
+
+// maxClockOffset is the largest clock offset the session accepts. The session keeps the offset it had instead of a
+// larger one, which can come from a wrong Date header, and reports ClockSkew once.
+const maxClockOffset = 10 * time.Minute
+
+// measureClock stores the clock offset from the Date header of a successful handshake. The header counts whole
+// seconds, so the server time is taken as the middle of that second. An invalid header or an offset over
+// maxClockOffset keeps the previous offset; the first offset over maxClockOffset sends ClockSkew.
+func (s *Session) measureClock(date string) {
+	at, err := http.ParseTime(date)
+	if err != nil {
+		return
+	}
+	offset := at.Add(500 * time.Millisecond).Sub(s.cfg.Now())
+	if offset.Abs() > maxClockOffset {
+		if s.skewSent.CompareAndSwap(false, true) {
+			s.emit(ClockSkew{Offset: offset})
+		}
+		return
+	}
+	s.clockOffset.Store(int64(offset))
 }
 
 // serve reads frames until the connection fails or the session closes. It pings the server while it runs.

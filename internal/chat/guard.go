@@ -77,18 +77,37 @@ func (g *CallGuard) Done(callID string, result LocalToolResult) {
 	g.calls[callID] = &result
 }
 
-// CallBudget returns the time a call may take: the time left before the server stops waiting, kept between 15
-// seconds and 10 minutes. A missing or invalid deadline gives 15 seconds.
-func CallBudget(deadline string, now time.Time) time.Duration {
-	const (
-		least = 15 * time.Second
-		most  = 10 * time.Minute
-	)
+// MinCallTime is the least time that must be left before the deadline of a local tool call for the call to start.
+// With less time left the call does not run, so it cannot change anything after the server stopped waiting for it.
+const MinCallTime = 15 * time.Second
+
+// CallBudget returns the time a call may take: the time left before the server stops waiting, at most 10 minutes. It
+// returns ErrCallExpired when the deadline has passed and ErrCallTooLate when less than MinCallTime is left; the call
+// must then not start. A missing or invalid deadline gives MinCallTime.
+func CallBudget(deadline string, now time.Time) (time.Duration, error) {
 	at, err := time.Parse(time.RFC3339, deadline)
 	if err != nil {
-		return least
+		return MinCallTime, nil
 	}
-	return min(max(at.Sub(now), least), most)
+
+	left := at.Sub(now)
+	switch {
+	case left <= 0:
+		return 0, ErrCallExpired
+	case left < MinCallTime:
+		return 0, ErrCallTooLate
+	}
+	return min(left, 10*time.Minute), nil
+}
+
+// NotStarted returns the result to post for a call that CallBudget did not let start. It is posted even when the
+// deadline seems to have passed, because the local clock can be wrong; a server that no longer waits refuses it.
+func NotStarted(f LocalToolCallFrame) LocalToolResult {
+	return LocalToolResult{
+		RequestID: f.RequestID,
+		Outcome:   OutcomeError,
+		Output:    "The action did not run on the user's computer: too little time was left before its deadline.",
+	}
 }
 
 // Clone returns an independent copy of g.

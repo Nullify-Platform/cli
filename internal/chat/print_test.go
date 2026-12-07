@@ -31,8 +31,9 @@ func newResultServer(t *testing.T, status map[string]int) *resultServer {
 		s.mu.Lock()
 		s.posts = append(s.posts, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+string(body))
 		s.mu.Unlock()
-		w.WriteHeader(max(s.status[callID], http.StatusOK))
-		_, _ = w.Write([]byte(`{"accepted":true}`))
+		status := max(s.status[callID], http.StatusOK)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(map[bool]string{true: "refused\x1b]0;PWNED\x07\nnow", false: `{"accepted":true}`}[status >= 400]))
 	}))
 	t.Cleanup(s.Close)
 	return s
@@ -53,8 +54,12 @@ func turnAttempt(sendReply wsReply) wsAttempt {
 }
 
 func localCall(requestID, callID, tool string) string {
+	return localCallDue(requestID, callID, tool, "2026-12-06T10:05:00Z")
+}
+
+func localCallDue(requestID, callID, tool, deadline string) string {
 	return frame("chat.localToolCall", `{"requestId":"`+requestID+`","status":"In Progress","message":"","callId":"`+callID+
-		`","toolName":"`+tool+`","input":{"path":"main.go"},"deadline":"2026-12-06T10:05:00Z"}`)
+		`","toolName":"`+tool+`","input":{"path":"main.go"},"deadline":"`+deadline+`"}`)
 }
 
 var finished = frame("chat.response", `{"requestId":"r1","status":"Finished","message":"Done: main.go has 3 lines."}`)
@@ -151,6 +156,44 @@ func TestRunTurn(t *testing.T) {
 			wantTools:  []TurnToolCall{},
 		},
 		{
+			name:       "a call with too little time left does not run and posts an error",
+			attempts:   []wsAttempt{turnAttempt(wsReply{frames: []string{localCallDue("r1", "c1", "read", "2026-12-06T10:00:10Z"), finished}})},
+			outcome:    readOK,
+			wantStatus: StatusFinished,
+			wantPosts: []string{
+				`POST /manager/chat/sessions/01JCHAT/local-tool-calls/c1?githubOwnerId=42 {"requestId":"r1","outcome":"error",` +
+					`"output":"The action did not run on the user's computer: too little time was left before its deadline."}`,
+			},
+			wantProgress: []string{"Not run: " + ErrCallTooLate.Error()},
+			wantTools:    []TurnToolCall{{Name: "read", Local: true, Summary: "Not run: " + ErrCallTooLate.Error()}},
+		},
+		{
+			name:       "a call past its deadline does not run and a refused error result is quiet",
+			attempts:   []wsAttempt{turnAttempt(wsReply{frames: []string{localCallDue("r1", "c1", "read", "2026-12-06T09:59:00Z"), finished}})},
+			restStatus: map[string]int{"c1": http.StatusNotFound},
+			outcome:    readOK,
+			wantStatus: StatusFinished,
+			wantPosts: []string{
+				`POST /manager/chat/sessions/01JCHAT/local-tool-calls/c1?githubOwnerId=42 {"requestId":"r1","outcome":"error",` +
+					`"output":"The action did not run on the user's computer: too little time was left before its deadline."}`,
+			},
+			wantProgress: []string{"Not run: " + ErrCallExpired.Error()},
+			wantTools:    []TurnToolCall{{Name: "read", Local: true, Summary: "Not run: " + ErrCallExpired.Error()}},
+		},
+		{
+			name:        "server text in a refused result is shown on one safe line",
+			attempts:    []wsAttempt{turnAttempt(wsReply{frames: []string{localCall("r1", "c1", "read"), finished}})},
+			restStatus:  map[string]int{"c1": http.StatusBadRequest},
+			outcome:     readOK,
+			wantHandled: []string{"c1"},
+			wantPosts: []string{
+				`POST /manager/chat/sessions/01JCHAT/local-tool-calls/c1?githubOwnerId=42 {"requestId":"r1","outcome":"ok","output":"package main"}`,
+			},
+			wantProgress: []string{"Read 3 lines", "✗ Could not send the result to Nullify: API error 400 on /manager/chat/sessions/01JCHAT/local-tool-calls/c1: refused now"},
+			wantStatus:   StatusFinished,
+			wantTools:    []TurnToolCall{{Name: "read", Local: true, Success: true, Summary: "Read 3 lines"}},
+		},
+		{
 			name: "a dropped connection stops the turn",
 			attempts: []wsAttempt{
 				turnAttempt(wsReply{drop: true}),
@@ -186,6 +229,8 @@ func TestRunTurn(t *testing.T) {
 				Progress:   func(line string) { progress = append(progress, line) },
 				Now:        func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) },
 				CancelWait: time.Second,
+				StallLimit: StallLimit,
+				TurnLimit:  TurnLimit,
 			})
 
 			require.ErrorIs(t, err, tt.wantErr)
@@ -194,6 +239,93 @@ func TestRunTurn(t *testing.T) {
 			require.Equal(t, tt.wantHandled, handled)
 			require.Equal(t, tt.wantPosts, results.posts)
 			require.Equal(t, tt.wantProgress, progress)
+		})
+	}
+}
+
+func TestRunTurnUsesTheServerClock(t *testing.T) {
+	notRun := "Not run: " + ErrCallExpired.Error()
+	tests := []struct {
+		name         string
+		local        time.Time
+		date         string
+		wantHandled  []string
+		wantProgress []string
+	}{
+		{name: "a local clock 8 minutes ahead still runs the call", local: time.Date(2026, 12, 6, 10, 8, 0, 0, time.UTC),
+			date: "Sun, 06 Dec 2026 10:00:00 GMT", wantHandled: []string{"c1"}, wantProgress: []string{"Read 1 line"}},
+		{name: "a local clock 8 minutes behind does not run a call past its deadline", local: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC),
+			date: "Sun, 06 Dec 2026 10:08:00 GMT", wantProgress: []string{notRun}},
+		{name: "a local clock an hour fast warns and still posts the result", local: time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC),
+			date: "Sun, 06 Dec 2026 10:00:00 GMT", wantProgress: []string{ClockSkewNotice, notRun}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attempt := turnAttempt(wsReply{frames: []string{localCall("r1", "c1", "read"), finished}})
+			attempt.date = tt.date
+			ws := newWSServer(t, attempt)
+			results := newResultServer(t, nil)
+			cfg := ws.config(testTokens)
+			cfg.Now = func() time.Time { return tt.local }
+			sess, err := Open(context.Background(), cfg)
+			require.NoError(t, err)
+			defer sess.Close()
+
+			var handled, progress []string
+			_, err = RunTurn(context.Background(), sess, results.rest(), Turn{
+				ChatID:  testChatID,
+				Message: Message{RequestID: "r1", Text: "read main.go", LocalTools: []LocalToolDeclaration{{Name: "read"}}},
+				Handle: func(_ context.Context, call LocalToolCallFrame) LocalToolOutcome {
+					handled = append(handled, call.CallID)
+					return LocalToolOutcome{Outcome: OutcomeOK, Summary: "Read 1 line", Ran: true}
+				},
+				Progress:   func(line string) { progress = append(progress, line) },
+				Now:        func() time.Time { return tt.local },
+				CancelWait: time.Second,
+				StallLimit: StallLimit,
+				TurnLimit:  TurnLimit,
+			})
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantHandled, handled)
+			require.Equal(t, tt.wantProgress, progress)
+			require.Len(t, results.posts, 1)
+		})
+	}
+}
+
+func TestRunTurnWatchdogs(t *testing.T) {
+	status := frame("chat.statusMessage", `{"requestId":"r1","status":"In Progress","message":"Searching findings"}`)
+	tests := []struct {
+		name       string
+		frames     []string
+		stallLimit time.Duration
+		turnLimit  time.Duration
+		wantErr    error
+	}{
+		{name: "no frame for the stall limit stops the turn", frames: []string{status}, stallLimit: 100 * time.Millisecond, turnLimit: time.Minute, wantErr: ErrReplyStalled},
+		{name: "a turn longer than the turn limit stops", frames: []string{status}, stallLimit: time.Minute, turnLimit: 100 * time.Millisecond, wantErr: ErrNoReply},
+		{name: "a turn that ends in time finishes", frames: []string{status, finished}, stallLimit: time.Minute, turnLimit: time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := newWSServer(t, turnAttempt(wsReply{frames: tt.frames}))
+			sess, err := Open(context.Background(), ws.config(testTokens))
+			require.NoError(t, err)
+			defer sess.Close()
+
+			_, err = RunTurn(context.Background(), sess, newResultServer(t, nil).rest(), Turn{
+				ChatID:     testChatID,
+				Message:    Message{RequestID: "r1", Text: "hi"},
+				Now:        time.Now,
+				CancelWait: 100 * time.Millisecond,
+				StallLimit: tt.stallLimit,
+				TurnLimit:  tt.turnLimit,
+			})
+
+			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
 }

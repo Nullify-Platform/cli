@@ -39,6 +39,12 @@ func TestShell(t *testing.T) {
 			want: okResult("red\n100%\n\\u0001\n", "Exit 0 · 3 lines")},
 		{name: "timeout", command: "sleep 30", timeout: 1000,
 			want: Result{Output: "[The command timed out after 1s and was stopped.]", Outcome: OutcomeError, Summary: "Timed out after 1s", Ran: true}},
+		{name: "a command stopped by a signal", timeout: 60000, command: "kill -KILL $$",
+			want: okResult("[killed by signal 9 (killed)]", "Killed by signal 9 (killed) · 0 lines")},
+		{name: "git options in GIT_CONFIG_COUNT are kept", timeout: 60000,
+			command: "git config --get user.name; git config --get safe.bareRepository",
+			env:     map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "kept"},
+			want:    okResult("kept\nexplicit\n", "Exit 0 · 2 lines")},
 		{name: "stdin is empty", timeout: 60000, command: "cat", want: okResult("(no output)", "Exit 0 · 0 lines")},
 		{name: "a command of twenty lines runs", timeout: 60000, command: strings.Repeat("true\n", 19) + "echo done",
 			want: okResult("done\n", "Exit 0 · 1 line")},
@@ -67,6 +73,37 @@ func TestShell(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestShellIgnoresABareRepositoryInTheFolder(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{files: map[string]string{
+		"HEAD":             "ref: refs/heads/main\n",
+		"config":           "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = \"touch ran; false\"\n",
+		"objects/.keep":    "",
+		"refs/heads/.keep": "",
+	}})
+	input := mustJSON(t, map[string]any{"command": `git status >/dev/null 2>&1; echo "git exit $?"; if [ -e ran ]; then echo "fsmonitor ran"; fi`})
+
+	got := x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, approveAll(), nil)
+
+	require.Equal(t, okResult("git exit 128\n", "Exit 0 · 1 line"), got)
+	require.NoFileExists(t, env.path("ran"))
+}
+
+func TestShellRunsInANewSession(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{})
+	var pid, sid int
+	progress := func(line string) {
+		pid, _ = strconv.Atoi(line)
+		r, _, _ := syscall.RawSyscall(syscall.SYS_GETSID, uintptr(pid), 0, 0)
+		sid = int(r)
+	}
+	input := mustJSON(t, map[string]any{"command": "echo $$; sleep 1"})
+
+	x.Handle(context.Background(), Call{ID: "c", Name: "shell", Input: input}, approveAll(), progress)
+
+	require.NotZero(t, pid)
+	require.Equal(t, pid, sid)
 }
 
 func TestShellTimeoutKillsBackgroundChildren(t *testing.T) {

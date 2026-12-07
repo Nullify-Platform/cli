@@ -1,5 +1,15 @@
 package chat
 
+import "time"
+
+// Reply watchdogs, which stop waiting for a reply that has gone quiet or runs too long.
+const (
+	// StallLimit is the longest time a reply can run without a frame.
+	StallLimit = 120 * time.Second
+	// TurnLimit is the longest time a reply can run before the client stops waiting for it.
+	TurnLimit = 16 * time.Minute
+)
+
 // TurnEnd is how a frame ends a turn.
 type TurnEnd struct {
 	// Ended is set when the frame ends the turn.

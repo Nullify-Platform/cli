@@ -24,17 +24,14 @@ type filesMsg struct{ files []string }
 
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
+	quiet := m.keyQuiet(k)
 	if key == "ctrl+c" {
 		return m.ctrlC()
 	}
 
 	switch {
-	case m.trust != nil:
-		return m.trustKey(key)
-	case m.localPanel != nil:
-		return m.localPanelKey(k)
-	case m.serverPanel != nil:
-		return m.serverPanelKey(key)
+	case m.trust != nil || m.localPanel != nil || m.serverPanel != nil:
+		return m.panelKey(k, quiet)
 	case m.overlay == overlayPicker:
 		return m.pickerKey(key)
 	case m.overlay == overlayHelp:
@@ -90,6 +87,63 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.refreshCompletions())
 }
 
+// keyQuiet reports whether keyGuard passed since the last typed key (text, enter or backspace) and since the open
+// panel appeared, and records k when it is a typed key. A panel answers only a quiet key, so a user who still types
+// into the input cannot answer it. Keys that only move or scroll do not count as typing. After the open panel ignored
+// a typed key, the wait is heldKeyGuard.
+func (m *model) keyQuiet(k tea.KeyPressMsg) bool {
+	now := m.now()
+	guard := keyGuard
+	if m.typingHeld {
+		guard = heldKeyGuard
+	}
+	quiet := now.Sub(m.lastKey) >= guard
+	if k.Text != "" || k.Code == tea.KeyEnter || k.Code == tea.KeyBackspace {
+		m.lastKey = now
+	}
+	return quiet
+}
+
+// panelKey sends k to the open panel. When the panel stays open and k is typed text that did not go into the feedback
+// box, the panel ignored it: typingHeld is set and the selection goes back to the option that allows nothing.
+func (m model) panelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
+	key := k.String()
+	trust, local, server := m.trust, m.localPanel, m.serverPanel
+	amending := local != nil && local.amending
+
+	var next tea.Model
+	var cmd tea.Cmd
+	switch {
+	case trust != nil:
+		next, cmd = m.trustKey(key, quiet)
+	case local != nil:
+		next, cmd = m.localPanelKey(k, quiet)
+	default:
+		next, cmd = m.serverPanelKey(key, quiet)
+	}
+
+	nm, ok := next.(model)
+	stillOpen := ok && nm.trust == trust && nm.localPanel == local && nm.serverPanel == server
+	if stillOpen && !amending && k.Text != "" {
+		nm.typingHeld = true
+		nm.selectSafe()
+		return nm, cmd
+	}
+	return next, cmd
+}
+
+// selectSafe selects the option of the open panel that allows nothing.
+func (m *model) selectSafe() {
+	switch {
+	case m.trust != nil:
+		m.trust.selected = m.trust.safe
+	case m.localPanel != nil:
+		m.localPanel.selected = len(m.localPanel.options) - 1
+	case m.serverPanel != nil:
+		m.serverPanel.selected = m.serverPanel.safe
+	}
+}
+
 func (m model) ctrlC() (tea.Model, tea.Cmd) {
 	if m.input.Value() != "" && m.trust == nil && m.localPanel == nil && m.serverPanel == nil {
 		m.input.Reset()
@@ -118,7 +172,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.localPanel = nil
 		return m, nil
 	case m.serverPanel != nil:
-		return m.serverPanelKey("3")
+		return m.serverPanelKey("3", true)
 	case m.overlay != overlayNone || len(m.completions) > 0:
 		m.overlay, m.completions = overlayNone, nil
 		return m, nil

@@ -169,6 +169,22 @@ func TestView(t *testing.T) {
 			msgs: []tea.Msg{approvalsMsg{actions: []chat.ChatAction{tallAction}}},
 		},
 		{
+			name: "server approval after it ignored typing",
+			opts: chatOnly,
+			msgs: []tea.Msg{
+				approvalsMsg{actions: []chat.ChatAction{{ActionID: "a1", DisplayName: "Close finding"}}},
+				tea.KeyPressMsg{Code: 'x', Text: "x"},
+			},
+		},
+		{
+			name: "edit approval after it ignored typing",
+			opts: trusted(permissions.ModeDefault),
+			msgs: []tea.Msg{
+				askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)},
+				tea.KeyPressMsg{Code: 'x', Text: "x"},
+			},
+		},
+		{
 			name: "server approval",
 			opts: chatOnly,
 			msgs: []tea.Msg{approvalsMsg{actions: []chat.ChatAction{

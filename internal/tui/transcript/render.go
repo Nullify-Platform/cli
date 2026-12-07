@@ -284,6 +284,9 @@ func (r *Renderer) cards(cards []chat.AnswerCard, width int) string {
 				fmt.Fprintf(&b, "\n  %d. %s", i+1, chat.SafeLine(option))
 			}
 		}
+		if cta := chat.SafeLine(card.CTA); cta != "" {
+			b.WriteString("\n  " + r.Theme.Accent.Render(cta))
+		}
 		blocks = append(blocks, b.String())
 	}
 	return strings.Join(blocks, "\n")

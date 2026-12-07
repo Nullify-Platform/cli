@@ -29,6 +29,7 @@ func TestReadPrintPrompt(t *testing.T) {
 		{name: "empty standard input", flag: "-", wantCode: ExitUsageError},
 		{name: "standard input over the limit", flag: "-", stdin: strings.Repeat("a", maxPromptBytes+1), wantCode: ExitUsageError},
 		{name: "standard input at the limit", flag: "-", stdin: strings.Repeat("a", maxPromptBytes), want: strings.Repeat("a", maxPromptBytes)},
+		{name: "standard input over the 64 KiB that Nullify accepts", flag: "-", stdin: strings.Repeat("a", 64<<10+1), wantCode: ExitUsageError},
 	}
 
 	for _, tt := range tests {
@@ -50,7 +51,14 @@ func TestChatExitError(t *testing.T) {
 		{name: "handshake refused", err: fmt.Errorf("open: %w", chat.ErrHandshakeRefused), want: ExitAuthError},
 		{name: "chat refused", err: chat.ErrChatRefused, want: ExitAuthError},
 		{name: "api 403", err: &client.APIError{StatusCode: 403}, want: ExitAuthError},
-		{name: "api 500", err: &client.APIError{StatusCode: 500}, want: 1},
+		{name: "api 500", err: fmt.Errorf("open your Nullify chat: %w", &client.APIError{StatusCode: 500}), want: ExitNetworkError},
+		{name: "api 429", err: &client.APIError{StatusCode: 429}, want: ExitNetworkError},
+		{name: "api 404", err: &client.APIError{StatusCode: 404}, want: 1},
+		{name: "message too large", err: fmt.Errorf("send message: %w", chat.ErrMessageTooLarge), want: ExitUsageError},
+		{name: "newer protocol", err: chat.ErrProtocolVersion, want: 1},
+		{name: "unreadable response", err: chat.ErrUnexpectedResponse, want: 1},
+		{name: "no update for the stall limit", err: chat.ErrReplyStalled, want: 1},
+		{name: "no reply within the turn limit", err: chat.ErrNoReply, want: 1},
 		{name: "connection dropped", err: chat.ErrConnectionDropped, want: ExitNetworkError},
 		{name: "reconnects exhausted", err: chat.ErrReconnectsExhausted, want: ExitNetworkError},
 		{name: "dial failure", err: errors.New("dial tcp: no route to host"), want: ExitNetworkError},

@@ -36,6 +36,9 @@ var (
 	ErrNotFound = errors.New("the path does not exist")
 	// ErrSymlinkTarget is returned for a change to a symbolic link.
 	ErrSymlinkTarget = errors.New("the path is a symbolic link")
+	// ErrPathChanged is returned when a folder in a path became a symbolic link, or the file was replaced, after the
+	// permission decision.
+	ErrPathChanged = errors.New("the path changed after the permission decision; call the tool again")
 	// ErrReadOnlyFile is returned for a change to a file with no write permission.
 	ErrReadOnlyFile = errors.New("the file is read-only")
 	// ErrCommandTooLong is returned for a shell command with more lines or bytes than the approval panel shows.

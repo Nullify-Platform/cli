@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	actionTimeout    = 15 * time.Second
-	keyGuard         = 400 * time.Millisecond
+	actionTimeout = 15 * time.Second
+	keyGuard      = 400 * time.Millisecond
+	// heldKeyGuard replaces keyGuard after an open panel ignored a typed key, because the user may still be typing.
+	heldKeyGuard     = 1500 * time.Millisecond
 	doubleEscWindow  = 600 * time.Millisecond
 	exitArmWindow    = 2 * time.Second
 	userOutputBytes  = 8 * 1024
@@ -94,8 +96,12 @@ type model struct {
 
 	hint      string
 	hintUntil time.Time
-	lastEsc   time.Time
-	lastCtrlC time.Time
+	// lastKey is when the user last typed a key or a panel last opened.
+	lastKey time.Time
+	// typingHeld is set when the open panel ignored a typed key.
+	typingHeld bool
+	lastEsc    time.Time
+	lastCtrlC  time.Time
 
 	history    []string
 	historyPos int
@@ -168,7 +174,8 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 		m.chatID = opts.Session.ChatID()
 	}
 	if opts.Local.Runner != nil && opts.Local.TrustRoot != "" && opts.Local.OffReason == "" {
-		m.trust = newTrustPanel(opts.Local.TrustRoot, opts.Now())
+		m.trust = newTrustPanel(opts.Local.TrustRoot)
+		m.lastKey = opts.Now()
 	}
 	return m
 }
@@ -268,6 +275,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
+		m.lastKey = m.now()
 		if m.trust != nil || m.localPanel != nil || m.serverPanel != nil {
 			return m, nil
 		}
@@ -302,7 +310,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case askMsg:
-		m.localPanel = newLocalApproval(msg.prompt, msg.reply, m.now())
+		m.localPanel = newLocalApproval(msg.prompt, msg.reply)
+		m.lastKey, m.typingHeld = m.now(), false
 		if m.running != nil {
 			m.previews[m.running.call.CallID] = msg.prompt.Preview
 		}
@@ -369,12 +378,15 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 	case chat.Fatal:
 		m.conn = connDisconnected
 		m.log.Warn("chat connection lost", logger.Err(ev.Err))
-		next, cmd := m.reduce(transcript.Dropped{})
+		next, cmd := m.reduce(transcript.Dropped{Lost: true})
 		nm := next.(model)
 		return nm, tea.Batch(cmd, nm.println(nm.render.Render(transcript.NoticeItem{
 			Kind: transcript.NoticeError,
 			Text: chat.Sentence(ev.Err.Error()) + ". Press ctrl+r to reconnect.",
 		}, nm.width)))
+	case chat.ClockSkew:
+		m.log.Warn("local clock differs from the server clock", logger.String("offset", ev.Offset.String()))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.ClockSkewNotice}, m.width))
 	case chat.FrameEvent:
 		next, cmd := m.reduce(transcript.Received{Frame: ev.Frame, At: m.now()})
 		return next.(model), cmd
@@ -528,15 +540,30 @@ func (m model) postResult(e transcript.PostResult) tea.Cmd {
 	})
 }
 
-// startNextCall runs the next queued local tool call when none is running. Calls run one at a time, in order.
+// startNextCall runs the next queued local tool call when none is running. Calls run one at a time, in order. A call
+// whose deadline is too near or has passed does not start.
 func (m model) startNextCall() (model, tea.Cmd) {
-	if m.running != nil || len(m.calls) == 0 {
-		return m, nil
-	}
-	call := m.calls[0]
-	m.calls = m.calls[1:]
+	var skipped []tea.Cmd
+	for m.running == nil && len(m.calls) > 0 {
+		call := m.calls[0]
+		m.calls = m.calls[1:]
 
-	ctx, cancel := context.WithTimeout(context.Background(), chat.CallBudget(call.Deadline, m.now()))
+		budget, err := chat.CallBudget(call.Deadline, m.now().Add(m.session.ClockOffset()))
+		if err != nil {
+			next, cmd := m.reduce(transcript.NotStarted{Call: call, Label: callLabel(call), Reason: err})
+			m = next.(model)
+			skipped = append(skipped, cmd)
+			continue
+		}
+		next, cmd := m.runCall(call, budget)
+		return next, tea.Sequence(append(skipped, cmd)...)
+	}
+	return m, tea.Sequence(skipped...)
+}
+
+// runCall starts call with the time limit budget.
+func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (model, tea.Cmd) {
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	m.running = &runningCall{call: call, cancel: cancel}
 	m.progress = ""
 

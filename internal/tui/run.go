@@ -28,6 +28,8 @@ type ChatSession interface {
 	Deny(ctx context.Context, actionID string) error
 	// Reconnect drops the connection and connects again. It must not block.
 	Reconnect()
+	// ClockOffset returns how far the server clock is ahead of the local clock.
+	ClockOffset() time.Duration
 	Close()
 }
 

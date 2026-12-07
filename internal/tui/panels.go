@@ -16,6 +16,12 @@ import (
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
+// typingHeldHint is shown in a panel after it ignored a typed key.
+const typingHeldHint = "Your typing was paused for this question. Stop for a moment, then press a number to answer."
+
+// decideLaterHint is the hint shown when the user leaves a server action for later.
+const decideLaterHint = "The action waits for you. Type /approvals to decide later."
+
 // approvalTimedOut is the refusal that Nullify receives when nobody answers an approval in time.
 const approvalTimedOut = "The approval timed out."
 
@@ -57,11 +63,11 @@ type choicePanel struct {
 	options  []string
 	selected int
 	top      int // the first line that shows when the panel scrolls
-	openedAt time.Time
+	safe     int // the option that answers without allowing anything, selected when the panel opens
 	action   *chat.PendingActionFrame
 }
 
-func newTrustPanel(root string, now time.Time) *choicePanel {
+func newTrustPanel(root string) *choicePanel {
 	return &choicePanel{
 		title: "Do you trust the files in this folder?",
 		body: []string{
@@ -72,11 +78,12 @@ func newTrustPanel(root string, now time.Time) *choicePanel {
 		},
 		options:  []string{"Yes, I trust this folder", "No, chat without local tools"},
 		selected: 1,
-		openedAt: now,
+		safe:     1,
 	}
 }
 
-func newServerPanel(action chat.PendingActionFrame, now time.Time) *choicePanel {
+// newServerPanel returns the approval panel of a server action. "Decide later" is selected, so enter does not approve.
+func newServerPanel(action chat.PendingActionFrame) *choicePanel {
 	body := []string{}
 	if description := chat.SafeText(action.Description); description != "" {
 		body = append(body, strings.Split(description, "\n")...)
@@ -99,28 +106,32 @@ func newServerPanel(action chat.PendingActionFrame, now time.Time) *choicePanel 
 		title:    title,
 		body:     body,
 		options:  []string{"Approve", "Deny", "Decide later"},
-		openedAt: now,
+		selected: 2,
+		safe:     2,
 		action:   &action,
 	}
 }
 
-// choose returns the option picked by key, or -1. Keys are ignored for a short time after the panel opens, so
-// typing that was meant for the input cannot answer it.
-func (p *choicePanel) choose(key string, now time.Time) int {
-	if now.Sub(p.openedAt) < keyGuard {
+// choose returns the option picked by key, or -1. quiet is false while the user types, see model.keyQuiet; a key that
+// answers is then ignored, so typing that was meant for the input cannot answer the panel. Only the arrow keys move
+// the selection.
+func (p *choicePanel) choose(key string, quiet bool) int {
+	switch key {
+	case "up":
+		p.selected = (p.selected + len(p.options) - 1) % len(p.options)
+		return -1
+	case "down":
+		p.selected = (p.selected + 1) % len(p.options)
 		return -1
 	}
-	switch key {
-	case "up", "k":
-		p.selected = (p.selected + len(p.options) - 1) % len(p.options)
-	case "down", "j":
-		p.selected = (p.selected + 1) % len(p.options)
-	case "enter":
+	if !quiet {
+		return -1
+	}
+	if key == "enter" {
 		return p.selected
-	default:
-		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= len(p.options) {
-			return n - 1
-		}
+	}
+	if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= len(p.options) {
+		return n - 1
 	}
 	return -1
 }
@@ -132,7 +143,6 @@ type localApproval struct {
 	options  []approvalOption
 	selected int
 	top      int // the first line that shows when the panel scrolls
-	openedAt time.Time
 	amending bool
 	amend    string
 }
@@ -142,7 +152,8 @@ type approvalOption struct {
 	answer localtools.Answer
 }
 
-func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer, now time.Time) *localApproval {
+// newLocalApproval returns the approval panel of a local tool call. "No" is selected, so enter does not approve.
+func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *localApproval {
 	options := []approvalOption{{label: "Yes", answer: localtools.Answer{Allow: true}}}
 	for i := range prompt.Decision.Suggestions {
 		suggestion := prompt.Decision.Suggestions[i]
@@ -153,7 +164,7 @@ func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer, no
 		options = append(options, approvalOption{label: label, answer: localtools.Answer{Allow: true, Suggestion: &suggestion}})
 	}
 	options = append(options, approvalOption{label: "No", answer: localtools.Answer{Allow: false}})
-	return &localApproval{prompt: prompt, reply: reply, options: options, openedAt: now}
+	return &localApproval{prompt: prompt, reply: reply, options: options, selected: len(options) - 1}
 }
 
 func (p *localApproval) answer(a localtools.Answer) {
@@ -163,12 +174,12 @@ func (p *localApproval) answer(a localtools.Answer) {
 	}
 }
 
-func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+// localPanelKey handles a key on the approval panel of a local tool call. quiet is false while the user types, see
+// model.keyQuiet; esc, enter and the option numbers then do nothing, so typing meant for the input cannot answer the
+// panel. Scrolling, the arrow keys and typing feedback always work.
+func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	p := m.localPanel
 	key := k.String()
-	if m.now().Sub(p.openedAt) < keyGuard {
-		return m, nil
-	}
 	if m.scrollPanel(key, p.amending) {
 		return m, nil
 	}
@@ -193,8 +204,10 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "esc":
-		p.answer(localtools.Answer{Allow: false})
-		m.localPanel = nil
+		if quiet {
+			p.answer(localtools.Answer{Allow: false})
+			m.localPanel = nil
+		}
 		return m, nil
 	case "tab":
 		p.amending = !m.approvalLayout().short
@@ -205,10 +218,17 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch key {
-	case "up", "k":
+	case "up":
 		p.selected = (p.selected + len(p.options) - 1) % len(p.options)
-	case "down", "j":
+		return m, nil
+	case "down":
 		p.selected = (p.selected + 1) % len(p.options)
+		return m, nil
+	}
+	if !quiet {
+		return m, nil
+	}
+	switch key {
 	case "enter":
 		p.answer(p.options[p.selected].answer)
 		m.localPanel = nil
@@ -221,12 +241,12 @@ func (m model) localPanelKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) trustKey(key string) (tea.Model, tea.Cmd) {
+func (m model) trustKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 	if key == "esc" {
 		m.quitting = true
 		return m, tea.Quit
 	}
-	choice := m.trust.choose(key, m.now())
+	choice := m.trust.choose(key, quiet)
 	if choice < 0 {
 		return m, nil
 	}
@@ -244,7 +264,7 @@ func (m model) trustKey(key string) (tea.Model, tea.Cmd) {
 	return m.start()
 }
 
-func (m model) serverPanelKey(key string) (tea.Model, tea.Cmd) {
+func (m model) serverPanelKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 	p := m.serverPanel
 	if m.scrollPanel(key, false) {
 		return m, nil
@@ -255,7 +275,7 @@ func (m model) serverPanelKey(key string) (tea.Model, tea.Cmd) {
 	if key == "esc" {
 		key = "3"
 	}
-	choice := p.choose(key, m.now())
+	choice := p.choose(key, quiet)
 	if choice < 0 {
 		return m, nil
 	}
@@ -277,7 +297,7 @@ func (m model) serverPanelKey(key string) (tea.Model, tea.Cmd) {
 			return actionDoneMsg{label: "Could not deny", err: session.Deny(ctx, actionID)}
 		}
 	default:
-		m.setHint("The action waits for you. Type /approvals to decide later.")
+		m.setHint(decideLaterHint)
 		return m, nil
 	}
 }
@@ -286,7 +306,8 @@ func (m *model) openNextServerPanel() {
 	if m.serverPanel != nil || len(m.serverQueue) == 0 {
 		return
 	}
-	m.serverPanel = newServerPanel(m.serverQueue[0], m.now())
+	m.serverPanel = newServerPanel(m.serverQueue[0])
+	m.lastKey, m.typingHeld = m.now(), false
 	m.serverQueue = m.serverQueue[1:]
 }
 

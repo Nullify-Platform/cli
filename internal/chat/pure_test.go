@@ -224,16 +224,23 @@ func TestCallBudget(t *testing.T) {
 		name     string
 		deadline string
 		want     time.Duration
+		wantErr  error
 	}{
 		{name: "two minutes left", deadline: "2026-12-06T10:02:00Z", want: 2 * time.Minute},
-		{name: "past deadline keeps the floor", deadline: "2026-12-06T09:59:00Z", want: 15 * time.Second},
+		{name: "exactly the least time left", deadline: "2026-12-06T10:00:15Z", want: 15 * time.Second},
+		{name: "too little time left", deadline: "2026-12-06T10:00:14Z", wantErr: ErrCallTooLate},
+		{name: "deadline now", deadline: "2026-12-06T10:00:00Z", wantErr: ErrCallExpired},
+		{name: "past deadline", deadline: "2026-12-06T09:59:00Z", wantErr: ErrCallExpired},
 		{name: "far deadline is capped", deadline: "2026-12-06T11:00:00Z", want: 10 * time.Minute},
 		{name: "invalid deadline", deadline: "soon", want: 15 * time.Second},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, CallBudget(tt.deadline, now))
+			got, err := CallBudget(tt.deadline, now)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -327,20 +334,30 @@ func TestExtraSystemPrompt(t *testing.T) {
 		{
 			name: "plan mode",
 			pc:   PromptContext{Cwd: "/src/payments", Repo: repo, OS: "linux", Mode: "plan", LocalTools: true},
-			want: "Terminal session in the Nullify CLI. cwd=/src/payments; repo=github.com/acme/payments branch=main; os=linux. " +
-				"Mode: plan. Plan mode: do not change files or run commands; read what you need and give a plan. " +
-				"If NULLIFY.md exists in cwd, read it before working on code.",
+			want: "Terminal session in the Nullify CLI. Mode: plan. " +
+				"Plan mode: do not change files or run commands; read what you need and give a plan. " +
+				"If NULLIFY.md exists in cwd, read it before working on code. " +
+				"os=linux; repo=github.com/acme/payments branch=main; cwd=/src/payments",
 		},
 		{
 			name: "local tools off",
 			pc:   PromptContext{Cwd: "/tmp", OS: "darwin", Mode: "default"},
-			want: "Terminal session in the Nullify CLI. cwd=/tmp; os=darwin. " +
-				"Local tools are off in this session: you cannot read or change files on the user's computer.",
+			want: "Terminal session in the Nullify CLI. " +
+				"Local tools are off in this session: you cannot read or change files on the user's computer. os=darwin; cwd=/tmp",
 		},
 		{
-			name: "long path is cut at 900 bytes",
-			pc:   PromptContext{Cwd: "/" + strings.Repeat("é", 600), OS: "linux", Mode: "default", LocalTools: true},
-			want: truncateUTF8("Terminal session in the Nullify CLI. cwd=/"+strings.Repeat("é", 600), 900),
+			name: "a long path is cut and plan mode stays",
+			pc:   PromptContext{Cwd: "/" + strings.Repeat("é", 600), OS: "linux", Mode: "plan", LocalTools: true},
+			want: truncateUTF8("Terminal session in the Nullify CLI. Mode: plan. "+
+				"Plan mode: do not change files or run commands; read what you need and give a plan. "+
+				"If NULLIFY.md exists in cwd, read it before working on code. os=linux; cwd=/"+strings.Repeat("é", 600), 900),
+		},
+		{
+			name: "a long path is cut and local tools stay off",
+			pc:   PromptContext{Cwd: "/" + strings.Repeat("é", 600), OS: "linux", Mode: "default"},
+			want: truncateUTF8("Terminal session in the Nullify CLI. "+
+				"Local tools are off in this session: you cannot read or change files on the user's computer. "+
+				"os=linux; cwd=/"+strings.Repeat("é", 600), 900),
 		},
 	}
 

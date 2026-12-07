@@ -182,7 +182,8 @@ func (e *Engine) Mode() Mode { return e.impl.mode() }
 // SetMode changes the mode.
 func (e *Engine) SetMode(m Mode) { e.impl.setMode(m) }
 
-// BeginTurn resets per-turn state, such as the suspension of allow rules after auto-approved edits.
+// BeginTurn resets per-turn state, such as the search for symbolic links. The suspension of an allow rule after an
+// auto-approved edit stays until the user approves a command that the rule matches.
 func (e *Engine) BeginTurn() { e.impl.beginTurn() }
 
 // AddRule stores a rule in the given scope.

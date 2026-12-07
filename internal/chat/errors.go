@@ -40,6 +40,19 @@ var (
 	// ErrResultNotSent reports that the result of a local tool call could not be sent after every retry.
 	ErrResultNotSent = errors.New("could not send the result to Nullify")
 
+	// ErrCallExpired reports that the deadline of a local tool call passed before the call could start, so the call
+	// does not run.
+	ErrCallExpired = errors.New("the Nullify server stopped waiting for this action before it could start")
+
+	// ErrCallTooLate reports that too little time was left before the deadline of a local tool call to start it.
+	ErrCallTooLate = errors.New("too little time was left to run this action before Nullify stops waiting")
+
+	// ErrReplyStalled reports that the server sent nothing for StallLimit while a reply ran in print mode.
+	ErrReplyStalled = errors.New("the Nullify server sent no update for 2 minutes, so the reply was stopped; ask again to continue")
+
+	// ErrNoReply reports that a reply ran for longer than TurnLimit in print mode.
+	ErrNoReply = errors.New("no reply from Nullify after 16 minutes, so the reply was stopped; ask again to continue")
+
 	// ErrUnexpectedResponse reports a server response that the CLI cannot read.
 	ErrUnexpectedResponse = errors.New("unexpected response from the Nullify server")
 

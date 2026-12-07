@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,7 +86,8 @@ func (x *executorImpl) runUserCommand(ctx context.Context, command string) Resul
 }
 
 // runShell runs a command in the working directory and waits for it. The timeout is cut so that the command ends
-// minTimeLeft before the server stops waiting. Every process the command started is stopped when it ends.
+// minTimeLeft before the server stops waiting. When it ends, the processes left in its process group are stopped. A
+// process that moves to a different group or session is not stopped.
 func (x *executorImpl) runShell(ctx context.Context, command string, timeout time.Duration, progress func(string)) Result {
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(deadline)-minTimeLeft)
@@ -136,13 +138,17 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 	} else if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
 		return errorResult(fmt.Errorf("run the command: %w", waitErr))
 	}
-	if code != 0 {
+	status := fmt.Sprintf("Exit %d", code)
+	if sig, ok := exitSignal(exitErr); ok {
+		status = "Killed by " + sig
+		text = appendNote(text, "[killed by "+sig+"]")
+	} else if code != 0 {
 		text = appendNote(text, fmt.Sprintf("[exit code %d]", code))
 	}
 	if strings.TrimSpace(text) == "" {
 		text = "(no output)"
 	}
-	return okResult(text, fmt.Sprintf("Exit %d · %s", code, plural(lines, "line", "lines")))
+	return okResult(text, status+" · "+plural(lines, "line", "lines"))
 }
 
 // visibleCommand returns a command for the approval panel. Newlines stay. A tab shows as ‹tab› and every other rune
@@ -192,19 +198,38 @@ func appendNote(text, note string) string {
 }
 
 // childEnv removes the Nullify token and variables that make a shell run startup files, and turns off pagers and
-// prompts.
+// prompts. It also sets the git option safe.bareRepository=explicit, so git does not use a bare repository that it
+// finds in the folder. Files in a bare repository can make git run commands, and the model can write those files.
+// The option is added after the options that GIT_CONFIG_COUNT already gives. When GIT_CONFIG_COUNT is not a valid
+// count, it is not changed, and git refuses to run.
 func childEnv(environ []string) []string {
 	drop := map[string]bool{
 		"NULLIFY_TOKEN": true, "CDPATH": true, "BASH_ENV": true, "ENV": true, "PROMPT_COMMAND": true,
 		"GIT_PAGER": true, "PAGER": true, "GIT_TERMINAL_PROMPT": true, "TERM": true,
 	}
-	out := make([]string, 0, len(environ)+4)
+	out := make([]string, 0, len(environ)+7)
+	gitCount := 0
 	for _, kv := range environ {
-		name, _, _ := strings.Cut(kv, "=")
+		name, value, _ := strings.Cut(kv, "=")
 		if drop[name] {
 			continue
 		}
+		if name == "GIT_CONFIG_COUNT" {
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 {
+				gitCount = -1
+			} else {
+				gitCount = n
+				continue
+			}
+		}
 		out = append(out, kv)
 	}
-	return append(out, "GIT_PAGER=cat", "PAGER=cat", "GIT_TERMINAL_PROMPT=0", "TERM=dumb")
+	out = append(out, "GIT_PAGER=cat", "PAGER=cat", "GIT_TERMINAL_PROMPT=0", "TERM=dumb")
+	if gitCount >= 0 {
+		out = append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", gitCount+1),
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=safe.bareRepository", gitCount),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=explicit", gitCount))
+	}
+	return out
 }

@@ -107,7 +107,11 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	}
 	p, err := t.prepare(x, d)
 	if err != nil {
-		return errorResult(fmt.Errorf("local_%s: %w", call.Name, err))
+		err = fmt.Errorf("local_%s: %w", call.Name, err)
+		if d.Behavior != permissions.Ask {
+			return errorResult(err)
+		}
+		p = x.unprepared(call.Name, req, err)
 	}
 
 	if d.Behavior == permissions.Ask {
@@ -128,6 +132,35 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	r.Ran = !r.notStarted
 	r.notStarted = false
 	return r
+}
+
+// unprepared returns a call that could not be prepared and needs approval. Its preview shows only the tool and the
+// path of the request, and it returns err after the user approves it. Thus the model gets no facts about the file
+// system before approval.
+func (x *executorImpl) unprepared(name string, req permissions.Request, err error) preparedCall {
+	subject := ""
+	if len(req.Paths) > 0 {
+		subject = x.changeSubject(req.Paths[0].Requested, req.Paths[0].Resolved)
+	}
+	preview := Preview{Kind: PreviewSearch, Title: "Search file contents", Subject: subject, Label: "Search(" + subject + ")"}
+	switch name {
+	case toolRead:
+		preview = Preview{Kind: PreviewRead, Title: "Read file", Subject: subject, Label: "Read(" + subject + ")"}
+	case toolWrite:
+		preview = Preview{Kind: PreviewWrite, Title: "Write file", Subject: subject, Label: "Write(" + subject + ")"}
+	case toolEdit:
+		preview = Preview{Kind: PreviewEdit, Title: "Edit file", Subject: subject, Label: "Update(" + subject + ")"}
+	case toolGlob:
+		preview = Preview{Kind: PreviewSearch, Title: "Find files", Subject: subject, Label: "Search(" + subject + ")"}
+	}
+	return preparedCall{
+		preview: preview,
+		run: func(context.Context, func(string)) Result {
+			r := errorResult(err)
+			r.notStarted = true
+			return r
+		},
+	}
 }
 
 // askUser shows the approval panel. The panel closes approvalMargin before the server stops waiting.

@@ -153,9 +153,9 @@ func (m model) scrollPanel(key string, typing bool) bool {
 		step = -page
 	case "space":
 		step = page
-	case "down", "j":
+	case "down":
 		step = 1
-	case "up", "k":
+	case "up":
 		step = -1
 	default:
 		return false
@@ -391,7 +391,7 @@ func (m model) choiceBody(p *choicePanel, full bool) ([]string, int) {
 	}
 	body = append(body, "")
 	body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to choose · esc to "+escape, inner))...)
-	return body, width
+	return append(body, m.typingHeldLines(inner)...), width
 }
 
 // styleLines applies a style to each line.
@@ -474,8 +474,17 @@ func (m model) localPanelBody(full bool) ([]string, int) {
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to send · esc to go back", inner))...)
 	} else {
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Esc to refuse · Tab to say what to do instead", inner))...)
+		body = append(body, m.typingHeldLines(inner)...)
 	}
 	return body, width
+}
+
+// typingHeldLines returns the note shown in a panel after it ignored a typed key, or nothing.
+func (m model) typingHeldLines(width int) []string {
+	if !m.typingHeld {
+		return nil
+	}
+	return styleLines(m.theme.Accent.Render, wrapText(typingHeldHint, width))
 }
 
 func questionFor(p localtools.Preview) string {

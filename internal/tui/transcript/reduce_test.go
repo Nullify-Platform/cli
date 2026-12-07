@@ -30,6 +30,9 @@ var (
 	userPrint = Print{Item: UserItem{Text: "fix main.go"}}
 	done      = Print{Item: DoneItem{Verb: doneVerb("r1"), Elapsed: 12 * time.Second, At: t1}}
 	answer    = Print{Item: AnswerItem{Markdown: "Fixed."}}
+
+	notStartedResult = chat.LocalToolResult{RequestID: "r1", Outcome: chat.OutcomeError,
+		Output: "The action did not run on the user's computer: too little time was left before its deadline."}
 )
 
 func TestReduce(t *testing.T) {
@@ -155,6 +158,65 @@ func TestReduce(t *testing.T) {
 			name:   "a dropped connection stops the turn",
 			events: []Event{sent(), Dropped{}},
 			want:   []Effect{userPrint, StopLocal{}, CancelTurn{RequestID: "r1"}, Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}}},
+		},
+		{
+			name:   "a lost connection stops the turn without asking the server",
+			events: []Event{sent(), Dropped{Lost: true}},
+			want:   []Effect{userPrint, StopLocal{}, Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}}},
+		},
+		{
+			name: "a dropped connection points to the server approvals of the turn",
+			events: []Event{
+				sent(),
+				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Create ticket"}),
+				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a2", DisplayName: "Close finding"}),
+				Dropped{},
+				sent(),
+				recv(finished),
+			},
+			want: []Effect{
+				userPrint,
+				StopLocal{},
+				CancelTurn{RequestID: "r1"},
+				Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: "2 actions wait for your approval. Type /approvals to decide."}},
+				userPrint,
+				StopLocal{},
+				answer,
+				done,
+			},
+		},
+		{
+			name: "a call with too little time left does not run and posts an error",
+			events: []Event{
+				sent("read"),
+				recv(readCall),
+				NotStarted{Call: readCall, Label: "Read(main.go)", Reason: chat.ErrCallTooLate},
+				recv(readCall),
+			},
+			want: []Effect{
+				userPrint,
+				RunLocal{Call: readCall},
+				Print{Item: ToolItem{Name: "Read(main.go)", Summary: "Not run: " + chat.ErrCallTooLate.Error(), Failed: true}},
+				PostResult{CallID: "c1", Result: notStartedResult},
+				PostResult{CallID: "c1", Result: notStartedResult},
+			},
+			wantInFlight: true,
+		},
+		{
+			name: "a call past its deadline does not run and still posts an error",
+			events: []Event{
+				sent("read"),
+				recv(readCall),
+				NotStarted{Call: readCall, Label: "Read(main.go)", Reason: chat.ErrCallExpired},
+			},
+			want: []Effect{
+				userPrint,
+				RunLocal{Call: readCall},
+				Print{Item: ToolItem{Name: "Read(main.go)", Summary: "Not run: " + chat.ErrCallExpired.Error(), Failed: true}},
+				PostResult{CallID: "c1", Result: notStartedResult},
+			},
+			wantInFlight: true,
 		},
 		{
 			name:   "a dropped connection with no turn does nothing",
@@ -286,6 +348,21 @@ func TestReduce(t *testing.T) {
 				StopLocal{},
 				CancelTurn{RequestID: "r1"},
 				Print{Item: NoticeItem{Kind: NoticeError, Text: "No reply from Nullify after 16 minutes. /resume to reload this chat."}},
+			},
+		},
+		{
+			name: "a turn that ends after sixteen minutes points to its server approval",
+			events: []Event{
+				sent(),
+				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Create ticket"}),
+				Tick{At: t0.Add(16 * time.Minute)},
+			},
+			want: []Effect{
+				userPrint,
+				StopLocal{},
+				CancelTurn{RequestID: "r1"},
+				Print{Item: NoticeItem{Kind: NoticeError, Text: "No reply from Nullify after 16 minutes. /resume to reload this chat."}},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: "1 action waits for your approval. Type /approvals to decide."}},
 			},
 		},
 		{

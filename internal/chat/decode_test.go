@@ -61,6 +61,13 @@ func TestDecode(t *testing.T) {
 			},
 		},
 		{
+			name:    "answer cards",
+			fixture: "answer_cards.json",
+			want: AnswerCardsFrame{RequestID: "01JREQ", Status: StatusInProgress, Cards: []AnswerCard{{
+				Kind: "finding", Severity: "critical", Headline: "SQL injection in api/users.go", Options: []string{"Fix it"}, CTA: "Ask me to fix it",
+			}}},
+		},
+		{
 			name:    "oversized marker",
 			fixture: "oversized.json",
 			want:    OversizedFrame{OriginalType: "chat.toolCallResult", Bytes: 40000, Limit: 28672},
