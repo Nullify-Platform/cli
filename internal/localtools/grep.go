@@ -114,14 +114,16 @@ func (t *grepTool) prepare(x *executorImpl, d permissions.Decision) (preparedCal
 
 // grepFile is the result for one file.
 type grepFile struct {
-	rel   string
-	abs   string
-	info  fs.FileInfo // of the file that was searched, after links
-	count int
+	rel     string
+	abs     string
+	info    fs.FileInfo // of the file that was searched, after links
+	count   int
+	entries int // content mode: the lines and group separators that the file gives
 }
 
 type grepSkips struct {
 	needApproval []string
+	denied       int
 	tooLarge     int
 }
 
@@ -143,7 +145,11 @@ func (x *executorImpl) runGrep(ctx context.Context, t *grepTool, isDir bool) Res
 			if !t.wanted(e.rel) {
 				return true
 			}
-			if !x.mayRead(ctx, e, t.approved) {
+			switch x.searchAccess(ctx, e, t.approved) {
+			case accessDenied:
+				skips.denied++
+				return true
+			case accessAsk:
 				skips.needApproval = append(skips.needApproval, e.rel)
 				return true
 			}
@@ -170,7 +176,7 @@ func (x *executorImpl) runGrep(ctx context.Context, t *grepTool, isDir bool) Res
 		}
 		return files[i].rel < files[j].rel
 	})
-	return t.format(files, skips, walkErr)
+	return t.format(ctx, files, skips, walkErr)
 }
 
 // wanted applies the glob and type filters. A glob without a slash matches the base name.
@@ -187,24 +193,35 @@ func (t *grepTool) wanted(rel string) bool {
 	return doublestar.MatchUnvalidated(t.in.Glob, path.Base(rel))
 }
 
-// mayRead reports whether a file found in a search may be read without asking. In a search the user approved,
-// a file that asks only because it is outside the project is read; a sensitive file or one that a rule makes ask
-// is not.
-func (x *executorImpl) mayRead(ctx context.Context, e walkEntry, approved bool) bool {
+// searchAccess is what a search may do with a file it found.
+type searchAccess int
+
+const (
+	accessRead   searchAccess = iota // read it without asking
+	accessAsk                        // skip it, because reading it needs the user's approval
+	accessDenied                     // skip it, because a rule or a built-in protection denies reading it
+)
+
+// searchAccess decides a file found in a search. In a search the user approved, a file that asks only because it is
+// outside the project is read; a sensitive file or one that a rule makes ask is not. A file whose path cannot be
+// resolved asks.
+func (x *executorImpl) searchAccess(ctx context.Context, e walkEntry, approved bool) searchAccess {
 	resolved, err := permissions.ResolvePath(e.abs)
 	if err != nil {
-		return false
+		return accessAsk
 	}
 	d, _ := x.engine.Decide(ctx, "search", permissions.Request{Tool: permissions.ToolRead,
 		Paths: []permissions.Access{{Requested: e.abs, Resolved: resolved}}})
 	switch d.Behavior {
 	case permissions.Allow:
-		return true
+		return accessRead
 	case permissions.Ask:
-		return approved && d.Rule == nil && !permissions.IsSensitive(e.abs, x.env.OS) &&
-			!permissions.IsSensitive(resolved, x.env.OS)
+		if approved && d.Rule == nil && !permissions.IsSensitive(e.abs, x.env.OS) && !permissions.IsSensitive(resolved, x.env.OS) {
+			return accessRead
+		}
+		return accessAsk
 	default:
-		return false
+		return accessDenied
 	}
 }
 
@@ -216,11 +233,15 @@ func (t *grepTool) searchFile(rel, abs string, info fs.FileInfo, skips *grepSkip
 	if hasBinaryExtension(rel) {
 		return grepFile{}, false
 	}
-	_, _, count := t.match(abs, info)
+	lines, matched, count := t.match(abs, info)
 	if count == 0 {
 		return grepFile{}, false
 	}
-	return grepFile{rel: rel, abs: abs, info: info, count: count}, true
+	f := grepFile{rel: rel, abs: abs, info: info, count: count}
+	if t.in.OutputMode == grepContentMode {
+		f.entries = entryCount(t.shownLines(len(lines), matched))
+	}
+	return f, true
 }
 
 // match reads the file at abs that info describes and returns its lines, the indexes of the lines that match and the
@@ -278,9 +299,9 @@ func lineOf(starts []int, offset int) int {
 	return sort.Search(len(starts), func(i int) bool { return starts[i] > offset }) - 1
 }
 
-// contentLines formats matching lines and their context as path:line:text, with -- between groups. It returns at most
-// room entries, and whole is false when it stopped before the last entry.
-func (t *grepTool) contentLines(rel string, lines []string, matched map[int]bool, room int) (out []string, whole bool) {
+// shownLines returns the indexes of the lines that content mode shows for a file of n lines: the matching lines and
+// their context, in order.
+func (t *grepTool) shownLines(n int, matched map[int]bool) []int {
 	before, after := 0, 0
 	if t.in.Context != nil {
 		before, after = *t.in.Context, *t.in.Context
@@ -291,11 +312,10 @@ func (t *grepTool) contentLines(rel string, lines []string, matched map[int]bool
 	if t.in.After != nil {
 		after = *t.in.After
 	}
-	numbers := t.in.LineNumbers == nil || *t.in.LineNumbers
 
 	show := map[int]bool{}
 	for l := range matched {
-		for i := max(0, l-before); i <= min(len(lines)-1, l+after); i++ {
+		for i := max(0, l-before); i <= min(n-1, l+after); i++ {
 			show[i] = true
 		}
 	}
@@ -304,14 +324,43 @@ func (t *grepTool) contentLines(rel string, lines []string, matched map[int]bool
 		idx = append(idx, l)
 	}
 	sort.Ints(idx)
+	return idx
+}
+
+// entryCount returns the number of content mode entries for the shown lines idx: one per line, and one "--" between
+// groups.
+func entryCount(idx []int) int {
+	n := len(idx)
+	for k := 1; k < len(idx); k++ {
+		if idx[k] != idx[k-1]+1 {
+			n++
+		}
+	}
+	return n
+}
+
+// contentLines formats matching lines and their context as path:line:text, with -- between groups. It leaves out
+// the first skip entries without formatting them and returns at most room entries after them; whole is false when it
+// stopped before the last entry.
+func (t *grepTool) contentLines(rel string, lines []string, matched map[int]bool, skip, room int) (out []string, whole bool) {
+	numbers := t.in.LineNumbers == nil || *t.in.LineNumbers
+	idx := t.shownLines(len(lines), matched)
 
 	name := cleanFileText(rel)
+	entry := 0
 	for k, l := range idx {
 		if k > 0 && l != idx[k-1]+1 {
-			if len(out) >= room {
-				return out, false
+			if entry >= skip {
+				if len(out) >= room {
+					return out, false
+				}
+				out = append(out, "--")
 			}
-			out = append(out, "--")
+			entry++
+		}
+		entry++
+		if entry <= skip {
+			continue
 		}
 		if len(out) >= room {
 			return out, false
@@ -333,11 +382,13 @@ func (t *grepTool) contentLines(rel string, lines []string, matched map[int]bool
 	return out, true
 }
 
-// pageEntries returns the entries from the first one to the end of the page that starts at start. In content mode
-// it reads the files again and stops when the page or the output budget is full; complete is false when entries
-// remain after the last one returned.
-func (t *grepTool) pageEntries(files []grepFile, start, limit int) (entries []string, complete bool) {
+// pageEntries returns the entries of the page that starts at entry start, and the number of entries before the page.
+// In content mode it reads again only the files that the page shows, as it counted the entries of each file in the
+// search, and stops when the page or the output budget is full; complete is false when entries remain after the last
+// one returned. It returns ctx.Err() when the context ends before a file is read.
+func (t *grepTool) pageEntries(ctx context.Context, files []grepFile, start, limit int) (page []string, before int, complete bool, err error) {
 	if t.in.OutputMode != grepContentMode {
+		var entries []string
 		for _, f := range files {
 			if t.in.OutputMode == grepCountMode {
 				entries = append(entries, fmt.Sprintf("%s:%d", cleanFileText(f.rel), f.count))
@@ -345,7 +396,8 @@ func (t *grepTool) pageEntries(files []grepFile, start, limit int) (entries []st
 				entries = append(entries, cleanFileText(f.rel))
 			}
 		}
-		return entries, true
+		before = min(start, len(entries))
+		return entries[before:], before, true, nil
 	}
 
 	if limit == 0 {
@@ -353,23 +405,30 @@ func (t *grepTool) pageEntries(files []grepFile, start, limit int) (entries []st
 	}
 	pageBytes := 0
 	for i, f := range files {
-		lines, matched, _ := t.match(f.abs, f.info)
-		fileEntries, whole := t.contentLines(f.rel, lines, matched, start+limit-len(entries))
-		for _, e := range fileEntries {
-			if len(entries) >= start {
-				pageBytes += len(e) + 1
-			}
-			entries = append(entries, e)
+		skip := start - before
+		if skip >= f.entries {
+			before += f.entries
+			continue
 		}
-		if len(entries) >= start+limit || pageBytes > maxOutputBytes-outputNoteReserve {
-			return entries, whole && i == len(files)-1
+		if err := ctx.Err(); err != nil {
+			return page, before, false, err
+		}
+		lines, matched, _ := t.match(f.abs, f.info)
+		fileEntries, whole := t.contentLines(f.rel, lines, matched, skip, limit-len(page))
+		before += skip
+		for _, e := range fileEntries {
+			pageBytes += len(e) + 1
+		}
+		page = append(page, fileEntries...)
+		if len(page) >= limit || pageBytes > maxOutputBytes-outputNoteReserve {
+			return page, before, whole && i == len(files)-1, nil
 		}
 	}
-	return entries, true
+	return page, before, true, nil
 }
 
 // format pages the results with offset and head_limit and keeps them within the output budget.
-func (t *grepTool) format(files []grepFile, skips grepSkips, walkErr error) Result {
+func (t *grepTool) format(ctx context.Context, files []grepFile, skips grepSkips, walkErr error) Result {
 	total := 0
 	for _, f := range files {
 		total += f.count
@@ -379,16 +438,18 @@ func (t *grepTool) format(files []grepFile, skips grepSkips, walkErr error) Resu
 	if t.in.HeadLimit != nil {
 		limit = *t.in.HeadLimit
 	}
-	entries, complete := t.pageEntries(files, t.in.Offset, limit)
-	start := min(t.in.Offset, len(entries))
-	end := len(entries)
+	page, start, complete, pageErr := t.pageEntries(ctx, files, t.in.Offset, limit)
+	if walkErr == nil {
+		walkErr = pageErr
+	}
+	end := len(page)
 	if limit > 0 {
-		end = min(end, start+limit)
+		end = min(end, limit)
 	}
 
 	var out strings.Builder
 	shown := start
-	for _, e := range entries[start:end] {
+	for _, e := range page[:end] {
 		if out.Len()+len(e)+1 > maxOutputBytes-outputNoteReserve {
 			break
 		}
@@ -406,9 +467,9 @@ func (t *grepTool) format(files []grepFile, skips grepSkips, walkErr error) Resu
 	case !complete:
 		fmt.Fprintf(&out, "[Showing entries %d-%d; more entries follow. Call again with offset=%d for more.]\n", start+1,
 			shown, shown)
-	case shown < len(entries):
+	case shown < start+len(page):
 		fmt.Fprintf(&out, "[Showing entries %d-%d of %d. Call again with offset=%d for more.]\n", start+1, shown,
-			len(entries), shown)
+			start+len(page), shown)
 	}
 	if n := len(skips.needApproval); n > 0 {
 		names := skips.needApproval[:min(n, grepMaxSkipNames)]
@@ -425,6 +486,10 @@ func (t *grepTool) format(files []grepFile, skips grepSkips, walkErr error) Resu
 		}
 		fmt.Fprintf(&out, "[Skipped %s that %s the user's approval to read: %s%s. Use local_read for one of them if needed.]\n",
 			plural(n, "file", "files"), verb, strings.Join(names, ", "), more)
+	}
+	if skips.denied > 0 {
+		fmt.Fprintf(&out, "[Skipped %s that the user's settings or Nullify's protections do not let you read.]\n",
+			plural(skips.denied, "file", "files"))
 	}
 	if skips.tooLarge > 0 {
 		fmt.Fprintf(&out, "[Skipped %s over %s.]\n", plural(skips.tooLarge, "file", "files"), sizeText(grepMaxFileBytes))

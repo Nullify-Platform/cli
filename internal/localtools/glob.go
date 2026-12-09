@@ -95,10 +95,16 @@ func (x *executorImpl) runGlob(ctx context.Context, dir, pattern string) Result 
 		mtime time.Time
 	}
 	var matches []match
+	denied := 0
 	err := walkFiles(ctx, dir, func(e walkEntry) bool {
-		if doublestar.MatchUnvalidated(pattern, e.rel) {
-			matches = append(matches, match{rel: e.rel, mtime: e.info.ModTime()})
+		if !doublestar.MatchUnvalidated(pattern, e.rel) {
+			return true
 		}
+		if x.searchAccess(ctx, e, false) == accessDenied {
+			denied++
+			return true
+		}
+		matches = append(matches, match{rel: e.rel, mtime: e.info.ModTime()})
 		return true
 	})
 	sort.Slice(matches, func(i, j int) bool {
@@ -121,6 +127,10 @@ func (x *executorImpl) runGlob(ctx context.Context, dir, pattern string) Result 
 	}
 	if len(matches) > globMaxPaths {
 		fmt.Fprintf(&out, "[Showing %d of %d matches. Narrow the pattern.]\n", globMaxPaths, len(matches))
+	}
+	if denied > 0 {
+		fmt.Fprintf(&out, "[Left out %s that the user's settings or Nullify's protections do not let you read.]\n",
+			plural(denied, "file", "files"))
 	}
 	if err != nil {
 		out.WriteString(searchStoppedNote(err))

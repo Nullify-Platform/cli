@@ -83,7 +83,10 @@ func (t *editTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCal
 func applyEdit(tf textFile, in editInput) (before, after string, err error) {
 	text := normalizeEOL(tf)
 	oldS, newS := in.OldString, in.NewString
-	if tf.eol == eolMixed && !strings.Contains(text, oldS) {
+	switch {
+	case tf.eol == eolCRLF:
+		oldS, newS = toLF(oldS), toLF(newS)
+	case tf.eol == eolMixed && !strings.Contains(text, oldS):
 		oldS, newS = toCRLF(oldS), toCRLF(newS)
 	}
 

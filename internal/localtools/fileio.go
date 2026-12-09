@@ -98,11 +98,12 @@ func detectLineEnding(s string) lineEnding {
 	}
 }
 
-// encode returns the bytes to write for text in the style of tf: LF becomes CRLF in a CRLF file, and the
-// byte-order mark is kept.
+// encode returns the bytes to write for text in the style of tf: each LF becomes CRLF in a CRLF file, and the
+// byte-order mark is kept. In a CRLF file, text has LF line endings (see normalizeEOL), so a CR before an LF is a CR
+// of the file that stays.
 func (tf textFile) encode(text string) []byte {
 	if tf.eol == eolCRLF {
-		text = toCRLF(text)
+		text = strings.ReplaceAll(text, "\n", "\r\n")
 	}
 	if tf.bom {
 		return append(append([]byte(nil), utf8BOM...), text...)

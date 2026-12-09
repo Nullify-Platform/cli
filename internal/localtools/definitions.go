@@ -56,6 +56,7 @@ const globDescription = `Finds files by name pattern on the user's computer. Ret
 - Patterns support ** (any depth), *, ?, [abc] and {a,b}. Examples: **/*.go, src/**/*.{ts,tsx}, cmd/*/main.go.
 - path is the folder to search. Leave it out to search the working directory ({cwd}).
 - .git and files ignored by .gitignore are skipped. To look inside an ignored folder, pass that folder as path.
+- Files that the user's settings do not let you read, such as credential stores, are left out and counted in a note.
 - At most {globPaths} paths are returned. When more files match, a note says so; narrow the pattern.
 - Use this tool to find files by name. Use local_grep to search file contents.`
 
@@ -68,7 +69,7 @@ const grepDescription = `Searches file contents on the user's computer with a re
 - -i makes the search case-insensitive. multiline true lets . match newlines, so a pattern can span lines.
 - In content mode, -A, -B and -C (0 to {grepContext}) add context lines, and -n (default true) shows line numbers.
 - head_limit (0 to {grepMaxHead}, default {grepHead}; 0 means no count limit) caps how many lines, paths or entries come back. offset skips entries so you can page.
-- These are skipped: .git, files ignored by .gitignore, binary files and files over {grepFileSize}. Files that need the user's approval to read, such as .env, are skipped and listed in a note.
+- These are skipped: .git, files ignored by .gitignore, binary files and files over {grepFileSize}. Files that need the user's approval to read, such as .env, are skipped and listed in a note. Files that the user's settings do not let you read are skipped and counted in a note.
 - Use this tool for all content searches. Do not run grep or rg with local_shell.`
 
 const shellDescription = `Runs a command with {shell} on the user's computer ({os}/{arch}) and returns its combined stdout and stderr.
@@ -76,6 +77,7 @@ const shellDescription = `Runs a command with {shell} on the user's computer ({o
 - Every command starts in the working directory {cwd}. A cd lasts only for that command, so chain commands with && (for example: cd web && npm test). Environment changes do not persist either.
 - command must be at most {shellLines} lines and {shellBytes} bytes, so that the user can see all of it before approving. Split longer work into several commands. Quote paths that contain spaces.
 - Use the dedicated tools rather than shell equivalents: local_read, not cat, head or tail; local_edit or local_write, not sed or echo >; local_glob, not find or ls -R; local_grep, not grep or rg.
+- Environment variables that likely hold secrets are removed: names that end in TOKEN, SECRET, PASSWORD, _API_KEY, _ACCESS_KEY, _ACCESS_KEY_ID, _SECRET_KEY or _PRIVATE_KEY, such as GITHUB_TOKEN and AWS_SECRET_ACCESS_KEY. If a command fails because it needs one, tell the user to run it in their own terminal.
 - Commands get no input. A command that waits for input, or opens an editor or a pager, hangs until the timeout. Use non-interactive flags such as git --no-pager, -y and --yes.
 - timeout is in milliseconds, from {shellMinMs} to {shellMaxMs}; the default is {shellDefaultMs} ({shellDefaultMinutes}). Servers, watch modes and background jobs are not supported; background processes are stopped when the command ends.
 - When output is over {shellKeep}, only the first and the last {shellHead} are kept. To keep all of a large output, redirect it to a file in the working directory and search that file with local_grep.

@@ -79,3 +79,30 @@ func TestCutBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDiffCountsTheLinesItCuts(t *testing.T) {
+	tests := []struct {
+		name        string
+		before      string
+		after       string
+		wantShown   int
+		wantOmitted int
+	}{
+		{name: "a diff within the limit", before: "a\n", after: "b\n", wantShown: 2},
+		{name: "a diff over the limit", before: strings.Repeat("a\n", 1500), after: strings.Repeat("b\n", 1500),
+			wantShown: diffMaxLines, wantOmitted: 3000 - diffMaxLines},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, err := buildDiff("f.txt", tt.before, tt.after)
+
+			shown := 0
+			for _, h := range d.Hunks {
+				shown += len(h.Lines)
+			}
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantShown, shown)
+			require.Equal(t, tt.wantOmitted, d.Omitted)
+		})
+	}
+}

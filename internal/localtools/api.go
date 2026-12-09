@@ -103,6 +103,8 @@ type Diff struct {
 	Hunks   []Hunk
 	Added   int
 	Removed int
+	// Omitted is the number of diff lines left out after the first diffMaxLines.
+	Omitted int
 }
 
 // Outcome is the result kind posted to the server.

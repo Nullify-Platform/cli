@@ -1,9 +1,14 @@
 package localtools
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func manyFiles(n int) (map[string]string, map[string]int) {
@@ -115,6 +120,73 @@ func TestGrep(t *testing.T) {
 			x, env := newTestExecutor(t, fixture{files: code, ages: ages})
 
 			runSteps(t, x, env, nil, []step{{tool: "grep", input: tt.input, want: tt.want}})
+		})
+	}
+}
+
+func TestGrepContentPageReadsOnlyTheFilesItShows(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tests := []struct {
+		name         string
+		ctx          context.Context
+		start        int
+		remove       []string
+		wantPage     []string
+		wantBefore   int
+		wantComplete bool
+		wantErr      error
+	}{
+		{name: "the first page", ctx: context.Background(),
+			wantPage: []string{"a.txt:1:needle", "a.txt:2:needle", "b.txt:1:needle"}, wantComplete: true},
+		{name: "a page after a file that is gone is not read again", ctx: context.Background(), start: 2, remove: []string{"a.txt"},
+			wantPage: []string{"b.txt:1:needle"}, wantBefore: 2, wantComplete: true},
+		{name: "an offset past the end", ctx: context.Background(), start: 1 << 30, wantBefore: 3, wantComplete: true},
+		{name: "a context that ended", ctx: canceled, wantErr: context.Canceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, env := newTestExecutor(t, fixture{files: map[string]string{"a.txt": "needle\nneedle\n", "b.txt": "needle\n"}})
+			g := &grepTool{re: regexp.MustCompile("needle"), in: grepInput{OutputMode: grepContentMode}}
+			var files []grepFile
+			for _, name := range []string{"a.txt", "b.txt"} {
+				info, err := os.Stat(env.path(name))
+				require.NoError(t, err)
+				f, _ := g.searchFile(name, env.path(name), pinFileID(info), &grepSkips{})
+				files = append(files, f)
+			}
+			for _, name := range tt.remove {
+				require.NoError(t, os.Remove(env.path(name)))
+			}
+
+			page, before, complete, err := g.pageEntries(tt.ctx, files, tt.start, 0)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantPage, page)
+			require.Equal(t, tt.wantBefore, before)
+			require.Equal(t, tt.wantComplete, complete)
+		})
+	}
+}
+
+func TestSearchesLeaveOutCredentialStores(t *testing.T) {
+	files := map[string]string{"{home}/.ssh/id_rsa": "needle\n", "{home}/notes.txt": "needle\n"}
+	tests := []struct {
+		name  string
+		tool  string
+		input string
+		want  Result
+	}{
+		{name: "glob of the home folder", tool: "glob", input: `{"pattern":"{.ssh/*,notes.txt}","path":"{home}"}`,
+			want: okResult("notes.txt\n[Left out 1 file that the user's settings or Nullify's protections do not let you read.]\n", "Found 1 file")},
+		{name: "grep of the home folder", tool: "grep", input: `{"pattern":"needle","glob":"{.ssh/*,notes.txt}","path":"{home}"}`,
+			want: okResult("notes.txt\n[Skipped 1 file that the user's settings or Nullify's protections do not let you read.]\n", "Found 1 file")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, env := newTestExecutor(t, fixture{files: files})
+
+			runSteps(t, x, env, &scriptedAsker{answer: Answer{Allow: true}}, []step{{tool: tt.tool, input: tt.input, want: tt.want}})
 		})
 	}
 }

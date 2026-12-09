@@ -76,9 +76,12 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 	}
 	before := normalizeEOL(tf)
 	after := t.in.Content
+	if tf.eol == eolCRLF {
+		after = toLF(after)
+	}
 	title, label := "Overwrite file", "Write("+display+")"
 	if t.in.Append {
-		after = before + t.in.Content
+		after = before + after
 		title, label = "Append to file", "Append("+display+")"
 	}
 	if after == before {

@@ -7,7 +7,7 @@ import (
 )
 
 // buildDiff returns the structured diff between two texts, cut to diffMaxLines lines. The returned counts cover
-// the whole change.
+// the whole change, and Omitted counts the lines that were cut.
 func buildDiff(path, before, after string) (*Diff, error) {
 	u, err := udiff.ToUnifiedDiff(path, path, before, udiff.Lines(before, after), diffContextLines)
 	if err != nil {
@@ -28,6 +28,7 @@ func buildDiff(path, before, after string) (*Diff, error) {
 				d.Removed++
 			}
 			if shown >= diffMaxLines {
+				d.Omitted++
 				continue
 			}
 			shown++

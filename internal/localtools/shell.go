@@ -197,8 +197,31 @@ func appendNote(text, note string) string {
 	return strings.TrimRight(text, "\n") + "\n" + note
 }
 
-// childEnv removes the Nullify token and variables that make a shell run startup files, and turns off pagers and
-// prompts. It also sets the git option safe.bareRepository=explicit, so git does not use a bare repository that it
+// secretEnvSuffixes are the ends of environment variable names that hold secrets, such as GITHUB_TOKEN,
+// OPENAI_API_KEY and AWS_SECRET_ACCESS_KEY.
+var secretEnvSuffixes = []string{
+	"TOKEN", "_API_KEY", "_APIKEY", "SECRET", "_SECRET_KEY", "_ACCESS_KEY", "_ACCESS_KEY_ID", "_PRIVATE_KEY", "PASSWORD",
+	"_PASSWD", "_CREDENTIALS_JSON",
+}
+
+// secretEnv reports whether the environment variable name likely holds a secret: its name, in upper case, ends with
+// one of secretEnvSuffixes, or it is API_KEY or APIKEY. Commands send their output to Nullify, so these never reach
+// them.
+func secretEnv(name string) bool {
+	upper := strings.ToUpper(name)
+	if upper == "API_KEY" || upper == "APIKEY" {
+		return true
+	}
+	for _, suffix := range secretEnvSuffixes {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// childEnv removes the Nullify token and other secrets (see secretEnv) and variables that make a shell run startup
+// files, and turns off pagers and prompts. It also sets the git option safe.bareRepository=explicit, so git does not use a bare repository that it
 // finds in the folder. Files in a bare repository can make git run commands, and the model can write those files.
 // The option is added after the options that GIT_CONFIG_COUNT already gives. When GIT_CONFIG_COUNT is not a valid
 // count, it is not changed, and git refuses to run.
@@ -211,7 +234,7 @@ func childEnv(environ []string) []string {
 	gitCount := 0
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")
-		if drop[name] {
+		if drop[name] || secretEnv(name) {
 			continue
 		}
 		if name == "GIT_CONFIG_COUNT" {

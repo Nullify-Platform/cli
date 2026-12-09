@@ -32,6 +32,12 @@ func TestShell(t *testing.T) {
 		{name: "token is removed and pagers are off", timeout: 60000, command: `echo "[$NULLIFY_TOKEN][$BASH_ENV][$GIT_PAGER][$TERM]"`,
 			env:  map[string]string{"NULLIFY_TOKEN": "secret", "BASH_ENV": "/tmp/x"},
 			want: okResult("[][][cat][dumb]\n", "Exit 0 · 1 line")},
+		{name: "secrets are removed and other variables are kept", timeout: 60000,
+			command: `echo "[$GITHUB_TOKEN][$GH_TOKEN][$AWS_ACCESS_KEY_ID][$AWS_SECRET_ACCESS_KEY][$AWS_SESSION_TOKEN][$OPENAI_API_KEY][$PGPASSWORD][$Stripe_Secret]"; echo "[$AWS_REGION][$TOKENIZERS_PARALLELISM][${HOME:+home}][${PATH:+path}]"`,
+			env: map[string]string{"GITHUB_TOKEN": "s1", "GH_TOKEN": "s2", "AWS_ACCESS_KEY_ID": "s3", "AWS_SECRET_ACCESS_KEY": "s4",
+				"AWS_SESSION_TOKEN": "s5", "OPENAI_API_KEY": "s6", "PGPASSWORD": "s7", "Stripe_Secret": "s8",
+				"AWS_REGION": "us-east-1", "TOKENIZERS_PARALLELISM": "false"},
+			want: okResult("[][][][][][][][]\n[us-east-1][false][home][path]\n", "Exit 0 · 2 lines")},
 		{name: "head and tail of large output", timeout: 60000, command: "head -c 100000 /dev/zero | tr '\\0' a",
 			want: okResult(strings.Repeat("a", shellHeadBytes)+"\n[… 73376 bytes omitted …]\n"+strings.Repeat("a", shellTailBytes)+
 				"\n[100000 bytes of output in total.]", "Exit 0 · 3 lines")},

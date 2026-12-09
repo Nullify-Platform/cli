@@ -201,6 +201,18 @@ func TestChanges(t *testing.T) {
 					want: okResult("Added 1 line, removed 0 lines.", "Added 1 line, removed 0 lines")},
 			},
 			wantFiles: map[string]string{"w.txt": "a\r\nc\r\nb\r\n"}},
+		{name: "crlf file keeps a carriage return that ends a line", fixture: fixture{files: map[string]string{"w.txt": "a\r\r\nb\r\n"}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"w.txt"}`, want: okResult("     1\ta\n     2\tb\n", "Read 2 lines")},
+				{tool: "edit", input: `{"file_path":"w.txt","old_string":"b","new_string":"c"}`, want: edited},
+			},
+			wantFiles: map[string]string{"w.txt": "a\r\r\nc\r\n"}},
+		{name: "crlf file takes a change written with crlf", fixture: fixture{files: map[string]string{"w.txt": "a\r\nb\r\n"}},
+			steps: []step{
+				{tool: "read", input: `{"file_path":"w.txt"}`, want: okResult("     1\ta\n     2\tb\n", "Read 2 lines")},
+				{tool: "edit", input: `{"file_path":"w.txt","old_string":"a\r\nb","new_string":"a\r\nc"}`, want: edited},
+			},
+			wantFiles: map[string]string{"w.txt": "a\r\nc\r\n"}},
 		{name: "bom is kept", fixture: fixture{files: map[string]string{"b.txt": "\ufeffa\n"}},
 			steps: []step{
 				{tool: "read", input: `{"file_path":"b.txt"}`, want: okResult("     1\ta\n", "Read 1 line")},
@@ -252,6 +264,11 @@ func TestChanges(t *testing.T) {
 		{name: "append to a crlf file", fixture: fixture{files: map[string]string{"w.txt": "a\r\n"}}, steps: []step{
 			{tool: "read", input: `{"file_path":"w.txt"}`, want: okResult("     1\ta\n", "Read 1 line")},
 			{tool: "write", input: `{"file_path":"w.txt","content":"b\n","append":true}`,
+				want: okResult("Added 1 line, removed 0 lines.", "Added 1 line, removed 0 lines")},
+		}, wantFiles: map[string]string{"w.txt": "a\r\nb\r\n"}},
+		{name: "append with crlf to a crlf file", fixture: fixture{files: map[string]string{"w.txt": "a\r\n"}}, steps: []step{
+			{tool: "read", input: `{"file_path":"w.txt"}`, want: okResult("     1\ta\n", "Read 1 line")},
+			{tool: "write", input: `{"file_path":"w.txt","content":"b\r\n","append":true}`,
 				want: okResult("Added 1 line, removed 0 lines.", "Added 1 line, removed 0 lines")},
 		}, wantFiles: map[string]string{"w.txt": "a\r\nb\r\n"}},
 		{name: "append to a missing file", steps: []step{
