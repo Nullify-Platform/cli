@@ -866,15 +866,17 @@ func curatedWildcard(words []string) (string, bool, bool) {
 // gitWildcards are the curated git rules. They match only calls that change nothing (see gitReadOnly) and that name
 // paths only in plain words (see gitPlainWords). They do not stop a call that names no path, such as git log --all
 // -p, from showing the history of any tracked file, sensitive files and files that deny rules name included. They
-// stay active after an edit was accepted automatically, because a file that such an edit writes cannot make them run
-// code. These subcommands run no hooks. The code that they can run (fsmonitor, filter, diff and textconv drivers,
-// pagers) comes only from git config. The config of the repository is in .git, which is protected at every depth.
-// A root .gitconfig and every file that the git config of the repository or of the user includes (include.path,
-// includeIf.<condition>.path) are protected too (see readGitConfigs), so an edit cannot add config through an
-// include. A .gitattributes file, also protected, can only name drivers that config defines. A bare repository that an
-// edit plants in the folder is refused, because the shell sets safe.bareRepository=explicit. A program file that an
-// edit writes in a PATH folder inside the project can stand in for git, so then the rules are suspended as others
-// are (see pathReachesProject).
+// stay active after an edit was accepted automatically when no file that such an edit writes can make them run code.
+// These subcommands run no hooks. The code that they can run (fsmonitor, filter, diff and textconv drivers, pagers,
+// signature programs) comes only from git config. The config of the repository is in .git, which is protected at
+// every depth. A root .gitconfig and every file that the git config of the repository or of the user includes
+// (include.path, includeIf.<condition>.path), as named and with links resolved, are protected too (see
+// readGitConfigs), so an edit cannot add config through an include. A program that the config names can still load a
+// file that an edit wrote, such as python3 -m nbstripout, so the rules are suspended as others are when the config
+// names one (see gitKeyRunsCode). A .gitattributes file, also protected, can only name drivers that config defines. A
+// bare repository that an edit plants in the folder is refused, because the shell sets safe.bareRepository=explicit.
+// A program file that an edit writes in a PATH folder inside the project can stand in for git, so then the rules are
+// suspended as others are (see pathReachesProject).
 var gitWildcards = map[string]bool{
 	"git status *": true, "git diff *": true, "git log *": true, "git show *": true, "git branch *": true,
 	"git blame *": true, "git rev-parse *": true, "git ls-files *": true,

@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -203,6 +204,30 @@ func TestFileDecisions(t *testing.T) {
 		{name: "protected hooks path from an included file", fixture: fixture{mode: ModeAcceptEdits,
 			files: map[string]string{".git/config": "[include]\n\tpath = ../a.cfg\n", "a.cfg": "[core]\n\thooksPath = tools/hooks\n"}},
 			tool: ToolEdit, paths: []string{"tools/hooks/pre-commit"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected target of an included link", fixture: fixture{mode: ModeAcceptEdits,
+			files:    map[string]string{".git/config": "[include]\n\tpath = ../tools/gitconfig\n", "real.cfg": "[core]\n"},
+			symlinks: map[string]string{"tools/gitconfig": "{root}/real.cfg"}},
+			tool: ToolEdit, paths: []string{"real.cfg"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected file that an included link includes", fixture: fixture{mode: ModeAcceptEdits,
+			files: map[string]string{".git/config": "[include]\n\tpath = ../tools/gitconfig\n",
+				"real.cfg": "[include]\n\tpath = nested.cfg\n"},
+			symlinks: map[string]string{"tools/gitconfig": "{root}/real.cfg"}},
+			tool: ToolEdit, paths: []string{"nested.cfg"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected file that an included link includes relative to the link", fixture: fixture{mode: ModeAcceptEdits,
+			files: map[string]string{".git/config": "[include]\n\tpath = ../tools/gitconfig\n",
+				"real.cfg": "[include]\n\tpath = nested.cfg\n"},
+			symlinks: map[string]string{"tools/gitconfig": "{root}/real.cfg"}},
+			tool: ToolEdit, paths: []string{"tools/nested.cfg"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected file that an include on its header line names", fixture: fixture{mode: ModeAcceptEdits,
+			files: map[string]string{".git/config": "[include] path = ../shared.cfg\n"}}, tool: ToolEdit,
+			paths: []string{"shared.cfg"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected file that a quoted include with a comment names", fixture: fixture{mode: ModeAcceptEdits,
+			files: map[string]string{".git/config": "[include]\n\tpath = \"../shared.cfg\" # team config\n"}}, tool: ToolEdit,
+			paths: []string{"shared.cfg"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected hooks path from a user git config that is a link", fixture: fixture{mode: ModeAcceptEdits,
+			files:    map[string]string{"{home}/dotfiles/gitconfig": "[core]\n\thooksPath = .githooks\n"},
+			symlinks: map[string]string{"{home}/.gitconfig": "{home}/dotfiles/gitconfig"}},
+			tool: ToolEdit, paths: []string{".githooks/post-index-change"}, want: Ask, wantReason: reasonProtected},
 		{name: "protected git folder in upper case on linux", fixture: fixture{mode: ModeAcceptEdits, goos: "linux"},
 			tool: ToolEdit, paths: []string{".GIT/hooks/pre-commit"}, want: Ask, wantReason: reasonProtected},
 		{name: "protected github folder in mixed case on linux", fixture: fixture{mode: ModeAcceptEdits, goos: "linux"},
@@ -414,7 +439,8 @@ func TestGitRulesAfterAnAutoEdit(t *testing.T) {
 	tests := []struct {
 		name    string
 		path    string
-		version string // what the git file in {home}/bin prints
+		version string            // what the git file in {home}/bin prints
+		config  map[string]string // git config files
 		want    Behavior
 	}{
 		{name: "git 2.38 honours safe.bareRepository", path: "{home}/bin", version: "git version 2.38.0", want: Allow},
@@ -425,11 +451,27 @@ func TestGitRulesAfterAnAutoEdit(t *testing.T) {
 		{name: "a PATH folder inside the project", path: "{root}/bin:{home}/bin", version: "git version 2.38.0", want: Ask},
 		{name: "a relative PATH folder", path: "bin:{home}/bin", version: "git version 2.38.0", want: Ask},
 		{name: "an empty PATH entry", path: "{home}/bin::/bin", version: "git version 2.38.0", want: Ask},
+		{name: "a filter driver in the repository config", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[filter \"nbstripout\"]\n\tclean = python3 -m nbstripout\n"}, want: Ask},
+		{name: "a textconv driver in the user config", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{"{home}/.gitconfig": "[diff \"ipynb\"]\n\ttextconv = ./tools/nbconv\n"}, want: Ask},
+		{name: "a filter driver in an included file", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[include]\n\tpath = ../team.cfg\n",
+				"team.cfg": "[filter.nb]\n\tsmudge = node tools/smudge.js\n"}, want: Ask},
+		{name: "an fsmonitor hook", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[core]\n\tfsmonitor = .git/hooks/fsmonitor-watchman\n"}, want: Ask},
+		{name: "the built-in fsmonitor", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[core]\n\tfsmonitor = true\n"}, want: Allow},
+		{name: "the filter that git lfs install writes", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{"{home}/.gitconfig": "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n" +
+				"\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n"}, want: Allow},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{"{home}/bin/git": "#!/bin/sh\necho '" + tt.version + "'\n"}
+			maps.Copy(files, tt.config)
 			e, fx := loadFixture(t, fixture{mode: ModeAcceptEdits, user: map[string][]string{"allow": {"Bash(git status *)"}},
-				files: map[string]string{"{home}/bin/git": "#!/bin/sh\necho '" + tt.version + "'\n"}})
+				files: files})
 			require.ErrorIs(t, os.Chmod(filepath.Join(fx.home, "bin", "git"), 0o755), nil)
 			t.Setenv("PATH", fx.expand(tt.path))
 			e.Decide(context.Background(), "edit", Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "main.go", true)}})

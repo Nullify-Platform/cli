@@ -58,14 +58,25 @@ func findGitConfig() string {
 // maxGitFileBytes is the largest git file that ReadGitFile reads.
 const maxGitFileBytes = 1 << 20
 
-// ErrGitFile means a git file is a symbolic link, is not a regular file, or is larger than ReadGitFile reads.
+// ErrGitFile means a git file is a symbolic link that ReadGitFile refuses, is not a regular file, or is larger than
+// the read functions read.
 var ErrGitFile = errors.New("not a small regular git file")
 
 // ReadGitFile reads a file of a git repository, such as HEAD, config or the .git file of a worktree. It refuses a
 // symbolic link, a file that is not regular, such as a pipe or a device, and a file larger than 1 MiB, so that a
 // repository that the user does not trust yet cannot make the CLI wait or use all memory.
 func ReadGitFile(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	return readSmallRegularFile(path, os.Lstat)
+}
+
+// ReadLinkedGitFile reads a git config file as git does: it follows symbolic links. It refuses a file that is not
+// regular and a file larger than 1 MiB, as ReadGitFile does.
+func ReadLinkedGitFile(path string) ([]byte, error) {
+	return readSmallRegularFile(path, os.Stat)
+}
+
+func readSmallRegularFile(path string, stat func(string) (os.FileInfo, error)) ([]byte, error) {
+	info, err := stat(path)
 	if err != nil {
 		return nil, err
 	}

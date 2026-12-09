@@ -194,6 +194,48 @@ func TestReadGitFile(t *testing.T) {
 	}
 }
 
+func TestReadLinkedGitFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		create  func(dir, path string) error
+		want    []byte
+		wantErr error
+	}{
+		{name: "a link to a regular file", create: func(dir, path string) error {
+			if err := os.WriteFile(filepath.Join(dir, "target"), []byte("[core]\n"), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, want: []byte("[core]\n")},
+		{name: "a link to a folder", create: func(dir, path string) error {
+			if err := os.Mkdir(filepath.Join(dir, "target"), 0o755); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, wantErr: ErrGitFile},
+		{name: "a link to a file larger than the limit", create: func(dir, path string) error {
+			if err := os.WriteFile(filepath.Join(dir, "target"), []byte(strings.Repeat("x", maxGitFileBytes+1)), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, wantErr: ErrGitFile},
+		{name: "a broken link", create: func(dir, path string) error { return os.Symlink(filepath.Join(dir, "missing"), path) },
+			wantErr: fs.ErrNotExist},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config")
+			require.NoError(t, tt.create(dir, path))
+
+			got, err := ReadLinkedGitFile(path)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestGitDirs(t *testing.T) {
 	tests := []struct {
 		name       string

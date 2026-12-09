@@ -329,7 +329,8 @@ func (e *engineImpl) suspended(key ruleKey) bool {
 	if !e.editAutoApproved || e.lifted[key] {
 		return false
 	}
-	return !gitWildcards[key.rule.Specifier] || e.pathReachesProject() || !e.git.refusesBareRepos()
+	return !gitWildcards[key.rule.Specifier] || e.guards.gitRunsCode || e.pathReachesProject() ||
+		!e.git.refusesBareRepos()
 }
 
 // suspendedRules returns the suspended allow rules that match a call of command that no rule allows. The caller
