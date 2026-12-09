@@ -16,6 +16,7 @@ DELETE /admin/integrations/cloud/k8s/settings	admin	delete-settings
 DELETE /admin/integrations/connections/{}	admin	delete-connections
 DELETE /admin/integrations/jenkins	admin	delete-jenkins
 DELETE /admin/integrations/{}/{}/disconnect	admin	delete-disconnect
+DELETE /admin/personal_tokens	admin	delete-personal_tokens
 DELETE /admin/repository-property-team-keys	admin	delete-repository-property-team-keys
 DELETE /admin/service_accounts	admin	delete-service_accounts
 DELETE /admin/service_accounts/tokens	admin	delete-tokens
@@ -138,6 +139,7 @@ GET /admin/operator/tenant-capabilities	admin	list-operator-tenant-capabilities
 GET /admin/operator/workspace-bootstrap/operation	admin	list-operation
 GET /admin/operator/workspace-bootstrap/requests	admin	list-requests
 GET /admin/organization	admin	list-organization
+GET /admin/personal_tokens	admin	list-personal_tokens
 GET /admin/pr-gate-settings	admin	list-pr-gate-settings
 GET /admin/privacy/acknowledgment	admin	list-acknowledgment
 GET /admin/pullrequests	admin	list-pullrequests
@@ -340,6 +342,7 @@ GET /context/repositories/{}/projects/{}/execution-recipe/versions	context	get-r
 GET /context/repositories/{}/projects/{}/schema	context	get-repositories-projects-schema
 GET /context/repositories/{}/projects/{}/schema/metadata	context	get-metadata
 GET /context/repositories/{}/projects/{}/schema/raw	context	get-raw
+GET /context/sboms/repository/{}/export	context	get-export
 GET /context/sboms/repository/{}/latest	context	get-sboms-repository-latest
 GET /context/sboms/repository/{}/project/{}	context	get-project
 GET /context/sboms/tree	context	list-tree
@@ -704,6 +707,7 @@ POST /admin/operator/workspace-bootstrap/approve	admin	create-approve
 POST /admin/operator/workspace-bootstrap/invitation	admin	create-invitation
 POST /admin/operator/workspace-bootstrap/renew	admin	create-renew
 POST /admin/operator/workspace-bootstrap/revoke	admin	create-revoke
+POST /admin/personal_tokens	admin	create-personal_tokens
 POST /admin/privacy/acknowledgment	admin	create-acknowledgment
 POST /admin/pullrequests	admin	create-pullrequests
 POST /admin/pullrequests/refresh-ci	admin	create-refresh-ci
@@ -828,6 +832,8 @@ POST /dast/credentials/{}/login-assist/retry	dast	create-retry-by-id
 POST /dast/credentials/{}/login-reset	dast	create-login-reset-by-id
 POST /dast/credentials/{}/migration/{}	dast	create-migration-by-id
 POST /dast/credentials/{}/recorded-login	dast	create-recorded-login-by-id
+POST /dast/credentials/{}/run-mailbox	dast	create-run-mailbox-by-id
+POST /dast/credentials/{}/run-mailbox/{}/extend	dast	create-extend-by-id
 POST /dast/credentials/{}/session-lease	dast	create-session-lease-by-id
 POST /dast/credentials/{}/validate	dast	create-validate-by-id
 POST /dast/credentials/{}/validations	dast	create-validations-by-id

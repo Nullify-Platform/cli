@@ -164,6 +164,13 @@ type EndpointsDASTCredentialLoginStep struct {
 	ToolVersion *int `json:"toolVersion,omitempty"`
 }
 
+type EndpointsDASTCredentialRunMailbox struct {
+	Address string `json:"address"`
+	CredentialID string `json:"credentialId"`
+	ExpiresAt string `json:"expiresAt"`
+	MailboxID string `json:"mailboxId"`
+}
+
 type EndpointsDASTCredentialSessionLease struct {
 	ExpiresAt *string `json:"expiresAt,omitempty"`
 	Generation *int64 `json:"generation,omitempty"`
@@ -710,6 +717,7 @@ type EndpointsPatchPentestAppConfigInput struct {
 
 type EndpointsPatchPentestAppConfigOutput struct {
 	Application ModelsApplicationPentestConfig `json:"application"`
+	KeptCredentialIds []string `json:"keptCredentialIds,omitempty"`
 }
 
 type EndpointsPentestAuthMatrixCase struct {
@@ -1192,6 +1200,7 @@ type EndpointsPutDASTWebServiceInput struct {
 
 type EndpointsPutDASTWebServiceOutput struct {
 	CredentialIds []string `json:"credentialIds,omitempty"`
+	KeptCredentialIds []string `json:"keptCredentialIds,omitempty"`
 	RemovedCredentialIds []string `json:"removedCredentialIds,omitempty"`
 	WebService ModelsDASTWebService `json:"webService"`
 }
@@ -1215,6 +1224,7 @@ type EndpointsPutPentestAppConfigInput struct {
 
 type EndpointsPutPentestAppConfigOutput struct {
 	Application ModelsApplicationPentestConfig `json:"application"`
+	KeptCredentialIds []string `json:"keptCredentialIds,omitempty"`
 }
 
 type EndpointsPutPentestScheduleInput struct {
@@ -2305,6 +2315,8 @@ const (
 type ModelsCredential struct {
 	Config ModelsCredentialConfig `json:"config"`
 	CreatedAt string `json:"createdAt"`
+	CreatedByPentestScanID *string `json:"createdByPentestScanId,omitempty"`
+	CreatedRunAccountID *string `json:"createdRunAccountId,omitempty"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	DeletedBy *string `json:"deletedBy,omitempty"`
 	Description string `json:"description"`
@@ -2315,6 +2327,7 @@ type ModelsCredential struct {
 	LastValidatedAt *string `json:"lastValidatedAt,omitempty"`
 	Login *ModelsCredentialLoginView `json:"login,omitempty"`
 	Name string `json:"name"`
+	Origin *ModelsCredentialOrigin `json:"origin,omitempty"`
 	TenantID string `json:"tenantId"`
 	Type ModelsCredentialType `json:"type"`
 	UpdatedAt string `json:"updatedAt"`
@@ -2377,10 +2390,19 @@ const (
 )
 
 type ModelsCredentialCheckPage struct {
+	ExpectedOrganization *string `json:"expectedOrganization,omitempty"`
 	ExpectedSubject *string `json:"expectedSubject,omitempty"`
+	OrganizationPath []string `json:"organizationPath,omitempty"`
 	ReachabilityOnly *bool `json:"reachabilityOnly,omitempty"`
 	SubjectPath []string `json:"subjectPath,omitempty"`
 	URL *string `json:"url,omitempty"`
+}
+
+type ModelsCredentialCheckRequest struct {
+	Body *string `json:"body,omitempty"`
+	ContentType *string `json:"contentType,omitempty"`
+	Method *string `json:"method,omitempty"`
+	URL string `json:"url"`
 }
 
 type ModelsCredentialConfig struct {
@@ -2393,6 +2415,7 @@ type ModelsCredentialConfig struct {
 	AuthPolicy *ModelsCredentialAuthPolicy `json:"authPolicy,omitempty"`
 	AuthURL *string `json:"authUrl,omitempty"`
 	CheckPages []ModelsCredentialCheckPage `json:"checkPages,omitempty"`
+	CheckRequest *ModelsCredentialCheckRequest `json:"checkRequest,omitempty"`
 	ClientID *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
 	Connection *string `json:"connection,omitempty"`
@@ -2409,12 +2432,15 @@ type ModelsCredentialConfig struct {
 	LoginStrategy *ModelsLoginStrategy `json:"loginStrategy,omitempty"`
 	LoginURL *string `json:"loginUrl,omitempty"`
 	MfaType *ModelsMFAType `json:"mfaType,omitempty"`
+	OauthClientAuth *ModelsOAuthClientAuth `json:"oauthClientAuth,omitempty"`
 	OauthFlow *ModelsOAuthFlow `json:"oauthFlow,omitempty"`
 	Password *string `json:"password,omitempty"`
 	PasswordField *string `json:"passwordField,omitempty"`
 	Realm *string `json:"realm,omitempty"`
 	RedirectURI *string `json:"redirectUri,omitempty"`
 	RefreshToken *string `json:"refreshToken,omitempty"`
+	RequestHeaders map[string]string `json:"requestHeaders,omitempty"`
+	RequestValues map[string]string `json:"requestValues,omitempty"`
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Token *string `json:"token,omitempty"`
@@ -2449,6 +2475,13 @@ type ModelsCredentialLoginView struct {
 	Revision int64 `json:"revision"`
 	Shape ModelsLoginShape `json:"shape"`
 }
+
+type ModelsCredentialOrigin string
+
+const (
+	ModelsCredentialOriginCustomer ModelsCredentialOrigin = "customer"
+	ModelsCredentialOriginRunCreated ModelsCredentialOrigin = "run_created"
+)
 
 type ModelsCredentialType string
 
@@ -2851,6 +2884,7 @@ type ModelsFindingSummary struct {
 	AffectedAsset string `json:"affectedAsset"`
 	ID string `json:"id"`
 	Lineage []string `json:"lineage,omitempty"`
+	MemberKey *string `json:"memberKey,omitempty"`
 	Owner *string `json:"owner,omitempty"`
 	Reference *string `json:"reference,omitempty"`
 	Severity ModelsSeverity `json:"severity"`
@@ -2900,13 +2934,17 @@ type ModelsLoginDefinition struct {
 	ApiKeyPlacement *ModelsAPIKeyPlacement `json:"apiKeyPlacement,omitempty"`
 	Audience *string `json:"audience,omitempty"`
 	BodyFormat *ModelsLoginBodyFormat `json:"bodyFormat,omitempty"`
+	CheckRequest *ModelsCredentialCheckRequest `json:"checkRequest,omitempty"`
 	ClientID *string `json:"clientId,omitempty"`
 	Discovered *ModelsDiscoveredWiring `json:"discovered,omitempty"`
 	Gateway *ModelsLoginDefinition `json:"gateway,omitempty"`
 	Hint *string `json:"hint,omitempty"`
 	LoginURL *string `json:"loginUrl,omitempty"`
+	OauthClientAuth *ModelsOAuthClientAuth `json:"oauthClientAuth,omitempty"`
 	PasswordField *string `json:"passwordField,omitempty"`
 	Realm *string `json:"realm,omitempty"`
+	RequestHeaders []string `json:"requestHeaders,omitempty"`
+	RequestValues map[string]string `json:"requestValues,omitempty"`
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Secrets []ModelsSecretRef `json:"secrets,omitempty"`
@@ -2923,13 +2961,17 @@ type ModelsLoginDefinitionPatch struct {
 	ApiKeyPlacement *ModelsAPIKeyPlacement `json:"apiKeyPlacement,omitempty"`
 	Audience *string `json:"audience,omitempty"`
 	BodyFormat *string `json:"bodyFormat,omitempty"`
+	CheckRequest *ModelsCredentialCheckRequest `json:"checkRequest,omitempty"`
 	ClientID *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
 	Gateway *ModelsLoginGatewayPatch `json:"gateway,omitempty"`
 	Hint *string `json:"hint,omitempty"`
 	LoginURL *string `json:"loginUrl,omitempty"`
+	OauthClientAuth *ModelsOAuthClientAuth `json:"oauthClientAuth,omitempty"`
 	Password *string `json:"password,omitempty"`
 	PasswordField *string `json:"passwordField,omitempty"`
+	RequestHeaders map[string]string `json:"requestHeaders,omitempty"`
+	RequestValues map[string]string `json:"requestValues,omitempty"`
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Shape ModelsLoginShape `json:"shape"`
@@ -3028,6 +3070,14 @@ type ModelsNucleiScanOverride struct {
 	RateLimit *int `json:"rateLimit,omitempty"`
 	SeverityFloor *ModelsSeverityFloor `json:"severityFloor,omitempty"`
 }
+
+type ModelsOAuthClientAuth string
+
+const (
+	ModelsOAuthClientAuthPost ModelsOAuthClientAuth = "post"
+	ModelsOAuthClientAuthBasic ModelsOAuthClientAuth = "basic"
+	ModelsOAuthClientAuthAuto ModelsOAuthClientAuth = "auto"
+)
 
 type ModelsOAuthFlow string
 
@@ -3137,6 +3187,7 @@ type ModelsPentestAuthMatrixIdentityCoverage struct {
 	Duplicate int `json:"duplicate"`
 	Requested int `json:"requested"`
 	Unavailable int `json:"unavailable"`
+	Unconfirmed *int `json:"unconfirmed,omitempty"`
 }
 
 type ModelsPentestAuthMatrixRecordBoundary string
@@ -3189,6 +3240,21 @@ type ModelsPentestChangeLog struct {
 	RecordFailures *int `json:"recordFailures,omitempty"`
 	SkippedLogins *int `json:"skippedLogins,omitempty"`
 }
+
+type ModelsPentestCoverageStop string
+
+const (
+	ModelsPentestCoverageStopTime ModelsPentestCoverageStop = "time"
+	ModelsPentestCoverageStopBudget ModelsPentestCoverageStop = "budget"
+	ModelsPentestCoverageStopOther ModelsPentestCoverageStop = "other"
+)
+
+type ModelsPentestCoverageUnit string
+
+const (
+	ModelsPentestCoverageUnitOperations ModelsPentestCoverageUnit = "operations"
+	ModelsPentestCoverageUnitTasks ModelsPentestCoverageUnit = "tasks"
+)
 
 type ModelsPentestDeployment struct {
 	TargetID string `json:"targetId"`
@@ -3255,6 +3321,8 @@ type ModelsPentestFinding struct {
 	Endpoint ModelsPentestFindingEndpoint `json:"endpoint"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
 	FixEvidence *ModelsFixEvidence `json:"fixEvidence,omitempty"`
+	FoundAgainAt *string `json:"foundAgainAt,omitempty"`
+	FoundAgainInScanID *string `json:"foundAgainInScanId,omitempty"`
 	Host string `json:"host"`
 	ID string `json:"id"`
 	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
@@ -3336,6 +3404,7 @@ type ModelsPentestFindingAuthMatrixPrincipal struct {
 	CredentialID *string `json:"credentialId,omitempty"`
 	SubjectSha256 *string `json:"subjectSha256,omitempty"`
 	Unauthenticated *bool `json:"unauthenticated,omitempty"`
+	Unconfirmed *string `json:"unconfirmed,omitempty"`
 }
 
 type ModelsPentestFindingAuthMatrixUser struct {
@@ -3726,6 +3795,7 @@ type ModelsPentestReport struct {
 	RetestPolicy *string `json:"retestPolicy,omitempty"`
 	ScanID string `json:"scanId"`
 	Scope *ModelsReportScope `json:"scope,omitempty"`
+	StageCoverage []ModelsPentestStageCoverage `json:"stageCoverage,omitempty"`
 	StageModels []ModelsPentestStageModelRecord `json:"stageModels,omitempty"`
 	StagesNotRun []ModelsPentestStageNotRun `json:"stagesNotRun,omitempty"`
 	TestingIncomplete *bool `json:"testingIncomplete,omitempty"`
@@ -3734,6 +3804,7 @@ type ModelsPentestReport struct {
 type ModelsPentestRequestMetrics struct {
 	Error int `json:"error"`
 	Fail map[string]int `json:"fail,omitempty"`
+	RefusedByReason map[string]int `json:"refusedByReason,omitempty"`
 	RefusedHosts []string `json:"refusedHosts,omitempty"`
 	ScopeRefused *int `json:"scopeRefused,omitempty"`
 	Success int `json:"success"`
@@ -3940,12 +4011,24 @@ type ModelsPentestSourceGap struct {
 type ModelsPentestStage string
 
 const (
+	ModelsPentestStageCredentialLogin ModelsPentestStage = "credential_login"
+	ModelsPentestStageExplore ModelsPentestStage = "explore"
+	ModelsPentestStageSchemaDiscovery ModelsPentestStage = "schema_discovery"
 	ModelsPentestStagePentestTools ModelsPentestStage = "pentest_tools"
 	ModelsPentestStageAuthMatrix ModelsPentestStage = "auth_matrix"
 	ModelsPentestStageSourceAnalysis ModelsPentestStage = "source_analysis"
 	ModelsPentestStageExploitAnalysis ModelsPentestStage = "exploit_analysis"
 	ModelsPentestStageTestSetup ModelsPentestStage = "test_setup"
 )
+
+type ModelsPentestStageCoverage struct {
+	Covered *int `json:"covered,omitempty"`
+	Member *string `json:"member,omitempty"`
+	ShrunkBy *ModelsPentestCoverageStop `json:"shrunkBy,omitempty"`
+	Stage ModelsPentestStage `json:"stage"`
+	Total int `json:"total"`
+	Unit ModelsPentestCoverageUnit `json:"unit"`
+}
 
 type ModelsPentestStageModelRecord struct {
 	Model *string `json:"model,omitempty"`
@@ -4116,6 +4199,7 @@ type ModelsScopeUser struct {
 	CredentialID *string `json:"credentialId,omitempty"`
 	Name string `json:"name"`
 	RoleDescription string `json:"roleDescription"`
+	Unconfirmed *string `json:"unconfirmed,omitempty"`
 }
 
 type ModelsSecretRef string
@@ -4135,13 +4219,17 @@ const (
 
 type ModelsSessionComponent struct {
 	Audience *string `json:"audience,omitempty"`
+	AuthOrigins []string `json:"authOrigins,omitempty"`
+	BrowserCookies []ModelsSessionCookie `json:"browserCookies,omitempty"`
 	Cookies []ModelsSessionCookie `json:"cookies,omitempty"`
 	ExpiresAt *string `json:"expiresAt,omitempty"`
 	Headers []ModelsSessionHeader `json:"headers,omitempty"`
 	Kind *ModelsSessionComponentKind `json:"kind,omitempty"`
 	Parts []ModelsSessionPart `json:"parts,omitempty"`
+	QueryParams []ModelsSessionQueryParam `json:"queryParams,omitempty"`
 	Resource *string `json:"resource,omitempty"`
 	Scope *string `json:"scope,omitempty"`
+	SignInControl *string `json:"signInControl,omitempty"`
 }
 
 type ModelsSessionComponentKind string
@@ -4207,6 +4295,12 @@ const (
 	ModelsSessionPartRoleIrrelevant ModelsSessionPartRole = "irrelevant"
 	ModelsSessionPartRoleUnknown ModelsSessionPartRole = "unknown"
 )
+
+type ModelsSessionQueryParam struct {
+	Name *string `json:"name,omitempty"`
+	Origins []string `json:"origins,omitempty"`
+	Value *string `json:"value,omitempty"`
+}
 
 type ModelsSeverityFloor string
 
