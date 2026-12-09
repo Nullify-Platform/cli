@@ -78,7 +78,8 @@ func expandAll(fx fixtureEnv, lists map[string][]string) map[string][]string {
 // hermeticEnv clears the environment variables that make the engine read files outside the fixture.
 var hermeticEnv = map[string]string{
 	"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": "", "GIT_CONFIG_GLOBAL": "", "GIT_CONFIG_COUNT": "",
-	"XDG_CONFIG_HOME": "", "RIPGREP_CONFIG_PATH": "",
+	"XDG_CONFIG_HOME": "", "RIPGREP_CONFIG_PATH": "", "GIT_CONFIG_PARAMETERS": "", "GIT_ASKPASS": "", "SSH_ASKPASS": "",
+	"GIT_SSH": "", "GIT_SSH_COMMAND": "",
 }
 
 // newFixture creates the folders and files of f and returns them. HOME is set to the fixture's home folder, the

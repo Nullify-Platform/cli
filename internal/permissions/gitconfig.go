@@ -1,12 +1,16 @@
 package permissions
 
 import (
+	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/nullify-platform/cli/internal/lib"
 )
@@ -64,6 +68,10 @@ func readGitConfigs(root, home string) gitConfigs {
 		r.readFile(f, 0)
 	}
 	r.addEntries(envGitConfigEntries(), nil, 0)
+	r.addEntries(envGitConfigParameters(), nil, 0)
+	for _, name := range gitFetchEnv {
+		r.fetchTool = r.fetchTool || programInProject(os.Getenv(name), root, home)
+	}
 
 	r.out.excludes = append(r.out.excludes, globalGitIgnoreFile(home))
 	for _, h := range r.hooks {
@@ -92,11 +100,22 @@ func (r *gitConfigReader) readFile(file string, depth int) {
 			dirs = append(dirs, d)
 		}
 	}
+	r.addEntries(r.fileEntries(file), dirs, depth)
+}
+
+// fileEntries reads the keys of a config file. A file that exists but cannot be read, or that is larger than 1 MiB,
+// can hold any key, so it counts as one that makes git run code, and a write to it always asks.
+func (r *gitConfigReader) fileEntries(file string) []gitConfigEntry {
 	data, err := lib.ReadLinkedGitFile(file)
-	if err != nil {
-		return
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil
 	}
-	r.addEntries(parseGitConfig(data), dirs, depth)
+	if err != nil {
+		r.out.runsCode = true
+		r.out.includes = append(r.out.includes, file)
+		return nil
+	}
+	return parseGitConfig(data)
 }
 
 // addEntries applies the keys of one config file. dirs holds the folders that a relative include is relative to; it
@@ -174,7 +193,7 @@ func (r *gitConfigReader) submoduleConfigFiles(tree string) []string {
 			}
 			repos++
 			files = append(files, filepath.Join(sub, "config"), filepath.Join(sub, "config.worktree"))
-			for _, kv := range gitConfigFileEntries(filepath.Join(sub, "config")) {
+			for _, kv := range r.fileEntries(filepath.Join(sub, "config")) {
 				if kv.section == "core" && kv.key == "worktree" && kv.value != "" {
 					r.trees = append(r.trees, gitConfigPath(kv.value, sub, r.home))
 				}
@@ -192,7 +211,7 @@ func (r *gitConfigReader) submoduleConfigFiles(tree string) []string {
 				visitModules(filepath.Join(commonDir, "modules"), depth)
 			}
 		}
-		for _, kv := range gitConfigFileEntries(filepath.Join(tree, ".gitmodules")) {
+		for _, kv := range r.fileEntries(filepath.Join(tree, ".gitmodules")) {
 			if kv.section != "submodule" || kv.key != "path" || kv.value == "" || repos >= maxSubmoduleRepos {
 				continue
 			}
@@ -207,15 +226,6 @@ func (r *gitConfigReader) submoduleConfigFiles(tree string) []string {
 	}
 	visitTree(tree, 0)
 	return files
-}
-
-// gitConfigFileEntries reads the keys of a config file, or none when it cannot be read.
-func gitConfigFileEntries(file string) []gitConfigEntry {
-	data, err := lib.ReadLinkedGitFile(file)
-	if err != nil {
-		return nil
-	}
-	return parseGitConfig(data)
 }
 
 // systemGitConfigFiles returns the system config files that git can read: GIT_CONFIG_SYSTEM when it is set, or
@@ -290,6 +300,61 @@ func envGitConfigEntries() []gitConfigEntry {
 	return out
 }
 
+// envGitConfigParameters returns the keys that GIT_CONFIG_PARAMETERS gives, the variable that git -c sets for the
+// programs that git runs: words in single quotes (see singleQuotedWord) of the form 'key=value' or 'key'='value',
+// split by white space. git refuses a variable that does not parse, so it then gives no keys.
+func envGitConfigParameters() []gitConfigEntry {
+	s := os.Getenv("GIT_CONFIG_PARAMETERS")
+	var out []gitConfigEntry
+	for {
+		s = strings.TrimLeft(s, " \t\n\v\f\r")
+		if s == "" {
+			return out
+		}
+		key, rest, ok := singleQuotedWord(s)
+		if !ok {
+			return nil
+		}
+		value := ""
+		if strings.HasPrefix(rest, "=") {
+			if value, rest, ok = singleQuotedWord(rest[1:]); !ok {
+				return nil
+			}
+		} else {
+			key, value, _ = strings.Cut(key, "=")
+		}
+		out = append(out, newGitConfigEntry(strings.ToLower(key), value))
+		s = rest
+	}
+}
+
+// singleQuotedWord reads a word in single quotes as git does (sq_dequote_step): after a closing quote, a backslash
+// and a quote or "!" and then an opening quote add that character and continue the word. It returns the word and
+// the text after it.
+func singleQuotedWord(s string) (word, rest string, ok bool) {
+	if !strings.HasPrefix(s, "'") {
+		return "", "", false
+	}
+	var b strings.Builder
+	s = s[1:]
+	for {
+		end := strings.IndexByte(s, '\'')
+		if end < 0 {
+			return "", "", false
+		}
+		b.WriteString(s[:end])
+		s = s[end+1:]
+		if len(s) < 3 || s[0] != '\\' || (s[1] != '\'' && s[1] != '!') || s[2] != '\'' {
+			return b.String(), s, true
+		}
+		b.WriteByte(s[1])
+		s = s[3:]
+	}
+}
+
+// gitFetchEnv are the environment variables that name a program that git runs when it fetches.
+var gitFetchEnv = []string{"GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND"}
+
 // gitLFSFilter holds the values that git lfs install writes for the lfs filter. git-lfs reads no code from the
 // folder, so these values do not count as code that an edit can change.
 var gitLFSFilter = map[string]string{
@@ -299,14 +364,14 @@ var gitLFSFilter = map[string]string{
 }
 
 // gitFetchKey reports whether a git config key names a program that git runs when it fetches: core.sshCommand,
-// core.gitProxy, a credential helper, or the upload-pack program of a remote.
+// core.gitProxy, core.askPass, a credential helper, or the upload-pack program of a remote.
 func gitFetchKey(kv gitConfigEntry) bool {
 	if kv.value == "" {
 		return false
 	}
 	switch kv.section {
 	case "core":
-		return kv.key == "sshcommand" || kv.key == "gitproxy"
+		return kv.key == "sshcommand" || kv.key == "gitproxy" || kv.key == "askpass"
 	case "credential":
 		return kv.key == "helper"
 	case "remote":
@@ -557,7 +622,8 @@ func (p *gitConfigParser) keyValue(first byte) (key, value string, ok bool) {
 
 // value reads a value after "=": white space at the start and at the end outside quotes is removed, quotes are
 // removed, the escapes \n, \t, \b, \\ and \" are applied, a backslash at the end of a line continues the value, and
-// "#" or ";" outside quotes starts a comment to the end of the line.
+// "#" or ";" outside quotes starts a comment to the end of the line. git reads a value as a C string, so the value
+// ends at the first NUL byte.
 func (p *gitConfigParser) value() (string, bool) {
 	var b []byte
 	quoted, comment := false, false
@@ -571,6 +637,9 @@ func (p *gitConfigParser) value() (string, bool) {
 			}
 			if trim > 0 {
 				b = b[:trim]
+			}
+			if i := bytes.IndexByte(b, 0); i >= 0 {
+				b = b[:i]
 			}
 			return string(b), true
 		case comment:

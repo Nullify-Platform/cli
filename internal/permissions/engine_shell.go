@@ -131,15 +131,18 @@ type walkedFolder struct {
 // find, does not count. A call that runs only after a cd ran with success is checked in the folders after the cd.
 // hiddenOnly is true when each rule that matches can only match hidden files below a folder of a call that skips
 // hidden files. Such a call reads them only when an ignore file lists them, so the decision then applies only when
-// the search of the folders finds such an ignore file (see linkQuery).
+// the search of the folders finds such an ignore file (see linkQuery). The search runs before the command, so a call
+// counts as one that skips hidden files only in a program that writes no file, such as an ignore file (see
+// shellAnalysis.readOnly).
 func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (d Decision, ok, hiddenOnly bool) {
 	folders := map[ToolKind][]walkedFolder{}
+	readOnly := a.readOnly()
 	for _, c := range a.calls {
 		if !walksFolderContents(c.words) {
 			continue
 		}
 		tool, _ := walkedRuleTool(c.words)
-		skipsHidden := skipsHiddenFiles(c.words)
+		skipsHidden := readOnly && skipsHiddenFiles(c.words)
 		callDirs := dirs
 		if c.cdsBefore > 0 {
 			if after, known := e.dirsAfter(a.cdTargets[:c.cdsBefore]); known {
@@ -582,55 +585,13 @@ func fileNameForms(c string) []string {
 	return append(append(forms, rest), curlFormFiles(rest)...)
 }
 
-// curlFormFiles returns the file names in the text after the "@" or "<" of a curl form value. curl reads a list of
-// names split by ",", each one optionally in double quotes, in which a backslash escapes a quote or a backslash.
-// Each name can have parameters after a ";", such as type=text/plain or headers=@file, and a parameter value after
-// "@" or "<" names a file too. Each part between "," and ";" also counts as written, with no quotes removed, so that
-// a name counts however curl splits the text.
+// curlFormFiles returns the file names in the text after the "@" or "<" of a curl form value, read as curl reads
+// them in a list after "@" and after "<" (see scanCurlForm). Each part between "," and ";" also counts as written,
+// so that a name counts however curl splits the text.
 func curlFormFiles(s string) []string {
 	out := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' })
-	for s != "" {
-		var part string
-		part, s = curlFormPart(s)
-		out = append(out, part)
-		if _, v, found := strings.Cut(part, "="); found {
-			out = append(out, v)
-			if v, found = strings.CutPrefix(v, "@"); !found {
-				v, found = strings.CutPrefix(v, "<")
-			}
-			if found {
-				out = append(out, v, strings.Trim(v, `"`))
-				if name, _ := curlFormPart(v); name != v {
-					out = append(out, name)
-				}
-			}
-		}
-	}
-	return out
-}
-
-// curlFormPart reads one part of a curl form value up to the next "," or ";" outside quotes, and returns it with
-// its quotes and escapes removed, and the text after the separator.
-func curlFormPart(s string) (part, rest string) {
-	var b strings.Builder
-	quoted, escaped := false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case escaped:
-			b.WriteByte(c)
-			escaped = false
-		case quoted && c == '\\':
-			escaped = true
-		case c == '"':
-			quoted = !quoted
-		case !quoted && (c == ',' || c == ';'):
-			return b.String(), s[i+1:]
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String(), ""
+	out = append(out, scanCurlForm("=@"+s).files...)
+	return append(out, scanCurlForm("=<"+s).files...)
 }
 
 // fileURLPaths returns the path that a file:// URL names, as written and with percent escapes decoded, or nil for

@@ -243,8 +243,8 @@ func urlHasCredentials(value string) bool {
 //
 // Git options given by GIT_CONFIG_COUNT with GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n are kept as pairs: a pair whose
 // key or value holds a secret is removed whole, and the others are numbered again, because git refuses to run when
-// a pair is not complete. safe.bareRepository is added after them. When GIT_CONFIG_COUNT is not a valid count, the
-// git variables are not changed, and git refuses to run.
+// a pair is not complete. safe.bareRepository is added after them. When GIT_CONFIG_COUNT is not a valid count, or a
+// pair is missing, the git variables are not changed, and git refuses to run.
 func childEnv(environ []string) []string {
 	drop := map[string]bool{
 		"NULLIFY_TOKEN": true, "CDPATH": true, "BASH_ENV": true, "ENV": true, "PROMPT_COMMAND": true,
@@ -255,11 +255,7 @@ func childEnv(environ []string) []string {
 		name, value, _ := strings.Cut(kv, "=")
 		vars[name] = value
 	}
-	gitCount, err := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
-	if _, set := vars["GIT_CONFIG_COUNT"]; !set {
-		gitCount, err = 0, nil
-	}
-	gitPairs := err == nil && gitCount >= 0
+	gitCount, gitPairs := gitConfigCount(vars)
 
 	out := make([]string, 0, len(environ)+7)
 	for _, kv := range environ {
@@ -290,4 +286,26 @@ func childEnv(environ []string) []string {
 	return append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", kept+1),
 		fmt.Sprintf("GIT_CONFIG_KEY_%d=safe.bareRepository", kept),
 		fmt.Sprintf("GIT_CONFIG_VALUE_%d=explicit", kept))
+}
+
+// gitConfigCount reads GIT_CONFIG_COUNT as git does: no value or an empty value is 0, and white space before the
+// number is allowed. ok is false when git refuses the count: it is not a number, it is negative, or a key or a value
+// of a pair below it is not set. The check stops at the first missing pair, so a large count is not read in full.
+func gitConfigCount(vars map[string]string) (n int, ok bool) {
+	v := vars["GIT_CONFIG_COUNT"]
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(strings.TrimLeft(v, " \t\n\v\f\r"))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	for i := range n {
+		_, keySet := vars[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)]
+		_, valueSet := vars[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)]
+		if !keySet || !valueSet {
+			return 0, false
+		}
+	}
+	return n, true
 }

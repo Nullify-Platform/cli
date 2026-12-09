@@ -38,6 +38,7 @@ type shellAnalysis struct {
 	pathArgs []string       // literal words and redirect targets that may name a path
 	ruleArgs []string       // pathArgs without the words that pathWords removes, for Read and Edit deny rules
 	patterns []*syntax.Word // words with an unquoted glob, brace or tilde, which the shell expands to paths
+	writes   bool           // a redirection can write to a file (see redirectWrites)
 	// cdTargets are the folders of each cd, pushd and popd in order. nil is the home folder; unknownDir is a folder that
 	// cannot be known.
 	cdTargets []*syntax.Word
@@ -123,6 +124,7 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 				}
 			}
 		case *syntax.Redirect:
+			a.writes = a.writes || redirectWrites(n)
 			if n.Word != nil {
 				v, _, _ := wordValue(n.Word)
 				a.pathArgs = append(a.pathArgs, v)
@@ -134,6 +136,45 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 		}
 		return true
 	})
+}
+
+// redirectWrites reports whether a redirection can write to a file: any redirection other than input from a file,
+// a here-document, a here-string, a copy of a file descriptor, such as 2>&1, or output to /dev/null.
+func redirectWrites(r *syntax.Redirect) bool {
+	if r.Op == syntax.RdrIn || r.Op == syntax.DplIn || r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc ||
+		r.Op == syntax.WordHdoc {
+		return false
+	}
+	if r.Word == nil {
+		return true
+	}
+	v, _, simple := wordValue(r.Word)
+	if !simple {
+		return true
+	}
+	return v != "/dev/null" && (r.Op != syntax.DplOut || (v != "-" && !isDigits(v)))
+}
+
+// readOnlyCommands change no file, whatever their words. The rg options that run another program are denied flags
+// (see hasDeniedFlag), so a call with them is never allowed by a wildcard rule.
+var readOnlyCommands = map[string]bool{
+	"cat": true, "head": true, "tail": true, "wc": true, "ls": true, "pwd": true, "echo": true, "printf": true,
+	"true": true, "false": true, "cd": true, "pushd": true, "popd": true, "grep": true, "egrep": true, "fgrep": true,
+	"rg": true,
+}
+
+// readOnly reports whether a program that parses changes no file: it has no redirection that can write, and each of
+// its calls is a read-only command named without a folder (see readOnlyCommands).
+func (a shellAnalysis) readOnly() bool {
+	if !a.parsed || a.writes {
+		return false
+	}
+	for _, c := range a.calls {
+		if !readOnlyCommands[c.words[0]] {
+			return false
+		}
+	}
+	return true
 }
 
 // andChain returns the calls of a statement that is only calls joined by &&, in order, or nil. Each call in such a
@@ -171,7 +212,8 @@ var unknownDir = &syntax.Word{}
 
 // addCd records the folder of a cd, pushd or popd call, so that each such call adds one target. It returns false for
 // a change of folder that cannot be known and that can lead to a folder the program was not in before, such as cd -
-// or pushd -n. The cd options -L, -P, -e and -@ and the end of options -- do not change the folder.
+// or pushd -n. The cd options -L, -P, -e and -@ and the end of options -- do not change the folder. After --, a word
+// such as -1 or +1 names a folder, not a place in the folder stack, but - is still the previous folder.
 func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
 	name := path.Base(words[0])
 	if !changesDir[name] {
@@ -181,10 +223,10 @@ func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
 		a.cdTargets = append(a.cdTargets, unknownDir)
 		return true
 	}
-	i := 1
+	i, endOfOptions := 1, false
 	for i < len(words) {
 		if words[i] == "--" {
-			i++
+			i, endOfOptions = i+1, true
 			break
 		}
 		if name != "cd" || !cdOption(words[i]) {
@@ -199,7 +241,8 @@ func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
 	case i == len(words):
 		a.cdTargets = append(a.cdTargets, unknownDir)
 		return true
-	case i == len(words)-1 && !strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "+"):
+	case i == len(words)-1 && endOfOptions && words[i] != "-",
+		i == len(words)-1 && !strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "+"):
 		a.cdTargets = append(a.cdTargets, args[i])
 		return true
 	case i == len(words)-1 && name == "pushd" && strings.ContainsAny(words[i][:1], "+-") && isDigits(words[i][1:]):

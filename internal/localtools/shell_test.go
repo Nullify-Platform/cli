@@ -2,6 +2,7 @@ package localtools
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -38,6 +39,35 @@ func TestChildEnvSecrets(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.kept, slices.Contains(childEnv([]string{tt.kv}), tt.kv))
+		})
+	}
+}
+
+func TestChildEnvGitConfigCount(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ []string
+		want    []string
+	}{
+		{name: "a count with white space before it is read as git reads it",
+			environ: []string{"GIT_CONFIG_COUNT= 1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=me"},
+			want: []string{"GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=me", "GIT_CONFIG_COUNT=2",
+				"GIT_CONFIG_KEY_1=safe.bareRepository", "GIT_CONFIG_VALUE_1=explicit"}},
+		{name: "an empty count is 0",
+			environ: []string{"GIT_CONFIG_COUNT="},
+			want:    []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.bareRepository", "GIT_CONFIG_VALUE_0=explicit"}},
+		{name: "a large count with no pairs is not changed",
+			environ: []string{"GIT_CONFIG_COUNT=1000000"},
+			want:    []string{"GIT_CONFIG_COUNT=1000000"}},
+		{name: "a count with a missing value is not changed",
+			environ: []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name"},
+			want:    []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := slices.DeleteFunc(childEnv(tt.environ), func(kv string) bool { return !strings.HasPrefix(kv, "GIT_CONFIG_") })
+
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

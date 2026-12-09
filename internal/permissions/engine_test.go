@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -543,6 +544,30 @@ func TestGitRulesAfterAnAutoEdit(t *testing.T) {
 		{name: "a textconv driver in the environment", path: "{home}/bin", version: "git version 2.38.0",
 			env:  map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.nb.textconv", "GIT_CONFIG_VALUE_0": "python3 x"},
 			want: Ask},
+		{name: "an include path that a NUL byte ends", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[include]\n\tpath = ../team.cfg\x00zz\n",
+				"team.cfg": "[filter.nb]\n\tsmudge = node tools/smudge.js\n"}, want: Ask},
+		{name: "a repository config larger than 1 MiB", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[core]\n" + strings.Repeat("#", 1<<20) + "\n"}, want: Ask},
+		{name: "a worktree config that is a folder", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config.worktree/.keep": ""}, want: Ask},
+		{name: "a .gitmodules file larger than 1 MiB", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".gitmodules": strings.Repeat("#", 1<<20+1)}, want: Ask},
+		{name: "an askPass program in a partial clone", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[core]\n\taskPass = ./ask\n[remote \"origin\"]\n\tpromisor = true\n"}, want: Ask},
+		{name: "a relative GIT_ASKPASS in a partial clone", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[remote \"origin\"]\n\tpromisor = true\n"}, env: map[string]string{"GIT_ASKPASS": "./ask"}, want: Ask},
+		{name: "an SSH_ASKPASS inside the project in a partial clone", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[remote \"origin\"]\n\tpromisor = true\n"}, env: map[string]string{"SSH_ASKPASS": "{root}/tools/ask"}, want: Ask},
+		{name: "a GIT_SSH_COMMAND inside the project in a partial clone", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[remote \"origin\"]\n\tpromisor = true\n"}, env: map[string]string{"GIT_SSH_COMMAND": "{root}/tools/ssh -v"}, want: Ask},
+		{name: "a relative GIT_SSH in a partial clone", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[remote \"origin\"]\n\tpromisor = true\n"}, env: map[string]string{"GIT_SSH": "tools/ssh"}, want: Ask},
+		{name: "an SSH command in GIT_CONFIG_PARAMETERS in a partial clone", path: "{home}/bin", version: "git version 2.38.0",
+			config: map[string]string{".git/config": "[remote \"origin\"]\n\tpromisor = true\n"},
+			env:    map[string]string{"GIT_CONFIG_PARAMETERS": "'user.name'='a'\\''b' 'core.sshcommand'='./ssh'"}, want: Ask},
+		{name: "a textconv driver in GIT_CONFIG_PARAMETERS in the old form", path: "{home}/bin", version: "git version 2.38.0",
+			env: map[string]string{"GIT_CONFIG_PARAMETERS": "'diff.nb.textconv=python3 x'"}, want: Ask},
 		{name: "a pager, which never runs without a terminal", path: "{home}/bin", version: "git version 2.38.0",
 			config: map[string]string{"{home}/.gitconfig": "[core]\n\tpager = delta\n[pager]\n\tlog = less -R\n"}, want: Allow},
 		{name: "an SSH command outside a partial clone", path: "{home}/bin", version: "git version 2.38.0",

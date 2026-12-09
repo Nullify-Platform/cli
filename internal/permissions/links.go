@@ -182,7 +182,8 @@ var ignoreFileNames = []string{".gitignore", ".ignore", ".rgignore"}
 // walkFolders searches folders for a symbolic link out of the project. It does not go into a .git folder below the
 // folders that it searches. A search that reads more than maxLinkScanEntries entries, or that ctx stops, counts as a
 // link out. With ignores, it also looks for an ignore file that can list hidden files: an ignore file in the folders
-// and in the folders above them, the info/exclude file of each repository, and the global ignore files of git.
+// and in the folders above them, the info/exclude file of each repository in or above them, and the global ignore
+// files of git.
 func (e *engineImpl) walkFolders(ctx context.Context, folders []string, ignores bool) folderScan {
 	var out folderScan
 	if ignores {
@@ -192,6 +193,7 @@ func (e *engineImpl) walkFolders(ctx context.Context, folders []string, ignores 
 				for _, name := range ignoreFileNames {
 					files = append(files, filepath.Join(dir, name))
 				}
+				files = append(files, gitExcludeFiles(filepath.Join(dir, ".git"))...)
 				if filepath.Dir(dir) == dir {
 					break
 				}
