@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -134,16 +135,17 @@ func compileSettings(src Source, file string, s settingsFile, anchors pathAnchor
 		rs.defaultMode = m
 	}
 	lists := []struct {
-		raw []string
-		out *[]compiledRule
-	}{{p.Allow, &rs.allow}, {p.Ask, &rs.ask}, {p.Deny, &rs.deny}}
+		raw      []string
+		behavior Behavior
+		out      *[]compiledRule
+	}{{p.Allow, Allow, &rs.allow}, {p.Ask, Ask, &rs.ask}, {p.Deny, Deny, &rs.deny}}
 	for _, l := range lists {
 		for _, raw := range l.raw {
 			r, err := parseRule(raw)
 			if err != nil {
 				return ruleSet{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
 			}
-			c, err := compileRule(r, anchors, fold)
+			c, err := compileRule(r, l.behavior, anchors, fold)
 			if err != nil {
 				return ruleSet{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
 			}
@@ -160,14 +162,21 @@ func compileSettings(src Source, file string, s settingsFile, anchors pathAnchor
 	return rs, nil
 }
 
-func compileRule(r Rule, anchors pathAnchors, fold bool) (compiledRule, error) {
+// compileRule compiles a rule of behavior b. A deny or ask path rule ignores case on every system, because a folder
+// on Linux can ignore case too, such as a WSL mount of a Windows drive, and a rule that matches more names there
+// only asks or refuses more often. A negated deny or ask pattern, which makes the rule match fewer paths, and an allow
+// rule follow the case rule of the system.
+func compileRule(r Rule, b Behavior, anchors pathAnchors, fold bool) (compiledRule, error) {
 	c := compiledRule{rule: r}
 	var err error
-	switch r.Tool {
-	case ToolBash:
+	switch {
+	case r.Tool == ToolBash:
 		if r.Specifier != "" {
 			c.bash, err = compileBashPattern(r.Specifier)
 		}
+	case b != Allow && !strings.HasPrefix(r.Specifier, "!"):
+		c.path, err = compilePathPattern(r.Specifier, anchors, true)
+		c.path.foldPaths = true
 	default:
 		c.path, err = compilePathPattern(r.Specifier, anchors, fold)
 	}

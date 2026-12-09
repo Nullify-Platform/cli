@@ -237,7 +237,7 @@ func (e *engineImpl) addRule(scope Scope, b Behavior, r Rule) error {
 	}
 	switch scope {
 	case ScopeSession:
-		c, err := compileRule(r, e.anchors[SourceSession], e.fold)
+		c, err := compileRule(r, b, e.anchors[SourceSession], e.fold)
 		if err != nil {
 			return err
 		}

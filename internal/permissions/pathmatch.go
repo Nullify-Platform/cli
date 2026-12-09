@@ -33,6 +33,7 @@ type pathPattern struct {
 	anyDepth   bool     // the pattern has no slash, so it matches one path element at any depth
 	negate     bool
 	namesFile  bool // the last element of the pattern has no glob characters
+	foldPaths  bool // the pattern is folded and folds each path before it matches, whatever the file system does
 }
 
 // validatePathSpec checks that a path specifier is a valid glob.
@@ -102,6 +103,7 @@ func (p pathPattern) match(abs string) bool {
 	if p.everywhere {
 		return true
 	}
+	abs = foldString(abs, p.foldPaths)
 	for _, anchor := range p.anchors {
 		rel, ok := relWithin(anchor, abs)
 		if !ok {
@@ -144,6 +146,7 @@ func (p pathPattern) mayMatchBelow(dir string) bool {
 	if p.everywhere {
 		return true
 	}
+	dir = foldString(dir, p.foldPaths)
 	for _, anchor := range p.anchors {
 		if _, ok := relWithin(dir, anchor); ok {
 			return true
@@ -237,8 +240,8 @@ func hasGlobMeta(s string) bool {
 	return strings.ContainsAny(s, "*?[{")
 }
 
-// foldCase reports whether path matching ignores case on goos. It applies to rules and to the project folder; the
-// guards ignore case on every system (see guards).
+// foldCase reports whether path matching ignores case on goos. It applies to allow rules and to the project folder;
+// deny and ask rules and the guards ignore case on every system (see compileRule and guards).
 func foldCase(goos string) bool {
 	return goos == "darwin" || goos == "windows"
 }
