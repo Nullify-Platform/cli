@@ -23,23 +23,27 @@ const maxInnerScriptDepth = 3
 type shellCall struct {
 	words  []string // unquoted values; the source text for a word that is not literal
 	simple bool     // every word is a plain literal and the call has no assignments
-	// cdsBefore is the number of cd and pushd calls of the program that all ran, with success, before this call: the
-	// first cdsBefore entries of cdTargets. It is 0 when the call can run in the starting folder.
+	// cdsBefore is the number of cd, pushd and popd calls of the program that all ran, with success, before this call:
+	// the first cdsBefore entries of cdTargets. It is 0 when the call can run in the starting folder.
 	cdsBefore int
 }
 
 // shellAnalysis is what the engine needs to know about a shell program.
 type shellAnalysis struct {
-	parsed    bool
-	simple    bool                     // the whole program is only literal commands joined by &&, || or |
-	segments  []shellCall              // the commands that must each be allowed
-	calls     []shellCall              // every command anywhere, inner sh -c scripts included, for deny and ask rules
-	lines     [][]string               // the raw words of each line when the program does not parse
-	pathArgs  []string                 // literal words and redirect targets that may name a path
-	ruleArgs  []string                 // pathArgs without the words that pathWords removes, for Read and Edit deny rules
-	patterns  []*syntax.Word           // words with an unquoted glob, brace or tilde, which the shell expands to paths
-	cdTargets []*syntax.Word           // the folders of each cd or pushd in order; nil is the home folder
-	afterCd   map[*syntax.CallExpr]int // for a call in a chain of && at the top level, the cd and pushd calls before it in the chain
+	parsed   bool
+	simple   bool           // the whole program is only literal commands joined by &&, || or |
+	segments []shellCall    // the commands that must each be allowed
+	calls    []shellCall    // every command anywhere, inner sh -c scripts included, for deny and ask rules
+	lines    [][]string     // the raw words of each line when the program does not parse
+	pathArgs []string       // literal words and redirect targets that may name a path
+	ruleArgs []string       // pathArgs without the words that pathWords removes, for Read and Edit deny rules
+	patterns []*syntax.Word // words with an unquoted glob, brace or tilde, which the shell expands to paths
+	// cdTargets are the folders of each cd, pushd and popd in order. nil is the home folder; unknownDir is a folder that
+	// cannot be known.
+	cdTargets []*syntax.Word
+	// afterCd holds, for a call in a chain of && at the top level, the number of cd, pushd and popd calls before it in
+	// the chain.
+	afterCd map[*syntax.CallExpr]int
 }
 
 func newShellParser() *syntax.Parser {
@@ -76,7 +80,7 @@ func analyzeShell(command string) shellAnalysis {
 		cds := 0
 		for _, c := range andChain(s) {
 			a.afterCd[c] = cds
-			if name := path.Base(newShellCall(c).words[0]); name == "cd" || name == "pushd" {
+			if changesDir[path.Base(newShellCall(c).words[0])] {
 				cds++
 			}
 		}
@@ -157,12 +161,24 @@ func andChain(s *syntax.Stmt) []*syntax.CallExpr {
 	return nil
 }
 
-// addCd records the folder of a cd or pushd call. It returns false for a change of folder that cannot be known
-// before the command runs, such as cd - or pushd +1. The cd options -L, -P, -e and -@ and the end of options -- do
-// not change the folder.
+// changesDir are the programs that change the folder of the shell.
+var changesDir = map[string]bool{"cd": true, "pushd": true, "popd": true}
+
+// unknownDir is the cd target of a change of folder that cannot be known from the words of the call: popd, pushd
+// with no folder or with +N or -N, and cd -. The folders after it cannot be known, but they are all folders that
+// the program was in before, because each command runs in a new shell with an empty folder stack.
+var unknownDir = &syntax.Word{}
+
+// addCd records the folder of a cd, pushd or popd call, so that each such call adds one target. It returns false for
+// a change of folder that cannot be known and that can lead to a folder the program was not in before, such as cd -
+// or pushd -n. The cd options -L, -P, -e and -@ and the end of options -- do not change the folder.
 func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
 	name := path.Base(words[0])
-	if name != "cd" && name != "pushd" {
+	if !changesDir[name] {
+		return true
+	}
+	if name == "popd" {
+		a.cdTargets = append(a.cdTargets, unknownDir)
 		return true
 	}
 	i := 1
@@ -177,13 +193,20 @@ func (a *shellAnalysis) addCd(words []string, args []*syntax.Word) bool {
 		i++
 	}
 	switch {
-	case i == len(words):
+	case i == len(words) && name == "cd":
 		a.cdTargets = append(a.cdTargets, nil)
+		return true
+	case i == len(words):
+		a.cdTargets = append(a.cdTargets, unknownDir)
 		return true
 	case i == len(words)-1 && !strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "+"):
 		a.cdTargets = append(a.cdTargets, args[i])
 		return true
+	case i == len(words)-1 && name == "pushd" && strings.ContainsAny(words[i][:1], "+-") && isDigits(words[i][1:]):
+		a.cdTargets = append(a.cdTargets, unknownDir)
+		return true
 	default:
+		a.cdTargets = append(a.cdTargets, unknownDir)
 		return false
 	}
 }
@@ -939,16 +962,19 @@ func curatedWildcard(words []string) (string, bool, bool) {
 // paths only in plain words (see gitPlainWords). They do not stop a call that names no path, such as git log --all
 // -p, from showing the history of any tracked file, sensitive files and files that deny rules name included. They
 // stay active after an edit was accepted automatically when no file that such an edit writes can make them run code.
-// These subcommands run no hooks. The code that they can run (fsmonitor, filter, diff and textconv drivers, pagers,
-// signature programs) comes only from git config. The config of the repository is in .git, which is protected at
-// every depth. A root .gitconfig and every file that the git config of the repository or of the user includes
-// (include.path, includeIf.<condition>.path), as named and with links resolved, are protected too (see
-// readGitConfigs), so an edit cannot add config through an include. A program that the config names can still load a
-// file that an edit wrote, such as python3 -m nbstripout, so the rules are suspended as others are when the config
-// names one (see gitKeyRunsCode). A .gitattributes file, also protected, can only name drivers that config defines. A
-// bare repository that an edit plants in the folder is refused, because the shell sets safe.bareRepository=explicit.
-// A program file that an edit writes in a PATH folder inside the project can stand in for git, so then the rules are
-// suspended as others are (see pathReachesProject).
+// git status can run the post-index-change hook when it writes the index. Hooks run only from the hooks folder in
+// .git, which is protected at every depth, or from a core.hooksPath folder, which is protected too (see
+// readGitConfigs), so an edit cannot write a hook. The other code that these subcommands can run (fsmonitor, filter,
+// diff and textconv drivers, signature programs for log --show-signature, and core.sshCommand for the objects that a
+// partial clone fetches) comes only from git config. Pagers never run, because the shell sets GIT_PAGER=cat and
+// gives git no terminal. The config of the repository is in .git, which is protected at every depth. A root
+// .gitconfig and every file that a git config file includes (include.path, includeIf.<condition>.path), as named
+// and with links resolved, are protected too, so an edit cannot add config through an include. A program that the
+// config names can still load a file that an edit wrote, such as python3 -m nbstripout, so the rules are suspended
+// as others are when the config names one (see gitKeyRunsCode). A .gitattributes file, also protected, can only name
+// drivers that config defines. A bare repository that an edit plants in the folder is refused, because the shell
+// sets safe.bareRepository=explicit. A program file that an edit writes in a PATH folder inside the project can
+// stand in for git, so then the rules are suspended as others are (see pathReachesProject).
 var gitWildcards = map[string]bool{
 	"git status *": true, "git diff *": true, "git log *": true, "git show *": true, "git branch *": true,
 	"git blame *": true, "git rev-parse *": true, "git ls-files *": true,

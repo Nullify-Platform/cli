@@ -164,8 +164,13 @@ func (e *engineImpl) decide(ctx context.Context, callID string, req Request) (De
 		e.git.start(e.pathReachesProject())
 	}
 
-	if d.Behavior == Allow && links != nil && e.linksOut(ctx, *links) {
-		d = Decision{Behavior: Ask, Reason: reasonLinkOut, Source: SourceNullify}
+	if d.Behavior == Allow && links != nil {
+		switch scan := e.searchFolders(ctx, *links); {
+		case scan.linkOut:
+			d = Decision{Behavior: Ask, Reason: reasonLinkOut, Source: SourceNullify}
+		case scan.listsHidden && links.ignoreAsk != nil:
+			d = *links.ignoreAsk
+		}
 	}
 	if d.Behavior != Allow {
 		return d, nil

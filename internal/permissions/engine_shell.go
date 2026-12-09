@@ -60,8 +60,8 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 		d.Behavior, d.Reason = Ask, reasonPathDenyRule+d.Rule.String()
 		return d, nil
 	}
-	walked, walkedDeny := e.walkedFolderDenyRule(a, dirs)
-	if walkedDeny && (!a.parsed || !a.simple || !dirsKnown) {
+	walked, walkedDeny, hiddenOnly := e.walkedFolderDenyRule(a, dirs)
+	if walkedDeny && !hiddenOnly && (!a.parsed || !a.simple || !dirsKnown) {
 		return walked, nil
 	}
 	if !a.parsed {
@@ -71,6 +71,21 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 		return Decision{Behavior: Ask, Reason: reasonComplex, Source: SourceNullify}, nil
 	}
 
+	d, links = e.allowSegments(a, dirs, walked, walkedDeny && !hiddenOnly)
+	if links != nil && hiddenOnly {
+		if ignoreAsk, _ := e.allowSegments(a, dirs, walked, true); ignoreAsk.Behavior != Allow {
+			links.ignoreAsk = &ignoreAsk
+		}
+	}
+	return d, links
+}
+
+// allowSegments decides a simple command from the allow rules of each of its commands. With walkedDeny, a command
+// that reads or changes the files below the folders that it walks needs a rule that matches it exactly, and the
+// decision asks with the reason of walked.
+func (e *engineImpl) allowSegments(a shellAnalysis, dirs []string, walked Decision, walkedDeny bool) (
+	Decision, *linkQuery,
+) {
 	var missing []shellCall
 	var last Decision
 	suspended := false
@@ -103,18 +118,28 @@ var patternFirstPrograms = map[string]bool{
 	"rg": true, "grep": true, "egrep": true, "fgrep": true, "ag": true, "ack": true, "fd": true, "fdfind": true,
 }
 
+// walkedFolder is a folder that a call reads recursively.
+type walkedFolder struct {
+	path        string
+	skipsHidden bool // the call does not read hidden files below the folder (see skipsHiddenFiles)
+}
+
 // walkedFolderDenyRule looks for a deny rule for a path in a folder that a command reads recursively, such as rg or
 // grep -r. Such a command reads the files below the folders that it names, and the folder it runs in when it names
 // no path, so a deny rule for a file below them makes the command ask: a Read rule for a program that reads file
 // contents, an Edit rule for a program that changes files, such as rm -r. A program that reads only names, such as
 // find, does not count. A call that runs only after a cd ran with success is checked in the folders after the cd.
-func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (Decision, bool) {
-	folders := map[ToolKind][]string{}
+// hiddenOnly is true when each rule that matches can only match hidden files below a folder of a call that skips
+// hidden files. Such a call reads them only when an ignore file lists them, so the decision then applies only when
+// the search of the folders finds such an ignore file (see linkQuery).
+func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (d Decision, ok, hiddenOnly bool) {
+	folders := map[ToolKind][]walkedFolder{}
 	for _, c := range a.calls {
 		if !walksFolderContents(c.words) {
 			continue
 		}
 		tool, _ := walkedRuleTool(c.words)
+		skipsHidden := skipsHiddenFiles(c.words)
 		callDirs := dirs
 		if c.cdsBefore > 0 {
 			if after, known := e.dirsAfter(a.cdTargets[:c.cdsBefore]); known {
@@ -122,23 +147,65 @@ func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (Decis
 			}
 		}
 		for _, dir := range callDirs {
-			folders[tool] = append(folders[tool], e.walkedFolders(c.words, dir)...)
+			for _, f := range e.walkedFolders(c.words, dir) {
+				folders[tool] = append(folders[tool], walkedFolder{path: f, skipsHidden: skipsHidden})
+			}
 		}
 	}
-	if len(folders) == 0 {
-		return Decision{}, false
-	}
+	var hidden *Decision
 	for _, src := range sourceOrder {
 		for _, c := range e.sets[src].deny {
+			if c.rule.Tool != ToolRead && c.rule.Tool != ToolEdit {
+				continue
+			}
 			for _, f := range folders[c.rule.Tool] {
-				if (c.rule.Tool == ToolRead || c.rule.Tool == ToolEdit) && c.path.mayMatchBelow(f) {
-					r := c.rule
-					return Decision{Behavior: Ask, Reason: reasonWalkedDenyRule + r.String(), Rule: &r, Source: src}, true
+				if !c.path.mayMatchBelow(f.path) {
+					continue
+				}
+				r := c.rule
+				d := Decision{Behavior: Ask, Reason: reasonWalkedDenyRule + r.String(), Rule: &r, Source: src}
+				if !f.skipsHidden || !c.path.onlyHiddenBelow(f.path) {
+					return d, true, false
+				}
+				if hidden == nil {
+					hidden = &d
 				}
 			}
 		}
 	}
-	return Decision{}, false
+	if hidden != nil {
+		return *hidden, true, true
+	}
+	return Decision{}, false, false
+}
+
+// skipsHiddenFiles reports whether a call of rg does not read hidden files, whose names start with ".", in the
+// folders that it walks, unless an ignore file lists them. --hidden, -. and -uu read them, and so can -g, --iglob,
+// -t and --type-add, whose globs can name them, an --ignore-file, and a config file that RIPGREP_CONFIG_PATH names
+// when --no-config is not given. Every short option group with u, ".", g or t counts.
+func skipsHiddenFiles(words []string) bool {
+	if path.Base(words[0]) != "rg" {
+		return false
+	}
+	noConfig := false
+	for _, w := range words[1:] {
+		switch {
+		case w == "--":
+			return noConfig || os.Getenv("RIPGREP_CONFIG_PATH") == ""
+		case w == "--no-config":
+			noConfig = true
+		case strings.HasPrefix(w, "--"):
+			name, _, _ := strings.Cut(w, "=")
+			if name == "--hidden" || name == "--unrestricted" || name == "--type" || name == "--type-add" ||
+				strings.HasPrefix(name, "--glob") || strings.HasPrefix(name, "--iglob") ||
+				strings.HasPrefix(name, "--ignore-file") {
+				return false
+			}
+		case strings.HasPrefix(w, "-") && strings.ContainsAny(w, "u.gt"):
+			return false
+		}
+	}
+	return noConfig || os.Getenv("RIPGREP_CONFIG_PATH") == ""
 }
 
 // walkedFolders returns the folders that a call which reads folders recursively can read from dir, as absolute slash
@@ -207,11 +274,15 @@ func (e *engineImpl) shellPaths(a shellAnalysis, dirs []string) []string {
 // shellDirs returns the folders that the words of a command can be relative to: the working folder, and each folder
 // that its cd calls can lead to. known is false when the folders cannot all be found. A cd target with a ".." after a
 // symbolic link leads to one folder for cd -L, which reads the ".." before the link, and to another for cd -P, which
-// reads it after the link. Both folders are added, and the target counts as a folder that cannot be known.
+// reads it after the link. Both folders are added, and the target counts as a folder that cannot be known. A popd or
+// a pushd with no folder leads to a folder that is already in the list (see unknownDir), so it adds none.
 func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 	dirs := []string{e.opts.Cwd}
 	known := true
 	for _, target := range targets {
+		if target == unknownDir {
+			continue
+		}
 		next, stepKnown, err := e.cdStep(dirs, target)
 		if err != nil {
 			return dirs, false
@@ -230,10 +301,13 @@ func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 }
 
 // dirsAfter returns the folders that a call can run in after each cd call of targets ran with success, in order.
-// known is false when the folders cannot all be found.
+// known is false when the folders cannot all be found, such as after a popd.
 func (e *engineImpl) dirsAfter(targets []*syntax.Word) ([]string, bool) {
 	dirs := []string{e.opts.Cwd}
 	for _, target := range targets {
+		if target == unknownDir {
+			return nil, false
+		}
 		next, known, err := e.cdStep(dirs, target)
 		if err != nil || !known {
 			return nil, false
@@ -403,6 +477,9 @@ func (e *engineImpl) patternAllows(c compiledRule, words, dirs []string) bool {
 	if path.Base(words[0]) == "go" && !goFlagsOK(words, wild) {
 		return false
 	}
+	if path.Base(words[0]) == "curl" && len(wild) > 0 && !e.curlCallOK(words, dirs) {
+		return false
+	}
 	for _, i := range wild {
 		if !e.wildcardWordOK(dirs, words[i]) {
 			return false
@@ -460,10 +537,8 @@ func (e *engineImpl) specAllows(spec string, words, dirs []string) bool {
 // pathCandidates returns the parts of a word that may name a path: the word and the value after each "=", with the
 // option names removed. For a short option word with no "=", such as -o.envrc or -uoAGENTS.md, each text after the
 // first option letter can be an attached value, so each is a candidate. Each candidate also counts in the forms
-// that programs such as curl read as a file name: without a first "@" or "<" (curl -d @file, curl -F f=<file), the
-// text after the first "@" (curl --data-urlencode name@file), the text before the first ";" (curl -F
-// "f=@file;type=text/plain"), and the path of a file:// URL. ok is false for an option word that holds a path in a
-// form that cannot be split, such as -o/tmp/x.
+// that programs such as curl read as a file name (see fileNameForms), and the path of a file:// URL. ok is false for
+// an option word that holds a path in a form that cannot be split, such as -o/tmp/x.
 func pathCandidates(w string) ([]string, bool) {
 	candidates, ok := splitPathCandidates(w)
 	var out []string
@@ -485,22 +560,77 @@ func pathCandidates(w string) ([]string, bool) {
 	return out, ok
 }
 
-// fileNameForms returns c and the forms of c that can name a file for a program such as curl.
+// fileNameForms returns c and the forms of c that can name a file for a program such as curl: the text before the
+// first ";" (curl -F "f=@file;type=text/plain"), and the text after a first "@" or "<" (curl -d @file, curl -F
+// f=<file) or after the first "@" (curl --data-urlencode name@file), with each file name that a curl form value
+// holds in that text (see curlFormFiles).
 func fileNameForms(c string) []string {
 	forms := []string{c}
-	if v, found := strings.CutPrefix(c, "@"); found {
-		forms = append(forms, v)
-	} else if v, found := strings.CutPrefix(c, "<"); found {
-		forms = append(forms, v)
-	} else if i := strings.Index(c, "@"); i > 0 {
-		forms = append(forms, c[i+1:])
+	if before, _, found := strings.Cut(c, ";"); found {
+		forms = append(forms, before)
 	}
-	for _, f := range forms {
-		if before, _, found := strings.Cut(f, ";"); found {
-			forms = append(forms, before)
+	rest, found := strings.CutPrefix(c, "@")
+	if !found {
+		rest, found = strings.CutPrefix(c, "<")
+	}
+	if i := strings.Index(c, "@"); !found && i > 0 {
+		rest, found = c[i+1:], true
+	}
+	if !found {
+		return forms
+	}
+	return append(append(forms, rest), curlFormFiles(rest)...)
+}
+
+// curlFormFiles returns the file names in the text after the "@" or "<" of a curl form value. curl reads a list of
+// names split by ",", each one optionally in double quotes, in which a backslash escapes a quote or a backslash.
+// Each name can have parameters after a ";", such as type=text/plain or headers=@file, and a parameter value after
+// "@" or "<" names a file too. Each part between "," and ";" also counts as written, with no quotes removed, so that
+// a name counts however curl splits the text.
+func curlFormFiles(s string) []string {
+	out := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' })
+	for s != "" {
+		var part string
+		part, s = curlFormPart(s)
+		out = append(out, part)
+		if _, v, found := strings.Cut(part, "="); found {
+			out = append(out, v)
+			if v, found = strings.CutPrefix(v, "@"); !found {
+				v, found = strings.CutPrefix(v, "<")
+			}
+			if found {
+				out = append(out, v, strings.Trim(v, `"`))
+				if name, _ := curlFormPart(v); name != v {
+					out = append(out, name)
+				}
+			}
 		}
 	}
-	return forms
+	return out
+}
+
+// curlFormPart reads one part of a curl form value up to the next "," or ";" outside quotes, and returns it with
+// its quotes and escapes removed, and the text after the separator.
+func curlFormPart(s string) (part, rest string) {
+	var b strings.Builder
+	quoted, escaped := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case escaped:
+			b.WriteByte(c)
+			escaped = false
+		case quoted && c == '\\':
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ',' || c == ';'):
+			return b.String(), s[i+1:]
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), ""
 }
 
 // fileURLPaths returns the path that a file:// URL names, as written and with percent escapes decoded, or nil for

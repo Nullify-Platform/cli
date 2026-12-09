@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -157,6 +158,33 @@ func (p pathPattern) mayMatchBelow(dir string) bool {
 		}
 	}
 	return false
+}
+
+// onlyHiddenBelow reports whether every path that the pattern matches below the folder dir (absolute slash path,
+// folded) has a part below dir whose name starts with ".", so that a program that skips hidden files when it walks
+// dir never reads it. That is so when the part of the anchor below dir has such a name, or when the last element of
+// the pattern starts with "." and the pattern matches neither dir nor a folder above it. A negated pattern and a
+// pattern that matches everything never count.
+func (p pathPattern) onlyHiddenBelow(dir string) bool {
+	if p.negate || p.everywhere {
+		return false
+	}
+	dir = foldString(dir, p.foldPaths)
+	hiddenLast := strings.HasPrefix(path.Base(p.pattern), ".")
+	for _, anchor := range p.anchors {
+		if rel, ok := relWithin(dir, anchor); ok && rel != "." {
+			if !hiddenLast && !slices.ContainsFunc(strings.Split(rel, "/"), func(e string) bool {
+				return strings.HasPrefix(e, ".")
+			}) {
+				return false
+			}
+			continue
+		}
+		if rel, ok := relWithin(anchor, dir); ok && (!hiddenLast || p.matchRel(rel)) {
+			return false
+		}
+	}
+	return true
 }
 
 // prefixMayMatch reports whether a path that starts with the folder rel can match pattern. A pattern element that

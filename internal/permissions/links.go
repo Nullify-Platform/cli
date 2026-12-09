@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/lib"
 )
 
 const (
@@ -27,17 +29,26 @@ var errLinkOut = errors.New("a symbolic link leads out of the project")
 type linkQuery struct {
 	segments []shellCall
 	dirs     []string
+	// ignoreAsk is the decision for a command that rg allowed only because rg skips the hidden files that a deny rule
+	// names. It applies when the search finds an ignore file that can list hidden files (see listsHiddenFiles).
+	ignoreAsk *Decision
+}
+
+// folderScan is the result of a search of the folders that an allowed command can read.
+type folderScan struct {
+	linkOut     bool // a symbolic link leads out of the project, or the search did not complete
+	listsHidden bool // an ignore file that rg reads can list hidden files
 }
 
 // linkScans keeps the results of the searches for links in this turn, and the links that a search reads now.
 type linkScans struct {
 	mu      sync.Mutex
 	gen     uint64
-	results map[string]bool
+	results map[string]folderScan
 	busy    sync.Map
 }
 
-func (s *linkScans) get(key string) (gen uint64, out, ok bool) {
+func (s *linkScans) get(key string) (gen uint64, out folderScan, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out, ok = s.results[key]
@@ -45,14 +56,14 @@ func (s *linkScans) get(key string) (gen uint64, out, ok bool) {
 }
 
 // put keeps a result only when no clear came after the search started.
-func (s *linkScans) put(gen uint64, key string, out bool) {
+func (s *linkScans) put(gen uint64, key string, out folderScan) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if gen != s.gen {
 		return
 	}
 	if s.results == nil {
-		s.results = map[string]bool{}
+		s.results = map[string]folderScan{}
 	}
 	s.results[key] = out
 }
@@ -71,38 +82,42 @@ func (s *linkScans) clearIfChanges(req Request) {
 	}
 }
 
-// linksOut reports whether an allowed command can read a symbolic link out of the project. The search runs in its
-// own goroutine for at most linkScanBudget and stops when ctx stops. A search that does not complete counts as a
-// link out.
-func (e *engineImpl) linksOut(ctx context.Context, q linkQuery) bool {
+// searchFolders searches the folders that an allowed command can read for a symbolic link out of the project, and,
+// for a query with an ignoreAsk, for an ignore file that can list hidden files. The search runs in its own goroutine
+// for at most linkScanBudget and stops when ctx stops. A search that does not complete counts as a link out.
+func (e *engineImpl) searchFolders(ctx context.Context, q linkQuery) folderScan {
 	scanCtx, cancel := context.WithTimeout(ctx, linkScanBudget)
 	defer cancel()
 
-	result := make(chan bool, 1)
+	result := make(chan folderScan, 1)
 	go func() { result <- e.scanLinks(ctx, scanCtx, q) }()
 	select {
 	case out := <-result:
 		return out
 	case <-scanCtx.Done():
-		return true
+		return folderScan{linkOut: true}
 	}
 }
 
 // scanLinks searches the folders that the command can read, or uses the result of the same search in this turn.
 // It keeps the result unless turnCtx stopped the search.
-func (e *engineImpl) scanLinks(turnCtx, scanCtx context.Context, q linkQuery) bool {
+func (e *engineImpl) scanLinks(turnCtx, scanCtx context.Context, q linkQuery) folderScan {
 	folders, needed := e.linkScanFolders(q)
 	if !needed {
-		return false
+		return folderScan{}
 	}
 
+	ignores := q.ignoreAsk != nil
 	key := strings.Join(folders, "\x00")
+	if ignores {
+		key += "\x00ignore files"
+	}
 	gen, out, ok := e.links.get(key)
 	if ok {
 		return out
 	}
 
-	out = e.walkForLinksOut(scanCtx, folders)
+	out = e.walkFolders(scanCtx, folders, ignores)
 	if turnCtx.Err() == nil {
 		e.links.put(gen, key, out)
 	}
@@ -135,11 +150,11 @@ func (e *engineImpl) linkScanFolders(q linkQuery) ([]string, bool) {
 	return folders, true
 }
 
-// folderWords returns the words of a call that name a folder, with links resolved. The words of cd and pushd, and
+// folderWords returns the words of a call that name a folder, with links resolved. The words of cd, pushd and popd, and
 // of programs that never follow a link to a folder, do not count.
 func (e *engineImpl) folderWords(words, dirs []string) []string {
 	name := path.Base(words[0])
-	if linkSafeCommands[name] || name == "cd" || name == "pushd" {
+	if linkSafeCommands[name] || changesDir[name] {
 		return nil
 	}
 
@@ -161,10 +176,30 @@ func (e *engineImpl) folderWords(words, dirs []string) []string {
 	return out
 }
 
-// walkForLinksOut reports whether a folder holds a symbolic link out of the project. It does not go into a .git
-// folder below the folders that it searches. A search that reads more than maxLinkScanEntries entries, or that ctx
-// stops, counts as a link out.
-func (e *engineImpl) walkForLinksOut(ctx context.Context, folders []string) bool {
+// ignoreFileNames are the ignore files that rg reads in each folder that it walks and in the folders above it.
+var ignoreFileNames = []string{".gitignore", ".ignore", ".rgignore"}
+
+// walkFolders searches folders for a symbolic link out of the project. It does not go into a .git folder below the
+// folders that it searches. A search that reads more than maxLinkScanEntries entries, or that ctx stops, counts as a
+// link out. With ignores, it also looks for an ignore file that can list hidden files: an ignore file in the folders
+// and in the folders above them, the info/exclude file of each repository, and the global ignore files of git.
+func (e *engineImpl) walkFolders(ctx context.Context, folders []string, ignores bool) folderScan {
+	var out folderScan
+	if ignores {
+		files := slices.Clone(e.guards.ignoreFiles)
+		for _, folder := range folders {
+			for dir := filepath.Dir(folder); ; dir = filepath.Dir(dir) {
+				for _, name := range ignoreFileNames {
+					files = append(files, filepath.Join(dir, name))
+				}
+				if filepath.Dir(dir) == dir {
+					break
+				}
+			}
+		}
+		out.listsHidden = slices.ContainsFunc(files, listsHiddenFiles)
+	}
+
 	entries := 0
 	for _, folder := range folders {
 		err := filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
@@ -177,7 +212,16 @@ func (e *engineImpl) walkForLinksOut(ctx context.Context, folders []string) bool
 			if entries++; entries > maxLinkScanEntries {
 				return errLinkOut
 			}
-			if d.IsDir() && p != folder && foldString(d.Name(), e.fold) == ".git" {
+			name := foldString(d.Name(), e.fold)
+			if ignores && !out.listsHidden {
+				switch {
+				case name == ".git":
+					out.listsHidden = slices.ContainsFunc(gitExcludeFiles(p), listsHiddenFiles)
+				case slices.Contains(ignoreFileNames, name):
+					out.listsHidden = listsHiddenFiles(p)
+				}
+			}
+			if d.IsDir() && p != folder && name == ".git" {
 				return fs.SkipDir
 			}
 			if d.Type()&fs.ModeSymlink != 0 && e.linkOut(p) {
@@ -186,6 +230,35 @@ func (e *engineImpl) walkForLinksOut(ctx context.Context, folders []string) bool
 			return nil
 		})
 		if err != nil {
+			out.linkOut = true
+			return out
+		}
+	}
+	return out
+}
+
+// gitExcludeFiles returns the info/exclude files of the repository whose .git is at dotGit.
+func gitExcludeFiles(dotGit string) []string {
+	gitDir, commonDir, ok := lib.GitDirs(dotGit)
+	if !ok {
+		return nil
+	}
+	return []string{filepath.Join(gitDir, "info", "exclude"), filepath.Join(commonDir, "info", "exclude")}
+}
+
+// listsHiddenFiles reports whether an ignore file has a line that starts with "!" after any white space. Such a line
+// makes rg read the files that it names, also hidden files. A file that cannot be read lists nothing; a file that
+// is too large to read counts.
+func listsHiddenFiles(file string) bool {
+	data, err := lib.ReadLinkedGitFile(file)
+	if errors.Is(err, lib.ErrGitFile) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "!") {
 			return true
 		}
 	}

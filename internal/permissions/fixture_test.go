@@ -24,6 +24,7 @@ type fixture struct {
 	userRaw  string
 	mode     Mode
 	goos     string
+	env      map[string]string // environment variables; paths may use {home} and {root}
 }
 
 type fixtureEnv struct {
@@ -74,7 +75,14 @@ func expandAll(fx fixtureEnv, lists map[string][]string) map[string][]string {
 	return out
 }
 
-// newFixture creates the folders and files of f and returns them. HOME is set to the fixture's home folder.
+// hermeticEnv clears the environment variables that make the engine read files outside the fixture.
+var hermeticEnv = map[string]string{
+	"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": "", "GIT_CONFIG_GLOBAL": "", "GIT_CONFIG_COUNT": "",
+	"XDG_CONFIG_HOME": "", "RIPGREP_CONFIG_PATH": "",
+}
+
+// newFixture creates the folders and files of f and returns them. HOME is set to the fixture's home folder, the
+// variables in hermeticEnv are cleared, and the variables of f are set.
 func newFixture(t *testing.T, f fixture) fixtureEnv {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -83,6 +91,12 @@ func newFixture(t *testing.T, f fixture) fixtureEnv {
 	require.NoError(t, os.MkdirAll(root, 0o755))
 	t.Setenv("HOME", home)
 	fx := fixtureEnv{home: home, root: root}
+	for k, v := range hermeticEnv {
+		t.Setenv(k, v)
+	}
+	for k, v := range f.env {
+		t.Setenv(k, fx.expand(v))
+	}
 
 	for p, content := range f.files {
 		writeTestFile(t, fx.abs(p), fx.expand(content))

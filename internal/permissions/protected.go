@@ -4,8 +4,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-
-	"github.com/nullify-platform/cli/internal/lib"
 )
 
 // homeCredentialStores are hard-denied to every tool in every mode. The paths are relative to the home folder.
@@ -97,7 +95,8 @@ type guards struct {
 	protected   []pathPattern
 	sensitive   []string
 	sensitiveOK []string
-	gitRunsCode bool // the git config of the repository or of the user names a program that git can run (see gitKeyRunsCode)
+	gitRunsCode bool     // the git config names a program that a curated git subcommand can run (see gitKeyRunsCode)
+	ignoreFiles []string // the global ignore files of git, which rg reads too
 }
 
 func newGuards(root, home, goos string) guards {
@@ -131,6 +130,7 @@ func newGuards(root, home, goos string) guards {
 		g.protected = append(g.protected, fixedPattern(filepath.Dir(f), escapeGlob(filepath.Base(f)), true))
 	}
 	g.gitRunsCode = cfg.runsCode
+	g.ignoreFiles = cfg.excludes
 	return g
 }
 
@@ -256,238 +256,6 @@ func matchAny(patterns []pathPattern, p string) bool {
 		}
 	}
 	return false
-}
-
-// maxGitIncludeDepth is the deepest chain of git config includes that is read, the same limit as git.
-const maxGitIncludeDepth = 10
-
-// gitConfigs is what the guards need from the git config files of the repository and of the user.
-type gitConfigs struct {
-	hooksPaths []string // every core.hooksPath folder
-	includes   []string // every file that include.path or includeIf.<condition>.path names, as named and with links resolved
-	runsCode   bool     // a key names a program that git can run for status, diff, log and similar commands
-}
-
-// readGitConfigs reads the git config files of the repository at root and of the user, and the files that they
-// include, without running git. It follows symbolic links, as git does. A hooks folder or an included file can make
-// git run code, so a write to it always asks. Every value counts, whatever file sets it and whatever the condition
-// of an includeIf, so the result can hold more folders and files than git uses. A relative hooks folder is relative
-// to root. A relative include is relative to the folder of the file that includes it, both as named and with links
-// resolved.
-func readGitConfigs(root, home string) gitConfigs {
-	files := gitConfigFiles(root)
-	files = append(files, filepath.Join(home, ".gitconfig"), filepath.Join(home, ".config", "git", "config"))
-
-	var out gitConfigs
-	seen := map[string]bool{}
-	var read func(file string, depth int)
-	read = func(file string, depth int) {
-		if seen[file] || depth > maxGitIncludeDepth {
-			return
-		}
-		seen[file] = true
-		dirs := []string{filepath.Dir(file)}
-		if resolved, err := ResolvePath(file); err == nil && resolved != file {
-			out.includes = append(out.includes, resolved)
-			if d := filepath.Dir(resolved); d != dirs[0] {
-				dirs = append(dirs, d)
-			}
-		}
-		for _, kv := range gitConfigEntries(file) {
-			switch {
-			case kv.section == "core" && kv.key == "hookspath" && kv.value != "":
-				out.hooksPaths = append(out.hooksPaths, gitConfigPath(kv.value, root, home))
-			case (kv.section == "include" || kv.section == "includeif") && kv.key == "path" && kv.value != "":
-				for _, dir := range dirs {
-					target := gitConfigPath(kv.value, dir, home)
-					out.includes = append(out.includes, target)
-					read(target, depth+1)
-				}
-			case gitKeyRunsCode(kv):
-				out.runsCode = true
-			}
-		}
-	}
-	for _, f := range files {
-		read(f, 0)
-	}
-	return out
-}
-
-// gitLFSFilter holds the values that git lfs install writes for the lfs filter. git-lfs reads no code from the
-// folder, so these values do not count as code that an edit can change.
-var gitLFSFilter = map[string]string{
-	"clean":   "git-lfs clean -- %f",
-	"smudge":  "git-lfs smudge -- %f",
-	"process": "git-lfs filter-process",
-}
-
-// gitKeyRunsCode reports whether a git config key names a program that git status, diff, log, show, branch, blame,
-// rev-parse or ls-files can run: a filter driver, a diff driver or an external diff, an fsmonitor hook, a pager, an
-// SSH command or a signature program. Such a program, or a file that it loads from the folder, can be a file that an
-// edit wrote.
-func gitKeyRunsCode(kv gitConfigEntry) bool {
-	switch kv.section {
-	case "filter":
-		if kv.subsection == "lfs" && gitLFSFilter[kv.key] == kv.value {
-			return false
-		}
-		return kv.key == "clean" || kv.key == "smudge" || kv.key == "process"
-	case "diff":
-		return kv.key == "textconv" || kv.key == "command" || (kv.subsection == "" && kv.key == "external")
-	case "core":
-		switch kv.key {
-		case "pager", "sshcommand":
-			return kv.value != ""
-		case "fsmonitor":
-			return !gitBool(kv.value)
-		}
-	case "pager":
-		return !gitBool(kv.value)
-	case "gpg":
-		return kv.key == "program"
-	}
-	return false
-}
-
-// gitBool reports whether a git config value is a boolean, which names no program.
-func gitBool(v string) bool {
-	switch strings.ToLower(v) {
-	case "", "true", "false", "yes", "no", "on", "off", "1", "0":
-		return true
-	}
-	return false
-}
-
-// gitConfigPath returns the path that a git config value names: ~/ is the home folder, and a relative path is
-// relative to dir.
-func gitConfigPath(v, dir, home string) string {
-	switch {
-	case strings.HasPrefix(v, "~/"):
-		return filepath.Join(home, v[2:])
-	case filepath.IsAbs(v):
-		return filepath.Clean(v)
-	default:
-		return filepath.Join(dir, v)
-	}
-}
-
-// gitConfigFiles returns the config files of the repository at root: the config of its git folder and, for a
-// worktree, the config of its common folder.
-func gitConfigFiles(root string) []string {
-	gitDir, commonDir, ok := lib.GitDirs(filepath.Join(root, ".git"))
-	if !ok {
-		return nil
-	}
-	files := []string{filepath.Join(gitDir, "config")}
-	if commonDir != gitDir {
-		files = append(files, filepath.Join(commonDir, "config"))
-	}
-	return files
-}
-
-// gitConfigEntry is one key of a git config file. The section and the key are in lower case. The subsection keeps
-// its case, as git does.
-type gitConfigEntry struct {
-	section, subsection, key, value string
-}
-
-// gitConfigEntries reads the keys of a git config file with lib.ReadLinkedGitFile, which follows links and refuses
-// special files and large files. It reads "[section]", "[section "subsection"]" and "[section.subsection]" headers,
-// a key on the same line as its header, "key = value" and "key" lines, quotes, escapes, comments and lines that
-// continue with a backslash.
-func gitConfigEntries(file string) []gitConfigEntry {
-	data, err := lib.ReadLinkedGitFile(file)
-	if err != nil {
-		return nil
-	}
-
-	var out []gitConfigEntry
-	section, subsection := "", ""
-	text := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\\\n", "")
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			header, rest, ok := cutGitHeader(line[1:])
-			if !ok {
-				continue
-			}
-			section, subsection = parseGitHeader(header)
-			line = strings.TrimSpace(rest)
-		}
-		if line == "" || line[0] == '#' || line[0] == ';' {
-			continue
-		}
-		key, value, _ := strings.Cut(line, "=")
-		out = append(out, gitConfigEntry{
-			section:    section,
-			subsection: subsection,
-			key:        strings.ToLower(strings.TrimSpace(key)),
-			value:      gitConfigValue(value),
-		})
-	}
-	return out
-}
-
-// cutGitHeader splits the text after the "[" of a section header at its "]", which can follow a quoted subsection
-// that holds "]".
-func cutGitHeader(s string) (header, rest string, ok bool) {
-	quoted, escaped := false, false
-	for i, r := range s {
-		switch {
-		case escaped:
-			escaped = false
-		case r == '\\':
-			escaped = true
-		case r == '"':
-			quoted = !quoted
-		case r == ']' && !quoted:
-			return s[:i], s[i+1:], true
-		}
-	}
-	return "", "", false
-}
-
-// parseGitHeader returns the section in lower case and the subsection of a header.
-func parseGitHeader(header string) (section, subsection string) {
-	header = strings.TrimSpace(header)
-	if name, sub, ok := strings.Cut(header, " "); ok {
-		return strings.ToLower(name), gitConfigValue(sub)
-	}
-	if name, sub, ok := strings.Cut(header, "."); ok {
-		return strings.ToLower(name), sub
-	}
-	return strings.ToLower(header), ""
-}
-
-// gitConfigValue returns a config value as git reads it: quotes removed, escapes applied, and a comment after "#" or
-// ";" outside quotes removed.
-func gitConfigValue(v string) string {
-	var b strings.Builder
-	quoted, escaped := false, false
-	for _, r := range strings.TrimSpace(v) {
-		switch {
-		case escaped:
-			switch r {
-			case 'n':
-				b.WriteRune('\n')
-			case 't':
-				b.WriteRune('\t')
-			default:
-				b.WriteRune(r)
-			}
-			escaped = false
-		case r == '\\':
-			escaped = true
-		case r == '"':
-			quoted = !quoted
-		case (r == '#' || r == ';') && !quoted:
-			return strings.TrimSpace(b.String())
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 // escapeGlob escapes the glob characters of a file name, so that a pattern matches only that name.
