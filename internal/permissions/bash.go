@@ -513,63 +513,6 @@ func abbreviates(w string, names ...string) bool {
 	return false
 }
 
-// goFlags are the options of the go command that run no program other than the Go tool chain and read no file in
-// place of the files of the project. The value is true for an option that takes a value. Options such as -ldflags,
-// -gccgoflags and -compiler are not here, because the linker runs the program that -extld, -extar or
-// -linkmode=external names, and gccgo runs the plugins that its flags name.
-var goFlags = map[string]bool{
-	// Build options.
-	"C": true, "a": false, "n": false, "x": false, "v": false, "p": true, "o": true, "race": false, "msan": false,
-	"asan": false, "cover": false, "covermode": true, "coverpkg": true, "trimpath": false, "work": false,
-	"buildvcs": false, "buildmode": true, "installsuffix": true, "linkshared": false, "mod": true,
-	"modcacherw": false, "pgo": true, "tags": true, "asmflags": true, "gcflags": true, "json": false,
-	// Test options.
-	"c": false, "i": false, "fullpath": false, "failfast": false, "short": false, "benchmem": false, "vet": true,
-	"run": true, "skip": true, "bench": true, "benchtime": true, "count": true, "cpu": true, "list": true,
-	"parallel": true, "timeout": true, "shuffle": true, "fuzz": true, "fuzztime": true, "fuzzminimizetime": true,
-	"coverprofile": true, "cpuprofile": true, "memprofile": true, "memprofilerate": true, "blockprofile": true,
-	"blockprofilerate": true, "mutexprofile": true, "mutexprofilefraction": true, "outputdir": true, "trace": true,
-	// List and module options.
-	"f": true, "m": false, "u": false, "e": false, "deps": false, "find": false, "test": false, "export": false,
-	"compiled": false, "versions": false, "retracted": false, "t": false, "d": false, "go": true, "compat": true,
-}
-
-// goFlagsOK reports whether every option of a go call that a wildcard matched (the indexes in wild) is in goFlags.
-// It handles the forms -name, --name, -name=value and -name value. A word after an option that takes a value is
-// that value. Options of a test binary (-test.name) are allowed. The check ends at the words that go passes to
-// another program: after the package of go run, after -args of go test, and after --.
-func goFlagsOK(words []string, wild []int) bool {
-	matched := map[int]bool{}
-	for _, i := range wild {
-		matched[i] = true
-	}
-	subcommand := ""
-	for i := 1; i < len(words); i++ {
-		w := words[i]
-		if w == "--" || (subcommand == "test" && (w == "-args" || w == "--args")) {
-			return true
-		}
-		if !strings.HasPrefix(w, "-") || w == "-" {
-			switch subcommand {
-			case "":
-				subcommand = w
-			case "run":
-				return true
-			}
-			continue
-		}
-		name, _, attached := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(w, "-"), "-"), "=")
-		takesValue, known := goFlags[name]
-		if !known && !strings.HasPrefix(name, "test.") && matched[i] {
-			return false
-		}
-		if known && takesValue && !attached {
-			i++
-		}
-	}
-	return true
-}
-
 // walkingCommands read folders recursively without a recursive option.
 var walkingCommands = map[string]bool{
 	"rg": true, "find": true, "fd": true, "fdfind": true, "tar": true, "bsdtar": true, "du": true, "tree": true,
