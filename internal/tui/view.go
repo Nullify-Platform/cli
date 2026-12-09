@@ -447,12 +447,12 @@ func (m model) localPanelBody(full bool) ([]string, int) {
 	if preview.Diff != nil {
 		body = append(body, "")
 		r := transcript.Renderer{Theme: m.theme}
-		for _, line := range limitLines(diffLines(preview.Diff), max(m.height-16, 6)) {
+		for _, line := range diffLines(preview.Diff) {
 			body = append(body, r.DetailLine(line, inner))
 		}
 	} else if preview.Body != "" {
 		body = append(body, "")
-		for _, line := range limitStrings(strings.Split(chat.SafeText(preview.Body), "\n"), max(m.height-16, 6)) {
+		for _, line := range strings.Split(chat.SafeText(preview.Body), "\n") {
 			body = append(body, m.theme.Muted.Render(transcript.TruncateCells(line, inner)))
 		}
 	}
@@ -496,20 +496,6 @@ func questionFor(p localtools.Preview) string {
 	default:
 		return "Do you want to allow this?"
 	}
-}
-
-func limitLines(lines []transcript.DetailLine, n int) []transcript.DetailLine {
-	if len(lines) <= n {
-		return lines
-	}
-	return append(lines[:n:n], transcript.DetailLine{Text: fmt.Sprintf("… %d more lines", len(lines)-n)})
-}
-
-func limitStrings(lines []string, n int) []string {
-	if len(lines) <= n {
-		return lines
-	}
-	return append(lines[:n:n], fmt.Sprintf("… %d more lines", len(lines)-n))
 }
 
 func (m model) helpView() string {

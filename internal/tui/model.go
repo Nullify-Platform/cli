@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,6 +31,8 @@ const (
 	maxPromptHistory = 200
 	// userCommandTimeout is the longest time a command typed after "!" runs.
 	userCommandTimeout = 10 * time.Minute
+	// reopeningHint is shown when the user asks for another chat while one opens.
+	reopeningHint = "Wait for the chat to open."
 )
 
 // placeholders are example prompts. One is picked per chat.
@@ -71,6 +74,8 @@ type model struct {
 	conn        connState
 	connAttempt int
 	connMax     int
+	// reopening is set while a session opens in place of the current one.
+	reopening bool
 
 	localOn   bool
 	offReason string
@@ -647,8 +652,18 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 		}
 		kept = "…" + kept[cut:]
 	}
-	m.userCommand = "<local-command cmd=\"" + strings.ReplaceAll(msg.command, `"`, "'") + "\">\n" + kept + "\n</local-command>"
+	command := escapeLocalCommand(strings.ReplaceAll(msg.command, `"`, "'"))
+	m.userCommand = "<local-command cmd=\"" + command + "\">\n" + escapeLocalCommand(kept) + "\n</local-command>"
 	return m, m.println(echo + "\n" + m.render.Render(item, m.width))
+}
+
+// localCommandTag finds the start of a local-command tag in any case, with spaces after the "<" or the "/".
+var localCommandTag = regexp.MustCompile(`(?i)<(\s*/?\s*)(local-command)`)
+
+// escapeLocalCommand changes each "<" that starts a local-command tag to "&lt;", so text inside the block cannot
+// close it or open another one.
+func escapeLocalCommand(s string) string {
+	return localCommandTag.ReplaceAllString(s, "&lt;$1$2")
 }
 
 func (m model) mode() permissions.Mode {
@@ -675,7 +690,7 @@ func (m *model) addHistory(text string) {
 
 func (m model) offText() string {
 	if m.offReason != "" {
-		return m.offReason
+		return chat.SafeLine(m.offReason)
 	}
 	return "this folder is not trusted"
 }

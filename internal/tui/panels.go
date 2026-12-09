@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,14 +115,14 @@ func newServerPanel(action chat.PendingActionFrame) *choicePanel {
 
 // choose returns the option picked by key, or -1. quiet is false while the user types, see model.keyQuiet; a key that
 // answers is then ignored, so typing that was meant for the input cannot answer the panel. Only the arrow keys move
-// the selection.
+// the selection, and they stop at the first and the last option.
 func (p *choicePanel) choose(key string, quiet bool) int {
 	switch key {
 	case "up":
-		p.selected = (p.selected + len(p.options) - 1) % len(p.options)
+		p.selected = max(p.selected-1, 0)
 		return -1
 	case "down":
-		p.selected = (p.selected + 1) % len(p.options)
+		p.selected = min(p.selected+1, len(p.options)-1)
 		return -1
 	}
 	if !quiet {
@@ -176,7 +177,8 @@ func (p *localApproval) answer(a localtools.Answer) {
 
 // localPanelKey handles a key on the approval panel of a local tool call. quiet is false while the user types, see
 // model.keyQuiet; esc, enter and the option numbers then do nothing, so typing meant for the input cannot answer the
-// panel. Scrolling, the arrow keys and typing feedback always work.
+// panel. Scrolling and typing feedback always work. An arrow while the user types puts the selection back on "No",
+// see model.panelKey.
 func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	p := m.localPanel
 	key := k.String()
@@ -219,10 +221,10 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 	}
 	switch key {
 	case "up":
-		p.selected = (p.selected + len(p.options) - 1) % len(p.options)
+		p.selected = max(p.selected-1, 0)
 		return m, nil
 	case "down":
-		p.selected = (p.selected + 1) % len(p.options)
+		p.selected = min(p.selected+1, len(p.options)-1)
 		return m, nil
 	}
 	if !quiet {
@@ -363,6 +365,7 @@ func callDetail(call chat.LocalToolCallFrame, preview localtools.Preview, result
 	return detail
 }
 
+// diffLines returns the lines of a diff. When the diff was cut, the last line says how many lines are not shown.
 func diffLines(d *localtools.Diff) []transcript.DetailLine {
 	var lines []transcript.DetailLine
 	for _, hunk := range d.Hunks {
@@ -381,6 +384,9 @@ func diffLines(d *localtools.Diff) []transcript.DetailLine {
 				to++
 			}
 		}
+	}
+	if d.Omitted > 0 {
+		lines = append(lines, transcript.DetailLine{Text: fmt.Sprintf("[Not shown: %d more %s of this change]", d.Omitted, plural(d.Omitted, "line"))})
 	}
 	return lines
 }

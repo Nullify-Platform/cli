@@ -91,6 +91,10 @@ func runClear(m model, _ string) (model, tea.Cmd) {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
 	}
+	if m.reopening {
+		m.setHint(reopeningHint)
+		return m, nil
+	}
 	api := m.opts.API
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
@@ -106,14 +110,19 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.general.ChatID == m.chatID {
 		m.state = transcript.State{ActionNames: map[string]string{}}
+		m.userCommand = ""
 		return m, tea.Sequence(tea.ClearScreen, m.println(m.welcome()))
 	}
-	return m, m.reopen(msg.general.ChatID, false, true)
+	return m.reopen(msg.general.ChatID, false, true)
 }
 
 func runResume(m model, _ string) (model, tea.Cmd) {
 	if m.state.Turn != nil {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
+		return m, nil
+	}
+	if m.reopening {
+		m.setHint(reopeningHint)
 		return m, nil
 	}
 	api := m.opts.API
@@ -156,12 +165,13 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	case "enter":
 		chatID := p.sessions[p.selected].ID
 		m.overlay, m.picker = overlayNone, nil
-		return m, m.reopen(chatID, true, false)
+		return m.reopen(chatID, true, false)
 	}
 	return m, nil
 }
 
 func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
+	m.reopening = false
 	if msg.session == nil {
 		m.conn = connDisconnected
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
@@ -262,9 +272,9 @@ func runPermissions(m model, _ string) (model, tea.Cmd) {
 
 	groups := map[permissions.Behavior][]string{}
 	for _, entry := range m.opts.Local.Engine.Rules() {
-		line := "  " + ruleText(entry.Rule) + "  " + m.theme.Muted.Render("("+sourceName(entry.Source)+")")
+		line := "  " + chat.SafeLine(ruleText(entry.Rule)) + "  " + m.theme.Muted.Render("("+sourceName(entry.Source)+")")
 		if entry.Ignored {
-			line += m.theme.Muted.Render(" ignored: " + entry.Note)
+			line += m.theme.Muted.Render(" ignored: " + chat.SafeLine(entry.Note))
 		}
 		groups[entry.Behavior] = append(groups[entry.Behavior], line)
 	}

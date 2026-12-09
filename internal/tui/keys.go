@@ -87,10 +87,10 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.refreshCompletions())
 }
 
-// keyQuiet reports whether keyGuard passed since the last typed key (text, enter or backspace) and since the open
-// panel appeared, and records k when it is a typed key. A panel answers only a quiet key, so a user who still types
-// into the input cannot answer it. Keys that only move or scroll do not count as typing. After the open panel ignored
-// a typed key, the wait is heldKeyGuard.
+// keyQuiet reports whether keyGuard passed since the last typed key (text, enter, backspace or an up or down arrow)
+// and since the open panel appeared, and records k when it is a typed key. A panel answers only a quiet key, so a
+// user who still types into the input cannot answer it. The arrows count as typing because they also browse the
+// input history. After the open panel ignored a typed key, the wait is heldKeyGuard.
 func (m *model) keyQuiet(k tea.KeyPressMsg) bool {
 	now := m.now()
 	guard := keyGuard
@@ -98,18 +98,27 @@ func (m *model) keyQuiet(k tea.KeyPressMsg) bool {
 		guard = heldKeyGuard
 	}
 	quiet := now.Sub(m.lastKey) >= guard
-	if k.Text != "" || k.Code == tea.KeyEnter || k.Code == tea.KeyBackspace {
+	if k.Text != "" || k.Code == tea.KeyEnter || k.Code == tea.KeyBackspace || isArrow(k) {
 		m.lastKey = now
 	}
 	return quiet
 }
 
+// isArrow reports whether k is the up or the down arrow.
+func isArrow(k tea.KeyPressMsg) bool {
+	key := k.String()
+	return key == "up" || key == "down"
+}
+
 // panelKey sends k to the open panel. When the panel stays open and k is typed text that did not go into the feedback
-// box, the panel ignored it: typingHeld is set and the selection goes back to the option that allows nothing.
+// box, or an arrow that came while the user typed and did not scroll, the panel ignored it: typingHeld is set and the
+// selection goes back to the option that allows nothing. So an arrow meant for the input history cannot move the
+// selection to an option that allows the call.
 func (m model) panelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	key := k.String()
 	trust, local, server := m.trust, m.localPanel, m.serverPanel
 	amending := local != nil && local.amending
+	top := m.scrollTop()
 
 	var next tea.Model
 	var cmd tea.Cmd
@@ -124,12 +133,21 @@ func (m model) panelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 
 	nm, ok := next.(model)
 	stillOpen := ok && nm.trust == trust && nm.localPanel == local && nm.serverPanel == server
-	if stillOpen && !amending && k.Text != "" {
+	typedArrow := isArrow(k) && !quiet && nm.scrollTop() == top
+	if stillOpen && !amending && (k.Text != "" || typedArrow) {
 		nm.typingHeld = true
 		nm.selectSafe()
 		return nm, cmd
 	}
 	return next, cmd
+}
+
+// scrollTop returns the first line that shows of the open approval panel, or -1 when no approval panel is open.
+func (m model) scrollTop() int {
+	if !m.approvalOpen() {
+		return -1
+	}
+	return *m.panelTop()
 }
 
 // selectSafe selects the option of the open panel that allows nothing.
@@ -247,8 +265,11 @@ func (m model) reconnect() (tea.Model, tea.Cmd) {
 	if m.conn != connDisconnected || m.opts.Reopen == nil {
 		return m, nil
 	}
-	m.conn = connReconnecting
-	return m, m.reopen(m.chatID, false, false)
+	next, cmd := m.reopen(m.chatID, false, false)
+	if next.reopening {
+		next.conn = connReconnecting
+	}
+	return next, cmd
 }
 
 // refreshCompletions updates the / command list and the @ file list for the current input.
@@ -349,9 +370,16 @@ func homeRelative(path string) string {
 	return path
 }
 
-func (m model) reopen(chatID string, withHistory, clear bool) tea.Cmd {
+// reopen opens chatID in place of the current session. Only one reopen runs at a time, so a second /clear or /resume
+// cannot open a session that nothing closes.
+func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
+	if m.reopening {
+		m.setHint(reopeningHint)
+		return m, nil
+	}
+	m.reopening = true
 	reopen, api, old := m.opts.Reopen, m.opts.API, m.session
-	return func() tea.Msg {
+	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 

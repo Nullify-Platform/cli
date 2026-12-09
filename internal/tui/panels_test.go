@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -44,18 +45,26 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "ignored typing puts the selection back on no", prompt: editPrompt, step: 120 * time.Millisecond,
 			keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: 'x', Text: "x"}}, pause: 2 * time.Second,
 			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
-		{name: "the up arrow moves the selection while typing", prompt: editPrompt, step: 120 * time.Millisecond,
+		{name: "an up arrow while typing puts the selection back on no", prompt: editPrompt, step: 120 * time.Millisecond,
 			keys: append(typed("o"), tea.KeyPressMsg{Code: tea.KeyUp}), pause: 1600 * time.Millisecond,
-			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "an up arrow for the input history as the panel opens does not pick don't ask again", prompt: editPrompt,
+			step: 100 * time.Millisecond, keys: []tea.KeyPressMsg{{Code: tea.KeyUp}}, pause: 2 * time.Second,
+			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
+		{name: "a quiet up arrow picks the option above no", prompt: editPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
+		{name: "up stops at yes", prompt: editPrompt, step: time.Second,
+			keys: append(slices.Repeat([]tea.KeyPressMsg{{Code: tea.KeyUp}}, 4), tea.KeyPressMsg{Code: tea.KeyEnter}),
+			want: []localtools.Answer{{Allow: true}}},
 		{name: "keys in the first 400 ms are ignored", prompt: editPrompt, step: 100 * time.Millisecond, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: true},
 		{name: "enter refuses, because no is selected", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "1 allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
-		{name: "down moves from no to yes, and enter allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "down stays on no, and enter refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "feedback typed at speed is kept", prompt: editPrompt, step: 120 * time.Millisecond,
 			keys: slices.Concat([]tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("please use rg"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
 			want: []localtools.Answer{{Allow: false, Feedback: "please use rg"}}},
-		{name: "moving the selection does not delay enter", prompt: editPrompt, step: 300 * time.Millisecond,
-			keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "enter right after an arrow is ignored", prompt: editPrompt, before: time.Second, step: 300 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, panel: true},
 		{name: "after ignored typing a short pause does not answer", prompt: editPrompt, step: 500 * time.Millisecond,
 			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}}, panel: true},
 		{name: "after ignored typing a long pause answers", prompt: editPrompt, step: 1600 * time.Millisecond,
@@ -204,6 +213,67 @@ func TestLongestCommandCanBeReadAndApprovedIn80By24(t *testing.T) {
 	require.Nil(t, m.(model).localPanel)
 }
 
+// numberedLines returns n lines "line 001", "line 002" and so on.
+func numberedLines(n int) []string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %03d", i+1)
+	}
+	return lines
+}
+
+func TestChangePreviewShowsEveryLine(t *testing.T) {
+	added := []localtools.DiffLine{}
+	for _, line := range numberedLines(300) {
+		added = append(added, localtools.DiffLine{Kind: localtools.DiffAdd, Text: line})
+	}
+	tests := []struct {
+		name    string
+		preview localtools.Preview
+		want    []string
+	}{
+		{name: "a new file of 300 lines",
+			preview: localtools.Preview{Kind: localtools.PreviewWrite, Title: "Create file", Subject: "big.txt",
+				Body: strings.Join(numberedLines(300), "\n")},
+			want: numberedLines(300)},
+		{name: "an edit that adds 300 lines",
+			preview: localtools.Preview{Kind: localtools.PreviewEdit, Title: "Edit file", Subject: "big.txt",
+				Diff: &localtools.Diff{Path: "big.txt", Added: 300, Hunks: []localtools.Hunk{{FromLine: 1, ToLine: 1, Lines: added}}}},
+			want: numberedLines(300)},
+		{name: "a diff cut at its limit says how many lines are not shown",
+			preview: localtools.Preview{Kind: localtools.PreviewWrite, Title: "Overwrite file", Subject: "big.txt",
+				Diff: &localtools.Diff{Path: "big.txt", Added: 2500, Omitted: 2200, Hunks: []localtools.Hunk{{FromLine: 1, ToLine: 1, Lines: added}}}},
+			want: append(numberedLines(300), "[Not shown: 2200 more lines of this change]")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ticks time.Duration
+			opts := trusted(permissions.ModeDefault)(t)
+			opts.Now = func() time.Time {
+				ticks += time.Second
+				return viewNow.Add(ticks)
+			}
+			reply := make(chan localtools.Answer, 1)
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+			m, _ = m.Update(askMsg{prompt: localtools.Prompt{Preview: tt.preview, Decision: permissions.Decision{Behavior: permissions.Ask}}, reply: reply})
+
+			var seen strings.Builder
+			for range 40 {
+				seen.WriteString(m.View().Content)
+				m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+			}
+			m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+
+			for _, line := range tt.want {
+				require.Contains(t, seen.String(), line)
+			}
+			require.Equal(t, localtools.Answer{Allow: true}, <-reply)
+			require.Nil(t, m.(model).localPanel)
+		})
+	}
+}
+
 func TestCommandRows(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -310,8 +380,10 @@ func TestServerApprovalKeys(t *testing.T) {
 			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}}, panel: true},
 		{name: "after ignored typing a long pause answers", action: closeFinding, height: 30, step: 1600 * time.Millisecond,
 			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}}, panel: false},
-		{name: "moving the selection does not delay enter", action: closeFinding, height: 30, step: 300 * time.Millisecond,
-			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, panel: false},
+		{name: "enter right after an arrow is ignored", action: closeFinding, height: 30, before: time.Second, step: 300 * time.Millisecond,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, panel: true},
+		{name: "up stops at approve", action: closeFinding, height: 30, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyUp}, {Code: tea.KeyUp}, {Code: tea.KeyEnter}}, panel: false},
 		{name: "a panel taller than the window ignores a number", action: tallAction, height: 30, step: time.Second,
 			keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, panel: true},
 		{name: "a number answers a panel taller than the window after scrolling to its end", action: tallAction, height: 30, step: time.Second,
