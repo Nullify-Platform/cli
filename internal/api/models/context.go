@@ -1701,21 +1701,6 @@ type EndpointsContextGetCloudScanStatusOutput struct {
 	ScanID string `json:"scanId"`
 }
 
-type EndpointsContextRecoverAzureConnectorProposalInput struct {
-	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-	Digest string `json:"digest"`
-}
-
-type EndpointsContextRecoverCloudConnectorProposalOutput struct {
-	PrURL *string `json:"prUrl,omitempty"`
-	Recovered bool `json:"recovered"`
-}
-
-type EndpointsContextRecoverGCPConnectorProposalInput struct {
-	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-	Digest string `json:"digest"`
-}
-
 type EndpointsContextStartAzureConnectorPRRunInput struct {
 	Digest *string `json:"digest,omitempty"`
 	ExpectedRunID *string `json:"expectedRunId,omitempty"`

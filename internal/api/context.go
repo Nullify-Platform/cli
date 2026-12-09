@@ -4718,56 +4718,6 @@ func (c *Client) ListContextAzureConnectorPrRunsRunIdProposal(ctx context.Contex
 	return &out, nil
 }
 
-// CreateContextAzureConnectorPrRunsRunIdRecoverInput is the input for CreateContextAzureConnectorPrRunsRunIdRecover — Recover unresolved Azure connector publication.
-type CreateContextAzureConnectorPrRunsRunIdRecoverInput struct {
-	RunID string `path:"runId" json:"-"`
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-	Digest string `json:"digest"`
-	models.RequestScope
-}
-
-// CreateContextAzureConnectorPrRunsRunIdRecover - Recover unresolved Azure connector publication
-// POST /context/azure-connector-pr/runs/{runId}/recover
-func (c *Client) CreateContextAzureConnectorPrRunsRunIdRecover(ctx context.Context, in CreateContextAzureConnectorPrRunsRunIdRecoverInput) (*models.EndpointsContextRecoverCloudConnectorProposalOutput, error) {
-	path := "/context/azure-connector-pr/runs/{runId}/recover"
-	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	bodyBytes, err := json.Marshal(struct {
-		ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-		Digest string `json:"digest"`
-	}{
-		ConfirmNoPullRequest: in.ConfirmNoPullRequest,
-		Digest: in.Digest,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal body: %w", err)
-	}
-	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	var out models.EndpointsContextRecoverCloudConnectorProposalOutput
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &out, nil
-}
-
 // ListContextAzureConnectorPrStatusInput is the input for ListContextAzureConnectorPrStatus — Get Azure Connector PR Status.
 type ListContextAzureConnectorPrStatusInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -6928,56 +6878,6 @@ func (c *Client) ListContextGcpConnectorPrRunsRunIdProposal(ctx context.Context,
 		return nil, err
 	}
 	var out models.EndpointsContextGetCloudConnectorProposalOutput
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &out, nil
-}
-
-// CreateContextGcpConnectorPrRunsRunIdRecoverInput is the input for CreateContextGcpConnectorPrRunsRunIdRecover — Recover unresolved GCP connector publication.
-type CreateContextGcpConnectorPrRunsRunIdRecoverInput struct {
-	RunID string `path:"runId" json:"-"`
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-	Digest string `json:"digest"`
-	models.RequestScope
-}
-
-// CreateContextGcpConnectorPrRunsRunIdRecover - Recover unresolved GCP connector publication
-// POST /context/gcp-connector-pr/runs/{runId}/recover
-func (c *Client) CreateContextGcpConnectorPrRunsRunIdRecover(ctx context.Context, in CreateContextGcpConnectorPrRunsRunIdRecoverInput) (*models.EndpointsContextRecoverCloudConnectorProposalOutput, error) {
-	path := "/context/gcp-connector-pr/runs/{runId}/recover"
-	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	bodyBytes, err := json.Marshal(struct {
-		ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-		Digest string `json:"digest"`
-	}{
-		ConfirmNoPullRequest: in.ConfirmNoPullRequest,
-		Digest: in.Digest,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal body: %w", err)
-	}
-	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	var out models.EndpointsContextRecoverCloudConnectorProposalOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

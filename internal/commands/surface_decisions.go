@@ -63,7 +63,9 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify api admin update-operator-tenant-capabilities", Route: "PUT /admin/operator/tenant-capabilities", Evidence: "staff only: OperatorAuth (admin/pkg/endpoints); a customer token gets 403"},
 		{Command: "nullify api admin update-repositories", Route: "PUT /admin/operator/scan-scope/repositories", Evidence: "staff only: OperatorAuth (admin/pkg/endpoints); a customer token gets 403"},
 		{Command: "nullify api admin update-scan-entitlement", Route: "PUT /admin/operator/scan-entitlement", Evidence: "staff only: OperatorAuth (admin/pkg/endpoints); a customer token gets 403"},
+		{Command: "nullify api context create-azure-connector-pr-runs-recover-by-id", Route: "POST /context/azure-connector-pr/runs/{runId}/recover", Evidence: "staff only: OperatorAuth (context/pkg/endpoints/azure_connector_pr.go); a customer token gets 403"},
 		{Command: "nullify api context create-cloud-connector-pr-runs-recover-by-id", Route: "POST /context/cloud-connector-pr/runs/{runId}/recover", Evidence: "staff only: OperatorAuth (context/pkg/endpoints); a customer token gets 403"},
+		{Command: "nullify api context create-gcp-connector-pr-runs-recover-by-id", Route: "POST /context/gcp-connector-pr/runs/{runId}/recover", Evidence: "staff only: OperatorAuth (context/pkg/endpoints/gcp_connector_pr.go); a customer token gets 403"},
 		{Command: "nullify api context create-waf-allowlist-pr-runs-recover-by-id", Route: "POST /context/waf-allowlist-pr/runs/{runId}/recover", Evidence: "staff only: OperatorAuth (context/pkg/endpoints); a customer token gets 403"},
 	},
 	RetiredFlags: []RetiredFlag{

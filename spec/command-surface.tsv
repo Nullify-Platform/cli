@@ -288,7 +288,6 @@ nullify api context				active
 nullify api context create-applications		POST /context/applications	data,data-file,github-installation-id	active
 nullify api context create-azure-connector-pr-runs		POST /context/azure-connector-pr/runs	data,data-file,github-installation-id	active
 nullify api context create-azure-connector-pr-runs-approve-by-id	<runId>	POST /context/azure-connector-pr/runs/{runId}/approve	data,data-file,github-installation-id	active
-nullify api context create-azure-connector-pr-runs-recover-by-id	<runId>	POST /context/azure-connector-pr/runs/{runId}/recover	data,data-file,github-installation-id	active
 nullify api context create-check		POST /context/cloud-connector-pr/deployment/check	github-installation-id	active
 nullify api context create-cloud-connector-pr-runs		POST /context/cloud-connector-pr/runs	data,data-file,github-installation-id	active
 nullify api context create-cloud-connector-pr-runs-approve-by-id	<runId>	POST /context/cloud-connector-pr/runs/{runId}/approve	data,data-file,github-installation-id	active
@@ -296,7 +295,6 @@ nullify api context create-discover-by-id	<repositoryId>	POST /context/repositor
 nullify api context create-file		POST /context/vault/file	data,data-file,github-installation-id	active
 nullify api context create-gcp-connector-pr-runs		POST /context/gcp-connector-pr/runs	data,data-file,github-installation-id	active
 nullify api context create-gcp-connector-pr-runs-approve-by-id	<runId>	POST /context/gcp-connector-pr/runs/{runId}/approve	data,data-file,github-installation-id	active
-nullify api context create-gcp-connector-pr-runs-recover-by-id	<runId>	POST /context/gcp-connector-pr/runs/{runId}/recover	data,data-file,github-installation-id	active
 nullify api context create-generate		POST /context/sboms/generate	data,data-file,github-installation-id	active
 nullify api context create-grep		POST /context/memories/grep	data,data-file,github-installation-id	active
 nullify api context create-index		POST /context/vault/index	data,data-file,github-installation-id	active
