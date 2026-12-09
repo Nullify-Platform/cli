@@ -142,7 +142,9 @@ var excludePrefixes = []string{
 // or its handler refuses anyone who is not Nullify staff) or a deprecated
 // alias of another route the CLI already has.
 var excludeOperations = map[string]string{
+	"POST /context/azure-connector-pr/runs/{runId}/recover":       "staff only: OperatorAuth",
 	"POST /context/cloud-connector-pr/runs/{runId}/recover":       "staff only: OperatorAuth",
+	"POST /context/gcp-connector-pr/runs/{runId}/recover":         "staff only: OperatorAuth",
 	"POST /context/waf-allowlist-pr/runs/{runId}/recover":         "staff only: OperatorAuth",
 	"POST /dast/credentials/migration/census":                     "staff only: the handler admits only staff",
 	"POST /dast/credentials/{credentialId}/migration/{operation}": "staff only: the handler admits only staff",
