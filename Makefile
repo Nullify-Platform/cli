@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-spec generate-api command-surface unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -39,7 +39,7 @@ lint-docker:
 # reproducible and offline. To update: bump SPEC_REF, run `make fetch-spec`,
 # `make generate-api` and `make command-surface`, and commit spec/ and the
 # regenerated code. The spec-drift workflow does this on a schedule.
-SPEC_REF ?= c668fb2423d74fefedcdfdb6daca7f2edc83b8d2
+SPEC_REF ?= fbed0797e859ca2dec4d6ab8ce893bea0911d4b2
 SPEC_REPO ?= nullify-platform/nullify
 SPEC_PATH_IN_REPO ?= public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
 SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
@@ -62,6 +62,12 @@ generate-api:
 # tool sets needs a decision too.
 command-surface:
 	go run ./scripts/commandsurface --write
+
+# compat runs every read-only command and MCP tool of bin/cli against the
+# instance in NULLIFY_HOST, as NULLIFY_TOKEN, and prints a JSON report. It never
+# sends a write. Pass COMPAT_FLAGS, for example --bin <release binary>.
+compat: build
+	go run ./scripts/compat $(COMPAT_FLAGS)
 
 unit:
 	go test -v -skip TestIntegration ./...

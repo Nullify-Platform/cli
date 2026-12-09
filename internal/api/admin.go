@@ -633,6 +633,7 @@ type CreateAdminContextIngestInput struct {
 	CommitSha *string `json:"commitSha,omitempty"`
 	ContextType string `json:"contextType"`
 	Environment *models.EndpointsContextEnvironment `json:"environment,omitempty"`
+	Files []string `json:"files,omitempty"`
 	FromPR *int `json:"fromPR,omitempty"`
 	Name string `json:"name"`
 	PrNumber *int `json:"prNumber,omitempty"`
@@ -664,6 +665,7 @@ func (c *Client) CreateAdminContextIngest(ctx context.Context, in CreateAdminCon
 		CommitSha *string `json:"commitSha,omitempty"`
 		ContextType string `json:"contextType"`
 		Environment *models.EndpointsContextEnvironment `json:"environment,omitempty"`
+		Files []string `json:"files,omitempty"`
 		FromPR *int `json:"fromPR,omitempty"`
 		Name string `json:"name"`
 		PrNumber *int `json:"prNumber,omitempty"`
@@ -673,6 +675,7 @@ func (c *Client) CreateAdminContextIngest(ctx context.Context, in CreateAdminCon
 		CommitSha: in.CommitSha,
 		ContextType: in.ContextType,
 		Environment: in.Environment,
+		Files: in.Files,
 		FromPR: in.FromPR,
 		Name: in.Name,
 		PrNumber: in.PrNumber,
@@ -7044,6 +7047,139 @@ func (c *Client) ListAdminOrganization(ctx context.Context, in ListAdminOrganiza
 	return &out, nil
 }
 
+// DeleteAdminPersonalTokensInput is the input for DeleteAdminPersonalTokens — Revoke Personal Token.
+type DeleteAdminPersonalTokensInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	TokenID *string `url:"tokenId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteAdminPersonalTokens - Revoke Personal Token
+// DELETE /admin/personal_tokens
+func (c *Client) DeleteAdminPersonalTokens(ctx context.Context, in DeleteAdminPersonalTokensInput) (*models.EndpointsDeletePersonalTokenOutput, error) {
+	path := "/admin/personal_tokens"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.TokenID != nil {
+		query.Set("tokenId", string(*in.TokenID))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsDeletePersonalTokenOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminPersonalTokensInput is the input for ListAdminPersonalTokens — Get Personal Tokens.
+type ListAdminPersonalTokensInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminPersonalTokens - Get Personal Tokens
+// GET /admin/personal_tokens
+func (c *Client) ListAdminPersonalTokens(ctx context.Context, in ListAdminPersonalTokensInput) (*models.EndpointsGetPersonalTokensOutput, error) {
+	path := "/admin/personal_tokens"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetPersonalTokensOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminPersonalTokensInput is the input for CreateAdminPersonalTokens — Create Personal Token.
+type CreateAdminPersonalTokensInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+	Name string `json:"name"`
+	Role *string `json:"role,omitempty"`
+	Scopes []string `json:"scopes,omitempty"`
+	models.RequestScope
+}
+
+// CreateAdminPersonalTokens - Create Personal Token
+// POST /admin/personal_tokens
+func (c *Client) CreateAdminPersonalTokens(ctx context.Context, in CreateAdminPersonalTokensInput) (*models.EndpointsPostPersonalTokenOutput, error) {
+	path := "/admin/personal_tokens"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ExpiresAt *string `json:"expiresAt,omitempty"`
+		ExpiresInDays *int `json:"expiresInDays,omitempty"`
+		Name string `json:"name"`
+		Role *string `json:"role,omitempty"`
+		Scopes []string `json:"scopes,omitempty"`
+	}{
+		ExpiresAt: in.ExpiresAt,
+		ExpiresInDays: in.ExpiresInDays,
+		Name: in.Name,
+		Role: in.Role,
+		Scopes: in.Scopes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostPersonalTokenOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminPrGateSettingsInput is the input for ListAdminPrGateSettings — Get PR Gate Settings.
 type ListAdminPrGateSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -7087,12 +7223,14 @@ type UpdateAdminPrGateSettingsInput struct {
 	CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 	Enabled bool `json:"enabled"`
+	ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
 	ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 	ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
 	ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
 	FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 	FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
+	MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
 	MinPriority models.ModelsPriorityEnum `json:"minPriority"`
 	MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 	MinSeverityConfidence *models.EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -7131,12 +7269,14 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
 		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 		Enabled bool `json:"enabled"`
+		ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
 		ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 		ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
 		ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
 		FailOnIncompleteCoverage *bool `json:"failOnIncompleteCoverage,omitempty"`
 		FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 		HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
+		MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
 		MinPriority models.ModelsPriorityEnum `json:"minPriority"`
 		MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 		MinSeverityConfidence *models.EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -7153,12 +7293,14 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		CvssEnforcement: in.CvssEnforcement,
 		DependencyExclusions: in.DependencyExclusions,
 		Enabled: in.Enabled,
+		ExpectedMergeApprovedFixPullRequests: in.ExpectedMergeApprovedFixPullRequests,
 		ExpectedPrScansEnabled: in.ExpectedPrScansEnabled,
 		ExpectedPushScansEnabled: in.ExpectedPushScansEnabled,
 		ExpectedRescanWhileChangesRequested: in.ExpectedRescanWhileChangesRequested,
 		FailOnIncompleteCoverage: in.FailOnIncompleteCoverage,
 		FindingsPolicy: in.FindingsPolicy,
 		HoldUnprovenReachability: in.HoldUnprovenReachability,
+		MergeApprovedFixPullRequests: in.MergeApprovedFixPullRequests,
 		MinPriority: in.MinPriority,
 		MinSeverity: in.MinSeverity,
 		MinSeverityConfidence: in.MinSeverityConfidence,

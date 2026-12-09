@@ -1,0 +1,122 @@
+// compat checks a CLI binary against a live Nullify instance. It runs every
+// read-only API command and calls every read-only MCP tool, and writes a JSON
+// report. It never sends a write: commands that are not GET requests and MCP
+// tools that are not read-only are recorded as skipped.
+//
+// Usage:
+//
+//	NULLIFY_HOST=<instance>.nullify.ai NULLIFY_TOKEN=<token> \
+//	  go run ./scripts/compat [--bin bin/cli] [--out report.json]
+//
+// The binary reads the host and token from the environment. The token is
+// never passed as an argument and never written to the report.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/commands"
+	"github.com/nullify-platform/cli/internal/mcp"
+)
+
+const (
+	exitFailed = 1
+	exitUsage  = 2
+)
+
+var errMissingEnv = errors.New("NULLIFY_HOST and NULLIFY_TOKEN must be set")
+
+type config struct {
+	bin      string
+	surface  string
+	tools    string
+	out      string
+	timeout  time.Duration
+	parallel int
+	host     string
+	token    string
+}
+
+func main() {
+	cfg := config{host: os.Getenv("NULLIFY_HOST"), token: os.Getenv("NULLIFY_TOKEN")}
+	flag.StringVar(&cfg.bin, "bin", "bin/cli", "CLI binary to check")
+	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
+	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
+	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
+	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
+	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
+	flag.Parse()
+
+	report, err := run(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "compat:", err)
+		os.Exit(exitUsage)
+	}
+
+	if err := writeReport(cfg.out, report); err != nil {
+		fmt.Fprintln(os.Stderr, "compat:", err)
+		os.Exit(exitUsage)
+	}
+	fmt.Fprintf(os.Stderr, "compat: %d pass, %d fail, %d skip\n", report.Totals[statusPass], report.Totals[statusFail], report.Totals[statusSkip])
+	if report.Totals[statusFail] > 0 {
+		os.Exit(exitFailed)
+	}
+}
+
+func run(ctx context.Context, cfg config) (Report, error) {
+	if cfg.host == "" || cfg.token == "" {
+		return Report{}, errMissingEnv
+	}
+	if cfg.parallel < 1 {
+		return Report{}, fmt.Errorf("--parallel must be at least 1, got %d", cfg.parallel)
+	}
+
+	surfaceText, err := os.ReadFile(cfg.surface)
+	if err != nil {
+		return Report{}, err
+	}
+	surface, err := commands.ParseSurface(string(surfaceText))
+	if err != nil {
+		return Report{}, err
+	}
+	toolsText, err := os.ReadFile(cfg.tools)
+	if err != nil {
+		return Report{}, err
+	}
+	tools, err := mcp.ParseToolSurface(string(toolsText))
+	if err != nil {
+		return Report{}, err
+	}
+
+	results := checkCommands(ctx, surface, execRunner(cfg.bin), cfg.token, cfg.timeout, cfg.parallel)
+
+	toolResults, err := checkMCPBinary(ctx, cfg.bin, tools, cfg.token, cfg.timeout)
+	if err != nil {
+		results = append(results, Result{Name: "nullify mcp serve", Kind: kindMCPSurface, Status: statusFail, Error: sanitize(err.Error(), cfg.token)})
+	}
+	results = append(results, toolResults...)
+
+	return newReport(cfg.bin, results), nil
+}
+
+func writeReport(path string, report Report) error {
+	var out io.Writer = os.Stdout
+	if path != "" {
+		f, err := os.Create(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		out = f
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(report)
+}

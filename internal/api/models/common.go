@@ -234,6 +234,11 @@ const (
 	EventsEventTypePipelineTriggered EventsEventType = "pipeline-triggered"
 	EventsEventTypePipelineFinished EventsEventType = "pipeline-finished"
 	EventsEventTypePipelineFailed EventsEventType = "pipeline-failed"
+	EventsEventTypePkgfirewallBlock EventsEventType = "pkgfirewall_block"
+	EventsEventTypePkgfirewallExposure EventsEventType = "pkgfirewall_exposure"
+	EventsEventTypePkgfirewallExceptionRequestCreated EventsEventType = "pkgfirewall_exception_request_created"
+	EventsEventTypePkgfirewallExceptionRequestDecided EventsEventType = "pkgfirewall_exception_request_decided"
+	EventsEventTypePkgfirewallExceptionExpiring EventsEventType = "pkgfirewall_exception_expiring"
 	EventsEventTypeRunStarted EventsEventType = "run-started"
 	EventsEventTypeRunStage EventsEventType = "run-stage"
 	EventsEventTypeRunFinished EventsEventType = "run-finished"
@@ -337,6 +342,7 @@ type GraphGraph struct {
 	InvestigationStopReason *string `json:"investigationStopReason,omitempty"`
 	Nodes []json.RawMessage `json:"nodes,omitempty"`
 	PathAssessment *GraphPathAssessment `json:"pathAssessment,omitempty"`
+	ScreenedOnlyAdvisories *string `json:"screenedOnlyAdvisories,omitempty"`
 	StorageVersion *string `json:"storageVersion,omitempty"`
 }
 
@@ -452,6 +458,7 @@ const (
 	ModelsAutofixFailureReasonNoVerifiedTarget ModelsAutofixFailureReason = "NO_VERIFIED_TARGET"
 	ModelsAutofixFailureReasonRegistryConnectionRequired ModelsAutofixFailureReason = "REGISTRY_CONNECTION_REQUIRED"
 	ModelsAutofixFailureReasonAlreadyFixedAtHead ModelsAutofixFailureReason = "ALREADY_FIXED_AT_HEAD"
+	ModelsAutofixFailureReasonGitDependencyUnreachable ModelsAutofixFailureReason = "GIT_DEPENDENCY_UNREACHABLE"
 )
 
 type ModelsCandidate struct {
@@ -577,6 +584,7 @@ const (
 	ModelsFindingTypeBughunt ModelsFindingType = "BugHunt"
 	ModelsFindingTypeCloud ModelsFindingType = "Cloud"
 	ModelsFindingTypeSupplychain ModelsFindingType = "SupplyChain"
+	ModelsFindingTypeExternalsbom ModelsFindingType = "ExternalSbom"
 	ModelsFindingTypeAiReview ModelsFindingType = "AI Review"
 )
 
@@ -718,6 +726,7 @@ const (
 	ModelsProviderIDGoogleworkspace ModelsProviderID = "GoogleWorkspace"
 	ModelsProviderIDAzureentra ModelsProviderID = "AzureEntra"
 	ModelsProviderIDGithubnullify ModelsProviderID = "GitHubNullify"
+	ModelsProviderIDOidc ModelsProviderID = "OIDC"
 	ModelsProviderIDJira ModelsProviderID = "Jira"
 	ModelsProviderIDLinear ModelsProviderID = "Linear"
 	ModelsProviderIDAsana ModelsProviderID = "Asana"
@@ -946,6 +955,7 @@ type ModelsTicketProvider struct {
 	Azure *ModelsAzureTicketProvider `json:"azure,omitempty"`
 	Github *ModelsGitHubTicketProvider `json:"github,omitempty"`
 	Gitlab *ModelsGitLabTicketProvider `json:"gitlab,omitempty"`
+	IdleSince *string `json:"idleSince,omitempty"`
 	Jira *ModelsJiraTicketProvider `json:"jira,omitempty"`
 	Linear *ModelsLinearTicketProvider `json:"linear,omitempty"`
 	ProviderID ModelsProviderID `json:"providerId"`

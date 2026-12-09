@@ -10981,6 +10981,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Unauthorized
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -11417,6 +11423,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Unauthorized
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -12092,6 +12104,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Unauthorized
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -12778,7 +12796,9 @@ paths:
     get:
       description: >-
         Returns the chart, image and upload settings compatible with this deployment. Does not require an AWS
-        integration or install a collector.
+        integration or install a collector. On a Kubernetes install the collector uploads to the install object store at
+        s3Endpoint under collectorUploadPrefix, with object store keys that the operator creates and scopes to that
+        prefix; kmsKeyArn and gkeAwsRoleArn are empty there.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -12986,7 +13006,10 @@ paths:
           description: Service Unavailable
       summary: Read collector account access
     post:
-      description: Allow the given AWS accounts (or all accounts from stored settings) to upload Kubernetes collector data.
+      description: >-
+        Allow the given AWS accounts (or all accounts from stored settings) to upload Kubernetes collector data. A
+        Kubernetes install answers FailedPrecondition: its collector uploads to the install object store with the
+        operator's own keys, so no account allowlist exists.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -13099,6 +13122,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Conflict
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -20465,6 +20494,349 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
       summary: Get Organization
+  /admin/personal_tokens:
+    delete:
+      description: Revoke one of your personal tokens.
+      parameters:
+        - description: The token ID
+          in: query
+          name: tokenId
+          required: true
+          schema:
+            description: The token ID
+            type: string
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsDeletePersonalTokenOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Revoke Personal Token
+    get:
+      description: List your personal tokens with the status of each token. The response never contains a token.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetPersonalTokensOutput'
+          description: OK
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Get Personal Tokens
+    post:
+      description: Create a personal token for the Nullify API. The token can never have more access than your own role.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsPostPersonalTokenInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsPostPersonalTokenOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Create Personal Token
   /admin/pr-gate-settings:
     get:
       description: >-
@@ -20474,11 +20846,12 @@ paths:
         whether automatic push scans run (pushScansEnabled), whether a push scans again while the Nullify review that
         requests changes is open (rescanWhileChangesRequested), the per pull request AI spend limits staff set
         (prAiSpendCeilingCents, prHumanReplyReserveCents), the thresholds it applies, the configured dependency
-        exclusion rules (dependencyExclusions), whether they are applied for this tenant (dependencyExclusionsEnforced),
-        whether findings with unproven reachability are held out of the check and the default Findings view
-        (holdUnprovenReachability), and the severity, confidence and exploitability limits a blocking finding must also
-        meet (minSeverity, minSeverityConfidence, skipUnlikelyExploitability). With no control on, the check is
-        information only and always passes.
+        exclusion rules, which always apply (dependencyExclusions; dependencyExclusionsEnforced is always true), whether
+        findings with unproven reachability are held out of the check and the default Findings view
+        (holdUnprovenReachability), the severity, confidence and exploitability limits a blocking finding must also meet
+        (minSeverity, minSeverityConfidence, skipUnlikelyExploitability), and whether Nullify merges a pull request it
+        opened once a person approves it and every check passes (mergeApprovedFixPullRequests). With no control on, the
+        check is information only and always passes.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -20591,7 +20964,9 @@ paths:
         dependencyExclusions, when sent, replaces the tenant's dependency exclusion rules; omitting it keeps them.
         holdUnprovenReachability turns the hold on findings with unproven reachability on or off; omitting it keeps the
         stored value. minSeverity, minSeverityConfidence and skipUnlikelyExploitability set the limits a confirmed
-        finding must also meet to fail a pull request; omitting one keeps the stored value. Every change is audited.
+        finding must also meet to fail a pull request; omitting one keeps the stored value. mergeApprovedFixPullRequests
+        lets Nullify merge a pull request it opened once a person approves it and every check passes; omitting it keeps
+        the stored value. Every change is audited.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -27288,6 +27663,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
         '500':
           content:
             application/json:
@@ -32346,6 +32727,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Not Found
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -32851,6 +33238,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Unauthorized
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -35117,6 +35510,8 @@ paths:
                   - allowed
                 type: object
           description: Caller network admission
+        '404':
+          description: The router has no IP allowlist; query your tenant stack
         '503':
           description: IP allowlist unavailable
       summary: Check IP Allowlist
@@ -50294,6 +50689,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Unauthorized
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
         '500':
           content:
             application/json:
@@ -59873,6 +60274,146 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Service Unavailable
       summary: Run Commit Pipelines
+  /context/sboms/repository/{repositoryId}/export:
+    get:
+      description: >-
+        Returns one CycloneDX JSON document covering every project of a repository, with the filename to save it under.
+        Without commitSha it is the newest complete default-branch SBOM, and behindHead says when that is not the SBOM
+        of the branch head. coverage says how much of the repository the document covers; when it is not complete the
+        document carries the nullify:sbomCoverage metadata property. A team-scoped caller can export only repositories
+        their teams own. Send Accept-Encoding: gzip: a response over the API size limit is refused with status 413, and
+        a stored document over 32 MiB with errorCode sbom_too_large.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - description: Commit to export. Defaults to the newest default-branch commit with a stored SBOM.
+          in: query
+          name: commitSha
+          schema:
+            description: Commit to export. Defaults to the newest default-branch commit with a stored SBOM.
+            type: string
+        - in: path
+          name: repositoryId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetRepositorySBOMExportOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Gateway Timeout
+      summary: Export Repository SBOM
   /context/sboms/repository/{repositoryId}/latest:
     get:
       description: Returns the most recent SBOM for each project within a repository.
@@ -72004,6 +72545,209 @@ paths:
       tags:
         - Credentials
         - Vault
+  /dast/credentials/{credentialId}/run-mailbox:
+    post:
+      description: >-
+        Allocate a platform-owned email address for the credential for 90 days, and return it. The customer creates the
+        application's test account with the address, then sets it as the credential's username, so a login can read its
+        sign-in link or code. Verified Nullify staff, or the operator CLI with its AWS principal, only; audited. Refused
+        as a failed precondition while the dast_run_mailbox tenant capability is off or the stack cannot reach the
+        region's inbox allocator, and as unavailable (503) while admin cannot answer the capability.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: credentialId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsDASTCredentialRunMailbox'
+          description: OK
+      summary: Allocate Credential Run Mailbox
+      tags:
+        - Credentials
+        - Vault
+  /dast/credentials/{credentialId}/run-mailbox/{mailboxId}/extend:
+    post:
+      description: >-
+        Move the expiry of the credential's active run mailbox to 90 days from now, at the region's inbox route and in
+        the mailbox record. The same staff, capability and audit rules as allocation apply; 404 when the credential has
+        no active mailbox with this id.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: credentialId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: mailboxId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsDASTCredentialRunMailbox'
+          description: OK
+      summary: Extend Credential Run Mailbox
+      tags:
+        - Credentials
+        - Vault
   /dast/credentials/{credentialId}/session-lease:
     post:
       description: >-
@@ -83213,6 +83957,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Conflict
         '500':
           content:
             application/json:
@@ -97854,8 +98604,9 @@ paths:
       description: >-
         Scan the head of a repository's default branch with the chosen scanners and return the pipeline run id to poll.
         A branch with a run in flight returns that run instead; a Nullify scan scope backfill is queued behind it
-        (queued). The scan runs the push pipeline, which also opens the commit's check run and runs its repo-context
-        preflight and SBOM; sideEffects lists them. triage=off runs no AI triage; sca and scpm refuse it.
+        (queued). The scan runs the push pipeline, which also runs the commit's repo-context preflight and SBOM. A scan
+        of every in-scope scanner also opens the commit's check run; a scan of fewer scanners leaves that check as it
+        is. sideEffects lists what the run does. triage=off runs no AI triage; sca and scpm refuse it.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -117643,6 +118394,7 @@ components:
         - cspm
         - dast_bughunt
         - dast_pentest
+        - sca_external_sbom
       type: string
     DatabaseTicketAuditActor:
       enum:
@@ -118647,6 +119399,8 @@ components:
           type: string
         preferredDeployment:
           $ref: '#/components/schemas/ModelsDeploymentType'
+        providerAvailability:
+          $ref: '#/components/schemas/EndpointsCloudProviderAvailability'
         updatedAt:
           type: string
       required:
@@ -118733,6 +119487,8 @@ components:
           type: string
         overallStatus:
           type: string
+        providerAvailability:
+          $ref: '#/components/schemas/EndpointsCloudProviderAvailability'
         subscriptions:
           items:
             $ref: '#/components/schemas/ModelsAzureSubscriptionWithStatus'
@@ -118837,6 +119593,8 @@ components:
             $ref: '#/components/schemas/ModelsGCPProjectWithStatus'
           nullable: true
           type: array
+        providerAvailability:
+          $ref: '#/components/schemas/EndpointsCloudProviderAvailability'
         updatedAt:
           type: string
         workloadIdentityProvider:
@@ -118865,6 +119623,8 @@ components:
           nullable: true
           type: array
         installerEnv:
+          type: string
+        jwksJson:
           type: string
         oidcIssuerUrl:
           type: string
@@ -119063,6 +119823,10 @@ components:
           type: string
         s3Bucket:
           type: string
+        s3Endpoint:
+          type: string
+        s3PathStyle:
+          type: boolean
       required:
         - chartVersion
         - collectorImageTag
@@ -119133,16 +119897,14 @@ components:
           type: boolean
         dependencyExclusions:
           description: >-
-            The tenant's configured SCA dependency exclusion rules, each naming an exact ecosystem and package. Storing
-            a rule never changes a finding.
+            The tenant's configured SCA dependency exclusion rules, each naming an exact ecosystem and package. Rules
+            exclude matching findings from the pull request gate.
           items:
             $ref: '#/components/schemas/DependencyexclusionRule'
           nullable: true
           type: array
         dependencyExclusionsEnforced:
-          description: >-
-            Whether the dependency exclusion rules are applied for this tenant. When false the rules are kept but
-            exclude nothing.
+          description: 'Always true: the configured dependency exclusion rules always apply. Kept for older readers.'
           type: boolean
         enabled:
           description: >-
@@ -119159,6 +119921,12 @@ components:
             checks and the default Findings view while triage has not proven reachability for any advisory and no
             exploit evidence raised them. They stay visible under the Findings held filter and return as soon as triage
             decides. Off by default; no finding is changed.
+          type: boolean
+        mergeApprovedFixPullRequests:
+          description: >-
+            Merge approved fixes: Nullify merges a pull request it opened once a person approves the current code, no
+            reviewer requests changes, every check passes and GitHub allows the merge. Branch protection still applies.
+            Off by default.
           type: boolean
         minPriority:
           $ref: '#/components/schemas/ModelsPriorityEnum'
@@ -120076,6 +120844,9 @@ components:
             uses it as the legacy switch for the findings controls and leaves secretsEnforcement and
             failOnIncompleteCoverage as sent or stored.
           type: boolean
+        expectedMergeApprovedFixPullRequests:
+          nullable: true
+          type: boolean
         expectedPrScansEnabled:
           nullable: true
           type: boolean
@@ -120092,6 +120863,10 @@ components:
           $ref: '#/components/schemas/EndpointsPRGateFindingsPolicy'
         holdUnprovenReachability:
           description: Turns the reachability hold on or off when sent; omitted keeps the stored value.
+          nullable: true
+          type: boolean
+        mergeApprovedFixPullRequests:
+          description: Turns merging of approved Nullify pull requests on or off when sent; omitted keeps the stored value.
           nullable: true
           type: boolean
         minPriority:
@@ -120157,9 +120932,7 @@ components:
           nullable: true
           type: array
         dependencyExclusionsEnforced:
-          description: >-
-            Whether the dependency exclusion rules are applied for this tenant. When false the rules are kept but
-            exclude nothing.
+          description: 'Always true: the configured dependency exclusion rules always apply. Kept for older readers.'
           type: boolean
         enabled:
           description: >-
@@ -120171,6 +120944,8 @@ components:
         findingsPolicy:
           $ref: '#/components/schemas/EndpointsPRGateFindingsPolicy'
         holdUnprovenReachability:
+          type: boolean
+        mergeApprovedFixPullRequests:
           type: boolean
         minPriority:
           $ref: '#/components/schemas/ModelsPriorityEnum'
@@ -121843,8 +122618,6 @@ components:
           type: string
         externalId:
           type: string
-        featureFlag:
-          type: string
         iconRef:
           type: string
         instanceCount:
@@ -121863,6 +122636,15 @@ components:
           type: string
         status:
           type: string
+      type: object
+    EndpointsCloudProviderAvailability:
+      properties:
+        available:
+          type: boolean
+        reason:
+          type: string
+      required:
+        - available
       type: object
     EndpointsCloudValidationStatus:
       enum:
@@ -121906,6 +122688,13 @@ components:
           type: string
         environment:
           $ref: '#/components/schemas/EndpointsContextEnvironment'
+        files:
+          description: >-
+            Files to upload under the key prefix. On a Kubernetes install the response presigns one PUT URL for each
+            file in place of credentials.
+          items:
+            type: string
+          type: array
         fromPR:
           description: PR number that originated this deployment (set on push-to-main after merge)
           type: integer
@@ -121936,6 +122725,22 @@ components:
         kmsKeyArn:
           type: string
         region:
+          type: string
+        uploads:
+          description: 'On a Kubernetes install: one presigned PUT URL for each requested file. Credentials are then empty.'
+          items:
+            $ref: '#/components/schemas/EndpointsContextIngestUpload'
+          type: array
+      type: object
+    EndpointsContextIngestUpload:
+      properties:
+        expiration:
+          type: string
+        file:
+          type: string
+        key:
+          type: string
+        url:
           type: string
       type: object
     EndpointsCount:
@@ -121983,6 +122788,15 @@ components:
       required:
         - version
         - message
+      type: object
+    EndpointsDeletePersonalTokenOutput:
+      properties:
+        token:
+          $ref: '#/components/schemas/EndpointsServiceAccountToken'
+        version:
+          type: string
+      required:
+        - token
       type: object
     EndpointsDeleteRepositoryPropertyTeamKeyOutput:
       properties:
@@ -122345,6 +123159,8 @@ components:
       type: object
     EndpointsGetAtlassianInstallationOutput:
       properties:
+        adminDisabled:
+          type: boolean
         cloudId:
           type: string
         compassInstalled:
@@ -122544,6 +123360,24 @@ components:
           type: array
       required:
         - links
+      type: object
+    EndpointsGetPersonalTokensOutput:
+      properties:
+        creationEnabled:
+          description: >-
+            Whether personal tokens are on for the organization and the caller's sign-in can own one. The caller's role
+            and teams are checked when a token is created
+          type: boolean
+        tokens:
+          items:
+            $ref: '#/components/schemas/EndpointsServiceAccountToken'
+          nullable: true
+          type: array
+        version:
+          type: string
+      required:
+        - tokens
+        - creationEnabled
       type: object
     EndpointsGetPrivacyAcknowledgmentOutput:
       properties:
@@ -124032,12 +124866,13 @@ components:
           type: string
         source:
           description: >-
-            What decides the value: staff, customer, stack (the default the stack's IaC sets) or fallback (the
-            registered default)
+            What decides the value: staff, customer, stack (the deployment default), install (a disabled install
+            feature), or fallback (the registered default)
           enum:
             - staff
             - customer
             - stack
+            - install
             - fallback
           type: string
         stackDefault:
@@ -124618,6 +125453,47 @@ components:
       required:
         - version
         - message
+      type: object
+    EndpointsPostPersonalTokenInput:
+      properties:
+        expiresAt:
+          description: >-
+            When the token stops working, in RFC 3339. From 1 hour to 365 days ahead and within the organization
+            maximum. Do not combine with expiresInDays
+          format: date-time
+          nullable: true
+          type: string
+        expiresInDays:
+          description: >-
+            Token lifetime in days, 1 to 365 and at most the organization maximum. Default 90, or the organization
+            maximum when it is shorter
+          maximum: 365
+          minimum: 0
+          type: integer
+        name:
+          description: A name for the token, up to 64 characters
+          type: string
+        role:
+          description: 'The token role: builtin:admin | builtin:editor | builtin:viewer. Default and maximum: your own role'
+          type: string
+        scopes:
+          description: >-
+            Permission keys the token is limited to, such as finding:list. Each must be a permission of role. Omit to
+            give the token every permission of its role
+          items:
+            type: string
+          type: array
+      required:
+        - name
+      type: object
+    EndpointsPostPersonalTokenOutput:
+      properties:
+        serviceAccount:
+          $ref: '#/components/schemas/EndpointsServiceAccount'
+        version:
+          type: string
+      required:
+        - serviceAccount
       type: object
     EndpointsPostPrivacyAcknowledgmentInput:
       properties:
@@ -125829,6 +126705,9 @@ components:
         overviewType:
           $ref: '#/components/schemas/EndpointsOverviewType'
         owners:
+          description: >-
+            The file owners of the open findings in scope: the names of the teams that the findings are mapped to. The
+            fileOwner filter accepts each value.
           items:
             $ref: '#/components/schemas/EndpointsMetricWithValue'
           nullable: true
@@ -126539,6 +127418,11 @@ components:
           format: date-time
           nullable: true
           type: string
+        ownerUserId:
+          description: >-
+            The canonical user ID of the person who owns a personal token. Omitted for an organization service-account
+            token
+          type: string
         revokedAt:
           description: When the token was revoked
           format: date-time
@@ -126806,19 +127690,20 @@ components:
           description: What on means for this capability
           type: string
         lockReason:
-          description: Why Nullify forced the value; empty when not locked
+          description: Why the value is locked, or empty when unlocked
           type: string
         locked:
-          description: Nullify forced the value; the tenant cannot change it until Nullify lifts it
+          description: A staff force or disabled install feature controls the value
           type: boolean
         source:
           description: >-
-            What decides the value: staff (Nullify forced it), customer (the tenant's choice), stack (the default of
-            this Nullify deployment) or fallback (the Nullify default)
+            What decides the value: staff (Nullify forced it), customer (the tenant's choice), stack (the deployment
+            default), install (a disabled install feature), or fallback (the Nullify default)
           enum:
             - staff
             - customer
             - stack
+            - install
             - fallback
           type: string
         title:
@@ -127806,6 +128691,11 @@ components:
         - pipeline-triggered
         - pipeline-finished
         - pipeline-failed
+        - pkgfirewall_block
+        - pkgfirewall_exposure
+        - pkgfirewall_exception_request_created
+        - pkgfirewall_exception_request_decided
+        - pkgfirewall_exception_expiring
         - run-started
         - run-stage
         - run-finished
@@ -128846,6 +129736,7 @@ components:
         - BugHunt
         - Cloud
         - SupplyChain
+        - ExternalSbom
         - AI Review
       type: string
     ModelsFindingsGroup:
@@ -130306,6 +131197,8 @@ components:
           type: array
         lifecycle:
           $ref: '#/components/schemas/ModelsOverviewLifecycle'
+        needsAttentionInPeriod:
+          $ref: '#/components/schemas/ModelsOverviewNeedsAttentionInPeriod'
         period:
           $ref: '#/components/schemas/MetricdefsPeriod'
         posture:
@@ -130338,6 +131231,7 @@ components:
         - scope
         - lifecycle
         - fixes
+        - needsAttentionInPeriod
         - severity
         - severityFunnels
         - priority
@@ -130463,6 +131357,21 @@ components:
         - allowlisted
         - archived
         - duplicate
+      type: object
+    ModelsOverviewNeedsAttentionInPeriod:
+      properties:
+        fixed:
+          format: int64
+          type: integer
+        found:
+          format: int64
+          type: integer
+        rate:
+          $ref: '#/components/schemas/MetricdefsRatio'
+      required:
+        - found
+        - fixed
+        - rate
       type: object
     ModelsOverviewPriorityBands:
       properties:
@@ -130809,6 +131718,7 @@ components:
         - GoogleWorkspace
         - AzureEntra
         - GitHubNullify
+        - OIDC
         - Jira
         - Linear
         - Asana
@@ -132134,6 +133044,13 @@ components:
           $ref: '#/components/schemas/ModelsGitHubTicketProvider'
         gitlab:
           $ref: '#/components/schemas/ModelsGitLabTicketProvider'
+        idleSince:
+          description: >-
+            Set when the ticket is open and had no status change for 14 days: the time of the last status change, or of
+            creation before any
+          format: date-time
+          nullable: true
+          type: string
         jira:
           $ref: '#/components/schemas/ModelsJiraTicketProvider'
         linear:
@@ -132143,6 +133060,12 @@ components:
       required:
         - providerId
       type: object
+    ModelsTicketSyncState:
+      enum:
+        - synced
+        - retrying
+        - disconnected
+      type: string
     ModelsTicketTrend:
       properties:
         lastMonth:
@@ -132583,14 +133506,25 @@ components:
           type: string
         ticket:
           $ref: '#/components/schemas/ModelsTicketProvider'
+        ticketLastSyncedAt:
+          description: >-
+            When ticketState was last confirmed with the provider. Null when unknown: a status webhook or a re-sync
+            clears it until the next confirmation, so null does not mean never synced.
+          format: date-time
+          nullable: true
+          type: string
         ticketState:
           description: >-
             Ticket observation (Pending, Open, InProgress, Resolved, Closed, WontFix); Pending has no provider link, and
             empty means no reservation or ticket
           type: string
         ticketSyncPending:
-          description: Provider observation failed; ticketState is the last known state and automatic reconciliation will retry
+          description: >-
+            True only when ticketSyncState is retrying: provider observation failed and the reconciler will retry.
+            Prefer ticketSyncState.
           type: boolean
+        ticketSyncState:
+          $ref: '#/components/schemas/ModelsTicketSyncState'
         timeSaved:
           $ref: '#/components/schemas/TimeDuration'
         title:
@@ -135471,7 +136405,6 @@ components:
           type: string
         state:
           enum:
-            - disabled
             - disconnected
             - unsupported_provider
             - awaiting_installation
@@ -139098,6 +140031,40 @@ components:
       required:
         - repository
       type: object
+    EndpointsGetRepositorySBOMExportOutput:
+      properties:
+        behindHead:
+          type: boolean
+        commitSha:
+          type: string
+        coverage:
+          enum:
+            - complete
+            - scoped
+            - partial
+            - unknown
+          type: string
+        excludedDirectories:
+          items:
+            type: string
+          type: array
+        filename:
+          type: string
+        repositoryId:
+          type: string
+        repositoryName:
+          type: string
+        sbom: {}
+        version:
+          type: string
+      required:
+        - repositoryId
+        - repositoryName
+        - commitSha
+        - filename
+        - coverage
+        - sbom
+      type: object
     EndpointsGetSBOMSOutput:
       properties:
         sboms:
@@ -141761,8 +142728,6 @@ components:
           type: string
         manifestOnly:
           type: boolean
-        ownerProvider:
-          $ref: '#/components/schemas/ModelsOwnerProvider'
         repositoryID:
           type: string
         repositoryProvider:
@@ -143726,6 +144691,9 @@ components:
         revision:
           nullable: true
           type: string
+        screenedOnly:
+          nullable: true
+          type: boolean
         severity:
           nullable: true
           type: string
@@ -143917,6 +144885,9 @@ components:
           type: array
         pathAssessment:
           $ref: '#/components/schemas/GraphPathAssessment'
+        screenedOnlyAdvisories:
+          nullable: true
+          type: string
         storageVersion:
           nullable: true
           type: string
@@ -149869,7 +150840,21 @@ components:
           items:
             type: string
           type: array
+        seenLive:
+          items:
+            $ref: '#/components/schemas/SchemautilsSeenLive'
+          type: array
         source:
+          type: string
+      type: object
+    SchemautilsSeenLive:
+      properties:
+        crawlRunId:
+          type: string
+        credentialId:
+          type: string
+        seenAt:
+          format: date-time
           type: string
       type: object
     SchemautilsSpecProvenance:
@@ -150622,6 +151607,7 @@ components:
         - NO_VERIFIED_TARGET
         - REGISTRY_CONNECTION_REQUIRED
         - ALREADY_FIXED_AT_HEAD
+        - GIT_DEPENDENCY_UNREACHABLE
       type: string
     ModelsAutofixPhase:
       enum:
@@ -150989,6 +151975,7 @@ components:
       enum:
         - fixed
         - moved
+        - superseded
       type: string
     ModelsCSPMScan:
       properties:
@@ -153057,6 +154044,23 @@ components:
         - at
         - kind
       type: object
+    EndpointsDASTCredentialRunMailbox:
+      properties:
+        address:
+          type: string
+        credentialId:
+          type: string
+        expiresAt:
+          format: date-time
+          type: string
+        mailboxId:
+          type: string
+      required:
+        - mailboxId
+        - credentialId
+        - address
+        - expiresAt
+      type: object
     EndpointsDASTCredentialSessionLease:
       properties:
         expiresAt:
@@ -154365,6 +155369,10 @@ components:
       properties:
         application:
           $ref: '#/components/schemas/ModelsApplicationPentestConfig'
+        keptCredentialIds:
+          items:
+            type: string
+          type: array
       required:
         - application
       type: object
@@ -155661,6 +156669,10 @@ components:
             type: string
           nullable: true
           type: array
+        keptCredentialIds:
+          items:
+            type: string
+          type: array
         removedCredentialIds:
           items:
             type: string
@@ -155696,7 +156708,9 @@ components:
     EndpointsPutPentestAppConfigInput:
       properties:
         credentialIds:
-          description: Omitted or null keeps the stored credentials; an empty array removes every credential of the application.
+          description: >-
+            Omitted or null keeps the stored credentials; an empty array removes every credential of the application
+            except an account a pentest created, which stays mapped and is named in keptCredentialIds.
           items:
             type: string
           nullable: true
@@ -155715,6 +156729,10 @@ components:
       properties:
         application:
           $ref: '#/components/schemas/ModelsApplicationPentestConfig'
+        keptCredentialIds:
+          items:
+            type: string
+          type: array
       required:
         - application
       type: object
@@ -157726,6 +158744,12 @@ components:
         createdAt:
           format: date-time
           type: string
+        createdByPentestScanId:
+          nullable: true
+          type: string
+        createdRunAccountId:
+          nullable: true
+          type: string
         deletedAt:
           format: date-time
           nullable: true
@@ -157753,6 +158777,8 @@ components:
           $ref: '#/components/schemas/ModelsCredentialLoginView'
         name:
           type: string
+        origin:
+          $ref: '#/components/schemas/ModelsCredentialOrigin'
         tenantId:
           type: string
         type:
@@ -157886,8 +158912,14 @@ components:
       type: string
     ModelsCredentialCheckPage:
       properties:
+        expectedOrganization:
+          type: string
         expectedSubject:
           type: string
+        organizationPath:
+          items:
+            type: string
+          type: array
         reachabilityOnly:
           type: boolean
         subjectPath:
@@ -157896,6 +158928,25 @@ components:
           type: array
         url:
           type: string
+      type: object
+    ModelsCredentialCheckRequest:
+      properties:
+        body:
+          type: string
+        contentType:
+          type: string
+        method:
+          enum:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+          type: string
+        url:
+          type: string
+      required:
+        - url
       type: object
     ModelsCredentialConfig:
       properties:
@@ -157919,6 +158970,8 @@ components:
           items:
             $ref: '#/components/schemas/ModelsCredentialCheckPage'
           type: array
+        checkRequest:
+          $ref: '#/components/schemas/ModelsCredentialCheckRequest'
         clientId:
           type: string
         clientSecret:
@@ -157956,6 +159009,8 @@ components:
           type: string
         mfaType:
           $ref: '#/components/schemas/ModelsMFAType'
+        oauthClientAuth:
+          $ref: '#/components/schemas/ModelsOAuthClientAuth'
         oauthFlow:
           $ref: '#/components/schemas/ModelsOAuthFlow'
         password:
@@ -157968,6 +159023,16 @@ components:
           type: string
         refreshToken:
           type: string
+        requestHeaders:
+          additionalProperties:
+            type: string
+          nullable: true
+          type: object
+        requestValues:
+          additionalProperties:
+            type: string
+          nullable: true
+          type: object
         resource:
           type: string
         scope:
@@ -158042,6 +159107,11 @@ components:
         - needsOperator
         - revision
       type: object
+    ModelsCredentialOrigin:
+      enum:
+        - customer
+        - run_created
+      type: string
     ModelsCredentialType:
       enum:
         - username_password
@@ -158853,6 +159923,8 @@ components:
           items:
             type: string
           type: array
+        memberKey:
+          type: string
         owner:
           type: string
         reference:
@@ -158939,6 +160011,8 @@ components:
           type: string
         bodyFormat:
           $ref: '#/components/schemas/ModelsLoginBodyFormat'
+        checkRequest:
+          $ref: '#/components/schemas/ModelsCredentialCheckRequest'
         clientId:
           type: string
         discovered:
@@ -158949,10 +160023,20 @@ components:
           type: string
         loginUrl:
           type: string
+        oauthClientAuth:
+          $ref: '#/components/schemas/ModelsOAuthClientAuth'
         passwordField:
           type: string
         realm:
           type: string
+        requestHeaders:
+          items:
+            type: string
+          type: array
+        requestValues:
+          additionalProperties:
+            type: string
+          type: object
         resource:
           type: string
         scope:
@@ -158985,6 +160069,8 @@ components:
         bodyFormat:
           nullable: true
           type: string
+        checkRequest:
+          $ref: '#/components/schemas/ModelsCredentialCheckRequest'
         clientId:
           type: string
         clientSecret:
@@ -158995,11 +160081,24 @@ components:
           type: string
         loginUrl:
           type: string
+        oauthClientAuth:
+          $ref: '#/components/schemas/ModelsOAuthClientAuth'
+          nullable: true
         password:
           type: string
         passwordField:
           nullable: true
           type: string
+        requestHeaders:
+          additionalProperties:
+            type: string
+          nullable: true
+          type: object
+        requestValues:
+          additionalProperties:
+            type: string
+          nullable: true
+          type: object
         resource:
           type: string
         scope:
@@ -159252,6 +160351,12 @@ components:
         severityFloor:
           $ref: '#/components/schemas/ModelsSeverityFloor'
       type: object
+    ModelsOAuthClientAuth:
+      enum:
+        - post
+        - basic
+        - auto
+      type: string
     ModelsOAuthFlow:
       enum:
         - client_credentials
@@ -159430,6 +160535,8 @@ components:
           type: integer
         unavailable:
           type: integer
+        unconfirmed:
+          type: integer
       required:
         - requested
         - authenticated
@@ -159548,6 +160655,17 @@ components:
       required:
         - changes
       type: object
+    ModelsPentestCoverageStop:
+      enum:
+        - time
+        - budget
+        - other
+      type: string
+    ModelsPentestCoverageUnit:
+      enum:
+        - operations
+        - tasks
+      type: string
     ModelsPentestDeployment:
       properties:
         targetId:
@@ -159712,6 +160830,12 @@ components:
           type: boolean
         fixEvidence:
           $ref: '#/components/schemas/ModelsFixEvidence'
+        foundAgainAt:
+          format: date-time
+          nullable: true
+          type: string
+        foundAgainInScanId:
+          type: string
         host:
           type: string
         id:
@@ -159918,6 +161042,8 @@ components:
           type: string
         unauthenticated:
           type: boolean
+        unconfirmed:
+          type: string
       type: object
     ModelsPentestFindingAuthMatrixUser:
       properties:
@@ -160645,6 +161771,10 @@ components:
           type: string
         scope:
           $ref: '#/components/schemas/ModelsReportScope'
+        stageCoverage:
+          items:
+            $ref: '#/components/schemas/ModelsPentestStageCoverage'
+          type: array
         stageModels:
           items:
             $ref: '#/components/schemas/ModelsPentestStageModelRecord'
@@ -160669,6 +161799,10 @@ components:
           additionalProperties:
             type: integer
           nullable: true
+          type: object
+        refusedByReason:
+          additionalProperties:
+            type: integer
           type: object
         refusedHosts:
           items:
@@ -161144,12 +162278,34 @@ components:
       type: object
     ModelsPentestStage:
       enum:
+        - credential_login
+        - explore
+        - schema_discovery
         - pentest_tools
         - auth_matrix
         - source_analysis
         - exploit_analysis
         - test_setup
       type: string
+    ModelsPentestStageCoverage:
+      properties:
+        covered:
+          type: integer
+        member:
+          type: string
+        shrunkBy:
+          $ref: '#/components/schemas/ModelsPentestCoverageStop'
+        stage:
+          $ref: '#/components/schemas/ModelsPentestStage'
+        total:
+          type: integer
+        unit:
+          $ref: '#/components/schemas/ModelsPentestCoverageUnit'
+      required:
+        - stage
+        - total
+        - unit
+      type: object
     ModelsPentestStageModelRecord:
       properties:
         model:
@@ -161576,6 +162732,8 @@ components:
           type: string
         roleDescription:
           type: string
+        unconfirmed:
+          type: string
       required:
         - name
         - roleDescription
@@ -161597,6 +162755,14 @@ components:
       properties:
         audience:
           type: string
+        authOrigins:
+          items:
+            type: string
+          type: array
+        browserCookies:
+          items:
+            $ref: '#/components/schemas/ModelsSessionCookie'
+          type: array
         cookies:
           items:
             $ref: '#/components/schemas/ModelsSessionCookie'
@@ -161615,9 +162781,15 @@ components:
           items:
             $ref: '#/components/schemas/ModelsSessionPart'
           type: array
+        queryParams:
+          items:
+            $ref: '#/components/schemas/ModelsSessionQueryParam'
+          type: array
         resource:
           type: string
         scope:
+          type: string
+        signInControl:
           type: string
       type: object
     ModelsSessionComponentKind:
@@ -161658,6 +162830,8 @@ components:
           items:
             type: string
           type: array
+        unconfirmed:
+          type: string
       type: object
     ModelsSessionHeader:
       properties:
@@ -161716,6 +162890,17 @@ components:
         - irrelevant
         - unknown
       type: string
+    ModelsSessionQueryParam:
+      properties:
+        name:
+          type: string
+        origins:
+          items:
+            type: string
+          type: array
+        value:
+          type: string
+      type: object
     ModelsSeverityFloor:
       enum:
         - ''
@@ -162132,6 +163317,14 @@ components:
           type: string
         blocked:
           description: true when the item is parked behind unresolved depends_on blockers
+          type: boolean
+        callerMayDecide:
+          description: >-
+            false when the caller may not answer or dismiss this item because of who may decide for its team: a sprint
+            commitment item takes an answer or a dismissal only from a member of its team with editor rights, an admin
+            or the operator; true for every other item, where the caller's role still applies; set only on the get and
+            list responses
+          nullable: true
           type: boolean
         chatId:
           nullable: true
@@ -167533,6 +168726,8 @@ components:
             - scpm_publish_dates_unavailable
             - scpm_script_installed_dependencies
             - scpm_unsupported_ci
+            - scpm_unsupported_ecosystems
+            - scpm_private_registry_images
             - scpm_scope_degraded
             - sca_inventory_partial
             - sca_scopes_unchecked
@@ -168402,8 +169597,6 @@ components:
           items:
             type: string
           type: array
-        ownerProvider:
-          $ref: '#/components/schemas/ModelsOwnerProvider'
         sastFindingIDs:
           items:
             type: string
@@ -168416,8 +169609,6 @@ components:
           items:
             type: string
           type: array
-      required:
-        - ownerProvider
       type: object
     EndpointsPostBatchAutofixOutput:
       properties:
@@ -168539,7 +169730,9 @@ components:
     EndpointsPostIterateAutofixPRInput:
       properties:
         ownerProvider:
-          $ref: '#/components/schemas/ModelsOwnerProvider'
+          allOf:
+            - deprecated: true
+            - $ref: '#/components/schemas/ModelsOwnerProvider'
         pullRequest:
           $ref: '#/components/schemas/ModelsGitPullRequestProvider'
         reason:
@@ -168549,7 +169742,6 @@ components:
         repository:
           $ref: '#/components/schemas/ModelsGitRepositoryProvider'
       required:
-        - ownerProvider
         - repository
         - pullRequest
       type: object
@@ -168834,13 +170026,13 @@ components:
         force:
           type: boolean
         gitOwnerProvider:
-          $ref: '#/components/schemas/ModelsOwnerProvider'
+          allOf:
+            - deprecated: true
+            - $ref: '#/components/schemas/ModelsOwnerProvider'
         repositoryIds:
           items:
             type: string
           type: array
-      required:
-        - gitOwnerProvider
       type: object
     EndpointsStartOnboardingOutput:
       properties:
@@ -169358,7 +170550,11 @@ components:
       type: object
     ModelsPullRequestReview:
       properties:
+        AuthorCanPush:
+          type: boolean
         Body:
+          type: string
+        CommitID:
           type: string
         ID:
           format: int64
@@ -169533,8 +170729,6 @@ components:
           type: object
         gitBuildProvider:
           $ref: '#/components/schemas/ModelsGitBuildProvider'
-        gitOwnerProvider:
-          $ref: '#/components/schemas/ModelsOwnerProvider'
         gitRepositoryProvider:
           $ref: '#/components/schemas/ModelsGitRepositoryProvider'
         headCommit:
@@ -169577,6 +170771,7 @@ components:
         - human
         - context_update
         - exploit_verdict
+        - review_agent
       type: string
     ModelsRetriageTriggerSource:
       enum:
@@ -172768,6 +173963,16 @@ components:
         - suggestedImages
         - workflow
       type: object
+    ModelsSCAContainerfileScoreProvenance:
+      properties:
+        cvss:
+          $ref: '#/components/schemas/ModelsSeverityOrigin'
+        cvssMatchesSeverity:
+          nullable: true
+          type: boolean
+        severity:
+          $ref: '#/components/schemas/ModelsSeverityOrigin'
+      type: object
     ModelsSCAContainerfileSuggestion:
       properties:
         imageMetadata:
@@ -172816,6 +174021,8 @@ components:
           type: string
         hasFix:
           type: boolean
+        provenance:
+          $ref: '#/components/schemas/ModelsSCAContainerfileScoreProvenance'
         severity:
           $ref: '#/components/schemas/ModelsSeverity'
       required:
@@ -173625,6 +174832,19 @@ components:
         - type
         - purl
         - cves
+      type: object
+    ModelsSeverityOrigin:
+      properties:
+        assigner:
+          type: string
+        cvssVersion:
+          type: string
+        source:
+          type: string
+        type:
+          type: string
+      required:
+        - source
       type: object
     ModelsTriagedContainerFinding:
       properties:
@@ -176285,10 +177505,6 @@ components:
       properties:
         actor:
           $ref: '#/components/schemas/ModelsActor'
-        baseApiUrl:
-          type: string
-        baseUrl:
-          type: string
         clientKey:
           type: string
         eventType:
@@ -176309,8 +177525,6 @@ components:
         - clientKey
         - productType
         - eventType
-        - baseUrl
-        - baseApiUrl
         - actor
         - principal
         - user
@@ -176319,10 +177533,6 @@ components:
       properties:
         actor:
           $ref: '#/components/schemas/ModelsActor'
-        baseApiUrl:
-          type: string
-        baseUrl:
-          type: string
         clientKey:
           type: string
         eventType:
@@ -176343,8 +177553,6 @@ components:
         - clientKey
         - productType
         - eventType
-        - baseUrl
-        - baseApiUrl
         - actor
         - principal
         - user
@@ -176353,10 +177561,6 @@ components:
       properties:
         actor:
           $ref: '#/components/schemas/ModelsActor'
-        baseApiUrl:
-          type: string
-        baseUrl:
-          type: string
         clientKey:
           type: string
         eventType:
@@ -176380,8 +177584,6 @@ components:
         - productType
         - eventType
         - sharedSecret
-        - baseUrl
-        - baseApiUrl
         - actor
         - principal
         - user
@@ -176390,10 +177592,6 @@ components:
       properties:
         actor:
           $ref: '#/components/schemas/ModelsActor'
-        baseApiUrl:
-          type: string
-        baseUrl:
-          type: string
         clientKey:
           type: string
         eventType:
@@ -176417,8 +177615,6 @@ components:
         - productType
         - eventType
         - sharedSecret
-        - baseUrl
-        - baseApiUrl
         - actor
         - principal
         - user

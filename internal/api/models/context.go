@@ -1701,21 +1701,6 @@ type EndpointsContextGetCloudScanStatusOutput struct {
 	ScanID string `json:"scanId"`
 }
 
-type EndpointsContextRecoverAzureConnectorProposalInput struct {
-	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-	Digest string `json:"digest"`
-}
-
-type EndpointsContextRecoverCloudConnectorProposalOutput struct {
-	PrURL *string `json:"prUrl,omitempty"`
-	Recovered bool `json:"recovered"`
-}
-
-type EndpointsContextRecoverGCPConnectorProposalInput struct {
-	ConfirmNoPullRequest bool `json:"confirmNoPullRequest"`
-	Digest string `json:"digest"`
-}
-
 type EndpointsContextStartAzureConnectorPRRunInput struct {
 	Digest *string `json:"digest,omitempty"`
 	ExpectedRunID *string `json:"expectedRunId,omitempty"`
@@ -2779,6 +2764,18 @@ type EndpointsGetRepositoryOutput struct {
 	CloudInputState *EndpointsRepositoryCloudInputStateProof `json:"cloudInputState,omitempty"`
 	Repository RepocontextRepoContext `json:"repository"`
 	URL *string `json:"url,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetRepositorySBOMExportOutput struct {
+	BehindHead *bool `json:"behindHead,omitempty"`
+	CommitSha string `json:"commitSha"`
+	Coverage string `json:"coverage"`
+	ExcludedDirectories []string `json:"excludedDirectories,omitempty"`
+	Filename string `json:"filename"`
+	RepositoryID string `json:"repositoryId"`
+	RepositoryName string `json:"repositoryName"`
+	Sbom json.RawMessage `json:"sbom"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -3917,7 +3914,6 @@ type EndpointsPostSBOMResolveInput struct {
 	IsDefaultBranchPush *bool `json:"isDefaultBranchPush,omitempty"`
 	LockfileSetHash *string `json:"lockfileSetHash,omitempty"`
 	ManifestOnly *bool `json:"manifestOnly,omitempty"`
-	OwnerProvider *ModelsOwnerProvider `json:"ownerProvider,omitempty"`
 	RepositoryID *string `json:"repositoryID,omitempty"`
 	RepositoryProvider *ModelsGitRepositoryProvider `json:"repositoryProvider,omitempty"`
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
@@ -4768,6 +4764,7 @@ type GraphCVEAssessment struct {
 	Reachability *GraphCVEAssessmentReachability `json:"reachability,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	Revision *string `json:"revision,omitempty"`
+	ScreenedOnly *bool `json:"screenedOnly,omitempty"`
 	Severity *string `json:"severity,omitempty"`
 	SourceReportID *string `json:"sourceReportId,omitempty"`
 	Unknowns []string `json:"unknowns,omitempty"`
@@ -8514,7 +8511,14 @@ type SchemautilsOperationTrust struct {
 	Citation *string `json:"citation,omitempty"`
 	MountedPath *string `json:"mountedPath,omitempty"`
 	OtherBases []string `json:"otherBases,omitempty"`
+	SeenLive []SchemautilsSeenLive `json:"seenLive,omitempty"`
 	Source *string `json:"source,omitempty"`
+}
+
+type SchemautilsSeenLive struct {
+	CrawlRunID *string `json:"crawlRunId,omitempty"`
+	CredentialID *string `json:"credentialId,omitempty"`
+	SeenAt *string `json:"seenAt,omitempty"`
 }
 
 type SchemautilsSpecProvenance struct {

@@ -71,6 +71,7 @@ nullify api admin create-network-ip-allowlist-preview		POST /admin/network/ip-al
 nullify api admin create-organizations		POST /admin/integrations/buildkite/organizations	data,data-file,github-installation-id	active
 nullify api admin create-over-time		POST /admin/metrics/over-time	data,data-file,github-installation-id,resolution	active
 nullify api admin create-overview		POST /admin/metrics/overview	data,data-file,github-installation-id	active
+nullify api admin create-personal_tokens		POST /admin/personal_tokens	data,data-file,github-installation-id	active
 nullify api admin create-prelink		POST /admin/identity/slack/links/prelink	data,data-file,github-installation-id	active
 nullify api admin create-preview		POST /admin/identity/slack/link/preview	data,data-file,github-installation-id	active
 nullify api admin create-preview-by-id	<findingType>	POST /admin/ticketing/settings/{findingType}/preview	data,data-file,github-installation-id	active
@@ -123,6 +124,7 @@ nullify api admin delete-jenkins		DELETE /admin/integrations/jenkins	github-inst
 nullify api admin delete-links	<directoryId> <slackUserId>	DELETE /admin/identity/slack/links/{directoryId}/{slackUserId}	github-installation-id	active
 nullify api admin delete-mapping	<userId>	DELETE /admin/user/mapping/{userId}	github-installation-id,hard	active
 nullify api admin delete-me	<directoryId> <slackUserId>	DELETE /admin/identity/slack/links/me/{directoryId}/{slackUserId}	github-installation-id	active
+nullify api admin delete-personal_tokens		DELETE /admin/personal_tokens	github-installation-id,token-id	active
 nullify api admin delete-preferences		DELETE /admin/ui/preferences	github-installation-id	active
 nullify api admin delete-repository-property-team-keys		DELETE /admin/repository-property-team-keys	github-installation-id,key-id	active
 nullify api admin delete-saved-filters	<id>	DELETE /admin/ticketing/saved-filters/{id}	github-installation-id	active
@@ -214,6 +216,7 @@ nullify api admin list-oauth		GET /admin/integrations/linear/oauth	github-instal
 nullify api admin list-orchestrator		GET /admin/scans/orchestrator	from,github-installation-id,limit,offset,scan-type,status,to	active
 nullify api admin list-org-owners		GET /admin/access/users/org-owners	github-installation-id	active
 nullify api admin list-organization		GET /admin/organization	github-installation-id,include-directory	active
+nullify api admin list-personal_tokens		GET /admin/personal_tokens	github-installation-id	active
 nullify api admin list-policy		GET /admin/identity/entra/policy	github-installation-id	active
 nullify api admin list-pr-gate-settings		GET /admin/pr-gate-settings	github-installation-id	active
 nullify api admin list-pullrequests		GET /admin/pullrequests	github-installation-id,id	active
@@ -288,7 +291,6 @@ nullify api context				active
 nullify api context create-applications		POST /context/applications	data,data-file,github-installation-id	active
 nullify api context create-azure-connector-pr-runs		POST /context/azure-connector-pr/runs	data,data-file,github-installation-id	active
 nullify api context create-azure-connector-pr-runs-approve-by-id	<runId>	POST /context/azure-connector-pr/runs/{runId}/approve	data,data-file,github-installation-id	active
-nullify api context create-azure-connector-pr-runs-recover-by-id	<runId>	POST /context/azure-connector-pr/runs/{runId}/recover	data,data-file,github-installation-id	active
 nullify api context create-check		POST /context/cloud-connector-pr/deployment/check	github-installation-id	active
 nullify api context create-cloud-connector-pr-runs		POST /context/cloud-connector-pr/runs	data,data-file,github-installation-id	active
 nullify api context create-cloud-connector-pr-runs-approve-by-id	<runId>	POST /context/cloud-connector-pr/runs/{runId}/approve	data,data-file,github-installation-id	active
@@ -296,7 +298,6 @@ nullify api context create-discover-by-id	<repositoryId>	POST /context/repositor
 nullify api context create-file		POST /context/vault/file	data,data-file,github-installation-id	active
 nullify api context create-gcp-connector-pr-runs		POST /context/gcp-connector-pr/runs	data,data-file,github-installation-id	active
 nullify api context create-gcp-connector-pr-runs-approve-by-id	<runId>	POST /context/gcp-connector-pr/runs/{runId}/approve	data,data-file,github-installation-id	active
-nullify api context create-gcp-connector-pr-runs-recover-by-id	<runId>	POST /context/gcp-connector-pr/runs/{runId}/recover	data,data-file,github-installation-id	active
 nullify api context create-generate		POST /context/sboms/generate	data,data-file,github-installation-id	active
 nullify api context create-grep		POST /context/memories/grep	data,data-file,github-installation-id	active
 nullify api context create-index		POST /context/vault/index	data,data-file,github-installation-id	active
@@ -374,6 +375,7 @@ nullify api context get-document	<documentId>	GET /context/memories/document/{do
 nullify api context get-download	<accountId>	GET /context/infrastructure/graphs/{accountId}/download	github-installation-id	active
 nullify api context get-endpoints	<id>	GET /context/asset-inventory/endpoints/{id}	github-installation-id	active
 nullify api context get-entrypoints	<entrypointId>	GET /context/entrypoints/{entrypointId}	github-installation-id	active
+nullify api context get-export	<repositoryId>	GET /context/sboms/repository/{repositoryId}/export	commit-sha,github-installation-id	active
 nullify api context get-exposure	<repositoryId> <projectId>	GET /context/deps/repository/{repositoryId}/project/{projectId}/exposure	ecosystem,github-installation-id,name,range	active
 nullify api context get-file	<fileId>	GET /context/vault/file/{fileId}	github-installation-id	active
 nullify api context get-findings	<memoryId>	GET /context/memories/{memoryId}/findings	github-installation-id,limit	active
@@ -554,6 +556,7 @@ nullify api dast create-credentials-by-id	<webServiceId>	POST /dast/web-services
 nullify api dast create-credentials-validate		POST /dast/credentials/validate	data,data-file,github-installation-id	active
 nullify api dast create-disarm-by-id	<policyId>	POST /dast/exploit-validation/policies/{policyId}/disarm	github-installation-id	active
 nullify api dast create-exploit-validation-findings-validate-by-id	<findingId>	POST /dast/exploit-validation/findings/{findingId}/validate	github-installation-id	active
+nullify api dast create-extend-by-id	<credentialId> <mailboxId>	POST /dast/credentials/{credentialId}/run-mailbox/{mailboxId}/extend	github-installation-id	active
 nullify api dast create-fix-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/autofix/fix	data,data-file,github-installation-id	active
 nullify api dast create-from-context		POST /dast/applications/from-context	data,data-file,github-installation-id	active
 nullify api dast create-import		POST /dast/bughunt/program/import	data,data-file,github-installation-id	active
@@ -567,6 +570,7 @@ nullify api dast create-policies		POST /dast/exploit-validation/policies	data,da
 nullify api dast create-preflight-by-id	<applicationId>	POST /dast/pentest/applications/{applicationId}/preflight	data,data-file,github-installation-id	active
 nullify api dast create-readiness		POST /dast/applications/readiness	data,data-file,github-installation-id	active
 nullify api dast create-retry-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/retry	data,data-file,github-installation-id	active
+nullify api dast create-run-mailbox-by-id	<credentialId>	POST /dast/credentials/{credentialId}/run-mailbox	github-installation-id	active
 nullify api dast create-run-now-by-id	<suite>	POST /dast/bughunt/suites/{suite}/run-now	data,data-file,github-installation-id	active
 nullify api dast create-scans		POST /dast/bughunt/scans	data,data-file,github-installation-id	active
 nullify api dast create-session-lease-by-id	<credentialId>	POST /dast/credentials/{credentialId}/session-lease	data,data-file,github-installation-id	active
@@ -1033,6 +1037,7 @@ nullify pentest create-applications-2		POST /dast/applications	data,data-file,gi
 nullify pentest create-credentials		POST /dast/credentials	data,data-file,github-installation-id	active
 nullify pentest create-credentials-by-id	<webServiceId>	POST /dast/web-services/{webServiceId}/credentials	data,data-file,github-installation-id	active
 nullify pentest create-credentials-validate		POST /dast/credentials/validate	data,data-file,github-installation-id	active
+nullify pentest create-extend-by-id	<credentialId> <mailboxId>	POST /dast/credentials/{credentialId}/run-mailbox/{mailboxId}/extend	github-installation-id	active
 nullify pentest create-fix-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/autofix/fix	data,data-file,github-installation-id	active
 nullify pentest create-from-context		POST /dast/applications/from-context	data,data-file,github-installation-id	active
 nullify pentest create-login-definition		POST /dast/credentials/login-definition	data,data-file,github-installation-id	active
@@ -1044,6 +1049,7 @@ nullify pentest create-pentest-scans-stop-by-id	<scanId>	POST /dast/pentest/scan
 nullify pentest create-preflight-by-id	<applicationId>	POST /dast/pentest/applications/{applicationId}/preflight	data,data-file,github-installation-id	active
 nullify pentest create-readiness		POST /dast/applications/readiness	data,data-file,github-installation-id	active
 nullify pentest create-retry-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/retry	data,data-file,github-installation-id	active
+nullify pentest create-run-mailbox-by-id	<credentialId>	POST /dast/credentials/{credentialId}/run-mailbox	github-installation-id	active
 nullify pentest create-session-lease-by-id	<credentialId>	POST /dast/credentials/{credentialId}/session-lease	data,data-file,github-installation-id	active
 nullify pentest create-start		POST /dast/pentest/start	data,data-file,github-installation-id	active
 nullify pentest create-ticket-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/ticket	data,data-file,github-installation-id	active

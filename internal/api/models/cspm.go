@@ -495,6 +495,7 @@ type ModelsCSPMInstanceLeftReason string
 const (
 	ModelsCSPMInstanceLeftReasonFixed ModelsCSPMInstanceLeftReason = "fixed"
 	ModelsCSPMInstanceLeftReasonMoved ModelsCSPMInstanceLeftReason = "moved"
+	ModelsCSPMInstanceLeftReasonSuperseded ModelsCSPMInstanceLeftReason = "superseded"
 )
 
 type ModelsCSPMScan struct {
