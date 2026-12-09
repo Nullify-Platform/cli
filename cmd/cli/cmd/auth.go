@@ -27,7 +27,7 @@ var loginCmd = &cobra.Command{
 	Long: "Authenticate with Nullify. Opens your browser to log in with your identity provider. An instance that " +
 		"signs in through the Nullify router hands the login to the router, and one router login then covers every " +
 		"instance the router lists for you. A self-hosted install signs in through its own identity provider: pass " +
-		"--host https://<your-install>. Without --host, logs in where your configured instance says, or through " +
+		"--host https://<your-install's API>. Without --host, logs in where your configured instance says, or through " +
 		"nullify.ai. --org chooses the organization to start with.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -249,7 +249,7 @@ var switchCmd = &cobra.Command{
 
 		sanitizedHost, err := lib.SanitizeNullifyHost(switchHost)
 		if err != nil {
-			return fmt.Errorf("invalid host %q", switchHost)
+			return fmt.Errorf("invalid host %q, %s: %w", switchHost, hostFormats, err)
 		}
 
 		cfg, err := auth.LoadConfig()
@@ -299,11 +299,14 @@ func listConfiguredHosts() {
 	}
 	creds, _ := auth.LoadCredentials()
 
-	cfg, _ := auth.LoadConfig()
+	current := ""
+	if cfg, err := auth.LoadConfig(); err == nil && cfg.Host != "" {
+		current, _ = lib.SanitizeNullifyHost(cfg.Host)
+	}
 	fmt.Println("Configured hosts:")
 	for _, h := range known {
 		marker := "  "
-		if cfg != nil && auth.CredentialKey(cfg.Host) == h {
+		if current != "" && auth.CredentialKey(current) == h {
 			marker = "* "
 		}
 		fmt.Printf("%s%s%s\n", marker, h, installationLabel(creds[h]))

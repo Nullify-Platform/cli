@@ -721,6 +721,9 @@ func DiscoverAuthHost(ctx context.Context, host string) (string, error) {
 		AuthHost string `json:"auth_host"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&config); err != nil {
+		if instance.IsSelfHosted(host) {
+			return "", fmt.Errorf("%s did not answer as a Nullify API; give the address of your install's API, for example https://api.nullify.example.com: %w", instance.BaseURL(host), err)
+		}
 		return "", fmt.Errorf("decode auth config: %w", err)
 	}
 

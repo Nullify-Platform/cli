@@ -39,14 +39,14 @@ func TestParseCustomerDomain(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:  "self-hosted install shares the origin of its web app",
+			name:  "self-hosted host without a path is the API root",
 			input: "acme.example.com",
-			want:  "acme.example.com/api",
+			want:  "acme.example.com/",
 		},
 		{
 			name:  "self-hosted URL with scheme",
 			input: "https://Nullify.Example.com",
-			want:  "nullify.example.com/api",
+			want:  "nullify.example.com/",
 		},
 		{
 			name:  "self-hosted API base URL",
@@ -71,7 +71,7 @@ func TestParseCustomerDomain(t *testing.T) {
 		{
 			name:  "self-hosted with a port",
 			input: "https://nullify.example.com:8443",
-			want:  "nullify.example.com:8443/api",
+			want:  "nullify.example.com:8443/",
 		},
 		{
 			name:  "self-hosted with the default port",
@@ -106,6 +106,31 @@ func TestParseCustomerDomain(t *testing.T) {
 		{
 			name:    "self-hosted with an invalid port",
 			input:   "https://nullify.example.com:70000",
+			wantErr: true,
+		},
+		{
+			name:  "in-cluster host name with a port and path",
+			input: "https://nullify-internal:8443/api",
+			want:  "nullify-internal:8443/api",
+		},
+		{
+			name:  "in-cluster host name with the root path",
+			input: "https://nullify-api/",
+			want:  "nullify-api/",
+		},
+		{
+			name:  "in-cluster host name with a port",
+			input: "nullify-api:8443",
+			want:  "nullify-api:8443/",
+		},
+		{
+			name:  "customer name with a scheme",
+			input: "https://acme",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:    "in-cluster host name over http",
+			input:   "http://nullify-api:8443",
 			wantErr: true,
 		},
 		{
@@ -217,8 +242,8 @@ func TestSanitizeNullifyHost(t *testing.T) {
 		},
 		{
 			name:         "self-hosted install keeps its API path",
-			inputHost:    "https://nullify.example.com",
-			expectedHost: "nullify.example.com/api",
+			inputHost:    "https://tools.example.com/nullify/api/",
+			expectedHost: "tools.example.com/nullify/api",
 		},
 		{
 			name:         "input host with invalid scheme delimiter",

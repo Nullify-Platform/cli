@@ -125,6 +125,7 @@ func TestDiscoverAuthHostOnASelfHostedInstall(t *testing.T) {
 		{"router fails closed", func(w http.ResponseWriter) { authConfig(w, routerAPI) }, "", "neither this tenant nor a Nullify router"},
 		{"another host fails closed", func(w http.ResponseWriter) { authConfig(w, "evil.example.com") }, "", "neither this tenant nor a Nullify router"},
 		{"another port fails closed", func(w http.ResponseWriter) { authConfig(w, "nullify.example.com:8443") }, "", "neither this tenant nor a Nullify router"},
+		{"web app page names the API address to give", func(w http.ResponseWriter) { _, _ = w.Write([]byte("<!doctype html>")) }, "", "did not answer as a Nullify API; give the address of your install's API"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

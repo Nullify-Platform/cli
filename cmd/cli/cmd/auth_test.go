@@ -23,9 +23,10 @@ func TestResolveLoginHost(t *testing.T) {
 		{name: "router alias flag", flagHost: "https://app.nullify.ai", configHost: "acme.nullify.ai", want: "nullify.ai"},
 		{name: "api router alias", flagHost: "api.nullify.ai", want: "nullify.ai"},
 		{name: "invalid flag", flagHost: "http://acme.example.com", wantErr: true},
-		{name: "self-hosted flag", flagHost: "https://nullify.example.com", configHost: "acme.nullify.ai", want: "nullify.example.com/api"},
+		{name: "self-hosted flag", flagHost: "https://nullify.example.com", configHost: "acme.nullify.ai", want: "nullify.example.com/"},
 		{name: "self-hosted api host flag", flagHost: "https://api.nullify.example.com", want: "api.nullify.example.com/"},
 		{name: "configured self-hosted host", configHost: "nullify.example.com/api", want: "nullify.example.com/api"},
+		{name: "configured self-hosted host as install.sh writes it", configHost: "https://api.nullify.example.com", want: "api.nullify.example.com/"},
 		{name: "env wins over config", envHost: "beta.nullify.ai", configHost: "acme.nullify.ai", want: "beta.nullify.ai"},
 		{name: "flag wins over env", flagHost: "gamma.nullify.ai", envHost: "beta.nullify.ai", want: "gamma.nullify.ai"},
 		{name: "invalid env is an error, not a fallback", envHost: "http://acme.example.com", configHost: "acme.nullify.ai", wantErr: true},
@@ -64,7 +65,7 @@ func TestResolveHostForAuthHonoursNullifyHost(t *testing.T) {
 		{name: "env wins over config", envHost: "beta.nullify.ai", configHost: "acme.nullify.ai", want: "beta.nullify.ai"},
 		{name: "flag wins over env", flagHost: "gamma.nullify.ai", envHost: "beta.nullify.ai", want: "gamma.nullify.ai"},
 		{name: "invalid env is an error, not a fallback", envHost: "http://acme.example.com", configHost: "acme.nullify.ai", wantErr: true},
-		{name: "self-hosted env", envHost: "nullify.example.com", configHost: "acme.nullify.ai", want: "nullify.example.com/api"},
+		{name: "self-hosted env", envHost: "nullify.example.com", configHost: "acme.nullify.ai", want: "nullify.example.com/"},
 		{name: "nothing set", wantErr: true},
 	}
 	for _, tt := range tests {

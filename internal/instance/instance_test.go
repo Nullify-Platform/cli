@@ -66,6 +66,16 @@ func TestHostForms(t *testing.T) {
 			dashboardURL: "https://nullify.example.com",
 		},
 		{
+			name:         "self-hosted API at the root of an in-cluster host",
+			host:         "nullify-api:8443/",
+			selfHosted:   true,
+			apiHost:      "nullify-api:8443/",
+			key:          "nullify-api:8443/",
+			baseURL:      "https://nullify-api:8443",
+			authority:    "nullify-api:8443",
+			dashboardURL: "https://nullify-api:8443",
+		},
+		{
 			name:         "self-hosted API under a proxy prefix on a port",
 			host:         "tools.example.com:8443/nullify/api",
 			selfHosted:   true,
@@ -121,6 +131,10 @@ func TestIsAPIOrigin(t *testing.T) {
 		{name: "self-hosted without its port", host: "nullify.example.com:8443/api", url: "https://nullify.example.com/api/x"},
 		{name: "self-hosted another host", host: "nullify.example.com/api", url: "https://evil.example.com/api/x"},
 		{name: "self-hosted over http", host: "nullify.example.com/api", url: "http://nullify.example.com/api/x"},
+		{name: "self-hosted dot-dot out of the API path", host: "nullify.example.com/api", url: "https://nullify.example.com/api/../settings.json"},
+		{name: "self-hosted escaped dot-dot out of the API path", host: "nullify.example.com/api", url: "https://nullify.example.com/api/%2e%2e/settings.json"},
+		{name: "self-hosted dot segment", host: "nullify.example.com/api", url: "https://nullify.example.com/api/./x"},
+		{name: "self-hosted dot-dot on an API host root", host: "api.nullify.example.com/", url: "https://api.nullify.example.com/a/../b"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

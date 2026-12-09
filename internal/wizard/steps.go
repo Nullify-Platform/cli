@@ -29,7 +29,7 @@ func DomainStep() Step {
 				return fmt.Errorf("not a terminal; configure a host non-interactively with 'nullify auth login'")
 			}
 			reader := bufio.NewReader(os.Stdin)
-			fmt.Print("  Enter your Nullify customer name (e.g., 'acme') or the https URL of your self-hosted install, or press Enter to sign in through nullify.ai: ")
+			fmt.Print("  Enter your Nullify customer name (e.g., 'acme') or the https address of your self-hosted install's API, or press Enter to sign in through nullify.ai: ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
 				return fmt.Errorf("failed to read input: %w", err)

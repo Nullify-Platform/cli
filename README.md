@@ -178,23 +178,20 @@ export NULLIFY_CA_BUNDLE=/etc/ssl/corp-ca.pem  # optional: extra certificate aut
 
 ### Self-hosted installs
 
-Pass the HTTPS address of your install as the host. The CLI signs in through your install's own identity provider and never contacts `nullify.ai`.
+Pass the HTTPS address of your install's API as the host. The CLI signs in through your install's own identity provider and never contacts `nullify.ai`.
 
 ```sh
-# The API shares the address of the web app, under /api
-nullify auth login --host https://nullify.example.com
-
-# The API has its own host, at its root
+# The API at the root of its own host, as the Helm chart serves it
 nullify auth login --host https://api.nullify.example.com
 
 # The API base URL in full, for example behind a proxy prefix or on another port
 nullify auth login --host https://tools.example.com:8443/nullify/api
 
 # Your install uses a certificate from a private certificate authority
-nullify auth login --host https://nullify.example.com --ca-bundle /etc/ssl/corp-ca.pem
+nullify auth login --host https://api.nullify.example.com --ca-bundle /etc/ssl/corp-ca.pem
 ```
 
-A host outside `nullify.ai` must use `https`. Without a path, the API is at `/api`, or at the root when the host name starts with `api.`. A path of `/` names an API at the root of its host; any other path must end in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app beside the API.
+A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot, such as an in-cluster service name, needs a port or a path (`https://nullify-api/`), or it is read as a `nullify.ai` customer name. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
 
 ### Multiple Instances
 

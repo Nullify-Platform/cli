@@ -7,9 +7,9 @@
 //
 // Any other host is a self-hosted install. The CLI stores it as the API base
 // URL without the scheme: the authority and the API path, for example
-// nullify.example.com/api when the API shares the origin of the web app, or
-// api.nullify.example.com/ when the API has its own host. The path is "/" for
-// an API at the root of its host and never ends in "/" otherwise.
+// api.nullify.example.com/ for an API at the root of its own host, or
+// tools.example.com/nullify/api for an API behind a proxy prefix. The path
+// is "/" for an API at the root of its host and never ends in "/" otherwise.
 package instance
 
 import (
@@ -21,8 +21,8 @@ import (
 // SaaSDomain is the domain of the instances that Nullify hosts.
 const SaaSDomain = "nullify.ai"
 
-// SelfHostedAPIPath is the API path of a self-hosted install whose API shares
-// the origin of its web app.
+// SelfHostedAPIPath is the last part of the API path of a self-hosted install
+// whose API is behind a proxy prefix.
 const SelfHostedAPIPath = "/api"
 
 // IsSelfHosted reports whether host names a self-hosted install: a host
@@ -64,7 +64,8 @@ func Authority(host string) string {
 }
 
 // IsAPIOrigin reports whether u is an https URL on the API of host: the same
-// authority and, for a self-hosted install, a path under its API path.
+// authority and, for a self-hosted install, a path under its API path with no
+// "." or ".." segment, which a proxy could resolve to outside that path.
 func IsAPIOrigin(host string, u *url.URL) bool {
 	if u == nil || u.Scheme != "https" || u.User != nil {
 		return false
@@ -76,14 +77,19 @@ func IsAPIOrigin(host string, u *url.URL) bool {
 		return true
 	}
 
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
 	_, path := split(host)
 	return path == "/" || u.Path == path || strings.HasPrefix(u.Path, path+"/")
 }
 
 // DashboardURL returns the web app of host. A Nullify-hosted instance serves
-// it at app.<instance>. A self-hosted install serves it at the origin of its
-// API with the API path removed, or, for an API at the root of an api.<domain>
-// host, at <domain>.
+// it at app.<instance>. A self-hosted install serves it at <domain> for an API
+// at the root of an api.<domain> host, as the Helm chart routes it, and
+// otherwise at the origin of its API with the API path removed.
 func DashboardURL(host string) string {
 	if !IsSelfHosted(host) {
 		return "https://app." + Key(host)

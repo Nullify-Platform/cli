@@ -20,7 +20,9 @@ import (
 //   - "app.acme.nullify.ai" (the dashboard) → "api.acme.nullify.ai"
 //   - "nullify.ai", "app.nullify.ai" or "api.nullify.ai" → "api.nullify.ai"
 //     (and likewise for the dev router, router.dev.nullify.ai)
-//   - any other host is a self-hosted install; see parseSelfHosted
+//   - any other host is a self-hosted install; see parseSelfHosted. A host
+//     name with no dot is a customer name, unless the input has a port or a
+//     path: then it is a self-hosted install, as an in-cluster host name.
 func ParseCustomerDomain(input string) (string, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
@@ -32,7 +34,8 @@ func ParseCustomerDomain(input string) (string, error) {
 		return "", err
 	}
 
-	if strings.Contains(hostname, ".") && instance.IsSelfHosted(hostname) {
+	singleLabel := !strings.Contains(hostname, ".")
+	if instance.IsSelfHosted(hostname) && (!singleLabel || u.Port() != "" || u.EscapedPath() != "") {
 		return parseSelfHosted(input, u, hostname)
 	}
 	if strings.Contains(u.Host, ":") {
@@ -92,10 +95,10 @@ func parseHostURL(input string) (*url.URL, string, error) {
 
 // parseSelfHosted returns the host of a self-hosted install in the form
 // instance.APIHost serves: the authority, then the API path. The URL must
-// use https. Its path is the API path, which ends in /api. Without a path,
-// the API path is /api, or / when the host name starts with "api." (the API
-// has its own host). A path of / names an API at the root of its host. A
-// pasted dashboard URL is an error, not a guess at where the API is.
+// use https and is the address of the API: without a path, or with the path
+// /, the API is at the root of its host. Any other path is an API behind a
+// proxy prefix and must end in /api. A pasted dashboard URL is an error, not
+// a guess at where the API is.
 func parseSelfHosted(input string, u *url.URL, hostname string) (string, error) {
 	if u.Scheme != "https" {
 		return "", fmt.Errorf("invalid host %q: a self-hosted install must use https", input)
@@ -114,16 +117,14 @@ func parseSelfHosted(input string, u *url.URL, hostname string) (string, error) 
 	}
 
 	path := u.EscapedPath()
-	switch {
-	case path == "" && strings.HasPrefix(hostname, "api."):
+	switch path {
+	case "", "/":
 		path = "/"
-	case path == "":
-		path = instance.SelfHostedAPIPath
-	case path != "/":
+	default:
 		path = strings.TrimSuffix(path, "/")
 	}
 	if !validAPIPath(path) {
-		return "", fmt.Errorf("invalid host %q: give the address of your Nullify install (https://nullify.example.com) or its API base URL, whose path is / or ends in %s", input, instance.SelfHostedAPIPath)
+		return "", fmt.Errorf("invalid host %q: give the address of your Nullify API (for example https://api.nullify.example.com), whose path is / or ends in %s", input, instance.SelfHostedAPIPath)
 	}
 	return authority + path, nil
 }
@@ -165,7 +166,7 @@ func validLabel(label string) bool {
 // SanitizeNullifyHost cleans a host string and returns the form the CLI
 // stores it in: the bare form of a nullify.ai instance (e.g.
 // "acme.nullify.ai", without "api."), or the authority and API path of a
-// self-hosted install (e.g. "nullify.example.com/api").
+// self-hosted install (e.g. "api.nullify.example.com/").
 func SanitizeNullifyHost(nullifyHost string) (string, error) {
 	apiHost, err := ParseCustomerDomain(nullifyHost)
 	if err != nil {

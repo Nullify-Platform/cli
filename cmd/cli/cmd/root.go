@@ -133,7 +133,7 @@ func resetCommandOutput(
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Your Nullify instance (e.g., acme.nullify.ai), nullify.ai to sign in through the Nullify router, or the https URL of your self-hosted install (e.g., https://nullify.example.com)")
+	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Your Nullify instance (e.g., acme.nullify.ai), nullify.ai to sign in through the Nullify router, or the https address of your self-hosted install's API (e.g., https://api.nullify.example.com)")
 	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE)")
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
@@ -223,7 +223,7 @@ func resolveHostE(ctx context.Context) (string, error) {
 }
 
 // hostFormats names the host forms --host, NULLIFY_HOST and the config accept.
-const hostFormats = "must be nullify.ai, <your-instance>.nullify.ai or the https URL of your self-hosted install"
+const hostFormats = "must be nullify.ai, <your-instance>.nullify.ai or the https address of your self-hosted install's API"
 
 // errNoHost reports that no --host, NULLIFY_HOST or configured host was set,
 // as opposed to one that was set and is invalid.
