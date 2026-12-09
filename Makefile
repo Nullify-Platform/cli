@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-spec generate-api command-surface unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -62,6 +62,12 @@ generate-api:
 # tool sets needs a decision too.
 command-surface:
 	go run ./scripts/commandsurface --write
+
+# compat runs every read-only command and MCP tool of bin/cli against the
+# instance in NULLIFY_HOST, as NULLIFY_TOKEN, and prints a JSON report. It never
+# sends a write. Pass COMPAT_FLAGS, for example --bin <release binary>.
+compat: build
+	go run ./scripts/compat $(COMPAT_FLAGS)
 
 unit:
 	go test -v -skip TestIntegration ./...
