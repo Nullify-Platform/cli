@@ -102,9 +102,9 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 }
 
 // rootOpensChat reports whether nullify with no arguments opens the chat: in a terminal, and not in a CI job, where ci
-// is the CI environment variable.
+// is the CI environment variable. An empty CI, "0" or "false" in any case is not a CI job.
 func rootOpensChat(terminal bool, ci string) bool {
-	return terminal && ci == ""
+	return terminal && (ci == "" || ci == "0" || strings.EqualFold(ci, "false"))
 }
 
 // chatMode returns the mode that the --permission-mode flag sets. It is empty when the flag is not set, so the

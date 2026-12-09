@@ -112,6 +112,10 @@ func TestRootOpensChat(t *testing.T) {
 		{name: "a terminal that a CI runner gives the job", terminal: true, ci: "true"},
 		{name: "a terminal in a CI job that sets CI to 1", terminal: true, ci: "1"},
 		{name: "no terminal", ci: ""},
+		{name: "a terminal with CI set to false", terminal: true, ci: "false", want: true},
+		{name: "a terminal with CI set to FALSE", terminal: true, ci: "FALSE", want: true},
+		{name: "a terminal with CI set to 0", terminal: true, ci: "0", want: true},
+		{name: "a terminal with CI set to yes", terminal: true, ci: "yes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
