@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -201,23 +202,34 @@ func appendNote(text, note string) string {
 // OPENAI_API_KEY and AWS_SECRET_ACCESS_KEY.
 var secretEnvSuffixes = []string{
 	"TOKEN", "_API_KEY", "_APIKEY", "SECRET", "_SECRET_KEY", "_ACCESS_KEY", "_ACCESS_KEY_ID", "_PRIVATE_KEY", "PASSWORD",
-	"_PASSWD", "_CREDENTIALS_JSON",
+	"_PASSWD", "_CREDENTIALS_JSON", "_DSN", "_CONNECTION_STRING", "DATABASE_URL",
 }
 
-// secretEnv reports whether the environment variable name likely holds a secret: its name, in upper case, ends with
-// one of secretEnvSuffixes, or it is API_KEY or APIKEY. Commands send their output to Nullify, so these never reach
-// them.
-func secretEnv(name string) bool {
+// secretEnv reports whether the environment variable likely holds a secret: its name, in upper case, ends with one
+// of secretEnvSuffixes or is one of them without the leading underscore (API_KEY, SECRET_KEY, DSN), or its value is
+// a URL that has a user name or password, such as postgres://user:pass@host/db. Commands send their output to
+// Nullify, so these never reach them.
+func secretEnv(name, value string) bool {
 	upper := strings.ToUpper(name)
-	if upper == "API_KEY" || upper == "APIKEY" {
-		return true
-	}
 	for _, suffix := range secretEnvSuffixes {
-		if strings.HasSuffix(upper, suffix) {
+		if strings.HasSuffix(upper, suffix) || upper == strings.TrimPrefix(suffix, "_") {
 			return true
 		}
 	}
-	return false
+	return urlHasUserInfo(value)
+}
+
+func urlHasUserInfo(value string) bool {
+	if !strings.Contains(value, "://") {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil {
+		_, rest, _ := strings.Cut(value, "://")
+		host, _, _ := strings.Cut(rest, "/")
+		return strings.Contains(host, "@")
+	}
+	return u.User != nil
 }
 
 // childEnv removes the Nullify token and other secrets (see secretEnv) and variables that make a shell run startup
@@ -234,7 +246,7 @@ func childEnv(environ []string) []string {
 	gitCount := 0
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")
-		if drop[name] || secretEnv(name) {
+		if drop[name] || secretEnv(name, value) {
 			continue
 		}
 		if name == "GIT_CONFIG_COUNT" {
