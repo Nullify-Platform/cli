@@ -1,0 +1,6 @@
+● Update(main.go)
+  ⎿ Added 1 line, removed 1 line
+       3   func main() {
+       4 -     fmt.Println("hi")
+       4 +     fmt.Println("hello")
+       5   }

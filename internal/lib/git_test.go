@@ -1,8 +1,10 @@
 package lib
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -96,7 +98,7 @@ func TestParseRepoFromGitConfigStillReadsOrigin(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
 
 	require.Equal(t, "widgets", ParseRepoFromGitConfig(path))
-	require.Equal(t, "acme", ExtractRepoOwner(originURL(path)))
+	require.Equal(t, "acme", ExtractRepoOwner(OriginURL(path)))
 }
 
 // A globex-web checkout picks globex-web whether it is a plain clone, a
@@ -153,6 +155,119 @@ func TestExtractRepoFullName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, ExtractRepoFullName(tt.remoteURL))
+		})
+	}
+}
+
+func TestReadGitFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		create  func(dir, path string) error
+		want    []byte
+		wantErr error
+	}{
+		{name: "a regular file", create: func(_, path string) error { return os.WriteFile(path, []byte("ref: refs/heads/main\n"), 0o600) },
+			want: []byte("ref: refs/heads/main\n")},
+		{name: "a missing file", create: func(string, string) error { return nil }, wantErr: fs.ErrNotExist},
+		{name: "a link to a regular file", create: func(dir, path string) error {
+			if err := os.WriteFile(filepath.Join(dir, "target"), []byte("x"), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, wantErr: ErrGitFile},
+		{name: "a file larger than the limit", create: func(_, path string) error {
+			return os.WriteFile(path, []byte(strings.Repeat("x", maxGitFileBytes+1)), 0o600)
+		}, wantErr: ErrGitFile},
+		{name: "a folder", create: func(_, path string) error { return os.Mkdir(path, 0o755) }, wantErr: ErrGitFile},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "HEAD")
+			require.NoError(t, tt.create(dir, path))
+
+			got, err := ReadGitFile(path)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestReadLinkedGitFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		create  func(dir, path string) error
+		want    []byte
+		wantErr error
+	}{
+		{name: "a link to a regular file", create: func(dir, path string) error {
+			if err := os.WriteFile(filepath.Join(dir, "target"), []byte("[core]\n"), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, want: []byte("[core]\n")},
+		{name: "a link to a folder", create: func(dir, path string) error {
+			if err := os.Mkdir(filepath.Join(dir, "target"), 0o755); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, wantErr: ErrGitFile},
+		{name: "a link to a file larger than the limit", create: func(dir, path string) error {
+			if err := os.WriteFile(filepath.Join(dir, "target"), []byte(strings.Repeat("x", maxGitFileBytes+1)), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(dir, "target"), path)
+		}, wantErr: ErrGitFile},
+		{name: "a broken link", create: func(dir, path string) error { return os.Symlink(filepath.Join(dir, "missing"), path) },
+			wantErr: fs.ErrNotExist},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config")
+			require.NoError(t, tt.create(dir, path))
+
+			got, err := ReadLinkedGitFile(path)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestGitDirs(t *testing.T) {
+	tests := []struct {
+		name       string
+		files      map[string]string
+		dotGit     string
+		wantGitDir string
+		wantCommon string
+		wantOK     bool
+	}{
+		{name: "a plain clone", files: map[string]string{"repo/.git/config": ""}, dotGit: "repo/.git",
+			wantGitDir: "/repo/.git", wantCommon: "/repo/.git", wantOK: true},
+		{name: "a linked worktree", files: map[string]string{
+			"main/.git/worktrees/wt/commondir": "../..\n", "wt/.git": "gitdir: ../main/.git/worktrees/wt\n"},
+			dotGit: "wt/.git", wantGitDir: "/main/.git/worktrees/wt", wantCommon: "/main/.git", wantOK: true},
+		{name: "a submodule", files: map[string]string{"super/.git/modules/sub/config": "", "super/sub/.git": "gitdir: ../.git/modules/sub\n"},
+			dotGit: "super/sub/.git", wantGitDir: "/super/.git/modules/sub", wantCommon: "/super/.git/modules/sub", wantOK: true},
+		{name: "a .git file that names no folder", files: map[string]string{"repo/.git": "not a git file\n"}, dotGit: "repo/.git"},
+		{name: "no .git", files: map[string]string{"repo/a.txt": ""}, dotGit: "repo/.git"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range tt.files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(content), 0o600))
+			}
+
+			gitDir, commonDir, ok := GitDirs(filepath.Join(root, tt.dotGit))
+
+			require.Equal(t, tt.wantOK, ok)
+			require.Equal(t, []string{tt.wantGitDir, tt.wantCommon},
+				[]string{filepath.ToSlash(strings.TrimPrefix(gitDir, root)), filepath.ToSlash(strings.TrimPrefix(commonDir, root))})
 		})
 	}
 }

@@ -1,0 +1,1 @@
+{"v":1,"type":"chat.pendingAction","topic":"chat#01JCHAT","id":"01JX6","data":{"requestId":"01JREQ","status":"In Progress","message":"","taskId":"t1","actionId":"act-1","toolName":"create_ticket","displayName":"Create ticket","description":"Open a Jira ticket for the SQL injection","params":{"project":"SEC"},"severity":"medium"}}
