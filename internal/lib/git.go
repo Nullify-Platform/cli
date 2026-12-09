@@ -66,16 +66,23 @@ var ErrGitFile = errors.New("not a small regular git file")
 // symbolic link, a file that is not regular, such as a pipe or a device, and a file larger than 1 MiB, so that a
 // repository that the user does not trust yet cannot make the CLI wait or use all memory.
 func ReadGitFile(path string) ([]byte, error) {
-	return readSmallRegularFile(path, os.Lstat)
+	return readSmallRegularFile(path, false)
 }
 
 // ReadLinkedGitFile reads a git config file as git does: it follows symbolic links. It refuses a file that is not
 // regular and a file larger than 1 MiB, as ReadGitFile does.
 func ReadLinkedGitFile(path string) ([]byte, error) {
-	return readSmallRegularFile(path, os.Stat)
+	return readSmallRegularFile(path, true)
 }
 
-func readSmallRegularFile(path string, stat func(string) (os.FileInfo, error)) ([]byte, error) {
+// readSmallRegularFile checks the file before it opens it, so that it does not open a device. A file can change
+// into a named pipe or a link after the check, so it opens the file without waiting for a writer and without
+// following a link when follow is false (see openNoWait), and checks the open file again before it reads it.
+func readSmallRegularFile(path string, follow bool) ([]byte, error) {
+	stat := os.Lstat
+	if follow {
+		stat = os.Stat
+	}
 	info, err := stat(path)
 	if err != nil {
 		return nil, err
@@ -84,7 +91,7 @@ func readSmallRegularFile(path string, stat func(string) (os.FileInfo, error)) (
 		return nil, fmt.Errorf("%w: %s", ErrGitFile, path)
 	}
 
-	f, err := os.Open(path)
+	f, err := openNoWait(path, follow)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +101,7 @@ func readSmallRegularFile(path string, stat func(string) (os.FileInfo, error)) (
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(info, opened) {
+	if !opened.Mode().IsRegular() || opened.Size() > maxGitFileBytes || !os.SameFile(info, opened) {
 		return nil, fmt.Errorf("%w: %s changed while it was opened", ErrGitFile, path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxGitFileBytes+1))
