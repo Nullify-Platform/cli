@@ -19,7 +19,7 @@ import (
 
 var ErrNoToken = errors.New("no token detected")
 
-var errRouterGitHubExchange = errors.New("GitHub Actions token exchange is not available through nullify.ai - set --host or NULLIFY_HOST to <instance>.nullify.ai or the URL of your self-hosted install")
+var errRouterGitHubExchange = errors.New("GitHub Actions token exchange is not available through nullify.ai - set --host or NULLIFY_HOST to <instance>.nullify.ai or the https address of your self-hosted install's API")
 
 type githubToken struct {
 	Token string `json:"accessToken"`

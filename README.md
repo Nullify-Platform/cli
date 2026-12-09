@@ -191,7 +191,7 @@ nullify auth login --host https://tools.example.com:8443/nullify/api
 nullify auth login --host https://api.nullify.example.com --ca-bundle /etc/ssl/corp-ca.pem
 ```
 
-A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot, such as an in-cluster service name, needs a port or a path (`https://nullify-api/`), or it is read as a `nullify.ai` customer name. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
+A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot is a `nullify.ai` customer name; for an in-cluster service, give its full name (`https://nullify-api.nullify.svc`), a port other than 443 or a path that ends in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
 
 ### Multiple Instances
 

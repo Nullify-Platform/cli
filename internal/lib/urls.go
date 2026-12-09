@@ -21,8 +21,9 @@ import (
 //   - "nullify.ai", "app.nullify.ai" or "api.nullify.ai" → "api.nullify.ai"
 //     (and likewise for the dev router, router.dev.nullify.ai)
 //   - any other host is a self-hosted install; see parseSelfHosted. A host
-//     name with no dot is a customer name, unless the input has a port or a
-//     path: then it is a self-hosted install, as an in-cluster host name.
+//     name with no dot is a customer name, unless the input has a port
+//     other than 443 or a path that ends in /api: then it is a self-hosted
+//     install, as an in-cluster host name.
 func ParseCustomerDomain(input string) (string, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
@@ -34,9 +35,8 @@ func ParseCustomerDomain(input string) (string, error) {
 		return "", err
 	}
 
-	singleLabel := !strings.Contains(hostname, ".")
-	if instance.IsSelfHosted(hostname) && (!singleLabel || u.Port() != "" || u.EscapedPath() != "") {
-		return parseSelfHosted(input, u, hostname)
+	if instance.IsSelfHosted(hostname) && (strings.Contains(hostname, ".") || inClusterAPI(u)) {
+		return parseSelfHosted(u, hostname)
 	}
 	if strings.Contains(u.Host, ":") {
 		return "", errors.New("invalid domain format: must not contain a port")
@@ -93,25 +93,36 @@ func parseHostURL(input string) (*url.URL, string, error) {
 	return u, hostname, nil
 }
 
+// inClusterAPI reports whether u, whose host name has no dot, names an API
+// rather than a customer: it has a port other than 443, or a path that ends
+// in /api. The forms parseSelfHosted returns for such a host keep that port
+// or path, so they read back as the same install.
+func inClusterAPI(u *url.URL) bool {
+	if port := u.Port(); port != "" && port != "443" {
+		return true
+	}
+	return strings.HasSuffix(strings.TrimSuffix(u.EscapedPath(), "/"), instance.SelfHostedAPIPath)
+}
+
 // parseSelfHosted returns the host of a self-hosted install in the form
 // instance.APIHost serves: the authority, then the API path. The URL must
 // use https and is the address of the API: without a path, or with the path
 // /, the API is at the root of its host. Any other path is an API behind a
 // proxy prefix and must end in /api. A pasted dashboard URL is an error, not
 // a guess at where the API is.
-func parseSelfHosted(input string, u *url.URL, hostname string) (string, error) {
+func parseSelfHosted(u *url.URL, hostname string) (string, error) {
 	if u.Scheme != "https" {
-		return "", fmt.Errorf("invalid host %q: a self-hosted install must use https", input)
+		return "", errors.New("a self-hosted install must use https")
 	}
 	if u.RawQuery != "" || u.ForceQuery {
-		return "", fmt.Errorf("invalid host %q: must not contain a query", input)
+		return "", errors.New("must not contain a query")
 	}
 
 	authority := hostname
 	if port := u.Port(); port != "" && port != "443" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
-			return "", fmt.Errorf("invalid host %q: %q is not a valid port", input, port)
+			return "", fmt.Errorf("%q is not a valid port", port)
 		}
 		authority = net.JoinHostPort(hostname, port)
 	}
@@ -124,7 +135,7 @@ func parseSelfHosted(input string, u *url.URL, hostname string) (string, error) 
 		path = strings.TrimSuffix(path, "/")
 	}
 	if !validAPIPath(path) {
-		return "", fmt.Errorf("invalid host %q: give the address of your Nullify API (for example https://api.nullify.example.com), whose path is / or ends in %s", input, instance.SelfHostedAPIPath)
+		return "", fmt.Errorf("give the address of your Nullify API (for example https://api.nullify.example.com), whose path is / or ends in %s", instance.SelfHostedAPIPath)
 	}
 	return authority + path, nil
 }

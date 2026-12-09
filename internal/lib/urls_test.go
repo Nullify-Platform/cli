@@ -114,9 +114,29 @@ func TestParseCustomerDomain(t *testing.T) {
 			want:  "nullify-internal:8443/api",
 		},
 		{
-			name:  "in-cluster host name with the root path",
-			input: "https://nullify-api/",
-			want:  "nullify-api/",
+			name:  "in-cluster host name with an API path",
+			input: "https://nullify-api/api/",
+			want:  "nullify-api/api",
+		},
+		{
+			name:  "customer name with the root path",
+			input: "https://acme/",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:  "customer name with a dashboard path",
+			input: "acme/dashboard",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:  "customer name over http",
+			input: "http://acme/",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:    "customer name with the default port",
+			input:   "acme:443",
+			wantErr: true,
 		},
 		{
 			name:  "in-cluster host name with a port",

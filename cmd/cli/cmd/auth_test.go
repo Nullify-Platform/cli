@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/stretchr/testify/require"
@@ -85,6 +86,51 @@ func TestResolveHostForAuthHonoursNullifyHost(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// 'auth switch' says why a host is invalid.
+func TestAuthSwitchInvalidHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		host    string
+		wantErr string
+	}{
+		{name: "self-hosted over http", host: "http://nullify.example.com", wantErr: "must use https"},
+		{name: "self-hosted dashboard URL", host: "https://nullify.example.com/findings", wantErr: "whose path is / or ends in /api"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			resetCommandFlags(t)
+			host = tt.host
+
+			require.ErrorContains(t, switchCmd.RunE(switchCmd, nil), tt.wantErr)
+		})
+	}
+}
+
+// The configured-hosts list marks the configured host in whatever form
+// config.json holds it, as install.sh writes the --host value unchanged.
+func TestListConfiguredHostsMarksTheConfiguredHost(t *testing.T) {
+	tests := []struct {
+		name       string
+		configHost string
+		credsHost  string
+		wantLine   string
+	}{
+		{name: "self-hosted with its scheme", configHost: "https://api.nullify.example.com", credsHost: "api.nullify.example.com/", wantLine: "* api.nullify.example.com/"},
+		{name: "self-hosted with a proxy path and its scheme", configHost: "https://tools.example.com/nullify/api/", credsHost: "tools.example.com/nullify/api", wantLine: "* tools.example.com/nullify/api"},
+		{name: "nullify.ai instance with its scheme", configHost: "https://acme.nullify.ai", credsHost: "acme.nullify.ai", wantLine: "* acme.nullify.ai"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			require.NoError(t, auth.SaveConfig(&auth.Config{Host: tt.configHost}))
+			require.NoError(t, auth.SaveHostCredentials(tt.credsHost, auth.HostCredentials{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
+
+			require.Contains(t, captureStdout(t, listConfiguredHosts), tt.wantLine)
 		})
 	}
 }
