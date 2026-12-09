@@ -51,14 +51,16 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "an up arrow for the input history as the panel opens does not pick don't ask again", prompt: editPrompt,
 			step: 100 * time.Millisecond, keys: []tea.KeyPressMsg{{Code: tea.KeyUp}}, pause: 2 * time.Second,
 			after: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
-		{name: "a quiet up arrow picks the option above no", prompt: editPrompt, step: time.Second,
-			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
+		{name: "a quiet up arrow picks yes once, not don't ask again", prompt: editPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "two quiet up arrows still pick yes once", prompt: editPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyUp}, {Code: tea.KeyUp}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: true}}},
 		{name: "up stops at yes", prompt: editPrompt, step: time.Second,
 			keys: append(slices.Repeat([]tea.KeyPressMsg{{Code: tea.KeyUp}}, 4), tea.KeyPressMsg{Code: tea.KeyEnter}),
 			want: []localtools.Answer{{Allow: true}}},
 		{name: "keys in the first 400 ms are ignored", prompt: editPrompt, step: 100 * time.Millisecond, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: true},
 		{name: "enter refuses, because no is selected", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
-		{name: "1 allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "the number of yes allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '3', Text: "3"}}, want: []localtools.Answer{{Allow: true}}},
 		{name: "down stays on no, and enter refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "feedback typed at speed is kept", prompt: editPrompt, step: 120 * time.Millisecond,
 			keys: slices.Concat([]tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("please use rg"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
@@ -68,14 +70,15 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "after ignored typing a short pause does not answer", prompt: editPrompt, step: 500 * time.Millisecond,
 			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}}, panel: true},
 		{name: "after ignored typing a long pause answers", prompt: editPrompt, step: 1600 * time.Millisecond,
-			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '3', Text: "3"}}, want: []localtools.Answer{{Allow: true}}},
 		{name: "after ignored typing feedback still works", prompt: editPrompt, step: 500 * time.Millisecond,
 			keys: slices.Concat(typed("x"), []tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("no"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
 			want: []localtools.Answer{{Allow: false, Feedback: "no"}}},
 		{name: "keys typed without a pause never answer", prompt: editPrompt, step: 150 * time.Millisecond, keys: []tea.KeyPressMsg{
 			{Code: 'h', Text: "h"}, {Code: 'i', Text: "i"}, {Code: ' ', Text: " "}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}, {Code: '1', Text: "1"},
 		}, panel: true},
-		{name: "a number picks a suggestion", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '2', Text: "2"}}, want: []localtools.Answer{{Allow: true, Suggestion: &suggestion}}},
+		{name: "1 picks the first suggestion", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true, Suggestion: &suggestion}}},
+		{name: "2 picks don't ask again", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '2', Text: "2"}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
 		{name: "esc refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, want: []localtools.Answer{{Allow: false}}},
 		{
 			name:   "tab sends feedback with the refusal",
@@ -89,6 +92,10 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "ctrl+c refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: 'c', Mod: tea.ModCtrl}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "1 works after scrolling to the end of a tall panel", prompt: shellPrompt, step: time.Second,
 			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "end goes to the options of a tall panel", prompt: shellPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyEnd}, {Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "home goes back to the start of a tall panel, where the options do not work", prompt: shellPrompt, step: time.Second,
+			keys: []tea.KeyPressMsg{{Code: tea.KeyPgDown}, {Code: tea.KeyPgDown}, {Code: tea.KeyHome}, {Code: '1', Text: "1"}}, panel: true},
 		{name: "down scrolls a tall panel before it moves between the options", prompt: shellPrompt, step: time.Second,
 			keys: append(slices.Repeat([]tea.KeyPressMsg{{Code: tea.KeyDown}}, 4), tea.KeyPressMsg{Code: tea.KeyEnter}),
 			want: []localtools.Answer{{Allow: false}}},
@@ -421,25 +428,30 @@ func TestServerApprovalKeys(t *testing.T) {
 func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
 	tests := []struct {
 		name   string
+		open   int
 		width  int
 		height int
 		msg    tea.Msg
 	}{
-		{name: "shell command in 30 columns", width: 30, height: 60, msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
-		{name: "shell command in 30 columns and 20 lines", width: 30, height: 20, msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
-		{name: "edit with wide characters", width: 90, height: 40, msg: askMsg{prompt: wideEditPrompt, reply: make(chan localtools.Answer, 1)}},
-		{name: "edit in 24 columns", width: 24, height: 60, msg: askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}},
-		{name: "server action in 30 columns", width: 30, height: 60, msg: approvalsMsg{actions: []chat.ChatAction{
+		{name: "shell command in 30 columns", open: 30, width: 30, height: 60, msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "shell command in 30 columns and 20 lines", open: 30, width: 30, height: 20, msg: askMsg{prompt: shellPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "edit with wide characters", open: 90, width: 90, height: 40, msg: askMsg{prompt: wideEditPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "edit in 24 columns", open: 24, width: 24, height: 60, msg: askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "edit drawn at 120 columns and then in 24 columns", open: 120, width: 24, height: 60,
+			msg: askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}},
+		{name: "server action in 30 columns", open: 30, width: 30, height: 60, msg: approvalsMsg{actions: []chat.ChatAction{
 			{ActionID: "a1", DisplayName: "Create Jira ticket", Description: "Open SEC ticket " + strings.Repeat("x", 80)},
 		}}},
-		{name: "edit with emoji that a grapheme terminal draws wider", width: 90, height: 40,
+		{name: "edit with emoji that a grapheme terminal draws wider", open: 90, width: 90, height: 40,
 			msg: askMsg{prompt: emojiEditPrompt, reply: make(chan localtools.Answer, 1)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var m tea.Model = newModel(context.Background(), trusted(permissions.ModeDefault)(t), &backgroundWork{})
-			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.open, Height: tt.height})
 			m, _ = m.Update(tt.msg)
+			m.View()
+			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})
 
 			for _, line := range strings.Split(m.View().Content, "\n") {
 				require.LessOrEqual(t, ansi.StringWidthWc(line), tt.width, line)
@@ -487,6 +499,26 @@ func TestTrustPanelKeys(t *testing.T) {
 
 			require.Nil(t, m.(model).trust)
 			require.Equal(t, tt.wantLocal, m.(model).localOn)
+		})
+	}
+}
+func BenchmarkNewFilePreviewFrame(b *testing.B) {
+	for _, n := range []int{2000, 50000, 500000} {
+		b.Run(fmt.Sprintf("%d lines", n), func(b *testing.B) {
+			body := strings.Repeat("\tvalue := compute(input, options) // a line of a new file\n", n)
+			prompt := localtools.Prompt{
+				Preview:  localtools.Preview{Kind: localtools.PreviewWrite, Title: "Create file", Subject: "big.go", Body: body},
+				Decision: permissions.Decision{Behavior: permissions.Ask},
+			}
+			var m tea.Model = newModel(context.Background(), chatOnly(nil), &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+			m, _ = m.Update(askMsg{prompt: prompt, reply: make(chan localtools.Answer, 1)})
+			m.View()
+
+			for b.Loop() {
+				m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+				m.View()
+			}
 		})
 	}
 }

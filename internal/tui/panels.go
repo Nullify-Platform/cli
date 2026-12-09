@@ -146,6 +146,7 @@ type localApproval struct {
 	top      int // the first line that shows when the panel scrolls
 	amending bool
 	amend    string
+	head     panelHead
 }
 
 type approvalOption struct {
@@ -153,9 +154,11 @@ type approvalOption struct {
 	answer localtools.Answer
 }
 
-// newLocalApproval returns the approval panel of a local tool call. "No" is selected, so enter does not approve.
+// newLocalApproval returns the approval panel of a local tool call. The options that allow more than this call come
+// first, then "Yes" and "No". "No" is selected, so enter does not approve, and the arrow keys move only between "Yes"
+// and "No", so an arrow never selects an option that saves a rule or changes the mode.
 func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *localApproval {
-	options := []approvalOption{{label: "Yes", answer: localtools.Answer{Allow: true}}}
+	var options []approvalOption
 	for i := range prompt.Decision.Suggestions {
 		suggestion := prompt.Decision.Suggestions[i]
 		label := chat.SafeLine(suggestion.Label)
@@ -164,7 +167,9 @@ func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *l
 		}
 		options = append(options, approvalOption{label: label, answer: localtools.Answer{Allow: true, Suggestion: &suggestion}})
 	}
-	options = append(options, approvalOption{label: "No", answer: localtools.Answer{Allow: false}})
+	options = append(options,
+		approvalOption{label: "Yes", answer: localtools.Answer{Allow: true}},
+		approvalOption{label: "No", answer: localtools.Answer{Allow: false}})
 	return &localApproval{prompt: prompt, reply: reply, options: options, selected: len(options) - 1}
 }
 
@@ -221,10 +226,10 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 	}
 	switch key {
 	case "up":
-		p.selected = max(p.selected-1, 0)
+		p.selected = len(p.options) - 2
 		return m, nil
 	case "down":
-		p.selected = min(p.selected+1, len(p.options)-1)
+		p.selected = len(p.options) - 1
 		return m, nil
 	}
 	if !quiet {

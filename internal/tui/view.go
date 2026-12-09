@@ -70,41 +70,65 @@ func (m model) approvalOpen() bool {
 	return m.localPanel != nil || m.serverPanel != nil
 }
 
-// approvalBody returns the lines inside the border of the open approval panel, and the width of the panel.
-func (m model) approvalBody(full bool) ([]string, int) {
+// approvalBody returns the lines inside the border of the open approval panel in two parts, and the width of the
+// panel. The head does not change while the panel is open at this width, so it is built once; the tail holds the
+// options and the notes.
+func (m model) approvalBody(full bool) (head panelHead, tail []string, width int) {
 	if m.localPanel != nil {
 		return m.localPanelBody(full)
 	}
-	return m.choiceBody(m.serverPanel, full)
+	lines, width := m.choiceBody(m.serverPanel, full)
+	return panelHead{fits: true}, lines, width
+}
+
+// panelHead is the part of a panel body that is built once: the title and the preview of a local approval panel.
+type panelHead struct {
+	width int // the inner width that the lines were built for
+	lines []string
+	fits  bool // no line is wider than width cells
 }
 
 // panelLayout is how the open approval panel fits in the window.
 type panelLayout struct {
-	lines  []string // every line inside the border
+	head   []string // the lines inside the border before tail
+	tail   []string
 	width  int
 	window int  // the lines that show at a time when the panel scrolls; 0 when every line shows
 	maxTop int  // the first line that shows when the panel is scrolled to its end
 	short  bool // the window cannot show the panel, so only its title and a note show
 }
 
+// rows returns the lines inside the border from line from up to line to, not included.
+func (l panelLayout) rows(from, to int) []string {
+	out := make([]string, 0, to-from)
+	if from < len(l.head) {
+		out = append(out, l.head[from:min(to, len(l.head))]...)
+	}
+	if to > len(l.head) {
+		out = append(out, l.tail[max(from-len(l.head), 0):to-len(l.head)]...)
+	}
+	return out
+}
+
 // approvalLayout returns how the open approval panel fits in the rows and columns of the window, with the footer
 // below it. Widths are measured as either method of the renderer can measure them.
 func (m model) approvalLayout() panelLayout {
-	lines, width := m.approvalBody(true)
+	head, tail, width := m.approvalBody(true)
 	footer := strings.Split(m.footerView(), "\n")
-	l := panelLayout{lines: lines, width: width}
-	if width > m.width || !fitCells(lines, width-4) || !fitCells(footer, m.width) {
+	l := panelLayout{head: head.lines, tail: tail, width: width}
+	if width > m.width || !head.fits || !fitCells(tail, width-4) || !fitCells(footer, m.width) {
 		l.short = true
 		return l
 	}
 	rows := m.height - 2 - len(footer)
+	count := len(l.head) + len(l.tail)
 	switch {
-	case len(lines) <= rows:
+	case count <= rows:
 	case rows < minScrollRows:
 		l.short = true
 	default:
 		l.window = rows - 1
-		l.maxTop = len(lines) - l.window
+		l.maxTop = count - l.window
 	}
 	return l
 }
@@ -136,7 +160,8 @@ func (m model) approvalFits() bool {
 
 // scrollPanel scrolls the open approval panel for a scroll key and reports whether key was one. A page keeps one
 // line of the page before it, so no line is skipped. Up and down scroll until the end of the panel shows, and then
-// move between the options. typing is set while the user types text into the panel.
+// move between the options. End goes to the end of the panel, where the options are, and home goes to its start.
+// typing is set while the user types text into the panel.
 func (m model) scrollPanel(key string, typing bool) bool {
 	l := m.approvalLayout()
 	if l.short || l.window == 0 {
@@ -145,28 +170,31 @@ func (m model) scrollPanel(key string, typing bool) bool {
 	top := m.panelTop()
 	*top = min(*top, l.maxTop)
 	page := max(l.window-1, 1)
-	step := 0
+	if typing && (key == "space" || key == "up" || key == "down") {
+		return false
+	}
 	switch key {
-	case "pgdown":
-		step = page
+	case "pgdown", "space":
+		*top = min(*top+page, l.maxTop)
 	case "pgup":
-		step = -page
-	case "space":
-		step = page
+		*top = max(*top-page, 0)
+	case "end":
+		*top = l.maxTop
+	case "home":
+		*top = 0
 	case "down":
-		step = 1
+		if *top == l.maxTop {
+			return false
+		}
+		*top++
 	case "up":
-		step = -1
+		if *top == l.maxTop {
+			return false
+		}
+		*top = max(*top-1, 0)
 	default:
 		return false
 	}
-	if typing && key != "pgdown" && key != "pgup" {
-		return false
-	}
-	if (step == 1 || step == -1) && *top == l.maxTop {
-		return false
-	}
-	*top = min(max(*top+step, 0), l.maxTop)
 	return true
 }
 
@@ -176,18 +204,18 @@ func (m model) approvalView() string {
 	l := m.approvalLayout()
 	switch {
 	case l.short:
-		lines, _ := m.approvalBody(false)
-		return box(lines, l.width, m.theme)
+		head, tail, _ := m.approvalBody(false)
+		return box(append(head.lines[:len(head.lines):len(head.lines)], tail...), l.width, m.theme)
 	case l.window == 0:
-		return box(l.lines, l.width, m.theme)
+		return box(l.rows(0, len(l.head)+len(l.tail)), l.width, m.theme)
 	}
 	top := min(*m.panelTop(), l.maxTop)
-	note := "↑ PgUp to scroll back"
+	note := "↑ PgUp to scroll back · Home for the start"
 	if top < l.maxTop {
-		note = fmt.Sprintf("↓ %d more %s · PgDn or space to read on · the options work at the end", l.maxTop-top,
-			plural(l.maxTop-top, "line"))
+		note = fmt.Sprintf("↓ %d more %s · PgDn or space to read on · End for the options",
+			l.maxTop-top, plural(l.maxTop-top, "line"))
 	}
-	shown := append(l.lines[top:top+l.window:top+l.window], m.theme.Muted.Render(note))
+	shown := append(l.rows(top, top+l.window), m.theme.Muted.Render(note))
 	return box(shown, l.width, m.theme)
 }
 
@@ -419,21 +447,50 @@ func (m model) optionLines(i int, label string, selected bool, width int) []stri
 	return lines
 }
 
-// localPanelBody returns the lines inside the border of the local approval panel, and the width of the panel. A
-// panel that is not full shows only its title and a note, without options.
-func (m model) localPanelBody(full bool) ([]string, int) {
+// localPanelBody returns the lines inside the border of the local approval panel in two parts, and the width of the
+// panel. A panel that is not full shows only its title and a note, without options.
+func (m model) localPanelBody(full bool) (panelHead, []string, int) {
 	p := m.localPanel
 	width := max(min(m.width, 120), 4)
 	inner := width - 4
-	preview := p.prompt.Preview
 
-	body := styleLines(m.theme.Bold.Render, wrapText(chat.SafeLine(preview.Title), inner))
 	if !full {
+		body := styleLines(m.theme.Bold.Render, wrapText(chat.SafeLine(p.prompt.Preview.Title), inner))
 		body = append(body, "")
 		body = append(body, wrapText("This window is too small to show all of this request. Make the window larger to "+
 			"see it and answer, or press esc to refuse.", inner)...)
-		return body, width
+		return panelHead{fits: true}, body, width
 	}
+	if p.head.lines == nil || p.head.width != inner {
+		lines := m.previewLines(p.prompt, inner)
+		p.head = panelHead{width: inner, lines: lines, fits: fitCells(lines, inner)}
+	}
+
+	body := []string{""}
+	body = append(body, wrapText(questionFor(p.prompt.Preview), inner)...)
+	for i, option := range p.options {
+		body = append(body, m.optionLines(i, option.label, i == p.selected, inner)...)
+	}
+	body = append(body, "")
+	if more := len(p.options) - 2; more > 0 {
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText(numberKeysHint(more), inner))...)
+	}
+	if p.amending {
+		label := "Tell Nullify what to do instead: "
+		typed := transcript.TailCells(chat.SafeLine(p.amend), inner-transcript.Cells(label)-1)
+		body = append(body, m.theme.Accent.Render(label)+typed+"▏")
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to send · esc to go back", inner))...)
+	} else {
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Esc to refuse · Tab to say what to do instead", inner))...)
+		body = append(body, m.typingHeldLines(inner)...)
+	}
+	return p.head, body, width
+}
+
+// previewLines returns the title and the preview of a local approval panel, inner cells wide.
+func (m model) previewLines(prompt localtools.Prompt, inner int) []string {
+	preview := prompt.Preview
+	body := styleLines(m.theme.Bold.Render, wrapText(chat.SafeLine(preview.Title), inner))
 	switch {
 	case preview.Subject == "":
 	case preview.Kind == localtools.PreviewShell:
@@ -456,27 +513,22 @@ func (m model) localPanelBody(full bool) ([]string, int) {
 			body = append(body, m.theme.Muted.Render(transcript.TruncateCells(line, inner)))
 		}
 	}
-	if reason := chat.SafeLine(p.prompt.Decision.Reason); reason != "" {
+	if reason := chat.SafeLine(prompt.Decision.Reason); reason != "" {
 		body = append(body, "")
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText(reason, inner))...)
 	}
+	return body
+}
 
-	body = append(body, "")
-	body = append(body, wrapText(questionFor(preview), inner)...)
-	for i, option := range p.options {
-		body = append(body, m.optionLines(i, option.label, i == p.selected, inner)...)
+func numberKeysHint(more int) string {
+	keys := "1"
+	switch {
+	case more == 2:
+		keys = "1 or 2"
+	case more > 2:
+		keys = fmt.Sprintf("1 to %d", more)
 	}
-	body = append(body, "")
-	if p.amending {
-		label := "Tell Nullify what to do instead: "
-		typed := transcript.TailCells(chat.SafeLine(p.amend), inner-transcript.Cells(label)-1)
-		body = append(body, m.theme.Accent.Render(label)+typed+"▏")
-		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Enter to send · esc to go back", inner))...)
-	} else {
-		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Esc to refuse · Tab to say what to do instead", inner))...)
-		body = append(body, m.typingHeldLines(inner)...)
-	}
-	return body, width
+	return "Up and down choose Yes or No · press " + keys + " for an option above them"
 }
 
 // typingHeldLines returns the note shown in a panel after it ignored a typed key, or nothing.

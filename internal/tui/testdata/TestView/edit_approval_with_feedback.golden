@@ -8,11 +8,12 @@
 │   42 +     db.Query("SELECT * FROM users WHERE id = $1", id)                           │
 │                                                                                        │
 │ Do you want to make this change?                                                       │
-│   1. Yes                                                                               │
-│   2. Yes, and accept edits for the rest of this session                                │
-│   3. Yes, and don't ask again for: go test * (runs code from this folder)              │
+│   1. Yes, and accept edits for the rest of this session                                │
+│   2. Yes, and don't ask again for: go test * (runs code from this folder)              │
+│   3. Yes                                                                               │
 │ ❯ 4. No                                                                                │
 │                                                                                        │
+│ Up and down choose Yes or No · press 1 or 2 for an option above them                   │
 │ Tell Nullify what to do instead: ▏                                                     │
 │ Enter to send · esc to go back                                                         │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
