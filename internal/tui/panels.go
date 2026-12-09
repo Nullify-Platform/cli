@@ -154,11 +154,21 @@ type approvalOption struct {
 	answer localtools.Answer
 }
 
-// newLocalApproval returns the approval panel of a local tool call. The options that allow more than this call come
-// first, then "Yes" and "No". "No" is selected, so enter does not approve, and the arrow keys move only between "Yes"
-// and "No", so an arrow never selects an option that saves a rule or changes the mode.
+// The first two options of every local approval panel.
+const (
+	localYes = 0
+	localNo  = 1
+)
+
+// newLocalApproval returns the approval panel of a local tool call. "Yes" and "No" come first, so their number keys
+// are always 1 and 2, then the options that allow more than this call. "No" is selected, so enter does not approve,
+// and the arrow keys move only between "Yes" and "No", so an arrow never selects an option that saves a rule or
+// changes the mode.
 func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *localApproval {
-	var options []approvalOption
+	options := []approvalOption{
+		{label: "Yes", answer: localtools.Answer{Allow: true}},
+		{label: "No", answer: localtools.Answer{Allow: false}},
+	}
 	for i := range prompt.Decision.Suggestions {
 		suggestion := prompt.Decision.Suggestions[i]
 		label := chat.SafeLine(suggestion.Label)
@@ -167,10 +177,7 @@ func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *l
 		}
 		options = append(options, approvalOption{label: label, answer: localtools.Answer{Allow: true, Suggestion: &suggestion}})
 	}
-	options = append(options,
-		approvalOption{label: "Yes", answer: localtools.Answer{Allow: true}},
-		approvalOption{label: "No", answer: localtools.Answer{Allow: false}})
-	return &localApproval{prompt: prompt, reply: reply, options: options, selected: len(options) - 1}
+	return &localApproval{prompt: prompt, reply: reply, options: options, selected: localNo}
 }
 
 func (p *localApproval) answer(a localtools.Answer) {
@@ -226,10 +233,10 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 	}
 	switch key {
 	case "up":
-		p.selected = len(p.options) - 2
+		p.selected = localYes
 		return m, nil
 	case "down":
-		p.selected = len(p.options) - 1
+		p.selected = localNo
 		return m, nil
 	}
 	if !quiet {

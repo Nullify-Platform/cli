@@ -60,7 +60,8 @@ func TestLocalApprovalKeys(t *testing.T) {
 			want: []localtools.Answer{{Allow: true}}},
 		{name: "keys in the first 400 ms are ignored", prompt: editPrompt, step: 100 * time.Millisecond, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, panel: true},
 		{name: "enter refuses, because no is selected", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
-		{name: "the number of yes allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '3', Text: "3"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "1 is yes and allows once", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
+		{name: "2 is no and refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '2', Text: "2"}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "down stays on no, and enter refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}}, want: []localtools.Answer{{Allow: false}}},
 		{name: "feedback typed at speed is kept", prompt: editPrompt, step: 120 * time.Millisecond,
 			keys: slices.Concat([]tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("please use rg"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
@@ -70,15 +71,15 @@ func TestLocalApprovalKeys(t *testing.T) {
 		{name: "after ignored typing a short pause does not answer", prompt: editPrompt, step: 500 * time.Millisecond,
 			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}}, panel: true},
 		{name: "after ignored typing a long pause answers", prompt: editPrompt, step: 1600 * time.Millisecond,
-			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '3', Text: "3"}}, want: []localtools.Answer{{Allow: true}}},
+			keys: []tea.KeyPressMsg{{Code: 'x', Text: "x"}, {Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true}}},
 		{name: "after ignored typing feedback still works", prompt: editPrompt, step: 500 * time.Millisecond,
 			keys: slices.Concat(typed("x"), []tea.KeyPressMsg{{Code: tea.KeyTab}}, typed("no"), []tea.KeyPressMsg{{Code: tea.KeyEnter}}),
 			want: []localtools.Answer{{Allow: false, Feedback: "no"}}},
 		{name: "keys typed without a pause never answer", prompt: editPrompt, step: 150 * time.Millisecond, keys: []tea.KeyPressMsg{
 			{Code: 'h', Text: "h"}, {Code: 'i', Text: "i"}, {Code: ' ', Text: " "}, {Code: '1', Text: "1"}, {Code: tea.KeyEnter}, {Code: '1', Text: "1"},
 		}, panel: true},
-		{name: "1 picks the first suggestion", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '1', Text: "1"}}, want: []localtools.Answer{{Allow: true, Suggestion: &suggestion}}},
-		{name: "2 picks don't ask again", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '2', Text: "2"}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
+		{name: "3 picks the first suggestion", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '3', Text: "3"}}, want: []localtools.Answer{{Allow: true, Suggestion: &suggestion}}},
+		{name: "4 picks don't ask again", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: '4', Text: "4"}}, want: []localtools.Answer{{Allow: true, Suggestion: &dontAsk}}},
 		{name: "esc refuses", prompt: editPrompt, step: time.Second, keys: []tea.KeyPressMsg{{Code: tea.KeyEscape}}, want: []localtools.Answer{{Allow: false}}},
 		{
 			name:   "tab sends feedback with the refusal",
@@ -502,6 +503,7 @@ func TestTrustPanelKeys(t *testing.T) {
 		})
 	}
 }
+
 func BenchmarkNewFilePreviewFrame(b *testing.B) {
 	for _, n := range []int{2000, 50000, 500000} {
 		b.Run(fmt.Sprintf("%d lines", n), func(b *testing.B) {

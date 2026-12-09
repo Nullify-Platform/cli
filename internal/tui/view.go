@@ -521,14 +521,13 @@ func (m model) previewLines(prompt localtools.Prompt, inner int) []string {
 }
 
 func numberKeysHint(more int) string {
-	keys := "1"
-	switch {
-	case more == 2:
-		keys = "1 or 2"
-	case more > 2:
-		keys = fmt.Sprintf("1 to %d", more)
+	switch more {
+	case 1:
+		return "Up and down choose Yes or No · press 3 for the option below them"
+	case 2:
+		return "Up and down choose Yes or No · press 3 or 4 for an option below them"
 	}
-	return "Up and down choose Yes or No · press " + keys + " for an option above them"
+	return fmt.Sprintf("Up and down choose Yes or No · press 3 to %d for an option below them", more+2)
 }
 
 // typingHeldLines returns the note shown in a panel after it ignored a typed key, or nothing.

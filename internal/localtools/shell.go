@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -206,9 +205,9 @@ var secretEnvSuffixes = []string{
 }
 
 // secretEnv reports whether the environment variable likely holds a secret: its name, in upper case, ends with one
-// of secretEnvSuffixes or is one of them without the leading underscore (API_KEY, SECRET_KEY, DSN), or its value is
-// a URL that has a user name or password, such as postgres://user:pass@host/db. Commands send their output to
-// Nullify, so these never reach them.
+// of secretEnvSuffixes or is one of them without the leading underscore (API_KEY, SECRET_KEY, DSN), or its value
+// holds a URL with credentials (see urlHasCredentials). Commands send their output to Nullify, so these never reach
+// them.
 func secretEnv(name, value string) bool {
 	upper := strings.ToUpper(name)
 	for _, suffix := range secretEnvSuffixes {
@@ -216,55 +215,79 @@ func secretEnv(name, value string) bool {
 			return true
 		}
 	}
-	return urlHasUserInfo(value)
+	return urlHasCredentials(value)
 }
 
-func urlHasUserInfo(value string) bool {
-	if !strings.Contains(value, "://") {
+// urlHasCredentials reports whether value is a URL with a password, such as postgres://user:pass@host/db, or with a
+// user name that can be a token, such as https://ghp_x@github.com/. A user name alone in an ssh URL, such as
+// ssh://me@build, is not a secret.
+func urlHasCredentials(value string) bool {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(value), "://")
+	if !ok {
 		return false
 	}
-	u, err := url.Parse(strings.TrimSpace(value))
-	if err != nil {
-		_, rest, _ := strings.Cut(value, "://")
-		host, _, _ := strings.Cut(rest, "/")
-		return strings.Contains(host, "@")
+	authority, _, _ := strings.Cut(rest, "/")
+	userinfo, _, ok := strings.Cut(authority, "@")
+	if !ok {
+		return false
 	}
-	return u.User != nil
+	scheme = strings.ToLower(scheme)
+	ssh := scheme == "ssh" || strings.HasSuffix(scheme, "+ssh") || strings.HasPrefix(scheme, "ssh+")
+	return strings.Contains(userinfo, ":") || !ssh
 }
 
 // childEnv removes the Nullify token and other secrets (see secretEnv) and variables that make a shell run startup
-// files, and turns off pagers and prompts. It also sets the git option safe.bareRepository=explicit, so git does not use a bare repository that it
-// finds in the folder. Files in a bare repository can make git run commands, and the model can write those files.
-// The option is added after the options that GIT_CONFIG_COUNT already gives. When GIT_CONFIG_COUNT is not a valid
-// count, it is not changed, and git refuses to run.
+// files, and turns off pagers and prompts. It also sets the git option safe.bareRepository=explicit, so git does not
+// use a bare repository that it finds in the folder. Files in a bare repository can make git run commands, and the
+// model can write those files.
+//
+// Git options given by GIT_CONFIG_COUNT with GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n are kept as pairs: a pair whose
+// key or value holds a secret is removed whole, and the others are numbered again, because git refuses to run when
+// a pair is not complete. safe.bareRepository is added after them. When GIT_CONFIG_COUNT is not a valid count, the
+// git variables are not changed, and git refuses to run.
 func childEnv(environ []string) []string {
 	drop := map[string]bool{
 		"NULLIFY_TOKEN": true, "CDPATH": true, "BASH_ENV": true, "ENV": true, "PROMPT_COMMAND": true,
 		"GIT_PAGER": true, "PAGER": true, "GIT_TERMINAL_PROMPT": true, "TERM": true,
 	}
+	vars := map[string]string{}
+	for _, kv := range environ {
+		name, value, _ := strings.Cut(kv, "=")
+		vars[name] = value
+	}
+	gitCount, err := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
+	if _, set := vars["GIT_CONFIG_COUNT"]; !set {
+		gitCount, err = 0, nil
+	}
+	gitPairs := err == nil && gitCount >= 0
+
 	out := make([]string, 0, len(environ)+7)
-	gitCount := 0
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")
 		if drop[name] || secretEnv(name, value) {
 			continue
 		}
-		if name == "GIT_CONFIG_COUNT" {
-			n, err := strconv.Atoi(value)
-			if err != nil || n < 0 {
-				gitCount = -1
-			} else {
-				gitCount = n
-				continue
-			}
+		if gitPairs && (name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(name, "GIT_CONFIG_VALUE_")) {
+			continue
 		}
 		out = append(out, kv)
 	}
 	out = append(out, "GIT_PAGER=cat", "PAGER=cat", "GIT_TERMINAL_PROMPT=0", "TERM=dumb")
-	if gitCount >= 0 {
-		out = append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", gitCount+1),
-			fmt.Sprintf("GIT_CONFIG_KEY_%d=safe.bareRepository", gitCount),
-			fmt.Sprintf("GIT_CONFIG_VALUE_%d=explicit", gitCount))
+	if !gitPairs {
+		return out
 	}
-	return out
+
+	kept := 0
+	for i := range gitCount {
+		key, value := vars[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)], vars[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)]
+		if urlHasCredentials(key) || urlHasCredentials(value) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", kept, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", kept, value))
+		kept++
+	}
+	return append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", kept+1),
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=safe.bareRepository", kept),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=explicit", kept))
 }

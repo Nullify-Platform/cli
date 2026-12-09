@@ -156,7 +156,7 @@ func (m *model) selectSafe() {
 	case m.trust != nil:
 		m.trust.selected = m.trust.safe
 	case m.localPanel != nil:
-		m.localPanel.selected = len(m.localPanel.options) - 1
+		m.localPanel.selected = localNo
 	case m.serverPanel != nil:
 		m.serverPanel.selected = m.serverPanel.safe
 	}
@@ -186,7 +186,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 	case m.trust != nil:
 		return m, nil
 	case m.localPanel != nil:
-		m.localPanel.answer(m.localPanel.options[len(m.localPanel.options)-1].answer)
+		m.localPanel.answer(m.localPanel.options[localNo].answer)
 		m.localPanel = nil
 		return m, nil
 	case m.serverPanel != nil:
