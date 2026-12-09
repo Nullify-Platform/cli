@@ -1,0 +1,151 @@
+// Package localtools runs the tools that the Nullify chat calls on the user's computer: read, write, edit, glob,
+// grep and shell. Every call goes through the permissions engine.
+package localtools
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/nullify-platform/cli/internal/permissions"
+)
+
+// Call is one decoded chat.localToolCall frame.
+type Call struct {
+	ID    string
+	Name  string // bare client name, for example "read"
+	Input json.RawMessage
+}
+
+// Definition is one tool declaration sent in sendMessage.localTools.
+type Definition struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+// Env describes the machine the tools run on.
+type Env struct {
+	Root string // trusted root
+	Cwd  string
+	Home string
+	OS   string // runtime.GOOS
+	Arch string // runtime.GOARCH
+}
+
+// Definitions returns the tools to declare for env. shell is not declared on Windows.
+func Definitions(env Env) []Definition { return definitions(env) }
+
+// Asker asks the user to approve a call. The TUI implements it.
+type Asker interface {
+	Ask(ctx context.Context, p Prompt) (Answer, error)
+}
+
+// Prompt is what the TUI shows in an approval panel.
+type Prompt struct {
+	Preview  Preview
+	Decision permissions.Decision
+}
+
+// Answer is the user's reply to a Prompt.
+type Answer struct {
+	Allow      bool
+	Suggestion *permissions.Suggestion // nil: approve once
+	Feedback   string                  // text the user typed with "Tab to amend"; sent to the model on a refusal
+}
+
+// PreviewKind selects how the TUI draws a preview.
+type PreviewKind int
+
+const (
+	PreviewRead PreviewKind = iota
+	PreviewWrite
+	PreviewEdit
+	PreviewSearch
+	PreviewShell
+)
+
+// Preview is a display-safe description of a call. Every string is already sanitised.
+type Preview struct {
+	Kind        PreviewKind
+	Title       string // "Edit file", "Bash command", "Read file"
+	Subject     string // display path or full command
+	Description string // written by the model; the TUI labels it so
+	Diff        *Diff  // edit and write
+	Body        string // write to a new file, or plain text
+	Label       string // transcript line, for example "Update(main.go)" or "Bash(go test ./...)"
+}
+
+// DiffLineKind is the kind of one diff line.
+type DiffLineKind int
+
+const (
+	DiffContext DiffLineKind = iota
+	DiffAdd
+	DiffDel
+)
+
+// DiffLine is one line of a hunk.
+type DiffLine struct {
+	Kind DiffLineKind
+	Text string
+}
+
+// Hunk is one unified diff hunk.
+type Hunk struct {
+	FromLine int
+	ToLine   int
+	Lines    []DiffLine
+}
+
+// Diff is a structured unified diff.
+type Diff struct {
+	Path    string
+	Hunks   []Hunk
+	Added   int
+	Removed int
+	// Omitted is the number of diff lines left out after the first diffMaxLines.
+	Omitted int
+}
+
+// Outcome is the result kind posted to the server.
+type Outcome string
+
+const (
+	OutcomeOK     Outcome = "ok"
+	OutcomeError  Outcome = "error"
+	OutcomeDenied Outcome = "denied"
+)
+
+// Result is the result of one call.
+type Result struct {
+	Output  string // sent to the model, bounded
+	Outcome Outcome
+	Summary string // one line for the transcript
+	Ran     bool   // the tool ran on the user's computer; false when it was refused or invalid
+
+	notStarted bool // the tool was approved but could not start, so it did not run
+}
+
+// Executor validates and runs calls.
+type Executor struct {
+	impl *executorImpl
+}
+
+// NewExecutor returns an executor that decides with engine.
+func NewExecutor(engine *permissions.Engine, env Env) *Executor { return newExecutor(engine, env) }
+
+// BeginTurn starts a new chat turn: it clears the read ledger and the engine's per-turn state.
+func (x *Executor) BeginTurn(requestID string) { x.impl.beginTurn(requestID) }
+
+// Handle validates, decides, asks when needed and runs one call. The context deadline is the time left before the
+// server stops waiting; Handle refuses to start a tool with less than five seconds left. progress receives display
+// lines while a shell command runs; it may be nil.
+func (x *Executor) Handle(ctx context.Context, call Call, asker Asker, progress func(string)) Result {
+	return x.impl.handle(ctx, call, asker, progress)
+}
+
+// RunUserCommand runs a command that the user typed after "!". It needs no approval, because the user typed it,
+// and it does not run in an untrusted folder.
+func (x *Executor) RunUserCommand(ctx context.Context, command string) Result {
+	return x.impl.runUserCommand(ctx, command)
+}

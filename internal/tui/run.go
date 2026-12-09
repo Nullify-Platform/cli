@@ -1,0 +1,190 @@
+// Package tui is the interactive Nullify chat in the terminal: an inline screen with the transcript in the
+// terminal's own scrollback, an input box, approval panels and slash commands.
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/localtools"
+	"github.com/nullify-platform/cli/internal/permissions"
+)
+
+// ChatSession is the live chat connection that the TUI uses. *chat.Session implements it.
+type ChatSession interface {
+	Events() <-chan chat.Event
+	ChatID() string
+	SendMessage(ctx context.Context, m chat.Message) error
+	CancelTurn(ctx context.Context, requestID string) error
+	Approve(ctx context.Context, actionID string) error
+	Deny(ctx context.Context, actionID string) error
+	// Reconnect drops the connection and connects again. It must not block.
+	Reconnect()
+	// ClockOffset returns how far the server clock is ahead of the local clock.
+	ClockOffset() time.Duration
+	Close()
+}
+
+// ChatAPI is the REST part of the chat that the TUI uses. *chat.REST implements it.
+type ChatAPI interface {
+	EnsureGeneral(ctx context.Context) (chat.General, error)
+	SubmitResult(ctx context.Context, chatID, callID string, result chat.LocalToolResult) error
+	ListSessions(ctx context.Context, limit int, nextToken string) ([]chat.SessionSummary, string, error)
+	History(ctx context.Context, chatID string, pageSize int) ([]chat.HistoryMessage, error)
+	PendingActions(ctx context.Context, chatID string) ([]chat.ChatAction, error)
+}
+
+// ToolRunner runs local tool calls. *localtools.Executor implements it.
+type ToolRunner interface {
+	BeginTurn(requestID string)
+	Handle(ctx context.Context, call localtools.Call, asker localtools.Asker, progress func(string)) localtools.Result
+	RunUserCommand(ctx context.Context, command string) localtools.Result
+}
+
+// ModeEngine is the permission engine state that the TUI shows and changes. *permissions.Engine implements it.
+type ModeEngine interface {
+	Mode() permissions.Mode
+	SetMode(m permissions.Mode)
+	Rules() []permissions.RuleEntry
+}
+
+// LocalTools is the local tool setup of a session.
+type LocalTools struct {
+	// Runner and Engine are nil when local tools are off.
+	Runner ToolRunner
+	Engine ModeEngine
+	// Declarations are the tools that each message declares.
+	Declarations []chat.LocalToolDeclaration
+	// OffReason says why local tools are off. It is empty when they are on or when Trust asks first.
+	OffReason string
+	// TrustRoot is set when the user must trust the folder before local tools turn on.
+	TrustRoot string
+	// Trust records the user's trust in TrustRoot.
+	Trust func() error
+}
+
+// Options configures Run.
+type Options struct {
+	Session ChatSession
+	// Reopen opens a session on another chat, for /clear and /resume.
+	Reopen func(ctx context.Context, chatID string) (ChatSession, error)
+	API    ChatAPI
+	Local  LocalTools
+	// Org and Host describe where the chat runs, for the header and /status.
+	Org      string
+	TenantID string
+	Host     string
+	Version  string
+	Cwd      string
+	Repo     chat.Repo
+	OS       string
+	Arch     string
+	LogPath  string
+	// Prompt is sent as the first message when it is not empty.
+	Prompt string
+	Color  bool
+	Now    func() time.Time
+	// Input and Output are the terminal. Nil means the process's standard input and output.
+	Input  io.Reader
+	Output io.Writer
+}
+
+// Run runs the chat until the user exits. It closes the session.
+func Run(ctx context.Context, opts Options) error {
+	shared := &backgroundWork{}
+	m := newModel(ctx, opts, shared)
+
+	programOpts := []tea.ProgramOption{tea.WithContext(ctx)}
+	if !opts.Color {
+		programOpts = append(programOpts, tea.WithColorProfile(colorprofile.Ascii))
+	}
+	if opts.Input != nil {
+		programOpts = append(programOpts, tea.WithInput(opts.Input))
+	}
+	if opts.Output != nil {
+		programOpts = append(programOpts, tea.WithOutput(opts.Output))
+	}
+	program := tea.NewProgram(m, programOpts...)
+	shared.setSend(program.Send)
+
+	final, err := program.Run()
+	if fm, ok := final.(model); ok {
+		fm.shutdown()
+	}
+	shared.wait(5 * time.Second)
+
+	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("run chat: %w", err)
+	}
+	return nil
+}
+
+// backgroundWork holds what goroutines outside the bubbletea loop share with the model: the program's Send function and
+// the running background work.
+type backgroundWork struct {
+	mu     sync.Mutex
+	send   func(tea.Msg)
+	closed bool
+	work   sync.WaitGroup
+}
+
+func (r *backgroundWork) setSend(send func(tea.Msg)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.send = send
+}
+
+func (r *backgroundWork) post(msg tea.Msg) {
+	r.mu.Lock()
+	send, closed := r.send, r.closed
+	r.mu.Unlock()
+	if send != nil && !closed {
+		send(msg)
+	}
+}
+
+// track returns fn as a tea.Cmd that shutdown waits for. After shutdown starts, the command does nothing.
+func (r *backgroundWork) track(fn func() tea.Msg) tea.Cmd {
+	return func() tea.Msg {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return nil
+		}
+		r.work.Add(1)
+		r.mu.Unlock()
+
+		defer r.work.Done()
+		return fn()
+	}
+}
+
+// wait stops new background work and waits up to limit for the running work.
+func (r *backgroundWork) wait(limit time.Duration) {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		r.work.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}

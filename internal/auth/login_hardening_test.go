@@ -33,6 +33,7 @@ func TestCheckAuthURL(t *testing.T) {
 		{name: "self-hosted install under its API path", authURL: "https://nullify.example.com/api/auth/cli/start?session_id=s1", authHost: "nullify.example.com/api"},
 		{name: "self-hosted install on a port", authURL: "https://nullify.example.com:8443/api/auth/cli/start", authHost: "nullify.example.com:8443/api"},
 		{name: "self-hosted install on its api host", authURL: "https://api.nullify.example.com/auth/cli/start", authHost: "api.nullify.example.com/"},
+		{name: "self-hosted sign-in outside the API path", authURL: "https://nullify.example.com/auth/cli/start", authHost: "nullify.example.com/api", wantErr: true},
 		{name: "self-hosted install on another port", authURL: "https://nullify.example.com:9443/api/auth/cli/start", authHost: "nullify.example.com:8443/api", wantErr: true},
 		{name: "self-hosted install on another host", authURL: "https://evil.example.com/api/auth/cli/start", authHost: "nullify.example.com/api", wantErr: true},
 		{name: "self-hosted install over http", authURL: "http://nullify.example.com/api/auth/cli/start", authHost: "nullify.example.com/api", wantErr: true},

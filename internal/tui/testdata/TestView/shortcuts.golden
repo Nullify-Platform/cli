@@ -1,0 +1,10 @@
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ [37m[m[7;37mT[mry "which campaigns are behind schedule?"                                            
+──────────────────────────────────────────────────────────────────────────────────────────
+  /              commands                          \ enter        new line
+  @              point at a file                   ↑ ↓            earlier messages
+  !              run a command yourself            ctrl+o         show full details
+  shift+tab      switch mode                       ctrl+l         redraw the screen
+  esc            stop the reply                    ctrl+r         reconnect
+  esc esc        clear the input                   ctrl+c ctrl+c  exit
+  ? for shortcuts                                                       ● connected · acme

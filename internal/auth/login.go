@@ -223,8 +223,7 @@ func checkAuthURL(raw, authHost string) error {
 	if err != nil {
 		return fmt.Errorf("the server returned an invalid sign-in URL: %w", err)
 	}
-	sameOrigin := strings.TrimSuffix(strings.ToLower(u.Host), ":443") == instance.Authority(authHost)
-	if u.Scheme != "https" || u.User != nil || !sameOrigin {
+	if !instance.IsAPIOrigin(authHost, u) {
 		return fmt.Errorf("the server returned a sign-in URL that is not on %s: %q", apiHost(authHost), raw)
 	}
 	return nil

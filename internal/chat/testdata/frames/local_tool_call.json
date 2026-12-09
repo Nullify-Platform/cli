@@ -1,0 +1,1 @@
+{"v":1,"type":"chat.localToolCall","topic":"chat#01JCHAT","id":"transient-01JX4","data":{"requestId":"01JREQ","status":"In Progress","message":"","callId":"01JCALL","toolName":"read","input":{"path":"main.go"},"deadline":"2026-12-06T10:10:00Z"}}

@@ -38,6 +38,7 @@ Scan, triage, fix, and track security vulnerabilities across your entire stack �
 
 ## Features
 
+- **Interactive chat** — Run `nullify` to work on the code in this folder with Nullify and ask about your organisation's security
 - **Unified findings** — Query vulnerabilities across all scanner types (SAST, SCA, secrets, DAST, CSPM) in a single command
 - **AI-powered remediation** — Generate fix patches and open PRs automatically
 - **CI/CD quality gates** — Block deployments when critical findings are present
@@ -105,6 +106,30 @@ nullify status
 nullify findings
 
 ```
+
+## Interactive chat
+
+Run `nullify` with no arguments in a terminal, or `nullify chat`, to open a chat with Nullify.
+
+```bash
+nullify                                         # open the chat
+nullify chat "what are my critical findings in this repo?"
+nullify chat --resume <chat-id>                 # continue an earlier chat
+nullify -p "summarise the open pentest findings" -o json   # one answer, for scripts
+git diff | nullify -p -                         # read the prompt from standard input
+```
+
+**Work on this repository.** The first time you chat in a folder, Nullify asks whether you trust it. In a trusted folder, Nullify can read and search files, edit files and run commands such as your tests. It asks before it changes a file or runs a command. Each question shows the change or the command, and you can allow it once, allow it for the session or the folder, refuse it, or press Tab to say what to do instead. Reading files that often hold secrets, such as `.env`, asks first.
+
+**Ask about your organisation.** Nullify knows your findings and their triage, pentests, campaigns, fixes and pull requests, and your security posture. Actions on Nullify's side, such as opening a ticket, wait for your approval.
+
+**Modes.** Press shift+tab to switch between asking before edits and commands, accepting edits, and plan mode, where Nullify only reads. `--permission-mode default|acceptEdits|plan` sets the starting mode; without it, `defaultMode` in your settings applies.
+
+**Rules.** `~/.nullify/settings.json` holds rules that allow, ask about or deny actions, such as `Bash(go test *)` or `Read(./secrets/**)`. A project's `.nullify/settings.json` can add deny and ask rules. `/permissions` lists the rules in force.
+
+**Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
+
+**Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`.
 
 ## Authentication
 
@@ -212,6 +237,7 @@ nullify auth switch
 
 | Command | Description |
 |---------|-------------|
+| `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
 | `nullify init` | Interactive setup wizard (instance, auth, MCP config) |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
