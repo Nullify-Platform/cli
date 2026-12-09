@@ -53,6 +53,9 @@ var (
 	// ErrNoReply reports that a reply ran for longer than TurnLimit in print mode.
 	ErrNoReply = errors.New("no reply from Nullify after 16 minutes, so the reply was stopped; ask again to continue")
 
+	// ErrInvalidChatID reports a chat id that is not 1 to 128 letters, digits, hyphens and underscores.
+	ErrInvalidChatID = errors.New("the chat id must be 1 to 128 letters, digits, hyphens and underscores")
+
 	// ErrUnexpectedResponse reports a server response that the CLI cannot read.
 	ErrUnexpectedResponse = errors.New("unexpected response from the Nullify server")
 

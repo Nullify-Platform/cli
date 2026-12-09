@@ -31,6 +31,25 @@ type REST struct {
 	Retries int
 }
 
+// maxChatIDLen is the longest chat id that CheckChatID accepts.
+const maxChatIDLen = 128
+
+// CheckChatID returns ErrInvalidChatID unless id is 1 to 128 ASCII letters, digits, hyphens and underscores, the
+// characters of a chat id. The id goes into URL paths, so "." and "..", slashes and other characters are refused.
+func CheckChatID(id string) error {
+	if id == "" || len(id) > maxChatIDLen {
+		return ErrInvalidChatID
+	}
+	for _, c := range []byte(id) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return ErrInvalidChatID
+		}
+	}
+	return nil
+}
+
 // General is the user's general chat.
 type General struct {
 	ChatID string
@@ -47,8 +66,8 @@ func (r *REST) EnsureGeneral(ctx context.Context) (General, error) {
 	if err := r.do(ctx, http.MethodPut, r.url("/manager/chat/general", nil), nil, &out); err != nil {
 		return General{}, fmt.Errorf("open your Nullify chat: %w", err)
 	}
-	if out.ChatID == "" {
-		return General{}, fmt.Errorf("open your Nullify chat: %w: no chat id", ErrUnexpectedResponse)
+	if err := CheckChatID(out.ChatID); err != nil {
+		return General{}, fmt.Errorf("open your Nullify chat: %w: %w", ErrUnexpectedResponse, err)
 	}
 	return General{ChatID: out.ChatID, LocalTools: out.LocalTools}, nil
 }
@@ -63,6 +82,9 @@ type LocalToolResult struct {
 // SubmitResult posts the result of a local tool call. It retries after a network error or a server error. It returns
 // ErrCallNotAwaited for HTTP 404 and ErrCallAnswered for HTTP 409.
 func (r *REST) SubmitResult(ctx context.Context, chatID, callID string, result LocalToolResult) error {
+	if err := CheckChatID(chatID); err != nil {
+		return fmt.Errorf("%w: %w", ErrResultNotSent, err)
+	}
 	body, err := json.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("encode result: %w", err)
@@ -132,6 +154,9 @@ type HistoryMessage struct {
 
 // History returns the last messages of a chat, oldest first.
 func (r *REST) History(ctx context.Context, chatID string, pageSize int) ([]HistoryMessage, error) {
+	if err := CheckChatID(chatID); err != nil {
+		return nil, fmt.Errorf("read chat history: %w", err)
+	}
 	query := url.Values{"pageSize": {strconv.Itoa(pageSize)}}
 
 	var out struct {
@@ -156,6 +181,9 @@ type ChatAction struct {
 
 // PendingActions returns the server actions of a chat that wait for approval.
 func (r *REST) PendingActions(ctx context.Context, chatID string) ([]ChatAction, error) {
+	if err := CheckChatID(chatID); err != nil {
+		return nil, fmt.Errorf("list approvals: %w", err)
+	}
 	var out struct {
 		Actions []ChatAction `json:"actions"`
 	}

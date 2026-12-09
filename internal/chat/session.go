@@ -72,6 +72,9 @@ type Config struct {
 	// MaxSocketAge is the age after which SendMessage opens a new connection first. The server closes connections
 	// after two hours.
 	MaxSocketAge time.Duration
+	// DialTimeout is the longest wait for one websocket handshake. A server that accepts the connection but never
+	// answers the upgrade would otherwise hang the dial.
+	DialTimeout time.Duration
 	// AckTimeout is the longest wait for the subscription acknowledgement.
 	AckTimeout time.Duration
 	// BackoffBase and BackoffCap bound the full-jitter reconnect backoff.
@@ -90,6 +93,7 @@ func DefaultConfig() Config {
 		HTTPClient:   &http.Client{},
 		PingInterval: 20 * time.Second,
 		MaxSocketAge: time.Hour + 45*time.Minute,
+		DialTimeout:  30 * time.Second,
 		AckTimeout:   30 * time.Second,
 		BackoffBase:  time.Second,
 		BackoffCap:   30 * time.Second,
@@ -556,7 +560,9 @@ func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, 
 		header.Set("User-Agent", s.cfg.UserAgent)
 	}
 
-	conn, resp, err := websocket.Dial(ctx, s.cfg.URL, &websocket.DialOptions{
+	dialCtx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
+	defer cancel()
+	conn, resp, err := websocket.Dial(dialCtx, s.cfg.URL, &websocket.DialOptions{
 		HTTPClient:      s.cfg.HTTPClient,
 		HTTPHeader:      header,
 		CompressionMode: websocket.CompressionDisabled,

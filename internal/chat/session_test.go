@@ -200,6 +200,35 @@ func TestOpenHandshake(t *testing.T) {
 	}
 }
 
+func TestOpenStopsAHandshakeThatNeverAnswers(t *testing.T) {
+	tests := []struct {
+		name        string
+		dialTimeout time.Duration
+	}{
+		{name: "the first dial", dialTimeout: 100 * time.Millisecond},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+			t.Cleanup(srv.Close)
+			cfg := DefaultConfig()
+			cfg.URL = "ws" + strings.TrimPrefix(srv.URL, "http") + "/broadcast?tenantId=GitHub-42"
+			cfg.Tokens = testTokens
+			cfg.DialTimeout = tt.dialTimeout
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			started := time.Now()
+
+			sess, err := Open(ctx, cfg)
+			t.Cleanup(func() { closeIfOpen(sess) })
+
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Less(t, time.Since(started), 5*time.Second)
+		})
+	}
+}
+
 func closeIfOpen(sess *Session) {
 	if sess != nil {
 		sess.Close()

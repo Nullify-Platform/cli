@@ -365,6 +365,7 @@ func TestEnsureGeneral(t *testing.T) {
 		{name: "server runs local tools", body: `{"chatId":"01JCHAT","localTools":true}`, want: General{ChatID: "01JCHAT", LocalTools: true}},
 		{name: "older server", body: `{"chatId":"01JCHAT"}`, want: General{ChatID: "01JCHAT"}},
 		{name: "no chat id", body: `{}`, wantErr: ErrUnexpectedResponse},
+		{name: "a chat id that leaves its path", body: `{"chatId":".."}`, wantErr: ErrInvalidChatID},
 	}
 
 	for _, tt := range tests {
@@ -381,6 +382,47 @@ func TestEnsureGeneral(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestChatIDsAreCheckedBeforeTheyGoIntoAPath(t *testing.T) {
+	tests := []struct {
+		name    string
+		chatID  string
+		wantErr error
+	}{
+		{name: "a ulid", chatID: "01JCHAT6V0Z9W8Y7X6Q5R4P3N2"},
+		{name: "a uuid", chatID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301"},
+		{name: "an underscore", chatID: "chat_1"},
+		{name: "empty", chatID: "", wantErr: ErrInvalidChatID},
+		{name: "dot", chatID: ".", wantErr: ErrInvalidChatID},
+		{name: "dot dot", chatID: "..", wantErr: ErrInvalidChatID},
+		{name: "a slash", chatID: "a/b", wantErr: ErrInvalidChatID},
+		{name: "a backslash", chatID: `a\b`, wantErr: ErrInvalidChatID},
+		{name: "a percent sign", chatID: "%2e%2e", wantErr: ErrInvalidChatID},
+		{name: "longer than 128 characters", chatID: strings.Repeat("a", 129), wantErr: ErrInvalidChatID},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.URL.Path)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+			rest := &REST{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+			_, historyErr := rest.History(context.Background(), tt.chatID, 20)
+			_, actionsErr := rest.PendingActions(context.Background(), tt.chatID)
+			submitErr := rest.SubmitResult(context.Background(), tt.chatID, "c1", LocalToolResult{RequestID: "r1", Outcome: OutcomeOK})
+
+			require.ErrorIs(t, CheckChatID(tt.chatID), tt.wantErr)
+			require.ErrorIs(t, historyErr, tt.wantErr)
+			require.ErrorIs(t, actionsErr, tt.wantErr)
+			require.ErrorIs(t, submitErr, tt.wantErr)
+			require.Equal(t, len(requests) == 0, tt.wantErr != nil)
 		})
 	}
 }
