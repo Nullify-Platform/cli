@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/permissions"
 )
 
 func TestReadPrintPrompt(t *testing.T) {
@@ -93,6 +96,114 @@ func TestRootWithoutATerminal(t *testing.T) {
 
 			err := runRoot(cmd, nil)
 
+			require.Equal(t, tt.wantCode, ExitCodeForError(err))
+		})
+	}
+}
+
+func TestRootOpensChat(t *testing.T) {
+	tests := []struct {
+		name     string
+		terminal bool
+		ci       string
+		want     bool
+	}{
+		{name: "a terminal outside CI", terminal: true, want: true},
+		{name: "a terminal that a CI runner gives the job", terminal: true, ci: "true"},
+		{name: "a terminal in a CI job that sets CI to 1", terminal: true, ci: "1"},
+		{name: "no terminal", ci: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, rootOpensChat(tt.terminal, tt.ci))
+		})
+	}
+}
+
+func TestPermissionModeFlag(t *testing.T) {
+	acceptEdits := `{"permissions":{"defaultMode":"acceptEdits"}}`
+	tests := []struct {
+		name     string
+		args     []string
+		settings string
+		wantMode permissions.Mode
+		wantErr  int
+	}{
+		{name: "without the flag the settings choose the mode", settings: acceptEdits, wantMode: permissions.ModeAcceptEdits},
+		{name: "the flag beats the settings", args: []string{"--permission-mode", "plan"}, settings: acceptEdits, wantMode: permissions.ModePlan},
+		{name: "default from the flag beats the settings", args: []string{"--permission-mode", "default"}, settings: acceptEdits,
+			wantMode: permissions.ModeDefault},
+		{name: "without the flag or a setting the mode is default", settings: `{}`, wantMode: permissions.ModeDefault},
+		{name: "an unknown mode is a usage error", args: []string{"--permission-mode", "bypassPermissions"}, settings: `{}`,
+			wantMode: permissions.ModeDefault, wantErr: ExitUsageError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("NULLIFY_TOKEN", "")
+			t.Setenv("GITHUB_ACTIONS", "")
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "settings.json"), []byte(tt.settings), 0o600))
+			cmd := &cobra.Command{Use: "nullify"}
+			opts := chatOptions{}
+			bindChatFlags(cmd.Flags(), &opts)
+			require.NoError(t, cmd.Flags().Parse(tt.args))
+
+			mode, err := chatMode(opts.permissionMode)
+			local := prepareLocalTools(context.Background(), chat.General{LocalTools: true}, cwd, mode, true)
+
+			require.Equal(t, tt.wantErr, ExitCodeForError(err))
+			require.Equal(t, tt.wantMode, local.mode())
+		})
+	}
+}
+
+func TestLocalToolsOffReasonIsSafeToPrint(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		want     string
+	}{
+		{name: "a rule with a terminal escape that does not compile",
+			settings: `{"permissions":{"allow":["Bash(x \u001b]52;c;aGk=\u0007 ; y)"]}}`,
+			want:     "your permission settings could not be read: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("NULLIFY_TOKEN", "")
+			t.Setenv("GITHUB_ACTIONS", "")
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "settings.json"), []byte(tt.settings), 0o600))
+
+			local := prepareLocalTools(context.Background(), chat.General{LocalTools: true}, cwd, "", true)
+
+			require.True(t, strings.HasPrefix(local.offReason, tt.want), local.offReason)
+			require.Equal(t, chat.SafeLine(local.offReason), local.offReason)
+			require.NotContains(t, local.offReason, "\x1b")
+		})
+	}
+}
+
+func TestResumeChatID(t *testing.T) {
+	general := chat.General{ChatID: "01JGENERAL"}
+	tests := []struct {
+		name     string
+		resume   string
+		want     string
+		wantCode int
+	}{
+		{name: "no flag opens the general chat", want: "01JGENERAL"},
+		{name: "a chat id", resume: "01JCHAT", want: "01JCHAT"},
+		{name: "a path is refused", resume: "../general", wantCode: ExitUsageError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := resumeChatID(general, tt.resume)
+
+			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.wantCode, ExitCodeForError(err))
 		})
 	}

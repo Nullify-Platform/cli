@@ -123,7 +123,7 @@ git diff | nullify -p -                         # read the prompt from standard 
 
 **Ask about your organisation.** Nullify knows your findings and their triage, pentests, campaigns, fixes and pull requests, and your security posture. Actions on Nullify's side, such as opening a ticket, wait for your approval.
 
-**Modes.** Press shift+tab to switch between asking before edits and commands, accepting edits, and plan mode, where Nullify only reads. `--permission-mode default|acceptEdits|plan` sets the starting mode.
+**Modes.** Press shift+tab to switch between asking before edits and commands, accepting edits, and plan mode, where Nullify only reads. `--permission-mode default|acceptEdits|plan` sets the starting mode; without it, `defaultMode` in your settings applies.
 
 **Rules.** `~/.nullify/settings.json` holds rules that allow, ask about or deny actions, such as `Bash(go test *)` or `Read(./secrets/**)`. A project's `.nullify/settings.json` can add deny and ask rules. `/permissions` lists the rules in force.
 

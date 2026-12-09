@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -80,22 +81,61 @@ func init() {
 func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
 	fs.StringVarP(&opts.print, "print", "p", "", "Print one answer to this prompt and exit, for scripts ('-' reads the prompt from standard input)")
 	fs.StringVar(&opts.resume, "resume", "", "Continue the chat with this id")
-	fs.StringVar(&opts.permissionMode, "permission-mode", string(permissions.ModeDefault), "Permission mode for local tools: default, acceptEdits or plan")
+	fs.StringVar(&opts.permissionMode, "permission-mode", "", "Permission mode for local tools: default, acceptEdits or plan (default: defaultMode in your settings, else default)")
 }
 
-// runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise. A chat flag
-// without a terminal is a usage error, because the chat cannot open.
+// runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise. A CI job counts
+// as no terminal, because a CI runner can give the job a terminal that nobody reads. A chat flag without a terminal
+// is a usage error, because the chat cannot open.
 func runRoot(cmd *cobra.Command, _ []string) error {
 	if cmd.Flags().Changed("print") {
 		return runChatPrint(cmd, chatFlags)
 	}
-	if !chatTerminal() && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("permission-mode")) {
+	interactive := rootOpensChat(chatTerminal(), os.Getenv("CI"))
+	if !interactive && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("permission-mode")) {
 		return usageError("the chat needs a terminal; use 'nullify -p \"<prompt>\"' with --resume or --permission-mode in scripts")
 	}
-	if !chatTerminal() {
+	if !interactive {
 		return cmd.Help()
 	}
 	return runChatTUI(cmd, "", chatFlags)
+}
+
+// rootOpensChat reports whether nullify with no arguments opens the chat: in a terminal, and not in a CI job, where ci
+// is the CI environment variable.
+func rootOpensChat(terminal bool, ci string) bool {
+	return terminal && ci == ""
+}
+
+// chatMode returns the mode that the --permission-mode flag sets. It is empty when the flag is not set, so the
+// defaultMode of the settings applies.
+func chatMode(flag string) (permissions.Mode, error) {
+	if flag == "" {
+		return "", nil
+	}
+	mode, err := permissions.ParseMode(flag)
+	if err != nil {
+		return "", usageError("invalid --permission-mode %q: use default, acceptEdits or plan", flag)
+	}
+	return mode, nil
+}
+
+// resumeChatID returns the chat to open: the --resume flag, or the general chat.
+func resumeChatID(general chat.General, resume string) (string, error) {
+	if resume == "" {
+		return general.ChatID, nil
+	}
+	if err := chat.CheckChatID(resume); err != nil {
+		return "", usageError("invalid --resume: %w", err)
+	}
+	return resume, nil
+}
+
+// withStopSignals returns a context that ends when the process gets an interrupt, SIGTERM or SIGHUP. SIGHUP comes
+// when the terminal closes. Commands run in their own session and do not get these signals, so the chat must stop
+// them when its context ends.
+func withStopSignals(ctx context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 func chatTerminal() bool {
@@ -194,6 +234,14 @@ type localSetup struct {
 	trust        func() error
 }
 
+// mode returns the permission mode of the local tools.
+func (l localSetup) mode() permissions.Mode {
+	if l.engine == nil {
+		return permissions.ModeDefault
+	}
+	return l.engine.Mode()
+}
+
 // prepareLocalTools decides whether the chat offers local tools. Any reason to turn them off leaves the chat
 // working without them and says why.
 func prepareLocalTools(ctx context.Context, general chat.General, cwd string, mode permissions.Mode, interactive bool) localSetup {
@@ -206,19 +254,19 @@ func prepareLocalTools(ctx context.Context, general chat.General, cwd string, mo
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return localSetup{offReason: "your home folder is unknown: " + err.Error()}
+		return localSetup{offReason: "your home folder is unknown: " + chat.SafeLine(err.Error())}
 	}
 	status, err := permissions.CheckTrust(home, cwd)
 	if err != nil {
-		return localSetup{offReason: "could not read folder trust: " + err.Error()}
+		return localSetup{offReason: "could not read folder trust: " + chat.SafeLine(err.Error())}
 	}
 	if status.Refused != "" {
-		return localSetup{offReason: status.Refused}
+		return localSetup{offReason: chat.SafeLine(status.Refused)}
 	}
 
 	engine, err := permissions.Load(ctx, permissions.Options{Root: status.Root, Cwd: cwd, Home: home, GOOS: runtime.GOOS, Mode: mode})
 	if err != nil {
-		return localSetup{offReason: "your permission settings could not be read: " + err.Error()}
+		return localSetup{offReason: "your permission settings could not be read: " + chat.SafeLine(err.Error())}
 	}
 	env := localtools.Env{Root: status.Root, Cwd: cwd, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH}
 
@@ -246,12 +294,13 @@ func chatLogPath() (string, error) {
 }
 
 func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
-	mode, err := permissions.ParseMode(opts.permissionMode)
+	mode, err := chatMode(opts.permissionMode)
 	if err != nil {
-		return usageError("invalid --permission-mode %q: use default, acceptEdits or plan", opts.permissionMode)
+		return err
 	}
 
-	ctx := cmd.Context()
+	ctx, stop := withStopSignals(cmd.Context())
+	defer stop()
 	logPath, err := chatLogPath()
 	if err != nil {
 		return fmt.Errorf("find the log folder: %w", err)
@@ -275,9 +324,9 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	}
 	local := prepareLocalTools(ctx, setup.general, cwd, mode, true)
 
-	chatID := setup.general.ChatID
-	if opts.resume != "" {
-		chatID = opts.resume
+	chatID, err := resumeChatID(setup.general, opts.resume)
+	if err != nil {
+		return err
 	}
 	session, err := chat.Open(ctx, setup.sessionConfig(chatID))
 	if err != nil {
@@ -357,16 +406,16 @@ func (printAsker) Ask(context.Context, localtools.Prompt) (localtools.Answer, er
 }
 
 func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
-	mode, err := permissions.ParseMode(opts.permissionMode)
+	mode, err := chatMode(opts.permissionMode)
 	if err != nil {
-		return usageError("invalid --permission-mode %q: use default, acceptEdits or plan", opts.permissionMode)
+		return err
 	}
 	prompt, err := readPrintPrompt(opts.print, cmd.InOrStdin())
 	if err != nil {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	ctx, stop := withStopSignals(cmd.Context())
 	defer stop()
 
 	setup, err := prepareChat(ctx)
@@ -379,9 +428,9 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	}
 	local := prepareLocalTools(ctx, setup.general, cwd, mode, false)
 
-	chatID := setup.general.ChatID
-	if opts.resume != "" {
-		chatID = opts.resume
+	chatID, err := resumeChatID(setup.general, opts.resume)
+	if err != nil {
+		return err
 	}
 	session, err := chat.Open(ctx, setup.sessionConfig(chatID))
 	if err != nil {
@@ -401,7 +450,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 			Text:       prompt,
 			LocalTools: local.declarations,
 			ExtraSystemPrompt: chat.ExtraSystemPrompt(chat.PromptContext{
-				Cwd: cwd, Repo: chat.ReadRepo(cwd), OS: runtime.GOOS, Mode: string(mode), LocalTools: local.executor != nil,
+				Cwd: cwd, Repo: chat.ReadRepo(cwd), OS: runtime.GOOS, Mode: string(local.mode()), LocalTools: local.executor != nil,
 			}),
 		},
 		Progress:   progress,
@@ -420,7 +469,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		turn.Message.LocalTools = nil
 	}
 	if local.offReason != "" {
-		progress("Local tools are off: " + local.offReason + ".")
+		progress("Local tools are off: " + chat.SafeLine(local.offReason) + ".")
 	}
 
 	result, runErr := chat.RunTurn(ctx, session, setup.rest, turn)
