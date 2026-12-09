@@ -416,24 +416,53 @@ func (e *engineImpl) specAllows(spec string, words, dirs []string) bool {
 
 // pathCandidates returns the parts of a word that may name a path: the word and the value after each "=", with the
 // option names removed. For a short option word with no "=", such as -o.envrc or -uoAGENTS.md, each text after the
-// first option letter can be an attached value, so each is a candidate. A candidate that starts with "@", as in curl
-// -d @file, also counts without the "@", and a file:// URL also counts as its path. ok is false for an option word
-// that holds a path in a form that cannot be split, such as -o/tmp/x.
+// first option letter can be an attached value, so each is a candidate. Each candidate also counts in the forms
+// that programs such as curl read as a file name: without a first "@" or "<" (curl -d @file, curl -F f=<file), the
+// text after the first "@" (curl --data-urlencode name@file), the text before the first ";" (curl -F
+// "f=@file;type=text/plain"), and the path of a file:// URL. ok is false for an option word that holds a path in a
+// form that cannot be split, such as -o/tmp/x.
 func pathCandidates(w string) ([]string, bool) {
 	candidates, ok := splitPathCandidates(w)
-	for _, c := range candidates {
-		if v, found := strings.CutPrefix(c, "@"); found {
-			candidates = append(candidates, v)
+	var out []string
+	seen := map[string]bool{}
+	add := func(c string) {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
 		}
 	}
 	for _, c := range candidates {
-		candidates = append(candidates, fileURLPaths(c)...)
+		for _, v := range fileNameForms(c) {
+			add(v)
+			for _, p := range fileURLPaths(v) {
+				add(p)
+			}
+		}
 	}
-	return candidates, ok
+	return out, ok
+}
+
+// fileNameForms returns c and the forms of c that can name a file for a program such as curl.
+func fileNameForms(c string) []string {
+	forms := []string{c}
+	if v, found := strings.CutPrefix(c, "@"); found {
+		forms = append(forms, v)
+	} else if v, found := strings.CutPrefix(c, "<"); found {
+		forms = append(forms, v)
+	} else if i := strings.Index(c, "@"); i > 0 {
+		forms = append(forms, c[i+1:])
+	}
+	for _, f := range forms {
+		if before, _, found := strings.Cut(f, ";"); found {
+			forms = append(forms, before)
+		}
+	}
+	return forms
 }
 
 // fileURLPaths returns the path that a file:// URL names, as written and with percent escapes decoded, or nil for
-// text that is not a file:// URL. The host part, such as localhost, is not part of the path.
+// text that is not a file:// URL. The host part, such as localhost, and a query or fragment are not part of the
+// path.
 func fileURLPaths(c string) []string {
 	const scheme = "file://"
 	if len(c) < len(scheme) || !strings.EqualFold(c[:len(scheme)], scheme) {
@@ -442,6 +471,9 @@ func fileURLPaths(c string) []string {
 	_, p, found := strings.Cut(c[len(scheme):], "/")
 	if !found {
 		return nil
+	}
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
 	}
 	p = "/" + p
 	out := []string{p}
