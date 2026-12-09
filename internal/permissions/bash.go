@@ -23,19 +23,23 @@ const maxInnerScriptDepth = 3
 type shellCall struct {
 	words  []string // unquoted values; the source text for a word that is not literal
 	simple bool     // every word is a plain literal and the call has no assignments
+	// cdsBefore is the number of cd and pushd calls of the program that all ran, with success, before this call: the
+	// first cdsBefore entries of cdTargets. It is 0 when the call can run in the starting folder.
+	cdsBefore int
 }
 
 // shellAnalysis is what the engine needs to know about a shell program.
 type shellAnalysis struct {
 	parsed    bool
-	simple    bool           // the whole program is only literal commands joined by &&, || or |
-	segments  []shellCall    // the commands that must each be allowed
-	calls     []shellCall    // every command anywhere, inner sh -c scripts included, for deny and ask rules
-	lines     [][]string     // the raw words of each line when the program does not parse
-	pathArgs  []string       // literal words and redirect targets that may name a path
-	ruleArgs  []string       // pathArgs without the words that pathWords removes, for Read and Edit deny rules
-	patterns  []*syntax.Word // words with an unquoted glob, brace or tilde, which the shell expands to paths
-	cdTargets []*syntax.Word // the folders of each cd or pushd in order; nil is the home folder
+	simple    bool                     // the whole program is only literal commands joined by &&, || or |
+	segments  []shellCall              // the commands that must each be allowed
+	calls     []shellCall              // every command anywhere, inner sh -c scripts included, for deny and ask rules
+	lines     [][]string               // the raw words of each line when the program does not parse
+	pathArgs  []string                 // literal words and redirect targets that may name a path
+	ruleArgs  []string                 // pathArgs without the words that pathWords removes, for Read and Edit deny rules
+	patterns  []*syntax.Word           // words with an unquoted glob, brace or tilde, which the shell expands to paths
+	cdTargets []*syntax.Word           // the folders of each cd or pushd in order; nil is the home folder
+	afterCd   map[*syntax.CallExpr]int // for a call in a chain of && at the top level, the cd and pushd calls before it in the chain
 }
 
 func newShellParser() *syntax.Parser {
@@ -64,10 +68,17 @@ func analyzeShell(command string) shellAnalysis {
 		}
 		return a
 	}
-	a := shellAnalysis{parsed: true, simple: len(f.Stmts) > 0}
+	a := shellAnalysis{parsed: true, simple: len(f.Stmts) > 0, afterCd: map[*syntax.CallExpr]int{}}
 	for _, s := range f.Stmts {
 		if !simpleStmt(s) {
 			a.simple = false
+		}
+		cds := 0
+		for _, c := range andChain(s) {
+			a.afterCd[c] = cds
+			if name := path.Base(newShellCall(c).words[0]); name == "cd" || name == "pushd" {
+				cds++
+			}
 		}
 	}
 	a.collect(f, 0)
@@ -86,6 +97,9 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 				return true
 			}
 			call := newShellCall(n)
+			if k, ok := a.afterCd[n]; ok && k == len(a.cdTargets) {
+				call.cdsBefore = k
+			}
 			a.calls = append(a.calls, call)
 			a.pathArgs = append(a.pathArgs, call.words...)
 			a.ruleArgs = append(a.ruleArgs, pathWords(call.words)...)
@@ -116,6 +130,31 @@ func (a *shellAnalysis) collect(node syntax.Node, depth int) {
 		}
 		return true
 	})
+}
+
+// andChain returns the calls of a statement that is only calls joined by &&, in order, or nil. Each call in such a
+// chain runs only when every call before it ran with success.
+func andChain(s *syntax.Stmt) []*syntax.CallExpr {
+	if s == nil || s.Negated || s.Background || s.Coprocess || s.Disown {
+		return nil
+	}
+	switch c := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		if len(c.Args) == 0 {
+			return nil
+		}
+		return []*syntax.CallExpr{c}
+	case *syntax.BinaryCmd:
+		if c.Op != syntax.AndStmt {
+			return nil
+		}
+		x, y := andChain(c.X), andChain(c.Y)
+		if x == nil || y == nil {
+			return nil
+		}
+		return append(x, y...)
+	}
+	return nil
 }
 
 // addCd records the folder of a cd or pushd call. It returns false for a change of folder that cannot be known
@@ -519,6 +558,29 @@ var walkingCommands = map[string]bool{
 	"ag": true, "ack": true, "7z": true, "7za": true, "7zr": true, "cpio": true, "pax": true, "afio": true,
 }
 
+// namesOnlyCommands read only the names and the metadata of the files in the folders that they walk, not their
+// contents.
+var namesOnlyCommands = map[string]bool{"find": true, "fd": true, "fdfind": true, "du": true, "tree": true, "ls": true}
+
+// recursiveChangeCommands change or delete the files in the folders that they walk.
+var recursiveChangeCommands = map[string]bool{
+	"rm": true, "chmod": true, "chown": true, "chgrp": true, "chattr": true, "setfacl": true, "shred": true,
+}
+
+// walkedRuleTool returns the tool of the deny rules that apply to the files below a folder that a call reads
+// recursively: Edit for a program that changes those files and Read for a program that can read their contents. ok
+// is false for a program that reads only their names.
+func walkedRuleTool(words []string) (ToolKind, bool) {
+	name := path.Base(words[0])
+	switch {
+	case recursiveChangeCommands[name]:
+		return ToolEdit, true
+	case namesOnlyCommands[name]:
+		return ToolRead, false
+	}
+	return ToolRead, true
+}
+
 // linkSafeCommands never follow a symbolic link to a folder when they read folders.
 var linkSafeCommands = map[string]bool{"git": true, "go": true}
 
@@ -687,6 +749,16 @@ func newPatternWord(w *syntax.Word) (patternWord, error) {
 		return patternWord{rest: true}, nil
 	}
 	return patternWord{pieces: pieces}, nil
+}
+
+// exact reports whether the pattern has no star, so that it matches only one command.
+func (p bashPattern) exact() bool {
+	for _, w := range p.words {
+		if w.rest || len(w.pieces) > 1 {
+			return false
+		}
+	}
+	return len(p.words) > 0
 }
 
 // matchString matches the pattern against a call written as one string, as deny and ask rules do.

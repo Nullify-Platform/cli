@@ -60,8 +60,9 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 		d.Behavior, d.Reason = Ask, reasonPathDenyRule+d.Rule.String()
 		return d, nil
 	}
-	if d, ok := e.walkedFolderDenyRule(a, dirs); ok {
-		return d, nil
+	walked, walkedDeny := e.walkedFolderDenyRule(a, dirs)
+	if walkedDeny && (!a.parsed || !a.simple || !dirsKnown) {
+		return walked, nil
 	}
 	if !a.parsed {
 		return Decision{Behavior: Ask, Reason: reasonUnparsed, Source: SourceNullify}, nil
@@ -76,7 +77,7 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 	for _, seg := range a.segments {
 		d, ok, suspendedBy := e.allowSegment(seg.words, dirs)
 		suspended = suspended || len(suspendedBy) > 0
-		if !ok {
+		if !ok || (walkedDeny && walksFolderContents(seg.words) && !d.Rule.exactBash()) {
 			missing = append(missing, seg)
 			continue
 		}
@@ -85,11 +86,16 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 	if len(missing) == 0 {
 		return last, &linkQuery{segments: a.segments, dirs: dirs}
 	}
+	suggestions := e.shellSuggestions(missing, dirs, walkedDeny)
+	if walkedDeny {
+		walked.Suggestions = suggestions
+		return walked, nil
+	}
 	reason := reasonCommand
 	if suspended {
 		reason = reasonSuspended
 	}
-	return Decision{Behavior: Ask, Reason: reason, Source: SourceNullify, Suggestions: e.shellSuggestions(missing, dirs)}, nil
+	return Decision{Behavior: Ask, Reason: reason, Source: SourceNullify, Suggestions: suggestions}, nil
 }
 
 // patternFirstPrograms take a search pattern, not a path, as their first word that is not an option.
@@ -97,17 +103,26 @@ var patternFirstPrograms = map[string]bool{
 	"rg": true, "grep": true, "egrep": true, "fgrep": true, "ag": true, "ack": true, "fd": true, "fdfind": true,
 }
 
-// walkedFolderDenyRule looks for a Read or Edit deny rule that can match a path in a folder that a command reads
-// recursively, such as rg, find or grep -r. Such a command reads the files below the folders that it names, and the
-// folder it runs in when it names no path, so a deny rule for a file below them makes the command ask.
+// walkedFolderDenyRule looks for a deny rule for a path in a folder that a command reads recursively, such as rg or
+// grep -r. Such a command reads the files below the folders that it names, and the folder it runs in when it names
+// no path, so a deny rule for a file below them makes the command ask: a Read rule for a program that reads file
+// contents, an Edit rule for a program that changes files, such as rm -r. A program that reads only names, such as
+// find, does not count. A call that runs only after a cd ran with success is checked in the folders after the cd.
 func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (Decision, bool) {
-	var folders []string
+	folders := map[ToolKind][]string{}
 	for _, c := range a.calls {
-		if !mayWalkFolders(c.words) {
+		if !walksFolderContents(c.words) {
 			continue
 		}
-		for _, dir := range dirs {
-			folders = append(folders, e.walkedFolders(c.words, dir)...)
+		tool, _ := walkedRuleTool(c.words)
+		callDirs := dirs
+		if c.cdsBefore > 0 {
+			if after, known := e.dirsAfter(a.cdTargets[:c.cdsBefore]); known {
+				callDirs = after
+			}
+		}
+		for _, dir := range callDirs {
+			folders[tool] = append(folders[tool], e.walkedFolders(c.words, dir)...)
 		}
 	}
 	if len(folders) == 0 {
@@ -115,13 +130,10 @@ func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (Decis
 	}
 	for _, src := range sourceOrder {
 		for _, c := range e.sets[src].deny {
-			if c.rule.Tool != ToolRead && c.rule.Tool != ToolEdit {
-				continue
-			}
-			for _, f := range folders {
-				if c.path.mayMatchBelow(f) {
+			for _, f := range folders[c.rule.Tool] {
+				if (c.rule.Tool == ToolRead || c.rule.Tool == ToolEdit) && c.path.mayMatchBelow(f) {
 					r := c.rule
-					return Decision{Behavior: Ask, Reason: reasonPathDenyRule + r.String(), Rule: &r, Source: src}, true
+					return Decision{Behavior: Ask, Reason: reasonWalkedDenyRule + r.String(), Rule: &r, Source: src}, true
 				}
 			}
 		}
@@ -200,33 +212,11 @@ func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 	dirs := []string{e.opts.Cwd}
 	known := true
 	for _, target := range targets {
-		var next []string
-		for _, dir := range dirs {
-			if target == nil {
-				next = append(next, e.opts.Home)
-				continue
-			}
-			matches, err := e.expandWord(dir, target)
-			if err != nil {
-				return dirs, false
-			}
-			for _, m := range matches {
-				raw := m
-				if !filepath.IsAbs(m) {
-					raw = joinUncleaned(dir, m)
-				}
-				logical := filepath.Clean(raw)
-				next = append(next, logical)
-				physical, perr := ResolvePath(raw)
-				viaLogical, lerr := ResolvePath(logical)
-				if (perr == nil) != (lerr == nil) || physical != viaLogical {
-					known = false
-					if perr == nil {
-						next = append(next, physical)
-					}
-				}
-			}
+		next, stepKnown, err := e.cdStep(dirs, target)
+		if err != nil {
+			return dirs, false
 		}
+		known = known && stepKnown
 		for _, d := range next {
 			if !slices.Contains(dirs, d) {
 				dirs = append(dirs, d)
@@ -237,6 +227,57 @@ func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 		}
 	}
 	return dirs, known
+}
+
+// dirsAfter returns the folders that a call can run in after each cd call of targets ran with success, in order.
+// known is false when the folders cannot all be found.
+func (e *engineImpl) dirsAfter(targets []*syntax.Word) ([]string, bool) {
+	dirs := []string{e.opts.Cwd}
+	for _, target := range targets {
+		next, known, err := e.cdStep(dirs, target)
+		if err != nil || !known {
+			return nil, false
+		}
+		dirs = slices.Compact(slices.Sorted(slices.Values(next)))
+		if len(dirs) > maxShellDirs {
+			return nil, false
+		}
+	}
+	return dirs, true
+}
+
+// cdStep returns the folders that a cd to target leads to from each folder in dirs. known is false when a target
+// with a ".." after a symbolic link leads to different folders for cd -L and cd -P.
+func (e *engineImpl) cdStep(dirs []string, target *syntax.Word) ([]string, bool, error) {
+	var next []string
+	known := true
+	for _, dir := range dirs {
+		if target == nil {
+			next = append(next, e.opts.Home)
+			continue
+		}
+		matches, err := e.expandWord(dir, target)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, m := range matches {
+			raw := m
+			if !filepath.IsAbs(m) {
+				raw = joinUncleaned(dir, m)
+			}
+			logical := filepath.Clean(raw)
+			next = append(next, logical)
+			physical, perr := ResolvePath(raw)
+			viaLogical, lerr := ResolvePath(logical)
+			if (perr == nil) != (lerr == nil) || physical != viaLogical {
+				known = false
+				if perr == nil {
+					next = append(next, physical)
+				}
+			}
+		}
+	}
+	return next, known, nil
 }
 
 // expandWord expands a word as the shell does in dir, with only HOME set: braces, tilde and globs. It returns at
@@ -370,8 +411,9 @@ func (e *engineImpl) patternAllows(c compiledRule, words, dirs []string) bool {
 	return true
 }
 
-// shellSuggestions offers one "don't ask again" option that covers every command that is not allowed yet.
-func (e *engineImpl) shellSuggestions(missing []shellCall, dirs []string) []Suggestion {
+// shellSuggestions offers one "don't ask again" option that covers every command that is not allowed yet. With
+// exactOnly, it offers only rules that match each command exactly.
+func (e *engineImpl) shellSuggestions(missing []shellCall, dirs []string, exactOnly bool) []Suggestion {
 	if len(missing) > maxShellSuggestions {
 		return nil
 	}
@@ -384,7 +426,7 @@ func (e *engineImpl) shellSuggestions(missing []shellCall, dirs []string) []Sugg
 			return nil
 		}
 		spec := ""
-		if wildcard, rc, ok := curatedWildcard(seg.words); ok && e.specAllows(wildcard, seg.words, dirs) {
+		if wildcard, rc, ok := curatedWildcard(seg.words); ok && !exactOnly && e.specAllows(wildcard, seg.words, dirs) {
 			spec = wildcard
 			runsCode = runsCode || rc
 		} else if exact := exactSpec(seg.words); e.specAllows(exact, seg.words, dirs) {
@@ -744,4 +786,19 @@ func (e *engineImpl) pathReachesProject() bool {
 		}
 	}
 	return false
+}
+
+// exactBash reports whether r is a Bash rule that matches only one command, with no star.
+func (r *Rule) exactBash() bool {
+	if r == nil || r.Tool != ToolBash || r.Specifier == "" {
+		return false
+	}
+	p, err := compileBashPattern(r.Specifier)
+	return err == nil && p.exact()
+}
+
+// walksFolderContents reports whether a call reads or changes the files below the folders that it walks.
+func walksFolderContents(words []string) bool {
+	_, ok := walkedRuleTool(words)
+	return ok && mayWalkFolders(words)
 }
