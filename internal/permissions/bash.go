@@ -607,6 +607,10 @@ func walkedRuleTool(words []string) (ToolKind, bool) {
 // linkSafeCommands never follow a symbolic link to a folder when they read folders.
 var linkSafeCommands = map[string]bool{"git": true, "go": true}
 
+// folderlessCommands never read a local folder, so options such as curl -L (follow redirects) and -H (a header) do
+// not make them walk folders. The files that they read are checked from their words (see pathCandidates).
+var folderlessCommands = map[string]bool{"curl": true}
+
 // mayWalkFolders reports whether a call can read folders recursively, and so follow a symbolic link in them: a
 // program that walks folders by default, a short option group with r, R, L or H, or a long option that starts a
 // recursive or link-following option name.
@@ -615,7 +619,7 @@ func mayWalkFolders(words []string) bool {
 	if walkingCommands[name] {
 		return true
 	}
-	if linkSafeCommands[name] {
+	if linkSafeCommands[name] || folderlessCommands[name] {
 		return false
 	}
 	for _, w := range words[1:] {
@@ -965,8 +969,8 @@ func curatedWildcard(words []string) (string, bool, bool) {
 // git status can run the post-index-change hook when it writes the index. Hooks run only from the hooks folder in
 // .git, which is protected at every depth, or from a core.hooksPath folder, which is protected too (see
 // readGitConfigs), so an edit cannot write a hook. The other code that these subcommands can run (fsmonitor, filter,
-// diff and textconv drivers, signature programs for log --show-signature, and core.sshCommand for the objects that a
-// partial clone fetches) comes only from git config. Pagers never run, because the shell sets GIT_PAGER=cat and
+// diff and textconv drivers, signature programs for log --show-signature, and the programs that a fetch runs for
+// the objects that a partial clone fetches) comes only from git config. Pagers never run, because the shell sets GIT_PAGER=cat and
 // gives git no terminal. The config of the repository is in .git, which is protected at every depth. A root
 // .gitconfig and every file that a git config file includes (include.path, includeIf.<condition>.path), as named
 // and with links resolved, are protected too, so an edit cannot add config through an include. A program that the

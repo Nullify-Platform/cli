@@ -38,7 +38,7 @@ type gitConfigReader struct {
 	seen       map[string]bool
 	hooks      []string // core.hooksPath values, made absolute for each work tree at the end
 	promisor   bool     // a remote is a promisor remote, so git can fetch missing objects for log, show, diff and blame
-	sshCommand bool     // core.sshCommand is set
+	fetchTool  bool     // a key names a program that a fetch runs (see gitFetchKey)
 }
 
 // readGitConfigs reads the git config files that git reads for the repository at root, without running git: the
@@ -75,7 +75,7 @@ func readGitConfigs(root, home string) gitConfigs {
 			r.out.hooksPaths = append(r.out.hooksPaths, filepath.Join(tree, h))
 		}
 	}
-	r.out.runsCode = r.out.runsCode || (r.promisor && r.sshCommand)
+	r.out.runsCode = r.out.runsCode || (r.promisor && r.fetchTool)
 	return r.out
 }
 
@@ -124,8 +124,8 @@ func (r *gitConfigReader) addEntries(entries []gitConfigEntry, dirs []string, de
 		case kv.section == "remote" && kv.key == "promisor" && gitTrue(kv.value),
 			kv.section == "extensions" && kv.key == "partialclone" && kv.value != "":
 			r.promisor = true
-		case kv.section == "core" && kv.key == "sshcommand" && kv.value != "":
-			r.sshCommand = true
+		case gitFetchKey(kv):
+			r.fetchTool = true
 		case gitKeyRunsCode(kv, r.root, r.home):
 			r.out.runsCode = true
 		}
@@ -298,11 +298,29 @@ var gitLFSFilter = map[string]string{
 	"process": "git-lfs filter-process",
 }
 
+// gitFetchKey reports whether a git config key names a program that git runs when it fetches: core.sshCommand,
+// core.gitProxy, a credential helper, or the upload-pack program of a remote.
+func gitFetchKey(kv gitConfigEntry) bool {
+	if kv.value == "" {
+		return false
+	}
+	switch kv.section {
+	case "core":
+		return kv.key == "sshcommand" || kv.key == "gitproxy"
+	case "credential":
+		return kv.key == "helper"
+	case "remote":
+		return kv.key == "uploadpack"
+	}
+	return false
+}
+
 // gitKeyRunsCode reports whether a git config key names a program that git status, diff, log, show, branch, blame,
 // rev-parse or ls-files can run, and that can be, or can load, a file that an automatic edit wrote: a filter driver,
 // a diff driver or an external diff, an fsmonitor hook, or a signature program (log --show-signature) that is
 // relative or inside the project. A pager never runs, because the shell sets GIT_PAGER=cat and gives git no
-// terminal. core.sshCommand counts only in a partial clone (see readGitConfigs), where git can fetch missing objects.
+// terminal. The programs that a fetch runs count only in a partial clone (see gitFetchKey and readGitConfigs), where
+// git can fetch missing objects.
 func gitKeyRunsCode(kv gitConfigEntry, root, home string) bool {
 	switch kv.section {
 	case "filter":
