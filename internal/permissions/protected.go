@@ -1,11 +1,11 @@
 package permissions
 
 import (
-	"bufio"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/lib"
 )
 
 // homeCredentialStores are hard-denied to every tool in every mode. The paths are relative to the home folder.
@@ -36,13 +36,15 @@ var protectedAtRoot = []string{
 	".gitmodules",
 	".husky",
 	".pre-commit-config.yaml",
-	"lefthook*.yml",
+	"{,.}lefthook*.{yml,yaml,json,toml}",
 	".lefthook",
 	"mise.toml",
 	".mise.toml",
 	".tool-versions",
 	".envrc",
 	".devcontainer",
+	".devcontainer.json",
+	".gitconfig",
 	".github",
 	".gitlab",
 	".gitlab-ci.yml",
@@ -83,12 +85,12 @@ var sensitiveNames = []string{
 // sensitiveExceptions are base names that match sensitiveNames but hold no secrets by convention.
 var sensitiveExceptions = []string{".env.example", ".env.sample", ".env.template", "id_*.pub"}
 
-// guards holds the built-in path checks, compiled for one root and home folder.
+// guards holds the built-in path checks, compiled for one root and home folder. The credential stores, the settings
+// file, the protected paths and the sensitive names always match without regard to case, on every system. A folder
+// on Linux can ignore case too, such as a WSL mount of a Windows drive or an ext4 folder with casefold set, and a
+// check that matches more names only asks or refuses more often.
 type guards struct {
-	fold        bool
-	goos        string
-	home        []string // spellings of the home folder
-	root        []string // spellings of the trusted root
+	root        []string // spellings of the trusted root, folded when the file system ignores case
 	hardDeny    []pathPattern
 	hardDenyFS  []pathPattern // file tools only
 	settings    []pathPattern // <root>/.nullify/settings.json, hard-denied to writes
@@ -98,33 +100,34 @@ type guards struct {
 }
 
 func newGuards(root, home, goos string) guards {
-	fold := foldCase(goos)
 	g := guards{
-		fold:        fold,
-		goos:        goos,
-		home:        anchorSpellings(home, fold),
-		root:        anchorSpellings(root, fold),
-		sensitive:   foldAll(sensitiveNames, fold),
-		sensitiveOK: foldAll(sensitiveExceptions, fold),
+		root:        anchorSpellings(root, foldCase(goos)),
+		sensitive:   foldAll(sensitiveNames, true),
+		sensitiveOK: foldAll(sensitiveExceptions, true),
 	}
 	for _, p := range homeCredentialStores {
-		g.hardDeny = append(g.hardDeny, fixedPattern(home, p, fold))
+		g.hardDeny = append(g.hardDeny, fixedPattern(home, p, true))
 	}
 	for _, p := range systemTrees {
-		g.hardDenyFS = append(g.hardDenyFS, fixedPattern(p, "**", fold))
+		g.hardDenyFS = append(g.hardDenyFS, fixedPattern(p, "**", true))
 	}
-	g.settings = append(g.settings, fixedPattern(root, ".nullify/settings.json", fold))
+	g.settings = append(g.settings, fixedPattern(root, ".nullify/settings.json", true))
+	rootAnchors := anchorSpellings(root, true)
 	for _, p := range protectedAnyDepth {
-		g.protected = append(g.protected, pathPattern{anchors: g.root, pattern: foldString(p, fold), anyDepth: true})
+		g.protected = append(g.protected, pathPattern{anchors: rootAnchors, pattern: foldString(p, true), anyDepth: true})
 	}
 	for _, p := range protectedAtRoot {
-		g.protected = append(g.protected, fixedPattern(root, p, fold))
+		g.protected = append(g.protected, fixedPattern(root, p, true))
 	}
 	for _, p := range shellStartupFiles {
-		g.protected = append(g.protected, fixedPattern(home, p, fold))
+		g.protected = append(g.protected, fixedPattern(home, p, true))
 	}
-	if hooks := gitHooksPath(root, home); hooks != "" {
-		g.protected = append(g.protected, fixedPattern(hooks, "**", fold))
+	cfg := readGitConfigs(root, home)
+	for _, hooks := range cfg.hooksPaths {
+		g.protected = append(g.protected, fixedPattern(hooks, "**", true))
+	}
+	for _, f := range cfg.includes {
+		g.protected = append(g.protected, fixedPattern(filepath.Dir(f), escapeGlob(filepath.Base(f)), true))
 	}
 	return g
 }
@@ -142,8 +145,10 @@ func foldAll(in []string, fold bool) []string {
 	return out
 }
 
-// hardDenied reports whether p (slash form, folded) is a credential store or Nullify's own folder.
+// hardDenied reports whether p (slash form, folded when the file system ignores case) is a credential store or
+// Nullify's own folder.
 func (g guards) hardDenied(p string, fileTool bool) bool {
+	p = foldString(p, true)
 	if matchAny(g.hardDeny, p) {
 		return true
 	}
@@ -152,12 +157,12 @@ func (g guards) hardDenied(p string, fileTool bool) bool {
 
 // isSettingsFile reports whether p is the project's settings file, which no tool may write.
 func (g guards) isSettingsFile(p string) bool {
-	return matchAny(g.settings, p)
+	return matchAny(g.settings, foldString(p, true))
 }
 
 // isProtected reports whether a write to p always asks.
 func (g guards) isProtected(p string) bool {
-	return !g.insideRoot(p) || matchAny(g.protected, p)
+	return !g.insideRoot(p) || matchAny(g.protected, foldString(p, true))
 }
 
 // insideRoot reports whether p is the trusted root or below it.
@@ -171,15 +176,15 @@ func (g guards) insideRoot(p string) bool {
 }
 
 // IsSensitive reports whether the file at path p (any form) likely holds secrets, such as .env or a private key.
-// Reading such a file asks the user unless a rule names it.
-func IsSensitive(p, goos string) bool {
-	fold := foldCase(goos)
-	return sensitiveName(foldString(slashClean(p), fold), foldAll(sensitiveNames, fold), foldAll(sensitiveExceptions, fold))
+// Reading such a file asks the user unless a rule names it. The names match without regard to case on every system,
+// as the guards do.
+func IsSensitive(p, _ string) bool {
+	return sensitiveName(foldString(slashClean(p), true), foldAll(sensitiveNames, true), foldAll(sensitiveExceptions, true))
 }
 
 // isSensitive reports whether reading p sends a likely secret to Nullify.
 func (g guards) isSensitive(p string) bool {
-	return sensitiveName(p, g.sensitive, g.sensitiveOK)
+	return sensitiveName(foldString(p, true), g.sensitive, g.sensitiveOK)
 }
 
 // sensitiveName applies the sensitive-file patterns to a slash path that is already folded when needed.
@@ -251,83 +256,120 @@ func matchAny(patterns []pathPattern, p string) bool {
 	return false
 }
 
-// gitHooksPath returns the core.hooksPath folder of the repository at root, read from the git config files of the
-// repository and then of the user without running git, or "". A relative folder is relative to root.
-func gitHooksPath(root, home string) string {
-	files := append(gitConfigFiles(root), filepath.Join(home, ".gitconfig"), filepath.Join(home, ".config", "git", "config"))
-	for _, cfg := range files {
-		v := readHooksPath(cfg)
-		if v == "" {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(v, "~/"):
-			return filepath.Join(home, v[2:])
-		case filepath.IsAbs(v):
-			return filepath.Clean(v)
-		default:
-			return filepath.Join(root, v)
-		}
-	}
-	return ""
+// maxGitIncludeDepth is the deepest chain of git config includes that is read, the same limit as git.
+const maxGitIncludeDepth = 10
+
+// gitConfigs is what the guards need from the git config files of the repository and of the user.
+type gitConfigs struct {
+	hooksPaths []string // every core.hooksPath folder
+	includes   []string // every file that include.path or includeIf.<condition>.path names
 }
 
-// gitConfigFiles returns the config files of the repository at root. A worktree has a .git file that names its
-// git folder, and that folder may name a common folder.
+// readGitConfigs reads the git config files of the repository at root and of the user, and the files that they
+// include, without running git. A hooks folder or an included file can make git run code, so a write to it always
+// asks. Every value counts, whatever file sets it and whatever the condition of an includeIf, so the result can
+// hold more folders and files than git uses. A relative hooks folder is relative to root. A relative include is
+// relative to the folder of the file that includes it.
+func readGitConfigs(root, home string) gitConfigs {
+	files := gitConfigFiles(root)
+	files = append(files, filepath.Join(home, ".gitconfig"), filepath.Join(home, ".config", "git", "config"))
+
+	var out gitConfigs
+	seen := map[string]bool{}
+	var read func(file string, depth int)
+	read = func(file string, depth int) {
+		if seen[file] || depth > maxGitIncludeDepth {
+			return
+		}
+		seen[file] = true
+		for _, kv := range gitConfigEntries(file) {
+			switch {
+			case kv.section == "core" && kv.key == "hookspath" && kv.value != "":
+				out.hooksPaths = append(out.hooksPaths, gitConfigPath(kv.value, root, home))
+			case (kv.section == "include" || kv.section == "includeif") && kv.key == "path" && kv.value != "":
+				target := gitConfigPath(kv.value, filepath.Dir(file), home)
+				out.includes = append(out.includes, target)
+				read(target, depth+1)
+			}
+		}
+	}
+	for _, f := range files {
+		read(f, 0)
+	}
+	return out
+}
+
+// gitConfigPath returns the path that a git config value names: ~/ is the home folder, and a relative path is
+// relative to dir.
+func gitConfigPath(v, dir, home string) string {
+	switch {
+	case strings.HasPrefix(v, "~/"):
+		return filepath.Join(home, v[2:])
+	case filepath.IsAbs(v):
+		return filepath.Clean(v)
+	default:
+		return filepath.Join(dir, v)
+	}
+}
+
+// gitConfigFiles returns the config files of the repository at root: the config of its git folder and, for a
+// worktree, the config of its common folder.
 func gitConfigFiles(root string) []string {
-	dotGit := filepath.Join(root, ".git")
-	info, err := os.Stat(dotGit)
-	if err != nil {
-		return nil
-	}
-	if info.IsDir() {
-		return []string{filepath.Join(dotGit, "config")}
-	}
-	data, err := os.ReadFile(dotGit)
-	if err != nil {
-		return nil
-	}
-	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	gitDir, commonDir, ok := lib.GitDirs(filepath.Join(root, ".git"))
 	if !ok {
 		return nil
 	}
-	gitDir = strings.TrimSpace(gitDir)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(root, gitDir)
-	}
 	files := []string{filepath.Join(gitDir, "config")}
-	if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		c := strings.TrimSpace(string(common))
-		if !filepath.IsAbs(c) {
-			c = filepath.Join(gitDir, c)
-		}
-		files = append(files, filepath.Join(c, "config"))
+	if commonDir != gitDir {
+		files = append(files, filepath.Join(commonDir, "config"))
 	}
 	return files
 }
 
-// readHooksPath reads core.hooksPath from a git config file.
-func readHooksPath(file string) string {
-	f, err := os.Open(file)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
+// gitConfigEntry is one key of a git config file. The section and the key are in lower case; a subsection, such as
+// the condition of includeIf, is dropped.
+type gitConfigEntry struct {
+	section, key, value string
+}
 
+// gitConfigEntries reads the keys of a git config file with lib.ReadGitFile, which refuses links, special files and
+// large files. It reads the common form "key = value" in "[section]" or "[section "subsection"]" headers.
+func gitConfigEntries(file string) []gitConfigEntry {
+	data, err := lib.ReadGitFile(file)
+	if err != nil {
+		return nil
+	}
+
+	var out []gitConfigEntry
 	section := ""
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			name := strings.Trim(line, "[] \t")
 			section = strings.ToLower(strings.Fields(name + " ")[0])
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		if !ok || section != "core" || !strings.EqualFold(strings.TrimSpace(key), "hooksPath") {
+		if !ok {
 			continue
 		}
-		return strings.Trim(strings.TrimSpace(value), `"`)
+		out = append(out, gitConfigEntry{
+			section: section,
+			key:     strings.ToLower(strings.TrimSpace(key)),
+			value:   strings.Trim(strings.TrimSpace(value), `"`),
+		})
 	}
-	return ""
+	return out
+}
+
+// escapeGlob escapes the glob characters of a file name, so that a pattern matches only that name.
+func escapeGlob(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if strings.ContainsRune(`*?[]{}\`, r) {
+			b.WriteRune('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

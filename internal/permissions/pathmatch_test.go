@@ -131,7 +131,7 @@ func TestIsSensitive(t *testing.T) {
 		{path: "/p/.env.production", goos: "linux", want: true},
 		{path: "/p/.env.example", goos: "linux", want: false},
 		{path: "/p/.ENV", goos: "darwin", want: true},
-		{path: "/p/.ENV", goos: "linux", want: false},
+		{path: "/p/.ENV", goos: "linux", want: true},
 		{path: "/p/credentialſ.json", goos: "darwin", want: true},
 		{path: "/p/x.tfﬆate", goos: "darwin", want: true},
 		{path: "/p/.git/config", goos: "linux", want: true},

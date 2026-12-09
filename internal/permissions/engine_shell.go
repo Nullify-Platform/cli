@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,6 +60,9 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 		d.Behavior, d.Reason = Ask, reasonPathDenyRule+d.Rule.String()
 		return d, nil
 	}
+	if d, ok := e.walkedFolderDenyRule(a, dirs); ok {
+		return d, nil
+	}
 	if !a.parsed {
 		return Decision{Behavior: Ask, Reason: reasonUnparsed, Source: SourceNullify}, nil
 	}
@@ -87,6 +92,83 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 	return Decision{Behavior: Ask, Reason: reason, Source: SourceNullify, Suggestions: e.shellSuggestions(missing, dirs)}, nil
 }
 
+// patternFirstPrograms take a search pattern, not a path, as their first word that is not an option.
+var patternFirstPrograms = map[string]bool{
+	"rg": true, "grep": true, "egrep": true, "fgrep": true, "ag": true, "ack": true, "fd": true, "fdfind": true,
+}
+
+// walkedFolderDenyRule looks for a Read or Edit deny rule that can match a path in a folder that a command reads
+// recursively, such as rg, find or grep -r. Such a command reads the files below the folders that it names, and the
+// folder it runs in when it names no path, so a deny rule for a file below them makes the command ask.
+func (e *engineImpl) walkedFolderDenyRule(a shellAnalysis, dirs []string) (Decision, bool) {
+	var folders []string
+	for _, c := range a.calls {
+		if !mayWalkFolders(c.words) {
+			continue
+		}
+		for _, dir := range dirs {
+			folders = append(folders, e.walkedFolders(c.words, dir)...)
+		}
+	}
+	if len(folders) == 0 {
+		return Decision{}, false
+	}
+	for _, src := range sourceOrder {
+		for _, c := range e.sets[src].deny {
+			if c.rule.Tool != ToolRead && c.rule.Tool != ToolEdit {
+				continue
+			}
+			for _, f := range folders {
+				if c.path.mayMatchBelow(f) {
+					r := c.rule
+					return Decision{Behavior: Ask, Reason: reasonPathDenyRule + r.String(), Rule: &r, Source: src}, true
+				}
+			}
+		}
+	}
+	return Decision{}, false
+}
+
+// walkedFolders returns the folders that a call which reads folders recursively can read from dir, as absolute slash
+// paths, folded when needed, with and without links resolved: each folder that a word names, and dir itself unless a
+// word that is not an option names a file or folder. The first such word of a program such as rg or grep is a
+// pattern, so it does not keep dir out.
+func (e *engineImpl) walkedFolders(words []string, dir string) []string {
+	var out []string
+	pathNamed := false
+	patternLeft := patternFirstPrograms[path.Base(words[0])]
+	for _, w := range words[1:] {
+		option := strings.HasPrefix(w, "-")
+		candidates, _ := pathCandidates(w)
+		for _, v := range candidates {
+			if !e.looksLikePath(dir, v) {
+				continue
+			}
+			lexical, resolved := e.wordPath(dir, v)
+			if resolved == "" {
+				continue
+			}
+			info, err := os.Stat(filepath.FromSlash(resolved))
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				out = append(out, lexical, resolved)
+			}
+			if !option && !patternLeft {
+				pathNamed = true
+			}
+		}
+		if !option {
+			patternLeft = false
+		}
+	}
+	if !pathNamed {
+		out = append(out, foldString(slashClean(dir), e.fold))
+	}
+	return out
+}
+
 // shellPaths returns the paths that the words of a command can name, relative to any folder the command can be in,
 // as absolute slash paths, folded when needed, with and without links resolved. Glob and brace words add every path
 // they expand to. Credential stores, Nullify's own folder and Read and Edit deny rules are checked against them.
@@ -111,9 +193,12 @@ func (e *engineImpl) shellPaths(a shellAnalysis, dirs []string) []string {
 }
 
 // shellDirs returns the folders that the words of a command can be relative to: the working folder, and each folder
-// that its cd calls can lead to. known is false when the folders cannot all be found.
+// that its cd calls can lead to. known is false when the folders cannot all be found. A cd target with a ".." after a
+// symbolic link leads to one folder for cd -L, which reads the ".." before the link, and to another for cd -P, which
+// reads it after the link. Both folders are added, and the target counts as a folder that cannot be known.
 func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 	dirs := []string{e.opts.Cwd}
+	known := true
 	for _, target := range targets {
 		var next []string
 		for _, dir := range dirs {
@@ -126,10 +211,20 @@ func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 				return dirs, false
 			}
 			for _, m := range matches {
+				raw := m
 				if !filepath.IsAbs(m) {
-					m = filepath.Join(dir, m)
+					raw = joinUncleaned(dir, m)
 				}
-				next = append(next, filepath.Clean(m))
+				logical := filepath.Clean(raw)
+				next = append(next, logical)
+				physical, perr := ResolvePath(raw)
+				viaLogical, lerr := ResolvePath(logical)
+				if (perr == nil) != (lerr == nil) || physical != viaLogical {
+					known = false
+					if perr == nil {
+						next = append(next, physical)
+					}
+				}
 			}
 		}
 		for _, d := range next {
@@ -141,7 +236,7 @@ func (e *engineImpl) shellDirs(targets []*syntax.Word) ([]string, bool) {
 			return dirs[:maxShellDirs], false
 		}
 	}
-	return dirs, true
+	return dirs, known
 }
 
 // expandWord expands a word as the shell does in dir, with only HOME set: braces, tilde and globs. It returns at
@@ -263,6 +358,9 @@ func (e *engineImpl) patternAllows(c compiledRule, words, dirs []string) bool {
 			return false
 		}
 	}
+	if path.Base(words[0]) == "go" && !goFlagsOK(words, wild) {
+		return false
+	}
 	for _, i := range wild {
 		if !e.wildcardWordOK(dirs, words[i]) {
 			return false
@@ -318,14 +416,47 @@ func (e *engineImpl) specAllows(spec string, words, dirs []string) bool {
 
 // pathCandidates returns the parts of a word that may name a path: the word and the value after each "=", with the
 // option names removed. For a short option word with no "=", such as -o.envrc or -uoAGENTS.md, each text after the
-// first option letter can be an attached value, so each is a candidate. ok is false for an option word that holds a
-// path in a form that cannot be split, such as -o/tmp/x.
+// first option letter can be an attached value, so each is a candidate. A candidate that starts with "@", as in curl
+// -d @file, also counts without the "@", and a file:// URL also counts as its path. ok is false for an option word
+// that holds a path in a form that cannot be split, such as -o/tmp/x.
 func pathCandidates(w string) ([]string, bool) {
+	candidates, ok := splitPathCandidates(w)
+	for _, c := range candidates {
+		if v, found := strings.CutPrefix(c, "@"); found {
+			candidates = append(candidates, v)
+		}
+	}
+	for _, c := range candidates {
+		candidates = append(candidates, fileURLPaths(c)...)
+	}
+	return candidates, ok
+}
+
+// fileURLPaths returns the path that a file:// URL names, as written and with percent escapes decoded, or nil for
+// text that is not a file:// URL. The host part, such as localhost, is not part of the path.
+func fileURLPaths(c string) []string {
+	const scheme = "file://"
+	if len(c) < len(scheme) || !strings.EqualFold(c[:len(scheme)], scheme) {
+		return nil
+	}
+	_, p, found := strings.Cut(c[len(scheme):], "/")
+	if !found {
+		return nil
+	}
+	p = "/" + p
+	out := []string{p}
+	if decoded, err := url.PathUnescape(p); err == nil && decoded != p {
+		out = append(out, decoded)
+	}
+	return out
+}
+
+func splitPathCandidates(w string) ([]string, bool) {
 	if strings.HasPrefix(w, "-") {
 		_, v, ok := strings.Cut(w, "=")
 		switch {
 		case ok:
-			return pathCandidates(v)
+			return splitPathCandidates(v)
 		case strings.ContainsAny(w, `/\`):
 			return nil, false
 		case strings.HasPrefix(w, "--") || len(w) <= 2:
@@ -341,7 +472,7 @@ func pathCandidates(w string) ([]string, bool) {
 	if !ok {
 		return append([]string{w}, revisionPath(w)...), true
 	}
-	rest, ok := pathCandidates(v)
+	rest, ok := splitPathCandidates(v)
 	if !ok {
 		return nil, false
 	}
@@ -394,14 +525,14 @@ func (e *engineImpl) wordPath(dir, v string) (string, string) {
 	case v == "~" || v == "$HOME" || v == "${HOME}":
 		v = e.opts.Home
 	case strings.HasPrefix(v, "~/"):
-		v = filepath.Join(e.opts.Home, v[2:])
+		v = joinUncleaned(e.opts.Home, v[2:])
 	case strings.HasPrefix(v, "$HOME/"):
-		v = filepath.Join(e.opts.Home, v[len("$HOME/"):])
+		v = joinUncleaned(e.opts.Home, v[len("$HOME/"):])
 	case strings.HasPrefix(v, "${HOME}/"):
-		v = filepath.Join(e.opts.Home, v[len("${HOME}/"):])
+		v = joinUncleaned(e.opts.Home, v[len("${HOME}/"):])
 	}
 	if !filepath.IsAbs(v) {
-		v = filepath.Join(dir, v)
+		v = joinUncleaned(dir, v)
 	}
 	lexical := foldString(slashClean(v), e.fold)
 	resolved, err := ResolvePath(v)
@@ -488,11 +619,6 @@ func (e *engineImpl) shellRulePaths(a shellAnalysis, dirs []string) []string {
 func (e *engineImpl) wordPaths(dir, w string) []string {
 	candidates, _ := pathCandidates(w)
 	candidates = append(candidates, w)
-	for _, c := range candidates {
-		if v, ok := strings.CutPrefix(c, "@"); ok {
-			candidates = append(candidates, v)
-		}
-	}
 	var out []string
 	for _, v := range candidates {
 		if !e.looksLikePath(dir, v) && !strings.HasPrefix(v, "$HOME") && !strings.HasPrefix(v, "${HOME}") {

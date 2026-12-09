@@ -1,8 +1,9 @@
 package lib
 
 import (
-	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,14 +21,14 @@ func DetectRepoFromGit() string {
 
 // DetectRepoFullNameFromGit returns the repository path from the git origin.
 func DetectRepoFullNameFromGit() string {
-	return ExtractRepoFullName(originURL(findGitConfig()))
+	return ExtractRepoFullName(OriginURL(findGitConfig()))
 }
 
 // DetectOwnerFromGit reads the git remote origin URL of the repository around
 // the working directory and extracts the organization that owns it.
 func DetectOwnerFromGit() string {
 	if gitConfig := findGitConfig(); gitConfig != "" {
-		return ExtractRepoOwner(originURL(gitConfig))
+		return ExtractRepoOwner(OriginURL(gitConfig))
 	}
 	return ""
 }
@@ -39,8 +40,11 @@ func findGitConfig() string {
 	}
 
 	for {
-		if gitConfig := gitConfigAt(filepath.Join(dir, ".git")); gitConfig != "" {
-			return gitConfig
+		if _, commonDir, ok := GitDirs(filepath.Join(dir, ".git")); ok {
+			gitConfig := filepath.Join(commonDir, "config")
+			if _, err := os.Stat(gitConfig); err == nil {
+				return gitConfig
+			}
 		}
 
 		parent := filepath.Dir(dir)
@@ -51,83 +55,112 @@ func findGitConfig() string {
 	}
 }
 
-// gitConfigAt returns the config file of the repository whose .git is at
-// dotGit: a directory in a plain clone, or a file naming the real git dir in
-// a linked worktree or a submodule. A worktree shares its main repository's
-// config, which its git dir names in commondir.
-func gitConfigAt(dotGit string) string {
+// maxGitFileBytes is the largest git file that ReadGitFile reads.
+const maxGitFileBytes = 1 << 20
+
+// ErrGitFile means a git file is a symbolic link, is not a regular file, or is larger than ReadGitFile reads.
+var ErrGitFile = errors.New("not a small regular git file")
+
+// ReadGitFile reads a file of a git repository, such as HEAD, config or the .git file of a worktree. It refuses a
+// symbolic link, a file that is not regular, such as a pipe or a device, and a file larger than 1 MiB, so that a
+// repository that the user does not trust yet cannot make the CLI wait or use all memory.
+func ReadGitFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxGitFileBytes {
+		return nil, fmt.Errorf("%w: %s", ErrGitFile, path)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%w: %s changed while it was opened", ErrGitFile, path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxGitFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxGitFileBytes {
+		return nil, fmt.Errorf("%w: %s", ErrGitFile, path)
+	}
+	return data, nil
+}
+
+// GitDirs returns the git folder and the common folder of the repository whose .git is at dotGit. In a plain clone
+// .git is a folder and both are that folder. In a linked worktree or a submodule .git is a file that names the git
+// folder, and a worktree's git folder names the common folder, which holds the config, in its commondir file. ok is
+// false when dotGit names no repository.
+func GitDirs(dotGit string) (gitDir, commonDir string, ok bool) {
 	info, err := os.Stat(dotGit)
 	if err != nil {
-		return ""
+		return "", "", false
 	}
-	gitDir := dotGit
-	if !info.IsDir() {
-		data, err := os.ReadFile(dotGit)
-		if err != nil {
-			return ""
-		}
-		target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-		if !ok {
-			return ""
-		}
-		gitDir = strings.TrimSpace(target)
-		if !filepath.IsAbs(gitDir) {
-			gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
-		}
-		if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-			commonDir := strings.TrimSpace(string(common))
-			if !filepath.IsAbs(commonDir) {
-				commonDir = filepath.Join(gitDir, commonDir)
-			}
-			gitDir = commonDir
-		}
+	if info.IsDir() {
+		return dotGit, dotGit, true
 	}
-	gitConfig := filepath.Join(gitDir, "config")
-	if _, err := os.Stat(gitConfig); err != nil {
-		return ""
+
+	data, err := ReadGitFile(dotGit)
+	if err != nil {
+		return "", "", false
 	}
-	return gitConfig
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	if !ok {
+		return "", "", false
+	}
+	gitDir = strings.TrimSpace(target)
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
+	}
+
+	common, err := ReadGitFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		return gitDir, gitDir, true
+	}
+	commonDir = strings.TrimSpace(string(common))
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(gitDir, commonDir)
+	}
+	return gitDir, filepath.Clean(commonDir), true
 }
 
 // ParseRepoFromGitConfig extracts the repo name from a .git/config file.
 func ParseRepoFromGitConfig(path string) string {
-	if url := originURL(path); url != "" {
+	if url := OriginURL(path); url != "" {
 		return ExtractRepoName(url)
 	}
 	return ""
 }
 
-// originURL returns the url of remote "origin" in a .git/config file.
-func originURL(path string) string {
-	f, err := os.Open(path)
+// OriginURL returns the url of remote "origin" in a git config file, or "" when the file cannot be read with
+// ReadGitFile or names no origin.
+func OriginURL(path string) string {
+	data, err := ReadGitFile(path)
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
 
 	inOrigin := false
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		if line == `[remote "origin"]` {
-			inOrigin = true
-			continue
-		}
-
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
-			inOrigin = false
+			inOrigin = line == `[remote "origin"]`
 			continue
 		}
-
-		if inOrigin && strings.HasPrefix(line, "url") {
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) == 2 {
-				return strings.TrimSpace(parts[1])
-			}
+		key, value, ok := strings.Cut(line, "=")
+		if inOrigin && ok && strings.TrimSpace(key) == "url" {
+			return strings.TrimSpace(value)
 		}
 	}
-
 	return ""
 }
 

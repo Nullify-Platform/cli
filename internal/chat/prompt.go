@@ -1,12 +1,13 @@
 package chat
 
 import (
-	"bufio"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nullify-platform/cli/internal/lib"
 )
 
 // maxExtraPromptBytes keeps the extra system prompt under the server's 1000 character cap.
@@ -23,17 +24,18 @@ type Repo struct {
 	Branch string
 }
 
-// ReadRepo finds the repository that contains dir and reads its branch and origin remote.
+// ReadRepo finds the repository that contains dir and reads its branch and origin remote. It reads only small
+// regular files, so a repository that the user does not trust yet cannot make it wait or use all memory.
 func ReadRepo(dir string) Repo {
 	for current := dir; ; {
 		gitPath := filepath.Join(current, ".git")
-		if info, err := os.Stat(gitPath); err == nil {
-			gitDir, commonDir := gitDirs(gitPath, info)
-			return Repo{
-				Root:   current,
-				Branch: readBranch(filepath.Join(gitDir, "HEAD")),
-				Remote: readOriginRemote(filepath.Join(commonDir, "config")),
+		if _, err := os.Stat(gitPath); err == nil {
+			repo := Repo{Root: current}
+			if gitDir, commonDir, ok := lib.GitDirs(gitPath); ok {
+				repo.Branch = readBranch(filepath.Join(gitDir, "HEAD"))
+				repo.Remote = RemoteName(lib.OriginURL(filepath.Join(commonDir, "config")))
 			}
+			return repo
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
@@ -43,39 +45,8 @@ func ReadRepo(dir string) Repo {
 	}
 }
 
-// gitDirs returns the git directory and the common directory for a .git path. A worktree has a .git file that
-// points to its git directory, and that directory names the common directory.
-func gitDirs(gitPath string, info os.FileInfo) (string, string) {
-	if info.IsDir() {
-		return gitPath, gitPath
-	}
-
-	data, err := os.ReadFile(gitPath)
-	if err != nil {
-		return gitPath, gitPath
-	}
-	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-	if !ok {
-		return gitPath, gitPath
-	}
-	gitDir = strings.TrimSpace(gitDir)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(filepath.Dir(gitPath), gitDir)
-	}
-
-	common, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
-	if err != nil {
-		return gitDir, gitDir
-	}
-	commonDir := strings.TrimSpace(string(common))
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(gitDir, commonDir)
-	}
-	return gitDir, filepath.Clean(commonDir)
-}
-
 func readBranch(headPath string) string {
-	data, err := os.ReadFile(headPath)
+	data, err := lib.ReadGitFile(headPath)
 	if err != nil {
 		return ""
 	}
@@ -84,29 +55,6 @@ func readBranch(headPath string) string {
 		return ""
 	}
 	return SafeLine(branch)
-}
-
-func readOriginRemote(configPath string) string {
-	f, err := os.Open(configPath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	inOrigin := false
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "[") {
-			inOrigin = line == `[remote "origin"]`
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if inOrigin && ok && strings.TrimSpace(key) == "url" {
-			return RemoteName(strings.TrimSpace(value))
-		}
-	}
-	return ""
 }
 
 // RemoteName returns host/owner/name for a git remote URL. It drops credentials, ports, schemes and a .git suffix,

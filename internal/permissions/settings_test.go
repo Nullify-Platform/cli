@@ -96,6 +96,25 @@ func TestParseRule(t *testing.T) {
 	}
 }
 
+func TestInvalidRuleErrorQuotesTheRule(t *testing.T) {
+	tests := []struct {
+		name string
+		rule Rule
+	}{
+		{name: "two commands with a terminal escape", rule: Rule{Tool: ToolBash, Specifier: "x \x1b]52;c;aGk=\x07 ; y"}},
+		{name: "a command substitution with a terminal escape", rule: Rule{Tool: ToolBash, Specifier: "echo $(printf \x1b]52;c;aGk=\x07)"}},
+		{name: "a bad path glob with a terminal escape", rule: Rule{Tool: ToolRead, Specifier: "{\x1b]52;c;aGk=\x07"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRule(tt.rule)
+
+			require.ErrorIs(t, err, ErrInvalidRule)
+			require.NotRegexp(t, "[\x00-\x1f\x7f]", err.Error())
+		})
+	}
+}
+
 func TestAddLocalRuleKeepsOtherRules(t *testing.T) {
 	e, fx := loadFixture(t, fixture{local: map[string][]string{"deny": {"Bash(curl *)"}}})
 

@@ -49,7 +49,8 @@ type engineImpl struct {
 
 	mu   sync.Mutex
 	sets map[Source]ruleSet
-	// editAutoApproved makes allow rules that can run code ask, except the rules in lifted.
+	// editAutoApproved makes allow rules that can run code ask, except the rules in lifted. An edit that acceptEdits
+	// mode or an Edit allow rule allows sets it.
 	editAutoApproved bool
 	// lifted holds the rules that the user approved a suspended command for after the last automatic edit.
 	lifted map[ruleKey]bool
@@ -300,8 +301,9 @@ func (e *engineImpl) rules() []RuleEntry {
 	return out
 }
 
-// evaluate returns the decision for req. autoEdit is true when an edit is allowed only by acceptEdits mode. links
-// is the search for symbolic links that an allowed command still needs, or nil. The caller holds e.mu.
+// evaluate returns the decision for req. autoEdit is true when an edit is allowed without asking the user, by
+// acceptEdits mode or by an Edit allow rule. links is the search for symbolic links that an allowed command still
+// needs, or nil. The caller holds e.mu.
 func (e *engineImpl) evaluate(req Request) (Decision, bool, *linkQuery) {
 	switch req.Tool {
 	case ToolBash:
@@ -391,7 +393,7 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 			return Decision{Behavior: Ask, Reason: reasonProtected, Source: SourceNullify}, false
 		}
 		if d, ok := e.matchPathRules(both, []ToolKind{ToolEdit}, Allow, true); ok {
-			return d, false
+			return d, true
 		}
 		if e.mode() == ModeAcceptEdits {
 			return Decision{Behavior: Allow, Reason: "Accepted automatically in accept edits mode.", Source: SourceNullify}, true

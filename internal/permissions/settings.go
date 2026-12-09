@@ -172,7 +172,7 @@ func compileRule(r Rule, anchors pathAnchors, fold bool) (compiledRule, error) {
 		c.path, err = compilePathPattern(r.Specifier, anchors, fold)
 	}
 	if err != nil {
-		return compiledRule{}, fmt.Errorf("%w: %s: %w", ErrInvalidRule, r, err)
+		return compiledRule{}, fmt.Errorf("%w: %q: %w", ErrInvalidRule, r.String(), err)
 	}
 	return c, nil
 }

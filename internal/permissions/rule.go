@@ -102,12 +102,12 @@ func validateRule(r Rule) error {
 			return nil
 		}
 		if _, err := compileBashPattern(r.Specifier); err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrInvalidRule, r, err)
+			return fmt.Errorf("%w: %q: %w", ErrInvalidRule, r.String(), err)
 		}
 		return nil
 	case ToolRead, ToolEdit:
 		if err := validatePathSpec(r.Specifier); err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrInvalidRule, r, err)
+			return fmt.Errorf("%w: %q: %w", ErrInvalidRule, r.String(), err)
 		}
 		return nil
 	default:

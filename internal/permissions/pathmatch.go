@@ -135,6 +135,49 @@ func (p pathPattern) matchRel(rel string) bool {
 	return false
 }
 
+// mayMatchBelow reports whether the pattern can match the folder dir (absolute slash path, folded) or a path below
+// it. A negated pattern never counts. The answer can be true for a folder that holds no matching path.
+func (p pathPattern) mayMatchBelow(dir string) bool {
+	if p.negate {
+		return false
+	}
+	if p.everywhere {
+		return true
+	}
+	for _, anchor := range p.anchors {
+		if _, ok := relWithin(dir, anchor); ok {
+			return true
+		}
+		rel, ok := relWithin(anchor, dir)
+		if ok && (p.anyDepth || prefixMayMatch(p.pattern, rel)) {
+			return true
+		}
+	}
+	return false
+}
+
+// prefixMayMatch reports whether a path that starts with the folder rel can match pattern. A pattern element that
+// cannot be read alone, such as a brace that holds a slash, counts as a match.
+func prefixMayMatch(pattern, rel string) bool {
+	if rel == "." {
+		return true
+	}
+	elems := strings.Split(pattern, "/")
+	for i, name := range strings.Split(rel, "/") {
+		if i >= len(elems) || strings.Contains(elems[i], "**") {
+			return true
+		}
+		ok, err := doublestar.Match(elems[i], name)
+		if err != nil {
+			return true
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // matchList applies a list of patterns from one source in order. A negated pattern clears an earlier match. It
 // returns the index of the last pattern that made the list match, or -1.
 func matchList(patterns []pathPattern, abs string) int {
@@ -194,7 +237,8 @@ func hasGlobMeta(s string) bool {
 	return strings.ContainsAny(s, "*?[{")
 }
 
-// foldCase reports whether path matching ignores case on goos.
+// foldCase reports whether path matching ignores case on goos. It applies to rules and to the project folder; the
+// guards ignore case on every system (see guards).
 func foldCase(goos string) bool {
 	return goos == "darwin" || goos == "windows"
 }
