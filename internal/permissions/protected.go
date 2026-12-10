@@ -26,8 +26,10 @@ var homeCredentialStores = []string{
 // systemTrees are hard-denied to the file tools.
 var systemTrees = []string{"/proc", "/sys", "/dev"}
 
-// protectedAnyDepth are path elements that make a write ask at any depth below the trusted root.
-var protectedAnyDepth = []string{".git", ".nullify", ".gitattributes"}
+// protectedAnyDepth are path elements that make a write ask at any depth below the trusted root. The project
+// instruction files are among them, because the chat reads them in every folder from the root down (see
+// chat.MemoryFileNames), so a write to one changes what every later chat is told.
+var protectedAnyDepth = []string{".git", ".nullify", ".gitattributes", "NULLIFY.md", "AGENTS.md", "CLAUDE.md"}
 
 // protectedAtRoot are paths relative to the trusted root that make a write ask.
 var protectedAtRoot = []string{
@@ -56,8 +58,6 @@ var protectedAtRoot = []string{
 	".claude",
 	".cursor",
 	".mcp.json",
-	"AGENTS.md",
-	"CLAUDE.md",
 }
 
 // shellStartupFiles are paths relative to the home folder that make a write ask.
