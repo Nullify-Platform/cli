@@ -126,6 +126,12 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 			return stopTurn(sess, t, res, ctx.Err())
 		case <-probe.C:
 			if reply, ok := probeHistory(ctx, results, t, sentAt, progress); ok {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), t.CancelWait)
+				if err := sess.CancelTurn(cancelCtx, t.Message.RequestID); err != nil {
+					logger.L(ctx).Warn("could not stop the reply that was read from the chat history",
+						logger.String("requestId", t.Message.RequestID), logger.Err(err))
+				}
+				cancel()
 				res.Status, res.Reply = StatusFromHistory, reply
 				return res, nil
 			}

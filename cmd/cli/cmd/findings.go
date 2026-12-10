@@ -143,7 +143,7 @@ var findingsTable = output.Table{
 	Columns: []output.Column{
 		{Header: "id", Fields: []string{"id"}, Width: 26},
 		{Header: "priority", Fields: []string{"effectivePriority", "priorityLabel"}},
-		{Header: "severity", Fields: []string{"severityOverride", "effectiveSeverity", "severity", "vulnerabilitiesMaxSeverity"}},
+		{Header: "severity", Fields: []string{"severityOverride", "effectiveSeverity", "severityLabel", "severity", "vulnerabilitiesMaxSeverity"}},
 		{Header: "type", Fields: []string{"type"}},
 		{Header: "title", Fields: []string{"aiTitle", "title"}, Width: 70},
 		{Header: "repository", Fields: []string{"repository", "repositoryName"}, Width: 40},
@@ -161,7 +161,7 @@ var findingRecord = output.Table{
 		{Header: "ID", Fields: []string{"id"}},
 		{Header: "Title", Fields: []string{"aiTitle", "title"}, Width: 120},
 		{Header: "Priority", Fields: []string{"priorityOverride", "effectivePriority", "priorityLabel"}},
-		{Header: "Severity", Fields: []string{"severityOverride", "effectiveSeverity", "severity", "vulnerabilitiesMaxSeverity"}},
+		{Header: "Severity", Fields: []string{"severityOverride", "effectiveSeverity", "severityLabel", "severity", "vulnerabilitiesMaxSeverity"}},
 		{Header: "Type", Fields: []string{"type", "category"}},
 		{Header: "Status", Fields: []string{"metricState", "status"}},
 		{Header: "Repository", Fields: []string{"repository", "repositoryName"}},

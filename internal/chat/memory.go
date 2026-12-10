@@ -82,9 +82,11 @@ func LoadProjectMemory(root, cwd string) (ProjectMemory, error) {
 	return memory, errors.Join(errs...)
 }
 
-// readMemoryFile reads the first of MemoryFileNames in folder, at most limit bytes of it. It returns fs.ErrNotExist
-// when the folder has none of them.
+// readMemoryFile reads the first regular file of MemoryFileNames in folder, at most limit bytes of it. It skips a
+// name that is a link or another non-regular file. It returns ErrNotRegularFile when the folder has only such names,
+// and fs.ErrNotExist when it has none of them.
 func readMemoryFile(dir *os.Root, folder string, limit int) (MemoryFile, error) {
+	var skipped error
 	for _, name := range MemoryFileNames {
 		rel := filepath.Join(folder, name)
 		link, err := dir.Lstat(rel)
@@ -95,7 +97,10 @@ func readMemoryFile(dir *os.Root, folder string, limit int) (MemoryFile, error) 
 			return MemoryFile{}, fmt.Errorf("read %s: %w", filepath.ToSlash(rel), err)
 		}
 		if !link.Mode().IsRegular() {
-			return MemoryFile{}, fmt.Errorf("read %s: %w", filepath.ToSlash(rel), ErrNotRegularFile)
+			if skipped == nil {
+				skipped = fmt.Errorf("read %s: %w", filepath.ToSlash(rel), ErrNotRegularFile)
+			}
+			continue
 		}
 		f, err := dir.Open(rel)
 		if err != nil {
@@ -120,6 +125,9 @@ func readMemoryFile(dir *os.Root, folder string, limit int) (MemoryFile, error) 
 			text = truncateUTF8(text, limit)
 		}
 		return MemoryFile{Rel: filepath.ToSlash(rel), Text: text, Cut: cut}, nil
+	}
+	if skipped != nil {
+		return MemoryFile{}, skipped
 	}
 	return MemoryFile{}, fs.ErrNotExist
 }

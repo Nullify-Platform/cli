@@ -115,8 +115,8 @@ func runReview(m model, args string) (model, tea.Cmd) {
 	})
 }
 
-// reviewPrepared sends the review turn: the review message, the normal local tools and the review tools. The review
-// tool calls go to the review tools; the other calls run with the normal approvals.
+// reviewPrepared sends the review turn: the review message, the read-only local tools and the review tools. The review
+// tool calls go to the review tools; reads run with the normal approvals.
 func (m model) reviewPrepared(msg reviewPreparedMsg) (tea.Model, tea.Cmd) {
 	m.hint = ""
 	switch {
@@ -139,7 +139,7 @@ func (m model) reviewPrepared(msg reviewPreparedMsg) (tea.Model, tea.Cmd) {
 	if msg.base != "" {
 		display += " " + msg.base
 	}
-	next, cmd := m.startTurn(display, message, msg.turn.Tools.Declarations())
+	next, cmd := m.startTurn(display, message, true, msg.turn.Tools.Declarations())
 	next.review = &activeReview{requestID: message.RequestID, tools: msg.turn.Tools}
 	return next, cmd
 }

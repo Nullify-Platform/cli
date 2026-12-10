@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -347,7 +348,7 @@ func TestRunTurnReadsTheHistoryWhenNoFrameComes(t *testing.T) {
 		wantErr      error
 	}{
 		{
-			name: "a reply stored after the message ends the turn",
+			name: "a reply stored after the message ends the turn and stops it on Nullify",
 			history: `{"messages":[{"body":"hi","isNullify":false,"createdAt":"` + sent + `"},` +
 				`{"body":"Nullify could not finish this reply.","isNullify":true,"createdAt":"` + sent + `"}]}`,
 			wantStatus: StatusFromHistory,
@@ -406,6 +407,8 @@ func TestRunTurnReadsTheHistoryWhenNoFrameComes(t *testing.T) {
 			require.Equal(t, tt.wantReply, got.Reply)
 			require.Equal(t, tt.wantProgress, progress)
 			require.Equal(t, []string{"GET /manager/chat/sessions/" + testChatID + "/history"}, requests)
+			require.Eventually(t, func() bool { return strings.Contains(fmt.Sprint(ws.actions()), `"action":"cancelTurn"`) },
+				time.Second, 10*time.Millisecond)
 		})
 	}
 }

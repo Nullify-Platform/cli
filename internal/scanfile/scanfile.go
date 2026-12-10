@@ -45,7 +45,7 @@ func ScanContent(content []byte, filePath string, repository string) []Normalize
 
 	text := string(content)
 	lineOffsets := lineStarts(text)
-	for _, m := range find(text, lineOffsets) {
+	for _, m := range find(text, lineOffsets, maxFindingsPerFileDefault) {
 		startLine := lineOf(lineOffsets, m.start)
 		endLine := lineOf(lineOffsets, m.end-1)
 		findings = append(findings, NormalizedFinding{

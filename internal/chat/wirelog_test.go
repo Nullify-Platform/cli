@@ -30,7 +30,7 @@ func TestDebugLogShowsTheWireWithoutSecrets(t *testing.T) {
 				"chat wire: frame", `"type": "subscription.cursor"`, `"type": "chat.error"`, `"topic": "chat#01JCHAT"`, `"status": "Errored"`,
 				`"action": "cancelTurn"`,
 			},
-			wantMissing: []string{"old/token", "old%2Ftoken", "access_token", "secret question", "Terminal session"},
+			wantMissing: []string{"old/token", "old%2Ftoken", "access_token", "secret question", "Terminal session", "could not answer"},
 		},
 		{
 			name:        "info",

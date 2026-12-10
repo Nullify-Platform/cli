@@ -52,7 +52,7 @@ func (x *executorImpl) beginTurn(requestID string) {
 
 // newTool returns a fresh validator for a declared tool name.
 func (x *executorImpl) newTool(name string) (tool, bool) {
-	if x.env.ReadOnly && !readOnlyTool(name) {
+	if x.env.ReadOnly && !ReadOnlyTool(name) {
 		return nil, false
 	}
 	switch name {

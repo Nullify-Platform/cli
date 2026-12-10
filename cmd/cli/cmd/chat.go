@@ -417,7 +417,6 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	logger.L(ctx).Info("chat connected", logger.String("chatId", chatID), logger.String("tenantId", setup.tenant.ID),
 		logger.Any("localTools", setup.general.LocalTools), logger.Any("newChats", setup.general.NewChats),
 		logger.Any("reviewMode", setup.general.ReviewMode))
-	recordChat(ctx, recent, folder, chatID)
 
 	if opened.note != "" && !quiet {
 		fmt.Fprintln(os.Stderr, opened.note)
@@ -602,10 +601,10 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	return nil
 }
 
-// localRepository returns the repository to send with each message: only to a server that runs local tools, which is
-// the server that reads the field.
+// localRepository returns the repository to send with each message: only to a server that reads the field. The field
+// came with review mode, so a server that runs local tools but has no review mode gets the repository in the prompt.
 func localRepository(general chat.General, repo chat.Repo) *chat.LocalRepository {
-	if !general.LocalTools {
+	if !general.LocalTools || !general.ReviewMode {
 		return nil
 	}
 	return chat.LocalRepositoryOf(repo)

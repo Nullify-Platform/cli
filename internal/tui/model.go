@@ -206,6 +206,7 @@ type (
 	sessionClosedMsg struct{ session ChatSession }
 	sendDoneMsg      struct {
 		requestID string
+		chatID    string
 		err       error
 	}
 	actionDoneMsg struct {
@@ -314,7 +315,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case sendDoneMsg:
 		if msg.err == nil {
-			return m, nil
+			return m, m.recordChat(msg.chatID)
 		}
 		return m.reduce(transcript.SendFailed{RequestID: msg.requestID, Err: msg.err})
 	case actionDoneMsg:
@@ -555,7 +556,7 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		message.Text = chat.WithProjectMemory(message.Text, memory.Block())
 	}
 
-	next, cmd := m.startTurn(text, message, nil)
+	next, cmd := m.startTurn(text, message, false, nil)
 	return next, tea.Sequence(append(notices, cmd)...)
 }
 
@@ -569,11 +570,16 @@ func (m model) memoryRoot() string {
 
 // startTurn sends message as a new turn and shows display in the transcript. When local tools are on, the turn
 // declares them and extra.
-func (m model) startTurn(display string, message chat.Message, extra []chat.LocalToolDeclaration) (model, tea.Cmd) {
+func (m model) startTurn(display string, message chat.Message, readOnly bool, extra []chat.LocalToolDeclaration) (model, tea.Cmd) {
 	declared := []string{}
 	var runner ToolRunner
 	if m.localOn {
-		message.LocalTools = append(append([]chat.LocalToolDeclaration{}, m.opts.Local.Declarations...), extra...)
+		for _, d := range m.opts.Local.Declarations {
+			if !readOnly || localtools.ReadOnlyTool(d.Name) {
+				message.LocalTools = append(message.LocalTools, d)
+			}
+		}
+		message.LocalTools = append(message.LocalTools, extra...)
 		for _, d := range message.LocalTools {
 			declared = append(declared, d.Name)
 		}
@@ -599,7 +605,7 @@ func (m model) startTurn(display string, message chat.Message, extra []chat.Loca
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		return sendDoneMsg{requestID: message.RequestID, err: session.SendMessage(ctx, message)}
+		return sendDoneMsg{requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message)}
 	}
 	return nm, tea.Batch(cmd, send, nm.startTicking())
 }

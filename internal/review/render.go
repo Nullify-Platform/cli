@@ -109,7 +109,7 @@ func renderText(w io.Writer, r Result) error {
 	if r.NotChecked != "" {
 		b.WriteString("\nNot checked:\n" + indent(r.NotChecked, "  ") + "\n")
 	}
-	_, err := io.WriteString(w, b.String())
+	_, err := io.WriteString(w, noWorkflowCommands(b.String()))
 	return err
 }
 
@@ -202,7 +202,7 @@ func renderMarkdown(w io.Writer, r Result) error {
 	if r.NotChecked != "" {
 		b.WriteString("**Not checked:** " + r.NotChecked + "\n")
 	}
-	_, err := io.WriteString(w, b.String())
+	_, err := io.WriteString(w, noWorkflowCommands(b.String()))
 	return err
 }
 
@@ -232,6 +232,19 @@ func githubLevel(severity string) string {
 	default:
 		return "notice"
 	}
+}
+
+// noWorkflowCommands puts a backslash before each line that starts with "::" after spaces, so that agent text in the
+// text and markdown formats cannot run a GitHub Actions workflow command when CI writes it to the job log.
+func noWorkflowCommands(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		rest := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(rest, "::") {
+			lines[i] = line[:len(line)-len(rest)] + `\` + rest
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // githubData escapes the message of a workflow command.
