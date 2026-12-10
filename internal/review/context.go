@@ -9,10 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
@@ -78,8 +78,9 @@ type apiContextSource struct {
 	query      map[string]string
 }
 
-// Context reads the open SAST and secrets findings on the first 20 touched files and the facts of the changed
-// dependencies. It returns what it could read and an error that names each part it could not read.
+// Context reads the open SAST and secrets findings of the repository on the first 20 touched files and the facts of
+// the changed dependencies. A repository that the organisation does not monitor, or a change with no repository, has
+// no findings. It returns what it could read and an error that names each part it could not read.
 func (a apiContextSource) Context(ctx context.Context, s Scope) (Context, error) {
 	ctx, cancel := context.WithTimeout(ctx, contextFetchLimit)
 	defer cancel()
@@ -93,12 +94,19 @@ func (a apiContextSource) Context(ctx context.Context, s Scope) (Context, error)
 
 	var out Context
 	var errs []error
-	if len(paths) > 0 {
-		sast, err := a.findings(ctx, "/sast/findings/detailed", findingTypeSAST, paths, s.Repo)
+	repositoryID := ""
+	if len(paths) > 0 && s.Repo != "" {
+		var err error
+		if repositoryID, err = a.repositoryID(ctx, s.Repo); err != nil {
+			errs = append(errs, fmt.Errorf("findings: %w", err))
+		}
+	}
+	if repositoryID != "" {
+		sast, err := a.findings(ctx, "/sast/findings/detailed", findingTypeSAST, paths, repositoryID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("SAST findings: %w", err))
 		}
-		secrets, err := a.findings(ctx, "/secrets/credentials/findings/detailed", findingTypeSecrets, paths, s.Repo)
+		secrets, err := a.findings(ctx, "/secrets/credentials/findings/detailed", findingTypeSecrets, paths, repositoryID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("secrets findings: %w", err))
 		}
@@ -124,14 +132,52 @@ type apiFinding struct {
 	PriorityLabel string `json:"priorityLabel"`
 	Title         string `json:"title"`
 	SecretType    string `json:"secretType"`
-	Repository    string `json:"repository"`
 }
 
-func (a apiContextSource) findings(ctx context.Context, endpoint, kind string, paths []string, repo string) ([]ExistingFinding, error) {
+// maxRepositoryPages bounds the pages of the repository search, so that a server that repeats pages cannot loop.
+const maxRepositoryPages = 20
+
+// repositoryID returns the git provider's id of the monitored repository repo, such as github.com/acme/payments or
+// acme/payments, or "" when the organisation monitors no repository of that owner and name.
+func (a apiContextSource) repositoryID(ctx context.Context, repo string) (string, error) {
+	parts := strings.Split(strings.ToLower(repo), "/")
+	name := parts[len(parts)-1]
 	query := url.Values{}
 	for k, v := range a.query {
 		query.Set(k, v)
 	}
+	query.Set("search", name)
+
+	var ids []string
+	for range maxRepositoryPages {
+		var page models.EndpointsAdminGetRepositoriesOutput
+		if err := a.do(ctx, http.MethodGet, "/admin/repositories?"+query.Encode(), nil, &page); err != nil {
+			return "", fmt.Errorf("list repositories: %w", err)
+		}
+		for _, r := range page.Repositories {
+			owner := strings.ToLower(r.Owner)
+			if r.IsEnrolled && r.RepositoryID != "" && strings.EqualFold(r.Repository, name) &&
+				(strings.HasSuffix(strings.ToLower(repo), "/"+owner+"/"+name) || strings.EqualFold(repo, owner+"/"+name)) {
+				ids = append(ids, r.RepositoryID)
+			}
+		}
+		if page.NextToken == "" || len(page.Repositories) == 0 {
+			break
+		}
+		query.Set("nextToken", page.NextToken)
+	}
+	if len(ids) != 1 {
+		return "", nil
+	}
+	return ids[0], nil
+}
+
+func (a apiContextSource) findings(ctx context.Context, endpoint, kind string, paths []string, repositoryID string) ([]ExistingFinding, error) {
+	query := url.Values{}
+	for k, v := range a.query {
+		query.Set(k, v)
+	}
+	query.Set("repositoryId", repositoryID)
 	for _, p := range paths {
 		query.Add("filePath", p)
 	}
@@ -147,9 +193,6 @@ func (a apiContextSource) findings(ctx context.Context, endpoint, kind string, p
 
 	var out []ExistingFinding
 	for _, f := range body.Findings {
-		if !sameRepository(f.Repository, repo) {
-			continue
-		}
 		severity := f.Severity
 		if severity == "" {
 			severity = f.SeverityLabel
@@ -165,15 +208,6 @@ func (a apiContextSource) findings(ctx context.Context, endpoint, kind string, p
 		})
 	}
 	return out, nil
-}
-
-// sameRepository reports whether a finding's repository can be the local repository: the names match, or either
-// one is unknown.
-func sameRepository(findingRepo, localRepo string) bool {
-	if findingRepo == "" || localRepo == "" {
-		return true
-	}
-	return strings.EqualFold(path.Base(findingRepo), path.Base(localRepo))
 }
 
 type batchPackage struct {
