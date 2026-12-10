@@ -128,7 +128,7 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 		case <-ctx.Done():
 			return stopTurn(sess, t, res, ctx.Err())
 		case <-probe.C:
-			if reply, ok := probeHistory(ctx, results, t, sentAt, progress); ok {
+			if reply, ok := probeHistory(ctx, sess, results, t, sentAt, progress); ok {
 				cancelCtx, cancel := context.WithTimeout(context.Background(), t.CancelWait)
 				if err := sess.CancelTurn(cancelCtx, t.Message.RequestID); err != nil {
 					logger.L(ctx).Warn("could not stop the reply that was read from the chat history",
@@ -184,7 +184,7 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 
 // probeHistory reads the chat history once for the reply of a turn that has had no frame for a while. It returns the
 // reply and true when Nullify stored one after the message, and otherwise reports that the turn still waits.
-func probeHistory(ctx context.Context, results *REST, t Turn, sentAt time.Time, progress func(string)) (string, bool) {
+func probeHistory(ctx context.Context, sess *Session, results *REST, t Turn, sentAt time.Time, progress func(string)) (string, bool) {
 	history, err := results.History(ctx, t.ChatID, 20)
 	if err != nil {
 		logger.L(ctx).Debug("chat history probe failed", logger.String("requestId", t.Message.RequestID), logger.Err(err))
@@ -192,7 +192,7 @@ func probeHistory(ctx context.Context, results *REST, t Turn, sentAt time.Time, 
 		return "", false
 	}
 
-	found := FindReply(history, t.Message.Text, sentAt)
+	found := FindReply(history, t.Message.Text, sentAt, sess.ClockMeasured())
 	logger.L(ctx).Debug("chat history probe", logger.String("requestId", t.Message.RequestID),
 		logger.Any("stored", found.Stored), logger.Int("replyBytes", len(found.Reply)))
 	switch {

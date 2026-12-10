@@ -495,7 +495,7 @@ func (m model) probeHistory(e transcript.ProbeHistory) tea.Cmd {
 	if m.review != nil && m.review.requestID == e.RequestID {
 		return nil
 	}
-	api, chatID, sentAt := m.opts.API, m.chatID, e.SentAt.Add(m.session.ClockOffset())
+	api, chatID, sentAt, measured := m.opts.API, m.chatID, e.SentAt.Add(m.session.ClockOffset()), m.session.ClockMeasured()
 	m.log.Debug("no chat frame for a while; reading the chat history", logger.String("requestId", e.RequestID))
 	return m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
@@ -504,7 +504,7 @@ func (m model) probeHistory(e transcript.ProbeHistory) tea.Cmd {
 		if err != nil {
 			return historyProbeMsg{requestID: e.RequestID, err: err}
 		}
-		return historyProbeMsg{requestID: e.RequestID, probe: chat.FindReply(history, e.Body, sentAt)}
+		return historyProbeMsg{requestID: e.RequestID, probe: chat.FindReply(history, e.Body, sentAt, measured)}
 	})
 }
 
