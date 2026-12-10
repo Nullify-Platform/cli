@@ -506,8 +506,14 @@ jobs:
             echo "NULLIFY_NOTES_EOF"
           } >>"$GITHUB_ENV"
       - name: Create and push tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "$(gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == "false" ]]; then
+            echo "::error::v${VERSION} is already published. Start a new run for a new version."
+            exit 1
+          fi
           # A rerun after a failed publish finds the tag it pushed; any other
           # commit under that tag stops the release.
           if REMOTE_SHA="$(git ls-remote --exit-code origin "refs/tags/v${VERSION}^{}" "refs/tags/v${VERSION}" | awk 'NR == 1 { print $1 }')"; then
