@@ -48,9 +48,11 @@ const trustedRootTimeout = 30 * time.Second
 // tuf-repo-cdn.sigstore.dev, and caches it in ~/.sigstore/root.
 func fetchTrustedRoot() (root.TrustedMaterial, error) {
 	opts := tuf.DefaultOptions()
-	tufFetcher := fetcher.NewDefaultFetcher()
+	tufFetcher, ok := opts.Fetcher.(*fetcher.DefaultFetcher)
+	if !ok {
+		return nil, fmt.Errorf("the TUF fetcher is a %T, not a *fetcher.DefaultFetcher", opts.Fetcher)
+	}
 	tufFetcher.SetHTTPClient(&http.Client{Timeout: trustedRootTimeout})
-	opts.Fetcher = tufFetcher
 	return root.FetchTrustedRootWithOptions(opts)
 }
 
