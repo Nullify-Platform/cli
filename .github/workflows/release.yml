@@ -1,4 +1,14 @@
 name: Release
+# Builds the CLI, signs the macOS and Windows binaries on their own runners,
+# builds the macOS pkg and the Windows MSIs, then publishes the release with
+# GoReleaser: archives, deb and rpm, checksums.txt with a keyless Sigstore
+# signature, and SLSA build provenance.
+#
+# Each signing step runs only when its secrets exist. Without them the
+# artifact ships unsigned, and the job summary and the release notes say so.
+# The signing secrets live in the release-signing environment. Create that
+# environment with a deployment branch policy of main only before adding the
+# secrets: the job-level main checks below stop only an unedited workflow.
 on:
   workflow_dispatch:
   push:
@@ -6,54 +16,544 @@ on:
       - main
 concurrency:
   group: release
-  cancel-in-progress: true
+  cancel-in-progress: false
 run-name: Release by @${{ github.actor }} ${{ github.sha }}
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  pull-requests: read
+  contents: read
 jobs:
   get-version:
     name: Version
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Get Release Version
         id: get-version
-        uses: nullify-platform/github-actions/actions/release-version@main
-      - run: |
+        uses: nullify-platform/github-actions/actions/release-version@ed364844651af2c552d0f0fb3f096ec507424f39 # main
+      - name: Check the version fits the installers
+        env:
+          VERSION: ${{ steps.get-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERSION" == "undefined" ]]; then
+            echo "No new version: nothing to release." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The MSI ProductVersion is major.minor.build with major and minor
+          # below 256 and build below 65536.
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$ ]]; then
+            echo "::error::The version ${VERSION} is not major.minor.patch."
+            exit 1
+          fi
+          IFS=. read -r MAJOR MINOR PATCH <<<"$VERSION"
+          if (( MAJOR > 255 || MINOR > 255 || PATCH > 65535 )); then
+            echo "::error::The version ${VERSION} does not fit an MSI ProductVersion."
+            exit 1
+          fi
           {
-            echo "**Version:** ${{ steps.get-version.outputs.version }}"
+            echo "**Version:** ${VERSION}"
             echo "**Short SHA:** $(git rev-parse --short HEAD)"
-          } >> "$GITHUB_STEP_SUMMARY"
-  goreleaser:
-    if: ${{ needs.get-version.outputs.version != 'undefined' }}
-    name: GoReleaser
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build binaries
     needs: [get-version]
+    if: ${{ needs.get-version.outputs.version != 'undefined' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.get-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v6
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Tag the commit locally
+        run: git tag "v${VERSION}"
+      - name: Build every target
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: build --clean
+      - name: Collect the macOS and Windows binaries to sign
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          jq -r '.[] | select(.type == "Binary" and (.goos == "darwin" or .goos == "windows")) | [.goos, .goarch, .path] | @tsv' dist/artifacts.json |
+            while IFS=$'\t' read -r goos goarch path; do
+              mkdir -p "$RUNNER_TEMP/unsigned/${goos}_${goarch}"
+              cp "$path" "$RUNNER_TEMP/unsigned/${goos}_${goarch}/"
+            done
+          for target in darwin_amd64/nullify darwin_arm64/nullify windows_amd64/nullify.exe windows_arm64/nullify.exe; do
+            test -f "$RUNNER_TEMP/unsigned/$target" || { echo "::error::GoReleaser built no $target"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-binaries
+          path: ${{ runner.temp }}/unsigned/
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    name: Sign macOS and build the pkg
+    needs: [get-version, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.get-version.outputs.version }}
+    outputs:
+      binaries: ${{ steps.state.outputs.binaries }}
+      pkg: ${{ steps.state.outputs.pkg }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-binaries
+          path: ${{ runner.temp }}/unsigned
+      - name: Stage the binaries
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out/bin" "$RUNNER_TEMP/out/installers"
+          cp -R "$RUNNER_TEMP/unsigned/darwin_amd64" "$RUNNER_TEMP/unsigned/darwin_arm64" "$RUNNER_TEMP/out/bin/"
+          chmod 0755 "$RUNNER_TEMP"/out/bin/darwin_*/nullify
+      - name: Check which signing secrets exist
+        id: secrets
+        env:
+          APPLE_APP_CERT_P12: ${{ secrets.APPLE_APP_CERT_P12 }}
+          APPLE_APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          # A group counts only when every secret in it is set. A partial
+          # group is reported by name and the artifact ships unsigned.
+          group() {
+            local name="$1" missing=() var
+            shift
+            for var in "$@"; do
+              [[ -n "${!var}" ]] || missing+=("$var")
+            done
+            if (( ${#missing[@]} == 0 )); then
+              echo "${name}=true" >>"$GITHUB_OUTPUT"
+            else
+              echo "${name}=false" >>"$GITHUB_OUTPUT"
+              echo "${name}_missing=${missing[*]}" >>"$GITHUB_OUTPUT"
+              if (( ${#missing[@]} < $# )); then
+                echo "::warning::Incomplete ${name} signing secrets, missing: ${missing[*]}"
+              fi
+            fi
+          }
+          group app APPLE_APP_CERT_P12 APPLE_APP_CERT_PASSWORD
+          group installer APPLE_INSTALLER_CERT_P12 APPLE_INSTALLER_CERT_PASSWORD
+          group notary APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID
+      - name: Import the signing certificates
+        id: identities
+        if: steps.secrets.outputs.app == 'true' || steps.secrets.outputs.installer == 'true'
+        env:
+          APP_CERT_P12: ${{ steps.secrets.outputs.app == 'true' && secrets.APPLE_APP_CERT_P12 || '' }}
+          APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
+          INSTALLER_CERT_P12: ${{ steps.secrets.outputs.installer == 'true' && secrets.APPLE_INSTALLER_CERT_P12 || '' }}
+          INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          if [[ -n "$APP_CERT_P12" ]]; then
+            printf '%s' "$APP_CERT_P12" | base64 --decode >"$RUNNER_TEMP/app.p12"
+            security import "$RUNNER_TEMP/app.p12" -k "$KEYCHAIN" -P "$APP_CERT_PASSWORD" -T /usr/bin/codesign
+            rm -f "$RUNNER_TEMP/app.p12"
+          fi
+          if [[ -n "$INSTALLER_CERT_P12" ]]; then
+            printf '%s' "$INSTALLER_CERT_P12" | base64 --decode >"$RUNNER_TEMP/installer.p12"
+            security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" -P "$INSTALLER_CERT_PASSWORD" -T /usr/bin/productsign
+            rm -f "$RUNNER_TEMP/installer.p12"
+          fi
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+          # A secret that is set but holds no usable identity is a broken
+          # secret, not a missing one: stop rather than ship unsigned.
+          if [[ -n "$APP_CERT_P12" ]]; then
+            APP_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+            [[ -n "$APP_IDENTITY" ]] || { echo "::error::APPLE_APP_CERT_P12 holds no Developer ID Application identity."; exit 1; }
+            echo "app=$APP_IDENTITY" >>"$GITHUB_OUTPUT"
+          fi
+          if [[ -n "$INSTALLER_CERT_P12" ]]; then
+            INSTALLER_IDENTITY="$(security find-identity -v "$KEYCHAIN" | awk -F'"' '/Developer ID Installer/ { print $2; exit }')"
+            [[ -n "$INSTALLER_IDENTITY" ]] || { echo "::error::APPLE_INSTALLER_CERT_P12 holds no Developer ID Installer identity."; exit 1; }
+            echo "installer=$INSTALLER_IDENTITY" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Sign the binaries and build the pkg
+        env:
+          APP_IDENTITY: ${{ steps.identities.outputs.app }}
+          INSTALLER_IDENTITY: ${{ steps.identities.outputs.installer }}
+        run: |
+          set -euo pipefail
+          packaging/macos/build-pkg.sh "$VERSION" \
+            "$RUNNER_TEMP/out/bin/darwin_amd64/nullify" "$RUNNER_TEMP/out/bin/darwin_arm64/nullify" \
+            "$RUNNER_TEMP/out/installers/nullify_darwin_universal.pkg"
+      - name: Notarize the binaries and the pkg, and staple the pkg
+        id: notarize
+        if: steps.secrets.outputs.app == 'true' && steps.secrets.outputs.notary == 'true'
+        env:
+          NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          PKG_SIGNED: ${{ steps.secrets.outputs.installer }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY="$RUNNER_TEMP/notary.p8"
+          printf '%s' "$NOTARY_KEY_P8" | base64 --decode >"$KEY"
+          trap 'rm -f "$KEY"' EXIT
+
+          # notarytool can exit 0 for a rejected submission, so read the
+          # status and print Apple's log when it is not Accepted.
+          notarize() {
+            local result id status
+            result="$(xcrun notarytool submit "$1" --key "$KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait --timeout 30m --output-format json)"
+            id="$(jq -r '.id' <<<"$result")"
+            status="$(jq -r '.status' <<<"$result")"
+            echo "Notarization of $(basename "$1"): ${status} (${id})"
+            if [[ "$status" != "Accepted" ]]; then
+              xcrun notarytool log "$id" --key "$KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true
+              echo "::error::Apple did not accept $(basename "$1") for notarization: ${status}"
+              exit 1
+            fi
+          }
+
+          ditto -c -k --keepParent "$RUNNER_TEMP/out/bin" "$RUNNER_TEMP/binaries.zip"
+          notarize "$RUNNER_TEMP/binaries.zip"
+          if [[ "$PKG_SIGNED" == "true" ]]; then
+            PKG="$RUNNER_TEMP/out/installers/nullify_darwin_universal.pkg"
+            notarize "$PKG"
+            xcrun stapler staple "$PKG"
+            xcrun stapler validate "$PKG"
+            spctl --assess --type install --verbose=2 "$PKG"
+          fi
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+      - name: Record the signing state
+        id: state
+        env:
+          APP: ${{ steps.secrets.outputs.app }}
+          INSTALLER: ${{ steps.secrets.outputs.installer }}
+          NOTARY: ${{ steps.secrets.outputs.notary }}
+          APP_MISSING: ${{ steps.secrets.outputs.app_missing }}
+          INSTALLER_MISSING: ${{ steps.secrets.outputs.installer_missing }}
+          NOTARY_MISSING: ${{ steps.secrets.outputs.notary_missing }}
+        run: |
+          set -euo pipefail
+          if [[ "$APP" == "true" && "$NOTARY" == "true" ]]; then
+            binaries="Signed (Developer ID Application) and notarized"
+          elif [[ "$APP" == "true" ]]; then
+            binaries="Signed (Developer ID Application), NOT notarized: missing ${NOTARY_MISSING}"
+            echo "::warning::No notarization key: the macOS binaries are signed but not notarized."
+          else
+            binaries="UNSIGNED: missing ${APP_MISSING}"
+            echo "::warning::No Developer ID Application certificate: the macOS binaries are unsigned."
+          fi
+          if [[ "$APP" == "true" && "$INSTALLER" == "true" && "$NOTARY" == "true" ]]; then
+            pkg="Signed (Developer ID Installer), notarized and stapled"
+          elif [[ "$INSTALLER" == "true" ]]; then
+            pkg="Signed (Developer ID Installer), NOT notarized: missing ${APP_MISSING} ${NOTARY_MISSING}"
+            echo "::warning::The macOS pkg is signed but not notarized."
+          else
+            pkg="UNSIGNED: missing ${INSTALLER_MISSING}"
+            echo "::warning::No Developer ID Installer certificate: the macOS pkg is unsigned and not notarized."
+          fi
+          echo "binaries=$binaries" >>"$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >>"$GITHUB_OUTPUT"
+      - name: Check the pkg contents
+        run: |
+          set -euo pipefail
+          PKG="$RUNNER_TEMP/out/installers/nullify_darwin_universal.pkg"
+          pkgutil --payload-files "$PKG" >"$RUNNER_TEMP/payload.txt"
+          grep -qxF ./opt/nullify/bin/nullify "$RUNNER_TEMP/payload.txt" || { echo "::error::the pkg has no ./opt/nullify/bin/nullify"; exit 1; }
+          if grep -q '^\./usr/local/' "$RUNNER_TEMP/payload.txt"; then
+            echo "::error::the pkg payload writes into /usr/local, which a user can own"
+            exit 1
+          fi
+          pkgutil --expand "$PKG" "$RUNNER_TEMP/expanded"
+          tar -xOf "$RUNNER_TEMP/expanded/nullify-cli-component.pkg/Payload" ./opt/nullify/bin/nullify >"$RUNNER_TEMP/universal"
+          lipo "$RUNNER_TEMP/universal" -verify_arch x86_64
+          lipo "$RUNNER_TEMP/universal" -verify_arch arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-darwin
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: Sign Windows and build the MSIs
+    needs: [get-version, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.get-version.outputs.version }}
+      WIX_VERSION: "4.0.6"
+    outputs:
+      state: ${{ steps.state.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-binaries
+          path: ${{ runner.temp }}/unsigned
+      - name: Stage the binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out\bin", "$env:RUNNER_TEMP\out\installers" | Out-Null
+          Copy-Item -Recurse "$env:RUNNER_TEMP\unsigned\windows_amd64", "$env:RUNNER_TEMP\unsigned\windows_arm64" "$env:RUNNER_TEMP\out\bin\"
+      - name: Check which signing secrets exist
+        id: secrets
+        shell: bash
+        env:
+          AZURE_SIGNING_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          AZURE_SIGNING_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          AZURE_SIGNING_CLIENT_SECRET: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in AZURE_SIGNING_TENANT_ID AZURE_SIGNING_CLIENT_ID AZURE_SIGNING_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE; do
+            [[ -n "${!var}" ]] || missing+=("$var")
+          done
+          if (( ${#missing[@]} == 0 )); then
+            echo "authenticode=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "authenticode=false" >>"$GITHUB_OUTPUT"
+            echo "missing=${missing[*]}" >>"$GITHUB_OUTPUT"
+            if (( ${#missing[@]} < 6 )); then
+              echo "::warning::Incomplete Authenticode signing secrets, missing: ${missing[*]}"
+            fi
+          fi
+      - name: Sign the binaries
+        if: steps.secrets.outputs.authenticode == 'true'
+        uses: Azure/artifact-signing-action@0d74250c661747df006298d0fb49944c10f16e03 # v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ runner.temp }}\out\bin
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "could not install WiX $env:WIX_VERSION" }
+      - name: Build the MSIs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($arch in "amd64", "arm64") {
+            & packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch $arch `
+              -Exe "$env:RUNNER_TEMP\out\bin\windows_$arch\nullify.exe" `
+              -Output "$env:RUNNER_TEMP\out\installers\nullify_windows_$arch.msi"
+          }
+      - name: Sign the MSIs
+        if: steps.secrets.outputs.authenticode == 'true'
+        uses: Azure/artifact-signing-action@0d74250c661747df006298d0fb49944c10f16e03 # v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ runner.temp }}\out\installers
+          files-folder-filter: msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Check the Authenticode signatures
+        if: steps.secrets.outputs.authenticode == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = Get-ChildItem -Recurse "$env:RUNNER_TEMP\out" -Include *.exe, *.msi
+          if ($files.Count -ne 4) { throw "expected 2 exe and 2 msi files, found $($files.Count)" }
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($sig.Status -ne "Valid") { throw "$($file.Name): Authenticode status $($sig.Status)" }
+            if ($null -eq $sig.TimeStamperCertificate) { throw "$($file.Name): the signature has no timestamp" }
+            Write-Output "$($file.Name): $($sig.SignerCertificate.Subject)"
+          }
+      - name: Record the signing state
+        id: state
+        shell: bash
+        env:
+          AUTHENTICODE: ${{ steps.secrets.outputs.authenticode }}
+          MISSING: ${{ steps.secrets.outputs.missing }}
+        run: |
+          if [[ "$AUTHENTICODE" == "true" ]]; then
+            echo "state=Authenticode-signed (Azure Artifact Signing), timestamped" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::No Authenticode signing secret: the Windows binaries and MSIs are unsigned."
+            echo "state=UNSIGNED: missing ${MISSING}" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 3
+
+  goreleaser:
+    name: GoReleaser
+    needs: [get-version, macos, windows]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.get-version.outputs.version }}
+      MACOS_BINARIES: ${{ needs.macos.outputs.binaries }}
+      MACOS_PKG: ${{ needs.macos.outputs.pkg }}
+      WINDOWS_STATE: ${{ needs.windows.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signed-*
+          path: ${{ runner.temp }}/signed
+          merge-multiple: true
+      - name: Write the signing notes
+        run: |
+          set -euo pipefail
+          for f in nullify_darwin_universal.pkg nullify_windows_amd64.msi nullify_windows_arm64.msi; do
+            test -f "$RUNNER_TEMP/signed/installers/$f" || { echo "::error::the signing jobs made no $f"; exit 1; }
+          done
+          IDENTITY="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main"
+          NOTES="$RUNNER_TEMP/signing-notes.md"
+          cat >"$NOTES" <<EOF
+          ### Signing
+
+          | Artifact | State |
+          | --- | --- |
+          | macOS binaries (\`nullify_darwin_*.tar.gz\`) | ${MACOS_BINARIES} |
+          | macOS installer (\`nullify_darwin_universal.pkg\`) | ${MACOS_PKG} |
+          | Windows binaries (\`nullify_windows_*.zip\`) and MSIs (\`nullify_windows_*.msi\`) | ${WINDOWS_STATE} |
+          | Linux archives, \`.deb\` and \`.rpm\` | Covered by \`checksums.txt\` |
+          | \`checksums.txt\` | Sigstore keyless signature in \`checksums.txt.sigstore.json\` |
+          | Build provenance | SLSA provenance attestation for every file in \`checksums.txt\` |
+
+          Verify a download:
+
+          \`\`\`sh
+          cosign verify-blob --bundle checksums.txt.sigstore.json \\
+            --certificate-identity ${IDENTITY} \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+          sha256sum --ignore-missing -c checksums.txt
+          gh attestation verify <file> --repo ${GITHUB_REPOSITORY}
+          \`\`\`
+          EOF
+          cat "$NOTES" >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo "NULLIFY_SIGNING_NOTES<<NULLIFY_NOTES_EOF"
+            cat "$NOTES"
+            echo "NULLIFY_NOTES_EOF"
+          } >>"$GITHUB_ENV"
       - name: Create and push tag
         env:
-          VERSION: ${{ needs.get-version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git tag "v${VERSION}"
-          git push origin "v${VERSION}"
+          set -euo pipefail
+          if [[ "$(gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == "false" ]]; then
+            echo "::error::v${VERSION} is already published. Start a new run for a new version."
+            exit 1
+          fi
+          # A rerun after a failed publish finds the tag it pushed; any other
+          # commit under that tag stops the release.
+          if REMOTE_SHA="$(git ls-remote --exit-code origin "refs/tags/v${VERSION}^{}" "refs/tags/v${VERSION}" | awk 'NR == 1 { print $1 }')"; then
+            git fetch --quiet origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
+            if [[ "$(git rev-list -n 1 "v${VERSION}")" != "$GITHUB_SHA" ]]; then
+              echo "::error::v${VERSION} already exists on another commit (${REMOTE_SHA})."
+              exit 1
+            fi
+            echo "v${VERSION} already points at ${GITHUB_SHA}: reusing it."
+          else
+            git tag "v${VERSION}"
+            git push origin "v${VERSION}"
+          fi
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: latest
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          NULLIFY_SIGNED_DIR: ${{ runner.temp }}/signed/bin
+          NULLIFY_INSTALLERS_DIR: ${{ runner.temp }}/signed/installers
+      - name: Check the checksums and their signature
+        run: |
+          set -euo pipefail
+          for f in nullify_darwin_universal.pkg nullify_windows_amd64.msi nullify_windows_arm64.msi \
+            nullify_linux_amd64.deb nullify_linux_arm64.deb nullify_linux_amd64.rpm nullify_linux_arm64.rpm; do
+            awk -v f="$f" '$2 == f { found = 1 } END { exit !found }' dist/checksums.txt || { echo "::error::checksums.txt has no $f"; exit 1; }
+          done
+          cosign verify-blob --bundle dist/checksums.txt.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            dist/checksums.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      # GoReleaser makes a draft. It goes public only after the checks and the
+      # provenance above, so its notes never claim what failed.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft=false
