@@ -1,0 +1,12 @@
+{
+  "name": "nullify-cli",
+  "description": "Nullify plugins for Claude Code",
+  "owner": { "name": "Nullify", "url": "https://nullify.ai" },
+  "plugins": [
+    {
+      "name": "nullify",
+      "source": "./integrations/claude-code",
+      "description": "Nullify security review, package and secret checks, and the Nullify MCP server"
+    }
+  ]
+}

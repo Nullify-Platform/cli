@@ -13,7 +13,7 @@ import (
 )
 
 // registerThreatTools exposes the manager threat-investigations catalog:
-// browsing analyzed CVEs/advisories and recording a new investigation.
+// browsing analyzed CVEs/advisories.
 func registerThreatTools(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_list_threat_investigations",
@@ -42,7 +42,10 @@ func registerThreatTools(s *server.MCPServer, c *api.Client) {
 			}))
 		},
 	)
+}
 
+// registerThreatWriteTools adds the tool that records a threat investigation.
+func registerThreatWriteTools(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		writeTool("nullify_create_threat_investigation",
 			mcp.WithDescription("Create a threat investigation entry in the threat-intelligence catalog."),

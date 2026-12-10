@@ -9,9 +9,13 @@ const (
 	ToolSetMinimal  ToolSet = "minimal"
 	ToolSetFindings ToolSet = "findings"
 	ToolSetAdmin    ToolSet = "admin"
-	// ToolSetFindingsWrite adds the finding tools that are kept out of the default
-	// set: archive, unarchive, mark and unmark false positive, and delete ticket.
+	// ToolSetFindingsWrite adds every tool that changes a finding to the findings
+	// set: allowlist, fix, ticket, feedback, archive and false positive.
 	ToolSetFindingsWrite ToolSet = "findings-write"
+	// ToolSetDefaultWrite adds the tools that change state to the default set:
+	// the finding tools of findings-write, start a cloud scan and record a threat
+	// investigation.
+	ToolSetDefaultWrite ToolSet = "default-write"
 )
 
 // ValidToolSets returns all valid tool set names for flag validation.
@@ -23,5 +27,6 @@ func ValidToolSets() []string {
 		string(ToolSetFindings),
 		string(ToolSetAdmin),
 		string(ToolSetFindingsWrite),
+		string(ToolSetDefaultWrite),
 	}
 }

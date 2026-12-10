@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -18,6 +19,15 @@ var postureSeverities = []string{"critical", "high", "medium", "low"}
 // postureConcurrency bounds the count requests that run at once.
 const postureConcurrency = 6
 
+// Scopes of get_security_posture_summary.
+const (
+	scopeRepo = "repo"
+	scopeOrg  = "org"
+)
+
+// errScopeConflict reports scope org with a repository other than *.
+var errScopeConflict = errors.New("scope org counts every repository: leave repository out, or use scope repo")
+
 // postureType is the open findings of one type, by severity. A type whose count
 // failed has Error set and counts nothing.
 type postureType struct {
@@ -31,13 +41,18 @@ type postureType struct {
 // BySeverity add up the types that were counted, and Complete is false when a
 // type failed.
 type postureSummary struct {
-	// Scope says which repositories the counts cover.
-	Scope      string         `json:"scope"`
-	Status     string         `json:"status"`
-	Total      int            `json:"total"`
-	BySeverity map[string]int `json:"bySeverity"`
-	Types      []postureType  `json:"types"`
-	Complete   bool           `json:"complete"`
+	// Scope is repo when the counts cover one repository and org when they
+	// cover every repository.
+	Scope string `json:"scope"`
+	// Repository is the repository that the counts cover when Scope is repo.
+	Repository string `json:"repository,omitempty"`
+	// ScopeDetail says in words which findings the counts cover.
+	ScopeDetail string         `json:"scopeDetail"`
+	Status      string         `json:"status"`
+	Total       int            `json:"total"`
+	BySeverity  map[string]int `json:"bySeverity"`
+	Types       []postureType  `json:"types"`
+	Complete    bool           `json:"complete"`
 }
 
 // postureCell is one count: a type and a severity.
@@ -52,23 +67,55 @@ func registerPostureSummaryTool(s *server.MCPServer, c *api.Client, d Defaults) 
 	s.AddTool(
 		readOnlyTool("get_security_posture_summary",
 			mcp.WithDescription("High-level security posture across all scanner types: the number of open findings of each type by severity (critical, high, medium, low), and the totals. Typically the first tool to call to understand overall state. "+
-				"The counts cover the repository argument, else the repository this server started with, else every repository; the scope field of the result says which. Pass repository * for every repository. "+findingsSearchScope),
+				"Scope org counts every repository of the organization. Scope repo counts the repository argument, else the repository this server started with. With no scope, the counts cover the repository argument, else the server's repository, else every repository. "+
+				"The scope, repository and scopeDetail fields of the result always say which findings were counted. "+findingsSearchScope),
+			mcp.WithString("scope", mcp.Description("repo for one repository, org for every repository"), mcp.Enum(scopeRepo, scopeOrg)),
 			mcp.WithString("repository", mcp.Description(repositoryFilterHelp+" Pass * for every repository.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			repo := getStringArg(req.GetArguments(), "repository")
+			args := req.GetArguments()
+			repo, err := d.postureRepository(getStringArg(args, "scope"), getStringArg(args, "repository"))
+			if err != nil {
+				return toolError(err), nil
+			}
+
 			summary := summarizePosture(countPosture(ctx, c, d, repo))
-			summary.Scope = d.postureScope(repo)
+			summary.ScopeDetail = d.postureScope(repo)
+			summary.Scope = scopeOrg
+			switch {
+			case repo == allRepositories:
+			case repo != "":
+				summary.Scope, summary.Repository = scopeRepo, repo
+			case d.Repository != "":
+				summary.Scope, summary.Repository = scopeRepo, d.Repository
+			}
+
 			out, err := json.MarshalIndent(summary, "", "  ")
 			if err != nil {
 				return toolError(err), nil
 			}
-			if repo != "" {
-				return toolResult(string(out)), nil
-			}
-			return withNote(toolResult(string(out)), d.fanOutNote()), nil
+			return toolResult(string(out)), nil
 		},
 	)
+}
+
+// postureRepository returns the repository argument that the posture counts
+// use for the scope and repository arguments.
+func (d Defaults) postureRepository(scope, repo string) (string, error) {
+	switch scope {
+	case scopeOrg:
+		if repo != "" && repo != allRepositories {
+			return "", errScopeConflict
+		}
+		return allRepositories, nil
+	case scopeRepo:
+		if repo == allRepositories || (repo == "" && d.Repository == "") {
+			return "", errRepositoryRequired
+		}
+		return repo, nil
+	default:
+		return repo, nil
+	}
 }
 
 // countPosture counts the open findings of every scanner type and severity.
