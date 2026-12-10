@@ -16,8 +16,13 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: build
-        run: make build
+      - name: build with an unrelated Go workspace active
+        run: |
+          workspace_dir=$(mktemp -d)
+          go -C "$workspace_dir" mod init example.com/parent
+          go -C "$workspace_dir" work init .
+          GOWORK="$workspace_dir/go.work" GOFLAGS=-trimpath make
+          test -x bin/cli
       - name: tidy
         run: |
           go mod tidy
