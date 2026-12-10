@@ -1,0 +1,88 @@
+{
+ "connectors": [
+  {
+   "providerId": "Jira",
+   "capability": "ticket",
+   "category": "ticketing",
+   "displayName": "Jira",
+   "description": "Create and sync issues in Jira for findings.",
+   "iconRef": "jira",
+   "auth": "app_install",
+   "lifecycle": {
+    "connect": true,
+    "configure": true,
+    "test": true,
+    "disconnect": true
+   },
+   "status": "not_connected"
+  },
+  {
+   "providerId": "Linear",
+   "capability": "ticket",
+   "category": "ticketing",
+   "displayName": "Linear",
+   "description": "Create and sync issues in Linear for findings.",
+   "iconRef": "linear",
+   "auth": "oauth2",
+   "lifecycle": {
+    "connect": true,
+    "configure": true,
+    "test": true,
+    "disconnect": true
+   },
+   "status": "not_connected"
+  },
+  {
+   "providerId": "Slack",
+   "capability": "message",
+   "category": "notifications",
+   "displayName": "Slack",
+   "description": "Route finding notifications and ChatOps to Slack.",
+   "iconRef": "slack",
+   "auth": "oauth2",
+   "lifecycle": {
+    "connect": true,
+    "configure": true,
+    "test": true,
+    "disconnect": true
+   },
+   "status": "not_connected"
+  },
+  {
+   "providerId": "AWS",
+   "capability": "cloud",
+   "category": "cloud",
+   "displayName": "AWS",
+   "description": "Connect an AWS account for cloud posture scanning.",
+   "iconRef": "aws",
+   "auth": "cloud_role",
+   "lifecycle": {
+    "connect": true,
+    "configure": true,
+    "test": true,
+    "disconnect": true
+   },
+   "status": "connected",
+   "externalId": "arn:aws:iam::521464361009:role/nullify-uat-awsintegration-readonly",
+   "lastVerifiedAt": "2026-06-28T21:42:24Z"
+  },
+  {
+   "providerId": "GCP",
+   "capability": "cloud",
+   "category": "cloud",
+   "displayName": "Google Cloud",
+   "description": "Connect a GCP project for cloud posture scanning.",
+   "iconRef": "gcp",
+   "auth": "cloud_role",
+   "lifecycle": {
+    "connect": true,
+    "configure": true,
+    "test": true,
+    "disconnect": true
+   },
+   "status": "connected",
+   "externalId": "projects/580334452085/locations/global/workloadIdentityPools/nullify-cloud-connector/providers/nullify-oidc",
+   "lastVerifiedAt": "2026-04-22T02:10:07Z"
+  }
+ ]
+}

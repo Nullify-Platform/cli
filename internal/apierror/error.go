@@ -21,10 +21,17 @@ type errorBody struct {
 type APIError struct {
 	StatusCode int
 	Message    string
-	Path       string
+	// Method is the HTTP method of the request. It is empty when the response has no request.
+	Method string
+	Path   string
 }
 
+// Error returns the status, the route and the message of the API. For a permission denial it first says which
+// permission the caller needs.
 func (e *APIError) Error() string {
+	if e.IsPermissionDenied() {
+		return fmt.Sprintf("%s (API error %d on %s %s: %s)", e.permissionHint(), e.StatusCode, e.Method, e.Path, e.Message)
+	}
 	return fmt.Sprintf("API error %d on %s: %s", e.StatusCode, e.Path, e.Message)
 }
 
@@ -40,9 +47,9 @@ func (e *APIError) IsUnauthorized() bool {
 
 // HandleError reads an HTTP error response and returns a structured *APIError.
 func HandleError(resp *http.Response) error {
-	path := ""
+	method, path := "", ""
 	if resp.Request != nil {
-		path = resp.Request.URL.Path
+		method, path = resp.Request.Method, resp.Request.URL.Path
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
@@ -50,6 +57,7 @@ func HandleError(resp *http.Response) error {
 		return &APIError{
 			StatusCode: resp.StatusCode,
 			Message:    fmt.Sprintf("failed to read error body: %v", err),
+			Method:     method,
 			Path:       path,
 		}
 	}
@@ -60,6 +68,7 @@ func HandleError(resp *http.Response) error {
 			return &APIError{
 				StatusCode: resp.StatusCode,
 				Message:    boundMessage(errBody.Error),
+				Method:     method,
 				Path:       path,
 			}
 		}
@@ -68,6 +77,7 @@ func HandleError(resp *http.Response) error {
 	return &APIError{
 		StatusCode: resp.StatusCode,
 		Message:    boundMessage(string(body)),
+		Method:     method,
 		Path:       path,
 	}
 }

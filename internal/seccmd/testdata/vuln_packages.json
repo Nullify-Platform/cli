@@ -1,0 +1,17 @@
+{
+ "packages": [
+  {
+   "type": "dependency",
+   "ecosystem": "npm",
+   "name": "follow-redirects",
+   "versions": [
+    "1.14.1"
+   ],
+   "fixedVersions": [
+    "1.14.7"
+   ],
+   "findingCount": 143,
+   "repositoryCount": 143
+  }
+ ]
+}
