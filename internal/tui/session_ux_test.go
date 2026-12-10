@@ -391,7 +391,7 @@ func TestClearStartsANewChatOnlyWhenTheServerCan(t *testing.T) {
 			m, _ = m.Update(tea.PasteMsg{Content: "/clear"})
 			m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			msg := cmd()
-			clear, _ := findCommand("clear")
+			clear, _ := m.(model).findCommand("clear")
 
 			require.Equal(t, tt.wantMsg, msg)
 			require.Equal(t, tt.wantCalls, api.calls)

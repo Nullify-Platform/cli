@@ -29,14 +29,17 @@ const DocsURL = "https://docs.nullify.ai"
 type slashCommand struct {
 	name        string
 	aliases     []string
+	usage       string
 	description string
-	run         func(m model, args string) (model, tea.Cmd)
+	// source is "project" or "user" for a custom command, and empty for the others.
+	source string
+	run    func(m model, args string) (model, tea.Cmd)
 }
 
-var commandTable []slashCommand
-
-func init() {
-	commandTable = []slashCommand{
+// builtinCommands returns the commands of the CLI itself. A command that needs an option that is not set is left out
+// only when the brief says to hide it; the others say that they are not available.
+func builtinCommands(opts Options) []slashCommand {
+	commands := []slashCommand{
 		{name: "help", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
 		{name: "clear", aliases: []string{"new"}, description: newChatDescription, run: runClear},
 		{name: "resume", description: "Continue an earlier chat", run: runResume},
@@ -45,12 +48,34 @@ func init() {
 		{name: "init", description: "Create NULLIFY.md, the project instructions for Nullify", run: runInit},
 		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", run: runMemory},
 		{name: "status", description: "Show the connection, organisation, folder and settings", run: runStatus},
+		{name: "statusline", usage: "/statusline [cmd|off]", description: "Show or set the status line under the input", run: runStatusLine},
 		{name: "permissions", description: "List the rules that allow, ask about or deny local actions", run: runPermissions},
 		{name: "approvals", description: "Review actions that wait for your approval", run: runApprovals},
+		{name: "add-dir", usage: "/add-dir <path>", description: "Let Nullify work in one more folder", run: runAddDir},
+		{name: "diff", description: "Show the uncommitted changes and the files Nullify changed", run: runDiff},
+		{name: "rewind", aliases: []string{"checkpoint"}, description: "Restore files to a checkpoint before Nullify changed them", run: runRewind},
+		{name: "tasks", aliases: []string{"bashes"}, description: "List the commands that run in the background", run: runTasks},
+		{name: "btw", usage: "/btw <question>", description: "Ask a side question that does not join this chat", run: runBtw},
+		{name: "compact", description: "Make room in the chat context", run: runCompact},
+		{name: "context", description: "Show what this chat sent to Nullify", run: runContext},
+	}
+	if opts.Usage != nil {
+		commands = append(commands,
+			slashCommand{name: "usage", description: "Show the usage and cost of this chat", run: runUsage},
+			slashCommand{name: "cost", description: "Show the usage and cost of this chat, the same as /usage", run: runUsage})
+	}
+	return append(commands, []slashCommand{
+		{name: "export", usage: "/export [file]", description: "Save this chat as a Markdown file", run: runExport},
+		{name: "copy", description: "Copy the last reply to the clipboard", run: runCopy},
+		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
+		{name: "ide", usage: "/ide [port]", description: "Connect to your editor", run: runIDE},
+		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
+		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
+		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", run: runReconnect},
 		{name: "version", description: "Show the version of the Nullify CLI", run: runVersion},
 		{name: "feedback", aliases: []string{"bug"}, description: "Report a problem or suggest a change", run: runFeedback},
 		{name: "exit", aliases: []string{"quit"}, description: "Exit", run: runExit},
-	}
+	}...)
 }
 
 // Descriptions of /clear: a server that can start a new chat, and one that cannot.
@@ -62,10 +87,13 @@ const (
 // keptContextNotice is shown after /clear when the server cannot start a new chat.
 const keptContextNotice = "The screen is clear. Nullify keeps this chat's context, because this Nullify server cannot start a new chat."
 
-// describe returns the description of c in this chat.
+// describe returns the description of c in this chat. A custom command says where it comes from.
 func (m model) describe(c slashCommand) string {
-	if c.name == "clear" && !m.opts.NewChats {
+	switch {
+	case c.name == "clear" && !m.opts.NewChats:
 		return clearOnlyDescription
+	case c.source != "":
+		return c.description + " (" + c.source + ")"
 	}
 	return c.description
 }
@@ -76,8 +104,8 @@ type generalMsg struct {
 }
 
 // findCommand returns the command that name or one of its aliases names.
-func findCommand(name string) (slashCommand, bool) {
-	for _, c := range commandTable {
+func (m model) findCommand(name string) (slashCommand, bool) {
+	for _, c := range m.cmds {
 		if c.name == name || contains(c.aliases, name) {
 			return c, true
 		}
@@ -86,18 +114,18 @@ func findCommand(name string) (slashCommand, bool) {
 }
 
 // isCommand reports whether the first word of text, without its "/", names a command.
-func isCommand(text string) bool {
+func (m model) isCommand(text string) bool {
 	fields := strings.Fields(strings.TrimPrefix(text, "/"))
 	if len(fields) == 0 {
 		return false
 	}
-	_, ok := findCommand(fields[0])
+	_, ok := m.findCommand(fields[0])
 	return ok
 }
 
 func (m model) runSlash(text string) (model, tea.Cmd) {
 	name, args, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
-	if c, ok := findCommand(name); ok {
+	if c, ok := m.findCommand(name); ok {
 		return c.run(m, strings.TrimSpace(args))
 	}
 	m.setHint("Unknown command /" + name + ". Type /help for the list.")
@@ -114,7 +142,7 @@ func contains(list []string, s string) bool {
 }
 
 func runHelp(m model, _ string) (model, tea.Cmd) {
-	m.overlay, m.helpTab = overlayHelp, 0
+	m.overlay, m.helpTab, m.helpTop = overlayHelp, 0, 0
 	return m, nil
 }
 
@@ -510,9 +538,17 @@ func (m model) helpKey(key string) (tea.Model, tea.Cmd) {
 	case "esc", "q", "enter":
 		m.overlay = overlayNone
 	case "tab", "right", "l":
-		m.helpTab = (m.helpTab + 1) % len(helpTabs)
+		m.helpTab, m.helpTop = (m.helpTab+1)%len(helpTabs), 0
 	case "shift+tab", "left", "h":
-		m.helpTab = (m.helpTab + len(helpTabs) - 1) % len(helpTabs)
+		m.helpTab, m.helpTop = (m.helpTab+len(helpTabs)-1)%len(helpTabs), 0
+	case "up", "k":
+		m.helpTop = max(m.helpTop-1, 0)
+	case "down", "j":
+		m.helpTop = min(m.helpTop+1, m.helpMaxTop())
+	case "pgup":
+		m.helpTop = max(m.helpTop-m.helpRows(), 0)
+	case "pgdown", "space":
+		m.helpTop = min(m.helpTop+m.helpRows(), m.helpMaxTop())
 	}
 	return m, nil
 }
@@ -529,6 +565,8 @@ var helpGeneral = []string{
 	"  Press shift+tab to switch mode: ask before edits and commands, accept edits, or plan (read only).",
 	"  Type @ to point at a file, and ! to run a command yourself and share its output.",
 	"  Type /review to check your changes for security risks, and /init to write NULLIFY.md for this repository.",
+	"  Type /diff to see the changes, and /rewind to put files back as they were before Nullify changed them.",
+	"  While Nullify works, press enter to queue your next message. Press ctrl+r to search your earlier prompts.",
 	"",
 	"Ask about everything Nullify knows about your organisation",
 	"  Findings and their triage, pentests, campaigns, fixes and pull requests, and your security posture.",
@@ -553,12 +591,16 @@ var shortcutRows = [][2]string{
 	{"!", "run a command yourself"},
 	{"shift+tab", "switch mode"},
 	{"esc", "stop the reply"},
-	{"esc esc", "clear the input"},
-	{`\ enter`, "new line"},
-	{"↑ ↓", "earlier messages"},
+	{"esc esc", "clear the input, or rewind files"},
+	{`\ enter`, "new line (or shift+enter, ctrl+j)"},
+	{"↑ ↓", "earlier prompts in this project"},
+	{"ctrl+r", "search earlier prompts"},
+	{"ctrl+g", "open in your editor"},
+	{"ctrl+b", "background a ! command"},
+	{"ctrl+t", "show the subtasks"},
 	{"ctrl+o", "show full details"},
+	{"ctrl+_", "undo typing"},
 	{"ctrl+l", "redraw the screen"},
-	{"ctrl+r", "reconnect"},
 	{"ctrl+c ctrl+c", "exit"},
 }
 

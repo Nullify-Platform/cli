@@ -3,4 +3,7 @@
 ──────────────────────────────────────────────────────────────────────────────────────────
   /resume           Continue an earlier chat
   /review           Review the security of your changes since the base branch
-  chat only · local tools off                                           ● connected · acme
+  /rewind           Restore files to a checkpoint before Nullify changed them
+  /reconnect        Connect to Nullify again after the connection was lost
+  acme
+  chat only · local tools off                                                  ● connected

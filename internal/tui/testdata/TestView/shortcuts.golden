@@ -1,10 +1,13 @@
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ [37m[m[7;37mT[mry "which campaigns are behind schedule?"                                            
 ──────────────────────────────────────────────────────────────────────────────────────────
-  /              commands                          \ enter        new line
-  @              point at a file                   ↑ ↓            earlier messages
-  !              run a command yourself            ctrl+o         show full details
-  shift+tab      switch mode                       ctrl+l         redraw the screen
-  esc            stop the reply                    ctrl+r         reconnect
-  esc esc        clear the input                   ctrl+c ctrl+c  exit
-  ? for shortcuts                                                       ● connected · acme
+  /              commands                          ctrl+r         search earlier prompts
+  @              point at a file                   ctrl+g         open in your editor
+  !              run a command yourself            ctrl+b         background a ! command
+  shift+tab      switch mode                       ctrl+t         show the subtasks
+  esc            stop the reply                    ctrl+o         show full details
+  esc esc        clear the input, or rewind files  ctrl+_         undo typing
+  \ enter        new line (or shift+enter, ctrl+j) ctrl+l         redraw the screen
+  ↑ ↓            earlier prompts in this project   ctrl+c ctrl+c  exit
+  acme · ask before edits and commands
+  ? for shortcuts                                                              ● connected

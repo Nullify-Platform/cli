@@ -98,7 +98,9 @@ func (DoneItem) isItem()        {}
 
 // Theme holds the styles of the chat.
 type Theme struct {
-	Color   bool
+	Color bool
+	// Light is set for a terminal with a light background.
+	Light   bool
 	Accent  lipgloss.Style
 	Muted   lipgloss.Style
 	Error   lipgloss.Style
@@ -125,6 +127,14 @@ func NewTheme(color bool) Theme {
 		Add:     lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(2)),
 		Del:     lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(1)),
 	}
+}
+
+// NewLightTheme returns the theme of a terminal with a light background.
+func NewLightTheme() Theme {
+	t := NewTheme(true)
+	t.Light = true
+	t.Accent = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(4))
+	return t
 }
 
 // Renderer renders items at a terminal width.
@@ -379,7 +389,10 @@ func (r *Renderer) markdownRenderer(width int) (*glamour.TermRenderer, error) {
 		return tr, nil
 	}
 	style := "notty"
-	if r.Theme.Color {
+	switch {
+	case r.Theme.Light:
+		style = "light"
+	case r.Theme.Color:
 		style = "dark"
 	}
 	tr, err := glamour.NewTermRenderer(
