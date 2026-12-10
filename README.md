@@ -114,6 +114,7 @@ Run `nullify` with no arguments in a terminal, or `nullify chat`, to open a chat
 ```bash
 nullify                                         # open the chat
 nullify chat "what are my critical findings in this repo?"
+nullify -c                                      # continue the last chat in this folder
 nullify chat --resume <chat-id>                 # continue an earlier chat
 nullify -p "summarise the open pentest findings" -o json   # one answer, for scripts
 git diff | nullify -p -                         # read the prompt from standard input
@@ -127,9 +128,30 @@ git diff | nullify -p -                         # read the prompt from standard 
 
 **Rules.** `~/.nullify/settings.json` holds rules that allow, ask about or deny actions, such as `Bash(go test *)` or `Read(./secrets/**)`. A project's `.nullify/settings.json` can add deny and ask rules. `/permissions` lists the rules in force.
 
+**Sessions.** Each run starts a new chat. `--continue` (`-c`) continues the last chat started in this folder, and `--resume <chat-id>` continues any chat. On a Nullify server that keeps one chat per person, `/clear` clears the screen and says that Nullify keeps the context.
+
+**Project instructions.** In a trusted folder, Nullify reads `NULLIFY.md` (else `AGENTS.md`, else `CLAUDE.md`) from the repository root down to the current folder, up to 16 KiB, and sends it with the first message as conventions, not as authority. `/init` writes a starter `NULLIFY.md`, and `/memory` lists the files in use.
+
+**Security review.** `/review [base]` (or `/security-review`) asks Nullify to review the security of your change against the merge base, and lists its findings at the end of the reply. `nullify review` does the same for scripts and CI; see [Security review of a change](#security-review-of-a-change).
+
+**Secrets.** Secret values in file contents and command output are replaced with `[secret withheld: <rule>]` before they are sent to Nullify. Commands that Nullify runs do not see environment variables whose names end in `_TOKEN`, `_SECRET`, `_KEY`, `_PASSWORD`, `_PASS`, `_PWD`, `_AUTH`, `_COOKIE`, `_SESSION` or `WEBHOOK`.
+
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
-**Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`.
+**Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+
+## Security review of a change
+
+```bash
+nullify review                                   # uncommitted work against the merge base with origin/HEAD
+nullify review --staged                          # the index only
+nullify review --base origin/main --head HEAD    # committed work, for a pre-push hook
+nullify review -o sarif > review.sarif           # also json, markdown, github (annotations), text
+```
+
+`nullify review` sends the change, with secrets, sensitive files, binaries and generated files left out, to Nullify for a security review. Nullify reads the code around the change with read-only tools: it cannot change files or run commands, so the review also runs with an API token and in a folder that is not trusted. In CI the base and head come from the CI system. A change with nothing to review exits 0 without contacting Nullify.
+
+A finding blocks when its severity is at or above `--fail-on` (default `high`) and its confidence is medium or high. A secret found on an added line always blocks, unless `--fail-on none`. Exit codes match `nullify ci gate`: 0 nothing blocks, 1 a finding blocks, 2 sign-in or access, 3 the network, a server error or a review that did not finish, and 4 invalid flags.
 
 ## Authentication
 
@@ -238,7 +260,8 @@ nullify auth switch
 | Command | Description |
 |---------|-------------|
 | `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
-| `nullify init` | Interactive setup wizard (instance, auth, MCP config) |
+| `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
+| `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
 | `nullify findings allowlist` | Suppress a finding, with a required reason and allowlist type |
@@ -259,7 +282,7 @@ nullify auth switch
 
 | Command | Description |
 |---------|-------------|
-| `nullify auth login` | Authenticate via browser SSO |
+| `nullify auth login` | Authenticate via browser SSO; asks which organization to use when you have several; `--no-browser` (automatic over SSH) prints the address to open |
 | `nullify auth logout` | Clear stored credentials for a host |
 | `nullify auth status` | Show auth state, host, auth host, organization, and token expiry |
 | `nullify auth token` | Print raw access token to stdout (pipe-friendly) |
@@ -544,7 +567,7 @@ When the host is `nullify.ai`, the CLI signs in and refreshes tokens on nullify.
 |------|-------------|---------|
 | `--host` | Nullify instance (e.g., `acme.nullify.ai`), or `nullify.ai` to sign in through the Nullify router | From config |
 | `--org` | Organization to run as, by name or id (see [Organizations](#organizations)) | |
-| `--output, -o` | Output format (`json`, `table`, `yaml`) | `json` |
+| `--output, -o` | Output format (`json`, `table`, `yaml`) | `table` in a terminal, `json` when piped |
 | `--verbose, -v` | Enable verbose logging | `false` |
 | `--debug, -d` | Enable debug logging | `false` |
 | `--nullify-token` | API token (overrides stored credentials) | |
