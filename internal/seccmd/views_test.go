@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 )
 
 func TestReadViews(t *testing.T) {
@@ -44,6 +46,11 @@ func TestReadViews(t *testing.T) {
 				"01KNK7VP68NKVXBJCB29W52CJD  IMPORTANT     data-pipeline-1775540563  follow-redirects 1.14.1 -> v1.15.6\n" +
 				"141 more open findings.\n\n" +
 				"Advisory: https://github.com/CVEProject/cvelistV5/tree/main/cves/2022/0xxx/CVE-2022-0155.json",
+		},
+		{
+			name:    "a GHSA id, which the vulnerability routes do not accept",
+			run:     func(s *Service) (Result, error) { return s.Vuln(context.Background(), "GHSA-jfh8-c2jp-5v3q") },
+			wantErr: ErrUsage,
 		},
 		{
 			name:    "not a vulnerability ID",
@@ -127,13 +134,34 @@ func TestReadViews(t *testing.T) {
 const memoryJSON = `{"confidence":0.9,"content":"Q: How is data classified for repository #49? I need this to triage its findings correctly.\nA: Repository #49 is an internal admin console, accessible via VPN only. Data classification: internal-only. No customer data is stored or processed in this repository.","createdAt":"2026-07-09T19:01:17.122448Z","createdBy":"context_action_item","id":"ctxclar:4f6a5a77227eb86b1f93211e13ce8bfb","isUserCreated":true,"memoryType":"KNOWLEDGE","priority":"INFO","status":"active","version":1}`
 
 func TestIntegrations(t *testing.T) {
-	f := &fakeAPI{routes: []route{ok("GET", "/admin/integrations/catalog", fixture(t, "integrations.json"))}}
+	connector := func(name, category, status string) string {
+		return fmt.Sprintf(`{"providerId":%q,"capability":"x","category":%q,"displayName":%q,"status":%q}`, name, category, name, status)
+	}
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "connected and not connected", body: fixture(t, "integrations.json"),
+			want: "Connected: AWS (cloud), Google Cloud (cloud)\nNot connected: Jira (ticketing), Linear (ticketing), Slack (notifications)"},
+		{name: "connections that need attention, fail, wait or were disconnected",
+			body: `{"connectors":[` + connector("Jira", "ticketing", "needs_attention") + "," + connector("Slack", "notifications", "error") + "," +
+				connector("Linear", "ticketing", "pending") + "," + connector("AWS", "cloud", "disconnected") + "," +
+				connector("Okta", "identity", "paused") + `]}`,
+			want: "Connected: none\nNeeds attention: Jira (ticketing)\nFailing: Slack (notifications)\nBeing connected: Linear (ticketing)\n" +
+				"Disconnected: AWS (cloud)\nNot connected: none\nOther status: Okta (identity, paused)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeAPI{routes: []route{ok("GET", "/admin/integrations/catalog", tt.body)}}
 
-	v, err := Integrations(context.Background(), f.client())
+			v, err := Integrations(context.Background(), f.client())
 
-	require.NoError(t, err)
-	require.Equal(t, "Connected: AWS (cloud), Google Cloud (cloud)\nNot connected: Jira (ticketing), Linear (ticketing), Slack (notifications)", v.Text)
-	require.NotContains(t, string(v.Data), "externalId")
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, v.Text)
+			require.NotContains(t, string(v.Data), "externalId")
+		})
+	}
 }
 
 func TestStatusLine(t *testing.T) {
@@ -216,4 +244,60 @@ func TestDoctor(t *testing.T) {
 		{Name: "Package firewall", Detail: "Cannot reach the package firewall: dial tcp: lookup firewall: no such host. Check your network and proxy."},
 		{Name: "Repository", OK: true, Detail: "nul-uat/go-webapp-sample is monitored."},
 	}, got)
+}
+
+func TestListCampaigns(t *testing.T) {
+	campaigns := func(n int) string {
+		var items []string
+		for i := range n {
+			items = append(items, fmt.Sprintf(`{"id":"01KCAMPAIGN%02d","status":"active","title":"Fix lodash %d","endDate":"2026-12-31T00:00:00Z"}`, i, i))
+		}
+		return fmt.Sprintf(`{"campaigns":[%s],"numItems":%d,"version":"v1"}`, strings.Join(items, ","), n)
+	}
+	row := func(i int) string {
+		return fmt.Sprintf("01KCAMPAIGN%02d  active     Fix lodash %d  ends 2026-12-31\n", i, i)
+	}
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "campaigns that fit", body: campaigns(2),
+			want: "2 campaigns:\n" + row(0) + row(1) + "nullify campaigns get <id> shows one campaign."},
+		{name: "more campaigns than the list shows", body: campaigns(11),
+			want: "The first 10 campaigns:\n" + row(0) + row(1) + row(2) + row(3) + row(4) + row(5) + row(6) + row(7) + row(8) + row(9) +
+				"More campaigns are not listed. The Nullify dashboard lists them all.\nnullify campaigns get <id> shows one campaign."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeAPI{routes: []route{ok("GET", "/manager/campaigns", tt.body)}}
+
+			v, err := ListCampaigns(context.Background(), f.client())
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, v.Text)
+		})
+	}
+}
+
+func TestDoctorPackageFirewall(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want DoctorCheck
+	}{
+		{name: "a decision", want: DoctorCheck{Name: "Package firewall", OK: true, Detail: "The package firewall answers."}},
+		{name: "no package policy", err: pkgpolicy.ErrNoPolicy, want: DoctorCheck{Name: "Package firewall", OK: true,
+			Detail: "Your organisation has no package policy, or this Nullify server has no package firewall, so packages are not checked."}},
+		{name: "access refused", err: fmt.Errorf("%w: %w (HTTP 403)", pkgpolicy.ErrFirewall, pkgpolicy.ErrAccessRefused),
+			want: DoctorCheck{Name: "Package firewall", Detail: "Nullify refused access to the package policy: the package policy could not be read: " +
+				"Nullify refused access (HTTP 403). Run nullify auth login and choose the right organisation."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := checkPackageFirewall(context.Background(), DoctorDeps{PackageFirewall: func(context.Context) error { return tt.err }})
+
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

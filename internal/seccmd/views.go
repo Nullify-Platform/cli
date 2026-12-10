@@ -247,9 +247,11 @@ func (s *Service) Campaigns(ctx context.Context, line string) (Result, error) {
 	return s.noArgs(ctx, line, "/campaigns", ListCampaigns)
 }
 
-// ListCampaigns reads the remediation campaigns of the organisation.
+// ListCampaigns reads the first remediation campaigns of the organisation. The server gives no total, only the
+// campaigns of the page (numItems is the length of the page), so it asks for one more campaign than it lists to learn
+// whether there are more.
 func ListCampaigns(ctx context.Context, c *api.Client) (View, error) {
-	out, err := c.ListManagerCampaigns(ctx, api.ListManagerCampaignsInput{PageSize: new(maxListRows)})
+	out, err := c.ListManagerCampaigns(ctx, api.ListManagerCampaignsInput{Page: new(1), PageSize: new(maxListRows + 1)})
 	if err != nil {
 		return View{}, fmt.Errorf("list campaigns: %w", err)
 	}
@@ -258,13 +260,20 @@ func ListCampaigns(ctx context.Context, c *api.Client) (View, error) {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d campaigns:\n", out.NumItems)
 	rows := out.Campaigns[:min(len(out.Campaigns), maxListRows)]
+	header := plural(len(rows), "campaign") + ":"
+	if len(out.Campaigns) > len(rows) {
+		header = fmt.Sprintf("The first %d campaigns:", len(rows))
+	}
+	b.WriteString(header + "\n")
 	for _, cp := range rows {
 		fmt.Fprintf(&b, "%s  %-10s %s  %s\n", output.Cell(deref(cp.ID), 26), output.Cell(deref(cp.Status), 10), output.Cell(deref(cp.Title), 80), campaignDates(cp))
 	}
-	more(&b, len(rows), out.NumItems, "")
+	if len(out.Campaigns) > len(rows) {
+		b.WriteString("More campaigns are not listed. The Nullify dashboard lists them all.\n")
+	}
 	b.WriteString("nullify campaigns get <id> shows one campaign.")
+	out.Campaigns, out.NumItems = rows, len(rows)
 	return newView(out, b.String())
 }
 
@@ -399,15 +408,30 @@ func Integrations(ctx context.Context, c *api.Client) (View, error) {
 		return View{}, err
 	}
 
-	var b strings.Builder
-	connected := map[bool][]string{}
+	// groups maps each connection status of the server to its line. Connected and not connected always show; a status
+	// that the CLI does not know shows on the line "Other status" with the status.
+	groups := map[string]string{
+		"connected": "Connected", "needs_attention": "Needs attention", "error": "Failing", "pending": "Being connected",
+		"disconnected": "Disconnected", "not_connected": "Not connected",
+	}
+	order := []string{"Connected", "Needs attention", "Failing", "Being connected", "Disconnected", "Not connected", "Other status"}
+	byGroup := map[string][]string{}
 	for _, cn := range rows {
 		label := fmt.Sprintf("%s (%s)", output.Cell(cn.Name, 40), strings.ReplaceAll(output.Cell(cn.Category, 30), "_", " "))
-		connected[cn.Status == "connected"] = append(connected[cn.Status == "connected"], label)
+		group, ok := groups[cn.Status]
+		if !ok {
+			group, label = "Other status", fmt.Sprintf("%s (%s, %s)", output.Cell(cn.Name, 40),
+				strings.ReplaceAll(output.Cell(cn.Category, 30), "_", " "), output.Cell(cn.Status, 30))
+		}
+		byGroup[group] = append(byGroup[group], label)
 	}
-	fmt.Fprintf(&b, "Connected: %s\n", listOrNone(connected[true]))
-	fmt.Fprintf(&b, "Not connected: %s", listOrNone(connected[false]))
-	return newView(rows, b.String())
+	var lines []string
+	for _, group := range order {
+		if len(byGroup[group]) > 0 || group == "Connected" || group == "Not connected" {
+			lines = append(lines, fmt.Sprintf("%s: %s", group, listOrNone(byGroup[group])))
+		}
+	}
+	return newView(rows, strings.Join(lines, "\n"))
 }
 
 // prefix returns the first n characters of s, safe for a terminal, for example the date of an RFC 3339 time.

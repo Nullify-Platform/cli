@@ -11,7 +11,7 @@ import (
 )
 
 var vulnCmd = &cobra.Command{
-	Use:     "vuln <CVE or GHSA id>",
+	Use:     "vuln <CVE id>",
 	Aliases: []string{"cve"},
 	Short:   "Look up a vulnerability and where it affects your organisation",
 	Long: `Show the advisory of a vulnerability: CVSS, EPSS, whether it is known to be exploited, the affected

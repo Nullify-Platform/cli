@@ -18,8 +18,8 @@ const (
 	maxVulnRows = 10
 )
 
-// vulnID matches a CVE or GHSA identifier.
-var vulnID = regexp.MustCompile(`^(?i)(CVE-\d{4}-\d{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3})$`)
+// vulnID matches a CVE identifier, the only kind that the vulnerability routes accept.
+var vulnID = regexp.MustCompile(`^(?i)CVE-\d{4}-\d{4,}$`)
 
 // VulnReport is what Nullify knows about a vulnerability: the advisory, the exposure of the organisation, the affected
 // packages and the open findings. Each field holds the response of the server.
@@ -32,7 +32,7 @@ type VulnReport struct {
 // LookupVulnerability reads the advisory, the affected packages and the first open findings of a vulnerability.
 func LookupVulnerability(ctx context.Context, c *api.Client, id string) (VulnReport, error) {
 	if !vulnID.MatchString(id) {
-		return VulnReport{}, fmt.Errorf("%w: %q is not a CVE or GHSA id, such as CVE-2025-22869", ErrUsage, output.Cell(id, 40))
+		return VulnReport{}, fmt.Errorf("%w: %q is not a CVE id, such as CVE-2025-22869", ErrUsage, output.Cell(id, 40))
 	}
 	base := "/sca/vulnerabilities/" + url.PathEscape(strings.ToUpper(id))
 
