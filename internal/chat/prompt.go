@@ -58,7 +58,9 @@ func readBranch(headPath string) string {
 }
 
 // RemoteName returns host/owner/name for a git remote URL. It drops credentials, ports, schemes and a .git suffix,
-// and returns "" for a URL it cannot read.
+// and returns "" for a URL it cannot read. It keeps the full path, so a GitLab subgroup stays in it. An Azure DevOps
+// remote becomes dev.azure.com/<organization>/<project>/_git/<name> in every form (HTTPS, SSH and the old
+// visualstudio.com host), because Nullify binds an Azure repository only when its organization matches.
 func RemoteName(remote string) string {
 	var host, path string
 	switch {
@@ -85,7 +87,34 @@ func RemoteName(remote string) string {
 	if host == "" || path == "" {
 		return ""
 	}
-	return SafeLine(strings.ToLower(host) + "/" + path)
+	host = strings.ToLower(host)
+	if azureHost, azurePath, ok := azureRemote(host, path); ok {
+		host, path = azureHost, azurePath
+	}
+	return SafeLine(host + "/" + path)
+}
+
+// azureRemote returns the dev.azure.com form of an Azure DevOps remote. ok is false for a host that is not Azure
+// DevOps, or a path that does not name an organization, a project and a repository.
+func azureRemote(host, path string) (string, string, bool) {
+	parts := strings.Split(path, "/")
+	switch {
+	case host == "ssh.dev.azure.com" || host == "vs-ssh.visualstudio.com":
+		if len(parts) != 4 || parts[0] != "v3" {
+			return "", "", false
+		}
+		return "dev.azure.com", parts[1] + "/" + parts[2] + "/_git/" + parts[3], true
+	case strings.HasSuffix(host, ".visualstudio.com"):
+		organization := strings.TrimSuffix(host, ".visualstudio.com")
+		if strings.EqualFold(parts[0], "DefaultCollection") {
+			parts = parts[1:]
+		}
+		if len(parts) != 3 || parts[1] != "_git" {
+			return "", "", false
+		}
+		return "dev.azure.com", organization + "/" + strings.Join(parts, "/"), true
+	}
+	return "", "", false
 }
 
 // PromptContext is what the extra system prompt tells Nullify about the terminal session.
