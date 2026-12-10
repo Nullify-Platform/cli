@@ -253,7 +253,6 @@ func reviewTurn(chatID string, scope review.Scope, message review.Message, colle
 		Progress:   func(line string) { fmt.Fprintln(errOut, "  "+chat.SafeLine(line)) },
 		Now:        time.Now,
 		CancelWait: 5 * time.Second,
-		ProbeAfter: chat.ProbeAfter,
 		StallLimit: chat.StallLimit,
 		TurnLimit:  chat.TurnLimit,
 	}

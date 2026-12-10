@@ -70,6 +70,18 @@ func (a *stubAPI) PendingActions(context.Context, string) ([]chat.ChatAction, er
 	return nil, nil
 }
 
+// applyEach updates m with each message of type T in msgs and runs the commands that the updates return.
+func applyEach[T tea.Msg](m tea.Model, msgs []tea.Msg) tea.Model {
+	for _, msg := range msgs {
+		if typed, ok := msg.(T); ok {
+			var cmd tea.Cmd
+			m, cmd = m.Update(typed)
+			drain(cmd)
+		}
+	}
+	return m
+}
+
 // drain runs cmd and every command that it batches or sequences, and returns their messages.
 func drain(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
@@ -724,13 +736,7 @@ func TestChatIsRecordedWhenAMessageIsSent(t *testing.T) {
 			for _, text := range tt.messages {
 				var msgs []tea.Msg
 				m, msgs = send(m, text)
-				for _, msg := range msgs {
-					if done, ok := msg.(sendDoneMsg); ok {
-						var record tea.Cmd
-						m, record = m.Update(done)
-						drain(record)
-					}
-				}
+				m = applyEach[sendDoneMsg](m, msgs)
 			}
 
 			got, err := recent.In("/work/payments")

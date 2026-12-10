@@ -114,10 +114,7 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 			return "", "", err
 		}
 		keep := 0
-		switch {
-		case lineNo+1 < offset:
-			keep = blockScanLineBytes
-		case lineNo+1 < offset+limit && !partial:
+		if lineNo+1 < offset+limit && !partial {
 			keep = readKeepLineBytes
 		}
 		var size int

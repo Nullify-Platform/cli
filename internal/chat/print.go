@@ -61,6 +61,8 @@ type TurnResult struct {
 	ToolCalls      []TurnToolCall   `json:"toolCalls"`
 	PendingActions []PendingSummary `json:"pendingActions"`
 	Cards          []AnswerCard     `json:"cards"`
+	// Sent is set when the message reached Nullify, so the chat holds it.
+	Sent bool `json:"-"`
 }
 
 // TurnToolCall is one tool call of a turn.
@@ -109,6 +111,7 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 	if err := sess.SendMessage(ctx, t.Message); err != nil {
 		return res, fmt.Errorf("send message: %w", err)
 	}
+	res.Sent = true
 
 	stall := time.NewTimer(t.StallLimit)
 	defer stall.Stop()

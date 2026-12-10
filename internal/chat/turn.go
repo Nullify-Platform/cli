@@ -106,26 +106,22 @@ type HistoryProbe struct {
 	Reply string
 }
 
-// historyWindow is how far before the send a stored message may be dated and still count as the message of the
-// turn. It allows for clock differences between this computer and Nullify.
-const historyWindow = 5 * time.Minute
-
-// replySlack is how far before the send a stored reply may be dated and still count as a reply to the turn. The send
-// time is in Nullify's clock, corrected by the measured clock offset, so a reply to an earlier message with the same
-// text is dated before it.
+// replySlack is how far before the send a stored message may be dated and still count as the message of the turn or
+// its reply. The send time is in Nullify's clock, corrected by the measured clock offset, so an earlier exchange with
+// the same text is dated before it.
 const replySlack = 10 * time.Second
 
 // FindReply looks in history, oldest first, for the last user message with the text body that is dated no earlier
-// than historyWindow before sentAt and has no reply dated before the send, and for the first Nullify reply after it.
-// A message with no readable date counts.
+// than replySlack before sentAt and has no reply dated before that, and for the Nullify reply that comes after it and
+// before the next user message. A message with no readable date counts.
 func FindReply(history []HistoryMessage, body string, sentAt time.Time) HistoryProbe {
-	want := strings.TrimSpace(body)
+	want, since := strings.TrimSpace(body), sentAt.Add(-replySlack)
 	at := -1
 	for i, h := range history {
-		if h.IsNullify || strings.TrimSpace(h.Body) != want || datedBefore(h, sentAt.Add(-historyWindow)) {
+		if h.IsNullify || strings.TrimSpace(h.Body) != want || datedBefore(h, since) {
 			continue
 		}
-		if reply, ok := firstReply(history[i+1:]); ok && datedBefore(reply, sentAt.Add(-replySlack)) {
+		if reply, ok := replyTo(history[i+1:]); ok && datedBefore(reply, since) {
 			continue
 		}
 		at = i
@@ -133,20 +129,18 @@ func FindReply(history []HistoryMessage, body string, sentAt time.Time) HistoryP
 	if at < 0 {
 		return HistoryProbe{}
 	}
-	if reply, ok := firstReply(history[at+1:]); ok {
+	if reply, ok := replyTo(history[at+1:]); ok {
 		return HistoryProbe{Stored: true, Reply: reply.Body}
 	}
 	return HistoryProbe{Stored: true}
 }
 
-// firstReply returns the first Nullify message of history.
-func firstReply(history []HistoryMessage) (HistoryMessage, bool) {
-	for _, h := range history {
-		if h.IsNullify {
-			return h, true
-		}
+// replyTo returns the first Nullify message of history that comes before the next user message.
+func replyTo(history []HistoryMessage) (HistoryMessage, bool) {
+	if len(history) == 0 || !history[0].IsNullify {
+		return HistoryMessage{}, false
 	}
-	return HistoryMessage{}, false
+	return history[0], true
 }
 
 // datedBefore reports whether h has a readable date before t.

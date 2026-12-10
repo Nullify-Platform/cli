@@ -23,10 +23,7 @@ const (
 	// readKeepLineBytes is the most bytes of one line that a read keeps. It holds readMaxLineRunes runes of any size
 	// and a CRLF line ending.
 	readKeepLineBytes = readMaxLineRunes*4 + 2
-	// blockScanLineBytes is the most bytes of a line before the requested range that a read keeps, to find the start
-	// of a private key that runs into the range.
-	blockScanLineBytes = 512
-	sniffBytes         = 8 << 10
+	sniffBytes        = 8 << 10
 
 	maxChangeFileBytes = 10 << 20
 	maxWriteContent    = 12 << 10

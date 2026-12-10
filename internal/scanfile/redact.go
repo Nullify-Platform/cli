@@ -21,28 +21,65 @@ func WithheldText(ruleID string) string {
 }
 
 // Find returns the secrets in text, in order and without overlaps. It uses the same rules as ScanContent, with no
-// path exclusions. A private key runs to its END line, or to the end of text when that line is missing.
+// path exclusions. A private key runs to its END line, or to the end of text when that line is missing. An END line
+// with no BEGIN line before it, as in a part of a key file, closes a key that starts at the first of the lines with
+// text above it.
 func Find(text string) []Match {
 	offsets := lineStarts(text)
-	found := find(text, offsets, 0)
-	sort.SliceStable(found, func(i, j int) bool { return found[i].start < found[j].start })
-
-	out := make([]Match, 0, len(found))
-	for _, m := range found {
-		end := m.end
+	var spans []match
+	for _, m := range find(text, offsets, 0) {
 		if m.rule.End != nil {
-			end = len(text)
+			end := len(text)
 			if loc := m.rule.End.FindStringIndex(text[m.end:]); loc != nil {
 				end = m.end + loc[1]
 			}
+			m.end = end
 		}
+		spans = append(spans, m)
+	}
+	spans = append(spans, headlessBlocks(text, offsets, spans)...)
+	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+
+	out := make([]Match, 0, len(spans))
+	for _, m := range spans {
 		if n := len(out); n > 0 && m.start < out[n-1].End {
-			out[n-1].End = max(out[n-1].End, end)
+			out[n-1].End = max(out[n-1].End, m.end)
 			continue
 		}
-		out = append(out, Match{RuleID: m.rule.ID, Line: lineOf(offsets, m.start) + 1, Start: m.start, End: end})
+		out = append(out, Match{RuleID: m.rule.ID, Line: lineOf(offsets, m.start) + 1, Start: m.start, End: m.end})
 	}
 	return out
+}
+
+// headlessBlocks returns a secret for each END line of a rule with an End that no span in found covers. It starts at
+// the first line of the run of lines with text that ends at the END line.
+func headlessBlocks(text string, lineOffsets []int, found []match) []match {
+	var out []match
+	for _, rule := range rules() {
+		if rule.End == nil {
+			continue
+		}
+		for _, loc := range rule.End.FindAllStringIndex(text, -1) {
+			if covered(found, loc[0]) {
+				continue
+			}
+			line := lineOf(lineOffsets, loc[0])
+			for line > 0 && strings.TrimSpace(text[lineOffsets[line-1]:lineOffsets[line]]) != "" {
+				line--
+			}
+			out = append(out, match{rule: rule, start: lineOffsets[line], end: loc[1]})
+		}
+	}
+	return out
+}
+
+func covered(spans []match, pos int) bool {
+	for _, s := range spans {
+		if s.start <= pos && pos < s.end {
+			return true
+		}
+	}
+	return false
 }
 
 // Redact returns text with each secret that Find finds replaced by WithheldText, and the secrets it replaced.
@@ -98,22 +135,32 @@ func find(text string, lineOffsets []int, perRule int) []match {
 			if !keywordsPresent(lowerSegments[i], rule.Keywords) {
 				continue
 			}
-			for _, loc := range rule.Regex.FindAllStringSubmatchIndex(segment, -1) {
-				startByte, endByte := secretSpan(loc)
-				secret := segment[startByte:endByte]
-				if isTestOrPlaceholder(secret) {
-					continue
-				}
-				if rule.MinEntropy > 0 && !isHighConfidenceSecret(secret) && shannonEntropy(secret) < rule.MinEntropy {
-					continue
-				}
-				out = append(out, match{rule: rule, start: startByte + segmentOffsets[i], end: endByte + segmentOffsets[i]})
+			for _, span := range ruleSpans(rule, segment) {
+				out = append(out, match{rule: rule, start: span[0] + segmentOffsets[i], end: span[1] + segmentOffsets[i]})
 				ruleFindings++
 				if perRule > 0 && ruleFindings >= perRule {
 					break
 				}
 			}
 		}
+	}
+	return out
+}
+
+// ruleSpans returns the byte spans of the secrets that rule finds in text, without test values, placeholders and
+// values with too little entropy.
+func ruleSpans(rule Rule, text string) [][2]int {
+	var out [][2]int
+	for _, loc := range rule.Regex.FindAllStringSubmatchIndex(text, -1) {
+		start, end := secretSpan(loc)
+		secret := text[start:end]
+		if isTestOrPlaceholder(secret) {
+			continue
+		}
+		if rule.MinEntropy > 0 && !isHighConfidenceSecret(secret) && shannonEntropy(secret) < rule.MinEntropy {
+			continue
+		}
+		out = append(out, [2]int{start, end})
 	}
 	return out
 }
@@ -134,16 +181,26 @@ func lineOf(lineOffsets []int, pos int) int {
 	return sort.Search(len(lineOffsets), func(i int) bool { return lineOffsets[i] > pos }) - 1
 }
 
+// blockTailBytes is how much of the text before a line Blocks keeps for a rule whose match runs over more than one
+// line. It is more than the reach of those rules.
+const blockTailBytes = 128
+
 // Blocks follows the lines of a text in order and finds the lines inside a secret that runs over more than one line,
-// such as the body of a private key. A tool that shows only some lines of a file gives Blocks every line from the
-// start, so a key body is withheld also when its BEGIN line is not shown. The zero value is ready to use.
+// such as the body of a private key, or a key whose keyword is on an earlier line. A tool that shows only some lines
+// of a file gives Blocks every line from the start, so such a secret is withheld also when its first line is not
+// shown. The zero value is ready to use.
 type Blocks struct {
 	open *Rule
+	tail string
 }
 
 // Line takes the next line of the text and returns the rule of the secret that holds it, or "" when no such secret
 // holds it.
 func (b *Blocks) Line(line string) string {
+	tail := b.tail
+	b.tail = tail + "\n" + line
+	b.tail = b.tail[max(0, len(b.tail)-blockTailBytes):]
+
 	if b.open != nil {
 		rule := b.open
 		if rule.End.MatchString(line) {
@@ -152,19 +209,35 @@ func (b *Blocks) Line(line string) string {
 		return rule.ID
 	}
 
-	lower := strings.ToLower(line)
+	lower := ""
 	for _, rule := range rules() {
-		if rule.End == nil || !keywordsPresent(lower, rule.Keywords) {
-			continue
+		switch {
+		case rule.End != nil && strings.Contains(line, "-----"):
+			if lower == "" {
+				lower = strings.ToLower(line)
+			}
+			if !keywordsPresent(lower, rule.Keywords) {
+				continue
+			}
+			loc := rule.Regex.FindStringIndex(line)
+			if loc == nil {
+				continue
+			}
+			if !rule.End.MatchString(line[loc[1]:]) {
+				b.open = &rule
+			}
+			return rule.ID
+		case rule.Multiline:
+			text := tail + "\n" + line
+			if !keywordsPresent(strings.ToLower(text), rule.Keywords) {
+				continue
+			}
+			for _, span := range ruleSpans(rule, text) {
+				if span[1] > len(tail)+1 {
+					return rule.ID
+				}
+			}
 		}
-		loc := rule.Regex.FindStringIndex(line)
-		if loc == nil {
-			continue
-		}
-		if !rule.End.MatchString(line[loc[1]:]) {
-			b.open = &rule
-		}
-		return rule.ID
 	}
 	return ""
 }

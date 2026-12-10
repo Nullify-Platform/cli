@@ -284,6 +284,9 @@ func (t *grepTool) match(abs string, info fs.FileInfo) (lines []string, matched 
 			}
 		}
 	}
+	if count == 0 {
+		return lines, matched, 0
+	}
 	var blocks scanfile.Blocks
 	for i, line := range lines {
 		if rule := blocks.Line(line); rule != "" {

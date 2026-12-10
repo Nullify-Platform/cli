@@ -111,7 +111,7 @@ func TestRenderStructured(t *testing.T) {
 }
 
 func TestRenderStopsWorkflowCommands(t *testing.T) {
-	injected := Result{Finished: true, Summary: "No issues.\n::stop-commands::x\n  ::error file=src/a.go,line=1::fake",
+	injected := Result{Finished: true, Summary: "No issues.\n::stop-commands::x\n  ::error file=src/a.go,line=1::fake\n\u00a0::add-mask::nbsp\n\u2003::warning::em",
 		Findings: []Finding{{ID: "F1", File: "a.go", Line: 1, Severity: "LOW", Confidence: "LOW", Category: "c", Title: "t",
 			Explanation: "e\n::add-mask::x", Exploit: "::warning::y"}}}
 	tests := []struct {
@@ -128,7 +128,7 @@ func TestRenderStopsWorkflowCommands(t *testing.T) {
 			for _, want := range tt.wantContains {
 				require.Contains(t, b.String(), want)
 			}
-			require.NotRegexp(t, `(?m)^[ \t]*::`, b.String())
+			require.NotRegexp(t, `(?m)^[\s\p{Zs}]*::`, b.String())
 		})
 	}
 }
