@@ -11,13 +11,14 @@ deploys the file with MDM or configuration management, and users cannot override
 | macOS | `/Library/Application Support/Nullify/managed-settings.json` | `/Library/Application Support/Nullify/managed-settings.d/*.json` |
 | macOS (MDM) | Managed preferences domain `ai.nullify.cli`, as MDM delivers it: `/Library/Managed Preferences/ai.nullify.cli.plist` (computer) and `/Library/Managed Preferences/<user>/ai.nullify.cli.plist` (user). The CLI never reads `~/Library/Preferences`. | — |
 | Linux and WSL | `/etc/nullify/managed-settings.json` | `/etc/nullify/managed-settings.d/*.json` |
-| Windows | `%ProgramFiles%\Nullify\managed-settings.json` (normally `C:\Program Files\Nullify\managed-settings.json`) | `%ProgramFiles%\Nullify\managed-settings.d\*.json` |
+| Windows | `<Program Files>\Nullify\managed-settings.json` (normally `C:\Program Files\Nullify\managed-settings.json`). The CLI asks Windows for the Program Files folder and ignores `%ProgramFiles%`, which a user can change. | `<Program Files>\Nullify\managed-settings.d\*.json` |
 
 Rules:
 
 - The files must be owned by root (Administrators on Windows) and not writable by group or others. The CLI refuses
   a managed file that a standard user can write and reports it in `nullify doctor --managed` (a user who can write
-  the file can switch the policy off).
+  the file can switch the policy off). On Windows, an access list entry that applies only to child items
+  (inherit-only), or that names CREATOR OWNER or CREATOR GROUP, does not count as write access.
 - The CLI reads the base file, then each fragment in `managed-settings.d/` in lexical order of file name (hidden
   files and files without `.json` are skipped), then (on macOS) the MDM managed preferences: the user-level plist,
   then the computer-level plist. A later source wins for a single value, so the computer-level profile wins over

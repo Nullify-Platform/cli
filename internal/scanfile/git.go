@@ -3,6 +3,7 @@ package scanfile
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -114,7 +116,11 @@ func scanFiles(ctx context.Context, root string, files []string, added map[strin
 		case len(data) > maxBlobBytes:
 			out.Skipped = append(out.Skipped, fmt.Sprintf("%s (larger than %d bytes)", f, maxBlobBytes))
 			continue
-		case bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0:
+		}
+		if text, ok := decodeUTF16(data); ok {
+			data = text
+		} else if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+			out.Skipped = append(out.Skipped, f+" (binary file)")
 			continue
 		}
 		out.Files++
@@ -126,6 +132,25 @@ func scanFiles(ctx context.Context, root string, files []string, added map[strin
 		}
 	}
 	return out
+}
+
+// decodeUTF16 returns the content of a UTF-16 file that starts with a byte order mark, as UTF-8. Windows tools such
+// as PowerShell and regedit write such files.
+func decodeUTF16(data []byte) ([]byte, bool) {
+	var order binary.ByteOrder
+	switch {
+	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}):
+		order = binary.LittleEndian
+	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
+		order = binary.BigEndian
+	default:
+		return nil, false
+	}
+	units := make([]uint16, 0, (len(data)-2)/2)
+	for i := 2; i+1 < len(data); i += 2 {
+		units = append(units, order.Uint16(data[i:]))
+	}
+	return []byte(string(utf16.Decode(units))), true
 }
 
 func overlaps(ranges [][2]int, start, end int) bool {
@@ -172,8 +197,10 @@ func addedLines(ctx context.Context, root string, args ...string) (map[string][]
 	return out, nil
 }
 
-// diffPath returns the path of a "+++ b/<path>" line. git quotes a path with unusual characters as a C string.
+// diffPath returns the path of a "+++ b/<path>" line. git quotes a path with unusual characters as a C string, and
+// adds a tab after a path that has a space.
 func diffPath(name string) string {
+	name = strings.TrimSuffix(name, "\t")
 	if strings.HasPrefix(name, `"`) {
 		unquoted, err := strconv.Unquote(name)
 		if err != nil {

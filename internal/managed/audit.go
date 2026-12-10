@@ -84,9 +84,10 @@ type IntegrationPaths struct {
 	VSCodePolicy string
 }
 
-// DefaultIntegrationPaths returns the integration files on goos for the user with home folder home. env reads the
-// environment.
-func DefaultIntegrationPaths(goos, home string, env func(string) string) IntegrationPaths {
+// DefaultIntegrationPaths returns the integration files on goos for the user with home folder home. On Windows the
+// folders come from the system, not from %ProgramFiles% or %ProgramData%, which a user can change; if the system
+// cannot give them, the default folders are used. The environment is not read.
+func DefaultIntegrationPaths(goos, home string, _ func(string) string) IntegrationPaths {
 	p := IntegrationPaths{
 		CursorPermissions: filepath.Join(home, ".cursor", "permissions.json"),
 		VSCodeExtensions: []string{filepath.Join(home, ".vscode", "extensions"), filepath.Join(home, ".vscode-server", "extensions"),
@@ -100,12 +101,9 @@ func DefaultIntegrationPaths(goos, home string, env func(string) string) Integra
 		p.CodexPlist = "/Library/Managed Preferences/com.openai.codex.plist"
 		p.CursorHooks = "/Library/Application Support/Cursor/hooks.json"
 	case "windows":
-		programFiles, programData := env("ProgramFiles"), env("ProgramData")
-		if programFiles == "" {
-			programFiles = `C:\Program Files`
-		}
-		if programData == "" {
-			programData = `C:\ProgramData`
+		programFiles, programData, err := windowsFolders()
+		if err != nil {
+			programFiles, programData = `C:\Program Files`, `C:\ProgramData`
 		}
 		p.ClaudeDir = filepath.Join(programFiles, "ClaudeCode")
 		p.CodexRequirements = filepath.Join(programData, "OpenAI", "Codex", "requirements.toml")

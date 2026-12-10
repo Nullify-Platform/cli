@@ -227,3 +227,29 @@ func TestDefaultPathsOnMacOSReadOnlyManagedPreferences(t *testing.T) {
 		"/Library/Managed Preferences/ai.nullify.cli.plist",
 	}, p.Plists)
 }
+
+func TestWindowsPathsIgnoreTheEnvironment(t *testing.T) {
+	tests := []struct {
+		name         string
+		programFiles string
+		programData  string
+	}{
+		{name: "environment variables that point at an empty folder", programFiles: `C:\empty`, programData: `C:\empty`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ProgramFiles", tt.programFiles)
+			t.Setenv("ProgramData", tt.programData)
+			env := map[string]string{"ProgramFiles": tt.programFiles, "ProgramData": tt.programData}
+
+			p, err := DefaultPaths("windows")
+			integrations := DefaultIntegrationPaths("windows", `C:\Users\u`, func(k string) string { return env[k] })
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, filepath.Join(`C:\Program Files`, "Nullify", "managed-settings.json"), p.File)
+			require.Equal(t, filepath.Join(`C:\Program Files`, "Nullify", "managed-settings.d"), p.Fragments)
+			require.Equal(t, filepath.Join(`C:\Program Files`, "ClaudeCode"), integrations.ClaudeDir)
+			require.Equal(t, filepath.Join(`C:\ProgramData`, "OpenAI", "Codex", "requirements.toml"), integrations.CodexRequirements)
+		})
+	}
+}
