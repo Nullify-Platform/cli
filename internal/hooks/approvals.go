@@ -70,20 +70,56 @@ func approvalKey(root string, h Hook) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// pinnedFiles returns the regular files inside root that command names as a path, such as ./scripts/hook.sh or
-// "$CLAUDE_PROJECT_DIR"/.nullify/hooks/check.sh, with the SHA-256 sums of their content. A word without a path
-// separator is not a path.
+// with returns a copy of a that also holds the approval key and the command key.
+func (a approvals) with(key, command string) approvals {
+	out := approvals{keys: map[string]bool{key: true}, commands: map[string]bool{command: true}}
+	for k := range a.keys {
+		out.keys[k] = true
+	}
+	for k := range a.commands {
+		out.commands[k] = true
+	}
+	return out
+}
+
+// interpreters are the commands that run a script file named as an argument, by their name in lower case without
+// ".exe" and without a version number at the end.
+var interpreters = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "mksh": true, "fish": true, "csh": true,
+	"tcsh": true, "source": true, ".": true, "python": true, "pypy": true, "node": true, "nodejs": true, "deno": true,
+	"bun": true, "tsx": true, "ts-node": true, "ruby": true, "perl": true, "php": true, "lua": true, "rscript": true,
+	"osascript": true, "pwsh": true, "powershell": true, "cmd": true,
+}
+
+// isInterpreter reports whether word runs an interpreter, such as bash, /usr/bin/python3.12 or pwsh.exe.
+func isInterpreter(word string) bool {
+	name := strings.ToLower(word[strings.LastIndexAny(word, `/\`)+1:])
+	name = strings.TrimSuffix(name, ".exe")
+	if trimmed := strings.TrimRight(name, "0123456789."); trimmed != "" {
+		name = trimmed
+	}
+	return interpreters[name]
+}
+
+// pinnedFiles returns the regular files inside root that command runs, with the SHA-256 sums of their content: a
+// word with a path separator, such as ./scripts/hook.sh or "$CLAUDE_PROJECT_DIR"/.nullify/hooks/check.sh, and a word
+// after an interpreter, such as the hook.sh of "bash hook.sh". A relative word is a path from root, the folder where
+// the hook runs. A word without a path separator after another command, such as the lint of "make lint", is not
+// pinned. A ;, & or | at the end of a word ends the interpreter's part of the command.
 func pinnedFiles(root, command string) []pin {
 	unquote := strings.NewReplacer(`"`, "", `'`, "", "${CLAUDE_PROJECT_DIR}", root, "$CLAUDE_PROJECT_DIR", root,
 		"${NULLIFY_PROJECT_DIR}", root, "$NULLIFY_PROJECT_DIR", root)
 	var out []pin
 	seen := map[string]bool{}
+	script := false // an interpreter came before word, in the same part of the command
 	for _, word := range strings.Fields(command) {
-		word = strings.TrimRight(unquote.Replace(word), ";&|")
-		if !strings.ContainsAny(word, `/\`) {
+		word = unquote.Replace(word)
+		path := strings.TrimRight(word, ";&|")
+		named := script || strings.ContainsAny(path, `/\`)
+		script = (script || isInterpreter(path)) && path == word
+		if !named || path == "" {
 			continue
 		}
-		path := word
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(root, path)
 		}

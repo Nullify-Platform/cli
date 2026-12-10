@@ -204,20 +204,21 @@ func TestSymbolicLinksAreNeverFollowed(t *testing.T) {
 		links        map[string]string
 		wantBuildErr error
 		wantApplyErr error
-		untouched    string
+		untouched    string // a file outside the project that the link points to
+		wantLstatErr error  // what Lstat of untouched returns after Apply
 	}{
 		{name: "a dangling link at the backup path", target: "claude-code",
 			files:        map[string]string{"proj/.mcp.json": `{"mcpServers": {}}`},
 			links:        map[string]string{"proj/.mcp.json" + BackupSuffix: "home/.claude/settings.json"},
-			wantApplyErr: ErrLinkedConfig, untouched: "home/.claude/settings.json"},
+			wantApplyErr: ErrLinkedConfig, untouched: "home/.claude/settings.json", wantLstatErr: os.ErrNotExist},
 		{name: "a project config that links to a user config", target: "claude-code",
 			files:        map[string]string{"home/.claude/settings.json": `{"mcpServers": {}}`},
 			links:        map[string]string{"proj/.mcp.json": "home/.claude/settings.json"},
-			wantBuildErr: ErrLinkedConfig},
+			wantBuildErr: ErrLinkedConfig, untouched: "home/.claude/settings.json", wantLstatErr: nil},
 		{name: "a project config folder that links to a user folder", target: "vscode",
 			files:        map[string]string{"home/.config/mcp.json": `{"servers": {}}`},
 			links:        map[string]string{"proj/.vscode": "home/.config"},
-			wantBuildErr: ErrLinkedConfig},
+			wantBuildErr: ErrLinkedConfig, untouched: "home/.config/mcp.json", wantLstatErr: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -234,7 +235,7 @@ func TestSymbolicLinksAreNeverFollowed(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantApplyErr)
 			_, err = os.Lstat(filepath.Join(root, tt.untouched))
-			require.ErrorIs(t, err, map[bool]error{true: os.ErrNotExist, false: nil}[tt.untouched != ""])
+			require.ErrorIs(t, err, tt.wantLstatErr)
 		})
 	}
 }

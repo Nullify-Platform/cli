@@ -68,29 +68,37 @@ func TestSendDeviceReport(t *testing.T) {
 		Integrations:   ReportState{CLIVersion: "0.34.0", ManagedSources: []string{}, Failures: []string{}}}
 	changed := base
 	changed.Hostname = "alice-new"
-	baseHash, err := reportHash(base)
+	const acme, other = "api.acme.nullify.ai\x00tenantId=acme", "api.other.nullify.ai\x00tenantId=other"
+	baseHash, err := reportHash(base, acme)
 	require.NoError(t, err)
 
 	tests := []struct {
-		name         string
-		last         *sentState
-		report       DeviceReport
-		errs         []error
-		wantSent     bool
-		wantErr      error
-		wantPosts    int
-		wantLastLink bool
-		wantStored   bool
+		name            string
+		last            *sentState
+		report          DeviceReport
+		destination     string
+		errs            []error
+		wantSent        bool
+		wantLinkRefused bool
+		wantErr         error
+		wantPosts       int
+		wantLastLink    bool
+		wantStored      bool
 	}{
-		{name: "the first report is sent", report: base, errs: []error{nil}, wantSent: true, wantPosts: 1, wantLastLink: true, wantStored: true},
-		{name: "the same report within a day is not sent", last: &sentState{Hash: baseHash, SentAt: now.Add(-23 * time.Hour)}, report: base},
+		{name: "the first report is sent", report: base, destination: acme, errs: []error{nil}, wantSent: true, wantPosts: 1,
+			wantLastLink: true, wantStored: true},
+		{name: "the same report within a day is not sent", last: &sentState{Hash: baseHash, SentAt: now.Add(-23 * time.Hour)},
+			report: base, destination: acme},
 		{name: "the same report after a day is sent", last: &sentState{Hash: baseHash, SentAt: now.Add(-24 * time.Hour)}, report: base,
-			errs: []error{nil}, wantSent: true, wantPosts: 1, wantLastLink: true, wantStored: true},
+			destination: acme, errs: []error{nil}, wantSent: true, wantPosts: 1, wantLastLink: true, wantStored: true},
 		{name: "a changed report is sent at once", last: &sentState{Hash: baseHash, SentAt: now.Add(-time.Minute)}, report: changed,
-			errs: []error{nil}, wantSent: true, wantPosts: 1, wantLastLink: true, wantStored: true},
-		{name: "a refused device link is sent again without it", report: base, errs: []error{ErrDeviceLinkRefused, nil},
-			wantSent: true, wantPosts: 2, wantStored: true},
-		{name: "a failed send stores nothing", report: base, errs: []error{errors.New("HTTP 503")}, wantErr: errors.New("HTTP 503"), wantPosts: 1, wantLastLink: true},
+			destination: acme, errs: []error{nil}, wantSent: true, wantPosts: 1, wantLastLink: true, wantStored: true},
+		{name: "the same report to another organisation is sent at once", last: &sentState{Hash: baseHash, SentAt: now.Add(-time.Minute)},
+			report: base, destination: other, errs: []error{nil}, wantSent: true, wantPosts: 1, wantLastLink: true, wantStored: true},
+		{name: "a refused device link is sent again without it and says so", report: base, destination: acme,
+			errs: []error{ErrDeviceLinkRefused, nil}, wantSent: true, wantLinkRefused: true, wantPosts: 2, wantStored: true},
+		{name: "a failed send stores nothing", report: base, destination: acme, errs: []error{errors.New("HTTP 503")},
+			wantErr: errors.New("HTTP 503"), wantPosts: 1, wantLastLink: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,10 +107,11 @@ func TestSendDeviceReport(t *testing.T) {
 			require.NoError(t, os.WriteFile(state, data, 0o600))
 			reporter := &recordingReporter{errs: tt.errs}
 
-			_, sent, err := SendDeviceReport(context.Background(), reporter, tt.report, state, now)
+			got, err := SendDeviceReport(context.Background(), reporter, tt.report, tt.destination, state, now)
 
 			require.Equal(t, tt.wantErr, err)
-			require.Equal(t, tt.wantSent, sent)
+			require.Equal(t, tt.wantSent, got.Sent)
+			require.Equal(t, tt.wantLinkRefused, got.LinkRefused)
 			require.Len(t, reporter.got, tt.wantPosts)
 			require.Equal(t, tt.wantLastLink, tt.wantPosts > 0 && reporter.got[len(reporter.got)-1].FirewallDevice != nil)
 			stored, err := os.ReadFile(state)
@@ -110,6 +119,41 @@ func TestSendDeviceReport(t *testing.T) {
 			var last sentState
 			_ = json.Unmarshal(stored, &last)
 			require.Equal(t, tt.wantStored, last.SentAt.Equal(now))
+		})
+	}
+}
+
+func TestBuildDeviceReportManagedSources(t *testing.T) {
+	tests := []struct {
+		name         string
+		report       Report
+		settings     *Settings
+		loadErr      error
+		wantSources  []string
+		wantFailures []string
+	}{
+		{name: "no managed settings is unmanaged", report: Report{Checks: []Check{{Name: "Managed settings", Status: StatusMissing}}},
+			wantSources: []string{}, wantFailures: []string{}},
+		{name: "a managed settings file that does not parse is drift",
+			report:      Report{Checks: []Check{{Name: "Managed settings", Status: StatusMissing}}},
+			loadErr:     &FileError{Path: "/etc/nullify/managed-settings.json", Err: ErrInvalid},
+			wantSources: []string{"/etc/nullify/managed-settings.json"},
+			wantFailures: []string{"Managed settings: Your organisation's managed settings at /etc/nullify/managed-settings.json " +
+				"are not valid: " + ErrInvalid.Error() + ". Ask your IT team."}},
+		{name: "managed settings that cannot be read are drift", report: Report{Checks: []Check{{Name: "Managed settings", Status: StatusMissing}}},
+			loadErr: errors.New("unsupported platform"), wantSources: []string{"managed settings that could not be read"},
+			wantFailures: []string{"Managed settings: unsupported platform"}},
+		{name: "read managed settings are the sources", report: Report{Present: true},
+			settings:    &Settings{Files: []string{"/etc/nullify/managed-settings.json"}},
+			wantSources: []string{"/etc/nullify/managed-settings.json"}, wantFailures: []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := BuildDeviceReport(ReportInput{Report: tt.report, Settings: tt.settings, LoadErr: tt.loadErr, GOOS: "linux",
+				Installed: func(string) bool { return false }})
+
+			require.Equal(t, tt.wantSources, got.Integrations.ManagedSources)
+			require.Equal(t, tt.wantFailures, got.Integrations.Failures)
 		})
 	}
 }

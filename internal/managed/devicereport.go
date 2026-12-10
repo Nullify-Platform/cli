@@ -82,8 +82,10 @@ type DeviceReporter interface {
 
 // ReportInput is the input of BuildDeviceReport.
 type ReportInput struct {
-	Report     Report
-	Settings   *Settings
+	Report   Report
+	Settings *Settings
+	// LoadErr is the error of Load. A managed settings file that cannot be read makes the device drift, not unmanaged.
+	LoadErr    error
 	CLIVersion string
 	Hostname   string
 	// GOOS is the operating system, as runtime.GOOS.
@@ -111,6 +113,15 @@ func BuildDeviceReport(in ReportInput) DeviceReport {
 				state.ManagedSources = append(state.ManagedSources, f)
 			}
 		}
+	}
+	if in.LoadErr != nil {
+		source := "managed settings that could not be read"
+		var fileErr *FileError
+		if errors.As(in.LoadErr, &fileErr) {
+			source = oneLine(fileErr.Path, maxReportLine)
+		}
+		state.ManagedSources = append(state.ManagedSources, source)
+		state.Failures = append(state.Failures, oneLine("Managed settings: "+in.LoadErr.Error(), maxReportLine))
 	}
 	for _, c := range in.Report.Checks {
 		if (c.Status == StatusDrift || c.Status == StatusUnknown) && len(state.Failures) < maxReportEntries {
@@ -247,50 +258,65 @@ func ReadFirewallDevice(paths []string) (*FirewallDevice, error) {
 	return nil, nil
 }
 
+// DeviceReportSend is what SendDeviceReport did.
+type DeviceReportSend struct {
+	// Result is the answer of Nullify, when Sent is true.
+	Result DeviceReportResult
+	// Sent is false when the report was not sent, because nothing changed since the last report.
+	Sent bool
+	// LinkRefused is true when Nullify did not accept the device helper credential, so the report was sent again
+	// without the firewall device link.
+	LinkRefused bool
+}
+
 // sentState is what the CLI keeps about the last device report that it sent.
 type sentState struct {
 	Hash   string    `json:"hash"`
 	SentAt time.Time `json:"sentAt"`
 }
 
-// SendDeviceReport sends r with reporter when it differs from the last report sent, or when the last one is 24 hours
-// old or older. statePath keeps the last report's hash and time. sent is false when nothing was sent. When Nullify
-// refuses the firewall device link, it sends the report again without the link and with the reason in its failures.
-func SendDeviceReport(ctx context.Context, reporter DeviceReporter, r DeviceReport, statePath string, now time.Time) (res DeviceReportResult, sent bool, err error) {
-	hash, err := reportHash(r)
+// SendDeviceReport sends r with reporter to destination, the API host and organisation, when the report or the
+// destination differs from the last report sent, or when the last one is 24 hours old or older. statePath keeps the
+// last report's hash and time. When Nullify refuses the firewall device link, it sends the report again without the
+// link and with the reason in its failures.
+func SendDeviceReport(ctx context.Context, reporter DeviceReporter, r DeviceReport, destination, statePath string, now time.Time) (DeviceReportSend, error) {
+	var out DeviceReportSend
+	hash, err := reportHash(r, destination)
 	if err != nil {
-		return res, false, err
+		return out, err
 	}
 	var last sentState
 	if data, err := os.ReadFile(statePath); err == nil {
 		_ = json.Unmarshal(data, &last)
 	}
 	if last.Hash == hash && now.Sub(last.SentAt) < reportInterval && !now.Before(last.SentAt) {
-		return res, false, nil
+		return out, nil
 	}
 
 	r.ReportedAt = now.UTC().Format(time.RFC3339)
-	res, err = reporter.ReportDevice(ctx, r)
+	out.Result, err = reporter.ReportDevice(ctx, r)
 	if errors.Is(err, ErrDeviceLinkRefused) && r.FirewallDevice != nil {
+		out.LinkRefused = true
 		r.FirewallDevice = nil
 		if len(r.Integrations.Failures) < maxReportEntries {
 			r.Integrations.Failures = append(r.Integrations.Failures, "device helper: Nullify did not accept its device credential")
 		}
-		res, err = reporter.ReportDevice(ctx, r)
+		out.Result, err = reporter.ReportDevice(ctx, r)
 	}
 	if err != nil {
-		return res, false, err
+		return DeviceReportSend{}, err
 	}
+	out.Sent = true
 
 	data, err := json.Marshal(sentState{Hash: hash, SentAt: now.UTC()})
 	if err != nil {
-		return res, true, err
+		return out, err
 	}
-	return res, true, writePrivate(statePath, data)
+	return out, writePrivate(statePath, data)
 }
 
-// reportHash is the hash of a report without its time and device token.
-func reportHash(r DeviceReport) (string, error) {
+// reportHash is the hash of a report without its time and device token, with the destination it goes to.
+func reportHash(r DeviceReport, destination string) (string, error) {
 	r.ReportedAt = ""
 	if r.FirewallDevice != nil {
 		r.FirewallDevice = &FirewallDevice{DeviceID: r.FirewallDevice.DeviceID}
@@ -299,7 +325,7 @@ func reportHash(r DeviceReport) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256(append([]byte(destination+"\x00"), data...))
 	return hex.EncodeToString(sum[:]), nil
 }
 

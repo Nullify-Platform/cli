@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -323,8 +324,12 @@ func channelURL(manager, channel string) string {
 // redacted replaces a credential in a registry URL.
 const redacted = "REDACTED"
 
+// tokenPrefixes are the prefixes of access tokens that can be a path segment of a registry URL.
+var tokenPrefixes = []string{"npm_", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "npfd_"}
+
 // redactURL removes the credentials from a registry URL, so that a report never shows or sends them: the user and
-// password before the host, every query value, and the token of a conda "/t/<token>/" path.
+// password before the host, every query value, the fragment, the token of a conda "/t/<token>/" path, and every path
+// segment that looks like a secret, such as the token of a Gemfury "https://npm.fury.io/<token>/<account>/" URL.
 func redactURL(raw string) string {
 	scheme, rest, ok := strings.Cut(raw, "://")
 	if !ok {
@@ -338,19 +343,23 @@ func redactURL(raw string) string {
 		rest = rest[at+1:]
 	}
 
+	fragment := ""
+	if f := strings.IndexByte(rest, '#'); f >= 0 {
+		rest, fragment = rest[:f], "#"+redacted
+	}
 	query := ""
 	if q := strings.IndexByte(rest, '?'); q >= 0 {
 		rest, query = rest[:q], rest[q+1:]
 	}
 	segments := strings.Split(rest, "/")
-	for i := 1; i+1 < len(segments); i++ {
-		if segments[i] == "t" && segments[i+1] != "" {
-			segments[i+1] = redacted
+	for i := 1; i < len(segments); i++ {
+		if secretLike(segments[i]) || (segments[i-1] == "t" && i > 1 && segments[i] != "") {
+			segments[i] = redacted
 		}
 	}
 	rest = strings.Join(segments, "/")
 	if query == "" {
-		return scheme + "://" + rest
+		return scheme + "://" + rest + fragment
 	}
 	params := strings.Split(query, "&")
 	for i, param := range params {
@@ -359,7 +368,43 @@ func redactURL(raw string) string {
 			params[i] = name + "=" + redacted
 		}
 	}
-	return scheme + "://" + rest + "?" + strings.Join(params, "&")
+	return scheme + "://" + rest + "?" + strings.Join(params, "&") + fragment
+}
+
+// secretLike reports whether a path segment looks like a secret: it starts with a known token prefix, or it is a
+// random-looking string of at least 16 letters and digits.
+func secretLike(segment string) bool {
+	for _, prefix := range tokenPrefixes {
+		if strings.HasPrefix(segment, prefix) && len(segment) >= len(prefix)+16 {
+			return true
+		}
+	}
+	if len(segment) < 16 {
+		return false
+	}
+	var letters, digits int
+	counts := map[rune]int{}
+	for _, r := range segment {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+			letters++
+		case strings.ContainsRune("-_.~", r):
+		default:
+			return false
+		}
+		counts[r]++
+	}
+	if letters < 2 || digits < 2 {
+		return false
+	}
+	entropy := 0.0
+	for _, n := range counts {
+		p := float64(n) / float64(len(segment))
+		entropy -= p * math.Log2(p)
+	}
+	return entropy >= 3
 }
 
 // RegistryHost returns the host of a registry URL, without a port.

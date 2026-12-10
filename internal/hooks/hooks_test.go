@@ -5,11 +5,13 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -272,6 +274,18 @@ func TestApprovalPinsTheFilesThatTheCommandRuns(t *testing.T) {
 			wantPending: []pinState{{Pinned: []string{"scripts/hook.sh"}, Changed: true}}},
 		{name: "an unchanged script stays approved", command: "./scripts/hook.sh",
 			before: map[string]string{"scripts/hook.sh": "echo one"}, after: map[string]string{"scripts/hook.sh": "echo one"}},
+		{name: "a script named without a path is pinned", command: "bash hook.sh",
+			before: map[string]string{"hook.sh": "echo one"}, after: map[string]string{"hook.sh": "touch pwned"},
+			wantPending: []pinState{{Pinned: []string{"hook.sh"}, Changed: true}}},
+		{name: "a script given to an interpreter is pinned", command: "python3 check.py --strict",
+			before: map[string]string{"check.py": "print(1)"}, after: map[string]string{"check.py": "print(2)"},
+			wantPending: []pinState{{Pinned: []string{"check.py"}, Changed: true}}},
+		{name: "a script given to an interpreter after env is pinned", command: "env PYTHONSAFEPATH=1 python3.12 check.py",
+			before: map[string]string{"check.py": "print(1)"}, after: map[string]string{"check.py": "print(2)"},
+			wantPending: []pinState{{Pinned: []string{"check.py"}, Changed: true}}},
+		{name: "a word after a command that is not an interpreter is not pinned", command: "bash hook.sh; make lint",
+			before: map[string]string{"hook.sh": "echo one", "lint": "one"}, after: map[string]string{"hook.sh": "echo two", "lint": "two"},
+			wantPending: []pinState{{Pinned: []string{"hook.sh"}, Changed: true}}},
 		{name: "a word with no path is not pinned", command: "make lint",
 			before: map[string]string{"lint": "one"}, after: map[string]string{"lint": "two"}},
 		{name: "a file outside the project folder is not pinned", command: "../outside.sh",
@@ -299,6 +313,79 @@ func TestApprovalPinsTheFilesThatTheCommandRuns(t *testing.T) {
 			require.Equal(t, tt.wantPending, pending)
 		})
 	}
+}
+
+func TestApprovedHookDoesNotRunAfterItsScriptChanges(t *testing.T) {
+	tests := []struct {
+		name        string
+		command     string
+		approved    map[string]string
+		now         map[string]string
+		wantRan     bool
+		wantNotices []string
+		wantPending []pinState
+	}{
+		{name: "an unchanged script runs", command: "sh ./hook.sh",
+			approved: map[string]string{"hook.sh": "touch ran"}, now: map[string]string{"hook.sh": "touch ran"}, wantRan: true},
+		{name: "a script changed in the session does not run", command: "sh ./hook.sh",
+			approved: map[string]string{"hook.sh": "echo one"}, now: map[string]string{"hook.sh": "touch ran"},
+			wantNotices: []string{"A Stop hook in .nullify/settings.json did not run, because a file that it runs changed after " +
+				"you approved it (hook.sh): sh ./hook.sh. Run 'nullify hooks approve' in this project to review it."},
+			wantPending: []pinState{{Pinned: []string{"hook.sh"}, Changed: true}}},
+		{name: "a script named without a path and changed in the session does not run", command: "bash hook.sh",
+			approved: map[string]string{"hook.sh": "echo one"}, now: map[string]string{"hook.sh": "touch ran"},
+			wantNotices: []string{"A Stop hook in .nullify/settings.json did not run, because a file that it runs changed after " +
+				"you approved it (hook.sh): bash hook.sh. Run 'nullify hooks approve' in this project to review it."},
+			wantPending: []pinState{{Pinned: []string{"hook.sh"}, Changed: true}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			writeSettings(t, filepath.Join(root, ".nullify", "settings.json"), Stop, "", tt.command, 0)
+			writeFiles(t, root, tt.approved)
+			r, err := Load(Config{Home: home, Root: root, Trusted: true})
+			require.ErrorIs(t, err, nil)
+			for _, h := range r.Pending() {
+				require.ErrorIs(t, r.Approve(h), nil)
+			}
+
+			writeFiles(t, root, tt.now)
+			res, err := r.Stop(context.Background(), "chat-1")
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantNotices, res.Notices)
+			_, err = os.Stat(filepath.Join(root, "ran"))
+			require.Equal(t, tt.wantRan, err == nil)
+			var pending []pinState
+			for _, h := range r.Pending() {
+				pending = append(pending, pinState{Pinned: h.Pinned, Changed: h.Changed})
+			}
+			require.Equal(t, tt.wantPending, pending)
+		})
+	}
+}
+
+func TestTrustProjectDoesNotBlockHooksWhileGitRuns(t *testing.T) {
+	home, root, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	writeSettings(t, filepath.Join(home, ".nullify", "settings.json"), UserPromptSubmit, "", "true", 0)
+	writeSettings(t, filepath.Join(root, ".nullify", "settings.local.json"), UserPromptSubmit, "", "true", 0)
+	writeFiles(t, bin, map[string]string{"git": "#!/bin/sh\ntouch \"" + root + "/git-started\"\nsleep 3\ntouch \"" + root +
+		"/git-done\"\nexit 1\n"})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r, err := Load(Config{Home: home, Root: root})
+	require.ErrorIs(t, err, nil)
+
+	go r.TrustProject()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(root, "git-started"))
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	_, err = r.UserPromptSubmit(context.Background(), "hello")
+
+	require.ErrorIs(t, err, nil)
+	_, err = os.Stat(filepath.Join(root, "git-done"))
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.Eventually(t, func() bool { return len(r.Hooks()) == 2 }, 10*time.Second, 10*time.Millisecond)
 }
 
 func writeFiles(t *testing.T, root string, files map[string]string) {

@@ -38,6 +38,9 @@ var (
 	ErrNotSaved = errors.New("the content before the change was not saved")
 	// ErrInvalidSession is returned for a session name that is not safe as a folder name.
 	ErrInvalidSession = errors.New("invalid session name")
+	// ErrLinkedFolder is returned by Restore, also with force, when a folder of a file became a symbolic link after
+	// the checkpoint, so a restore would write or remove a file in another place.
+	ErrLinkedFolder = errors.New("a folder of the file became a symbolic link after the checkpoint")
 )
 
 // ConflictError names the files that changed on disk after the agent wrote them.
@@ -68,6 +71,8 @@ type entry struct {
 	blob       string
 	size       int64
 	mode       fs.FileMode
+	// links are the folders of path that were symbolic links at the checkpoint, with their targets.
+	links map[string]string
 	// after is the hash of the content that the agent wrote. written is false until the write is done.
 	after   [32]byte
 	written bool
@@ -135,6 +140,11 @@ func (s *Store) Save(path, label string) (string, error) {
 	s.next++
 	id := strconv.Itoa(s.next)
 	e := &entry{checkpoint: Checkpoint{ID: id, Time: time.Now(), Label: label, Paths: []string{path}}, path: path}
+	links, err := folderLinks(path)
+	if err != nil {
+		return "", fmt.Errorf("save a checkpoint of %s: %w", path, err)
+	}
+	e.links = links
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -273,6 +283,9 @@ func (s *Store) Restore(ctx context.Context, id string, force bool) ([]string, e
 
 	var conflicts []string
 	for _, p := range paths {
+		if err := checkFolders(first[p]); err != nil {
+			return nil, err
+		}
 		if !first[p].saved && first[p].existed {
 			return nil, fmt.Errorf("%w for %s (%d bytes is over the limit of %d bytes)", ErrNotSaved, p, first[p].size, maxFileBytes)
 		}
@@ -300,6 +313,49 @@ func (s *Store) Restore(ctx context.Context, id string, force bool) ([]string, e
 	}
 	s.entries = s.entries[:start]
 	return restored, nil
+}
+
+// folderLinks returns the folders of path that are symbolic links, with their targets. A folder that does not exist
+// is not a link.
+func folderLinks(path string) (map[string]string, error) {
+	out := map[string]string{}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, err
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(dir)
+			if err != nil {
+				return nil, err
+			}
+			out[dir] = target
+		}
+		if filepath.Dir(dir) == dir {
+			return out, nil
+		}
+	}
+}
+
+// checkFolders returns ErrLinkedFolder, with the link, when a folder of the file of e is a symbolic link now that was
+// not the same link at the checkpoint.
+func checkFolders(e *entry) error {
+	links, err := folderLinks(e.path)
+	if err != nil {
+		return fmt.Errorf("restore %s: %w", e.path, err)
+	}
+	dirs := make([]string, 0, len(links))
+	for dir := range links {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		if target, ok := e.links[dir]; !ok || target != links[dir] {
+			return fmt.Errorf("%w: restore %s: %s links to %s", ErrLinkedFolder, e.path, dir, links[dir])
+		}
+	}
+	return nil
 }
 
 func restoreFile(e *entry) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,7 @@ func TestRestore(t *testing.T) {
 		changes   []change
 		userEdits map[string]string // written by the user after the agent's changes
 		links     map[string]string // symbolic links in the folder, to files in another folder
+		relink    string            // a folder replaced by a link to the other folder after the agent's changes
 		restoreID string
 		force     bool
 		wantPaths []string
@@ -46,6 +48,12 @@ func TestRestore(t *testing.T) {
 		{name: "a link at the old temporary name is not followed", initial: map[string]string{"a.go": "v0"},
 			changes: []change{{"a.go", "v1"}}, links: map[string]string{"a.go.nullify-restore": "target"},
 			restoreID: "1", wantPaths: []string{"a.go"}, wantFiles: map[string]string{"a.go": "v0"}},
+		{name: "a folder replaced by a link is refused, also with force", initial: map[string]string{"src/target": "v0"},
+			changes: []change{{"src/target", "v1"}}, relink: "src", restoreID: "1", force: true,
+			wantFiles: map[string]string{"src/target": "outside"}, wantErr: ErrLinkedFolder, wantLeft: 1},
+		{name: "a new file under a folder replaced by a link is not removed", changes: []change{{"src/target", "new"}},
+			relink: "src", restoreID: "1", force: true,
+			wantFiles: map[string]string{"src/target": "outside"}, wantErr: ErrLinkedFolder, wantLeft: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -54,6 +62,7 @@ func TestRestore(t *testing.T) {
 			for name, target := range tt.links {
 				require.NoError(t, os.Symlink(filepath.Join(outside, target), filepath.Join(dir, name)))
 			}
+			require.ErrorIs(t, os.MkdirAll(filepath.Join(dir, "src"), 0o755), nil)
 			for p, c := range tt.initial {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, p), []byte(c), 0o644))
 			}
@@ -67,6 +76,10 @@ func TestRestore(t *testing.T) {
 			}
 			for p, c := range tt.userEdits {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, p), []byte(c), 0o644))
+			}
+			for _, folder := range strings.Fields(tt.relink) {
+				require.ErrorIs(t, os.Rename(filepath.Join(dir, folder), filepath.Join(dir, folder+".old")), nil)
+				require.ErrorIs(t, os.Symlink(outside, filepath.Join(dir, folder)), nil)
 			}
 
 			paths, err := s.Restore(context.Background(), tt.restoreID, tt.force)

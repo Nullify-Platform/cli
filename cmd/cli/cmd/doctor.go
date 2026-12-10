@@ -137,13 +137,30 @@ func reportDevice(ctx context.Context, cmd *cobra.Command, report managed.Report
 		fmt.Fprintln(cmd.ErrOrStderr(), err)
 		return err
 	}
-	return sendDeviceReport(ctx, cmd, report, settings, cfg, apiDeviceReporter{client: authCtx.APIClient()})
+	return sendDeviceReport(ctx, cmd, report, settings, cfg, apiDeviceReporter{client: authCtx.APIClient()},
+		deviceReportDestination(authCtx.DataHost, authCtx.QueryParams))
 }
 
-// sendDeviceReport sends the compliance report of this device with reporter, when it changed or once a day, and says
-// on stderr what happened.
+// deviceReportDestination names the API host and the organisation that a device report goes to, so a report to
+// another host or organisation is sent at once.
+func deviceReportDestination(host string, query map[string]string) string {
+	keys := make([]string, 0, len(query))
+	for k := range query {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	b.WriteString(host)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "\x00%s=%s", k, query[k])
+	}
+	return b.String()
+}
+
+// sendDeviceReport sends the compliance report of this device with reporter to destination, when it changed or once a
+// day, and says on stderr what happened.
 func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Report, settings *managed.Settings,
-	cfg managed.AuditConfig, reporter managed.DeviceReporter) error {
+	cfg managed.AuditConfig, reporter managed.DeviceReporter, destination string) error {
 	stateDir := chatStateDir()
 	if stateDir == "" {
 		err := errors.New("the device report cannot be sent: your home folder is unknown")
@@ -169,11 +186,11 @@ func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Re
 	}
 
 	device := managed.BuildDeviceReport(managed.ReportInput{
-		Report: report, Settings: settings, CLIVersion: logger.Version, Hostname: hostname, GOOS: runtime.GOOS,
+		Report: report, Settings: settings, LoadErr: cfg.LoadErr, CLIVersion: logger.Version, Hostname: hostname, GOOS: runtime.GOOS,
 		DeviceID: deviceID, Firewall: firewall, Installed: integrationInstalled(home),
 		Integrations: managed.AuditIntegrations(ctx, cfg),
 	})
-	res, sent, err := managed.SendDeviceReport(ctx, reporter, device, filepath.Join(stateDir, "device-report.json"), time.Now())
+	out, err := managed.SendDeviceReport(ctx, reporter, device, destination, filepath.Join(stateDir, "device-report.json"), time.Now())
 	switch {
 	case errors.Is(err, errDeviceReportRoute):
 		fmt.Fprintln(cmd.ErrOrStderr(), "The device report was not sent: your Nullify organisation cannot receive device reports yet (the package firewall is off, or the server does not have the route).")
@@ -182,10 +199,13 @@ func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Re
 		err = fmt.Errorf("the device report was not sent: %w", err)
 		fmt.Fprintln(cmd.ErrOrStderr(), err)
 		return err
-	case !sent:
+	case !out.Sent:
 		fmt.Fprintln(cmd.ErrOrStderr(), "The device report was not sent: nothing changed since the last report, less than a day ago.")
+	case out.LinkRefused:
+		fmt.Fprintf(cmd.ErrOrStderr(), "Sent the device report without the device helper link, because Nullify did not accept "+
+			"the device helper credential of this device. Nullify says this device is %s.\n", out.Result.ComplianceState)
 	default:
-		fmt.Fprintf(cmd.ErrOrStderr(), "Sent the device report. Nullify says this device is %s.\n", res.ComplianceState)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Sent the device report. Nullify says this device is %s.\n", out.Result.ComplianceState)
 	}
 	return nil
 }
@@ -301,8 +321,11 @@ func gatewayHost(ctx context.Context) (string, error) {
 // gitHookStates returns the state of each named Nullify git hook in the repository of the working folder.
 func gitHookStates(ctx context.Context, names []string) (map[string]string, bool, error) {
 	dir, err := gitHooksDir(ctx)
-	if err != nil {
+	switch {
+	case errors.Is(err, errNotGitRepository):
 		return nil, false, nil
+	case err != nil:
+		return nil, false, err
 	}
 	states := map[string]string{}
 	for _, h := range []gitHook{preCommitHook, prePushHook} {

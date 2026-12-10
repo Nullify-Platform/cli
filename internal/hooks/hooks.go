@@ -105,10 +105,11 @@ type Runner struct {
 	cfg   Config
 	hooks []Hook
 
-	mu      sync.Mutex
-	project bool            // the project settings files were read
-	notices []string        // problems to report in the next run of hooks
-	warned  map[string]bool // unapproved hooks already reported in this session
+	mu        sync.Mutex
+	project   bool            // the project settings files were read
+	approvals approvals       // the approvals of the project hooks; Approve replaces it, and never changes its maps
+	notices   []string        // problems to report in the next run of hooks
+	warned    map[string]bool // unapproved hooks already reported in this session
 }
 
 type settingsFile struct {
@@ -152,11 +153,11 @@ func Load(cfg Config) (*Runner, error) {
 	if !cfg.Trusted {
 		return r, nil
 	}
-	project, err := r.projectHooks()
+	project, approved, err := r.projectHooks()
 	if err != nil {
 		return nil, err
 	}
-	r.hooks, r.project = append(r.hooks, project...), true
+	r.hooks, r.project, r.approvals = append(r.hooks, project...), true, approved
 	return r, nil
 }
 
@@ -165,26 +166,31 @@ func Load(cfg Config) (*Runner, error) {
 // hooks stay off and the next run of hooks reports why in its notices.
 func (r *Runner) TrustProject() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.project || r.cfg.ManagedOnly {
+		r.mu.Unlock()
 		return
 	}
 	r.project = true
-	project, err := r.projectHooks()
+	r.mu.Unlock()
+
+	project, approved, err := r.projectHooks()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if err != nil {
 		r.notices = append(r.notices, "The project hooks are off, because they could not be read: "+err.Error())
 		return
 	}
-	r.hooks = append(r.hooks, project...)
+	r.hooks, r.approvals = append(r.hooks, project...), approved
 }
 
 // projectHooks reads the hooks of the project and local settings files. A project hook runs only after the user
 // approved it. A hook in the local settings file needs approval too, unless git confirms that it does not track the
 // file.
-func (r *Runner) projectHooks() ([]Hook, error) {
-	approvals, err := readApprovals(r.cfg.Home)
+func (r *Runner) projectHooks() ([]Hook, approvals, error) {
+	approved, err := readApprovals(r.cfg.Home)
 	if err != nil {
-		return nil, err
+		return nil, approvals{}, err
 	}
 	local := filepath.Join(r.cfg.Root, ".nullify", "settings.local.json")
 	localSource := SourceProject
@@ -203,23 +209,31 @@ func (r *Runner) projectHooks() ([]Hook, error) {
 	for _, f := range files {
 		hooks, err := readHooks(f.path, f.source)
 		if err != nil {
-			return nil, err
+			return nil, approvals{}, err
 		}
 		for _, h := range hooks {
 			if h.Source == SourceProject {
-				h.pins = pinnedFiles(r.cfg.Root, h.Command)
-				for _, p := range h.pins {
-					h.Pinned = append(h.Pinned, p.rel)
-				}
-				h.Approved = approvals.keys[approvalKey(r.cfg.Root, h)]
-				h.Changed = !h.Approved && len(h.pins) > 0 && approvals.commands[commandKey(r.cfg.Root, h)]
+				h = r.current(h, approved)
 			} else {
 				h.Approved = true
 			}
 			out = append(out, h)
 		}
 	}
-	return out, nil
+	return out, approved, nil
+}
+
+// current returns the project hook h with its pinned files and its approval as they are now. When a file that h runs
+// changed after the user approved h, h is not approved and Changed is true.
+func (r *Runner) current(h Hook, approved approvals) Hook {
+	h.pins = pinnedFiles(r.cfg.Root, h.Command)
+	h.Pinned = nil
+	for _, p := range h.pins {
+		h.Pinned = append(h.Pinned, p.rel)
+	}
+	h.Approved = approved.keys[approvalKey(r.cfg.Root, h)]
+	h.Changed = !h.Approved && approved.commands[commandKey(r.cfg.Root, h)]
+	return h
 }
 
 // untracked reports whether git confirms that it does not track file. A local settings file that is committed can
@@ -323,11 +337,15 @@ func (h Hook) matches(tool string) bool {
 
 // Hooks returns every hook, in the order they run.
 func (r *Runner) Hooks() []Hook {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return append([]Hook(nil), r.hooks...)
 }
 
 // Pending returns the project hooks that the user has not approved.
 func (r *Runner) Pending() []Hook {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var out []Hook
 	for _, h := range r.hooks {
 		if !h.Approved {
@@ -338,7 +356,8 @@ func (r *Runner) Pending() []Hook {
 }
 
 // Approve records that the user approved a project hook, and lets it run in this session. The approval covers the
-// content of the pinned files as they were when the hooks loaded. It refuses a command for which CheckCommand fails.
+// content of the pinned files of h. Before each run, the pinned files are read again, and a hook whose files changed
+// does not run. It refuses a command for which CheckCommand fails.
 func (r *Runner) Approve(h Hook) error {
 	if h.Source != SourceProject {
 		return ErrNotProjectHook
@@ -351,6 +370,7 @@ func (r *Runner) Approve(h Hook) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.approvals = r.approvals.with(approvalKey(r.cfg.Root, h), commandKey(r.cfg.Root, h))
 	for i := range r.hooks {
 		if approvalKey(r.cfg.Root, r.hooks[i]) == approvalKey(r.cfg.Root, h) {
 			r.hooks[i].Approved, r.hooks[i].Changed = true, false
@@ -408,6 +428,7 @@ func (r *Runner) run(ctx context.Context, ev Event, tool string, fields map[stri
 	var res Result
 	r.mu.Lock()
 	hooks := append([]Hook(nil), r.hooks...)
+	approved := r.approvals
 	res.Notices, r.notices = r.notices, nil
 	r.mu.Unlock()
 
@@ -420,9 +441,15 @@ func (r *Runner) run(ctx context.Context, ev Event, tool string, fields map[stri
 		return res
 	}
 
-	for _, h := range hooks {
+	for i, h := range hooks {
 		if h.Event != ev || ((ev == PreToolUse || ev == PostToolUse) && !h.matches(tool)) {
 			continue
+		}
+		if h.Source == SourceProject {
+			h = r.current(h, approved)
+			r.mu.Lock()
+			r.hooks[i] = h
+			r.mu.Unlock()
 		}
 		if !h.Approved {
 			r.warnUnapproved(&res, h)
@@ -446,8 +473,11 @@ func (r *Runner) warnUnapproved(res *Result, h Hook) {
 	}
 	r.warned[key] = true
 	why := "you have not approved it"
-	if h.Changed {
+	switch {
+	case h.Changed && len(h.Pinned) > 0:
 		why = "a file that it runs changed after you approved it (" + strings.Join(h.Pinned, ", ") + ")"
+	case h.Changed:
+		why = "a file that it ran is gone or changed after you approved it"
 	}
 	res.Notices = append(res.Notices, fmt.Sprintf("A %s hook in %s did not run, because %s: %s. "+
 		"Run 'nullify hooks approve' in this project to review it.", h.Event, displayFile(r.cfg.Root, h.File), why, oneLine(h.Command)))
