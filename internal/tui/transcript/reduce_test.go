@@ -391,7 +391,7 @@ func TestReduce(t *testing.T) {
 			wantInFlight: true,
 		},
 		{
-			name: "a reply in the history ends the turn",
+			name: "a reply in the history ends the turn and stops it on Nullify",
 			events: []Event{
 				sent(),
 				Tick{At: t0.Add(30 * time.Second)},
@@ -400,6 +400,7 @@ func TestReduce(t *testing.T) {
 			want: []Effect{
 				userPrint,
 				probe,
+				CancelTurn{RequestID: "r1"},
 				StopLocal{},
 				Print{Item: AnswerItem{Markdown: "Nullify could not finish this reply."}},
 				Print{Item: NoticeItem{Kind: NoticeDim, Text: FromHistoryText}},

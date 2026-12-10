@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"time"
 
@@ -54,13 +55,12 @@ var whoamiCmd = &cobra.Command{
 			info["auth"] = "login"
 			info["org"] = describeOrg(ctx, whoamiHost)
 
-			// Reading the organization can refresh the login, so the expiry is read after it.
 			hostCreds, _, ok, err = auth.LookupCredentials(whoamiHost)
 			if err != nil {
 				return fmt.Errorf("read the credentials after sign-in: %w", err)
 			}
 			if ok && hostCreds.ExpiresAt > 0 {
-				info["expires_at"] = expiryTime(hostCreds.ExpiresAt)
+				maps.Copy(info, expiryFields(hostCreds.ExpiresAt))
 			}
 		}
 
@@ -73,9 +73,11 @@ var whoamiCmd = &cobra.Command{
 	},
 }
 
-// expiryTime returns a Unix time in RFC 3339 in local time, as 'nullify auth status' shows it.
-func expiryTime(unix int64) string {
-	return time.Unix(unix, 0).Format(time.RFC3339)
+// expiryFields returns the expiry of the login that whoami shows, read after describeOrg because reading the
+// organization can refresh the login: expires_at in Unix seconds, as before, and expires in RFC 3339 in local time,
+// as 'nullify auth status' shows it.
+func expiryFields(unix int64) map[string]any {
+	return map[string]any{"expires_at": unix, "expires": time.Unix(unix, 0).Format(time.RFC3339)}
 }
 
 // machineTokenSource names the token source usesMachineToken found, in the

@@ -26,8 +26,9 @@ type stubAPI struct {
 	newChat string
 	history []chat.HistoryMessage
 
-	mu    sync.Mutex
-	calls []string
+	mu      sync.Mutex
+	calls   []string
+	outputs []string
 }
 
 func (a *stubAPI) record(call string) {
@@ -46,8 +47,11 @@ func (a *stubAPI) NewChat(context.Context) (string, error) {
 	return a.newChat, nil
 }
 
-func (a *stubAPI) SubmitResult(_ context.Context, _, callID string, _ chat.LocalToolResult) error {
+func (a *stubAPI) SubmitResult(_ context.Context, _, callID string, result chat.LocalToolResult) error {
 	a.record("SubmitResult " + callID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.outputs = append(a.outputs, result.Output)
 	return nil
 }
 
@@ -475,9 +479,11 @@ func TestReviewCommand(t *testing.T) {
 		wantMissing string
 	}{
 		{name: "a server with review mode gets a review turn", opts: trusted(permissions.ModeDefault), reviewMode: true, wantCalls: 1, wantSent: 1,
-			wantMode: chat.ModeReview, wantTools: []string{"read", "diff", "review_finding", "review_finish"}},
+			wantMode: chat.ModeReview, wantTools: []string{"read", "grep", "diff", "review_finding", "review_finish"}},
 		{name: "an older server gets a normal turn", opts: trusted(permissions.ModeDefault), wantCalls: 1, wantSent: 1,
-			wantTools: []string{"read", "diff", "review_finding", "review_finish"}},
+			wantTools: []string{"read", "grep", "diff", "review_finding", "review_finish"}},
+		{name: "accept-edits mode still declares no tool that changes files or runs commands", opts: trusted(permissions.ModeAcceptEdits),
+			reviewMode: true, wantCalls: 1, wantSent: 1, wantMode: chat.ModeReview, wantTools: []string{"read", "grep", "diff", "review_finding", "review_finish"}},
 		{name: "no changes sends nothing", opts: trusted(permissions.ModeDefault), prepareErr: review.ErrNoChanges, wantCalls: 1,
 			wantHint: "Nothing to review: there are no changes in this repository."},
 		{name: "local tools off sends nothing", opts: chatOnly,
@@ -490,7 +496,7 @@ func TestReviewCommand(t *testing.T) {
 			api := &stubAPI{}
 			opts := tt.opts(t)
 			opts.Session, opts.API, opts.Reviewer, opts.ReviewMode = session, api, reviewer, tt.reviewMode
-			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "read"}}
+			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "read"}, {Name: "write"}, {Name: "edit"}, {Name: "grep"}, {Name: "shell"}}
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 
@@ -526,17 +532,21 @@ func TestReviewToolCallsGoToTheReviewTools(t *testing.T) {
 		name        string
 		tool        string
 		wantHandled []string
+		wantOutput  string
 	}{
-		{name: "a finding goes to the review tools", tool: "review_finding", wantHandled: []string{"c1"}},
-		{name: "a read runs with the normal tools", tool: "read"},
+		{name: "a finding goes to the review tools", tool: "review_finding", wantHandled: []string{"c1"}, wantOutput: "accepted"},
+		{name: "a read runs with the normal tools", tool: "read", wantOutput: "file_path is required"},
+		{name: "a write is refused in a review", tool: "write", wantOutput: `The tool "write" was not offered in this turn.`},
+		{name: "a shell command is refused in a review", tool: "shell", wantOutput: `The tool "shell" was not offered in this turn.`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			session := newStubSession("c1")
 			tools := &stubTools{}
 			opts := trusted(permissions.ModeDefault)(t)
-			opts.Session, opts.API, opts.Reviewer, opts.ReviewMode = session, &stubAPI{}, &stubReviewer{tools: tools}, true
-			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "read"}}
+			api := &stubAPI{}
+			opts.Session, opts.API, opts.Reviewer, opts.ReviewMode = session, api, &stubReviewer{tools: tools}, true
+			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "read"}, {Name: "write"}, {Name: "shell"}}
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 			m, msgs := send(m, "/review")
@@ -552,13 +562,16 @@ func TestReviewToolCallsGoToTheReviewTools(t *testing.T) {
 			next, cmd := m.(model).handleSessionEvent(chat.FrameEvent{Frame: call})
 			for _, msg := range drain(cmd) {
 				if done, ok := msg.(localDoneMsg); ok {
-					m, _ = next.Update(done)
+					var submit tea.Cmd
+					m, submit = next.Update(done)
+					drain(submit)
 				}
 			}
 			next, cmd = m.(model).handleSessionEvent(chat.FrameEvent{Frame: chat.ResponseFrame{RequestID: requestID, Status: chat.StatusFinished, Message: "One finding."}})
 			printed := fmt.Sprint(drain(cmd))
 
 			require.Equal(t, tt.wantHandled, tools.handled)
+			require.Contains(t, fmt.Sprint(api.outputs), tt.wantOutput)
 			require.Contains(t, printed, "1. HIGH SQL injection · api/users.go:42")
 			require.NotContains(t, printed, "\x1b[2J")
 			require.Nil(t, next.review)
@@ -687,6 +700,42 @@ func TestHintIsOneLine(t *testing.T) {
 			m.setHint(tt.text)
 
 			require.Equal(t, tt.want, m.hint)
+		})
+	}
+}
+
+func TestChatIsRecordedWhenAMessageIsSent(t *testing.T) {
+	tests := []struct {
+		name     string
+		messages []string
+		want     []string
+	}{
+		{name: "a chat that is left with no message is not recorded"},
+		{name: "a sent message records the chat", messages: []string{"hello"}, want: []string{"c1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recent := chat.NewRecentChats(t.TempDir(), time.Now)
+			opts := chatOnly(t)
+			opts.Session, opts.API, opts.Recent, opts.Folder = newStubSession("c1"), &stubAPI{}, recent, "/work/payments"
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+
+			for _, text := range tt.messages {
+				var msgs []tea.Msg
+				m, msgs = send(m, text)
+				for _, msg := range msgs {
+					if done, ok := msg.(sendDoneMsg); ok {
+						var record tea.Cmd
+						m, record = m.Update(done)
+						drain(record)
+					}
+				}
+			}
+
+			got, err := recent.In("/work/payments")
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

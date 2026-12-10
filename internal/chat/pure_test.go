@@ -407,8 +407,14 @@ func TestFindReply(t *testing.T) {
 		}, want: HistoryProbe{Stored: true}},
 		{name: "the same text an hour before is not the message", history: []HistoryMessage{user("hi", "2026-12-06T09:00:00Z"), nullify("old", "2026-12-06T09:00:05Z")},
 			want: HistoryProbe{}},
-		{name: "a clock a few minutes off still finds the message", history: []HistoryMessage{user("hi", "2026-12-06T09:57:00Z"), nullify("hello", "2026-12-06T09:57:05Z")},
+		{name: "a message dated a few minutes early still counts", history: []HistoryMessage{user("hi", "2026-12-06T09:57:00Z"), nullify("hello", "2026-12-06T10:00:05Z")},
 			want: HistoryProbe{Stored: true, Reply: "hello"}},
+		{name: "the same text answered just before the send is not the message", history: []HistoryMessage{
+			user("hi", "2026-12-06T09:59:20Z"), nullify("old", "2026-12-06T09:59:30Z"),
+		}, want: HistoryProbe{}},
+		{name: "a quick repeat of the same text finds the new message with no reply yet", history: []HistoryMessage{
+			user("hi", "2026-12-06T09:59:20Z"), nullify("old", "2026-12-06T09:59:30Z"), user("hi", "2026-12-06T10:00:01Z"),
+		}, want: HistoryProbe{Stored: true}},
 		{name: "spaces around the text do not matter", history: []HistoryMessage{user(" hi\n", ""), nullify("hello", "")},
 			want: HistoryProbe{Stored: true, Reply: "hello"}},
 		{name: "another message is not the message", history: []HistoryMessage{user("bye", "2026-12-06T10:00:01Z"), nullify("hello", "2026-12-06T10:00:02Z")},

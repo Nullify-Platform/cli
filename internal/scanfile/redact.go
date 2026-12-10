@@ -24,7 +24,7 @@ func WithheldText(ruleID string) string {
 // path exclusions. A private key runs to its END line, or to the end of text when that line is missing.
 func Find(text string) []Match {
 	offsets := lineStarts(text)
-	found := find(text, offsets)
+	found := find(text, offsets, 0)
 	sort.SliceStable(found, func(i, j int) bool { return found[i].start < found[j].start })
 
 	out := make([]Match, 0, len(found))
@@ -69,8 +69,9 @@ type match struct {
 	start, end int
 }
 
-// find applies every rule to text. lineOffsets are the start offsets of the lines of text.
-func find(text string, lineOffsets []int) []match {
+// find applies every rule to text. lineOffsets are the start offsets of the lines of text. perRule is the most
+// matches of one rule that it returns; zero means no limit, so that Redact withholds every secret.
+func find(text string, lineOffsets []int, perRule int) []match {
 	lines := make([]string, len(lineOffsets))
 	lowerLines := make([]string, len(lineOffsets))
 	for i, start := range lineOffsets {
@@ -91,7 +92,7 @@ func find(text string, lineOffsets []int) []match {
 
 		ruleFindings := 0
 		for i, segment := range segments {
-			if ruleFindings >= maxFindingsPerFileDefault {
+			if perRule > 0 && ruleFindings >= perRule {
 				break
 			}
 			if !keywordsPresent(lowerSegments[i], rule.Keywords) {
@@ -108,7 +109,7 @@ func find(text string, lineOffsets []int) []match {
 				}
 				out = append(out, match{rule: rule, start: startByte + segmentOffsets[i], end: endByte + segmentOffsets[i]})
 				ruleFindings++
-				if ruleFindings >= maxFindingsPerFileDefault {
+				if perRule > 0 && ruleFindings >= perRule {
 					break
 				}
 			}
@@ -131,4 +132,39 @@ func lineStarts(text string) []int {
 // lineOf returns the 0-based line that holds byte offset pos.
 func lineOf(lineOffsets []int, pos int) int {
 	return sort.Search(len(lineOffsets), func(i int) bool { return lineOffsets[i] > pos }) - 1
+}
+
+// Blocks follows the lines of a text in order and finds the lines inside a secret that runs over more than one line,
+// such as the body of a private key. A tool that shows only some lines of a file gives Blocks every line from the
+// start, so a key body is withheld also when its BEGIN line is not shown. The zero value is ready to use.
+type Blocks struct {
+	open *Rule
+}
+
+// Line takes the next line of the text and returns the rule of the secret that holds it, or "" when no such secret
+// holds it.
+func (b *Blocks) Line(line string) string {
+	if b.open != nil {
+		rule := b.open
+		if rule.End.MatchString(line) {
+			b.open = nil
+		}
+		return rule.ID
+	}
+
+	lower := strings.ToLower(line)
+	for _, rule := range rules() {
+		if rule.End == nil || !keywordsPresent(lower, rule.Keywords) {
+			continue
+		}
+		loc := rule.Regex.FindStringIndex(line)
+		if loc == nil {
+			continue
+		}
+		if !rule.End.MatchString(line[loc[1]:]) {
+			b.open = &rule
+		}
+		return rule.ID
+	}
+	return ""
 }

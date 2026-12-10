@@ -262,14 +262,16 @@ func TestPrintMessage(t *testing.T) {
 		wantText   string
 		wantPrompt string
 	}{
-		{name: "a server with local tools gets the repository in its own field", general: chat.General{LocalTools: true}, repo: repo,
+		{name: "a server with local tools and review mode gets the repository in its own field", general: chat.General{LocalTools: true, ReviewMode: true}, repo: repo,
 			wantRepo: &chat.LocalRepository{Remote: "github.com/acme/payments", Branch: "main"}, wantText: "hi",
 			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; cwd=/work/payments"},
+		{name: "a server with local tools but no review mode keeps the repository in the prompt", general: chat.General{LocalTools: true}, repo: repo, wantText: "hi",
+			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; repo=github.com/acme/payments branch=main; cwd=/work/payments"},
 		{name: "an older server gets no repository field", general: chat.General{}, repo: repo, wantText: "hi",
 			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; repo=github.com/acme/payments branch=main; cwd=/work/payments"},
-		{name: "a folder without a remote gets no repository field", general: chat.General{LocalTools: true}, repo: chat.Repo{Root: "/work/payments"}, wantText: "hi",
+		{name: "a folder without a remote gets no repository field", general: chat.General{LocalTools: true, ReviewMode: true}, repo: chat.Repo{Root: "/work/payments"}, wantText: "hi",
 			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; cwd=/work/payments"},
-		{name: "project instructions come before the prompt", general: chat.General{LocalTools: true}, memory: "<project-instructions>x</project-instructions>",
+		{name: "project instructions come before the prompt", general: chat.General{LocalTools: true, ReviewMode: true}, memory: "<project-instructions>x</project-instructions>",
 			wantText:   "<project-instructions>x</project-instructions>\n\nhi",
 			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; cwd=/work/payments"},
 	}

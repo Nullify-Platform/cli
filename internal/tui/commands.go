@@ -309,13 +309,14 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width)))
 	}
-	cmds = append(cmds, m.recordChat(), m.waitEvent())
+	cmds = append(cmds, m.waitEvent())
 	return m, tea.Sequence(cmds...)
 }
 
-// recordChat records that this folder used the current chat, for --continue and /resume.
-func (m model) recordChat() tea.Cmd {
-	recent, folder, chatID, log := m.opts.Recent, m.opts.Folder, m.chatID, m.log
+// recordChat records that this folder used chatID, for --continue and /resume. A chat is recorded when a message is
+// sent to it, so that --continue never opens a chat that holds no message.
+func (m model) recordChat(chatID string) tea.Cmd {
+	recent, folder, log := m.opts.Recent, m.opts.Folder, m.log
 	if recent == nil || folder == "" {
 		return nil
 	}

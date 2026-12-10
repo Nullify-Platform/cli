@@ -18,6 +18,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 const (
@@ -245,7 +246,8 @@ func (t *grepTool) searchFile(rel, abs string, info fs.FileInfo, skips *grepSkip
 }
 
 // match reads the file at abs that info describes and returns its lines, the indexes of the lines that match and the
-// number of matches. It returns no matches for a file that cannot be read, is binary, is over grepMaxFileBytes, or is
+// number of matches. A line inside a secret that runs over more than one line, such as a private key, is returned as
+// the withheld text, so that no page of the output shows a part of the secret. It returns no matches for a file that cannot be read, is binary, is over grepMaxFileBytes, or is
 // no longer the regular file that info describes.
 func (t *grepTool) match(abs string, info fs.FileInfo) (lines []string, matched map[int]bool, count int) {
 	f, err := openChecked(func(flag int) (*os.File, error) { return os.OpenFile(abs, flag, 0) }, info)
@@ -280,6 +282,12 @@ func (t *grepTool) match(abs string, info fs.FileInfo) (lines []string, matched 
 				matched[i] = true
 				count++
 			}
+		}
+	}
+	var blocks scanfile.Blocks
+	for i, line := range lines {
+		if rule := blocks.Line(line); rule != "" {
+			lines[i] = scanfile.WithheldText(rule)
 		}
 	}
 	return lines, matched, count

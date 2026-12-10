@@ -110,16 +110,22 @@ type HistoryProbe struct {
 // turn. It allows for clock differences between this computer and Nullify.
 const historyWindow = 5 * time.Minute
 
+// replySlack is how far before the send a stored reply may be dated and still count as a reply to the turn. The send
+// time is in Nullify's clock, corrected by the measured clock offset, so a reply to an earlier message with the same
+// text is dated before it.
+const replySlack = 10 * time.Second
+
 // FindReply looks in history, oldest first, for the last user message with the text body that is dated no earlier
-// than historyWindow before sentAt, and for the first Nullify reply after it. A message with no readable date counts.
+// than historyWindow before sentAt and has no reply dated before the send, and for the first Nullify reply after it.
+// A message with no readable date counts.
 func FindReply(history []HistoryMessage, body string, sentAt time.Time) HistoryProbe {
 	want := strings.TrimSpace(body)
 	at := -1
 	for i, h := range history {
-		if h.IsNullify || strings.TrimSpace(h.Body) != want {
+		if h.IsNullify || strings.TrimSpace(h.Body) != want || datedBefore(h, sentAt.Add(-historyWindow)) {
 			continue
 		}
-		if created, err := time.Parse(time.RFC3339, h.CreatedAt); err == nil && created.Before(sentAt.Add(-historyWindow)) {
+		if reply, ok := firstReply(history[i+1:]); ok && datedBefore(reply, sentAt.Add(-replySlack)) {
 			continue
 		}
 		at = i
@@ -127,10 +133,24 @@ func FindReply(history []HistoryMessage, body string, sentAt time.Time) HistoryP
 	if at < 0 {
 		return HistoryProbe{}
 	}
-	for _, h := range history[at+1:] {
-		if h.IsNullify {
-			return HistoryProbe{Stored: true, Reply: h.Body}
-		}
+	if reply, ok := firstReply(history[at+1:]); ok {
+		return HistoryProbe{Stored: true, Reply: reply.Body}
 	}
 	return HistoryProbe{Stored: true}
+}
+
+// firstReply returns the first Nullify message of history.
+func firstReply(history []HistoryMessage) (HistoryMessage, bool) {
+	for _, h := range history {
+		if h.IsNullify {
+			return h, true
+		}
+	}
+	return HistoryMessage{}, false
+}
+
+// datedBefore reports whether h has a readable date before t.
+func datedBefore(h HistoryMessage, t time.Time) bool {
+	created, err := time.Parse(time.RFC3339, h.CreatedAt)
+	return err == nil && created.Before(t)
 }

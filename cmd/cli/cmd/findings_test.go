@@ -44,6 +44,15 @@ func TestFindingsTables(t *testing.T) {
 				"Branch    master\n" +
 				"Summary   see https://b.s3.ap-southeast-2.amazonaws.com/f.json?[signed query removed]\n",
 		},
+		{
+			name:  "a finding record shows the triaged severity label, as the findings list does",
+			data:  `{"finding":{"id":"01M8WXGS82B2EJ1585M6DY9Y76","title":"Hardcoded key","severity":"MEDIUM","severityLabel":"HIGH","type":"Code"}}`,
+			table: findingRecord,
+			want: "ID        01M8WXGS82B2EJ1585M6DY9Y76\n" +
+				"Title     Hardcoded key\n" +
+				"Severity  HIGH\n" +
+				"Type      Code\n",
+		},
 	}
 
 	for _, tt := range tests {

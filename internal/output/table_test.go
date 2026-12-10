@@ -44,6 +44,11 @@ func TestWriteTableSanitises(t *testing.T) {
 			want: "ID  TITLE\n1   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026\n",
 		},
 		{
+			name: "clipboard write and screen clear in a column key",
+			data: `[{"id":"1","x\u001b]52;c;aGVsbG8=\u0007\u001b[2J":"v"}]`,
+			want: "ID  X\n1   v\n",
+		},
+		{
 			name: "escape sequence in a key",
 			data: `{"x\u001b[2J":"v"}`,
 			want: "KEY  VALUE\nx    v\n",

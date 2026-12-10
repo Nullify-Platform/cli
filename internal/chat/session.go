@@ -30,8 +30,6 @@ const (
 	readLimitBytes = 1 << 20
 	// recentIDCount is how many frame ids the client keeps to drop replayed frames.
 	recentIDCount = 4096
-	// debugBodyBytes is the most of a frame body that the debug log keeps.
-	debugBodyBytes = 300
 )
 
 // DefaultOrigin is the Origin header of the chat connection. Every Nullify stack accepts it.
@@ -770,8 +768,8 @@ type frameIDs struct {
 	Status          string `json:"status"`
 }
 
-// logFrame writes one received frame to the debug log: its type, topic, id, cursor, status and ids, and the start of
-// its body.
+// logFrame writes one received frame to the debug log: its type, topic, id, cursor, status, ids and size. It never
+// writes the body, which can hold reply text, file contents and command lines.
 func (s *Session) logFrame(env Envelope, size int) {
 	if !s.debug {
 		return
@@ -789,7 +787,6 @@ func (s *Session) logFrame(env Envelope, size int) {
 		logger.String("cancelRequestId", ids.CancelRequestID),
 		logger.String("callId", ids.CallID),
 		logger.Int("bytes", size),
-		logger.String("body", truncateUTF8(SafeLine(string(env.Data)), debugBodyBytes)),
 	)
 }
 

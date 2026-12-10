@@ -111,7 +111,7 @@ func writeRows(w io.Writer, rows []any, columns []Column) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	headers := make([]string, len(columns))
 	for i, c := range columns {
-		headers[i] = strings.ToUpper(c.Header)
+		headers[i] = Cell(strings.ToUpper(c.Header), 0)
 	}
 	fmt.Fprintln(tw, strings.Join(headers, "\t"))
 	for _, row := range rows {

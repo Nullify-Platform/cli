@@ -212,8 +212,9 @@ func toolSpecs() []toolSpec {
 	return specs
 }
 
-// readOnlyTool reports whether a read-only executor declares and runs the tool name.
-func readOnlyTool(name string) bool {
+// ReadOnlyTool reports whether a read-only executor declares and runs the tool name. A review turn uses only these
+// tools.
+func ReadOnlyTool(name string) bool {
 	return name == toolRead || name == toolGlob || name == toolGrep
 }
 
@@ -226,7 +227,7 @@ func definitions(env Env) []Definition {
 	r := strings.NewReplacer("{cwd}", env.Cwd, "{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel())
 	var out []Definition
 	for _, s := range toolSpecs() {
-		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !readOnlyTool(s.name) {
+		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !ReadOnlyTool(s.name) {
 			continue
 		}
 		var compact bytes.Buffer

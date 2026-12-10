@@ -56,6 +56,15 @@ func TestLoadProjectMemory(t *testing.T) {
 			wantErr:   ErrNotRegularFile,
 		},
 		{
+			name:      "a linked AGENTS.md gives way to a regular CLAUDE.md in the same folder",
+			files:     map[string]string{"CLAUDE.md": "claude"},
+			links:     map[string]string{"AGENTS.md": "CLAUDE.md"},
+			cwd:       ".",
+			wantRels:  []string{"CLAUDE.md"},
+			wantCut:   []bool{false},
+			wantBytes: len("claude"),
+		},
+		{
 			name: "no files",
 			cwd:  ".",
 		},

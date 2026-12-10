@@ -336,7 +336,8 @@ func tick(s State, ev Tick) (State, []Effect) {
 	return s, nil
 }
 
-// historyProbed ends the turn with the reply that Nullify stored for it, or says that the turn still waits.
+// historyProbed ends the turn with the reply that Nullify stored for it, and asks Nullify to stop the turn so that no
+// part of it runs unseen, or says that the turn still waits.
 func historyProbed(s State, ev HistoryProbed) (State, []Effect) {
 	if s.Turn == nil || s.Turn.RequestID != ev.RequestID || s.Turn.Cancelling {
 		return s, nil
@@ -348,7 +349,9 @@ func historyProbed(s State, ev HistoryProbed) (State, []Effect) {
 			Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.StillWaitingNotice}},
 		}
 	case ev.Probe.Reply != "":
-		return endTurn(s, chat.TurnEnd{Ended: true, Status: chat.StatusFromHistory, Message: ev.Probe.Reply}, ev.At)
+		requestID := s.Turn.RequestID
+		next, effects := endTurn(s, chat.TurnEnd{Ended: true, Status: chat.StatusFromHistory, Message: ev.Probe.Reply}, ev.At)
+		return next, append([]Effect{CancelTurn{RequestID: requestID}}, effects...)
 	case ev.Probe.Stored:
 		return s, []Effect{Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.StillWaitingNotice}}}
 	default:
