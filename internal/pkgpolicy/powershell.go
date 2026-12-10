@@ -1,6 +1,7 @@
 package pkgpolicy
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -10,19 +11,25 @@ import (
 // command that it cannot read, such as one with a script block or a subexpression, gives an install that cannot be
 // checked when the command looks like an install, and no install otherwise.
 func ParsePowerShell(command string) (pkgs []Package, ok bool) {
-	return parsePowerShell(command, 0)
+	var s scan
+	s.powerShell(command, 0)
+	return s.result(command)
 }
 
-func parsePowerShell(script string, depth int) ([]Package, bool) {
+// psRedirect matches the file of a PowerShell redirection, such as > package.json.
+var psRedirect = regexp.MustCompile(`>>?\s*['"]?([^\s'";|&>]+)`)
+
+func (s *scan) powerShell(script string, depth int) {
+	for _, m := range psRedirect.FindAllStringSubmatch(script, -1) {
+		s.wrote(m[1])
+	}
 	statements, readable := psStatements(script)
 	if !readable {
 		if looksLikeInstall(script) {
-			return []Package{{Name: strings.TrimSpace(script), Problem: problemUnparsed}}, true
+			s.pkgs = append(s.pkgs, Package{Name: strings.TrimSpace(script), Problem: problemUnparsed})
 		}
-		return nil, false
+		return
 	}
-	var pkgs []Package
-	installs := false
 	for _, words := range statements {
 		if len(words) > 0 && (words[0] == "&" || words[0] == ".") {
 			words = words[1:]
@@ -32,17 +39,11 @@ func parsePowerShell(script string, depth int) ([]Package, bool) {
 		}
 		words[0] = psTool(words[0])
 		if inner, ok := psInnerScript(words); ok && depth < maxScriptDepth {
-			p, in := parsePowerShell(inner, depth+1)
-			pkgs = append(pkgs, p...)
-			installs = installs || in
+			s.powerShell(inner, depth+1)
 			continue
 		}
-		if p, in := parseInstall(words); in {
-			pkgs = append(pkgs, p...)
-			installs = true
-		}
+		s.command(words)
 	}
-	return pkgs, installs
 }
 
 // psTool returns the command name of a word: the last part of a Windows or POSIX path, in lower case, without the

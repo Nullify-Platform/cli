@@ -222,7 +222,7 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 	v := Verdict{Package: p}
 	switch {
-	case p.Problem == problemNotRegistry:
+	case unverifiable(p.Problem):
 		v.Status, v.Problem = StatusUnverified, p.Problem
 		return v
 	case p.Problem != "":

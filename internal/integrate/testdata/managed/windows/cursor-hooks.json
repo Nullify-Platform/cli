@@ -5,7 +5,7 @@
       {
         "command": "& 'C:\\Program Files\\Nullify\\bin\\nullify.exe' packages check --hook cursor",
         "timeout": 30,
-        "matcher": "\\b(npm|npx|pnpm|yarn|bun|bunx|pip|pip3|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi)\\b",
+        "matcher": "\\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno)\\b",
         "failClosed": true
       }
     ],

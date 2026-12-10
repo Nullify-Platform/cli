@@ -149,17 +149,18 @@ A fragment for `managed-settings.d/50-nullify.json` next to `managed-settings.js
 (`/Library/Application Support/ClaudeCode/`, `/etc/claude-code/`, `C:\Program Files\ClaudeCode\`), or the same keys
 in the macOS managed preferences domain `com.anthropic.claudecode`. `onFailure: "block"` needs Claude Code 2.1.295
 or later; with it, Claude Code blocks every shell command while the CLI is missing or broken. The package hook runs
-on every shell command and returns at once for a command that is not an install. On Windows the matcher is
-`Bash|PowerShell` and each hook uses the exec form.
+on every shell command and every file write or edit (`Write`, `Edit` and `MultiEdit`, which it checks when the file is
+a manifest), and returns at once for a command that is not an install and a file that is not a manifest. On Windows
+the package matcher is `Bash|PowerShell|Write|Edit|MultiEdit` and each hook uses the exec form.
 
 ```json
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }] }
+      { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [
-      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify secrets scan-file --hook claude-code", "timeout": 30 }] }
+      { "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify secrets scan-file --hook claude-code", "timeout": 30 }] }
     ]
   }
 }
@@ -234,7 +235,7 @@ Enterprise `hooks.json` at `/Library/Application Support/Cursor/hooks.json`, `/e
   "hooks": {
     "beforeShellExecution": [
       { "command": "/opt/nullify/bin/nullify packages check --hook cursor", "timeout": 30,
-        "matcher": "\\b(npm|npx|pnpm|yarn|bun|bunx|pip|pip3|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi)\\b", "failClosed": true }
+        "matcher": "\\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno)\\b", "failClosed": true }
     ],
     "afterFileEdit": [
       { "command": "/opt/nullify/bin/nullify secrets scan-file --hook cursor", "timeout": 30 }

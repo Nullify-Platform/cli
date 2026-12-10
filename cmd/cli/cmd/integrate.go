@@ -74,7 +74,10 @@ MCP server.`,
 			}
 			hostedURL := integrateFlags.mcpURL
 			if hostedURL == "" {
-				router, _ := auth.RouterFor(auth.RouterHost)
+				router, ok := auth.RouterFor(auth.RouterHost)
+				if !ok {
+					return fmt.Errorf("nullify has no router for its default host %q, so it cannot name the hosted MCP server: give --mcp-url", auth.RouterHost)
+				}
 				hostedURL = integrate.HostedMCPURL(router.AuthHost)
 			}
 			options := integrate.ManagedOptions{
