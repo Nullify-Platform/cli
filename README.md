@@ -68,6 +68,8 @@ curl -sSfL https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.s
 
 The installer writes `nullify` to `/usr/local/bin` when it can, otherwise to `~/.local/bin`. Without `--version` it asks the GitHub API for the latest release; set `GITHUB_TOKEN` to avoid that API's rate limit on shared CI runners. Unknown options are an error, and `--help` lists the options.
 
+The installer always checks the archive against the release's SHA-256 checksums. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4 or later is installed, it also checks the Sigstore signature of `checksums.txt` and stops if the signature does not verify. Add `--require-signature` to stop when cosign is missing or the release has no signature.
+
 ### Go
 
 ```sh
@@ -79,7 +81,78 @@ mv "$(go env GOPATH)/bin/cli" "$(go env GOPATH)/bin/nullify"
 
 ### Windows
 
-Download `nullify_windows_amd64.zip` from [GitHub Releases](https://github.com/Nullify-Platform/cli/releases), unpack it and add `nullify.exe` to your `PATH`. Windows on Arm runs the same build. In Git Bash, the install script above works too.
+Download `nullify_windows_amd64.zip` (or `nullify_windows_arm64.zip` for Windows on Arm) from [GitHub Releases](https://github.com/Nullify-Platform/cli/releases), unpack it and add `nullify.exe` to your `PATH`. In Git Bash, the install script above works too. To install for every user, use the MSI below.
+
+### Managed devices (MDM)
+
+Each release has native installers for device management tools. They install the CLI to a path that only administrators can change, which is the path that managed settings and agent hooks call:
+
+| Platform | File | Installs to |
+| --- | --- | --- |
+| macOS (Apple silicon and Intel) | `nullify_darwin_universal.pkg` | `/opt/nullify/bin/nullify`, linked from `/usr/local/bin/nullify` |
+| Windows x64 | `nullify_windows_amd64.msi` | `C:\Program Files\Nullify\bin\nullify.exe`, added to the system `PATH` |
+| Windows on Arm | `nullify_windows_arm64.msi` | `C:\Program Files\Nullify\bin\nullify.exe`, added to the system `PATH` |
+| Debian, Ubuntu | `nullify_linux_amd64.deb`, `nullify_linux_arm64.deb` | `/opt/nullify/bin/nullify`, linked from `/usr/bin/nullify` |
+| RHEL, Fedora, Amazon Linux | `nullify_linux_amd64.rpm`, `nullify_linux_arm64.rpm` | `/opt/nullify/bin/nullify`, linked from `/usr/bin/nullify` |
+
+The latest release is always at `https://github.com/Nullify-Platform/cli/releases/latest/download/<file>`.
+
+The macOS binaries and pkg are signed with an Apple Developer ID and notarized, and the pkg is stapled. The Windows `nullify.exe` and MSIs are Authenticode-signed, so AppLocker and WDAC publisher rules can allow them. Each release's notes list the signing state of every file; a file the notes mark unsigned was built without its signing key.
+
+Install silently:
+
+```sh
+# macOS (Jamf, Kandji, Intune and Workspace ONE deploy the pkg as is)
+sudo installer -pkg nullify_darwin_universal.pkg -target /
+
+# Debian, Ubuntu
+sudo apt-get install ./nullify_linux_amd64.deb
+
+# RHEL, Fedora, Amazon Linux
+sudo dnf install ./nullify_linux_amd64.rpm
+```
+
+```powershell
+# Windows (Intune, ConfigMgr, GPO)
+msiexec /i nullify_windows_amd64.msi /qn
+```
+
+The macOS pkg refuses to install when `/opt/nullify` or `/opt/nullify/bin` is a link, or can be changed by a user other than root. To remove it, run `sudo rm /usr/local/bin/nullify /opt/nullify/bin/nullify && sudo pkgutil --forget ai.nullify.cli`. On Windows, uninstall "Nullify CLI" from Apps or with `msiexec /x`.
+
+### Verify a download
+
+`checksums.txt` lists the SHA-256 of every release file, including the installers. The release workflow signs it with Sigstore (keyless, from GitHub Actions), and GitHub stores SLSA build provenance for every file:
+
+```sh
+# The checksums were signed by this repository's release workflow on main
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+
+# The files you downloaded match the checksums (shasum -a 256 -c on macOS)
+sha256sum --ignore-missing -c checksums.txt
+
+# Build provenance
+gh attestation verify nullify_linux_amd64.deb --repo Nullify-Platform/cli
+```
+
+Check the platform signatures:
+
+```sh
+# macOS
+pkgutil --check-signature nullify_darwin_universal.pkg
+spctl --assess --type install --verbose nullify_darwin_universal.pkg
+codesign --verify --strict --verbose=2 /opt/nullify/bin/nullify
+```
+
+```powershell
+# Windows
+Get-AuthenticodeSignature nullify_windows_amd64.msi
+Get-AuthenticodeSignature "C:\Program Files\Nullify\bin\nullify.exe"
+```
+
+cosign 2.4 to 2.x needs `--new-bundle-format` on `verify-blob`; cosign 3 reads the bundle as is.
 
 ### Verify
 
@@ -87,7 +160,7 @@ Download `nullify_windows_amd64.zip` from [GitHub Releases](https://github.com/N
 nullify --version
 ```
 
-The installer verifies SHA-256 checksums automatically and refuses an archive without one. Binaries are available for Linux and macOS on amd64 and arm64, and for Windows on amd64. A `go install` build reports its module version.
+The installer verifies SHA-256 checksums automatically and refuses an archive without one. Binaries are available for Linux, macOS and Windows on amd64 and arm64. A `go install` build reports its module version.
 
 ### Upgrade
 

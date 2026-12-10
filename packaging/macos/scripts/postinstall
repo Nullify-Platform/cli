@@ -1,0 +1,26 @@
+#!/bin/sh
+# Link /usr/local/bin/nullify to the root-owned binary in /opt/nullify/bin, so
+# the CLI is on the default PATH. Managed settings and agent hooks call
+# /opt/nullify/bin/nullify directly, so a missing link does not stop the
+# install: it is reported in /var/log/install.log.
+set -eu
+
+root="${3:-/}"
+root="${root%/}"
+link_dir="${root}/usr/local/bin"
+link="${link_dir}/nullify"
+
+if [ -L "$link_dir" ]; then
+  echo "Nullify CLI: ${link_dir} is a symbolic link, so no nullify link was made there. Run /opt/nullify/bin/nullify." >&2
+  exit 0
+fi
+if [ ! -d "$link_dir" ]; then
+  mkdir -p "$link_dir"
+  chmod 0755 "$link_dir"
+fi
+if [ -d "$link" ] && [ ! -L "$link" ]; then
+  echo "Nullify CLI: ${link} is a directory, so no nullify link was made. Run /opt/nullify/bin/nullify." >&2
+  exit 0
+fi
+
+ln -sfh /opt/nullify/bin/nullify "$link"

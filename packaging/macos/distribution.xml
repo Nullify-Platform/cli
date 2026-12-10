@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Nullify CLI</title>
+    <organization>ai.nullify</organization>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <options customize="never" require-scripts="true" hostArchitectures="x86_64,arm64"/>
+    <os-version min="12.0"/>
+    <pkg-ref id="ai.nullify.cli"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="ai.nullify.cli"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="ai.nullify.cli" visible="false">
+        <pkg-ref id="ai.nullify.cli"/>
+    </choice>
+    <pkg-ref id="ai.nullify.cli" version="0" onConclusion="none">nullify-cli-component.pkg</pkg-ref>
+</installer-gui-script>

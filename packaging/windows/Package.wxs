@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Nullify CLI: per-machine MSI. It installs nullify.exe to
+  C:\Program Files\Nullify\bin, the path the managed-device kit uses, and adds
+  that folder to the system PATH. Program Files lets only administrators
+  change the folder, so a standard user cannot replace the binary that
+  managed settings and agent hooks run.
+  Build: wix build -arch x64|arm64 -d ProductVersion=1.2.3
+         -d NullifyExe=path\to\nullify.exe -o nullify_windows_amd64.msi Package.wxs
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <?if $(sys.BUILDARCH) != x64 AND $(sys.BUILDARCH) != arm64 ?>
+  <?error Build the Nullify CLI MSI for x64 or arm64 only. ?>
+  <?endif?>
+
+  <Package Name="Nullify CLI"
+           Manufacturer="Nullify"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="5C75A4CB-EC9E-4D52-A40C-E17A3DECCEC8"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of the Nullify CLI is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Nullify-Platform/cli" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="NullifyProgramDir" Name="Nullify">
+        <Directory Id="INSTALLFOLDER" Name="bin" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="CliComponents" Directory="INSTALLFOLDER">
+      <Component Id="NullifyExe">
+        <File Id="NullifyExeFile" Source="$(var.NullifyExe)" Name="nullify.exe" KeyPath="yes" />
+        <Environment Id="NullifyOnPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Nullify CLI" Level="1">
+      <ComponentGroupRef Id="CliComponents" />
+    </Feature>
+  </Package>
+</Wix>
