@@ -10,13 +10,12 @@ endif
 VERSION := $(shell git rev-list -1 HEAD)$(TAINT)
 endif
 
-GOENV := CGO_ENABLED=0
-GOFLAGS := -ldflags "-X 'github.com/nullify-platform/cli/internal/logger.Version=$(VERSION)'"
+BUILD_LDFLAGS := -X 'github.com/nullify-platform/cli/internal/logger.Version=$(VERSION)'
 
 all: build
 
 build:
-	$(GOENV) go build $(GOFLAGS) -o bin/cli ./cmd/cli
+	CGO_ENABLED=0 GOWORK=off go build -ldflags "$(BUILD_LDFLAGS)" -o bin/cli ./cmd/cli
 
 clean:
 	rm -rf ./bin ./vendor Gopkg.lock coverage.*
