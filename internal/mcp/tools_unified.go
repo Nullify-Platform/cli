@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/findings"
@@ -15,20 +16,23 @@ func registerUnifiedTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerSearchTool(s, c, d)
 	registerFindingEventsTool(s, c)
 	for _, verb := range findings.Verbs {
-		if !verb.OptIn {
+		if !verb.Write {
 			registerVerbTool(s, c, verb)
 		}
 	}
-	registerFeedbackTools(s, c)
-	registerFixTool(s, c)
+	registerFeedbackReadTool(s, c)
 }
 
-func registerOptInFindingTools(s *server.MCPServer, c *api.Client) {
+// registerFindingWriteTools adds every tool that changes a finding, its ticket
+// or its feedback, or that starts a fix. No read-only tool set has them.
+func registerFindingWriteTools(s *server.MCPServer, c *api.Client) {
 	for _, verb := range findings.Verbs {
-		if verb.OptIn {
+		if verb.Write {
 			registerVerbTool(s, c, verb)
 		}
 	}
+	registerFeedbackWriteTool(s, c)
+	registerFixTool(s, c)
 }
 
 // findingsSearchScope tells a caller what the unified search leaves out.
@@ -44,14 +48,17 @@ func registerSearchTool(s *server.MCPServer, c *api.Client, d Defaults) {
 	s.AddTool(
 		readOnlyTool(
 			"nullify_search_findings",
-			mcp.WithDescription("Search security findings across all or a specific scanner type. Paginates automatically up to limit. The result reports total, returned and truncated, so that an empty result can be told apart from a cut-off one. An access failure is an error, never an empty result. "+findingsSearchScope),
+			mcp.WithDescription("Search security findings across all or a specific scanner type. Returns one page of compact rows (id, type, priority, severity, title, location, repository); call nullify_get_finding for the full record of a finding. "+
+				"The result reports total, returned and truncated, so that an empty result can be told apart from a cut-off one, and next_cursor when more rows exist. An access failure is an error, never an empty result. "+findingsSearchScope),
 			mcp.WithString("type", mcp.Description("Finding type to search"), mcp.Enum(findings.AcceptedNames(func(findings.Type) bool { return true })...)),
 			mcp.WithString("severity", mcp.Description("Filter by severity"), mcp.Enum("critical", "high", "medium", "low")),
+			mcp.WithString("priority", mcp.Description("Filter by priority, the ranking that the triage of a finding sets"), mcp.Enum(findings.Priorities...)),
 			mcp.WithString("status", mcp.Description("Filter by status"), mcp.Enum(findings.Statuses...)),
 			mcp.WithString("repository", mcp.Description(repositoryFilterHelp+repositoryDefaultHelp)),
 			mcp.WithString("from", mcp.Description("Only findings at or after this RFC 3339 time, such as 2026-11-01T00:00:00Z. Any other format is an error.")),
 			mcp.WithString("to", mcp.Description("Only findings at or before this RFC 3339 time, such as 2026-11-01T00:00:00Z. Any other format is an error.")),
-			mcp.WithNumber("limit", mcp.Description("Max total findings across pages (default 100)")),
+			mcp.WithNumber("limit", mcp.Description(fmt.Sprintf("Rows per page (default %d, at most %d)", defaultPageSize, maxPageSize))),
+			mcp.WithString("cursor", mcp.Description("The next_cursor of an earlier result, to read the next page. Keep the other arguments the same.")),
 		),
 		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args := request.GetArguments()
@@ -63,22 +70,34 @@ func registerSearchTool(s *server.MCPServer, c *api.Client, d Defaults) {
 				}
 				apiTypes = types
 			}
+			at, err := decodeCursor(getStringArg(args, "cursor"), pageSize(args))
+			if err != nil {
+				return toolError(err), nil
+			}
+			if at.Scope != "" {
+				return toolError(errInvalidCursor), nil
+			}
+
 			explicit := getStringArg(args, "repository")
 			opts := findings.SearchOptions{
 				APITypes:   apiTypes,
 				Severity:   getStringArg(args, "severity"),
+				Priority:   getStringArg(args, "priority"),
 				Repository: d.searchRepository(explicit, apiTypes),
 				Status:     getStringArg(args, "status"),
 				From:       getStringArg(args, "from"),
 				To:         getStringArg(args, "to"),
-				Limit:      getIntArg(args, "limit", 100),
 			}
-
-			result, err := findings.Search(ctx, c, opts)
+			result, err := findings.SearchPage(ctx, c, opts, at.Page, at.Size)
 			if err != nil {
 				return toolError(err), nil
 			}
-			out, err := json.MarshalIndent(result, "", "  ")
+			page, err := toPage(result, "", at.Page, at.Size)
+			if err != nil {
+				return toolError(err), nil
+			}
+
+			out, err := json.Marshal(page)
 			if err != nil {
 				return toolError(err), nil
 			}
@@ -144,7 +163,7 @@ func registerVerbTool(s *server.MCPServer, c *api.Client, verb findings.Verb) {
 	)
 }
 
-func registerFeedbackTools(s *server.MCPServer, c *api.Client) {
+func registerFeedbackWriteTool(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		writeTool(
 			"nullify_submit_finding_feedback",
@@ -158,7 +177,9 @@ func registerFeedbackTools(s *server.MCPServer, c *api.Client) {
 			return wrapRaw(findings.SubmitFeedback(ctx, c, getStringArg(args, "id"), getStringArg(args, "verdict"), getStringArg(args, "comment")))
 		},
 	)
+}
 
+func registerFeedbackReadTool(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool(
 			"nullify_get_finding_feedback",

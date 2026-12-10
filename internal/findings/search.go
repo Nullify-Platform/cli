@@ -20,10 +20,16 @@ var (
 	ErrInvalidStatus   = errors.New("invalid status")
 	ErrInvalidSeverity = errors.New("invalid severity")
 	ErrInvalidTime     = errors.New("invalid time")
+	ErrInvalidPriority = errors.New("invalid priority")
+	ErrInvalidPage     = errors.New("page and page size must be greater than zero")
 )
 
 // Severities are the values that SearchOptions.Severity accepts.
 var Severities = []string{"critical", "high", "medium", "low", "informational"}
+
+// Priorities are the values that SearchOptions.Priority accepts, from the most
+// urgent to the least.
+var Priorities = []string{"urgent", "important", "medium", "informational", "low", "negligible"}
 
 // Statuses are the values that SearchOptions.Status accepts.
 var Statuses = []string{"open", "fixed", "false_positive", "accepted_risk"}
@@ -33,7 +39,9 @@ type SearchOptions struct {
 	// APITypes are FindingType values. Empty means all types.
 	APITypes []string
 	// Severity is a lower-case value, which is sent upper-case.
-	Severity   string
+	Severity string
+	// Priority is a lower-case priority label, which is sent upper-case.
+	Priority   string
 	Repository string
 	Status     string
 	// From and To are RFC 3339 bounds on the finding date.
@@ -117,6 +125,39 @@ func Search(ctx context.Context, c *api.Client, opts SearchOptions) (SearchResul
 	return result, nil
 }
 
+// SearchPage reads one page of findings from POST /admin/findings. Page counts
+// from 1. Truncated is true when the server holds more findings after this page.
+func SearchPage(ctx context.Context, c *api.Client, opts SearchOptions, page, pageSize int) (SearchResult, error) {
+	if page <= 0 || pageSize <= 0 {
+		return SearchResult{}, fmt.Errorf("%w: page %d, page size %d", ErrInvalidPage, page, pageSize)
+	}
+
+	query, err := opts.query()
+	if err != nil {
+		return SearchResult{}, err
+	}
+	query.Page, query.PageSize = &page, &pageSize
+
+	body, err := c.CreateAdminFindingsRaw(ctx, query)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	out, err := decodeSearchPage(body)
+	if err != nil {
+		return SearchResult{}, err
+	}
+
+	if len(out.Findings) > pageSize {
+		out.Findings = out.Findings[:pageSize]
+	}
+	return SearchResult{
+		Findings:  out.Findings,
+		Total:     *out.Total,
+		Returned:  len(out.Findings),
+		Truncated: out.HasMoreData || *out.Total > (page-1)*pageSize+len(out.Findings),
+	}, nil
+}
+
 // Count returns the number of findings that match the filters of opts, as the
 // server reports it. It reads one finding, whatever opts.Limit is.
 func Count(ctx context.Context, c *api.Client, opts SearchOptions) (int, error) {
@@ -162,6 +203,12 @@ func (o SearchOptions) query() (models.ModelsUnifiedFindingsQuery, error) {
 			return query, fmt.Errorf("%w %q, valid severities: %s", ErrInvalidSeverity, o.Severity, strings.Join(Severities, ", "))
 		}
 		query.Severity = []string{strings.ToUpper(o.Severity)}
+	}
+	if o.Priority != "" {
+		if !slices.Contains(Priorities, strings.ToLower(o.Priority)) {
+			return query, fmt.Errorf("%w %q, valid priorities: %s", ErrInvalidPriority, o.Priority, strings.Join(Priorities, ", "))
+		}
+		query.PriorityLabel = []string{strings.ToUpper(o.Priority)}
 	}
 	if o.From != "" {
 		if err := checkFilterTime("from", o.From); err != nil {

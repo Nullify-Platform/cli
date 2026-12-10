@@ -91,7 +91,7 @@ func TestFindingTools(t *testing.T) {
 			ft := &fakeTransport{}
 			s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
 			registerUnifiedTools(s, testClient(ft), Defaults{})
-			registerOptInFindingTools(s, testClient(ft))
+			registerFindingWriteTools(s, testClient(ft))
 
 			result := callFindingTool(t, s, tt.tool, tt.args)
 
@@ -102,26 +102,47 @@ func TestFindingTools(t *testing.T) {
 }
 
 func TestSearchToolReportsCompleteness(t *testing.T) {
+	page2 := encodeCursor(cursor{Page: 2, Size: 1})
 	tests := []struct {
 		name string
 		args map[string]any
 		body string
 		want string
-		sent string
+		sent []string
 	}{
 		{
 			name: "scpm uses its API type and an empty result is reported as complete",
 			args: map[string]any{"type": "scpm"},
 			body: `{"findings":[],"total":0,"hasMoreData":false,"page":1}`,
 			want: `{"findings":[],"total":0,"returned":0,"truncated":false}`,
-			sent: `"type":["SupplyChain"]`,
+			sent: []string{`"type":["SupplyChain"]`, `"page":1`, `"pageSize":20`},
 		},
 		{
-			name: "a cut-off result is reported as truncated",
+			name: "a cut-off result is reported as truncated with the cursor of the next page",
 			args: map[string]any{"type": "cspm", "limit": 1},
 			body: `{"findings":[{}],"total":9,"hasMoreData":true,"page":1}`,
-			want: `{"total":9,"returned":1,"truncated":true}`,
-			sent: `"type":["Cloud"]`,
+			want: `{"findings":[{"id":"","type":"","title":""}],"total":9,"returned":1,"truncated":true,"next_cursor":"` + page2 + `"}`,
+			sent: []string{`"type":["Cloud"]`, `"pageSize":1`},
+		},
+		{
+			name: "a cursor reads its page",
+			args: map[string]any{"cursor": page2},
+			body: `{"findings":[{}],"total":2,"hasMoreData":false,"page":2}`,
+			want: `{"findings":[{"id":"","type":"","title":""}],"total":2,"returned":1,"truncated":false}`,
+			sent: []string{`"page":2`, `"pageSize":1`},
+		},
+		{
+			name: "priority is sent as the priority label and the page size is at most 50",
+			args: map[string]any{"priority": "important", "limit": 100},
+			body: `{"findings":[],"total":0,"hasMoreData":false,"page":1}`,
+			want: `{"findings":[],"total":0,"returned":0,"truncated":false}`,
+			sent: []string{`"priorityLabel":["IMPORTANT"]`, `"pageSize":50`},
+		},
+		{
+			name: "a row has the main fields only",
+			args: map[string]any{},
+			body: `{"findings":[{"id":"d1","type":"Dependencies","title":"lodash@4.17.20","aiTitle":"Prototype pollution in lodash merge","severity":"HIGH","priorityLabel":"IMPORTANT","filePath":"package.json","package":"lodash","version":"4.17.20","repository":"acme/web","responseBody":"x"}],"total":1,"hasMoreData":false}`,
+			want: `{"findings":[{"id":"d1","type":"Dependencies","priority":"IMPORTANT","severity":"HIGH","title":"Prototype pollution in lodash merge","location":"package.json lodash@4.17.20","repository":"acme/web"}],"total":1,"returned":1,"truncated":false}`,
 		},
 	}
 	for _, tt := range tests {
@@ -135,20 +156,38 @@ func TestSearchToolReportsCompleteness(t *testing.T) {
 			require.False(t, result.IsError)
 			text, ok := result.Content[0].(mcp.TextContent)
 			require.True(t, ok)
-			require.JSONEqf(t, withoutFindings(t, tt.want), withoutFindings(t, text.Text), "tool result %s", text.Text)
-			require.Contains(t, string(ft.requests[0].body), tt.sent)
+			require.JSONEqf(t, tt.want, text.Text, "tool result %s", text.Text)
+			require.Len(t, ft.requests, 1)
+			for _, sent := range tt.sent {
+				require.Contains(t, string(ft.requests[0].body), sent)
+			}
 		})
 	}
 }
 
-func withoutFindings(t *testing.T, doc string) string {
-	t.Helper()
-	var fields map[string]any
-	require.NoError(t, json.Unmarshal([]byte(doc), &fields))
-	delete(fields, "findings")
-	out, err := json.Marshal(fields)
-	require.NoError(t, err)
-	return string(out)
+func TestSearchToolRefusesBadArguments(t *testing.T) {
+	tests := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{name: "a cursor of get_findings_for_repo", args: map[string]any{"cursor": encodeCursor(cursor{Scope: "sast", Page: 2, Size: 1})}, want: "invalid cursor"},
+		{name: "a cursor with a page size over the maximum", args: map[string]any{"cursor": encodeCursor(cursor{Page: 2, Size: 500})}, want: "invalid cursor"},
+		{name: "an unknown priority", args: map[string]any{"priority": "p1"}, want: "invalid priority"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ft := &fakeTransport{}
+			s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
+			registerUnifiedTools(s, testClient(ft), Defaults{})
+
+			result := callFindingTool(t, s, "nullify_search_findings", tt.args)
+
+			require.True(t, result.IsError)
+			require.Contains(t, result.Content[0].(mcp.TextContent).Text, tt.want)
+			require.Empty(t, ft.requests)
+		})
+	}
 }
 
 func TestFixToolStartsTheRunAndReturns(t *testing.T) {
@@ -156,7 +195,7 @@ func TestFixToolStartsTheRunAndReturns(t *testing.T) {
 		return 200, `{"autoFixState":"in_progress_requested","runId":"r1"}`
 	}}
 	s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
-	registerUnifiedTools(s, testClient(ft), Defaults{})
+	registerFindingWriteTools(s, testClient(ft))
 
 	result := callFindingTool(t, s, "nullify_fix_finding", map[string]any{"type": "sast", "id": "f1"})
 
@@ -166,36 +205,86 @@ func TestFixToolStartsTheRunAndReturns(t *testing.T) {
 }
 
 func TestFindingsForRepo(t *testing.T) {
+	sastPage2 := encodeCursor(cursor{Scope: "sast", Page: 2, Size: 1})
 	tests := []struct {
-		name  string
-		want  []string
-		never string
+		name    string
+		args    map[string]any
+		wantErr bool
+		want    []string
+		never   []string
+		sent    []string
+		notSent []string
+		calls   int
 	}{
-		{name: "cloud findings have no repository", want: []string{"--- cspm ---\nNot listed: these findings have no repository."}, never: `"Cloud"`},
-		{name: "bug hunt findings have no repository", want: []string{"--- bughunt ---\nNot listed: these findings have no repository."}, never: `"BugHunt"`},
-		{name: "a section reports truncation", want: []string{`"truncated": true`, `"total": 9`, `"returned": 1`}, never: `"Cloud"`},
+		{
+			name:    "cloud and bug hunt findings have no repository",
+			args:    map[string]any{"repository": "acme/app", "limit": 1},
+			want:    []string{`{"type":"cspm","note":"Not listed: these findings have no repository."}`, `{"type":"bughunt","note":"Not listed: these findings have no repository."}`},
+			notSent: []string{`"Cloud"`, `"BugHunt"`},
+			calls:   6,
+		},
+		{
+			name:  "a type with more rows gives a cursor for its next page",
+			args:  map[string]any{"repository": "acme/app", "limit": 1},
+			want:  []string{`"truncated":true`, `"total":9`, `"returned":1`, `"next_cursor":"` + sastPage2 + `"`},
+			sent:  []string{`"page":1`, `"pageSize":1`},
+			calls: 6,
+		},
+		{
+			name:  "a cursor reads the next page of its type only",
+			args:  map[string]any{"repository": "acme/app", "cursor": sastPage2},
+			want:  []string{`"types":[{"type":"sast"`},
+			never: []string{`"sca_dependencies"`},
+			sent:  []string{`"page":2`, `"pageSize":1`, `"type":["Code"]`},
+			calls: 1,
+		},
+		{
+			name:  "one type and a priority",
+			args:  map[string]any{"repository": "acme/app", "type": "secrets", "priority": "urgent"},
+			sent:  []string{`"priorityLabel":["URGENT"]`, `"pageSize":20`},
+			calls: 1,
+		},
+		{
+			name:  "the page size is at most 50",
+			args:  map[string]any{"repository": "*", "type": "sast", "limit": 500},
+			sent:  []string{`"pageSize":50`},
+			calls: 1,
+		},
+		{name: "a cursor of another type is refused", args: map[string]any{"repository": "acme/app", "type": "secrets", "cursor": sastPage2}, wantErr: true, want: []string{"the cursor belongs to another finding type"}},
+		{name: "a cursor that no tool returned is refused", args: map[string]any{"repository": "acme/app", "cursor": "page-2"}, wantErr: true, want: []string{"invalid cursor"}},
+		{name: "an unknown priority is an error of its type", args: map[string]any{"repository": "acme/app", "type": "sast", "priority": "critical"}, want: []string{`"error":"invalid priority \"critical\"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ft := &fakeTransport{respond: func(capturedReq) (int, string) {
-				return 200, `{"findings":[{}],"total":9,"hasMoreData":true}`
+				return 200, `{"findings":[{"id":"f1","type":"Code","title":"t"}],"total":9,"hasMoreData":true}`
 			}}
 			s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
 			registerCompositeTools(s, testClient(ft), Defaults{})
 
-			result := callFindingTool(t, s, "get_findings_for_repo", map[string]any{"repository": "acme/app", "limit": 1})
+			result := callFindingTool(t, s, "get_findings_for_repo", tt.args)
 
 			text := result.Content[0].(mcp.TextContent).Text
+			require.Equal(t, tt.wantErr, result.IsError, text)
+			require.Len(t, ft.requests, tt.calls)
 			for _, want := range tt.want {
 				require.Contains(t, text, want)
 			}
+			for _, never := range tt.never {
+				require.NotContains(t, text, never)
+			}
 			for _, r := range ft.requests {
-				require.NotContains(t, string(r.body), tt.never)
+				for _, sent := range tt.sent {
+					require.Contains(t, string(r.body), sent)
+				}
+				for _, notSent := range tt.notSent {
+					require.NotContains(t, string(r.body), notSent)
+				}
 			}
 		})
 	}
 }
 
 func TestValidToolSets(t *testing.T) {
-	require.ElementsMatch(t, []string{"default", "all", "minimal", "findings", "admin", "findings-write"}, ValidToolSets())
+	require.ElementsMatch(t, []string{"default", "all", "minimal", "findings", "admin", "findings-write", "default-write"}, ValidToolSets())
 }

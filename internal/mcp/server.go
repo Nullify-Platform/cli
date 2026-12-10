@@ -54,9 +54,10 @@ func NewServer(apiClient *api.Client, toolSet ToolSet, orgs Orgs, defaults Defau
 	return s
 }
 
-// registerTools selects which tools to expose. The default set is deliberately
-// lean (the core find→investigate→scan→threat→remediate workflow) to keep the
-// toolset small enough for reliable LLM selection; broader sets are opt-in.
+// registerTools selects which tools to expose. The default set is lean and
+// read-only (the core find, investigate, scan and threat workflow) to keep the
+// tool set small enough for reliable LLM selection. Every tool that changes
+// state is in an opt-in set: findings-write, default-write, admin or all.
 func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaults) {
 	switch toolSet {
 	case ToolSetMinimal:
@@ -68,7 +69,7 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 
 	case ToolSetFindingsWrite:
 		registerUnifiedTools(s, c, d)
-		registerOptInFindingTools(s, c)
+		registerFindingWriteTools(s, c)
 		registerCompositeTools(s, c, d)
 
 	case ToolSetAdmin:
@@ -77,25 +78,34 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerManagerTools(s, c)
 		registerCompositeTools(s, c, d)
 
+	case ToolSetDefaultWrite:
+		registerDefaultTools(s, c, d)
+		registerFindingWriteTools(s, c)
+		registerScanWriteTools(s, c)
+		registerThreatWriteTools(s, c)
+
 	case ToolSetAll:
-		registerUnifiedTools(s, c, d)
-		registerOptInFindingTools(s, c)
-		registerCompositeTools(s, c, d)
-		registerContextTools(s, c)
+		registerDefaultTools(s, c, d)
+		registerFindingWriteTools(s, c)
+		registerScanWriteTools(s, c)
+		registerThreatWriteTools(s, c)
 		registerManagerTools(s, c)
 		registerAdminTools(s, c, d)
-		registerScanTools(s, c)
-		registerThreatTools(s, c)
 		registerCSPMTools(s, c)
 		registerPentestTools(s, c)
 
-	default: // ToolSetDefault — lean
-		registerUnifiedTools(s, c, d)
-		registerCompositeTools(s, c, d)
-		registerContextTools(s, c)
-		registerScanTools(s, c)
-		registerThreatTools(s, c)
+	default:
+		registerDefaultTools(s, c, d)
 	}
+}
+
+// registerDefaultTools adds the read-only tools of the default set.
+func registerDefaultTools(s *server.MCPServer, c *api.Client, d Defaults) {
+	registerUnifiedTools(s, c, d)
+	registerCompositeTools(s, c, d)
+	registerContextTools(s, c)
+	registerScanTools(s, c)
+	registerThreatTools(s, c)
 }
 
 // readOnlyTool builds a tool that changes nothing on the server.

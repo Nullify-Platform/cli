@@ -1,0 +1,10 @@
+{
+  "name": "nullify",
+  "version": "0.1.0",
+  "description": "Nullify security for Claude Code: review the local change with /nullify-review, check packages before Bash installs them, scan each edited file for secrets, and read your organisation's findings through the Nullify MCP server.",
+  "author": { "name": "Nullify", "url": "https://nullify.ai" },
+  "homepage": "https://github.com/Nullify-Platform/cli/tree/main/integrations/claude-code",
+  "repository": "https://github.com/Nullify-Platform/cli",
+  "license": "MIT",
+  "keywords": ["security", "secrets", "supply-chain", "code-review"]
+}

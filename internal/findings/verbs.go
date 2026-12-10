@@ -64,9 +64,7 @@ type Verb struct {
 	// NeedsAllowlistType makes Params.AllowlistType mandatory.
 	NeedsAllowlistType bool
 	// Write marks a verb that changes the finding or its ticket.
-	Write bool
-	// OptIn keeps the MCP tool out of the default tool set.
-	OptIn  bool
+	Write  bool
 	method func(Type) Action
 	body   func(Type, Params) ([]byte, error)
 }
@@ -119,7 +117,6 @@ var Verbs = []Verb{
 	{
 		Name:        "archive",
 		Write:       true,
-		OptIn:       true,
 		Tool:        "nullify_archive_finding",
 		Description: "Archive a finding, removing it from the open queue without recording a verdict.",
 		method:      func(t Type) Action { return t.Archive },
@@ -127,7 +124,6 @@ var Verbs = []Verb{
 	{
 		Name:        "unarchive",
 		Write:       true,
-		OptIn:       true,
 		Tool:        "nullify_unarchive_finding",
 		Description: "Restore an archived finding to the open queue.",
 		method:      func(t Type) Action { return t.Unarchive },
@@ -135,7 +131,6 @@ var Verbs = []Verb{
 	{
 		Name:        "mark-false-positive",
 		Write:       true,
-		OptIn:       true,
 		Tool:        "nullify_mark_false_positive",
 		Description: "Mark a finding as a false positive.",
 		NeedsReason: true,
@@ -145,7 +140,6 @@ var Verbs = []Verb{
 	{
 		Name:        "unmark-false-positive",
 		Write:       true,
-		OptIn:       true,
 		Tool:        "nullify_unmark_false_positive",
 		Description: "Remove the false positive mark from a finding.",
 		method:      func(t Type) Action { return t.UnmarkFalsePositive },
@@ -160,7 +154,6 @@ var Verbs = []Verb{
 	{
 		Name:        "delete-ticket",
 		Write:       true,
-		OptIn:       true,
 		Tool:        "nullify_delete_ticket",
 		Description: "Close the ticket of a finding on its integration and clear the link to it. The API does not record a reason for this.",
 		method:      func(t Type) Action { return t.DeleteTicket },

@@ -222,7 +222,7 @@ Params:
   this value, not from disk.
 - The extension opens a diff editor (left: original, read-only; right: proposed, editable) with Accept and Reject
   actions. It must not write the file itself.
-- At most 2 MiB per content field; the CLI does not offer the editor diff for larger files.
+- At most 2 MiB per content field, and the whole request, after JSON encoding, must fit in one 4 MiB frame (section 2). The CLI does not offer the editor diff when either limit is passed.
 
 Result:
 

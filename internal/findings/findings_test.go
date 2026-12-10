@@ -331,6 +331,7 @@ func TestSearchReportsCompleteness(t *testing.T) {
 		{name: "a negative limit is rejected", opts: SearchOptions{Limit: -1}, wantErr: ErrInvalidLimit},
 		{name: "an unknown status is rejected", opts: SearchOptions{Limit: 10, Status: "allowlisted"}, wantErr: ErrInvalidStatus},
 		{name: "an unknown severity is rejected", opts: SearchOptions{Limit: 10, Severity: "bogus"}, wantErr: ErrInvalidSeverity},
+		{name: "an unknown priority is rejected", opts: SearchOptions{Limit: 10, Priority: "critical"}, wantErr: ErrInvalidPriority},
 		{name: "an upper-case severity is accepted", opts: SearchOptions{Limit: 10, Severity: "HIGH"}, pages: []string{page(0, 0, false)}, wantCalls: 1},
 		{name: "a plain from date is rejected", opts: SearchOptions{Limit: 10, From: "2026-11-01"}, wantErr: ErrInvalidTime},
 		{name: "a plain to date is rejected", opts: SearchOptions{Limit: 10, To: "2026-11-01"}, wantErr: ErrInvalidTime},
@@ -392,6 +393,11 @@ func TestSearchSendsFilters(t *testing.T) {
 			opts: SearchOptions{Limit: 10, Repository: "my-org/my-repo"},
 			want: map[string]any{"page": 1.0, "pageSize": 20.0, "repository": []any{"my-org/my-repo", "my-repo"}},
 		},
+		{
+			name: "priority is sent upper-case as the priority label",
+			opts: SearchOptions{Limit: 10, Priority: "urgent"},
+			want: map[string]any{"page": 1.0, "pageSize": 20.0, "priorityLabel": []any{"URGENT"}},
+		},
 		{name: "open", opts: SearchOptions{Limit: 500, Status: "open"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isResolved": no}},
 		{name: "fixed", opts: SearchOptions{Limit: 100, Status: "fixed"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isFixed": yes}},
 		{name: "false positive", opts: SearchOptions{Limit: 100, Status: "false_positive"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isFalsePositive": yes}},
@@ -424,6 +430,43 @@ func TestSearchKeepsPageSizeConstantAcrossPages(t *testing.T) {
 	for i, r := range ft.requests {
 		require.Contains(t, r.Body, `"pageSize":100`)
 		require.Contains(t, r.Body, fmt.Sprintf(`"page":%d`, i+1))
+	}
+}
+
+func TestSearchPage(t *testing.T) {
+	tests := []struct {
+		name          string
+		page          int
+		pageSize      int
+		response      string
+		wantErr       error
+		wantBody      []string
+		wantCalls     int
+		wantReturned  int
+		wantTruncated bool
+	}{
+		{name: "first page with more after it", page: 1, pageSize: 25, response: page(25, 60, true), wantBody: []string{`"page":1`, `"pageSize":25`}, wantCalls: 1, wantReturned: 25, wantTruncated: true},
+		{name: "last page", page: 3, pageSize: 25, response: page(10, 60, false), wantBody: []string{`"page":3`, `"pageSize":25`}, wantCalls: 1, wantReturned: 10},
+		{name: "the server reports more than the pages hold", page: 2, pageSize: 25, response: page(25, 60, false), wantBody: []string{`"page":2`}, wantCalls: 1, wantReturned: 25, wantTruncated: true},
+		{name: "rows past the page size are cut", page: 1, pageSize: 5, response: page(20, 20, false), wantBody: []string{`"pageSize":5`}, wantCalls: 1, wantReturned: 5, wantTruncated: true},
+		{name: "page zero is rejected", page: 0, pageSize: 25, wantErr: ErrInvalidPage},
+		{name: "page size zero is rejected", page: 1, pageSize: 0, wantErr: ErrInvalidPage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ft := &fakeTransport{respond: func(int, request) (int, string) { return 200, tt.response }}
+
+			got, err := SearchPage(context.Background(), clientFor(ft), SearchOptions{}, tt.page, tt.pageSize)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantReturned, got.Returned)
+			require.Len(t, got.Findings, tt.wantReturned)
+			require.Equal(t, tt.wantTruncated, got.Truncated)
+			require.Len(t, ft.requests, tt.wantCalls)
+			for _, want := range tt.wantBody {
+				require.Contains(t, ft.requests[0].Body, want)
+			}
+		})
 	}
 }
 
