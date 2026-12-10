@@ -1,0 +1,159 @@
+{
+ "version": "sha-68f686af702e",
+ "diffs": [
+  {
+   "header": "diff --git a/python/search.py b/python/search.py",
+   "mode": 1,
+   "origName": "python/search.py",
+   "newName": "python/search.py",
+   "hunks": [
+    {
+     "header": "",
+     "wholeRange": {
+      "start": 0,
+      "length": 0,
+      "lines": [
+       {
+        "mode": 1,
+        "number": 8,
+        "content": "    query = request.args.get('q')",
+        "Position": 1
+       },
+       {
+        "mode": 0,
+        "number": 8,
+        "content": "    query = request.args.get('q', '')",
+        "Position": 2
+       },
+       {
+        "mode": 1,
+        "number": 9,
+        "content": "    conn = sqlite3.connect('prod.db')",
+        "Position": 3
+       },
+       {
+        "mode": 0,
+        "number": 9,
+        "content": "    escaped = (",
+        "Position": 4
+       },
+       {
+        "mode": 1,
+        "number": 10,
+        "content": "    cursor = conn.cursor()",
+        "Position": 5
+       },
+       {
+        "mode": 0,
+        "number": 10,
+        "content": "        query.replace('\\\\', '\\\\\\\\').replace('%', '\\\\%').replace('_', '\\\\_')",
+        "Position": 6
+       },
+       {
+        "mode": 1,
+        "number": 11,
+        "content": "",
+        "Position": 7
+       },
+       {
+        "mode": 0,
+        "number": 11,
+        "content": "    )",
+        "Position": 8
+       },
+       {
+        "mode": 1,
+        "number": 12,
+        "content": "    cursor.execute(f\"SELECT * FROM products WHERE name LIKE '%{query}%'\")",
+        "Position": 9
+       },
+       {
+        "mode": 0,
+        "number": 12,
+        "content": "    pattern = '%' + escaped + '%'",
+        "Position": 10
+       },
+       {
+        "mode": 2,
+        "number": 13,
+        "content": "",
+        "Position": 11
+       },
+       {
+        "mode": 1,
+        "number": 14,
+        "content": "    results = cursor.fetchall()",
+        "Position": 12
+       },
+       {
+        "mode": 0,
+        "number": 14,
+        "content": "    conn = sqlite3.connect('prod.db')",
+        "Position": 13
+       },
+       {
+        "mode": 1,
+        "number": 15,
+        "content": "    conn.close()",
+        "Position": 14
+       },
+       {
+        "mode": 0,
+        "number": 15,
+        "content": "    try:",
+        "Position": 15
+       },
+       {
+        "mode": 0,
+        "number": 16,
+        "content": "        rows = conn.execute(",
+        "Position": 16
+       },
+       {
+        "mode": 0,
+        "number": 17,
+        "content": "            \"SELECT * FROM products WHERE name LIKE ? ESCAPE '\\\\'\",",
+        "Position": 17
+       },
+       {
+        "mode": 0,
+        "number": 18,
+        "content": "            (pattern,),",
+        "Position": 18
+       },
+       {
+        "mode": 0,
+        "number": 19,
+        "content": "        )",
+        "Position": 19
+       },
+       {
+        "mode": 0,
+        "number": 20,
+        "content": "        results = rows.fetchall()",
+        "Position": 20
+       },
+       {
+        "mode": 0,
+        "number": 21,
+        "content": "    finally:",
+        "Position": 21
+       },
+       {
+        "mode": 0,
+        "number": 22,
+        "content": "        conn.close()",
+        "Position": 22
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "pullRequestTitle": "fix: parameterise product search query in python/search.py",
+ "pullRequestBody": "`GET /api/search` in `python/search.py` built its SQLite query by interpolating the `q` parameter into an f-string, so a caller could alter the `WHERE` clause (for example with UNION-based reads). The",
+ "explanation": "Replaced the f-string SQL in `python/search.py` with a bound `?` parameter, escaping LIKE wildcards with an ESCAPE clause. Also defaulted `q` to an empty string and closed the connection in a `try/finally`. The post-fix rescan did not check the fix, and no tests were added.",
+ "commit": "65f5bd9f664e3aa07bd3702094a15ff1e2e55ebf",
+ "validated": false
+}

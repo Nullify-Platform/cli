@@ -1,0 +1,38 @@
+{
+ "version": "sha-68f686af702e",
+ "threatInvestigations": [
+  {
+   "id": "01M44W9Z0ZNX7V96GB5J0AYER7",
+   "status": "INVESTIGATED",
+   "keywords": "GHSA-6QC7-JGQ7-34RF",
+   "createdAt": "2026-10-05T01:54:26Z",
+   "type": "DEPENDENCY",
+   "generalInfo": {
+    "title": "Malicious Package in exprss (npm typosquat of Express)",
+    "severity": "CRITICAL",
+    "cveIds": []
+   },
+   "clientImpact": {
+    "affectedRepoCount": 0
+   }
+  },
+  {
+   "id": "01M44H878E8W56NT2SR967EZTX",
+   "status": "INVESTIGATED",
+   "createdAt": "2026-10-04T22:41:15Z",
+   "type": "DEPENDENCY",
+   "generalInfo": {
+    "title": "minimist Prototype Pollution (CVE-2020-7598)",
+    "severity": "MEDIUM",
+    "cveIds": [
+     "CVE-2020-7598"
+    ]
+   },
+   "clientImpact": {
+    "affectedRepoCount": 2
+   }
+  }
+ ],
+ "numItems": 2,
+ "total": 53
+}

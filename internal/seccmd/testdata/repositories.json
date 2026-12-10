@@ -1,0 +1,16 @@
+{
+ "repositories": [
+  {
+   "id": "955197071",
+   "owner": "nul-uat",
+   "repository": "go-webapp-sample",
+   "repositoryId": "955197071",
+   "platform": "GitHub",
+   "isEnrolled": true,
+   "isArchived": false,
+   "defaultBranch": "master"
+  }
+ ],
+ "numItems": 1,
+ "nextToken": ""
+}

@@ -1,0 +1,29 @@
+{
+ "tenantId": "GitHub-195387892",
+ "repositories": [
+  {
+   "latestCommit": "5284a20bbadf78ca7cee21151146d328faab1247",
+   "latestStoredAt": "2026-11-27T06:38:32Z",
+   "repositoryId": "955197071",
+   "repositoryName": "go-webapp-sample",
+   "projects": [
+    {
+     "projectId": "sbom-uq5hqrnhqke5otux7yf6m6spso",
+     "commits": [
+      "6f0b342ae613c249c4c4ae592fbbfe98af08df5d"
+     ],
+     "superseded": true
+    },
+    {
+     "projectId": "01HK153X0090TF6K40F3F3ZBPF",
+     "commits": [
+      "6f0b342ae613c249c4c4ae592fbbfe98af08df5d",
+      "ad2190c72628d0d7642103bee8a6abf60fd8093e",
+      "5284a20bbadf78ca7cee21151146d328faab1247"
+     ]
+    }
+   ]
+  }
+ ],
+ "version": "sha-68f686af702e"
+}
