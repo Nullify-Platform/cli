@@ -364,6 +364,16 @@ func prepareLocalTools(ctx context.Context, general chat.General, cwd string, mo
 	return setup
 }
 
+// chatStateDir returns ~/.nullify, where the chat keeps the prompt history, the TUI preferences and the user's custom
+// commands, or "" when the home folder is unknown.
+func chatStateDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".nullify")
+}
+
 func chatLogPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -459,6 +469,7 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		Recent:          recent,
 		Folder:          folder,
 		Resumed:         opened.resumed,
+		StateDir:        chatStateDir(),
 	}
 	if local.executor != nil {
 		tuiOpts.Local.Runner = local.executor

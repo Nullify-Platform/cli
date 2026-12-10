@@ -1,0 +1,105 @@
+package tui
+
+import (
+	"context"
+	"time"
+)
+
+// ExternalCommand is a slash command that another package provides.
+type ExternalCommand struct {
+	Name, Usage, Description string
+	Aliases                  []string
+	Run                      func(ctx context.Context, args string) (CommandResult, error)
+}
+
+// CommandResult is the output of an ExternalCommand: text to print, a proposal that needs approval, or both.
+type CommandResult struct {
+	Text     string
+	Proposal *Proposal
+}
+
+// Proposal is a change that the user must approve before it is applied (for example an autofix patch or a ticket).
+type Proposal struct {
+	// Title is the question of the approval panel, for example "Apply the fix for <finding title>".
+	Title string
+	// Summary says what will happen, in plain text.
+	Summary string
+	// Diff is a unified diff. It may be empty, for example for a ticket.
+	Diff string
+	// Apply runs only after the user approves. It returns the text to print.
+	Apply func(ctx context.Context) (string, error)
+}
+
+// PromptHooks runs the user's hooks around a prompt.
+type PromptHooks interface {
+	// UserPromptSubmit runs before a prompt is sent. Block stops the prompt and shows Reason. Context is extra text
+	// to add to the prompt.
+	UserPromptSubmit(ctx context.Context, prompt string) (HookResult, error)
+	// Stop runs when a reply ends.
+	Stop(ctx context.Context, chatID string) (HookResult, error)
+}
+
+// HookResult is the result of a hook.
+type HookResult struct {
+	Block   bool
+	Reason  string
+	Context string
+}
+
+// CheckpointStore holds the checkpoints of the files that the agent changed in this session.
+type CheckpointStore interface {
+	// List returns the checkpoints, the newest first.
+	List() []Checkpoint
+	// Restore restores the files to their state before checkpoint id and returns the restored paths.
+	Restore(ctx context.Context, id string) ([]string, error)
+	// Changed returns the files that the agent changed in this session.
+	Changed() []string
+}
+
+// Checkpoint is the state of some files before a change.
+type Checkpoint struct {
+	ID    string
+	Time  time.Time
+	Label string
+	Paths []string
+}
+
+// DoctorCheck is the result of one check of /doctor.
+type DoctorCheck struct {
+	Name   string
+	OK     bool
+	Detail string
+}
+
+// IDEBridge is the connection to a Nullify editor extension, see docs/ide-protocol.md.
+type IDEBridge interface {
+	// Connect finds the editor and connects to it. target is empty or the port that the user gave to /ide. It returns
+	// a line that names the editor.
+	Connect(ctx context.Context, target string) (string, error)
+	// Close closes the connection.
+	Close() error
+	// Context returns the active file and the selection of the editor.
+	Context(ctx context.Context) (IDEContext, error)
+	// Diagnostics returns the problems that the editor shows for paths, or for all open files when paths is empty.
+	Diagnostics(ctx context.Context, paths []string) ([]IDEDiagnostic, error)
+	// OpenDiff shows a proposed change of path in the editor and waits until the user accepts or rejects it. It
+	// returns whether the user accepted it and the final content.
+	OpenDiff(ctx context.Context, path, original, proposed, title string) (accepted bool, content string, err error)
+}
+
+// IDEContext is the active file and the selection of the editor.
+type IDEContext struct {
+	ActiveFile string
+	Selection  string
+	// StartLine and EndLine are the lines of the selection, counted from 1. They are 0 when nothing is selected.
+	StartLine, EndLine int
+}
+
+// IDEDiagnostic is one problem that the editor shows.
+type IDEDiagnostic struct {
+	Path     string
+	Line     int
+	Severity string
+	Message  string
+	Source   string
+}

@@ -1,0 +1,346 @@
+package tui
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/tui/transcript"
+)
+
+const (
+	// preferencesFile is the file of the TUI preferences in StateDir.
+	preferencesFile = "tui.json"
+	// statusCommandTimeout is the longest time that a custom status line command runs.
+	statusCommandTimeout = 2 * time.Second
+	// postureTimeout is the longest time that the chat waits for the security posture of the repository.
+	postureTimeout = 20 * time.Second
+)
+
+// The themes of /theme.
+var themes = []string{"dark", "light", "none"}
+
+// preferences are the TUI settings that the user changes with /theme and /statusline.
+type preferences struct {
+	Theme string `json:"theme,omitempty"`
+	// StatusLine is the custom status line command. Empty shows the default status line.
+	StatusLine string `json:"statusLine,omitempty"`
+
+	path string
+	// notices are problems found at start, printed after the welcome header.
+	notices []string
+	// historyWarned is set after the user was told that the prompt history could not be saved.
+	historyWarned bool
+}
+
+// loadPreferences reads the preferences in path. A file that does not exist gives the defaults.
+func loadPreferences(path string) (preferences, error) {
+	prefs := preferences{path: path}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return prefs, nil
+	}
+	if err != nil {
+		return prefs, fmt.Errorf("read the chat preferences: %w", err)
+	}
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return preferences{path: path}, fmt.Errorf("read the chat preferences %s: %w", path, err)
+	}
+	return prefs, nil
+}
+
+// save writes the preferences with mode 0600, in one step.
+func (p preferences) save() error {
+	if p.path == "" {
+		return errors.New("the chat has no settings folder")
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode the chat preferences: %w", err)
+	}
+	return writeFileAtomic(p.path, append(data, '\n'), 0o600)
+}
+
+// writeFileAtomic replaces path with data in one step. The folder is created with mode 0700 when it does not exist.
+func writeFileAtomic(path string, data []byte, mode fs.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("save %s: %w", path, err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("save %s: %w", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save %s: %w", path, err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save %s: %w", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save %s: %w", path, err)
+	}
+	return nil
+}
+
+// applyTheme sets the colours of the chat. Without colour, every theme is "none".
+func (m model) applyTheme(name string) model {
+	theme := transcript.NewTheme(m.opts.Color && name != "none")
+	if m.opts.Color && name == "light" {
+		theme = transcript.NewLightTheme()
+	}
+	verbose := m.render != nil && m.render.Verbose
+	m.theme = theme
+	m.render = &transcript.Renderer{Theme: theme, Verbose: verbose}
+
+	styles := m.input.Styles()
+	styles.Focused.Placeholder = theme.Muted
+	m.input.SetStyles(styles)
+	return m
+}
+
+func runTheme(m model, args string) (model, tea.Cmd) {
+	current := m.prefs.Theme
+	if current == "" {
+		current = themes[0]
+	}
+	if args == "" {
+		return m, m.println("Theme: " + current + ". Type /theme " + strings.Join(themes, ", /theme ") + " to change it.")
+	}
+	if !contains(themes, args) {
+		m.setHint("Type /theme dark, /theme light or /theme none.")
+		return m, nil
+	}
+
+	m.prefs.Theme = args
+	m = m.applyTheme(args)
+	if !m.opts.Color && args != "none" {
+		m.setHint("Colours are off in this terminal, so the theme applies when they are on.")
+	} else {
+		m.setHint("Theme: " + args + ".")
+	}
+	if err := m.prefs.save(); err != nil {
+		return m, m.notice(transcript.NoticeError, "The theme applies to this session only: "+chat.SafeLine(err.Error()))
+	}
+	return m, nil
+}
+
+// statusLine is what the status line under the input shows.
+type statusLine struct {
+	// posture is the security posture of the repository, or the reason it is unavailable.
+	posture       string
+	postureFailed bool
+	postureDone   bool
+	// custom is the first line of the custom status line command, or the reason it failed.
+	custom       string
+	customFailed bool
+}
+
+type (
+	postureMsg struct {
+		text string
+		err  error
+	}
+	customStatusMsg struct {
+		command string
+		text    string
+		err     error
+	}
+)
+
+// statusInput is the session information that a custom status line command reads as JSON on standard input.
+type statusInput struct {
+	ChatID  string `json:"chatId"`
+	Cwd     string `json:"cwd"`
+	Folder  string `json:"folder"`
+	Org     string `json:"org"`
+	Repo    string `json:"repo"`
+	Branch  string `json:"branch"`
+	Mode    string `json:"mode"`
+	Version string `json:"version"`
+}
+
+// refreshStatus returns the commands that update the status line. They run in the background, so they never block
+// the chat.
+func (m model) refreshStatus() tea.Cmd {
+	if command := m.prefs.StatusLine; command != "" {
+		if !m.localOn {
+			return nil
+		}
+		input := statusInput{ChatID: m.chatID, Cwd: m.opts.Cwd, Folder: m.opts.Folder, Org: m.opts.Org,
+			Repo: m.opts.Repo.Remote, Branch: m.opts.Repo.Branch, Mode: string(m.mode()), Version: m.opts.Version}
+		cwd := m.opts.Cwd
+		return m.rt.track(func() tea.Msg {
+			text, err := runStatusCommand(command, cwd, input)
+			return customStatusMsg{command: command, text: text, err: err}
+		})
+	}
+	posture := m.opts.StatusLine
+	if posture == nil {
+		return nil
+	}
+	return m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), postureTimeout)
+		defer cancel()
+		text, err := posture(ctx)
+		return postureMsg{text: text, err: err}
+	})
+}
+
+// runStatusCommand runs command with the shell, with input as JSON on standard input, and returns the first line of
+// its output.
+func runStatusCommand(command, dir string, input statusInput) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), statusCommandTimeout)
+	defer cancel()
+
+	data, err := json.Marshal(input)
+	if err != nil {
+		return "", fmt.Errorf("encode the status line input: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+	}
+	cmd.Dir = dir
+	cmd.Stdin = bytes.NewReader(data)
+	var out bytes.Buffer
+	cmd.Stdout = &limitedWriter{w: &out, left: 4096}
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("the command took longer than %s", statusCommandTimeout)
+		}
+		return "", err
+	}
+	line, _ := bufio.NewReader(&out).ReadString('\n')
+	return chat.SafeLine(line), nil
+}
+
+// limitedWriter keeps the first bytes written to it and drops the rest.
+type limitedWriter struct {
+	w    *bytes.Buffer
+	left int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.left > 0 {
+		n := min(len(p), l.left)
+		l.w.Write(p[:n])
+		l.left -= n
+	}
+	return len(p), nil
+}
+
+func (m model) postureLoaded(msg postureMsg) (tea.Model, tea.Cmd) {
+	m.status.postureDone = true
+	m.status.posture, m.status.postureFailed = chat.SafeLine(msg.text), false
+	if msg.err != nil {
+		m.log.Warn("security posture not read", logger.Err(msg.err))
+		m.status.posture, m.status.postureFailed = "posture unavailable", true
+	}
+	return m, nil
+}
+
+func (m model) customStatusLoaded(msg customStatusMsg) (tea.Model, tea.Cmd) {
+	if msg.command != m.prefs.StatusLine {
+		return m, nil
+	}
+	m.status.custom, m.status.customFailed = msg.text, false
+	if msg.err != nil {
+		m.status.custom, m.status.customFailed = "status line command failed: "+chat.SafeLine(msg.err.Error()), true
+	}
+	return m, nil
+}
+
+// statusView returns the status line under the input: the output of the custom command, or the organisation, the
+// repository, the branch, the mode and the security posture.
+func (m model) statusView() string {
+	var line string
+	switch {
+	case m.prefs.StatusLine != "" && !m.localOn:
+		line = m.theme.Muted.Render("status line command off: " + m.offText())
+	case m.prefs.StatusLine != "" && m.status.customFailed:
+		line = m.theme.Error.Render(m.status.custom)
+	case m.prefs.StatusLine != "":
+		line = m.status.custom
+	default:
+		parts := []string{m.opts.Org}
+		if repo := repoName(m.opts.Repo.Remote); repo != "" {
+			parts = append(parts, repo)
+		}
+		if m.opts.Repo.Branch != "" {
+			parts = append(parts, "⎇ "+m.opts.Repo.Branch)
+		}
+		if m.localOn {
+			parts = append(parts, modeName(m.mode()))
+		}
+		line = m.theme.Muted.Render(chat.SafeLine(strings.Join(parts, " · ")))
+		switch {
+		case m.opts.StatusLine == nil:
+		case !m.status.postureDone:
+			line += m.theme.Muted.Render(" · checking posture…")
+		case m.status.postureFailed:
+			line += m.theme.Muted.Render(" · ") + m.theme.Error.Render(m.status.posture)
+		default:
+			line += m.theme.Muted.Render(" · ") + m.status.posture
+		}
+	}
+	return ansi.Truncate("  "+line, m.width, "…")
+}
+
+// repoName returns owner/name of a host/owner/name remote.
+func repoName(remote string) string {
+	parts := strings.Split(remote, "/")
+	if len(parts) < 3 {
+		return remote
+	}
+	return strings.Join(parts[len(parts)-2:], "/")
+}
+
+// runStatusLine shows the status line command, or sets it. "off" and "default" go back to the default status line.
+func runStatusLine(m model, args string) (model, tea.Cmd) {
+	switch args {
+	case "":
+		if m.prefs.StatusLine == "" {
+			return m, m.println("The status line shows the organisation, repository, branch, mode and security posture.\n" +
+				"Type /statusline <command> to show the first line of your own command instead. The command gets the session as JSON on standard input.")
+		}
+		return m, m.println("Status line command: " + chat.SafeLine(m.prefs.StatusLine) + "\nType /statusline default to go back to the default status line.")
+	case "off", "default":
+		m.prefs.StatusLine = ""
+		m.status = statusLine{}
+		m.setHint("The status line shows the default again.")
+	default:
+		m.prefs.StatusLine = args
+		m.status = statusLine{}
+		m.setHint("The status line now shows your command.")
+	}
+	refresh := m.refreshStatus()
+	if err := m.prefs.save(); err != nil {
+		return m, tea.Batch(refresh, m.notice(transcript.NoticeError, "The status line applies to this session only: "+chat.SafeLine(err.Error())))
+	}
+	return m, refresh
+}

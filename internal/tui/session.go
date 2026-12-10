@@ -1,0 +1,259 @@
+package tui
+
+import (
+	"context"
+	"path/filepath"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/customcmd"
+	"github.com/nullify-platform/cli/internal/history"
+	"github.com/nullify-platform/cli/internal/tui/transcript"
+)
+
+const (
+	// hookTimeout is the longest time that the chat waits for a hook.
+	hookTimeout = 2 * time.Minute
+	// maxExported is how many transcript items /export keeps.
+	maxExported = 5000
+)
+
+// queuedPrompt is a prompt that waits until the running reply ends.
+type queuedPrompt struct {
+	display string
+	text    string
+}
+
+// sessionStats is what the CLI knows about the chat, for /context.
+type sessionStats struct {
+	started     time.Time
+	messages    int
+	bytes       int
+	localCalls  int
+	memoryFiles int
+	memoryBytes int
+}
+
+// checkItem is one subtask of the current reply, for the checklist.
+type checkItem struct {
+	taskID      string
+	description string
+	done        bool
+}
+
+type (
+	promptHookMsg struct {
+		display string
+		text    string
+		result  HookResult
+		err     error
+	}
+	stopHookMsg struct {
+		result HookResult
+		err    error
+	}
+	historySavedMsg struct{ err error }
+)
+
+// loadState reads the prompt history, the preferences and the custom commands, and builds the command table. Problems
+// are kept in prefs.notices, which start prints.
+func (m model) loadState() model {
+	var custom []customcmd.Command
+	var errs []error
+	dirs := []customcmd.Dir{{Path: filepath.Join(m.memoryRoot(), ".nullify", "commands"), Scope: customcmd.ScopeProject}}
+	if m.opts.StateDir != "" {
+		m.historyStore = history.New(filepath.Join(m.opts.StateDir, "history"))
+		prompts, err := m.historyStore.Load(m.memoryRoot())
+		if err != nil {
+			errs = append(errs, err)
+		}
+		m.history, m.historyPos = prompts, len(prompts)
+
+		prefs, err := loadPreferences(filepath.Join(m.opts.StateDir, preferencesFile))
+		if err != nil {
+			errs = append(errs, err)
+		}
+		m.prefs = prefs
+		dirs = append(dirs, customcmd.Dir{Path: filepath.Join(m.opts.StateDir, "commands"), Scope: customcmd.ScopeUser})
+	}
+	if m.memoryRoot() != "" {
+		loaded, loadErrs := customcmd.Load(dirs)
+		custom, errs = loaded, append(errs, loadErrs...)
+	}
+
+	m.cmds = builtinCommands(m.opts)
+	for _, c := range m.opts.Commands {
+		m.cmds, errs = m.addCommand(externalCommand(c), errs)
+	}
+	for _, c := range custom {
+		m.cmds, errs = m.addCommand(customCommand(c), errs)
+	}
+	for _, err := range errs {
+		m.prefs.notices = append(m.prefs.notices, chat.Sentence(chat.SafeLine(err.Error())))
+	}
+	return m.applyTheme(m.prefs.Theme)
+}
+
+// addCommand adds c to the command table, unless its name or an alias is already taken. A taken name is an error.
+func (m model) addCommand(c slashCommand, errs []error) ([]slashCommand, []error) {
+	for _, name := range append([]string{c.name}, c.aliases...) {
+		if _, ok := m.findCommand(name); ok {
+			return m.cmds, append(errs, commandClash(c, name))
+		}
+	}
+	return append(m.cmds, c), errs
+}
+
+// sendPrompt sends text after the UserPromptSubmit hook. display is what the transcript shows. While a reply runs,
+// the prompt waits in the queue.
+func (m model) sendPrompt(display, text string) (model, tea.Cmd) {
+	if m.state.Turn != nil || m.hookPending {
+		m.queue = append(m.queue, queuedPrompt{display: display, text: text})
+		m.setHint("Queued. Nullify gets it when this reply ends. Press ↑ to edit it.")
+		return m, nil
+	}
+	if m.conn == connDisconnected {
+		m.input.SetValue(text)
+		m.setHint("Not connected. Type /reconnect to connect again.")
+		return m, nil
+	}
+	if m.opts.Hooks == nil {
+		return m.deliver(display, text, "")
+	}
+
+	m.hookPending = true
+	hooks := m.opts.Hooks
+	return m, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+		defer cancel()
+		result, err := hooks.UserPromptSubmit(ctx, text)
+		return promptHookMsg{display: display, text: text, result: result, err: err}
+	})
+}
+
+// promptHookDone sends the prompt that the UserPromptSubmit hook allowed. A hook that failed does not stop the
+// prompt, but the failure shows.
+func (m model) promptHookDone(msg promptHookMsg) (tea.Model, tea.Cmd) {
+	m.hookPending = false
+	switch {
+	case msg.err != nil:
+		notice := m.notice(transcript.NoticeError, "The UserPromptSubmit hook failed, so Nullify got the prompt without it: "+chat.SafeLine(msg.err.Error()))
+		next, cmd := m.deliver(msg.display, msg.text, "")
+		return next, tea.Sequence(notice, cmd)
+	case msg.result.Block:
+		if m.input.Value() == "" {
+			m.input.SetValue(msg.text)
+		}
+		notice := m.notice(transcript.NoticeError, "A UserPromptSubmit hook blocked this prompt: "+reasonText(msg.result.Reason))
+		next, cmd := m.sendNextQueued()
+		return next, tea.Sequence(notice, cmd)
+	}
+	return m.deliver(msg.display, msg.text, msg.result.Context)
+}
+
+func reasonText(reason string) string {
+	if reason = chat.SafeLine(reason); reason != "" {
+		return reason
+	}
+	return "it gave no reason."
+}
+
+// turnEnded runs when a reply ends: the Stop hook runs, the status line refreshes, and the next queued prompt goes
+// out. After the user stopped the reply, the queue waits for enter.
+func (m model) turnEnded(turn *transcript.Turn) (model, tea.Cmd) {
+	cmds := []tea.Cmd{m.refreshStatus()}
+	if hooks := m.opts.Hooks; hooks != nil {
+		chatID := m.chatID
+		cmds = append(cmds, m.rt.track(func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+			defer cancel()
+			result, err := hooks.Stop(ctx, chatID)
+			return stopHookMsg{result: result, err: err}
+		}))
+	}
+	if turn.Cancelling {
+		if len(m.queue) > 0 {
+			m.setHint("Your queued messages wait. Press enter to send the next one, or ↑ to edit it.")
+		}
+		return m, tea.Batch(cmds...)
+	}
+	next, cmd := m.sendNextQueued()
+	return next, tea.Batch(append(cmds, cmd)...)
+}
+
+func (m model) stopHookDone(msg stopHookMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case msg.err != nil:
+		return m, m.notice(transcript.NoticeError, "The Stop hook failed: "+chat.SafeLine(msg.err.Error()))
+	case msg.result.Block:
+		return m, m.notice(transcript.NoticeError, "A Stop hook says: "+reasonText(msg.result.Reason))
+	}
+	return m, nil
+}
+
+// sendNextQueued sends the oldest queued prompt.
+func (m model) sendNextQueued() (model, tea.Cmd) {
+	if len(m.queue) == 0 {
+		return m, nil
+	}
+	next := m.queue[0]
+	m.queue = m.queue[1:]
+	return m.sendPrompt(next.display, next.text)
+}
+
+// editQueued takes the newest queued prompt back into the empty input, so the user can change or remove it.
+func (m model) editQueued() model {
+	last := m.queue[len(m.queue)-1]
+	m.queue = m.queue[:len(m.queue)-1]
+	m.input.SetValue(last.text)
+	m.input.CursorEnd()
+	return m
+}
+
+// keep records item for /export and /copy.
+func (m *model) keep(item transcript.Item) {
+	switch item.(type) {
+	case transcript.UserItem, transcript.AnswerItem, transcript.ToolItem:
+	default:
+		return
+	}
+	m.exported = append(m.exported, item)
+	if len(m.exported) > maxExported {
+		m.exported = m.exported[len(m.exported)-maxExported:]
+	}
+}
+
+// trackSubtasks updates the checklist from a subtask frame of the running reply.
+func (m *model) trackSubtasks(frame chat.Frame) {
+	if m.state.Turn == nil {
+		return
+	}
+	requestID := m.state.Turn.RequestID
+	switch f := frame.(type) {
+	case chat.SubtaskStartFrame:
+		if f.RequestID == requestID {
+			m.checklist = append(m.checklist, checkItem{taskID: f.TaskID, description: chat.SafeLine(f.Description)})
+		}
+	case chat.SubtaskEndFrame:
+		for i := range m.checklist {
+			if f.RequestID == requestID && m.checklist[i].taskID == f.TaskID {
+				m.checklist[i].done = true
+			}
+		}
+	}
+}
+
+// notice returns the command that prints text as a notice.
+func (m model) notice(kind transcript.NoticeKind, text string) tea.Cmd {
+	return m.println(m.render.Render(transcript.NoticeItem{Kind: kind, Text: text}, m.width))
+}
+
+func (m model) historySaved(msg historySavedMsg) (tea.Model, tea.Cmd) {
+	if msg.err == nil || m.prefs.historyWarned {
+		return m, nil
+	}
+	m.prefs.historyWarned = true
+	return m, m.notice(transcript.NoticeError, "Your prompt history could not be saved: "+chat.SafeLine(msg.err.Error()))
+}

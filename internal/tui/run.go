@@ -110,6 +110,27 @@ type Options struct {
 	Prompt string
 	Color  bool
 	Now    func() time.Time
+
+	// StateDir is the folder of the user's Nullify files, normally ~/.nullify. The chat keeps the prompt history,
+	// the TUI preferences and the user's custom commands there. Empty keeps the history in memory only and reads
+	// no preferences or user commands.
+	StateDir string
+	// Commands are the security slash commands.
+	Commands []ExternalCommand
+	// Hooks runs the user's UserPromptSubmit and Stop hooks. Nil runs no hooks.
+	Hooks PromptHooks
+	// Checkpoints are the checkpoints of the agent's edits, for /rewind and /diff. Nil turns /rewind off.
+	Checkpoints CheckpointStore
+	// AddDir lets the local tools use one more folder, for /add-dir. Nil turns /add-dir off.
+	AddDir func(path string) error
+	// StatusLine returns the security posture of the repository for the status line. Nil leaves it out.
+	StatusLine func(ctx context.Context) (string, error)
+	// Doctor runs the checks of /doctor. Nil turns /doctor off.
+	Doctor func(ctx context.Context) []DoctorCheck
+	// Usage returns the usage and cost of the chat since a time, for /usage and /cost. Nil turns them off.
+	Usage func(ctx context.Context, chatID string, since time.Time) (string, error)
+	// IDE is the editor bridge, for /ide. Nil means no editor bridge.
+	IDE IDEBridge
 	// Input and Output are the terminal. Nil means the process's standard input and output.
 	Input  io.Reader
 	Output io.Writer

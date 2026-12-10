@@ -11,9 +11,11 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/atotto/clipboard"
 	"github.com/oklog/ulid/v2"
 
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/history"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -24,12 +26,11 @@ const (
 	actionTimeout = 15 * time.Second
 	keyGuard      = 400 * time.Millisecond
 	// heldKeyGuard replaces keyGuard after an open panel ignored a typed key, because the user may still be typing.
-	heldKeyGuard     = 1500 * time.Millisecond
-	doubleEscWindow  = 600 * time.Millisecond
-	exitArmWindow    = 2 * time.Second
-	userOutputBytes  = 8 * 1024
-	spinnerInterval  = 100 * time.Millisecond
-	maxPromptHistory = 200
+	heldKeyGuard    = 1500 * time.Millisecond
+	doubleEscWindow = 600 * time.Millisecond
+	exitArmWindow   = 2 * time.Second
+	userOutputBytes = 8 * 1024
+	spinnerInterval = 100 * time.Millisecond
 	// userCommandTimeout is the longest time a command typed after "!" runs.
 	userCommandTimeout = 10 * time.Minute
 	// reopeningHint is shown when the user asks for another chat while one opens.
@@ -88,6 +89,7 @@ type model struct {
 
 	overlay     overlay
 	helpTab     int
+	helpTop     int
 	picker      *sessionPicker
 	completions []string
 
@@ -111,8 +113,38 @@ type model struct {
 
 	history    []string
 	historyPos int
-	files      []string
-	quitting   bool
+	// historyStore keeps the prompt history of the project across sessions. It is nil when StateDir is empty.
+	historyStore *history.Store
+	search       *historySearch
+	files        []string
+	// roots are the folders that @ completion lists, the working folder first.
+	roots    []string
+	quitting bool
+
+	// queue holds the prompts that the user sent while a reply ran. They are sent in order when it ends.
+	queue []queuedPrompt
+	// hookPending is set while the UserPromptSubmit hook of a prompt runs.
+	hookPending bool
+
+	edit editState
+
+	tasks      []*shellTask
+	nextTaskID int
+
+	checklist     []checkItem
+	showChecklist bool
+
+	stats    sessionStats
+	exported []transcript.Item
+
+	info     *infoPanel
+	cmds     []slashCommand
+	external int
+
+	prefs  preferences
+	status statusLine
+	// writeClipboard copies text to the clipboard.
+	writeClipboard func(string) error
 
 	// memorySent is set once the project instructions went with a message of this chat.
 	memorySent bool
@@ -125,8 +157,9 @@ type runningCall struct {
 	cancel context.CancelFunc
 }
 
-// userRun is a command that the user typed after "!" and that still runs.
+// userRun is a command that the user typed after "!" and that still runs in the foreground.
 type userRun struct {
+	id      int
 	command string
 	cancel  context.CancelFunc
 }
@@ -189,7 +222,10 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 		m.lastKey = opts.Now()
 	}
 	m.memorySent = opts.Resumed
-	return m
+	m.writeClipboard = clipboard.WriteAll
+	m.roots = []string{opts.Cwd}
+	m.stats.started = opts.Now()
+	return m.loadState()
 }
 
 // Init starts reading session events.
@@ -234,6 +270,7 @@ type (
 		reply chan localtools.Answer
 	}
 	userCommandMsg struct {
+		id      int
 		command string
 		result  localtools.Result
 	}
@@ -299,9 +336,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	case tea.PasteMsg:
 		m.lastKey = m.now()
-		if m.trust != nil || m.localPanel != nil || m.serverPanel != nil {
+		switch {
+		case m.trust != nil || m.localPanel != nil || m.serverPanel != nil || m.info != nil:
+			return m, nil
+		case m.search != nil:
+			m.search.query += chat.SafeLine(msg.Content)
+			m.search.match = m.findMatch(m.search.query, len(m.history)-1)
 			return m, nil
 		}
+		m.pushUndo(m.snapshot())
+		m.edit.typing = false
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
 		return m, cmd
@@ -378,6 +422,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case filesMsg:
 		m.files = msg.files
 		return m, m.refreshCompletions()
+	case promptHookMsg:
+		return m.promptHookDone(msg)
+	case stopHookMsg:
+		return m.stopHookDone(msg)
+	case historySavedMsg:
+		return m.historySaved(msg)
+	case postureMsg:
+		return m.postureLoaded(msg)
+	case customStatusMsg:
+		return m.customStatusLoaded(msg)
+	case externalDoneMsg:
+		return m.externalDone(msg)
+	case textDoneMsg:
+		return m.textDone(msg)
+	case diffMsg:
+		return m.diffLoaded(msg)
+	case rewoundMsg:
+		return m.rewound(msg)
+	case btwMsg:
+		return m.btwAnswered(msg)
+	case doctorMsg:
+		return m.doctorDone(msg)
+	case promptEditedMsg:
+		return m.promptEdited(msg)
 	}
 
 	var cmd tea.Cmd
@@ -389,6 +457,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) start() (tea.Model, tea.Cmd) {
 	m.welcomed = true
 	cmds := []tea.Cmd{m.println(m.welcome())}
+	for _, notice := range m.prefs.notices {
+		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: notice}, m.width)))
+	}
+	m.prefs.notices = nil
+	cmds = append(cmds, m.refreshStatus())
 	if strings.TrimSpace(m.opts.Prompt) != "" {
 		next, cmd := m.submit(m.opts.Prompt)
 		return next, tea.Sequence(tea.Batch(cmds...), cmd)
@@ -416,12 +489,13 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 		nm := next.(model)
 		return nm, tea.Batch(cmd, nm.println(nm.render.Render(transcript.NoticeItem{
 			Kind: transcript.NoticeError,
-			Text: chat.Sentence(ev.Err.Error()) + ". Press ctrl+r to reconnect.",
+			Text: chat.Sentence(ev.Err.Error()) + ". Type /reconnect to connect again.",
 		}, nm.width)))
 	case chat.ClockSkew:
 		m.log.Warn("local clock differs from the server clock", logger.String("offset", ev.Offset.String()))
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.ClockSkewNotice}, m.width))
 	case chat.FrameEvent:
+		m.trackSubtasks(ev.Frame)
 		next, cmd := m.reduce(transcript.Received{Frame: ev.Frame, At: m.now()})
 		return next.(model), cmd
 	default:
@@ -432,6 +506,7 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 // reduce applies an event to the transcript state and turns the effects into commands. When the review turn ends, it
 // prints the review.
 func (m model) reduce(ev transcript.Event) (tea.Model, tea.Cmd) {
+	before := m.state.Turn
 	state, effects := transcript.Reduce(m.state, ev)
 	m.state = state
 
@@ -446,12 +521,18 @@ func (m model) reduce(ev transcript.Event) (tea.Model, tea.Cmd) {
 		m, cmd = m.finishReview()
 		cmds = append(cmds, cmd)
 	}
+	if before != nil && m.state.Turn == nil {
+		var cmd tea.Cmd
+		m, cmd = m.turnEnded(before)
+		cmds = append(cmds, cmd)
+	}
 	return m, tea.Sequence(cmds...)
 }
 
 func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 	switch e := effect.(type) {
 	case transcript.Print:
+		m.keep(e.Item)
 		return m, m.println(m.render.Render(e.Item, m.width))
 	case transcript.RunLocal:
 		m.calls = append(m.calls, e.Call)
@@ -515,37 +596,45 @@ func (m model) println(text string) tea.Cmd {
 	return tea.Println(text)
 }
 
-// submit sends a user message, or runs a slash or shell command.
+// submit sends a user message, or runs a slash or shell command. An empty input sends the next queued prompt when no
+// reply runs.
 func (m model) submit(text string) (model, tea.Cmd) {
 	text = strings.TrimRight(text, "\n")
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
+		if m.state.Turn == nil && !m.hookPending && len(m.queue) > 0 {
+			return m.sendNextQueued()
+		}
 		return m, nil
 	}
-	m.addHistory(trimmed)
+	save := m.addHistory(trimmed)
 
+	var next model
+	var cmd tea.Cmd
 	switch {
 	case strings.HasPrefix(trimmed, "/") && !strings.Contains(trimmed, "\n"):
-		return m.runSlash(trimmed)
-	case strings.HasPrefix(trimmed, "/") && isCommand(trimmed):
+		next, cmd = m.runSlash(trimmed)
+	case strings.HasPrefix(trimmed, "/") && m.isCommand(trimmed):
 		m.input.SetValue(text)
 		m.setHint("A command must be on one line. Type it on its own to run it.")
-		return m, nil
+		next = m
 	case strings.HasPrefix(trimmed, "!"):
-		return m.runUserCommand(strings.TrimSpace(strings.TrimPrefix(trimmed, "!")))
+		next, cmd = m.runUserCommand(strings.TrimSpace(strings.TrimPrefix(trimmed, "!")))
+	default:
+		next, cmd = m.sendPrompt(text, text)
 	}
-	if m.state.Turn != nil {
-		m.setHint("Wait for this reply to finish, or press esc to stop it, before you send another message.")
-		return m, nil
-	}
-	if m.conn == connDisconnected {
-		m.setHint("Not connected. Press ctrl+r to reconnect.")
-		return m, nil
-	}
+	return next, tea.Batch(save, cmd)
+}
 
+// deliver sends text as a new turn. display is what the transcript shows. hookContext is the extra text that a
+// UserPromptSubmit hook gave, or empty.
+func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	message := chat.Message{RequestID: ulid.Make().String(), Text: text}
+	if hookContext != "" {
+		message.Text += "\n\n<hook-context>\n" + escapeLocalCommand(hookContext) + "\n</hook-context>"
+	}
 	if m.userCommand != "" {
-		message.Text = m.userCommand + "\n\n" + text
+		message.Text = m.userCommand + "\n\n" + message.Text
 		m.userCommand = ""
 	}
 	var notices []tea.Cmd
@@ -557,10 +646,15 @@ func (m model) submit(text string) (model, tea.Cmd) {
 			notices = append(notices, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
 				Text: "Some project instructions could not be read: " + chat.SafeLine(err.Error())}, m.width)))
 		}
-		message.Text = chat.WithProjectMemory(message.Text, memory.Block())
+		block := memory.Block()
+		m.stats.memoryFiles, m.stats.memoryBytes = len(memory.Files), len(block)
+		message.Text = chat.WithProjectMemory(message.Text, block)
 	}
+	m.stats.messages++
+	m.stats.bytes += len(message.Text)
+	m.checklist = nil
 
-	next, cmd := m.startTurn(text, message, false, nil)
+	next, cmd := m.startTurn(display, message, false, nil)
 	return next, tea.Sequence(append(notices, cmd)...)
 }
 
@@ -670,6 +764,7 @@ func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (mode
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	m.running = &runningCall{call: call, cancel: cancel}
 	m.progress = ""
+	m.stats.localCalls++
 
 	if m.review != nil && m.review.requestID == call.RequestID && m.review.tools.Handles(call.ToolName) {
 		tools := m.review.tools
@@ -727,22 +822,27 @@ func (m model) runUserCommand(command string) (model, tea.Cmd) {
 		return m, nil
 	}
 	if m.userRun != nil {
-		m.setHint("A command is already running. Press esc to stop it.")
+		m.setHint("A command is already running. Press esc to stop it, or ctrl+b to run it in the background.")
 		return m, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), userCommandTimeout)
-	m.userRun = &userRun{command: command, cancel: cancel}
+	m.nextTaskID++
+	id := m.nextTaskID
+	m.userRun = &userRun{id: id, command: command, cancel: cancel}
 	runner := m.opts.Local.Runner
 	run := m.rt.track(func() tea.Msg {
 		defer cancel()
-		return userCommandMsg{command: command, result: runner.RunUserCommand(ctx, command)}
+		return userCommandMsg{id: id, command: command, result: runner.RunUserCommand(ctx, command)}
 	})
 	return m, run
 }
 
 func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
-	if m.userRun != nil && m.userRun.command == msg.command {
+	if task := m.findTask(msg.id); task != nil {
+		return m.backgroundDone(task, msg.result)
+	}
+	if m.userRun != nil && m.userRun.id == msg.id {
 		m.userRun = nil
 	}
 	echo := m.render.Render(transcript.UserItem{Text: "! " + msg.command}, m.width)
@@ -752,6 +852,8 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 		detail = append(detail, transcript.DetailLine{Text: line})
 	}
 	item := transcript.ToolItem{Name: "Bash(" + msg.command + ")", Summary: msg.result.Summary, Failed: msg.result.Outcome != localtools.OutcomeOK, Detail: detail}
+	m.keep(transcript.UserItem{Text: "! " + msg.command})
+	m.keep(item)
 
 	kept := output
 	if len(kept) > userOutputBytes {
@@ -766,11 +868,12 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 	return m, m.println(echo + "\n" + m.render.Render(item, m.width))
 }
 
-// localCommandTag finds the start of a local-command tag in any case, with spaces after the "<" or the "/".
-var localCommandTag = regexp.MustCompile(`(?i)<(\s*/?\s*)(local-command)`)
+// localCommandTag finds the start of a local-command or hook-context tag in any case, with spaces after the "<" or
+// the "/".
+var localCommandTag = regexp.MustCompile(`(?i)<(\s*/?\s*)(local-command|hook-context)`)
 
-// escapeLocalCommand changes each "<" that starts a local-command tag to "&lt;", so text inside the block cannot
-// close it or open another one.
+// escapeLocalCommand changes each "<" that starts a local-command or hook-context tag to "&lt;", so text inside the
+// block cannot close it or open another one.
 func escapeLocalCommand(s string) string {
 	return localCommandTag.ReplaceAllString(s, "&lt;$1$2")
 }
@@ -787,14 +890,26 @@ func (m *model) setHint(text string) {
 	m.hintUntil = m.now().Add(4 * time.Second)
 }
 
-func (m *model) addHistory(text string) {
+// addHistory adds text to the prompt history, and returns the command that saves it for the project.
+func (m *model) addHistory(text string) tea.Cmd {
 	if n := len(m.history); n == 0 || m.history[n-1] != text {
 		m.history = append(m.history, text)
 	}
-	if len(m.history) > maxPromptHistory {
-		m.history = m.history[len(m.history)-maxPromptHistory:]
+	if len(m.history) > history.MaxPrompts {
+		m.history = m.history[len(m.history)-history.MaxPrompts:]
 	}
 	m.historyPos = len(m.history)
+
+	store, project := m.historyStore, m.memoryRoot()
+	if store == nil {
+		return nil
+	}
+	return m.rt.track(func() tea.Msg {
+		if err := store.Add(project, text); err != nil {
+			return historySavedMsg{err: err}
+		}
+		return nil
+	})
 }
 
 func (m model) offText() string {
@@ -811,6 +926,14 @@ func (m model) shutdown() {
 	}
 	if m.userRun != nil {
 		m.userRun.cancel()
+	}
+	for _, task := range m.tasks {
+		task.cancel()
+	}
+	if m.opts.IDE != nil {
+		if err := m.opts.IDE.Close(); err != nil {
+			m.log.Warn("editor connection not closed", logger.Err(err))
+		}
 	}
 	if m.session == nil {
 		return
