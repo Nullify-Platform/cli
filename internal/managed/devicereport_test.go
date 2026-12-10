@@ -156,3 +156,27 @@ func TestReadFirewallDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDeviceReportCleansText(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{name: "a tab", in: "alice\tmbp", want: "alice mbp"},
+		{name: "an escape sequence", in: "alice\x1b[2Jmbp", want: "alice [2Jmbp"},
+		{name: "a text-direction override", in: "alice\u202embp", want: "alicembp"},
+		{name: "a zero-width space", in: "alice\u200bmbp", want: "alicembp"},
+		{name: "invalid UTF-8", in: "alice\xffmbp", want: "alicembp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := BuildDeviceReport(ReportInput{
+				Report:     Report{Checks: []Check{{Name: "Codex", Status: StatusDrift, Detail: tt.in}}},
+				CLIVersion: tt.in, Hostname: tt.in, GOOS: "linux", Installed: func(string) bool { return false },
+			})
+
+			require.Equal(t, tt.want, got.Hostname)
+			require.Equal(t, tt.want, got.Integrations.CLIVersion)
+			require.Equal(t, []string{"Codex: " + tt.want}, got.Integrations.Failures)
+		})
+	}
+}

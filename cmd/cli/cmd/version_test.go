@@ -33,7 +33,7 @@ func TestCapabilities(t *testing.T) {
 		want  []string
 	}{
 		{name: "this build", build: func() *cobra.Command { return rootCmd }, want: []string{
-			"chat.ide.v1", "doctor.managed",
+			"chat.ide.v1", "doctor.managed", "doctor.managed.report",
 			"packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.cursor",
 			"packages.check.json.v1",
 			"secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.cursor",
@@ -59,7 +59,7 @@ func TestCapabilities(t *testing.T) {
 			root.AddCommand(chatCmd, doctor, packages, secrets)
 			return root
 		}, want: []string{
-			"chat.ide.v1", "doctor.managed",
+			"chat.ide.v1", "doctor.managed", "doctor.managed.report",
 			"packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.cursor",
 			"packages.check.json.v1",
 			"secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.cursor",

@@ -45,7 +45,8 @@ var privateRoutes = map[string]string{
 // unreleasedRoutes are method and path pairs that hand-written code calls only when the server advertises them, and
 // that the vendored spec does not list yet because the server release that adds them is not in it.
 var unreleasedRoutes = map[string]string{
-	"POST /manager/chat/sessions": "nullify chat: starts a new chat; called only when PUT /manager/chat/general returns newChats",
+	"POST /manager/chat/sessions":      "nullify chat: starts a new chat; called only when PUT /manager/chat/general returns newChats",
+	"POST /pkgfirewall/devices/checks": "nullify doctor --managed --report: sends the device report; a 404 says the server does not have the route yet",
 }
 
 // specRoutes maps each spec path, with its parameters written as {}, to the

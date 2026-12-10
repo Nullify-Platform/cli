@@ -240,12 +240,12 @@ func TestWindowsPathsIgnoreTheEnvironment(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("ProgramFiles", tt.programFiles)
 			t.Setenv("ProgramData", tt.programData)
-			env := map[string]string{"ProgramFiles": tt.programFiles, "ProgramData": tt.programData}
 
 			p, err := DefaultPaths("windows")
-			integrations := DefaultIntegrationPaths("windows", `C:\Users\u`, func(k string) string { return env[k] })
+			integrations, integrationsErr := DefaultIntegrationPaths("windows", `C:\Users\u`)
 
 			require.ErrorIs(t, err, nil)
+			require.ErrorIs(t, integrationsErr, nil)
 			require.Equal(t, filepath.Join(`C:\Program Files`, "Nullify", "managed-settings.json"), p.File)
 			require.Equal(t, filepath.Join(`C:\Program Files`, "Nullify", "managed-settings.d"), p.Fragments)
 			require.Equal(t, filepath.Join(`C:\Program Files`, "ClaudeCode"), integrations.ClaudeDir)

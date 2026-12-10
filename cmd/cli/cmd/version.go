@@ -69,7 +69,7 @@ func capabilities(root *cobra.Command) []string {
 	if has("doctor", "managed") {
 		out = append(out, "doctor.managed")
 	}
-	if has("doctor", "report") && deviceReportSupported {
+	if has("doctor", "report") {
 		out = append(out, "doctor.managed.report")
 	}
 	for _, sub := range []string{"packages check", "secrets scan-file"} {

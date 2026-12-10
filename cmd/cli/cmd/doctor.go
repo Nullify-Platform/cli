@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/instance"
@@ -83,13 +85,17 @@ func runDoctorManaged(cmd *cobra.Command) error {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 
+	integrations, err := managed.DefaultIntegrationPaths(runtime.GOOS, home)
+	if err != nil {
+		return fmt.Errorf("find the system folders of the integrations: %w", err)
+	}
 	cfg := managed.AuditConfig{
 		Settings:     settings,
 		LoadErr:      loadErr,
 		Version:      versionCheck(settings, logger.Version),
 		Env:          os.Getenv,
 		Packages:     managed.DefaultPackagePaths(runtime.GOOS, home, cwd, os.Getenv),
-		Integrations: managed.DefaultIntegrationPaths(runtime.GOOS, home, os.Getenv),
+		Integrations: integrations,
 		GatewayHost:  gatewayHost,
 		LookPath:     exec.LookPath,
 		GitHooks:     gitHookStates,
@@ -107,7 +113,10 @@ func runDoctorManaged(cmd *cobra.Command) error {
 
 	var sendErr error
 	if doctorReport {
-		sendErr = sendDeviceReport(ctx, cmd, report, settings, cfg, apiDeviceReporter{})
+		sendErr = reportDevice(ctx, cmd, report, settings, cfg)
+		if errors.Is(sendErr, errDeviceReportRoute) {
+			sendErr = nil
+		}
 	}
 	switch {
 	case !report.Present:
@@ -118,6 +127,17 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		return withExitCode(ExitNetworkError, sendErr)
 	}
 	return nil
+}
+
+// reportDevice signs in as the user and sends the compliance report of this device.
+func reportDevice(ctx context.Context, cmd *cobra.Command, report managed.Report, settings *managed.Settings, cfg managed.AuditConfig) error {
+	authCtx, err := resolveCommandAuth(ctx)
+	if err != nil {
+		err = fmt.Errorf("the device report was not sent: %w", err)
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return err
+	}
+	return sendDeviceReport(ctx, cmd, report, settings, cfg, apiDeviceReporter{client: authCtx.APIClient()})
 }
 
 // sendDeviceReport sends the compliance report of this device with reporter, when it changed or once a day, and says
@@ -137,7 +157,12 @@ func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Re
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	hostname, _ := os.Hostname()
+	hostname, err := os.Hostname()
+	if err != nil {
+		err = fmt.Errorf("the device report cannot be sent: read the host name: %w", err)
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return err
+	}
 	firewall, fwErr := managed.ReadFirewallDevice(managed.FirewallDevicePaths(runtime.GOOS, home, os.Getenv))
 	if fwErr != nil {
 		report.Checks = append(report.Checks, managed.Check{Name: "Device helper link", Status: managed.StatusUnknown, Detail: fwErr.Error()})
@@ -150,6 +175,9 @@ func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Re
 	})
 	res, sent, err := managed.SendDeviceReport(ctx, reporter, device, filepath.Join(stateDir, "device-report.json"), time.Now())
 	switch {
+	case errors.Is(err, errDeviceReportRoute):
+		fmt.Fprintln(cmd.ErrOrStderr(), "The device report was not sent: your Nullify organisation cannot receive device reports yet (the package firewall is off, or the server does not have the route).")
+		return err
 	case err != nil:
 		err = fmt.Errorf("the device report was not sent: %w", err)
 		fmt.Fprintln(cmd.ErrOrStderr(), err)
@@ -191,18 +219,47 @@ func integrationInstalled(home string) func(target string) bool {
 	}
 }
 
-// deviceReportSupported is false until Nullify has the route of the device report.
-const deviceReportSupported = false
+// errDeviceReportRoute is returned when Nullify answers 404 to a device report: the package firewall is off for the
+// organisation, or the server does not have the route yet.
+var errDeviceReportRoute = errors.New("this Nullify organisation cannot receive device reports")
 
-// errDeviceReportRoute is returned until Nullify has the route of the device report.
-var errDeviceReportRoute = errors.New("this version of Nullify cannot receive device reports yet")
+var (
+	errDeviceReportRefused = errors.New("the device report was refused. Sign in as yourself with 'nullify auth login': " +
+		"an API token cannot send device reports, and your role needs the finding:read permission")
+	errDeviceReportLimit = errors.New("you already send reports from 20 devices. A device that has not reported for 90 " +
+		"days is removed, which frees a place")
+)
 
-// apiDeviceReporter sends device reports with POST /pkgfirewall/devices/checks.
-type apiDeviceReporter struct{}
+// apiDeviceReporter sends device reports with POST /pkgfirewall/devices/checks, signed in as the user.
+type apiDeviceReporter struct {
+	client *api.Client
+}
 
 // ReportDevice implements managed.DeviceReporter.
-func (apiDeviceReporter) ReportDevice(context.Context, managed.DeviceReport) (managed.DeviceReportResult, error) {
-	return managed.DeviceReportResult{}, errDeviceReportRoute
+func (r apiDeviceReporter) ReportDevice(ctx context.Context, report managed.DeviceReport) (managed.DeviceReportResult, error) {
+	var res managed.DeviceReportResult
+	err := r.client.ReportPkgFirewallDeviceCheck(ctx, report, &res)
+	return res, deviceReportError(err, report.FirewallDevice != nil)
+}
+
+// deviceReportError turns the API error of a device report into the error that says what to do. linked is set when
+// the report carried the device helper credential.
+func deviceReportError(err error, linked bool) error {
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+	switch {
+	case apiErr.StatusCode == http.StatusNotFound:
+		return errDeviceReportRoute
+	case apiErr.StatusCode == http.StatusForbidden && linked:
+		return fmt.Errorf("%w: %w", managed.ErrDeviceLinkRefused, err)
+	case apiErr.StatusCode == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", errDeviceReportRefused, err)
+	case apiErr.StatusCode == http.StatusConflict:
+		return fmt.Errorf("%w: %w", errDeviceReportLimit, err)
+	}
+	return err
 }
 
 // versionCheck compares the version of the CLI with the minimumVersion of settings.

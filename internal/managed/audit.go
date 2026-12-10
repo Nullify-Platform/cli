@@ -87,7 +87,7 @@ type IntegrationPaths struct {
 // DefaultIntegrationPaths returns the integration files on goos for the user with home folder home. On Windows the
 // folders come from the system, not from %ProgramFiles% or %ProgramData%, which a user can change; if the system
 // cannot give them, the default folders are used. The environment is not read.
-func DefaultIntegrationPaths(goos, home string, _ func(string) string) IntegrationPaths {
+func DefaultIntegrationPaths(goos, home string) (IntegrationPaths, error) {
 	p := IntegrationPaths{
 		CursorPermissions: filepath.Join(home, ".cursor", "permissions.json"),
 		VSCodeExtensions: []string{filepath.Join(home, ".vscode", "extensions"), filepath.Join(home, ".vscode-server", "extensions"),
@@ -103,7 +103,7 @@ func DefaultIntegrationPaths(goos, home string, _ func(string) string) Integrati
 	case "windows":
 		programFiles, programData, err := windowsFolders()
 		if err != nil {
-			programFiles, programData = `C:\Program Files`, `C:\ProgramData`
+			return IntegrationPaths{}, err
 		}
 		p.ClaudeDir = filepath.Join(programFiles, "ClaudeCode")
 		p.CodexRequirements = filepath.Join(programData, "OpenAI", "Codex", "requirements.toml")
@@ -114,7 +114,7 @@ func DefaultIntegrationPaths(goos, home string, _ func(string) string) Integrati
 		p.CursorHooks = "/etc/cursor/hooks.json"
 		p.VSCodePolicy = "/etc/vscode/policy.json"
 	}
-	return p
+	return p, nil
 }
 
 // AuditConfig is the input of Audit.

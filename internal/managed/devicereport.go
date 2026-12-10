@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -144,9 +145,19 @@ func BuildDeviceReport(in ReportInput) DeviceReport {
 	}
 }
 
-// oneLine returns s on one line, cut to at most max bytes.
+// oneLine returns s on one line with no control or format characters, cut to at most limit bytes. Nullify refuses a
+// report value that holds a control character or a text-direction character such as U+202E.
 func oneLine(s string, limit int) string {
-	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' || r == 0 }), " ")
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r):
+			return ' '
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	s = strings.Join(strings.Fields(s), " ")
 	if len(s) <= limit {
 		return s
 	}

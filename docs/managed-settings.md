@@ -114,6 +114,15 @@ missing or do not parse. `-o json` gives the same report as JSON. Checks:
   entry, Cursor `~/.cursor/permissions.json`, and on Windows the Codex `managed_config.toml` (it is in the user
   profile, so it is not treated as managed).
 
+`--report` also sends the result to the organisation in Nullify with `POST /pkgfirewall/devices/checks`, signed in
+as the user (an API token is refused). The report is keyed on a stable device id that the CLI keeps in its state
+folder. It holds the managed sources, the four integration states and the drift findings, with control and
+text-direction characters removed. The device helper token from `device.json` is sent only to link the report to a
+firewall device; when Nullify refuses the link, the report is sent again without it. The report is sent only when
+it changed or a day has passed. When Nullify answers 404 (the package firewall is off, or the server does not have
+the route yet), the CLI says so in one line and exits with the doctor result. Any other failure to send exits 3 on
+a compliant device.
+
 ## 5. `nullify integrate <target> --managed --print`
 
 `nullify integrate <target>|all --managed --print [--os macos|linux|windows] [--cli-path <abs path>] [--mcp-url <https url>] [--restrict-mcp]`
