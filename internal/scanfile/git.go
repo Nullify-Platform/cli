@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/nullify-platform/cli/internal/gitsafe"
 )
 
 const (
@@ -237,14 +239,17 @@ func gitList(ctx context.Context, root string, args ...string) ([]string, error)
 	return files, nil
 }
 
-// gitOut runs git in dir with the file system monitor and external diff programs off, so that the repository's
-// configuration runs no program.
+// gitOut runs git in dir with the options of gitsafe.Options, so that the repository's configuration runs no program.
 func gitOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	full := append([]string{"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.external=", "-C", dir}, args...)
+	opts, err := gitsafe.Options(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: git %s: %w", ErrGit, strings.Join(args, " "), err)
+	}
+	full := append(append(opts, "-C", dir), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(os.Environ(), gitsafe.Env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

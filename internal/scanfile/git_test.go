@@ -72,6 +72,22 @@ func TestScanStagedAndChanges(t *testing.T) {
 	}
 }
 
+func TestScanChangesRunsNoFilterOfTheRepository(t *testing.T) {
+	dir, marker := t.TempDir(), filepath.Join(t.TempDir(), "filter-ran")
+	gitRun(t, dir, "init", "-q")
+	writeFile(t, dir, ".gitattributes", "*.yml filter=x\n")
+	writeFile(t, dir, "config.yml", "a: 1\n")
+	gitRun(t, dir, "add", ".")
+	gitRun(t, dir, "commit", "-q", "-m", "init")
+	gitRun(t, dir, "config", "filter.x.clean", "touch "+marker+"; cat")
+	writeFile(t, dir, "config.yml", "a: 2\n")
+
+	_, err := ScanChanges(context.Background(), dir)
+
+	require.ErrorIs(t, err, nil)
+	require.NoFileExists(t, marker)
+}
+
 // utf16LE returns s as UTF-16 little endian with a byte order mark, as PowerShell writes it.
 func utf16LE(s string) string {
 	b := []byte{0xFF, 0xFE}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/ci"
+	"github.com/nullify-platform/cli/internal/gitsafe"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/scan/manifest"
@@ -26,11 +27,6 @@ const diffContext = 5
 
 // maxFileBytes is the largest file that the review reads, for an untracked file or a file at the head.
 const maxFileBytes = 4 << 20
-
-// gitSafety are the options of every git command that the review runs. A repository config cannot make them run a
-// program: the file system monitor and an external diff program are off. Diff commands also pass --no-ext-diff and
-// --no-textconv.
-var gitSafety = []string{"-c", "core.fsmonitor=", "-c", "diff.external=", "-c", "core.quotePath=false"}
 
 // localBaseRefs are the refs that a local review tries, in order, when the user gives no base.
 var localBaseRefs = []string{"origin/HEAD", "@{upstream}", "origin/main", "origin/master", "main", "master"}
@@ -505,11 +501,18 @@ func splitNUL(out []byte) []string {
 	return fields
 }
 
-// runGit runs git in dir with gitSafety and returns its standard output.
+// runGit runs git in dir with the options of gitsafe.Options and returns its standard output. The configuration of
+// the repository cannot make it run a program: the file system monitor, an external diff program, the signature
+// check of git log and the filters that the repository defines are off. Diff commands also pass --no-ext-diff and
+// --no-textconv.
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitSafety), args...)...)
+	opts, err := gitsafe.Options(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	cmd := exec.CommandContext(ctx, "git", append(opts, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_EXTERNAL_DIFF=")
+	cmd.Env = append(os.Environ(), gitsafe.Env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

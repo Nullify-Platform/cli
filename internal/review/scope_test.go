@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -133,6 +134,22 @@ func TestResolve(t *testing.T) {
 			require.Equal(t, tt.want, s.Files)
 		})
 	}
+}
+
+func TestResolveRunsNoFilterOfTheRepository(t *testing.T) {
+	dir, marker := newRepo(t, repoFixture{}), filepath.Join(t.TempDir(), "filter-ran")
+	putFiles(t, dir, map[string]string{".gitattributes": "*.js filter=x\n"})
+	gitCmd(t, dir, "add", "-A")
+	gitCmd(t, dir, "commit", "-q", "-m", "attributes")
+	gitCmd(t, dir, "config", "filter.x.clean", "touch "+marker+"; cat")
+	gitCmd(t, dir, "config", "filter.x.process", "touch "+marker)
+	putFiles(t, dir, map[string]string{"src/app.js": "changed\n"})
+
+	s, err := Resolve(context.Background(), dir, ScopeOptions{}, nil)
+
+	require.ErrorIs(t, err, nil)
+	require.Equal(t, []ChangedFile{{Path: ".gitattributes", Status: "A", Added: 1}, {Path: "src/app.js", Status: "M", Added: 1, Removed: 6}}, s.Files)
+	require.NoFileExists(t, marker)
 }
 
 func TestResolveFindsTheMergeBase(t *testing.T) {
