@@ -69,7 +69,18 @@ func releaseServer(t *testing.T, latest string, assets map[string][]byte) Source
 	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return Source{HTTP: srv.Client(), LatestURL: srv.URL + "/latest", DownloadURL: srv.URL + "/download"}
+	return Source{HTTP: srv.Client(), LatestURL: srv.URL + "/latest", DownloadURL: srv.URL + "/download", Verifier: fixtureSigner{}}
+}
+
+// fixtureSigner accepts the signature "signed" only. The real signature
+// check is in TestSigstoreVerify.
+type fixtureSigner struct{}
+
+func (fixtureSigner) Verify(_, bundleJSON []byte) error {
+	if string(bundleJSON) != "signed" {
+		return ErrSignature
+	}
+	return nil
 }
 
 func TestInstall(t *testing.T) {
@@ -91,58 +102,82 @@ func TestInstall(t *testing.T) {
 		{
 			name: "replaces the binary with a verified release", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
-				"checksums.txt":              []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n"),
-				"nullify_linux_amd64.tar.gz": linuxArchive,
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  linuxArchive,
 			},
 			wantAfter: goodBinary,
 		},
 		{
 			name: "Windows on Arm installs the amd64 zip", tag: "v1.3.0", goos: "windows", goarch: "arm64",
 			assets: map[string][]byte{
-				"checksums.txt":             []byte(sha(windowsArchive) + "  nullify_windows_amd64.zip\n"),
-				"nullify_windows_amd64.zip": windowsArchive,
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(windowsArchive) + "  nullify_windows_amd64.zip\n"),
+				"nullify_windows_amd64.zip":   windowsArchive,
 			},
 			wantAfter: goodBinary,
 		},
 		{
 			name: "archive that does not match its checksum", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
-				"checksums.txt":              []byte(sha(noBinary) + "  nullify_linux_amd64.tar.gz\n"),
-				"nullify_linux_amd64.tar.gz": linuxArchive,
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(noBinary) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  linuxArchive,
 			},
 			wantErr: ErrChecksum, wantAfter: oldBinary,
 		},
 		{
 			name: "archive missing from checksums.txt", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
-				"checksums.txt":              []byte(sha(linuxArchive) + "  nullify_darwin_arm64.tar.gz\n"),
-				"nullify_linux_amd64.tar.gz": linuxArchive,
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(linuxArchive) + "  nullify_darwin_arm64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  linuxArchive,
 			},
 			wantErr: ErrChecksum, wantAfter: oldBinary,
 		},
 		{
 			name: "archive without the binary", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
-				"checksums.txt":              []byte(sha(noBinary) + "  nullify_linux_amd64.tar.gz\n"),
-				"nullify_linux_amd64.tar.gz": noBinary,
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(noBinary) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  noBinary,
 			},
 			wantErr: ErrBadRelease, wantAfter: oldBinary,
 		},
 		{
 			name: "binary that reports another version", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
-				"checksums.txt":              []byte(sha(wrongVersion) + "  nullify_linux_amd64.tar.gz\n"),
-				"nullify_linux_amd64.tar.gz": wrongVersion,
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(wrongVersion) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  wrongVersion,
 			},
 			wantErr: ErrBadRelease, wantAfter: oldBinary,
 		},
 		{
 			name: "directory the user cannot write", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  linuxArchive,
+			},
+			denyDir: 0o222, wantErr: ErrNotWritable, wantAfter: oldBinary,
+		},
+		{
+			name: "release without a signature", tag: "v1.3.0", goos: "linux", goarch: "amd64",
+			assets: map[string][]byte{
 				"checksums.txt":              []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n"),
 				"nullify_linux_amd64.tar.gz": linuxArchive,
 			},
-			denyDir: 0o222, wantErr: ErrNotWritable, wantAfter: oldBinary,
+			wantErr: ErrSignature, wantAfter: oldBinary,
+		},
+		{
+			name: "checksums signed by someone else", tag: "v1.3.0", goos: "linux", goarch: "amd64",
+			assets: map[string][]byte{
+				"checksums.txt.sigstore.json": []byte("forged"),
+				"checksums.txt":               []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  linuxArchive,
+			},
+			wantErr: ErrSignature, wantAfter: oldBinary,
 		},
 		{
 			name: "platform without a release build", tag: "v1.3.0", goos: "linux", goarch: "386",
@@ -214,6 +249,32 @@ func TestAssetName(t *testing.T) {
 			got, err := AssetName(tt.goos, tt.goarch)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestManaged(t *testing.T) {
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "nullify")
+	link := filepath.Join(dir, "nullify-link")
+	require.NoError(t, os.WriteFile(installed, []byte(oldBinary), 0o755))
+	require.NoError(t, os.Symlink(installed, link))
+
+	tests := []struct {
+		name  string
+		exe   string
+		args0 string
+		want  bool
+	}{
+		{name: "installer copy", exe: installed, args0: installed, want: false},
+		{name: "started through a symlink", exe: installed, args0: link, want: true},
+		{name: "version manager directory", exe: "/home/u/.local/share/mise/installs/nullify/1.3.0/bin/nullify", args0: "nullify-not-on-path", want: true},
+		{name: "tagged directory", exe: "/home/u/.local/share/aquaproj-aqua/pkgs/github_release/github.com/Nullify-Platform/cli/v1.3.0/nullify", args0: "nullify-not-on-path", want: true},
+		{name: "other version in the path", exe: "/opt/tools/1.2.0/nullify", args0: "nullify-not-on-path", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, Managed(tt.exe, "1.3.0", tt.args0))
 		})
 	}
 }

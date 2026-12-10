@@ -81,6 +81,10 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 		return fmt.Errorf("updating to %s: %w", latest, err)
 	}
 	fmt.Fprintf(w, "Updated %s to %s.\n", exe, latest)
+
+	if err := store.Save(selfupdate.State{CheckedAt: time.Now(), NoticeKey: "updated:" + tag}); err != nil {
+		logger.L(ctx).Debug("could not record the update", logger.Err(err))
+	}
 	return nil
 }
 

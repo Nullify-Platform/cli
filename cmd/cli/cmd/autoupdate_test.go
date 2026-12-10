@@ -1,10 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/selfupdate"
 	"github.com/spf13/cobra"
@@ -16,23 +16,120 @@ func TestAutoUpdateApplies(t *testing.T) {
 		name         string
 		command      string
 		releaseBuild bool
+		interactive  bool
 		env          map[string]string
 		want         bool
 	}{
-		{name: "release build running a command", command: "findings", releaseBuild: true, want: true},
-		{name: "release build opening the chat", command: "", releaseBuild: true, want: true},
-		{name: "development build", command: "findings", releaseBuild: false, want: false},
-		{name: "turned off", command: "findings", releaseBuild: true, env: map[string]string{selfupdate.DisableEnv: "1"}, want: false},
-		{name: "CI", command: "findings", releaseBuild: true, env: map[string]string{"CI": "true"}, want: false},
-		{name: "update itself", command: "update", releaseBuild: true, want: false},
-		{name: "version", command: "version", releaseBuild: true, want: false},
-		{name: "shell completion request", command: cobra.ShellCompRequestCmd, releaseBuild: true, want: false},
-		{name: "completion script", command: "completion", releaseBuild: true, want: false},
+		{name: "release build running a command in a terminal", command: "findings", releaseBuild: true, interactive: true, want: true},
+		{name: "release build opening the chat", command: "", releaseBuild: true, interactive: true, want: true},
+		{name: "CI=false is not CI", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{"CI": "false"}, want: true},
+		{name: "no terminal, as in a script, build agent or editor MCP server", command: "mcp", releaseBuild: true, interactive: false, want: false},
+		{name: "development build", command: "findings", releaseBuild: false, interactive: true, want: false},
+		{name: "turned off", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{selfupdate.DisableEnv: "1"}, want: false},
+		{name: "CI", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{"CI": "true"}, want: false},
+		{name: "update itself", command: "update", releaseBuild: true, interactive: true, want: false},
+		{name: "version", command: "version", releaseBuild: true, interactive: true, want: false},
+		{name: "shell completion request", command: cobra.ShellCompRequestCmd, releaseBuild: true, interactive: true, want: false},
+		{name: "completion script", command: "completion", releaseBuild: true, interactive: true, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			getenv := func(key string) string { return tt.env[key] }
-			require.Equal(t, tt.want, autoUpdateApplies(tt.command, tt.releaseBuild, getenv))
+			require.Equal(t, tt.want, autoUpdateApplies(tt.command, tt.releaseBuild, tt.interactive, getenv))
+		})
+	}
+}
+
+func TestClaimAutoUpdate(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	recent := now.Add(-time.Hour)
+	stale := now.Add(-autoUpdateInterval)
+
+	tests := []struct {
+		name      string
+		state     selfupdate.State
+		quiet     bool
+		wantStart bool
+		wantOut   string
+		wantState selfupdate.State
+	}{
+		{
+			name:      "first run starts an update",
+			wantStart: true,
+			wantState: selfupdate.State{CheckedAt: now},
+		},
+		{
+			name:      "recent check does nothing",
+			state:     selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
+			wantState: selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
+		},
+		{
+			name:      "notice prints once",
+			state:     selfupdate.State{CheckedAt: recent, Notice: "Nullify CLI updated from 1.2.3 to 1.3.0.", NoticeKey: "updated:v1.3.0"},
+			wantOut:   "Nullify CLI updated from 1.2.3 to 1.3.0.\n",
+			wantState: selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
+		},
+		{
+			name:      "quiet keeps the notice for later",
+			state:     selfupdate.State{CheckedAt: stale, Notice: "Nullify CLI updated from 1.2.3 to 1.3.0.", NoticeKey: "updated:v1.3.0"},
+			quiet:     true,
+			wantStart: true,
+			wantState: selfupdate.State{CheckedAt: now, Notice: "Nullify CLI updated from 1.2.3 to 1.3.0.", NoticeKey: "updated:v1.3.0"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			store, err := selfupdate.DefaultStore()
+			require.NoError(t, err)
+			lock, err := store.Lock(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, store.Save(tt.state))
+			require.NoError(t, lock.Unlock())
+
+			var out bytes.Buffer
+			start, err := claimAutoUpdate(&out, now, tt.quiet)
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantStart, start)
+			require.Equal(t, tt.wantOut, out.String())
+
+			got, err := store.Load()
+			require.NoError(t, err)
+			require.True(t, tt.wantState.CheckedAt.Equal(got.CheckedAt), "checked_at %s, want %s", got.CheckedAt, tt.wantState.CheckedAt)
+			got.CheckedAt = tt.wantState.CheckedAt
+			require.Equal(t, tt.wantState, got)
+		})
+	}
+}
+
+func TestRecordNotice(t *testing.T) {
+	tests := []struct {
+		name   string
+		state  selfupdate.State
+		key    string
+		notice string
+		want   selfupdate.State
+	}{
+		{
+			name: "new outcome is told", key: "check-failed", notice: "could not check",
+			want: selfupdate.State{Notice: "could not check", NoticeKey: "check-failed"},
+		},
+		{
+			name: "same outcome is not told again", state: selfupdate.State{NoticeKey: "check-failed"}, key: "check-failed", notice: "could not check",
+			want: selfupdate.State{NoticeKey: "check-failed"},
+		},
+		{
+			name: "cannot install a newer release is told again", state: selfupdate.State{NoticeKey: "cannot-install:v1.3.0"}, key: "cannot-install:v1.4.0", notice: "1.4.0 is available",
+			want: selfupdate.State{Notice: "1.4.0 is available", NoticeKey: "cannot-install:v1.4.0"},
+		},
+		{
+			name: "a good check lets the next failure be told", state: selfupdate.State{NoticeKey: "check-failed"},
+			want: selfupdate.State{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, recordNotice(tt.state, tt.key, tt.notice))
 		})
 	}
 }
@@ -75,33 +172,6 @@ func TestUpgradeApplies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.current+" to "+tt.latestTag, func(t *testing.T) {
 			require.Equal(t, tt.want, upgradeApplies(tt.current, tt.latestTag))
-		})
-	}
-}
-
-func TestBackgroundUpdateNoticeWithoutAnUpgrade(t *testing.T) {
-	tests := []struct {
-		name     string
-		status   int
-		body     string
-		contains string
-	}{
-		{name: "latest version", status: http.StatusOK, body: `{"tag_name":"v1.3.0"}`, contains: ""},
-		{name: "newer than the latest release", status: http.StatusOK, body: `{"tag_name":"v1.2.0"}`, contains: ""},
-		{name: "release check fails", status: http.StatusForbidden, body: `{}`, contains: "could not check for updates: download "},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			t.Cleanup(srv.Close)
-			source := selfupdate.Source{HTTP: srv.Client(), LatestURL: srv.URL, DownloadURL: srv.URL}
-
-			notice := backgroundUpdateNotice(context.Background(), source, "1.3.0", "linux", "amd64")
-			require.Contains(t, notice, tt.contains)
-			require.Equal(t, tt.contains == "", notice == "")
 		})
 	}
 }

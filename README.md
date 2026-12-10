@@ -91,11 +91,24 @@ The installer verifies SHA-256 checksums automatically and refuses an archive wi
 
 ### Upgrade
 
-The CLI updates itself, like Claude Code. At most every 6 hours, a command starts a background process that asks GitHub for the latest release. When it is newer, the process downloads the archive for your platform, checks it against the release's `checksums.txt`, checks that the new binary runs and reports the new version, and then puts it in place of the running binary. The next command in a terminal prints one line that says what changed, or why the update could not finish. If the CLI cannot write to the directory that holds the binary, it prints the installer steps instead.
+The CLI updates itself, like Claude Code. At most every 6 hours, a command run in a terminal starts a background process that asks GitHub for the latest release. When it is newer, the process downloads the archive for your platform and installs it only if all of these hold:
 
-`nullify update` installs the latest release now. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
+- the release's `checksums.txt` carries a keyless [Sigstore](https://www.sigstore.dev/) signature of this repository's release workflow on `main`
+- the archive matches its SHA-256 in `checksums.txt`
+- the new binary runs and reports the new version
 
-Automatic updates are off when `CI` is set, for `go install` and development builds, and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically.
+It then puts the new binary in place of the running one. The next command in a terminal prints one line that says what changed, or why the update could not finish; the same problem is told once. If the CLI cannot write to the directory that holds the binary, it prints the installer steps instead.
+
+`nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
+
+Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. To check a release by hand:
+
+```sh
+cosign verify-blob \
+  --certificate-identity https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --bundle checksums.txt.sigstore.json checksums.txt
+```
 
 ## Quick Start
 

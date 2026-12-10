@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -24,6 +25,9 @@ type State struct {
 	// Notice is a message from the background update for the next
 	// interactive run to show.
 	Notice string `json:"notice,omitempty"`
+	// NoticeKey names the outcome the last notice told, so the same outcome
+	// is not told again.
+	NoticeKey string `json:"notice_key,omitempty"`
 }
 
 // Store holds the state file and the lock that serializes updates.
@@ -121,13 +125,37 @@ func Executable() (string, error) {
 	return filepath.EvalSymlinks(exe)
 }
 
-// StartBackground starts exe with args as a detached process with no
-// standard input or output, and does not wait for it.
-func StartBackground(exe string, args ...string) error {
+// Managed reports whether a package or version manager owns the binary at
+// exe, which runs as version: the command that started it is a symlink, or
+// a directory in its path is named after its version, as in
+// .../nullify/1.2.3/bin/nullify. Such an install must be updated by its
+// manager, not replaced in place.
+func Managed(exe, version string, args0 string) bool {
+	if invoked, err := exec.LookPath(args0); err == nil {
+		if info, err := os.Lstat(invoked); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Dir(exe)), "/") {
+		if part == version || part == "v"+version {
+			return true
+		}
+	}
+	return false
+}
+
+// StartBackground starts exe with args and the extra environment env as a
+// detached process with no standard input or output, in the temporary
+// directory so that it holds no directory of the user's open. It does not
+// wait for the process to end.
+func StartBackground(exe string, env []string, args ...string) error {
 	cmd := exec.Command(exe, args...)
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), env...)
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

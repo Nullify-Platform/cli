@@ -7,18 +7,24 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
+	"time"
 )
 
-// swapExecutable moves exe to exe.old and the new binary to exe. Windows
-// does not let a running binary be replaced, but it lets it be renamed. The
-// exe.old of the update before is deleted first; the one this update leaves
-// stays until the next update, because the running process holds it.
+// swapExecutable moves exe aside to a unique exe.old-<n> name and the new
+// binary to exe. Windows does not let a running binary be replaced, but it
+// lets it be renamed. Old binaries that no process runs any more are
+// deleted first; one that still runs, such as a long MCP server, stays until
+// a later update, and does not block this one.
 func swapExecutable(newPath, exe string) error {
-	old := exe + ".old"
-	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", old, err)
+	if leftovers, err := filepath.Glob(exe + ".old*"); err == nil {
+		for _, old := range leftovers {
+			_ = os.Remove(old)
+		}
 	}
+
+	old := fmt.Sprintf("%s.old-%d", exe, time.Now().UnixNano())
 	if err := os.Rename(exe, old); err != nil {
 		return fmt.Errorf("move %s aside: %w", exe, err)
 	}

@@ -1,6 +1,7 @@
 // Package selfupdate installs Nullify CLI releases from GitHub over the
-// running binary, after checking each archive against the release's
-// checksums.txt.
+// running binary. It installs an archive only when the release's
+// checksums.txt carries a valid signature of the release workflow and lists
+// the archive's SHA-256.
 package selfupdate
 
 import (
@@ -35,6 +36,9 @@ const (
 var (
 	// ErrNoBuild means the release has no build for the platform.
 	ErrNoBuild = errors.New("no release build for this platform")
+	// ErrSignature means checksums.txt has no valid signature of the release
+	// workflow.
+	ErrSignature = errors.New("release signature is not valid")
 	// ErrChecksum means a download does not match the release's checksums.txt.
 	ErrChecksum = errors.New("checksum mismatch")
 	// ErrNotWritable means the directory of the binary cannot be written, so
@@ -42,6 +46,8 @@ var (
 	ErrNotWritable = errors.New("cannot write to the directory of the nullify binary")
 	// ErrBadRelease means the release, or a binary in it, is not usable.
 	ErrBadRelease = errors.New("release is not usable")
+
+	errNotFound = errors.New("not found")
 )
 
 // releaseTag is a tag that is safe to put in a download URL.
@@ -55,6 +61,8 @@ type Source struct {
 	// DownloadURL is the base URL of release assets, to which
 	// /<tag>/<asset> is added.
 	DownloadURL string
+	// Verifier checks the signature of checksums.txt.
+	Verifier Verifier
 }
 
 // GitHub returns the source of the public Nullify CLI releases.
@@ -63,6 +71,7 @@ func GitHub() Source {
 		HTTP:        &http.Client{Timeout: 5 * time.Minute},
 		LatestURL:   "https://api.github.com/repos/Nullify-Platform/cli/releases/latest",
 		DownloadURL: "https://github.com/Nullify-Platform/cli/releases/download",
+		Verifier:    releaseSigner(),
 	}
 }
 
@@ -103,8 +112,8 @@ func AssetName(goos, goarch string) (string, error) {
 	return "", fmt.Errorf("%w: %s/%s", ErrNoBuild, goos, goarch)
 }
 
-// Install downloads the release tag for goos/goarch, checks it against the
-// release's checksums.txt, checks that the new binary reports the release
+// Install downloads the release tag for goos/goarch, checks the signature
+// of the release's checksums.txt and the archive against it, checks that the new binary reports the release
 // version, and puts it in place of the binary at exe.
 func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) error {
 	if !releaseTag.MatchString(tag) {
@@ -117,6 +126,16 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 
 	sums, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt", maxChecksumsBytes)
 	if err != nil {
+		return err
+	}
+	signature, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt.sigstore.json", maxChecksumsBytes)
+	if errors.Is(err, errNotFound) {
+		return fmt.Errorf("%w: %s has no checksums.txt.sigstore.json", ErrSignature, tag)
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.Verifier.Verify(sums, signature); err != nil {
 		return err
 	}
 	want, err := checksumFor(sums, asset)
@@ -151,6 +170,9 @@ func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error
 		return nil, fmt.Errorf("download %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("download %s: %w", url, errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
 	}

@@ -40,6 +40,18 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+# The CLI updates itself only to a release whose checksums.txt carries a
+# keyless signature of .github/workflows/release.yml on main.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    artifacts: checksum
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+
 changelog:
   use: github-native
 

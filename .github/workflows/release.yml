@@ -50,6 +50,7 @@ jobs:
         run: |
           git tag "v${VERSION}"
           git push origin "v${VERSION}"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
