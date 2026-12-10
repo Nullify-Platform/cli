@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -30,6 +29,7 @@ const (
 	maxChecksumsBytes = 1 << 20
 	maxArchiveBytes   = 256 << 20
 	maxBinaryBytes    = 512 << 20
+	maxVersionBytes   = 4096
 	verifyTimeout     = 30 * time.Second
 )
 
@@ -207,13 +207,22 @@ func binaryName(goos string) string {
 // checksumFor returns the SHA-256 that checksums.txt lists for asset. An
 // asset missing from it is an error, so nothing unverified is installed.
 func checksumFor(sums []byte, asset string) (string, error) {
+	var want string
 	for _, line := range strings.Split(string(sums), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[1] == asset && len(fields[0]) == sha256.Size*2 {
-			return strings.ToLower(fields[0]), nil
+		if len(fields) != 2 || fields[1] != asset {
+			continue
 		}
+		digest, err := hex.DecodeString(fields[0])
+		if want != "" || err != nil || len(digest) != sha256.Size {
+			return "", fmt.Errorf("%w: invalid or ambiguous SHA-256 for %s", ErrChecksum, asset)
+		}
+		want = strings.ToLower(fields[0])
 	}
-	return "", fmt.Errorf("%w: checksums.txt has no SHA-256 for %s", ErrChecksum, asset)
+	if want == "" {
+		return "", fmt.Errorf("%w: checksums.txt has no SHA-256 for %s", ErrChecksum, asset)
+	}
+	return want, nil
 }
 
 // extractBinary returns the regular file name at the root of the archive.
@@ -239,7 +248,7 @@ func extractTarGz(archive []byte, asset, name string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: read %s: %v", ErrBadRelease, asset, err)
 		}
-		if header.Typeflag == tar.TypeReg && path.Clean(header.Name) == name {
+		if header.Typeflag == tar.TypeReg && strings.TrimPrefix(header.Name, "./") == name {
 			return readBinary(tr, asset)
 		}
 	}
@@ -251,7 +260,7 @@ func extractZip(archive []byte, asset, name string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: read %s: %v", ErrBadRelease, asset, err)
 	}
 	for _, file := range zr.File {
-		if !file.Mode().IsRegular() || path.Clean(file.Name) != name {
+		if !file.Mode().IsRegular() || strings.TrimPrefix(file.Name, "./") != name {
 			continue
 		}
 		rc, err := file.Open()
@@ -323,12 +332,24 @@ func verifyVersion(ctx context.Context, binary, version string) error {
 	cmd := exec.CommandContext(ctx, binary, "--version")
 	cmd.Env = append(os.Environ(), DisableEnv+"=1")
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
+	out := versionOutput{}
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%w: run the new binary: %v", ErrBadRelease, err)
 	}
-	if want := "nullify version " + version; strings.TrimSpace(string(out)) != want {
-		return fmt.Errorf("%w: the new binary reports %q, not %q", ErrBadRelease, strings.TrimSpace(string(out)), want)
+	if want := "nullify version " + version; strings.TrimSpace(out.buffer.String()) != want {
+		return fmt.Errorf("%w: the new binary reports %q, not %q", ErrBadRelease, strings.TrimSpace(out.buffer.String()), want)
 	}
 	return nil
+}
+
+type versionOutput struct {
+	buffer bytes.Buffer
+}
+
+func (out *versionOutput) Write(p []byte) (int, error) {
+	if len(p) > maxVersionBytes-out.buffer.Len() {
+		return 0, errors.New("version output exceeds size limit")
+	}
+	return out.buffer.Write(p)
 }

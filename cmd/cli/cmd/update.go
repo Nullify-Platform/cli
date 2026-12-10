@@ -84,7 +84,7 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 		return fmt.Errorf("inspect the nullify binary: %w", err)
 	}
 	if !os.SameFile(original, current) {
-		return fmt.Errorf("the nullify binary changed during the update, rerun nullify update using the installed binary")
+		return errors.New("the nullify binary changed during the update, rerun nullify update using the installed binary")
 	}
 	tag, err = source.LatestTag(ctx)
 	if err != nil {
@@ -126,7 +126,7 @@ func upgradeApplies(current, latestTag string) bool {
 // version and no commit: Go, not this command, manages its updates.
 func isReleaseBuild() bool {
 	_, ok := parseSemver(logger.Version)
-	return ok && buildCommit != "unknown"
+	return ok && buildCommit != "" && buildCommit != "unknown"
 }
 
 // writeUpdateAdvice compares the running version with the latest release tag
