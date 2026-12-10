@@ -13,7 +13,7 @@ var (
 	ErrNoPolicy = errors.New("no package policy for this organisation")
 	// ErrAccessRefused is returned with ErrFirewall when Nullify refused access to the package policy (HTTP 401 or
 	// 403): the user is signed out, or signed in to another organisation.
-	ErrAccessRefused = errors.New("Nullify refused access")
+	ErrAccessRefused = errors.New("refused access")
 	// ErrFirewall is returned when the package policy could not be read.
 	ErrFirewall = errors.New("the package policy could not be read")
 	// ErrRegistry is returned when the public registry could not give a version.

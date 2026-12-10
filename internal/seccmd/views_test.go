@@ -289,7 +289,7 @@ func TestDoctorPackageFirewall(t *testing.T) {
 		{name: "a decision", want: DoctorCheck{Name: "Package firewall", OK: true, Detail: "The package firewall answers."}},
 		{name: "no package policy", err: pkgpolicy.ErrNoPolicy, want: DoctorCheck{Name: "Package firewall", OK: true,
 			Detail: "Your organisation has no package policy, or this Nullify server has no package firewall, so packages are not checked."}},
-		{name: "access refused", err: fmt.Errorf("%w: %w (HTTP 403)", pkgpolicy.ErrFirewall, pkgpolicy.ErrAccessRefused),
+		{name: "access refused", err: fmt.Errorf("%w: Nullify %w (HTTP 403)", pkgpolicy.ErrFirewall, pkgpolicy.ErrAccessRefused),
 			want: DoctorCheck{Name: "Package firewall", Detail: "Nullify refused access to the package policy: the package policy could not be read: " +
 				"Nullify refused access (HTTP 403). Run nullify auth login and choose the right organisation."}},
 	}

@@ -167,7 +167,7 @@ func TestHookGuard(t *testing.T) {
 			data, err := json.Marshal(settings)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(env.home, ".nullify", "settings.json"), data, 0o600))
-			runner, err := hooks.Load(hooks.Config{Home: env.home, Root: env.root, SessionID: "s1"})
+			runner, err := hooks.Load(hooks.Config{Home: env.home, Root: env.root, SessionID: "s1", Trusted: true})
 			require.NoError(t, err)
 			x.SetGuards(Guards{Hooks: runner})
 

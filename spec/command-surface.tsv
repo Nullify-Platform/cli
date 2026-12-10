@@ -1188,5 +1188,5 @@ nullify threat get	<id>			active
 nullify threat list			limit	active
 nullify update				active
 nullify version				active
-nullify vuln	<CVE or GHSA id>			active
+nullify vuln	<CVE id>			active
 nullify whoami				active

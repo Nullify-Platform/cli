@@ -65,7 +65,7 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
 		return Decision{}, ErrNoPolicy
 	case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
-		return Decision{}, fmt.Errorf("%w: %w (HTTP %d); check that you are signed in to the right organisation",
+		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP %d); check that you are signed in to the right organisation",
 			ErrFirewall, ErrAccessRefused, apiErr.StatusCode)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
 		return Decision{}, fmt.Errorf("%w: Nullify did not accept the package: %s", ErrFirewall, apiErr.Message)
