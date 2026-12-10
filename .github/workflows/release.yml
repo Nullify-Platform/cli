@@ -6,8 +6,9 @@ name: Release
 #
 # Each signing step runs only when its secrets exist. Without them the
 # artifact ships unsigned, and the job summary and the release notes say so.
-# The signing secrets live in the release-signing environment; restrict that
-# environment to the main branch.
+# The signing secrets live in the release-signing environment. Create that
+# environment with a deployment branch policy of main only before adding the
+# secrets: the job-level main checks below stop only an unedited workflow.
 on:
   workflow_dispatch:
   push:
@@ -76,12 +77,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - name: Tag the commit locally
         run: git tag "v${VERSION}"
       - name: Build every target
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          version: v2.20.6
           args: build --clean
       - name: Collect the macOS and Windows binaries to sign
         run: |
@@ -105,6 +107,7 @@ jobs:
   macos:
     name: Sign macOS and build the pkg
     needs: [get-version, build]
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 60
     environment: release-signing
@@ -130,22 +133,43 @@ jobs:
       - name: Check which signing secrets exist
         id: secrets
         env:
-          APP_CERT_P12: ${{ secrets.APPLE_APP_CERT_P12 }}
-          INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
-          NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_APP_CERT_P12: ${{ secrets.APPLE_APP_CERT_P12 }}
+          APPLE_APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
-          {
-            echo "app=$([[ -n "$APP_CERT_P12" ]] && echo true || echo false)"
-            echo "installer=$([[ -n "$INSTALLER_CERT_P12" ]] && echo true || echo false)"
-            echo "notary=$([[ -n "$NOTARY_KEY_P8" ]] && echo true || echo false)"
-          } >>"$GITHUB_OUTPUT"
+          set -euo pipefail
+          # A group counts only when every secret in it is set. A partial
+          # group is reported by name and the artifact ships unsigned.
+          group() {
+            local name="$1" missing=() var
+            shift
+            for var in "$@"; do
+              [[ -n "${!var}" ]] || missing+=("$var")
+            done
+            if (( ${#missing[@]} == 0 )); then
+              echo "${name}=true" >>"$GITHUB_OUTPUT"
+            else
+              echo "${name}=false" >>"$GITHUB_OUTPUT"
+              echo "${name}_missing=${missing[*]}" >>"$GITHUB_OUTPUT"
+              if (( ${#missing[@]} < $# )); then
+                echo "::warning::Incomplete ${name} signing secrets, missing: ${missing[*]}"
+              fi
+            fi
+          }
+          group app APPLE_APP_CERT_P12 APPLE_APP_CERT_PASSWORD
+          group installer APPLE_INSTALLER_CERT_P12 APPLE_INSTALLER_CERT_PASSWORD
+          group notary APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID
       - name: Import the signing certificates
         id: identities
         if: steps.secrets.outputs.app == 'true' || steps.secrets.outputs.installer == 'true'
         env:
-          APP_CERT_P12: ${{ secrets.APPLE_APP_CERT_P12 }}
+          APP_CERT_P12: ${{ steps.secrets.outputs.app == 'true' && secrets.APPLE_APP_CERT_P12 || '' }}
           APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
-          INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
+          INSTALLER_CERT_P12: ${{ steps.secrets.outputs.installer == 'true' && secrets.APPLE_INSTALLER_CERT_P12 || '' }}
           INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
         run: |
           set -euo pipefail
@@ -239,24 +263,27 @@ jobs:
           APP: ${{ steps.secrets.outputs.app }}
           INSTALLER: ${{ steps.secrets.outputs.installer }}
           NOTARY: ${{ steps.secrets.outputs.notary }}
+          APP_MISSING: ${{ steps.secrets.outputs.app_missing }}
+          INSTALLER_MISSING: ${{ steps.secrets.outputs.installer_missing }}
+          NOTARY_MISSING: ${{ steps.secrets.outputs.notary_missing }}
         run: |
           set -euo pipefail
           if [[ "$APP" == "true" && "$NOTARY" == "true" ]]; then
             binaries="Signed (Developer ID Application) and notarized"
           elif [[ "$APP" == "true" ]]; then
-            binaries="Signed (Developer ID Application), NOT notarized: no APPLE_NOTARY_KEY_P8"
+            binaries="Signed (Developer ID Application), NOT notarized: missing ${NOTARY_MISSING}"
             echo "::warning::No notarization key: the macOS binaries are signed but not notarized."
           else
-            binaries="UNSIGNED: no APPLE_APP_CERT_P12"
+            binaries="UNSIGNED: missing ${APP_MISSING}"
             echo "::warning::No Developer ID Application certificate: the macOS binaries are unsigned."
           fi
           if [[ "$APP" == "true" && "$INSTALLER" == "true" && "$NOTARY" == "true" ]]; then
             pkg="Signed (Developer ID Installer), notarized and stapled"
           elif [[ "$INSTALLER" == "true" ]]; then
-            pkg="Signed (Developer ID Installer), NOT notarized: needs APPLE_APP_CERT_P12 and APPLE_NOTARY_KEY_P8"
+            pkg="Signed (Developer ID Installer), NOT notarized: missing ${APP_MISSING} ${NOTARY_MISSING}"
             echo "::warning::The macOS pkg is signed but not notarized."
           else
-            pkg="UNSIGNED: no APPLE_INSTALLER_CERT_P12"
+            pkg="UNSIGNED: missing ${INSTALLER_MISSING}"
             echo "::warning::No Developer ID Installer certificate: the macOS pkg is unsigned and not notarized."
           fi
           echo "binaries=$binaries" >>"$GITHUB_OUTPUT"
@@ -285,6 +312,7 @@ jobs:
   windows:
     name: Sign Windows and build the MSIs
     needs: [get-version, build]
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 45
     environment: release-signing
@@ -311,8 +339,27 @@ jobs:
         id: secrets
         shell: bash
         env:
-          SIGNING_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
-        run: echo "authenticode=$([[ -n "$SIGNING_CLIENT_ID" ]] && echo true || echo false)" >>"$GITHUB_OUTPUT"
+          AZURE_SIGNING_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          AZURE_SIGNING_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          AZURE_SIGNING_CLIENT_SECRET: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in AZURE_SIGNING_TENANT_ID AZURE_SIGNING_CLIENT_ID AZURE_SIGNING_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE; do
+            [[ -n "${!var}" ]] || missing+=("$var")
+          done
+          if (( ${#missing[@]} == 0 )); then
+            echo "authenticode=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "authenticode=false" >>"$GITHUB_OUTPUT"
+            echo "missing=${missing[*]}" >>"$GITHUB_OUTPUT"
+            if (( ${#missing[@]} < 6 )); then
+              echo "::warning::Incomplete Authenticode signing secrets, missing: ${missing[*]}"
+            fi
+          fi
       - name: Sign the binaries
         if: steps.secrets.outputs.authenticode == 'true'
         uses: Azure/artifact-signing-action@0d74250c661747df006298d0fb49944c10f16e03 # v0.5.1
@@ -377,12 +424,13 @@ jobs:
         shell: bash
         env:
           AUTHENTICODE: ${{ steps.secrets.outputs.authenticode }}
+          MISSING: ${{ steps.secrets.outputs.missing }}
         run: |
           if [[ "$AUTHENTICODE" == "true" ]]; then
             echo "state=Authenticode-signed (Azure Artifact Signing), timestamped" >>"$GITHUB_OUTPUT"
           else
             echo "::warning::No Authenticode signing secret: the Windows binaries and MSIs are unsigned."
-            echo "state=UNSIGNED: no AZURE_SIGNING_CLIENT_ID" >>"$GITHUB_OUTPUT"
+            echo "state=UNSIGNED: missing ${MISSING}" >>"$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -394,6 +442,7 @@ jobs:
   goreleaser:
     name: GoReleaser
     needs: [get-version, macos, windows]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -413,6 +462,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -462,7 +512,7 @@ jobs:
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -483,3 +533,9 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+      # GoReleaser makes a draft. It goes public only after the checks and the
+      # provenance above, so its notes never claim what failed.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft=false

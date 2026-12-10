@@ -100,7 +100,9 @@ release:
   github:
     owner: Nullify-Platform
     name: cli
-  draft: false
+  # The release workflow publishes the draft after its checks and the build
+  # provenance attestation.
+  draft: true
   prerelease: auto
   extra_files:
     - glob: '{{ envOrDefault "NULLIFY_INSTALLERS_DIR" "./installers" }}/*'

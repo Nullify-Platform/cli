@@ -68,7 +68,7 @@ curl -sSfL https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.s
 
 The installer writes `nullify` to `/usr/local/bin` when it can, otherwise to `~/.local/bin`. Without `--version` it asks the GitHub API for the latest release; set `GITHUB_TOKEN` to avoid that API's rate limit on shared CI runners. Unknown options are an error, and `--help` lists the options.
 
-The installer always checks the archive against the release's SHA-256 checksums. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4 or later is installed, it also checks the Sigstore signature of `checksums.txt` and stops if the signature does not verify. Add `--require-signature` to stop when cosign is missing or the release has no signature.
+The installer always checks the archive against the release's SHA-256 checksums. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6 or later is installed, it also checks the Sigstore signature of `checksums.txt`, and stops if the signature does not verify or is missing from a release that should have one. Add `--require-signature` to stop also when cosign is missing or older.
 
 ### Go
 
@@ -97,7 +97,7 @@ Each release has native installers for device management tools. They install the
 
 The latest release is always at `https://github.com/Nullify-Platform/cli/releases/latest/download/<file>`.
 
-The macOS binaries and pkg are signed with an Apple Developer ID and notarized, and the pkg is stapled. The Windows `nullify.exe` and MSIs are Authenticode-signed, so AppLocker and WDAC publisher rules can allow them. Each release's notes list the signing state of every file; a file the notes mark unsigned was built without its signing key.
+The Signing table in each release's notes gives the state of every file. When it says so, the macOS binaries and pkg are signed with an Apple Developer ID and notarized, and the pkg is stapled; the Windows `nullify.exe` and MSIs are Authenticode-signed, so AppLocker and WDAC publisher rules can allow them. A file the table marks unsigned was built without its signing key: check the table before you write a publisher rule.
 
 Install silently:
 
@@ -152,7 +152,7 @@ Get-AuthenticodeSignature nullify_windows_amd64.msi
 Get-AuthenticodeSignature "C:\Program Files\Nullify\bin\nullify.exe"
 ```
 
-cosign 2.4 to 2.x needs `--new-bundle-format` on `verify-blob`; cosign 3 reads the bundle as is.
+cosign 2.6 to 2.x needs `--new-bundle-format` on `verify-blob`; cosign 3 reads the bundle as is.
 
 ### Verify
 
