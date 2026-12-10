@@ -396,11 +396,19 @@ type EndpointsApplicationFolderState struct {
 	RepositoryID string `json:"repositoryId"`
 }
 
+type EndpointsApplicationFoldersMembershipStatusOutput struct {
+	MembershipPendingSince *string `json:"membershipPendingSince,omitempty"`
+	MembershipRetaggedAt *string `json:"membershipRetaggedAt,omitempty"`
+}
+
 type EndpointsApplicationFoldersOutput struct {
 	EffectiveFolders []EndpointsEffectiveFolder `json:"effectiveFolders,omitempty"`
 	ExpectedUpdatedAt string `json:"expectedUpdatedAt"`
+	FolderCounts []EndpointsFolderCount `json:"folderCounts,omitempty"`
 	Folders []EndpointsApplicationFolderState `json:"folders,omitempty"`
 	MembershipPending *bool `json:"membershipPending,omitempty"`
+	MembershipPendingSince *string `json:"membershipPendingSince,omitempty"`
+	MembershipRetaggedAt *string `json:"membershipRetaggedAt,omitempty"`
 }
 
 type EndpointsApplicationOverrideState struct {
@@ -1984,6 +1992,7 @@ type EndpointsEditApplicationFoldersInput struct {
 
 type EndpointsEffectiveFolder struct {
 	AlsoOwnedBy []string `json:"alsoOwnedBy,omitempty"`
+	OpenFindings *int `json:"openFindings,omitempty"`
 	Path *string `json:"path,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	Source string `json:"source"`
@@ -2031,6 +2040,12 @@ type EndpointsEntrypointSummary struct {
 type EndpointsExecutableDetailsView struct {
 }
 
+type EndpointsFolderCount struct {
+	OpenFindings *int64 `json:"openFindings,omitempty"`
+	Path *string `json:"path,omitempty"`
+	RepositoryID string `json:"repositoryId"`
+}
+
 type EndpointsFolderPreview struct {
 	FindingsIn *int `json:"findingsIn,omitempty"`
 	FindingsOut *int `json:"findingsOut,omitempty"`
@@ -2041,7 +2056,10 @@ type EndpointsFolderPreview struct {
 }
 
 type EndpointsFolderPreviewOutput struct {
+	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
 	Folders []EndpointsFolderPreview `json:"folders,omitempty"`
+	SelectionHash *string `json:"selectionHash,omitempty"`
+	Total *EndpointsFolderPreview `json:"total,omitempty"`
 }
 
 type EndpointsGCPAPIGatewayDetailsView struct {
@@ -2560,6 +2578,7 @@ type EndpointsGetInfrastructureGraphSummaryOutput struct {
 	PendingAccounts []string `json:"pendingAccounts,omitempty"`
 	TotalEdgeCount int `json:"totalEdgeCount"`
 	TotalNodeCount int `json:"totalNodeCount"`
+	UnhealthyAccounts []string `json:"unhealthyAccounts,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -3981,6 +4000,7 @@ type EndpointsPostVaultFileOutput struct {
 	FileID string `json:"fileID"`
 	FileName string `json:"fileName"`
 	PresignedUploadURL string `json:"presignedUploadURL"`
+	UploadHeaders map[string]string `json:"uploadHeaders,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -4640,6 +4660,7 @@ type EndpointsUnifiedAssetView struct {
 type EndpointsUpdateOrganizationInput struct {
 	Name *string `json:"name,omitempty"`
 	Notes *string `json:"notes,omitempty"`
+	TimeZone *string `json:"timeZone,omitempty"`
 }
 
 type EndpointsUpdateProjectInput struct {

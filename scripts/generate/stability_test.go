@@ -162,6 +162,7 @@ func TestExtractEndpointsSkipsStaffOnlyOperations(t *testing.T) {
 		{name: "operator prefix", path: "/admin/operator/tenant-capabilities", method: "get", want: false},
 		{name: "run changes prefix", path: "/dast/runs/{kind}/{runId}/changes/restore", method: "post", want: false},
 		{name: "staff-only credential verb", path: "/dast/credentials/{credentialId}/login-reset", method: "post", want: false},
+		{name: "staff-only recorded login upload read", path: "/dast/credentials/{credentialId}/recorded-logins/{uploadId}", method: "get", want: false},
 		{name: "staff-only azure connector recover", path: "/context/azure-connector-pr/runs/{runId}/recover", method: "post", want: false},
 		{name: "staff-only gcp connector recover", path: "/context/gcp-connector-pr/runs/{runId}/recover", method: "post", want: false},
 		{name: "customer azure connector run", path: "/context/azure-connector-pr/runs/{runId}", method: "get", want: true},

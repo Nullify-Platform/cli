@@ -2614,6 +2614,47 @@ func (c *Client) GetDastExploitValidationFindingsFindingIdEvidenceEvidenceId(ctx
 	return &out, nil
 }
 
+// ListDastExploitValidationFindingsFindingIdReadinessInput is the input for ListDastExploitValidationFindingsFindingIdReadiness — Get Exploit Validation Readiness for a Finding.
+type ListDastExploitValidationFindingsFindingIdReadinessInput struct {
+	FindingID string `path:"findingId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// SetFindingID sets the finding that the request targets.
+func (in *ListDastExploitValidationFindingsFindingIdReadinessInput) SetFindingID(id string) { in.FindingID = id }
+
+// ListDastExploitValidationFindingsFindingIdReadiness - Get Exploit Validation Readiness for a Finding
+// GET /dast/exploit-validation/findings/{findingId}/readiness
+func (c *Client) ListDastExploitValidationFindingsFindingIdReadiness(ctx context.Context, in ListDastExploitValidationFindingsFindingIdReadinessInput) (*models.EndpointsGetExploitValidationReadinessOutput, error) {
+	path := "/dast/exploit-validation/findings/{findingId}/readiness"
+	path = strings.Replace(path, "{findingId}", url.PathEscape(in.FindingID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetExploitValidationReadinessOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateDastExploitValidationFindingsFindingIdValidateInput is the input for CreateDastExploitValidationFindingsFindingIdValidate — Start Exploit Validation for a Finding.
 type CreateDastExploitValidationFindingsFindingIdValidateInput struct {
 	FindingID string `path:"findingId" json:"-"`
