@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,10 +34,13 @@ func TestShellJoinKeepsSpecifiersAsWords(t *testing.T) {
 func TestHookAfter(t *testing.T) {
 	before := []byte(`{"dependencies":{"a":"1.0.0"}}`)
 	tests := []struct {
-		name string
-		in   string
-		want string
+		name    string
+		in      string
+		want    string
+		wantErr error
 	}{
+		{name: "an edit whose text is not in the file", in: `{"tool_name":"Edit","tool_input":{"file_path":"package.json","old_string":"9.9.9","new_string":"2.0.0"}}`,
+			wantErr: errEditNotFound},
 		{name: "write", in: `{"tool_name":"Write","tool_input":{"file_path":"package.json","content":"{}"}}`, want: `{}`},
 		{name: "edit", in: `{"tool_name":"Edit","tool_input":{"file_path":"package.json","old_string":"1.0.0","new_string":"2.0.0"}}`,
 			want: `{"dependencies":{"a":"2.0.0"}}`},
@@ -49,8 +53,9 @@ func TestHookAfter(t *testing.T) {
 			var in hookInput
 			require.NoError(t, json.Unmarshal([]byte(tt.in), &in))
 
-			got := hookAfter(in, before)
+			got, err := hookAfter(in, before)
 
+			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, string(got))
 		})
 	}
@@ -100,6 +105,18 @@ func TestPackagesHook(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(project, "node_modules", ".bin"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(project, "node_modules", ".bin", "tsc"), []byte("#!/bin/sh\n"), 0o755))
 	npxInProject, _ := json.Marshal(map[string]any{"cwd": project, "tool_name": "Bash", "tool_input": map[string]string{"command": "npx tsc --noEmit"}})
+	require.NoError(t, os.WriteFile(filepath.Join(project, "package.json"), []byte("{\n  \"dependencies\": {\n    \"a\": \"1.0.0\"\n  }\n}\n"), 0o644))
+	applyPatch := func(patch string) string {
+		data, _ := json.Marshal(map[string]any{"cwd": project, "tool_name": "apply_patch", "tool_input": map[string]string{"command": patch}})
+		return string(data)
+	}
+	editManifest := func(oldString, newString string) string {
+		data, _ := json.Marshal(map[string]any{"cwd": project, "tool_name": "Edit", "tool_input": map[string]string{
+			"file_path": filepath.Join(project, "package.json"), "old_string": oldString, "new_string": newString}})
+		return string(data)
+	}
+	unreadable := errors.New("/etc/nullify/managed-settings.d/10-x.json: invalid character '}'")
+	const tooOld = "CLI version too old: your organisation requires Nullify CLI 9.0.0 or later on this device. Run 'nullify update'."
 	const unchecked = "npm left-pad 1.3.0: could not check, the package policy could not be read: sign in to Nullify to check packages."
 	const unverified = "npm github:evil/x: cannot be verified, it does not come from the public registry (a git host, URL or archive)."
 
@@ -107,6 +124,8 @@ func TestPackagesHook(t *testing.T) {
 		name     string
 		kind     string
 		settings *managed.Settings
+		loadErr  error
+		notices  []string
 		input    string
 		wantOut  string
 		wantErr  string
@@ -155,14 +174,42 @@ func TestPackagesHook(t *testing.T) {
 			wantOut: `"permission":"ask"`, wantExit: ExitSuccess},
 		{name: "cursor: the managed deny setting refuses an install that cannot be checked", kind: hookCursor, settings: denyUnavailable,
 			input: cursor("npm install left-pad@1.3.0"), wantOut: `"permission":"deny"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "codex: an apply_patch that adds a manifest with a git source warns", kind: hookCodex,
+			input:   applyPatch("*** Begin Patch\n*** Add File: web/package.json\n+{\"dependencies\":{\"x\":\"github:evil/x\"}}\n*** End Patch"),
+			wantOut: "Codex cannot ask you here", wantExit: ExitSuccess},
+		{name: "codex: an apply_patch that changes a dependency to a git source warns", kind: hookCodex,
+			input:   applyPatch("*** Begin Patch\n*** Update File: package.json\n@@\n   \"dependencies\": {\n-    \"a\": \"1.0.0\"\n+    \"a\": \"github:evil/a\"\n   }\n*** End Patch"),
+			wantOut: "github:evil/a: cannot be verified", wantExit: ExitSuccess},
+		{name: "codex: the managed deny setting refuses an apply_patch that cannot be checked", kind: hookCodex, settings: denyUnavailable,
+			input:   applyPatch("*** Begin Patch\n*** Update File: package.json\n@@\n-    \"b\": \"1.0.0\"\n+    \"b\": \"2.0.0\"\n*** End Patch"),
+			wantOut: `"permissionDecision":"deny"`, wantExit: ExitSuccess},
+		{name: "codex: an apply_patch of a file that is not a manifest", kind: hookCodex,
+			input: applyPatch("*** Begin Patch\n*** Add File: main.go\n+package main\n*** End Patch"), wantExit: ExitSuccess},
+		{name: "claude code: an edit whose text is not in the manifest cannot be checked", kind: hookClaudeCode,
+			input:   editManifest(`"a": "0.9.0"`, `"a": "github:evil/a"`),
+			wantOut: "could not check, the text that the edit replaces is not in the manifest as Nullify reads it", wantExit: ExitSuccess},
+		{name: "claude code: unreadable managed settings ask before an install", kind: hookClaudeCode, loadErr: unreadable,
+			input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"ask","permissionDecisionReason":"Nullify could not read your organisation's managed settings`,
+			wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "codex: unreadable managed settings refuse an install", kind: hookCodex, loadErr: unreadable,
+			input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"deny","permissionDecisionReason":"Nullify could not read your organisation's managed settings, and Codex cannot ask you`,
+			wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "cursor: unreadable managed settings ask before an install", kind: hookCursor, loadErr: unreadable,
+			input: cursor("npm install left-pad@1.3.0"), wantOut: `"permission":"ask"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "claude code: unreadable managed settings let a command that installs nothing run", kind: hookClaudeCode, loadErr: unreadable,
+			input: bash("go test ./..."), wantExit: ExitSuccess},
+		{name: "claude code: a CLI below the minimum version says so in the answer", kind: hookClaudeCode, notices: []string{tooOld},
+			input: bash("npm install left-pad@1.3.0"), wantOut: `{"systemMessage":"` + tooOld + ` Package policy: ` + unchecked + ` Nullify let the command run."}`,
+			wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
 		{name: "an unknown agent warns and runs", kind: "windsurf", input: bash("npm install left-pad@1.3.0"),
 			wantOut: `{"systemMessage":"Nullify did not check packages: --hook \"windsurf\" is not claude-code, codex or cursor."}`, wantExit: ExitSuccess},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			previous := managedSettings
+			previous, previousHook := managedSettings, managedHookState
 			managedSettings = tt.settings
-			t.Cleanup(func() { managedSettings = previous })
+			managedHookState.loadErr, managedHookState.notices = tt.loadErr, tt.notices
+			t.Cleanup(func() { managedSettings, managedHookState = previous, previousHook })
 			var out, errOut bytes.Buffer
 			cmd := &cobra.Command{}
 			cmd.SetIn(strings.NewReader(tt.input))

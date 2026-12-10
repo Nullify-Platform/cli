@@ -11,7 +11,7 @@ windows_managed_dir = 'C:\Program Files\Nullify\bin'
 
 # Check package installs before the agent runs them.
 [[hooks.PreToolUse]]
-matcher = "^Bash$"
+matcher = "^(Bash|apply_patch)$"
 
 [[hooks.PreToolUse.hooks]]
 type = "command"

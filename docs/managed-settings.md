@@ -205,7 +205,7 @@ hooks = true
 managed_dir = "/opt/nullify/bin"
 
 [[hooks.PreToolUse]]
-matcher = "^Bash$"
+matcher = "^(Bash|apply_patch)$"
 
 [[hooks.PreToolUse.hooks]]
 type = "command"

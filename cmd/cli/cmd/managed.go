@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -17,6 +19,15 @@ import (
 // managedSettings are the organisation's managed settings of this device, read by prepareCommand. They are nil before
 // prepareCommand runs, and when the settings could not be read for a command that runs without them.
 var managedSettings *managed.Settings
+
+// managedHookState is what an agent hook learnt about the managed settings. The agents do not show a hook's stderr
+// when it exits 0, so the hook puts these problems in its answer.
+var managedHookState struct {
+	// loadErr is why the managed settings could not be read, or nil.
+	loadErr error
+	// notices are problems with the managed settings that were read, such as a CLI older than minimumVersion.
+	notices []string
+}
 
 // errBelowMinimumVersion is returned when the CLI is older than the minimumVersion of the managed settings.
 var errBelowMinimumVersion = errors.New("CLI version too old")
@@ -50,13 +61,14 @@ func loadManagedSettings(ctx context.Context) (*managed.Settings, error) {
 
 // applyManagedSettings reads the managed settings and enforces them on cmd. A file that does not parse stops every
 // command except the exempt ones, which run without the settings. An agent hook (a command run with --hook) never
-// stops: a failure there would stop the agent's shell, so the hook warns on stderr, uses the managed host and
-// organisation, and runs.
+// stops: a failure there would stop the agent's shell, so the hook records the problem in managedHookState, says it
+// on stderr and in its answer, uses the managed host and organisation, and runs.
 func applyManagedSettings(ctx context.Context, cmd *cobra.Command) error {
 	exempt, hook := managedExempt(cmd), hookMode(cmd)
 	settings, err := loadManagedSettings(ctx)
 	switch {
 	case err != nil && hook:
+		managedHookState.loadErr = err
 		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify could not read your organisation's managed settings: %s\n", err)
 		return nil
 	case err != nil && exempt:
@@ -88,19 +100,28 @@ func hookMode(cmd *cobra.Command) bool {
 }
 
 // pinHookScope uses the managed host and organisation for an agent hook, whatever --host, NULLIFY_HOST and --org
-// say, and warns on stderr when they say something else or the CLI is older than the minimum version.
+// say, and warns on stderr and in managedHookState when they say something else or the CLI is older than the minimum
+// version.
 func pinHookScope(cmd *cobra.Command, settings *managed.Settings) error {
-	if err := checkMinimumVersion(settings, logger.Version); err != nil {
+	warn := func(err error) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", err)
+		notice := chat.Sentence(chat.SafeLine(err.Error()))
+		if !strings.HasSuffix(notice, ".") {
+			notice += "."
+		}
+		managedHookState.notices = append(managedHookState.notices, notice)
+	}
+	if err := checkMinimumVersion(settings, logger.Version); err != nil {
+		warn(err)
 	}
 	err := pinManagedScope(settings, os.Getenv("NULLIFY_HOST"))
 	if err == nil {
 		return nil
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", err)
+	warn(err)
 	pinnedHost, err := settings.PinHost()
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", err)
+		warn(err)
 	}
 	if pinnedHost != "" {
 		host = pinnedHost

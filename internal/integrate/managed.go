@@ -285,7 +285,7 @@ func (p managedPrinter) codex() []ManagedFile {
 	} else {
 		fmt.Fprintf(&r, "managed_dir = %s\n", tomlString(path.Dir(p.cli)))
 	}
-	fmt.Fprintf(&r, "\n[[hooks.PreToolUse]]\nmatcher = \"^Bash$\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
+	fmt.Fprintf(&r, "\n[[hooks.PreToolUse]]\nmatcher = \"^(Bash|apply_patch)$\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
 		tomlString(cmds("packages", "check", "--hook", "codex")))
 	fmt.Fprintf(&r, "\n[[hooks.PostToolUse]]\nmatcher = \"^apply_patch$\"\n\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
 		tomlString(cmds("secrets", "scan-file", "--hook", "codex")))
