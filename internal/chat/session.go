@@ -221,6 +221,8 @@ func (s *Session) SendMessage(ctx context.Context, m Message) error {
 		OwnerProvider:     s.cfg.Tenant.Owner,
 		ApprovalsEnabled:  true,
 		LocalTools:        m.LocalTools,
+		LocalRepository:   m.LocalRepository,
+		Mode:              m.Mode,
 	})
 }
 
