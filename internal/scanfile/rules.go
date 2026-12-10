@@ -14,6 +14,8 @@ type Rule struct {
 	Keywords   []string
 	MinEntropy float64
 	Multiline  bool
+	// End, when set, marks where a secret that runs past the match ends, such as the END line of a private key.
+	End *regexp.Regexp
 }
 
 var acronyms = map[string]string{

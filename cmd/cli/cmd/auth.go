@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -28,7 +29,9 @@ var loginCmd = &cobra.Command{
 		"signs in through the Nullify router hands the login to the router, and one router login then covers every " +
 		"instance the router lists for you. A self-hosted install signs in through its own identity provider: pass " +
 		"--host https://<your-install's API>. Without --host, logs in where your configured instance says, or through " +
-		"nullify.ai. --org chooses the organization to start with.",
+		"nullify.ai. --org chooses the organization to start with; without it, a login that covers several " +
+		"organizations asks which one. Over SSH, or with --no-browser, the CLI prints the sign-in address: open it in " +
+		"any browser and, if the page it ends on does not load, paste that page's address here.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -44,11 +47,26 @@ var loginCmd = &cobra.Command{
 			name = installation
 		}
 
-		if err := auth.Login(ctx, sanitizedHost, installationPicker(name)); err != nil {
+		if err := auth.LoginWith(ctx, sanitizedHost, installationPicker(name), loginOptions(cmd)); err != nil {
 			return fmt.Errorf("login failed: %w", err)
 		}
 		return nil
 	},
+}
+
+// loginOptions returns how the login reaches the browser. Without --no-browser, a session over SSH or on Linux with
+// no display prints the sign-in address and does not open a browser.
+func loginOptions(cmd *cobra.Command) auth.LoginOptions {
+	opts := auth.LoginOptions{}
+	if stdinIsTTY() {
+		opts.In = os.Stdin
+	}
+	opts.NoBrowser, _ = cmd.Flags().GetBool("no-browser")
+	if !cmd.Flags().Changed("no-browser") && auth.RemoteSession(os.Getenv, runtime.GOOS) {
+		opts.NoBrowser = true
+		fmt.Println("This looks like a remote session, so no browser opens here. Pass --no-browser=false to open one.")
+	}
+	return opts
 }
 
 // resolveLoginHost returns the --host flag, else NULLIFY_HOST, else the
@@ -390,6 +408,7 @@ func init() {
 	authCmd.AddCommand(configShowCmd)
 
 	loginCmd.Flags().String("installation", "", "Same as --org")
+	loginCmd.Flags().Bool("no-browser", false, "Print the sign-in address instead of opening a browser, for example over SSH (default: on over SSH or with no display)")
 	switchCmd.Flags().String("installation", "", "Same as 'nullify org use <name>'")
 	_ = loginCmd.Flags().MarkHidden("installation")
 	_ = switchCmd.Flags().MarkHidden("installation")

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"testing"
 	"time"
 
@@ -131,6 +132,33 @@ func TestListConfiguredHostsMarksTheConfiguredHost(t *testing.T) {
 			require.NoError(t, auth.SaveHostCredentials(tt.credsHost, auth.HostCredentials{AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
 
 			require.Contains(t, captureStdout(t, listConfiguredHosts), tt.wantLine)
+		})
+	}
+}
+
+func TestLoginOptionsNoBrowser(t *testing.T) {
+	tests := []struct {
+		name string
+		flag string
+		ssh  string
+		want bool
+	}{
+		{name: "a local desktop", want: false},
+		{name: "over ssh", ssh: "10.0.0.1 22 10.0.0.2 22", want: true},
+		{name: "over ssh with the browser asked for", flag: "false", ssh: "10.0.0.1 22 10.0.0.2 22", want: false},
+		{name: "asked for", flag: "true", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SSH_CONNECTION", tt.ssh)
+			t.Setenv("SSH_TTY", "")
+			t.Setenv("DISPLAY", ":0")
+			resetFlags(t, loginCmd)
+			t.Cleanup(func() { resetFlags(t, loginCmd) })
+			require.NoError(t, loginCmd.Flags().Set("no-browser", cmp.Or(tt.flag, "false")))
+			loginCmd.Flags().Lookup("no-browser").Changed = tt.flag != ""
+
+			require.Equal(t, tt.want, loginOptions(loginCmd).NoBrowser)
 		})
 	}
 }

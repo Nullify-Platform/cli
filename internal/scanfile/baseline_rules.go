@@ -54,6 +54,7 @@ func baselineRules() []Rule {
 			ID:       "pem-private-key",
 			Regex:    regexp.MustCompile(`-----BEGIN\s?(?:(?:RSA|EC|DSA|OPENSSH|PGP)\s)?PRIVATE KEY(?:\sBLOCK)?-----`),
 			Keywords: []string{"private key"},
+			End:      regexp.MustCompile(`-----END\s?(?:(?:RSA|EC|DSA|OPENSSH|PGP)\s)?PRIVATE KEY(?:\sBLOCK)?-----`),
 		},
 		{
 			ID:       "npm-access-token",

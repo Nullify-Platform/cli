@@ -30,9 +30,13 @@ type Env struct {
 	Home string
 	OS   string // runtime.GOOS
 	Arch string // runtime.GOARCH
+	// ReadOnly declares and runs only read, glob and grep. It is for 'nullify review', which the user names
+	// explicitly: it runs in a folder that is not trusted and under an API token, because it can change nothing.
+	ReadOnly bool
 }
 
-// Definitions returns the tools to declare for env. shell is not declared on Windows.
+// Definitions returns the tools to declare for env. shell is not declared on Windows, and only read, glob and grep
+// are declared when env.ReadOnly is set.
 func Definitions(env Env) []Definition { return definitions(env) }
 
 // Asker asks the user to approve a call. The TUI implements it.
@@ -118,7 +122,7 @@ const (
 
 // Result is the result of one call.
 type Result struct {
-	Output  string // sent to the model, bounded
+	Output  string // sent to the model, bounded, with secrets withheld
 	Outcome Outcome
 	Summary string // one line for the transcript
 	Ran     bool   // the tool ran on the user's computer; false when it was refused or invalid
@@ -139,13 +143,19 @@ func (x *Executor) BeginTurn(requestID string) { x.impl.beginTurn(requestID) }
 
 // Handle validates, decides, asks when needed and runs one call. The context deadline is the time left before the
 // server stops waiting; Handle refuses to start a tool with less than five seconds left. progress receives display
-// lines while a shell command runs; it may be nil.
+// lines while a shell command runs; it may be nil. Secrets in the output are withheld, because the output goes to
+// Nullify.
 func (x *Executor) Handle(ctx context.Context, call Call, asker Asker, progress func(string)) Result {
-	return x.impl.handle(ctx, call, asker, progress)
+	r := x.impl.handle(ctx, call, asker, progress)
+	r.Output = sendableOutput(r.Output)
+	return r
 }
 
 // RunUserCommand runs a command that the user typed after "!". It needs no approval, because the user typed it,
-// and it does not run in an untrusted folder.
+// and it does not run in an untrusted folder or in a read-only executor. Secrets in its output are withheld, as in
+// the output of every tool, because the output goes to Nullify.
 func (x *Executor) RunUserCommand(ctx context.Context, command string) Result {
-	return x.impl.runUserCommand(ctx, command)
+	r := x.impl.runUserCommand(ctx, command)
+	r.Output = sendableOutput(r.Output)
+	return r
 }

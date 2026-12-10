@@ -77,7 +77,7 @@ const shellDescription = `Runs a command with {shell} on the user's computer ({o
 - Every command starts in the working directory {cwd}. A cd lasts only for that command, so chain commands with && (for example: cd web && npm test). Environment changes do not persist either.
 - command must be at most {shellLines} lines and {shellBytes} bytes, so that the user can see all of it before approving. Split longer work into several commands. Quote paths that contain spaces.
 - Use the dedicated tools rather than shell equivalents: local_read, not cat, head or tail; local_edit or local_write, not sed or echo >; local_glob, not find or ls -R; local_grep, not grep or rg.
-- Environment variables that likely hold secrets are removed: names that end in TOKEN, SECRET, PASSWORD, _API_KEY, _ACCESS_KEY, _ACCESS_KEY_ID, _SECRET_KEY or _PRIVATE_KEY, such as GITHUB_TOKEN and AWS_SECRET_ACCESS_KEY. If a command fails because it needs one, tell the user to run it in their own terminal.
+- Environment variables that likely hold secrets are removed: names that end in TOKEN, SECRET, PASSWORD, _KEY, _PASS, _PWD, _AUTH, _COOKIE, _SESSION or WEBHOOK, such as GITHUB_TOKEN and STRIPE_KEY. If a command fails because it needs one, tell the user to run it in their own terminal.
 - Commands get no input. A command that waits for input, or opens an editor or a pager, hangs until the timeout. Use non-interactive flags such as git --no-pager, -y and --yes.
 - timeout is in milliseconds, from {shellMinMs} to {shellMaxMs}; the default is {shellDefaultMs} ({shellDefaultMinutes}). Servers, watch modes and background jobs are not supported; background processes are stopped when the command ends.
 - When output is over {shellKeep}, only the first and the last {shellHead} are kept. To keep all of a large output, redirect it to a file in the working directory and search that file with local_grep.
@@ -212,6 +212,11 @@ func toolSpecs() []toolSpec {
 	return specs
 }
 
+// readOnlyTool reports whether a read-only executor declares and runs the tool name.
+func readOnlyTool(name string) bool {
+	return name == toolRead || name == toolGlob || name == toolGrep
+}
+
 // hasShell reports whether the shell tool is declared on goos. Windows gets the file tools only.
 func hasShell(goos string) bool {
 	return goos != "windows"
@@ -221,7 +226,7 @@ func definitions(env Env) []Definition {
 	r := strings.NewReplacer("{cwd}", env.Cwd, "{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel())
 	var out []Definition
 	for _, s := range toolSpecs() {
-		if s.name == toolShell && !hasShell(env.OS) {
+		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !readOnlyTool(s.name) {
 			continue
 		}
 		var compact bytes.Buffer

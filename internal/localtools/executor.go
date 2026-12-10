@@ -52,6 +52,9 @@ func (x *executorImpl) beginTurn(requestID string) {
 
 // newTool returns a fresh validator for a declared tool name.
 func (x *executorImpl) newTool(name string) (tool, bool) {
+	if x.env.ReadOnly && !readOnlyTool(name) {
+		return nil, false
+	}
 	switch name {
 	case toolRead:
 		return &readTool{}, true
@@ -79,8 +82,10 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}
-	if err := x.checkTrust(); err != nil {
-		return deniedResult("This folder is not trusted, so local tools cannot run here.", "Not trusted")
+	if !x.env.ReadOnly {
+		if err := x.checkTrust(); err != nil {
+			return deniedResult("This folder is not trusted, so local tools cannot run here.", "Not trusted")
+		}
 	}
 	if call.ID == "" || len(call.ID) > maxCallIDLen {
 		return errorResult(fmt.Errorf("%w: the call ID must have 1 to %d characters", ErrInvalidInput, maxCallIDLen))
@@ -128,7 +133,6 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 		return r
 	}
 	r := p.run(ctx, progress)
-	r.Output = boundOutput(r.Output)
 	r.Ran = !r.notStarted
 	r.notStarted = false
 	return r

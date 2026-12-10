@@ -1,43 +1,39 @@
 // Package review builds a security review of a local change for the Nullify chat and collects the findings that the
 // chat agent submits through the review_finding and review_finish local tools.
 //
-// CONTRACT STUB: the coordinator froze these signatures before the lanes started. Lane B replaces every body.
+// Resolve finds the change, Build makes the bounded review message, a Collector serves the review tools of one turn,
+// and ExitCode and Render turn its Result into an exit code and a report.
 package review
-
-import (
-	"context"
-	"errors"
-	"io"
-	"net/http"
-
-	"github.com/nullify-platform/cli/internal/chat"
-	"github.com/nullify-platform/cli/internal/ci"
-)
-
-// ErrNoChanges reports that the change has nothing to review after exclusions. The caller exits 0 before it
-// connects to Nullify.
-var ErrNoChanges = errors.New("no changes to review")
-
-// ErrReviewIncomplete reports a review turn that ended without review_finish.
-var ErrReviewIncomplete = errors.New("the review did not finish")
-
-var errNotImplemented = errors.New("not implemented")
 
 // ScopeOptions selects the change to review.
 type ScopeOptions struct {
 	// Base is the base ref. Empty means the CI base in CI, else merge-base(origin/HEAD, HEAD).
 	Base string
-	// Head is the head ref. Empty means the working tree, so uncommitted work is reviewed.
+	// Head is the head ref. Empty means the working tree, so uncommitted work is reviewed. In CI, empty means the
+	// CI head commit.
 	Head string
 	// Staged reviews the index instead of the working tree.
 	Staged bool
-	// Paths limits the review to these path globs. Empty means every changed path.
+	// Paths limits the review to these path globs, relative to the repository root. Empty means every changed path.
 	Paths []string
 }
 
+// Reasons why the content of a changed file is not sent. Lockfiles are summarised as dependency changes.
+const (
+	WithheldSensitive  = "sensitive name"
+	WithheldBinary     = "binary"
+	WithheldGenerated  = "generated or vendored"
+	WithheldLockfile   = "lockfile"
+	WithheldTooLarge   = "too large"
+	WithheldUnreadable = "not readable"
+)
+
 // ChangedFile is one file of the change.
 type ChangedFile struct {
-	Path    string
+	Path string
+	// From is the old path of a renamed or copied file.
+	From string
+	// Status is the git status letter: A, M, D, R, C or T. A file that git does not track yet is A.
 	Status  string
 	Added   int
 	Removed int
@@ -45,88 +41,62 @@ type ChangedFile struct {
 	Withheld string
 }
 
+// DependencyChange is one dependency that a changed lockfile adds, bumps or removes.
+type DependencyChange struct {
+	Ecosystem       string `json:"ecosystem"`
+	Name            string `json:"name"`
+	Version         string `json:"version,omitempty"`
+	PreviousVersion string `json:"previousVersion,omitempty"`
+	// Kind is added, bumped or removed.
+	Kind string `json:"kind"`
+	File string `json:"file"`
+}
+
 // Scope is the resolved change.
 type Scope struct {
-	Dir       string
-	Repo      string
-	Branch    string
-	Base      string
-	Head      string
+	Dir  string
+	Repo string
+	// Branch is the checked-out branch, or "" for a detached HEAD.
+	Branch string
+	// Base is the commit of the base ref.
+	Base string
+	// Head is the head commit, or "" when the working tree or the index is reviewed.
+	Head string
+	// Staged is set when the index is reviewed.
+	Staged    bool
 	MergeBase string
 	PR        int
 	Files     []ChangedFile
+	// Dependencies are the dependency changes of the changed lockfiles.
+	Dependencies []DependencyChange
+
+	patches map[string]string
+	changed map[string]map[int]bool
 }
 
-// Resolve resolves the change in the git repository at dir. It returns ErrNoChanges when nothing is left to review.
-func Resolve(ctx context.Context, dir string, opts ScopeOptions, provider ci.Provider) (Scope, error) {
-	return Scope{}, errNotImplemented
-}
-
-// ContextSource gives the Nullify context of a change: existing findings on the touched files and changed
-// dependencies. A nil ContextSource means no Nullify context (--no-context).
-type ContextSource interface {
-	Context(ctx context.Context, s Scope) (Context, error)
-}
-
-// Context is the Nullify context of a change.
-type Context struct{}
-
-// NewAPIContextSource returns a ContextSource that reads the Nullify API with httpClient at baseURL, with the
-// organisation query on every request.
-func NewAPIContextSource(httpClient *http.Client, baseURL string, query map[string]string) ContextSource {
-	return nil
+// HeadLabel returns the head for people: the head commit, "staged changes" or "working tree".
+func (s Scope) HeadLabel() string {
+	switch {
+	case s.Head != "":
+		return s.Head
+	case s.Staged:
+		return "staged changes"
+	default:
+		return "working tree"
+	}
 }
 
 // SecretHit is one local secrets scanner hit on an added line. It never holds the secret value.
 type SecretHit struct {
-	RuleID string
-	File   string
-	Line   int
+	RuleID string `json:"ruleId"`
+	File   string `json:"file"`
+	Line   int    `json:"line"`
 }
 
 // Message is the review message and what the local scan found.
 type Message struct {
 	Text         string
 	LocalSecrets []SecretHit
+	// ContextErr is why the Nullify context is missing or incomplete, or nil. The message says so too.
+	ContextErr error
 }
-
-// Build builds the bounded review message. serverMode is set when the server advertises review mode, so the message
-// carries no instruction header.
-func Build(ctx context.Context, s Scope, src ContextSource, serverMode bool) (Message, error) {
-	return Message{}, errNotImplemented
-}
-
-// Collector validates and keeps the findings of one review turn. It also serves the diff tool.
-type Collector struct{}
-
-// NewCollector returns a collector for the change s.
-func NewCollector(s Scope, m Message) *Collector { return &Collector{} }
-
-// Declarations returns the review local tools: diff, review_finding and review_finish.
-func (c *Collector) Declarations() []chat.LocalToolDeclaration { return nil }
-
-// Handles reports whether tool is a review tool.
-func (c *Collector) Handles(tool string) bool { return false }
-
-// Handle runs one review tool call.
-func (c *Collector) Handle(ctx context.Context, call chat.LocalToolCallFrame) chat.LocalToolOutcome {
-	return chat.LocalToolOutcome{}
-}
-
-// Result returns the review result, or ErrReviewIncomplete when review_finish was not called.
-func (c *Collector) Result() (Result, error) { return Result{}, errNotImplemented }
-
-// Result is a finished review.
-type Result struct{}
-
-// Policy decides which findings block.
-type Policy struct {
-	// FailOn is critical, high, medium, low or none.
-	FailOn string
-}
-
-// ExitCode returns 0 when nothing blocks and 1 when a finding blocks.
-func ExitCode(r Result, p Policy) int { return 0 }
-
-// Render writes r in format: text, json, sarif, markdown or github.
-func Render(w io.Writer, format string, r Result) error { return errNotImplemented }

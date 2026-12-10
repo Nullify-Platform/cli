@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCredentialsRoundTrip(t *testing.T) {
@@ -141,4 +143,46 @@ func TestLoadCredentialsKeepsSelfHostedKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadCredentialsDoesNotWriteTheFile(t *testing.T) {
+	tests := []struct {
+		name   string
+		stored Credentials
+	}{
+		{name: "an old api. key", stored: Credentials{"api.acme.nullify.ai": {AccessToken: "old", ExpiresAt: 100}}},
+		{name: "an old and a bare key", stored: Credentials{"api.acme.nullify.ai": {AccessToken: "old", ExpiresAt: 200}, "acme.nullify.ai": {AccessToken: "new", ExpiresAt: 100}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			require.NoError(t, SaveCredentials(tt.stored))
+			path, err := credentialsPath()
+			require.NoError(t, err)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+
+			_, err = LoadCredentials()
+
+			require.NoError(t, err)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after))
+		})
+	}
+}
+
+func TestUpdateCredentialsSavesMovedKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	require.NoError(t, SaveCredentials(Credentials{"api.acme.nullify.ai": {AccessToken: "old", ExpiresAt: 100}}))
+
+	require.NoError(t, updateCredentials(func(c Credentials) Credentials { return c }))
+
+	path, err := credentialsPath()
+	require.NoError(t, err)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var stored Credentials
+	require.NoError(t, json.Unmarshal(data, &stored))
+	require.Equal(t, Credentials{"acme.nullify.ai": {AccessToken: "old", ExpiresAt: 100}}, stored)
 }
