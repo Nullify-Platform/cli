@@ -152,7 +152,7 @@ func TestPromptAndPostHooks(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			home, root := t.TempDir(), t.TempDir()
 			writeSettings(t, filepath.Join(home, ".nullify", "settings.json"), tt.event, "", tt.command, 10)
-			r, err := Load(Config{Home: home, Root: root})
+			r, err := Load(Config{Home: home, Root: root, Trusted: true})
 			require.NoError(t, err)
 
 			got, err := tt.run(r)
@@ -169,7 +169,7 @@ func TestLoadRefusesInvalidHooks(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "settings.json"),
 		[]byte(`{"hooks":{"BeforeEverything":[]}}`), 0o600))
 
-	_, err := Load(Config{Home: home, Root: root})
+	_, err := Load(Config{Home: home, Root: root, Trusted: true})
 
 	require.ErrorIs(t, err, ErrInvalidSettings)
 }
@@ -181,9 +181,10 @@ func TestProjectHooksNeedTrust(t *testing.T) {
 		trustLater   int
 		wantSources  []Source
 		wantOrder    string
+		wantOrderErr error
 		wantPrompted int
 	}{
-		{name: "an untrusted folder loads only the user's hooks", wantSources: []Source{SourceUser}, wantOrder: "user\n"},
+		{name: "an untrusted folder runs no hook of the user or the project", wantOrderErr: fs.ErrNotExist},
 		{name: "a trusted folder loads the project hooks, and a local settings file without git needs approval",
 			trusted: true, wantSources: []Source{SourceUser, SourceProject}, wantOrder: "user\n", wantPrompted: 1},
 		{name: "trust given later loads the project hooks once",
@@ -204,7 +205,7 @@ func TestProjectHooksNeedTrust(t *testing.T) {
 
 			require.ErrorIs(t, err, nil)
 			order, err := os.ReadFile(filepath.Join(root, "order"))
-			require.ErrorIs(t, err, nil)
+			require.ErrorIs(t, err, tt.wantOrderErr)
 			require.Equal(t, tt.wantOrder, string(order))
 			var sources []Source
 			for _, h := range r.Hooks() {

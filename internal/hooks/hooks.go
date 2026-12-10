@@ -95,8 +95,9 @@ type Config struct {
 	ManagedFile string
 	// ManagedOnly runs only the managed hooks: the hooks of the user, project and local settings do not run.
 	ManagedOnly bool
-	// Trusted reads the project and local settings files of Root. Set it only when the user trusts Root, or to list
-	// the hooks for approval. Without it, only the managed hooks and the user's hooks load.
+	// Trusted reads the user's settings file and the project and local settings files of Root. Set it only when the
+	// user trusts Root, or to list the hooks for approval. Without it, only the managed hooks load: every other hook
+	// runs in Root with NULLIFY_PROJECT_DIR set, so even the user's own hook could run a script of the repository.
 	Trusted bool
 }
 
@@ -123,7 +124,7 @@ type settingsFile struct {
 	} `json:"hooks"`
 }
 
-// Load reads the managed hooks and the hooks of the settings files: the user's, and with Trusted the project and
+// Load reads the managed hooks and, with Trusted, the hooks of the settings files: the user's and the project and
 // local settings files of Root. A settings file with an invalid hooks section returns an error that names the file.
 // With ManagedOnly, the settings files are not read.
 func Load(cfg Config) (*Runner, error) {
@@ -138,32 +139,36 @@ func Load(cfg Config) (*Runner, error) {
 			r.hooks = append(r.hooks, h)
 		}
 	}
-	if cfg.ManagedOnly {
+	if cfg.ManagedOnly || !cfg.Trusted {
 		return r, nil
 	}
-
-	user, err := readHooks(filepath.Join(cfg.Home, ".nullify", "settings.json"), SourceUser)
+	user, project, approved, err := r.settingsHooks()
 	if err != nil {
 		return nil, err
 	}
-	for _, h := range user {
-		h.Approved = true
-		r.hooks = append(r.hooks, h)
-	}
-	if !cfg.Trusted {
-		return r, nil
-	}
-	project, approved, err := r.projectHooks()
-	if err != nil {
-		return nil, err
-	}
-	r.hooks, r.project, r.approvals = append(r.hooks, project...), true, approved
+	r.hooks, r.project, r.approvals = append(append(r.hooks, user...), project...), true, approved
 	return r, nil
 }
 
-// TrustProject loads the hooks of the project and local settings files, after the user trusted the project folder.
-// It does nothing when they are loaded already, or with ManagedOnly. When a settings file cannot be read, the project
-// hooks stay off and the next run of hooks reports why in its notices.
+// settingsHooks reads the hooks of the user's settings file and of the project and local settings files.
+func (r *Runner) settingsHooks() (user, project []Hook, approved approvals, err error) {
+	user, err = readHooks(filepath.Join(r.cfg.Home, ".nullify", "settings.json"), SourceUser)
+	if err != nil {
+		return nil, nil, approvals{}, err
+	}
+	for i := range user {
+		user[i].Approved = true
+	}
+	project, approved, err = r.projectHooks()
+	if err != nil {
+		return nil, nil, approvals{}, err
+	}
+	return user, project, approved, nil
+}
+
+// TrustProject loads the hooks of the user's settings file and of the project and local settings files, after the
+// user trusted the project folder. It does nothing when they are loaded already, or with ManagedOnly. When a settings
+// file cannot be read, these hooks stay off and the next run of hooks reports why in its notices.
 func (r *Runner) TrustProject() {
 	r.mu.Lock()
 	if r.project || r.cfg.ManagedOnly {
@@ -173,15 +178,15 @@ func (r *Runner) TrustProject() {
 	r.project = true
 	r.mu.Unlock()
 
-	project, approved, err := r.projectHooks()
+	user, project, approved, err := r.settingsHooks()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err != nil {
-		r.notices = append(r.notices, "The project hooks are off, because they could not be read: "+err.Error())
+		r.notices = append(r.notices, "Your hooks and the project hooks are off, because they could not be read: "+err.Error())
 		return
 	}
-	r.hooks, r.approvals = append(r.hooks, project...), approved
+	r.hooks, r.approvals = append(append(r.hooks, user...), project...), approved
 }
 
 // projectHooks reads the hooks of the project and local settings files. A project hook runs only after the user
