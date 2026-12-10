@@ -1,4 +1,4 @@
-nullify			ca-bundle,debug,github-token,host,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
+nullify			ca-bundle,continue,debug,github-token,host,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
 nullify api				active
 nullify api admin				active
 nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active
@@ -966,7 +966,7 @@ nullify api secrets patch-findings	<findingId>	PATCH /secrets/findings/{findingI
 nullify api secrets patch-sensitivedata-findings	<findingId>	PATCH /secrets/sensitivedata/findings/{findingId}	data,data-file,github-installation-id	active
 nullify auth				active
 nullify auth config				active
-nullify auth login			installation	active
+nullify auth login			installation,no-browser	active
 nullify auth logout				active
 nullify auth status				active
 nullify auth switch			installation	active
@@ -998,7 +998,7 @@ nullify bughunt list-config		GET /dast/bughunt/config	github-installation-id	act
 nullify bughunt list-suite-runs		GET /dast/bughunt/suite-runs	github-installation-id	active
 nullify bughunt patch-allowlist	<findingId>	PATCH /dast/bughunt/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify bughunt update-config		PUT /dast/bughunt/config	data,data-file,github-installation-id	active
-nullify chat	[prompt]		permission-mode,print,resume	active
+nullify chat	[prompt]		continue,permission-mode,print,resume	active
 nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
@@ -1113,6 +1113,7 @@ nullify pentest update-credentials	<credentialId>	PUT /dast/credentials/{credent
 nullify pentest update-login-definition	<credentialId>	PUT /dast/credentials/{credentialId}/login-definition	data,data-file,github-installation-id	active
 nullify pentest update-schedule	<applicationId>	PUT /dast/pentest/applications/{applicationId}/schedule	data,data-file,github-installation-id	active
 nullify repos				active
+nullify review			base,fail-on,head,no-context,paths,staged	active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active
@@ -1125,7 +1126,7 @@ nullify status				active
 nullify threat				active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
 nullify threat get	<id>			active
-nullify threat list				active
+nullify threat list			limit	active
 nullify update				active
 nullify version				active
 nullify whoami				active

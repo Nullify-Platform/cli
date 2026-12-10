@@ -37,6 +37,12 @@ var privateRoutes = map[string]string{
 	"/manager/chat/sessions/{}/local-tool-calls/": "nullify chat: returns the result of a local tool call; PrivateTag in the manager spec",
 }
 
+// unreleasedRoutes are method and path pairs that hand-written code calls only when the server advertises them, and
+// that the vendored spec does not list yet because the server release that adds them is not in it.
+var unreleasedRoutes = map[string]string{
+	"POST /manager/chat/sessions": "nullify chat: starts a new chat; called only when PUT /manager/chat/general returns newChats",
+}
+
 // specRoutes maps each spec path, with its parameters written as {}, to the
 // methods the spec lists for it. Paths that differ only in parameter names
 // share one entry.
@@ -234,6 +240,9 @@ func TestHandWrittenCallsUseRoutesInTheSpec(t *testing.T) {
 		if _, private := privateRoutes[r.Path]; private {
 			continue
 		}
+		if _, unreleased := unreleasedRoutes[r.Method+" "+r.Path]; unreleased {
+			continue
+		}
 		if !spec.has(r.Method, r.Path) {
 			missing = append(missing, strings.TrimSpace(r.Pos+": "+r.Method+" "+r.Path))
 		}
@@ -252,6 +261,11 @@ func TestPrivateRoutesAreStillCalledAndStillPrivate(t *testing.T) {
 	for path := range privateRoutes {
 		require.True(t, called[path], "%s is no longer called; drop it from privateRoutes", path)
 		require.False(t, spec.has("", path), "%s is now in the spec; drop it from privateRoutes", path)
+	}
+	for route := range unreleasedRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		require.True(t, called[path], "%s is no longer called; drop it from unreleasedRoutes", route)
+		require.False(t, spec.has(method, path), "%s is now in the spec; drop it from unreleasedRoutes", route)
 	}
 }
 
