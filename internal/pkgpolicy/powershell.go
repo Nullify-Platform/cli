@@ -1,8 +1,11 @@
 package pkgpolicy
 
 import (
+	"encoding/base64"
+	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 )
 
 // ParsePowerShell returns the packages that a PowerShell command installs by name, as ParseCommand does for a POSIX
@@ -46,6 +49,9 @@ func (s *scan) powerShell(script string, depth int) {
 		}
 		words[0] = psTool(words[0])
 		switch inner, kind := psInnerScript(words); {
+		case kind == unreadableScript:
+			s.pkgs = append(s.pkgs, Package{Name: strings.TrimSpace(script), Problem: problemUnparsed})
+			continue
 		case kind == knownScript && depth < maxScriptDepth:
 			s.powerShell(inner, depth+1)
 			continue
@@ -129,18 +135,35 @@ func psTool(word string) string {
 	return word
 }
 
-// psInnerScript returns the script of pwsh -Command, powershell -Command, cmd /c and Invoke-Expression. Invoke-Expression
-// with no script runs a script made when the command runs.
+// psInnerScript returns the script of pwsh -Command, powershell -Command, cmd /c and Invoke-Expression, and the decoded
+// script of pwsh -EncodedCommand. PowerShell takes any prefix of a parameter name, such as -comm, and - or / before
+// it. Invoke-Expression with no script runs a script made when the command runs. An encoded script that does not
+// decode is unreadableScript.
 func psInnerScript(words []string) (string, scriptKind) {
 	script, found := "", false
 	switch words[0] {
 	case "pwsh", "powershell":
 		for i := 1; i+1 < len(words); i++ {
-			flag := strings.ToLower(words[i])
-			if flag == "-c" || flag == "-command" || flag == "/c" || flag == "/command" {
-				script, found = strings.Join(words[i+1:], " "), true
-				break
+			if !strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "/") {
+				continue
 			}
+			flag := "-" + strings.TrimLeft(strings.ToLower(words[i]), "-/")
+			if flag == "-" {
+				continue
+			}
+			switch {
+			case strings.HasPrefix("-command", flag), strings.HasPrefix("-commandwithargs", flag), flag == "-cwa":
+				script, found = strings.Join(words[i+1:], " "), true
+			case strings.HasPrefix("-encodedcommand", flag), flag == "-ec":
+				decoded, err := psDecode(words[i+1])
+				if err != nil {
+					return strings.Join(words, " "), unreadableScript
+				}
+				script, found = decoded, true
+			default:
+				continue
+			}
+			break
 		}
 	case "cmd":
 		for i := 1; i < len(words); i++ {
@@ -303,3 +326,22 @@ func psStatements(script string) (statements [][]string, readable bool) {
 func psStreamPrefix(word string) bool {
 	return word == "*" || (word != "" && strings.Trim(word, "0123456789") == "")
 }
+
+// psDecode decodes the script of pwsh -EncodedCommand: base64 of UTF-16LE text.
+func psDecode(encoded string) (string, error) {
+	data, err := base64.StdEncoding.DecodeString(strings.Trim(encoded, `'"`))
+	if err != nil {
+		return "", err
+	}
+	if len(data)%2 != 0 {
+		return "", errOddUTF16
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = uint16(data[2*i]) | uint16(data[2*i+1])<<8
+	}
+	return string(utf16.Decode(units)), nil
+}
+
+// errOddUTF16 is returned for an encoded script whose length is not whole UTF-16 code units.
+var errOddUTF16 = errors.New("the encoded script is not UTF-16 text")

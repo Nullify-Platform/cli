@@ -178,6 +178,9 @@ const (
 	noScript scriptKind = iota
 	knownScript
 	dynamicScript
+	// unreadableScript is a script that the command gives in a form that cannot be read, such as pwsh
+	// -EncodedCommand with text that does not decode.
+	unreadableScript
 )
 
 // run reads a script that a command runs. raw is the text of the command, and the name of a package that cannot be
