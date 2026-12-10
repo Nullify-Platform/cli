@@ -59,6 +59,9 @@ type engineImpl struct {
 	edits uint64
 
 	git *gitCheck
+
+	// extra holds the guards of the folders that AddDir added. The file tools treat them as the project folder.
+	extra []guards
 }
 
 // ruleKey names one rule of one source.
@@ -375,7 +378,7 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		if e.guards.hardDenied(p, true) {
 			return Decision{Behavior: Deny, Reason: reasonSystem, Source: SourceNullify}, false
 		}
-		if write && e.guards.isSettingsFile(p) {
+		if write && e.isSettingsFile(p) {
 			return Decision{Behavior: Deny, Reason: reasonSettingsFile, Source: SourceNullify}, false
 		}
 	}
@@ -393,9 +396,9 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		return d, false
 	}
 
-	inside := e.guards.insideRoot(requested) && e.guards.insideRoot(resolved)
+	inside := e.inside(requested) && e.inside(resolved)
 	if write {
-		if e.guards.isProtected(requested) || e.guards.isProtected(resolved) {
+		if e.isProtected(requested) || e.isProtected(resolved) {
 			return Decision{Behavior: Ask, Reason: reasonProtected, Source: SourceNullify}, false
 		}
 		if d, ok := e.matchPathRules(both, []ToolKind{ToolEdit}, Allow, true); ok {

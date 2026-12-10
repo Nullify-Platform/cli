@@ -91,7 +91,7 @@ type guards struct {
 	root        []string // spellings of the trusted root, folded when the file system ignores case
 	hardDeny    []pathPattern
 	hardDenyFS  []pathPattern // file tools only
-	settings    []pathPattern // <root>/.nullify/settings.json, hard-denied to writes
+	settings    []pathPattern // <root>/.nullify/settings.json and settings.local.json, hard-denied to writes
 	protected   []pathPattern
 	sensitive   []string
 	sensitiveOK []string
@@ -111,7 +111,8 @@ func newGuards(root, home, goos string) guards {
 	for _, p := range systemTrees {
 		g.hardDenyFS = append(g.hardDenyFS, fixedPattern(p, "**", true))
 	}
-	g.settings = append(g.settings, fixedPattern(root, ".nullify/settings.json", true))
+	g.settings = append(g.settings, fixedPattern(root, ".nullify/settings.json", true),
+		fixedPattern(root, ".nullify/settings.local.json", true))
 	rootAnchors := anchorSpellings(root, true)
 	for _, p := range protectedAnyDepth {
 		g.protected = append(g.protected, pathPattern{anchors: rootAnchors, pattern: foldString(p, true), anyDepth: true})
@@ -157,7 +158,8 @@ func (g guards) hardDenied(p string, fileTool bool) bool {
 	return fileTool && matchAny(g.hardDenyFS, p)
 }
 
-// isSettingsFile reports whether p is the project's settings file, which no tool may write.
+// isSettingsFile reports whether p is a settings file of the project, which no tool may write. The files can hold
+// hooks, which run commands.
 func (g guards) isSettingsFile(p string) bool {
 	return matchAny(g.settings, foldString(p, true))
 }

@@ -1,0 +1,172 @@
+//go:build !windows
+
+package localtools
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nullify-platform/cli/internal/checkpoint"
+	"github.com/nullify-platform/cli/internal/hooks"
+	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/stretchr/testify/require"
+)
+
+// newPolicy serves the package policy route: evil-pkg is blocked, lodash 4.17.21 is allowed, down-pkg gets HTTP 502
+// and every other package gets 404, as for an organisation with no package firewall. It also puts a fake npm first on
+// PATH, so a command that the guard lets through installs nothing.
+func newPolicy(t *testing.T) *pkgpolicy.Checker {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("name") + "@" + r.URL.Query().Get("version") {
+		case "evil-pkg@1.0.0":
+			_, _ = w.Write([]byte(`{"action":"block","rule":"malware","reason":"Known malware.","requestable":false}`))
+		case "lodash@4.17.21", "nullify-policy-probe@0.0.0":
+			_, _ = w.Write([]byte(`{"action":"allow"}`))
+		case "down-pkg@1.0.0":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\necho fake npm \"$@\"\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return pkgpolicy.NewChecker(pkgpolicy.Config{Explainer: pkgpolicy.HTTPExplainer{Client: srv.Client(), BaseURL: srv.URL}})
+}
+
+const evilDenial = "The organisation's package policy blocks this change, so it did not run.\n" +
+	"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). This rule does not take exception requests.\n" +
+	"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request."
+
+func TestPackagePolicyGuard(t *testing.T) {
+	tests := []struct {
+		name        string
+		fixture     fixture
+		tool        string
+		input       string
+		answer      Answer
+		want        Result
+		wantReasons []string
+		wantFiles   map[string]string
+	}{
+		{name: "blocked install is refused without asking",
+			fixture: fixture{user: map[string][]string{"allow": {"Bash(npm install *)"}}},
+			tool:    "shell", input: `{"command":"npm install evil-pkg@1.0.0"}`,
+			want: deniedResult(evilDenial, "Blocked by your package policy")},
+		{name: "unreachable policy asks even with an allow rule",
+			fixture: fixture{user: map[string][]string{"allow": {"Bash(npm install *)"}}},
+			tool:    "shell", input: `{"command":"npm install down-pkg@1.0.0"}`, answer: Answer{Allow: false},
+			want: deniedResult("The user declined this action.", "Declined"),
+			wantReasons: []string{"Package policy: npm down-pkg 1.0.0: could not check, the package policy could not be read: " +
+				"Nullify answered HTTP 502."}},
+		{name: "manifest write that adds a blocked dependency is refused",
+			fixture: fixture{mode: permissions.ModeAcceptEdits},
+			tool:    "write", input: `{"file_path":"package.json","content":"{\"dependencies\":{\"evil-pkg\":\"1.0.0\"}}"}`,
+			want:      deniedResult(evilDenial, "Blocked by your package policy"),
+			wantFiles: map[string]string{"package.json": ""}},
+		{name: "manifest write with an allowed dependency runs",
+			fixture: fixture{mode: permissions.ModeAcceptEdits},
+			tool:    "write", input: `{"file_path":"package.json","content":"{\"dependencies\":{\"lodash\":\"4.17.21\"}}"}`,
+			want:      okResult("Created package.json (1 line).", "Created package.json (1 line)"),
+			wantFiles: map[string]string{"package.json": `{"dependencies":{"lodash":"4.17.21"}}`}},
+		{name: "organisation without a policy is told once and the call runs",
+			fixture: fixture{user: map[string][]string{"allow": {"Bash(npm install *)"}}},
+			tool:    "shell", input: `{"command":"npm install a-pkg@1.0.0"}`,
+			want: Result{Output: "fake npm install a-pkg@1.0.0\n", Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true,
+				Notices: []string{"No package policy for this organisation, so packages are not checked."}}},
+		{name: "allowed install asks as usual and shows the verdict",
+			tool: "shell", input: `{"command":"npm install lodash@4.17.21"}`, answer: Answer{Allow: true},
+			want:        Result{Output: "fake npm install lodash@4.17.21\n", Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true},
+			wantReasons: []string{"Package policy: npm lodash 4.17.21: allowed by your package policy. This command needs your approval."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, env := newTestExecutor(t, tt.fixture)
+			x.SetGuards(Guards{Packages: newPolicy(t)})
+			asker := &scriptedAsker{answer: tt.answer}
+
+			got := x.Handle(context.Background(), Call{ID: "c1", Name: tt.tool, Input: json.RawMessage(tt.input)}, asker, nil)
+
+			require.Equal(t, tt.want, got)
+			var reasons []string
+			for _, p := range asker.prompts {
+				reasons = append(reasons, p.Decision.Reason)
+			}
+			require.Equal(t, tt.wantReasons, reasons)
+			for p, content := range tt.wantFiles {
+				data, _ := os.ReadFile(env.path(p))
+				require.Equal(t, content, string(data))
+			}
+		})
+	}
+}
+
+func TestHookGuard(t *testing.T) {
+	awsKey := "AKIA" + "Q7RZ4XBN2LMKP3WD"
+	tests := []struct {
+		name  string
+		event hooks.Event
+		hook  string
+		want  Result
+	}{
+		{name: "pre hook blocks", event: hooks.PreToolUse, hook: `echo "no echo here" >&2; exit 2`,
+			want: deniedResult("A hook of the user blocked this action: no echo here", "Blocked by a hook")},
+		{name: "post hook output reaches the model with secrets withheld", event: hooks.PostToolUse,
+			hook: `echo "lint ok key=` + awsKey + `"`,
+			want: Result{Output: "hi\n[Output of the user's hooks:]\nlint ok key=[secret withheld: aws-access-key-id]\n" +
+				"[Nullify withheld 1 secret from this output on the user's computer: aws-access-key-id at output line 3.]",
+				Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true}},
+		{name: "failing hook is a notice", event: hooks.PostToolUse, hook: `exit 7`,
+			want: Result{Output: "hi\n", Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true,
+				Notices: []string{"The PostToolUse hook exit 7 failed with exit code 7: "}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, env := newTestExecutor(t, fixture{user: map[string][]string{"allow": {"Bash(echo hi)"}}})
+			settings := map[string]any{"permissions": map[string]any{"allow": []string{"Bash(echo hi)"}},
+				"hooks": map[string]any{string(tt.event): []any{map[string]any{"matcher": "Bash",
+					"hooks": []any{map[string]any{"type": "command", "command": tt.hook}}}}}}
+			data, err := json.Marshal(settings)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(env.home, ".nullify", "settings.json"), data, 0o600))
+			runner, err := hooks.Load(hooks.Config{Home: env.home, Root: env.root, SessionID: "s1"})
+			require.NoError(t, err)
+			x.SetGuards(Guards{Hooks: runner})
+
+			got := x.Handle(context.Background(), Call{ID: "c1", Name: "shell", Input: json.RawMessage(`{"command":"echo hi"}`)}, nil, nil)
+
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCheckpointGuard(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{mode: permissions.ModeAcceptEdits, files: map[string]string{"main.go": mainGo}})
+	store, err := checkpoint.Open(env.home, "s1")
+	require.NoError(t, err)
+	x.SetGuards(Guards{Checkpoints: store})
+	runSteps(t, x, env, nil, []step{
+		{tool: "read", input: `{"file_path":"main.go"}`, want: okResult(mainGoRead, "Read 3 lines")},
+		{tool: "edit", input: readEdit, want: okResult("Added 1 line, removed 1 line.", "Added 1 line, removed 1 line")},
+		{tool: "write", input: `{"file_path":"new.go","content":"package main\n"}`, want: okResult("Created new.go (1 line).", "Created new.go (1 line)")},
+	})
+
+	list := store.List()
+	require.Equal(t, []string{"new.go: Created new.go (1 line)", "main.go: Added 1 line, removed 1 line"},
+		[]string{list[0].Label, list[1].Label})
+	paths, err := store.Restore(context.Background(), list[len(list)-1].ID, false)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{env.path("main.go"), env.path("new.go")}, paths)
+	require.Equal(t, map[string]string{"main.go": mainGo}, readFiles(t, env, []string{"main.go"}))
+	_, err = os.Stat(env.path("new.go"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}

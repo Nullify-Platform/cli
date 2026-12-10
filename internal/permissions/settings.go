@@ -26,6 +26,8 @@ const lockWait = 30 * time.Second
 type settingsFile struct {
 	Root        string             `json:"root,omitempty"`
 	Permissions *permissionsConfig `json:"permissions,omitempty"`
+	// Hooks is read by package hooks.
+	Hooks json.RawMessage `json:"hooks,omitempty"`
 }
 
 type permissionsConfig struct {

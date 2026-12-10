@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/nullify-platform/cli/internal/checkpoint"
+	"github.com/nullify-platform/cli/internal/hooks"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 )
 
 // Call is one decoded chat.localToolCall frame.
@@ -126,6 +129,9 @@ type Result struct {
 	Outcome Outcome
 	Summary string // one line for the transcript
 	Ran     bool   // the tool ran on the user's computer; false when it was refused or invalid
+	// Notices are messages for the user and not for the model, such as a hook that failed or an organisation with no
+	// package policy.
+	Notices []string
 
 	notStarted bool // the tool was approved but could not start, so it did not run
 }
@@ -137,6 +143,25 @@ type Executor struct {
 
 // NewExecutor returns an executor that decides with engine.
 func NewExecutor(engine *permissions.Engine, env Env) *Executor { return newExecutor(engine, env) }
+
+// Guards are the checks around the tools. A nil field turns its check off.
+type Guards struct {
+	// Packages checks the packages of an install command and the dependencies that a write or edit adds to a
+	// manifest against the organisation's package policy. A blocked package refuses the call; a package that could
+	// not be checked makes the call ask the user.
+	Packages *pkgpolicy.Checker
+	// Hooks runs the PreToolUse and PostToolUse hooks of the user.
+	Hooks *hooks.Runner
+	// Checkpoints saves the content of a file before each write and edit.
+	Checkpoints *checkpoint.Store
+}
+
+// SetGuards sets the checks around the tools. Call it before the first call.
+func (x *Executor) SetGuards(g Guards) {
+	x.impl.mu.Lock()
+	defer x.impl.mu.Unlock()
+	x.impl.guards = g
+}
 
 // BeginTurn starts a new chat turn: it clears the read ledger and the engine's per-turn state.
 func (x *Executor) BeginTurn(requestID string) { x.impl.beginTurn(requestID) }
