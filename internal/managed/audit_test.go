@@ -177,6 +177,51 @@ func TestReadRegistries(t *testing.T) {
 	require.Equal(t, "PIP_INDEX_URL", used[0].Source)
 }
 
+func TestReadRegistriesRedactsCredentials(t *testing.T) {
+	token := "pypi-AgEIcHlwaS5vcmcCJGE4ZjU"
+	tests := []struct {
+		name    string
+		manager string
+		file    string
+		env     map[string]string
+		want    []string
+	}{
+		{name: "user and token in an environment variable", manager: ManagerPip,
+			env:  map[string]string{"PIP_INDEX_URL": "https://__token__:" + token + "@pkgs.example/simple"},
+			want: []string{"https://pkgs.example/simple"}},
+		{name: "user and password in an npmrc", manager: ManagerNPM, file: "registry=https://ci:" + token + "@npm.example/\n",
+			want: []string{"https://npm.example/"}},
+		{name: "token in the query of an extra index", manager: ManagerPip,
+			file: "[global]\nextra-index-url = https://pkgs.example/simple?token=" + token + "&" + token + "\n",
+			want: []string{"https://pkgs.example/simple?token=REDACTED&REDACTED"}},
+		{name: "named uv index with a user and token", manager: ManagerUV,
+			env:  map[string]string{"UV_INDEX": "internal=https://u:" + token + "@uv.example/simple"},
+			want: []string{"https://uv.example/simple"}},
+		{name: "conda channel with a token path", manager: ManagerConda,
+			file: "channels:\n  - https://conda.example/t/" + token + "/main\n",
+			want: []string{"https://conda.example/t/REDACTED/main"}},
+		{name: "conda channel alias with a user and token", manager: ManagerConda,
+			file: "channel_alias: https://u:" + token + "@conda.example\nchannels:\n  - conda-forge\n",
+			want: []string{"https://conda.example/conda-forge"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config")
+			require.NoError(t, os.WriteFile(path, []byte(tt.file), 0o644))
+
+			got, err := ReadRegistries(PackagePaths{Files: []ConfigFile{{Manager: tt.manager, Scope: ScopeUser, Path: path}}},
+				func(k string) string { return tt.env[k] })
+
+			require.ErrorIs(t, err, nil)
+			var urls []string
+			for _, r := range got {
+				urls = append(urls, r.URL)
+			}
+			require.Equal(t, tt.want, urls)
+		})
+	}
+}
+
 func TestEffectiveCondaChannels(t *testing.T) {
 	registries := []Registry{
 		{Manager: ManagerConda, Source: "/etc/conda/.condarc", Scope: ScopeGlobal, URL: "https://pkg.acme.nullify.ai/conda/main"},

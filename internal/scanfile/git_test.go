@@ -2,11 +2,13 @@ package scanfile
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/require"
 )
@@ -66,6 +68,65 @@ func TestScanStagedAndChanges(t *testing.T) {
 			for _, secret := range []string{oldKey, newKey, unstagedKey, untrackedKey} {
 				require.False(t, strings.Contains(text, secret))
 			}
+		})
+	}
+}
+
+// utf16LE returns s as UTF-16 little endian with a byte order mark, as PowerShell writes it.
+func utf16LE(s string) string {
+	b := []byte{0xFF, 0xFE}
+	for _, u := range utf16.Encode([]rune(s)) {
+		b = append(b, byte(u), byte(u>>8))
+	}
+	return string(b)
+}
+
+func TestScanChangesFileKinds(t *testing.T) {
+	oldKey := "AKIA" + "Q7RZ4XBN2LMKP3WD"
+	newKey := "AKIA" + "M4TY3VCX5NBQ6RZK"
+	found := func(n int) string {
+		return fmt.Sprintf("%d %s found in your changes. Remove each secret, or move it to an environment variable or a "+
+			"secret store, then rotate it if it was ever shared.\n", n, plural(n, "secret", "secrets"))
+	}
+
+	tests := []struct {
+		name      string
+		committed map[string]string
+		changed   map[string]string
+		want      string
+	}{
+		{name: "a file name with a space reports only the added line",
+			committed: map[string]string{"my config.yml": "old: " + oldKey + "\n"},
+			changed:   map[string]string{"my config.yml": "old: " + oldKey + "\nnew: " + newKey + "\n"},
+			want:      "my config.yml:2: AWS Access Key ID\n" + found(1)},
+		{name: "a quoted file name with a space reports only the added line",
+			committed: map[string]string{`my "config".yml`: "old: " + oldKey + "\n"},
+			changed:   map[string]string{`my "config".yml`: "old: " + oldKey + "\nnew: " + newKey + "\n"},
+			want:      `my "config".yml:2: AWS Access Key ID` + "\n" + found(1)},
+		{name: "a UTF-16 PowerShell script is decoded and scanned",
+			changed: map[string]string{"deploy.ps1": utf16LE("$key = '" + newKey + "'\r\n")},
+			want:    "deploy.ps1:1: AWS Access Key ID\n" + found(1)},
+		{name: "a binary file is named as not scanned",
+			changed: map[string]string{"image.bin": "\x00\x01" + newKey},
+			want:    "Not scanned: image.bin (binary file)\nNo secrets found in your changes (0 files).\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitRun(t, dir, "init", "-q")
+			for name, content := range tt.committed {
+				writeFile(t, dir, name, content)
+			}
+			gitRun(t, dir, "add", ".")
+			gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "init")
+			for name, content := range tt.changed {
+				writeFile(t, dir, name, content)
+			}
+
+			scan, err := ScanChanges(context.Background(), dir)
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, scan.Text("your changes"))
 		})
 	}
 }

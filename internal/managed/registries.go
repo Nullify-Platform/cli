@@ -204,7 +204,7 @@ func ReadRegistries(p PackagePaths, env func(string) string) ([]Registry, error)
 			if _, u, ok := strings.Cut(v, "="); ok && e.name == "UV_INDEX" {
 				v = u
 			}
-			out = append(out, Registry{Manager: e.manager, Source: e.name, Scope: ScopeEnv, URL: channelURL(e.manager, v), Extra: e.extra})
+			out = append(out, Registry{Manager: e.manager, Source: e.name, Scope: ScopeEnv, URL: redactURL(channelURL(e.manager, v)), Extra: e.extra})
 		}
 	}
 	return out, errors.Join(errs...)
@@ -218,7 +218,7 @@ func parseRegistries(manager, path string, data []byte) []Registry {
 	var out []Registry
 	add := func(value string, extra bool) {
 		for _, u := range urlPattern.FindAllString(value, -1) {
-			out = append(out, Registry{Manager: manager, Source: path, URL: u, Extra: extra})
+			out = append(out, Registry{Manager: manager, Source: path, URL: redactURL(u), Extra: extra})
 		}
 	}
 
@@ -265,14 +265,14 @@ func parseRegistries(manager, path string, data []byte) []Registry {
 		case ManagerConda:
 			switch {
 			case inChannels && strings.HasPrefix(line, "-"):
-				out = append(out, Registry{Manager: manager, Source: path, URL: channelURL(manager, strings.TrimSpace(strings.TrimPrefix(line, "-")))})
+				out = append(out, Registry{Manager: manager, Source: path, URL: redactURL(channelURL(manager, strings.TrimSpace(strings.TrimPrefix(line, "-"))))})
 			case hasValue && name == "channel_alias":
-				alias, inChannels = strings.TrimRight(value, "/"), false
+				alias, inChannels = redactURL(strings.TrimRight(value, "/")), false
 			case hasValue && (name == "default_channels" || name == "channels"):
 				inChannels = value == ""
 				for _, v := range strings.Split(strings.Trim(value, "[]"), ",") {
 					if v = strings.TrimSpace(v); v != "" {
-						out = append(out, Registry{Manager: manager, Source: path, URL: channelURL(manager, v)})
+						out = append(out, Registry{Manager: manager, Source: path, URL: redactURL(channelURL(manager, v))})
 					}
 				}
 			default:
@@ -318,6 +318,48 @@ func channelURL(manager, channel string) string {
 		return channel
 	}
 	return defaultRegistries[ManagerConda] + "/" + channel
+}
+
+// redacted replaces a credential in a registry URL.
+const redacted = "REDACTED"
+
+// redactURL removes the credentials from a registry URL, so that a report never shows or sends them: the user and
+// password before the host, every query value, and the token of a conda "/t/<token>/" path.
+func redactURL(raw string) string {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return raw
+	}
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	if at := strings.LastIndexByte(rest[:end], '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+
+	query := ""
+	if q := strings.IndexByte(rest, '?'); q >= 0 {
+		rest, query = rest[:q], rest[q+1:]
+	}
+	segments := strings.Split(rest, "/")
+	for i := 1; i+1 < len(segments); i++ {
+		if segments[i] == "t" && segments[i+1] != "" {
+			segments[i+1] = redacted
+		}
+	}
+	rest = strings.Join(segments, "/")
+	if query == "" {
+		return scheme + "://" + rest
+	}
+	params := strings.Split(query, "&")
+	for i, param := range params {
+		params[i] = redacted
+		if name, _, ok := strings.Cut(param, "="); ok {
+			params[i] = name + "=" + redacted
+		}
+	}
+	return scheme + "://" + rest + "?" + strings.Join(params, "&")
 }
 
 // RegistryHost returns the host of a registry URL, without a port.

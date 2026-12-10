@@ -161,8 +161,8 @@ type Paths struct {
 	Plists []string
 }
 
-// DefaultPaths returns the paths of goos, see docs/managed-settings.md section 1. On Windows the folder is under
-// %ProgramFiles%.
+// DefaultPaths returns the paths of goos, see docs/managed-settings.md section 1. On Windows the folder is under the
+// Program Files folder that the system gives, not %ProgramFiles%, which a user can change.
 func DefaultPaths(goos string) (Paths, error) {
 	switch goos {
 	case "darwin":
@@ -180,9 +180,9 @@ func DefaultPaths(goos string) (Paths, error) {
 			},
 		}, nil
 	case "windows":
-		root := os.Getenv("ProgramFiles")
-		if root == "" {
-			root = `C:\Program Files`
+		root, _, err := windowsFolders()
+		if err != nil {
+			return Paths{}, err
 		}
 		dir := filepath.Join(root, "Nullify")
 		return Paths{File: filepath.Join(dir, "managed-settings.json"), Fragments: filepath.Join(dir, "managed-settings.d")}, nil
