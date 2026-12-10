@@ -1,38 +1,106 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
 	"strings"
+	"time"
 
-	"github.com/google/go-github/v85/github"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/selfupdate"
 	"github.com/spf13/cobra"
 )
 
 const (
-	releaseRepoOwner = "Nullify-Platform"
-	releaseRepoName  = "cli"
 	releasesURL      = "https://github.com/Nullify-Platform/cli/releases"
 	installScriptURL = "https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.sh"
+
+	updateLockWait   = 2 * time.Minute
+	backgroundBudget = 10 * time.Minute
+)
+
+var (
+	updateCheckOnly  bool
+	updateBackground bool
 )
 
 var updateCmd = &cobra.Command{
 	Use:   "update",
-	Short: "Check for CLI updates",
-	Long: "Check GitHub for the latest Nullify CLI release and print the commands " +
-		"that install it. The command does not change the installed binary.",
+	Short: "Update the CLI to the latest release",
+	Long: "Install the latest Nullify CLI release from GitHub in place of this binary, " +
+		"after checking it against the release's checksums. With --check, only report " +
+		"whether a newer release exists and how to install it.\n\n" +
+		"The CLI also updates itself in the background. Set " + selfupdate.DisableEnv +
+		"=1 to turn that off.",
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ghClient := github.NewClient(nil)
-		release, _, err := ghClient.Repositories.GetLatestRelease(
-			cmd.Context(), releaseRepoOwner, releaseRepoName)
-		if err != nil {
-			return fmt.Errorf("checking for updates: %w", err)
+		if updateBackground {
+			runBackgroundUpdate(cmd.Context())
+			return nil
 		}
-		return writeUpdateAdvice(cmd.OutOrStdout(), logger.Version,
-			release.GetTagName(), runtime.GOOS, runtime.GOARCH)
+		return runUpdate(cmd.Context(), cmd.OutOrStdout())
 	},
+}
+
+func runUpdate(ctx context.Context, w io.Writer) error {
+	source := selfupdate.GitHub()
+	tag, err := source.LatestTag(ctx)
+	if err != nil {
+		return fmt.Errorf("checking for updates: %w", err)
+	}
+	if updateCheckOnly || !upgradeApplies(logger.Version, tag) || !isReleaseBuild() {
+		return writeUpdateAdvice(w, logger.Version, tag, runtime.GOOS, runtime.GOARCH)
+	}
+
+	store, err := selfupdate.DefaultStore()
+	if err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, updateLockWait)
+	defer cancel()
+	lock, err := store.Lock(lockCtx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	exe, err := selfupdate.Executable()
+	if err != nil {
+		return fmt.Errorf("find the nullify binary: %w", err)
+	}
+	latest := strings.TrimPrefix(tag, "v")
+	fmt.Fprintf(w, "Updating Nullify CLI from %s to %s...\n", logger.Version, latest)
+	if err := source.Install(ctx, tag, runtime.GOOS, runtime.GOARCH, exe); err != nil {
+		if errors.Is(err, selfupdate.ErrNotWritable) || errors.Is(err, selfupdate.ErrNoBuild) {
+			fmt.Fprintln(w)
+			writeUpgradeSteps(w, tag, runtime.GOOS, runtime.GOARCH)
+		}
+		return fmt.Errorf("updating to %s: %w", latest, err)
+	}
+	fmt.Fprintf(w, "Updated %s to %s.\n", exe, latest)
+	return nil
+}
+
+// upgradeApplies reports whether latestTag is a newer release than current.
+// A development build has no release to compare.
+func upgradeApplies(current, latestTag string) bool {
+	running, ok := parseSemver(current)
+	if !ok {
+		return false
+	}
+	latest, ok := parseSemver(latestTag)
+	return ok && compareSemver(running, latest) < 0
+}
+
+// isReleaseBuild reports whether the binary came from a release archive.
+// Release builds carry a version and a commit. A `go install` build has a
+// version and no commit: Go, not this command, manages its updates.
+func isReleaseBuild() bool {
+	_, ok := parseSemver(logger.Version)
+	return ok && buildCommit != "unknown"
 }
 
 // writeUpdateAdvice compares the running version with the latest release tag
@@ -106,5 +174,8 @@ func writeWindowsUpgradeSteps(w io.Writer, tag, installer string) {
 }
 
 func init() {
+	updateCmd.Flags().BoolVar(&updateCheckOnly, "check", false, "Only report whether a newer release exists and how to install it")
+	updateCmd.Flags().BoolVar(&updateBackground, "background", false, "Run the automatic background update")
+	_ = updateCmd.Flags().MarkHidden("background")
 	rootCmd.AddCommand(updateCmd)
 }

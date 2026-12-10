@@ -91,7 +91,11 @@ The installer verifies SHA-256 checksums automatically and refuses an archive wi
 
 ### Upgrade
 
-`nullify update` checks for a newer release and prints the installer command pinned to it (on Windows, the steps for the zip). It does not change the installed binary itself.
+The CLI updates itself, like Claude Code. At most every 6 hours, a command starts a background process that asks GitHub for the latest release. When it is newer, the process downloads the archive for your platform, checks it against the release's `checksums.txt`, checks that the new binary runs and reports the new version, and then puts it in place of the running binary. The next command in a terminal prints one line that says what changed, or why the update could not finish. If the CLI cannot write to the directory that holds the binary, it prints the installer steps instead.
+
+`nullify update` installs the latest release now. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
+
+Automatic updates are off when `CI` is set, for `go install` and development builds, and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically.
 
 ## Quick Start
 
@@ -298,7 +302,7 @@ nullify auth switch
 | `nullify mcp serve` | Start the MCP server for AI coding tools |
 | `nullify completion` | Generate shell completions (bash, zsh, fish, powershell) |
 | `nullify api` | Direct API access, one command per API route (see [Command stability](#command-stability)) |
-| `nullify update` | Check for a newer release and print how to install it |
+| `nullify update` | Install the latest release now (`--check` only reports it) |
 | `nullify version` | Show the version, commit, build date, Go version, and platform |
 
 ## Findings

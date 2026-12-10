@@ -59,6 +59,7 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	}
 	cmd.Root().SetContext(ctx)
 	cmd.SetContext(ctx)
+	autoUpdate(cmd)
 
 	bundle := caBundle
 	if bundle == "" {
