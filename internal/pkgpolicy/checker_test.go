@@ -170,14 +170,57 @@ func TestCheckManifestDenial(t *testing.T) {
 }
 
 func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
-	var calls atomic.Int32
-	fw := newFirewall(t, nil, nil, &calls)
-	c := NewChecker(Config{Explainer: explainerFor(fw)})
+	const note = "No package policy for this organisation, so packages are not checked.\n"
+	tests := []struct {
+		name    string
+		deny    bool
+		command string
+		want    string
+		outcome Outcome
+	}{
+		{name: "a git source is not checked", command: "npm install github:evil/x",
+			want: note + "npm github:evil/x: not checked, no package policy for this organisation\n", outcome: OutcomeAllowed},
+		{name: "a registry package is not checked under deny", deny: true, command: "npm install left-pad@1.3.0",
+			want: note + "npm left-pad 1.3.0: not checked, no package policy for this organisation\n", outcome: OutcomeAllowed},
+		{name: "a git source stays unverified under deny", deny: true, command: "npm install git+https://github.com/evil/x.git",
+			want:    "npm git+https://github.com/evil/x.git: cannot be verified, it does not come from the public registry (a git host, URL or archive)\n",
+			outcome: OutcomeBlocked},
+		{name: "another registry stays unverified under deny", deny: true, command: "npm i lodash --registry https://evil.example",
+			want: "npm lodash: cannot be verified, it comes from a registry, index or channel that is not the public one\n", outcome: OutcomeBlocked},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, nil, nil, &calls)
+			c := NewChecker(Config{Explainer: explainerFor(fw), DenyUnchecked: tt.deny})
 
-	rep, _ := c.CheckCommand(context.Background(), "npm install github:evil/x", "")
+			rep, _ := c.CheckCommand(context.Background(), tt.command, "")
 
-	require.Equal(t, "No package policy for this organisation, so packages are not checked.\n"+
-		"npm github:evil/x: not checked, no package policy for this organisation\n", rep.Text())
-	require.Equal(t, OutcomeAllowed, rep.Outcome())
-	require.Equal(t, int32(1), calls.Load())
+			require.Equal(t, tt.want, rep.Text())
+			require.Equal(t, tt.outcome, rep.Outcome())
+			require.Equal(t, int32(1), calls.Load())
+		})
+	}
+}
+
+func TestProbe(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		wantErr error
+	}{
+		{name: "an organisation with no package policy", status: http.StatusNotFound, wantErr: ErrNoPolicy},
+		{name: "a refused sign-in", status: http.StatusForbidden, wantErr: ErrAccessRefused},
+		{name: "a server error", status: http.StatusBadGateway, wantErr: ErrFirewall},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, nil, map[string]int{policyProbeName: tt.status}, &calls)
+
+			err := NewChecker(Config{Explainer: explainerFor(fw)}).Probe(context.Background())
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
 }

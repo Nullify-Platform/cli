@@ -17,6 +17,7 @@ import (
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/output"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 )
 
 const (
@@ -253,7 +254,12 @@ func checkPackageFirewall(ctx context.Context, d DoctorDeps) DoctorCheck {
 	if d.PackageFirewall == nil {
 		return notChecked(name)
 	}
-	if err := d.PackageFirewall(ctx); err != nil {
+	switch err := d.PackageFirewall(ctx); {
+	case errors.Is(err, pkgpolicy.ErrNoPolicy):
+		return DoctorCheck{Name: name, OK: true, Detail: "Your organisation has no package policy, or this Nullify server has no package firewall, so packages are not checked."}
+	case errors.Is(err, pkgpolicy.ErrAccessRefused):
+		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Nullify refused access to the package policy: %s. Run nullify auth login and choose the right organisation.", chat.SafeLine(err.Error()))}
+	case err != nil:
 		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Cannot reach the package firewall: %s. Check your network and proxy.", chat.SafeLine(err.Error()))}
 	}
 	return DoctorCheck{Name: name, OK: true, Detail: "The package firewall answers."}

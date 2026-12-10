@@ -305,7 +305,10 @@ func (c *Checker) Slash(ctx context.Context, args string) (string, error) {
 
 // markNoPolicy turns the packages that could not be checked into "no policy" when the organisation has no package
 // policy, because then there is nothing to check them against. When no package of the check reached the policy route,
-// it asks the route once to learn whether a policy exists.
+// it asks the route once to learn whether a policy exists. When the organisation refuses packages that cannot be
+// checked (denyUnchecked), only a package that the command names from the public registry becomes "no policy": a
+// package from a git host, URL, archive, local path or another registry, and a command or manifest that could not be
+// read, stay as they are, because no policy can vouch for them and the server may only lack the policy route.
 func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 	unchecked, asked := false, false
 	for _, v := range verdicts {
@@ -324,7 +327,11 @@ func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 		return
 	}
 	for i, v := range verdicts {
-		if (v.Status == StatusUnchecked || v.Status == StatusUnverified) && (v.Package.Ecosystem == "" || v.Package.Ecosystem.Covered()) {
+		covered := v.Package.Ecosystem == "" || v.Package.Ecosystem.Covered()
+		if c.denyUnchecked {
+			covered = v.Package.Problem == "" && v.Package.Ecosystem.Covered()
+		}
+		if (v.Status == StatusUnchecked || v.Status == StatusUnverified) && covered {
 			verdicts[i].Status, verdicts[i].Problem = StatusNoPolicy, ""
 		}
 	}
@@ -346,12 +353,10 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 }
 
 // Probe asks the policy route about a package that does not exist, to learn whether the package firewall answers.
-// It returns nil when the route answers, also for an organisation with no package policy, and an error that wraps
-// ErrFirewall otherwise.
+// It returns nil when the route answers with a decision, ErrNoPolicy when the organisation has no package policy or
+// the server has no policy route, and an error that wraps ErrFirewall otherwise (and ErrAccessRefused for HTTP 401 or
+// 403).
 func (c *Checker) Probe(ctx context.Context) error {
 	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")
-	if errors.Is(err, ErrNoPolicy) {
-		return nil
-	}
 	return err
 }
