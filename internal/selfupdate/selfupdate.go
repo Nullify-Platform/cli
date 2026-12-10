@@ -126,12 +126,9 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 		return err
 	}
 
-	target, err := os.Lstat(exe)
+	target, err := InspectExecutable(exe)
 	if err != nil {
 		return fmt.Errorf("inspect executable: %w", err)
-	}
-	if !target.Mode().IsRegular() {
-		return fmt.Errorf("%w: executable is not a regular file", ErrBadRelease)
 	}
 
 	sums, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt", maxChecksumsBytes)
@@ -166,6 +163,23 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 		return err
 	}
 	return replaceExecutable(ctx, exe, target, binary, strings.TrimPrefix(tag, "v"))
+}
+
+// InspectExecutable captures the identity of a regular replacement target.
+func InspectExecutable(exe string) (os.FileInfo, error) {
+	info, err := os.Lstat(exe)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: executable is not a regular file", ErrBadRelease)
+	}
+	// On Windows, SameFile lazily reads the file ID from the path.
+	// Capture it now so a later comparison cannot read both IDs after a swap.
+	if !os.SameFile(info, info) {
+		return nil, fmt.Errorf("%w: cannot identify the executable", ErrBadRelease)
+	}
+	return info, nil
 }
 
 func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -313,7 +327,7 @@ func replaceExecutable(ctx context.Context, exe string, target os.FileInfo, bina
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	current, err := os.Lstat(exe)
+	current, err := InspectExecutable(exe)
 	if err != nil {
 		return fmt.Errorf("recheck executable: %w", err)
 	}

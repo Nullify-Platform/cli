@@ -101,6 +101,8 @@ It then puts the new binary in place of the running one. The next command in a t
 
 `nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
 
+On Windows, the updater keeps the previous executable beside the new one as `nullify.exe.old-<n>`. If replacement fails, it tries to restore that backup. If restoration also fails, the error gives the backup path so you can rename it to `nullify.exe` after closing running CLI processes.
+
 Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The updater needs HTTPS access to `api.github.com`, GitHub release assets and `tuf-repo-cdn.sigstore.dev`. Sigstore caches its trusted root in `~/.sigstore/root`. To check a release by hand, set `tag` to its exact tag and verify the signed payload:
 
 ```sh

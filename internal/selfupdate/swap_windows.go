@@ -30,7 +30,7 @@ func swapExecutable(newPath, exe string) error {
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.Type().IsRegular() {
+		if name == filepath.Base(old) || !entry.Type().IsRegular() {
 			continue
 		}
 		if name == base+".old" {

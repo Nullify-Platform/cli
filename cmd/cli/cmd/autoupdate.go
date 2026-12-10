@@ -185,6 +185,14 @@ func runBackgroundUpdate(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	exe, exeErr := selfupdate.Executable()
+	var original os.FileInfo
+	if exeErr == nil {
+		if selfupdate.Managed(exe, logger.Version, os.Args[0]) {
+			return
+		}
+		original, exeErr = selfupdate.InspectExecutable(exe)
+	}
 	lockCtx, cancelLock := context.WithTimeout(ctx, backgroundLockWait)
 	defer cancelLock()
 	lock, err := store.Lock(lockCtx)
@@ -193,11 +201,13 @@ func runBackgroundUpdate(ctx context.Context) {
 	}
 	defer func() { _ = lock.Unlock() }()
 
-	exe, err := selfupdate.Executable()
-	if err == nil && selfupdate.Managed(exe, logger.Version, os.Args[0]) {
-		return
+	if original != nil {
+		current, err := selfupdate.InspectExecutable(exe)
+		if err != nil || !os.SameFile(original, current) {
+			return
+		}
 	}
-	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, err, logger.Version, runtime.GOOS, runtime.GOARCH)
+	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, exeErr, logger.Version, runtime.GOOS, runtime.GOARCH)
 
 	state, err := store.Load()
 	if err != nil {

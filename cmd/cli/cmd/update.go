@@ -62,7 +62,7 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("find the nullify binary: %w", err)
 	}
-	original, err := os.Lstat(exe)
+	original, err := selfupdate.InspectExecutable(exe)
 	if err != nil {
 		return fmt.Errorf("inspect the nullify binary: %w", err)
 	}
@@ -79,7 +79,7 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	}
 	defer func() { _ = lock.Unlock() }()
 
-	current, err := os.Lstat(exe)
+	current, err := selfupdate.InspectExecutable(exe)
 	if err != nil {
 		return fmt.Errorf("inspect the nullify binary: %w", err)
 	}
