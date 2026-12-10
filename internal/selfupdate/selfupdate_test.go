@@ -63,7 +63,7 @@ func releaseServer(t *testing.T, latest string, assets map[string][]byte) Source
 		_, _ = w.Write([]byte(latest))
 	})
 	for name, body := range assets {
-		mux.HandleFunc("/download/v1.3.0/"+name, func(w http.ResponseWriter, _ *http.Request) {
+		mux.HandleFunc("/download/{tag}/"+name, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(body)
 		})
 	}
@@ -76,8 +76,8 @@ func releaseServer(t *testing.T, latest string, assets map[string][]byte) Source
 // check is in TestSigstoreVerify.
 type fixtureSigner struct{}
 
-func (fixtureSigner) Verify(_, bundleJSON []byte) error {
-	if string(bundleJSON) != "signed" {
+func (fixtureSigner) Verify(_ context.Context, artifact, bundleJSON []byte) error {
+	if !bytes.HasPrefix(artifact, []byte("v1.3.0\n")) || string(bundleJSON) != "signed" {
 		return ErrSignature
 	}
 	return nil
@@ -116,6 +116,15 @@ func TestInstall(t *testing.T) {
 				"nullify_windows_amd64.zip":   windowsArchive,
 			},
 			wantAfter: goodBinary,
+		},
+		{
+			name: "signature copied from another release", tag: "v1.4.0", goos: "linux", goarch: "amd64",
+			assets: map[string][]byte{
+				"checksums.txt.sigstore.json": []byte("signed"),
+				"checksums.txt":               []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n"),
+				"nullify_linux_amd64.tar.gz":  linuxArchive,
+			},
+			wantErr: ErrSignature, wantAfter: oldBinary,
 		},
 		{
 			name: "archive that does not match its checksum", tag: "v1.3.0", goos: "linux", goarch: "amd64",
@@ -218,7 +227,9 @@ func TestLatestTag(t *testing.T) {
 		wantErr error
 	}{
 		{name: "release", body: `{"tag_name":"v1.3.0"}`, want: "v1.3.0"},
-		{name: "release candidate", body: `{"tag_name":"v1.3.0-rc.1"}`, want: "v1.3.0-rc.1"},
+		{name: "marked prerelease", body: `{"tag_name":"v1.3.0","prerelease":true}`, wantErr: ErrBadRelease},
+		{name: "draft", body: `{"tag_name":"v1.3.0","draft":true}`, wantErr: ErrBadRelease},
+		{name: "release candidate", body: `{"tag_name":"v1.3.0-rc.1"}`, wantErr: ErrBadRelease},
 		{name: "tag that is not a release", body: `{"tag_name":"nightly"}`, wantErr: ErrBadRelease},
 		{name: "tag that would change the download path", body: `{"tag_name":"v1.3.0/../x"}`, wantErr: ErrBadRelease},
 	}

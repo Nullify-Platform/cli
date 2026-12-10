@@ -2,6 +2,7 @@ package selfupdate
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -16,9 +17,9 @@ import (
 // Verifier checks that a release's checksums.txt was signed by whoever may
 // publish releases.
 type Verifier interface {
-	// Verify checks bundleJSON, the signature bundle of checksums, and
+	// Verify checks bundleJSON, the signature bundle of the artifact, and
 	// returns an error that wraps ErrSignature when it is not valid.
-	Verify(checksums, bundleJSON []byte) error
+	Verify(ctx context.Context, artifact, bundleJSON []byte) error
 }
 
 // Sigstore verifies a keyless Sigstore bundle, as `cosign sign-blob --bundle`
@@ -27,7 +28,7 @@ type Verifier interface {
 type Sigstore struct {
 	Issuer      string
 	SAN         string
-	TrustedRoot func() (root.TrustedMaterial, error)
+	TrustedRoot func(context.Context) (root.TrustedMaterial, error)
 }
 
 // releaseSigner is the GitHub Actions release workflow of this repository on
@@ -40,32 +41,16 @@ func releaseSigner() Sigstore {
 	}
 }
 
-// trustedRootTimeout bounds each download of the Sigstore trusted root, so
-// a stalled network cannot keep an update, and its lock, waiting.
-const trustedRootTimeout = 30 * time.Second
-
-// fetchTrustedRoot gets the Sigstore trusted root through TUF from
-// tuf-repo-cdn.sigstore.dev, and caches it in ~/.sigstore/root.
-func fetchTrustedRoot() (root.TrustedMaterial, error) {
-	opts := tuf.DefaultOptions()
-	tufFetcher, ok := opts.Fetcher.(*fetcher.DefaultFetcher)
-	if !ok {
-		return nil, fmt.Errorf("the TUF fetcher is a %T, not a *fetcher.DefaultFetcher", opts.Fetcher)
-	}
-	tufFetcher.SetHTTPClient(&http.Client{Timeout: trustedRootTimeout})
-	return root.FetchTrustedRootWithOptions(opts)
-}
-
 // Verify checks the bundle against the Sigstore trusted root: the
 // certificate chain, its certificate transparency timestamp, the
 // transparency log entry, the identity and the signature over checksums.
-func (s Sigstore) Verify(checksums, bundleJSON []byte) error {
+func (s Sigstore) Verify(ctx context.Context, artifact, bundleJSON []byte) error {
 	var b bundle.Bundle
 	if err := b.UnmarshalJSON(bundleJSON); err != nil {
 		return fmt.Errorf("%w: read the signature bundle: %v", ErrSignature, err)
 	}
 
-	trusted, err := s.TrustedRoot()
+	trusted, err := s.TrustedRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("load the Sigstore trusted root: %w", err)
 	}
@@ -82,9 +67,32 @@ func (s Sigstore) Verify(checksums, bundleJSON []byte) error {
 		return fmt.Errorf("set up signature verification: %w", err)
 	}
 
-	policy := verify.NewPolicy(verify.WithArtifact(bytes.NewReader(checksums)), verify.WithCertificateIdentity(identity))
+	policy := verify.NewPolicy(verify.WithArtifact(bytes.NewReader(artifact)), verify.WithCertificateIdentity(identity))
 	if _, err := verifier.Verify(&b, policy); err != nil {
 		return fmt.Errorf("%w: %v", ErrSignature, err)
 	}
 	return nil
+}
+
+func fetchTrustedRoot(ctx context.Context) (root.TrustedMaterial, error) {
+	const trustedRootTimeout = 30 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, trustedRootTimeout)
+	defer cancel()
+	opts := tuf.DefaultOptions()
+	tufFetcher, ok := opts.Fetcher.(*fetcher.DefaultFetcher)
+	if !ok {
+		return nil, fmt.Errorf("unexpected TUF fetcher type %T", opts.Fetcher)
+	}
+	client := &http.Client{Timeout: trustedRootTimeout}
+	tufFetcher.SetHTTPClient(rootHTTPClient(func(req *http.Request) (*http.Response, error) {
+		return client.Do(req.WithContext(ctx))
+	}))
+	tufFetcher.SetRetry(0, 1)
+	return root.FetchTrustedRootWithOptions(opts)
+}
+
+type rootHTTPClient func(*http.Request) (*http.Response, error)
+
+func (c rootHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	return c(req)
 }

@@ -59,18 +59,22 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	}
 	cmd.Root().SetContext(ctx)
 	cmd.SetContext(ctx)
-	autoUpdate(cmd)
 
-	bundle := caBundle
-	if bundle == "" {
-		bundle = os.Getenv("NULLIFY_CA_BUNDLE")
-	}
+	bundle := configuredCABundle()
 	if bundle != "" {
 		if err := client.TrustCABundle(bundle); err != nil {
 			return withExitCode(1, err)
 		}
 	}
+	autoUpdate(cmd)
 	return nil
+}
+
+func configuredCABundle() string {
+	if caBundle != "" {
+		return caBundle
+	}
+	return os.Getenv("NULLIFY_CA_BUNDLE")
 }
 
 func Execute() error {

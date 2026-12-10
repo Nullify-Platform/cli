@@ -27,6 +27,7 @@ func TestAutoUpdateApplies(t *testing.T) {
 		{name: "no terminal, as in a script, build agent or editor MCP server", command: "mcp", releaseBuild: true, interactive: false, want: false},
 		{name: "development build", command: "findings", releaseBuild: false, interactive: true, want: false},
 		{name: "turned off", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{selfupdate.DisableEnv: "1"}, want: false},
+		{name: "empty opt-out variable", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{selfupdate.DisableEnv: ""}, want: false},
 		{name: "CI", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{"CI": "true"}, want: false},
 		{name: "update itself", command: "update", releaseBuild: true, interactive: true, want: false},
 		{name: "version", command: "version", releaseBuild: true, interactive: true, want: false},
@@ -35,8 +36,11 @@ func TestAutoUpdateApplies(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			getenv := func(key string) string { return tt.env[key] }
-			require.Equal(t, tt.want, autoUpdateApplies(tt.command, tt.releaseBuild, tt.interactive, getenv))
+			lookupEnv := func(key string) (string, bool) {
+				value, ok := tt.env[key]
+				return value, ok
+			}
+			require.Equal(t, tt.want, autoUpdateApplies(tt.command, tt.releaseBuild, tt.interactive, lookupEnv))
 		})
 	}
 }
