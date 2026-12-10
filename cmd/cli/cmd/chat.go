@@ -149,8 +149,8 @@ type openedChat struct {
 }
 
 // chooseChat returns the chat to open. --resume opens that chat. --continue opens the last chat used in folder, or
-// else the user's most recent chat, or else a new chat. Without either flag, the session starts a new chat when the
-// server can, and otherwise uses the general chat.
+// else a new chat: a chat of another folder holds another project's context, so it is never continued here. Without
+// either flag, the session starts a new chat when the server can, and otherwise uses the general chat.
 func chooseChat(ctx context.Context, rest *chat.REST, general chat.General, recent *chat.RecentChats, folder string, opts chatOptions) (openedChat, error) {
 	switch {
 	case opts.resume != "" && opts.continueChat:
@@ -168,15 +168,8 @@ func chooseChat(ctx context.Context, rest *chat.REST, general chat.General, rece
 		if len(ids) > 0 {
 			return openedChat{id: ids[0], resumed: true}, nil
 		}
-		sessions, _, err := rest.ListSessions(ctx, 1, "")
-		if err != nil {
-			return openedChat{}, chatExitError(err)
-		}
-		if len(sessions) > 0 && chat.CheckChatID(sessions[0].ID) == nil {
-			return openedChat{id: sessions[0].ID, resumed: true, note: "No earlier chat in this folder, so Nullify continues your most recent chat."}, nil
-		}
 		chosen, err := newChat(ctx, rest, general)
-		chosen.note = strings.TrimSpace("You have no earlier chat, so Nullify starts a new one. " + chosen.note)
+		chosen.note = strings.TrimSpace("No earlier chat in this folder, so Nullify starts a new one. " + chosen.note)
 		return chosen, err
 	default:
 		return newChat(ctx, rest, general)
