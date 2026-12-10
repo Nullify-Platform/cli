@@ -139,7 +139,7 @@ type AuditConfig struct {
 	// what is wrong. ok is false outside a git repository.
 	GitHooks func(ctx context.Context, names []string) (states map[string]string, ok bool, err error)
 	// HostedMCP returns the URL of the hosted Nullify MCP server, or "" and a note that says why the agents use the
-	// local server ('nullify mcp serve') instead. nil: the audit does not check the MCP server.
+	// local server ('nullify mcp serve') instead, and names the answer of the hosted server. nil: the audit does not check the MCP server.
 	HostedMCP func(ctx context.Context) (url, note string)
 }
 
@@ -186,8 +186,7 @@ func auditHostedMCP(ctx context.Context, cfg AuditConfig) Check {
 	if url != "" {
 		return Check{Name: "Nullify MCP server", Status: StatusOK, Detail: "The hosted Nullify MCP server answers at " + url + "."}
 	}
-	return Check{Name: "Nullify MCP server", Status: StatusWarning,
-		Detail: "The agents use the local server 'nullify mcp serve', because the hosted server is not available: " + note}
+	return Check{Name: "Nullify MCP server", Status: StatusWarning, Detail: note}
 }
 
 func plural(n int, one, many string) string {

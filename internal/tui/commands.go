@@ -68,7 +68,7 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "export", usage: "/export [file]", description: "Save this chat as a Markdown file", run: runExport},
 		{name: "copy", description: "Copy the last reply to the clipboard", run: runCopy},
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
-		{name: "ide", usage: "/ide [port]", description: "Connect to your editor", run: runIDE},
+		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", run: runIDE},
 		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
 		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
 		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", run: runReconnect},

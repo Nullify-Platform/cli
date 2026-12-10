@@ -1,6 +1,7 @@
 package localtools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -95,7 +96,7 @@ func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCa
 	data := tf.encode(after)
 	base := tf.hash
 	return preparedCall{
-		change:  &fileChange{path: t.resolved, before: []byte(tf.text), after: data},
+		change:  &fileChange{path: t.resolved, before: []byte(tf.text), after: bytes.TrimPrefix(data, utf8BOM), mode: &tf.mode, base: &base, bom: tf.bom},
 		preview: Preview{Kind: PreviewWrite, Title: title, Subject: x.changeSubject(t.requested, t.resolved), Diff: diff, Label: label},
 		run: func(context.Context, func(string)) Result {
 			return x.commitWrite(t.resolved, data, &tf.mode, &base, changeSummary(diff))
@@ -144,4 +145,26 @@ func (x *executorImpl) commitWrite(path string, data []byte, mode *fs.FileMode, 
 	x.wroteCheckpoint(checkpoint, data)
 	x.ledger[path] = readRecord{hash: sha256.Sum256(data), complete: true}
 	return okResult(summary+".", summary)
+}
+
+// commitEdited writes content, which the user accepted in the editor in place of the proposed change c. It writes
+// through commitWrite, so the checkpoint and the check that the file did not change since the proposal apply. When
+// the content differs from the proposal, the model must read the file again before it edits it.
+func (x *executorImpl) commitEdited(c fileChange, content string) Result {
+	display := x.displayPath(c.path)
+	data := []byte(content)
+	if c.bom {
+		data = append(append([]byte{}, utf8BOM...), data...)
+	}
+	if c.before == nil {
+		if _, err := os.Lstat(c.path); err == nil {
+			return errorResult(fmt.Errorf("local_write: %w", ErrFileChanged))
+		}
+	}
+	r := x.commitWrite(c.path, data, c.mode, c.base, "Wrote "+display+" as accepted in the editor ("+plural(countLines(content), "line", "lines")+")")
+	if r.Outcome == OutcomeOK && content != string(c.after) {
+		delete(x.ledger, c.path)
+		r.Output += " The user changed the proposed content in the editor before accepting it. Read the file before you change it again."
+	}
+	return r
 }

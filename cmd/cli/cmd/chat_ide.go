@@ -1,0 +1,300 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/nullify-platform/cli/internal/ide"
+	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/scanfile"
+	"github.com/nullify-platform/cli/internal/tui"
+)
+
+// maxDiffBytes is the largest file content that the editor shows in a diff (docs/ide-protocol.md §3.5).
+const maxDiffBytes = 2 << 20
+
+var (
+	errNoEditor       = errors.New("no editor with the Nullify extension is open")
+	errNoEditorHere   = errors.New("no open editor can connect from this folder")
+	errManyEditors    = errors.New("more than one editor can connect from this folder")
+	errEditorNotFound = errors.New("no editor uses that port")
+)
+
+// ideBridge is the tui.IDEBridge over the editor extension connection in internal/ide.
+type ideBridge struct {
+	cwd string
+
+	mu      sync.Mutex
+	conn    *ide.Conn
+	label   string
+	changed chan struct{} // closed and replaced at each change of the selection or the connection
+}
+
+func newIDEBridge(cwd string) *ideBridge {
+	return &ideBridge{cwd: cwd, changed: make(chan struct{})}
+}
+
+// Connect connects to the one editor that can connect from the working folder, or to the editor on port target.
+func (b *ideBridge) Connect(ctx context.Context, target string) (string, error) {
+	lock, err := b.pick(target)
+	if err != nil {
+		return "", err
+	}
+	conn, err := ide.Connect(ctx, lock)
+	if err != nil {
+		return "", fmt.Errorf("connect to %s on port %d: %w", lock.IDEName, lock.Port, err)
+	}
+
+	b.mu.Lock()
+	old := b.conn
+	b.conn, b.label = conn, ""
+	b.signal()
+	b.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	go b.watch(conn)
+
+	info := conn.Info()
+	return fmt.Sprintf("Connected to %s %s (Nullify extension %s) on port %d.", info.IDEName, info.IDEVersion, info.ExtensionVersion, lock.Port), nil
+}
+
+// pick returns the lock file to connect to, or an error that says why there is none.
+func (b *ideBridge) pick(target string) (ide.Lock, error) {
+	candidates, err := ide.Inspect(b.cwd)
+	if err != nil {
+		return ide.Lock{}, err
+	}
+	if len(candidates) == 0 {
+		return ide.Lock{}, fmt.Errorf("%w; open this folder in VS Code or Cursor with the Nullify extension", errNoEditor)
+	}
+
+	var usable []ide.Lock
+	var skipped []string
+	for _, c := range candidates {
+		port := lockFilePort(c)
+		if target != "" && port != target {
+			continue
+		}
+		if c.Err != nil {
+			skipped = append(skipped, fmt.Sprintf("port %s: %v", port, c.Err))
+			continue
+		}
+		usable = append(usable, c.Lock)
+	}
+
+	switch {
+	case len(usable) == 1:
+		return usable[0], nil
+	case len(usable) > 1:
+		return ide.Lock{}, fmt.Errorf("%w; run /ide list, then /ide <port>", errManyEditors)
+	case target != "" && len(skipped) == 0:
+		return ide.Lock{}, fmt.Errorf("%w (%s); run /ide list", errEditorNotFound, target)
+	}
+	return ide.Lock{}, fmt.Errorf("%w (%s)", errNoEditorHere, strings.Join(skipped, "; "))
+}
+
+// lockFilePort returns the port in the name of the lock file of c.
+func lockFilePort(c ide.Candidate) string {
+	if c.Err == nil {
+		return strconv.Itoa(c.Lock.Port)
+	}
+	return strings.TrimSuffix(filepath.Base(c.Path), ".lock")
+}
+
+// List returns one line for each editor lock file: the port, the editor and whether it can connect from here.
+func (b *ideBridge) List() (string, error) {
+	candidates, err := ide.Inspect(b.cwd)
+	if err != nil {
+		return "", err
+	}
+	if len(candidates) == 0 {
+		return "No editor with the Nullify extension is open.", nil
+	}
+	lines := []string{"Editors:"}
+	for _, c := range candidates {
+		if c.Err != nil {
+			lines = append(lines, fmt.Sprintf("  port %s: cannot connect: %v", lockFilePort(c), c.Err))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("  port %d: %s %s, workspace %s", c.Lock.Port, c.Lock.IDEName, c.Lock.IDEVersion,
+			strings.Join(c.Lock.WorkspaceFolders, ", ")))
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// watch keeps the selection label of conn up to date until the connection ends.
+func (b *ideBridge) watch(conn *ide.Conn) {
+	for c := range conn.Selections() {
+		b.mu.Lock()
+		if b.conn == conn {
+			b.label = selectionLabel(c)
+			b.signal()
+		}
+		b.mu.Unlock()
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn == conn {
+		b.conn, b.label = nil, ""
+		b.signal()
+	}
+}
+
+// signal wakes WaitChange. The caller holds b.mu.
+func (b *ideBridge) signal() {
+	close(b.changed)
+	b.changed = make(chan struct{})
+}
+
+// selectionLabel returns the status line label of a selection, such as "db.js:6-10 selected".
+func selectionLabel(c ide.Context) string {
+	if c.Selection == nil {
+		return ""
+	}
+	start, end := c.Selection.Range.Start.Line+1, c.Selection.Range.End.Line+1
+	name := filepath.Base(c.Selection.Path)
+	if start == end {
+		return fmt.Sprintf("%s:%d selected", name, start)
+	}
+	return fmt.Sprintf("%s:%d-%d selected", name, start, end)
+}
+
+// Close closes the connection to the editor.
+func (b *ideBridge) Close() error {
+	b.mu.Lock()
+	conn := b.conn
+	b.conn, b.label = nil, ""
+	b.signal()
+	b.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return conn.Close()
+}
+
+// Connected reports whether an editor is connected.
+func (b *ideBridge) Connected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.conn != nil
+}
+
+func (b *ideBridge) current() (*ide.Conn, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn == nil {
+		return nil, ide.ErrClosed
+	}
+	return b.conn, nil
+}
+
+// Context returns the active file and the selection of the editor. It withholds the selection text when the file
+// is a sensitive file or when the local secrets scan finds a secret in the text.
+func (b *ideBridge) Context(ctx context.Context) (tui.IDEContext, error) {
+	conn, err := b.current()
+	if err != nil {
+		return tui.IDEContext{}, err
+	}
+	c, err := conn.Context(ctx)
+	if err != nil {
+		return tui.IDEContext{}, err
+	}
+	return editorContext(c), nil
+}
+
+// editorContext returns the editor context to send with a prompt.
+func editorContext(c ide.Context) tui.IDEContext {
+	var out tui.IDEContext
+	if c.ActiveFile != nil {
+		out.ActiveFile = c.ActiveFile.Path
+	}
+	if c.Selection == nil {
+		return out
+	}
+	sel := c.Selection
+	out.SelectionPath, out.Truncated = sel.Path, sel.Truncated
+	out.StartLine, out.EndLine = sel.Range.Start.Line+1, sel.Range.End.Line+1
+	switch matches := scanfile.Find(sel.Text); {
+	case permissions.IsSensitive(sel.Path, ""):
+		out.Withheld = "the file may hold secrets"
+	case len(matches) > 0:
+		out.Withheld = "it may hold a secret (" + matches[0].RuleID + ")"
+	default:
+		out.Selection = sel.Text
+	}
+	return out
+}
+
+// Diagnostics returns the problems that the editor shows for paths.
+func (b *ideBridge) Diagnostics(ctx context.Context, paths []string) ([]tui.IDEDiagnostic, error) {
+	conn, err := b.current()
+	if err != nil {
+		return nil, err
+	}
+	report, err := conn.Diagnostics(ctx, paths)
+	if err != nil {
+		return nil, err
+	}
+	var out []tui.IDEDiagnostic
+	for _, f := range report.Files {
+		for _, d := range f.Diagnostics {
+			out = append(out, tui.IDEDiagnostic{Path: f.Path, Line: d.Range.Start.Line + 1, Severity: string(d.Severity),
+				Message: d.Message, Source: d.Source})
+		}
+	}
+	return out, nil
+}
+
+// CanOpenDiff reports whether the editor can show a diff of a file of size bytes.
+func (b *ideBridge) CanOpenDiff(size int) bool {
+	conn, err := b.current()
+	return err == nil && conn.Info().Capabilities.OpenDiff && size <= maxDiffBytes
+}
+
+// OpenDiff shows the proposed change in the editor and waits for the choice of the user. A diff that the user closes
+// without a choice counts as a rejection.
+func (b *ideBridge) OpenDiff(ctx context.Context, path string, original *string, proposed, title string) (bool, string, error) {
+	conn, err := b.current()
+	if err != nil {
+		return false, "", err
+	}
+	res, err := conn.OpenDiff(ctx, ide.DiffRequest{Path: path, OriginalContent: original, ProposedContent: proposed, Title: title})
+	switch {
+	case errors.Is(err, ide.ErrDiffClosed):
+		return false, "", nil
+	case err != nil:
+		return false, "", err
+	}
+	return res.Outcome == ide.DiffAccepted, res.Content, nil
+}
+
+// Selection returns the status line label of the editor selection.
+func (b *ideBridge) Selection() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.label
+}
+
+// WaitChange waits until the selection or the connection changes. It returns ide.ErrClosed at once when no editor
+// is connected.
+func (b *ideBridge) WaitChange(ctx context.Context) error {
+	b.mu.Lock()
+	changed, connected := b.changed, b.conn != nil
+	b.mu.Unlock()
+	if !connected {
+		return ide.ErrClosed
+	}
+	select {
+	case <-changed:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

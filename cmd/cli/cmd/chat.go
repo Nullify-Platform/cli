@@ -49,6 +49,7 @@ type chatOptions struct {
 	resume         string
 	continueChat   bool
 	permissionMode string
+	ide            bool
 }
 
 var chatFlags chatOptions
@@ -96,6 +97,7 @@ func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
 	fs.StringVar(&opts.resume, "resume", "", "Continue the chat with this id")
 	fs.BoolVarP(&opts.continueChat, "continue", "c", false, "Continue the last chat in this folder")
 	fs.StringVar(&opts.permissionMode, "permission-mode", "", "Permission mode for local tools: default, acceptEdits or plan (default: defaultMode in your settings, else default)")
+	fs.BoolVar(&opts.ide, "ide", false, "Connect to your editor (VS Code or Cursor with the Nullify extension) when the chat starts")
 }
 
 // runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise. A CI job counts
@@ -108,6 +110,9 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	interactive := rootOpensChat(chatTerminal(), os.Getenv("CI"))
 	if !interactive && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue") || cmd.Flags().Changed("permission-mode")) {
 		return usageError("the chat needs a terminal; use 'nullify -p \"<prompt>\"' with --resume, --continue or --permission-mode in scripts")
+	}
+	if !interactive && cmd.Flags().Changed("ide") {
+		return usageError("--ide needs the interactive chat in a terminal")
 	}
 	if !interactive {
 		return cmd.Help()
@@ -515,6 +520,8 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		Usage:           wiring.usage,
 		Notices:         wiring.notices,
 		Info:            wiring.info,
+		IDE:             newIDEBridge(cwd),
+		ConnectIDE:      opts.ide,
 	}
 	if local.executor != nil {
 		tuiOpts.Local.Runner = local.executor
@@ -557,6 +564,9 @@ func (printAsker) Ask(context.Context, localtools.Prompt) (localtools.Answer, er
 }
 
 func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
+	if opts.ide {
+		return usageError("--ide needs the interactive chat; it does not work with --print")
+	}
 	mode, err := chatMode(opts.permissionMode)
 	if err != nil {
 		return err

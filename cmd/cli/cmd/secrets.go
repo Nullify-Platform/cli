@@ -28,14 +28,8 @@ func init() {
 	addScanFileHook()
 }
 
-// Hook contracts of 'nullify secrets scan-file --hook'.
-const (
-	scanHookCodex  = "codex"
-	scanHookCursor = "cursor"
-)
-
 // scanFileHooks are the values of 'nullify secrets scan-file --hook'.
-var scanFileHooks = []string{hookClaudeCode, scanHookCodex, scanHookCursor}
+var scanFileHooks = []string{hookClaudeCode, hookCodex, hookCursor}
 
 // errHookInput is the error of a hook call that the scan cannot read.
 var errHookInput = errors.New("the hook call cannot be read")
@@ -81,7 +75,7 @@ the agent: it exits 0 and shows a warning.`
 // stands for a whole file. update marks a file that a patch changed rather than added.
 type hookFile struct {
 	path   string
-	edit   claudeHookInput
+	edit   hookInput
 	update bool
 }
 
@@ -131,7 +125,7 @@ func secretsHookWarning(cmd *cobra.Command, hook string, err error) error {
 		return nil
 	}
 	text := "Nullify could not scan for secrets: " + strings.ReplaceAll(err.Error(), "\n", "; ")
-	if hook == scanHookCursor {
+	if hook == hookCursor {
 		fmt.Fprintln(cmd.ErrOrStderr(), text)
 		return nil
 	}
@@ -141,13 +135,13 @@ func secretsHookWarning(cmd *cobra.Command, hook string, err error) error {
 // hookFiles returns the files that the hook call in data wrote.
 func hookFiles(hook string, data []byte) ([]hookFile, error) {
 	switch hook {
-	case scanHookCodex:
+	case hookCodex:
 		return codexHookFiles(data)
-	case scanHookCursor:
+	case hookCursor:
 		return cursorHookFiles(data)
 	}
 
-	var in claudeHookInput
+	var in hookInput
 	if err := json.Unmarshal(data, &in); err != nil {
 		return nil, fmt.Errorf("%w: %w", errHookInput, err)
 	}
@@ -262,7 +256,7 @@ func cursorHookFiles(data []byte) ([]hookFile, error) {
 	if len(in.WorkspaceRoots) > 0 {
 		root = in.WorkspaceRoots[0]
 	}
-	var edit claudeHookInput
+	var edit hookInput
 	edit.ToolInput.FilePath = in.FilePath
 	edit.ToolInput.Edits = in.Edits
 	return []hookFile{{path: hookPath(root, in.FilePath), edit: edit}}, nil
@@ -270,7 +264,7 @@ func cursorHookFiles(data []byte) ([]hookFile, error) {
 
 // hookSecrets returns the secrets in content that the tool call in wrote. For an edit these are the secrets on the
 // lines of the new text. When the new text cannot be found in the file, every secret in the file counts.
-func hookSecrets(in claudeHookInput, content []byte) []scanfile.NormalizedFinding {
+func hookSecrets(in hookInput, content []byte) []scanfile.NormalizedFinding {
 	all := scanfile.ScanContent(content, in.ToolInput.FilePath, "")
 
 	var added []string

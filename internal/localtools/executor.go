@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,11 +22,29 @@ type preparedCall struct {
 	change *fileChange
 }
 
-// fileChange is the content of a file before and after a change. before is nil for a new file.
+// fileChange is the content of a file before and after a change. before is nil for a new file. mode and base are
+// the permission bits and the hash of the file that the change replaces, and bom is set when the file starts with a
+// UTF-8 byte order mark; before and after have no mark.
 type fileChange struct {
 	path   string
 	before []byte
 	after  []byte
+	mode   *fs.FileMode
+	base   *[32]byte
+	bom    bool
+}
+
+// prompt returns the approval prompt of a prepared call.
+func (p preparedCall) prompt(d permissions.Decision) Prompt {
+	prompt := Prompt{Preview: p.preview, Decision: d}
+	if p.change != nil {
+		prompt.Change = &Change{Path: p.change.path, Proposed: string(p.change.after)}
+		if p.change.before != nil {
+			original := string(p.change.before)
+			prompt.Change.Original = &original
+		}
+	}
+	return prompt
 }
 
 // tool validates one kind of call. request resolves the paths without reading any file, so the engine can deny a
@@ -140,9 +159,10 @@ func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, p
 		return r
 	}
 
+	var edited *string
 	if d.Behavior == permissions.Ask {
 		var r Result
-		grant, r, ok = x.askUser(ctx, call, req, d, p, asker)
+		grant, edited, r, ok = x.askUser(ctx, call, req, d, p, asker)
 		if !ok {
 			return r
 		}
@@ -153,7 +173,12 @@ func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, p
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}
-	r := p.run(ctx, progress)
+	var r Result
+	if edited != nil && p.change != nil {
+		r = x.commitEdited(*p.change, *edited)
+	} else {
+		r = p.run(ctx, progress)
+	}
 	r.Ran = !r.notStarted
 	r.notStarted = false
 	if r.Ran {
@@ -191,11 +216,12 @@ func (x *executorImpl) unprepared(name string, req permissions.Request, err erro
 	}
 }
 
-// askUser shows the approval panel. The panel closes approvalMargin before the server stops waiting.
+// askUser shows the approval panel. The panel closes approvalMargin before the server stops waiting. edited is the
+// content of a write or edit that the user accepted in the editor, or nil.
 func (x *executorImpl) askUser(ctx context.Context, call Call, req permissions.Request, d permissions.Decision,
-	p preparedCall, asker Asker) (*permissions.Grant, Result, bool) {
+	p preparedCall, asker Asker) (grant *permissions.Grant, edited *string, r Result, ok bool) {
 	if asker == nil {
-		return nil, deniedResult("This action needs the user's approval, and approval is not possible here.",
+		return nil, nil, deniedResult("This action needs the user's approval, and approval is not possible here.",
 			"Needs approval"), false
 	}
 	askCtx := ctx
@@ -204,26 +230,26 @@ func (x *executorImpl) askUser(ctx context.Context, call Call, req permissions.R
 		askCtx, cancel = context.WithDeadline(ctx, deadline.Add(-approvalMargin))
 		defer cancel()
 	}
-	ans, err := asker.Ask(askCtx, Prompt{Preview: p.preview, Decision: d})
+	ans, err := asker.Ask(askCtx, p.prompt(d))
 	switch {
 	case ctx.Err() != nil:
-		return nil, deniedResult("Interrupted by the user.", "Interrupted"), false
+		return nil, nil, deniedResult("Interrupted by the user.", "Interrupted"), false
 	case askCtx.Err() != nil:
-		return nil, deniedResult("The approval timed out.", "Approval timed out"), false
+		return nil, nil, deniedResult("The approval timed out.", "Approval timed out"), false
 	case err != nil:
-		return nil, deniedResult("The approval could not be shown: "+err.Error(), "Approval failed"), false
+		return nil, nil, deniedResult("The approval could not be shown: "+err.Error(), "Approval failed"), false
 	case !ans.Allow:
 		out := "The user declined this action."
 		if fb := strings.TrimSpace(ans.Feedback); fb != "" {
 			out += "\nUser's instructions: " + fb
 		}
-		return nil, deniedResult(out, "Declined"), false
+		return nil, nil, deniedResult(out, "Declined"), false
 	}
-	grant, err := x.engine.Approve(call.ID, req, d, ans.Suggestion)
+	grant, err = x.engine.Approve(call.ID, req, d, ans.Suggestion)
 	if err != nil {
-		return nil, deniedResult("Permission denied: "+err.Error(), "Denied"), false
+		return nil, nil, deniedResult("Permission denied: "+err.Error(), "Denied"), false
 	}
-	return grant, Result{}, true
+	return grant, ans.Content, Result{}, true
 }
 
 func denialText(d permissions.Decision) string {

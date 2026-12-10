@@ -22,7 +22,7 @@
 │ /export [file]               Save this chat as a Markdown file                         │
 │ /copy                        Copy the last reply to the clipboard                      │
 │ /doctor                      Check the CLI setup                                       │
-│ /ide [port]                  Connect to your editor                                    │
+│ /ide [port|list|off]         Connect to your editor, list the editors, or disconnect   │
 │                                                                                        │
 │ ↑ ↓ to scroll (1-22 of 31) · tab to switch · esc to close                              │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯

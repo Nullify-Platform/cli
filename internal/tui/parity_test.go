@@ -53,7 +53,7 @@ func update(m tea.Model, msgs ...tea.Msg) (tea.Model, string) {
 			case nil:
 			case sessionEventMsg, tickMsg, sendDoneMsg:
 			case promptHookMsg, stopHookMsg, externalDoneMsg, textDoneMsg, diffMsg, rewoundMsg, btwMsg, doctorMsg,
-				historySavedMsg, postureMsg, customStatusMsg, userCommandMsg, localDoneMsg:
+				historySavedMsg, postureMsg, customStatusMsg, userCommandMsg, localDoneMsg, ideConnectedMsg, ideDiffMsg:
 				msgs = append(msgs, out)
 			default:
 				printed = append(printed, fmt.Sprint(out))
@@ -562,13 +562,6 @@ func TestChecklistShowsTheSubtasksOfTheReply(t *testing.T) {
 	}
 }
 
-// stubIDE is an editor bridge that connects.
-type stubIDE struct{ IDEBridge }
-
-func (stubIDE) Connect(context.Context, string) (string, error) {
-	return "Connected to Visual Studio Code.", nil
-}
-
 func TestInformationCommands(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -595,9 +588,9 @@ func TestInformationCommands(t *testing.T) {
 		{name: "/ide without a bridge", opts: chatOnly, input: "/ide", want: "No editor bridge."},
 		{name: "/ide with a bridge", opts: func(t *testing.T) Options {
 			o := chatOnly(t)
-			o.IDE = stubIDE{}
+			o.IDE = &fakeIDE{}
 			return o
-		}, input: "/ide", want: "Connected to Visual Studio Code."},
+		}, input: "/ide", want: "Connected to Visual Studio Code 1.107.0"},
 		{name: "/doctor prints a table", opts: func(t *testing.T) Options {
 			o := chatOnly(t)
 			o.Doctor = func(context.Context) []DoctorCheck {

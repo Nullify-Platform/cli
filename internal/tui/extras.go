@@ -570,19 +570,6 @@ func (m model) doctorDone(msg doctorMsg) (tea.Model, tea.Cmd) {
 	return m, m.println(strings.Join(lines, "\n"))
 }
 
-func runIDE(m model, args string) (model, tea.Cmd) {
-	if m.opts.IDE == nil {
-		return m, m.println("No editor bridge. This build of the CLI cannot connect to an editor yet.")
-	}
-	ide := m.opts.IDE
-	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
-		defer cancel()
-		text, err := ide.Connect(ctx, args)
-		return textDoneMsg{label: "The editor did not connect", text: text, err: err}
-	})
-}
-
 func runReconnect(m model, _ string) (model, tea.Cmd) {
 	if m.conn != connDisconnected {
 		m.setHint("The chat is not disconnected.")

@@ -250,9 +250,10 @@ func TestAuditHostedMCP(t *testing.T) {
 	}{
 		{name: "the hosted server answers", url: "https://api.nullify.ai/mcp",
 			want: Check{Name: "Nullify MCP server", Status: StatusOK, Detail: "The hosted Nullify MCP server answers at https://api.nullify.ai/mcp."}},
-		{name: "the local server is a warning, not drift", note: "https://api.nullify.ai/mcp answered HTTP 404",
+		{name: "the local server is a warning, not drift",
+			note: "Nullify checked the hosted MCP server at https://api.nullify.ai/mcp: HTTP 404. The MCP server is the local server, 'nullify mcp serve'.",
 			want: Check{Name: "Nullify MCP server", Status: StatusWarning,
-				Detail: "The agents use the local server 'nullify mcp serve', because the hosted server is not available: https://api.nullify.ai/mcp answered HTTP 404"}},
+				Detail: "Nullify checked the hosted MCP server at https://api.nullify.ai/mcp: HTTP 404. The MCP server is the local server, 'nullify mcp serve'."}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

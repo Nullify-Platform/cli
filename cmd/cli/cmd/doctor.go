@@ -93,6 +93,7 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		GatewayHost:  gatewayHost,
 		LookPath:     exec.LookPath,
 		GitHooks:     gitHookStates,
+		HostedMCP:    hostedMCP,
 	}
 	report := managed.Audit(ctx, cfg)
 
@@ -190,11 +191,11 @@ func integrationInstalled(home string) func(target string) bool {
 	}
 }
 
-// deviceReportSupported is false until the API client has the route of the device report.
+// deviceReportSupported is false until Nullify has the route of the device report.
 const deviceReportSupported = false
 
-// errDeviceReportRoute is returned until the API client has the route of the device report.
-var errDeviceReportRoute = errors.New("this version of the CLI cannot send it yet, because its API client has no route for device reports")
+// errDeviceReportRoute is returned until Nullify has the route of the device report.
+var errDeviceReportRoute = errors.New("this version of Nullify cannot receive device reports yet")
 
 // apiDeviceReporter sends device reports with POST /pkgfirewall/devices/checks.
 type apiDeviceReporter struct{}

@@ -86,28 +86,46 @@ type DoctorCheck struct {
 	Detail string
 }
 
-// IDEBridge is the connection to a Nullify editor extension, see docs/ide-protocol.md.
+// IDEBridge is the connection to a Nullify editor extension, see docs/ide-protocol.md. It is safe for concurrent use.
 type IDEBridge interface {
 	// Connect finds the editor and connects to it. target is empty or the port that the user gave to /ide. It returns
-	// a line that names the editor.
+	// a line that names the editor, or an error that says why no editor matches.
 	Connect(ctx context.Context, target string) (string, error)
-	// Close closes the connection.
+	// List returns a text that lists the editors and why each one can or cannot connect.
+	List() (string, error)
+	// Close closes the connection. It does nothing when there is none.
 	Close() error
-	// Context returns the active file and the selection of the editor.
+	// Connected reports whether an editor is connected.
+	Connected() bool
+	// Context returns the active file and the selection of the editor. A selection that may hold a secret is withheld.
 	Context(ctx context.Context) (IDEContext, error)
 	// Diagnostics returns the problems that the editor shows for paths, or for all open files when paths is empty.
 	Diagnostics(ctx context.Context, paths []string) ([]IDEDiagnostic, error)
-	// OpenDiff shows a proposed change of path in the editor and waits until the user accepts or rejects it. It
-	// returns whether the user accepted it and the final content.
-	OpenDiff(ctx context.Context, path, original, proposed, title string) (accepted bool, content string, err error)
+	// CanOpenDiff reports whether the connected editor can show the proposed change of a file of size bytes.
+	CanOpenDiff(size int) bool
+	// OpenDiff shows a proposed change of path in the editor and waits until the user accepts or rejects it. original
+	// is nil for a new file. It returns whether the user accepted it and the final content. When ctx ends first, the
+	// editor closes the diff.
+	OpenDiff(ctx context.Context, path string, original *string, proposed, title string) (accepted bool, content string, err error)
+	// Selection returns a short label of the editor selection for the status line, such as "db.js:6-10 selected", or
+	// "".
+	Selection() string
+	// WaitChange waits until the selection changes. It returns an error when the connection ends or ctx ends.
+	WaitChange(ctx context.Context) error
 }
 
 // IDEContext is the active file and the selection of the editor.
 type IDEContext struct {
 	ActiveFile string
-	Selection  string
+	// SelectionPath and Selection are the file and the text of the selection. Selection is "" when Withheld is set.
+	SelectionPath string
+	Selection     string
 	// StartLine and EndLine are the lines of the selection, counted from 1. They are 0 when nothing is selected.
 	StartLine, EndLine int
+	// Truncated is set when the editor cut the selection.
+	Truncated bool
+	// Withheld says why the selection text is not sent, or is "".
+	Withheld string
 }
 
 // IDEDiagnostic is one problem that the editor shows.

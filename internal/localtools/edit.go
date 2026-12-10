@@ -1,6 +1,7 @@
 package localtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,7 +72,7 @@ func (t *editTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCal
 	data := tf.encode(after)
 	base := tf.hash
 	return preparedCall{
-		change:  &fileChange{path: t.resolved, before: []byte(tf.text), after: data},
+		change:  &fileChange{path: t.resolved, before: []byte(tf.text), after: bytes.TrimPrefix(data, utf8BOM), mode: &tf.mode, base: &base, bom: tf.bom},
 		preview: Preview{Kind: PreviewEdit, Title: "Edit file", Subject: x.changeSubject(t.requested, t.resolved), Diff: diff, Label: "Update(" + display + ")"},
 		run: func(context.Context, func(string)) Result {
 			return x.commitWrite(t.resolved, data, &tf.mode, &base, changeSummary(diff))

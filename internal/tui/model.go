@@ -57,12 +57,13 @@ const (
 )
 
 type model struct {
-	opts   Options
-	log    *logger.Logger
-	rt     *backgroundWork
-	render *transcript.Renderer
-	theme  transcript.Theme
-	now    func() time.Time
+	ideWatch int // the number of the current editor selection watch
+	opts     Options
+	log      *logger.Logger
+	rt       *backgroundWork
+	render   *transcript.Renderer
+	theme    transcript.Theme
+	now      func() time.Time
 
 	session ChatSession
 	chatID  string
@@ -244,6 +245,8 @@ type (
 		requestID string
 		chatID    string
 		err       error
+		// notice says why the editor context was not sent, or is "".
+		notice string
 	}
 	actionDoneMsg struct {
 		label string
@@ -358,8 +361,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionClosedMsg:
 		return m, nil
 	case sendDoneMsg:
+		var notice tea.Cmd
+		if msg.notice != "" {
+			notice = m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: msg.notice}, m.width))
+		}
 		if msg.err == nil {
-			return m, m.recordChat(msg.chatID)
+			return m, tea.Batch(notice, m.recordChat(msg.chatID))
 		}
 		return m.reduce(transcript.SendFailed{RequestID: msg.requestID, Err: msg.err})
 	case actionDoneMsg:
@@ -377,7 +384,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case askMsg:
-		m.localPanel = newLocalApproval(msg.prompt, msg.reply)
+		m.localPanel = newLocalApproval(msg.prompt, msg.reply, m.opts.IDE)
 		m.lastKey, m.typingHeld = m.now(), false
 		if m.running != nil {
 			m.previews[m.running.call.CallID] = msg.prompt.Preview
@@ -385,9 +392,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case closeAskMsg:
 		if m.localPanel != nil && m.localPanel.reply == msg.reply {
+			if m.localPanel.cancelReview != nil {
+				m.localPanel.cancelReview()
+			}
 			m.localPanel = nil
 		}
 		return m, nil
+	case ideConnectedMsg:
+		return m.ideConnected(msg)
+	case ideChangedMsg:
+		return m.ideChanged(msg)
+	case ideDiffMsg:
+		return m.ideDiffDone(msg)
 	case userCommandMsg:
 		return m.userCommandDone(msg)
 	case tickMsg:
@@ -465,6 +481,11 @@ func (m model) start() (tea.Model, tea.Cmd) {
 	}
 	m.prefs.notices = nil
 	cmds = append(cmds, m.refreshStatus())
+	if m.opts.ConnectIDE {
+		var connect tea.Cmd
+		m, connect = runIDE(m, "")
+		cmds = append(cmds, connect)
+	}
 	if strings.TrimSpace(m.opts.Prompt) != "" {
 		next, cmd := m.submit(m.opts.Prompt)
 		return next, tea.Sequence(tea.Batch(cmds...), cmd)
@@ -699,14 +720,16 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 	next, cmd := m.reduce(transcript.Sent{RequestID: message.RequestID, Text: display, Body: message.Text, Declared: declared, At: m.now()})
 	nm := next.(model)
 	nm.progress = ""
-	session := nm.session
+	session, ide := nm.session, nm.opts.IDE
 	send := func() tea.Msg {
 		if runner != nil {
 			runner.BeginTurn(message.RequestID)
 		}
+		block, notice := editorContext(ide)
+		message.Text += block
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		return sendDoneMsg{requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message)}
+		return sendDoneMsg{requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message), notice: notice}
 	}
 	return nm, tea.Batch(cmd, send, nm.startTicking())
 }

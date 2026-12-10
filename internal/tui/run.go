@@ -139,6 +139,8 @@ type Options struct {
 	Usage func(ctx context.Context, chatID string, since time.Time) (string, error)
 	// IDE is the editor bridge, for /ide. Nil means no editor bridge.
 	IDE IDEBridge
+	// ConnectIDE connects to the editor when the chat starts, as /ide does.
+	ConnectIDE bool
 	// Input and Output are the terminal. Nil means the process's standard input and output.
 	Input  io.Reader
 	Output io.Writer

@@ -297,6 +297,11 @@ func (m model) statusView() string {
 		if m.localOn {
 			parts = append(parts, modeName(m.mode()))
 		}
+		if m.opts.IDE != nil {
+			if selected := m.opts.IDE.Selection(); selected != "" {
+				parts = append(parts, selected)
+			}
+		}
 		line = m.theme.Muted.Render(chat.SafeLine(strings.Join(parts, " · ")))
 		switch {
 		case m.opts.StatusLine == nil:

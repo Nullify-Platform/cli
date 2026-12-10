@@ -51,6 +51,16 @@ type Asker interface {
 type Prompt struct {
 	Preview  Preview
 	Decision permissions.Decision
+	// Change is the file content before and after a write or edit, so the user can review it in an editor. It is nil
+	// for other calls.
+	Change *Change
+}
+
+// Change is a proposed write or edit of the file at Path, an absolute path. Original is nil for a new file.
+type Change struct {
+	Path     string
+	Original *string
+	Proposed string
 }
 
 // Answer is the user's reply to a Prompt.
@@ -58,6 +68,9 @@ type Answer struct {
 	Allow      bool
 	Suggestion *permissions.Suggestion // nil: approve once
 	Feedback   string                  // text the user typed with "Tab to amend"; sent to the model on a refusal
+	// Content is the file content that the user accepted in the editor, for a Prompt with a Change. nil: the
+	// proposed content.
+	Content *string
 }
 
 // PreviewKind selects how the TUI draws a preview.

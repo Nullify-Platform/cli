@@ -33,9 +33,10 @@ func TestCapabilities(t *testing.T) {
 		want  []string
 	}{
 		{name: "this build", build: func() *cobra.Command { return rootCmd }, want: []string{
-			"doctor.managed",
+			"chat.ide.v1", "doctor.managed",
 			"packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.cursor",
 			"packages.check.json.v1",
+			"secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.cursor",
 		}},
 		{name: "a build without the features", build: func() *cobra.Command {
 			root := &cobra.Command{Use: "nullify"}
