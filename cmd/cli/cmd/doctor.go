@@ -239,8 +239,9 @@ func integrationInstalled(home string) func(target string) bool {
 	}
 }
 
-// errDeviceReportRoute is returned when Nullify answers 404 to a device report: the package firewall is off for the
-// organisation, or the server does not have the route yet.
+// errDeviceReportRoute is returned when Nullify answers 404, 405 or 501 to a device report: the package firewall is off
+// for the organisation, or the server does not have the route yet. A server that has GET /pkgfirewall/devices/{id}
+// but not the POST route answers 405.
 var errDeviceReportRoute = errors.New("this Nullify organisation cannot receive device reports")
 
 var (
@@ -270,7 +271,8 @@ func deviceReportError(err error, linked bool) error {
 		return err
 	}
 	switch {
-	case apiErr.StatusCode == http.StatusNotFound:
+	case apiErr.StatusCode == http.StatusNotFound, apiErr.StatusCode == http.StatusMethodNotAllowed,
+		apiErr.StatusCode == http.StatusNotImplemented:
 		return errDeviceReportRoute
 	case apiErr.StatusCode == http.StatusForbidden && linked:
 		return fmt.Errorf("%w: %w", managed.ErrDeviceLinkRefused, err)

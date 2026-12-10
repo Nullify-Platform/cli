@@ -38,6 +38,8 @@ func TestAPIDeviceReporter(t *testing.T) {
 			body: `{"reportId":"01JREPORT","complianceState":"unmanaged","stored":true,"changed":true}`,
 			want: managed.DeviceReportResult{ReportID: "01JREPORT", ComplianceState: "unmanaged", Stored: true, Changed: true}},
 		{name: "a server without the route", report: report, status: 404, body: `{"error":"not found"}`, wantErr: errDeviceReportRoute},
+		{name: "a server with only the GET device route", report: report, status: 405, body: `{"error":"method not allowed"}`, wantErr: errDeviceReportRoute},
+		{name: "a server that does not implement the route", report: report, status: 501, body: `{"error":"not implemented"}`, wantErr: errDeviceReportRoute},
 		{name: "a refused device link", report: linked, status: 403, body: `{"error":"device credential does not match"}`, wantErr: managed.ErrDeviceLinkRefused},
 		{name: "an API token or a role without permission", report: report, status: 403, body: `{"error":"insufficient permissions"}`, wantErr: errDeviceReportRefused},
 		{name: "too many devices", report: report, status: 409, body: `{"error":"device limit"}`, wantErr: errDeviceReportLimit},
