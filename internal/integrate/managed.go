@@ -48,7 +48,7 @@ func DefaultCLIPath(os string) string {
 }
 
 // cursorMatcher is the Cursor beforeShellExecution matcher: the package managers that the package check knows.
-const cursorMatcher = `\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno)\b`
+const cursorMatcher = `\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno|volta)\b`
 
 // ManagedOptions selects the managed payloads.
 type ManagedOptions struct {

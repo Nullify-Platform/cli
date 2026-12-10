@@ -123,7 +123,7 @@ func packagesReport(ctx context.Context, cmd *cobra.Command, args []string) (pkg
 		if err != nil {
 			return pkgpolicy.Report{}, usageError("%w", err)
 		}
-		rep, ok := checker.CheckCommand(ctx, command)
+		rep, ok := checker.CheckCommand(ctx, command, "")
 		if !ok {
 			return pkgpolicy.Report{}, usageError("%w: %s", pkgpolicy.ErrNotInstall, command)
 		}
@@ -354,8 +354,9 @@ func managedUnavailable(settings *managed.Settings) pkgpolicy.Unavailable {
 	return u
 }
 
-// hookReport checks the packages of a shell command, or the manifest change of a Write, Edit or MultiEdit call. ok is
-// false when the call installs nothing.
+// hookReport checks the packages of a shell command, or the manifest or package manager configuration change of a
+// Write, Edit or MultiEdit call. A shell command runs in the folder cwd of the call. ok is false when the call installs
+// nothing.
 func hookReport(ctx context.Context, cmd *cobra.Command, kind string, in hookInput, goos string) (pkgpolicy.Report, bool) {
 	command, powerShell := in.ToolInput.Command, in.ToolName == "PowerShell"
 	switch {
@@ -368,21 +369,26 @@ func hookReport(ctx context.Context, cmd *cobra.Command, kind string, in hookInp
 		return pkgpolicy.Report{}, false
 	}
 
-	parse := pkgpolicy.ParseCommand
+	parse := pkgpolicy.ParseCommandIn
 	if powerShell {
-		parse = pkgpolicy.ParsePowerShell
+		parse = pkgpolicy.ParsePowerShellIn
 	}
-	pkgs, ok := parse(command)
+	dir := in.Cwd
+	if !filepath.IsAbs(dir) {
+		dir = ""
+	}
+	pkgs, ok := parse(command, dir)
 	if !ok {
 		return pkgpolicy.Report{}, false
 	}
 	return newPackageChecker(ctx, cmd.ErrOrStderr()).Check(ctx, pkgs), true
 }
 
-// hookManifestReport checks the dependencies that a Write, Edit or MultiEdit call adds to a manifest.
+// hookManifestReport checks the dependencies that a Write, Edit or MultiEdit call adds to a manifest, and a change to
+// the registry, index or channel of a manifest or of a package manager configuration file, such as .npmrc.
 func hookManifestReport(ctx context.Context, cmd *cobra.Command, in hookInput) (pkgpolicy.Report, bool) {
 	path := in.ToolInput.FilePath
-	if !pkgpolicy.IsManifest(path) {
+	if !pkgpolicy.IsManifest(path) && !pkgpolicy.IsPackageConfig(path) {
 		return pkgpolicy.Report{}, false
 	}
 	if !filepath.IsAbs(path) {

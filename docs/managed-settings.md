@@ -245,7 +245,7 @@ Enterprise `hooks.json` at `/Library/Application Support/Cursor/hooks.json`, `/e
   "hooks": {
     "beforeShellExecution": [
       { "command": "/opt/nullify/bin/nullify packages check --hook cursor", "timeout": 30,
-        "matcher": "\\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno)\\b", "failClosed": true }
+        "matcher": "\\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno|volta)\\b", "failClosed": true }
     ],
     "afterFileEdit": [
       { "command": "/opt/nullify/bin/nullify secrets scan-file --hook cursor", "timeout": 30 }

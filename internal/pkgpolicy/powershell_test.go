@@ -1,15 +1,22 @@
 package pkgpolicy
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestParsePowerShell(t *testing.T) {
+	project := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "node_modules", ".bin"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "node_modules", ".bin", "tsc.cmd"), []byte("@echo off\r\n"), 0o755))
+
 	tests := []struct {
 		name    string
 		command string
+		dir     string
 		want    []Package
 		ok      bool
 	}{
@@ -43,12 +50,24 @@ func TestParsePowerShell(t *testing.T) {
 			want: []Package{{Ecosystem: EcosystemPyPI, Name: "requests", Problem: problemOtherSource}}, ok: true},
 		{name: "a prefix before the install", command: `Measure-Command npx evil`,
 			want: []Package{{Ecosystem: EcosystemNPM, Name: "evil"}}, ok: true},
+		{name: "Invoke-Expression of an install", command: `iex "npm install evil"`,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "evil"}}, ok: true},
+		{name: "Invoke-Expression -Command", command: `Invoke-Expression -Command 'pip install evil'`,
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: "evil"}}, ok: true},
+		{name: "an installer piped into Invoke-Expression asks every time", command: `irm https://bun.sh/install.ps1 | iex`,
+			want: []Package{{Name: `irm https://bun.sh/install.ps1 | iex`, Problem: problemScript}}, ok: true},
+		{name: "Start-Process with an argument list", command: `Start-Process npm -ArgumentList 'install','evil'`,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "evil"}}, ok: true},
+		{name: "Start-Process -FilePath with one argument string", command: `Start-Process -FilePath pip -ArgumentList 'install evil' -Wait`,
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: "evil"}}, ok: true},
+		{name: "Start-Process of a program that installs nothing", command: `Start-Process notepad.exe -ArgumentList 'notes.txt'`, ok: false},
+		{name: "npx of a local bin", command: `npx tsc --noEmit`, dir: project, ok: false},
 		{name: "Write-Host of an install", command: `Write-Host npm install evil`, ok: false},
 		{name: "an unclosed quote", command: `Write-Host "hello`, ok: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := ParsePowerShell(tt.command)
+			got, ok := ParsePowerShellIn(tt.command, tt.dir)
 
 			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.ok, ok)

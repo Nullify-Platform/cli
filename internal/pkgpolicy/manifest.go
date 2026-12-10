@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -58,9 +60,120 @@ func kindOf(path string) manifestKind {
 // IsManifest reports whether path is a dependency manifest that the check reads.
 func IsManifest(path string) bool { return kindOf(path) != notManifest }
 
+// IsPackageConfig reports whether path is a package manager configuration file that can name a registry, index or
+// channel, such as .npmrc, pip.conf or .condarc.
+func IsPackageConfig(path string) bool {
+	_, ok := configEcosystem(path)
+	return ok
+}
+
+// packageConfigs maps the name of a package manager configuration file to its ecosystem.
+var packageConfigs = map[string]Ecosystem{".npmrc": EcosystemNPM, ".yarnrc": EcosystemNPM, ".yarnrc.yml": EcosystemNPM,
+	".yarnrc.yaml": EcosystemNPM, ".pnpmrc": EcosystemNPM, "bunfig.toml": EcosystemNPM, "pip.conf": EcosystemPyPI,
+	"pip.ini": EcosystemPyPI, "uv.toml": EcosystemPyPI, "poetry.toml": EcosystemPyPI, ".condarc": EcosystemConda,
+	"condarc": EcosystemConda, ".mambarc": EcosystemConda, ".gemrc": EcosystemGem}
+
+func configEcosystem(path string) (Ecosystem, bool) {
+	base := strings.ToLower(filepath.Base(path))
+	if eco, ok := packageConfigs[base]; ok {
+		return eco, true
+	}
+	switch parent := strings.ToLower(filepath.Base(filepath.Dir(path))); {
+	case parent == ".cargo" && (base == "config" || base == "config.toml"):
+		return EcosystemCargo, true
+	case parent == ".bundle" && base == "config":
+		return EcosystemGem, true
+	}
+	return "", false
+}
+
+// configSourceWords are the words of a configuration line that names a registry, index or channel.
+var configSourceWords = []string{"registry", "index", "channel", "source", "mirror", "find-links", "url", "://"}
+
+// configSourceChanged reports whether a change to a package manager configuration file of the ecosystem eco adds,
+// removes or changes a line that names a registry, index or channel that is not the public one, or a list item, such
+// as a channel of .condarc.
+func configSourceChanged(eco Ecosystem, before, after []byte) bool {
+	count := map[string]int{}
+	for _, line := range strings.Split(string(before), "\n") {
+		count[strings.TrimSpace(line)]++
+	}
+	for _, line := range strings.Split(string(after), "\n") {
+		count[strings.TrimSpace(line)]--
+	}
+	for line, n := range count {
+		if n != 0 && configSourceLine(eco, line) {
+			return true
+		}
+	}
+	return false
+}
+
+// configSourceLine reports whether a line of a package manager configuration file names a registry, index or channel
+// that is not the public one. Comments, the credentials of a registry (//host/:_authToken=...) and YAML keys with no
+// value, such as channels:, and table headers, such as [[index]], name none: the lines under them do.
+func configSourceLine(eco Ecosystem, line string) bool {
+	switch {
+	case line == "", strings.HasPrefix(line, "#"), strings.HasPrefix(line, ";"), strings.HasPrefix(line, "//"),
+		strings.HasSuffix(line, ":"), strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]"):
+		return false
+	}
+	if item, ok := strings.CutPrefix(line, "-"); ok {
+		return !defaultSource(eco, strings.Trim(item, "\"' ")) && namesOtherSource(eco, line)
+	}
+	lower := strings.ToLower(line)
+	for _, w := range configSourceWords {
+		if strings.Contains(lower, w) {
+			return namesOtherSource(eco, line)
+		}
+	}
+	return false
+}
+
+// sourceURL matches a URL in a line of a configuration file or a manifest.
+var sourceURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"',\]}]+`)
+
+// namesOtherSource reports whether a line that can name a registry, index or channel names one that is not the
+// public one of eco. A line whose URLs are all public ones names none, and so do the name and verify_ssl keys of a
+// source table. The PyTorch index is public for PyPI, as for pip --index-url.
+func namesOtherSource(eco Ecosystem, line string) bool {
+	if urls := sourceURL.FindAllString(line, -1); len(urls) > 0 {
+		for _, u := range urls {
+			if !defaultSource(eco, u) && (eco != EcosystemPyPI || !pytorchURL(u)) {
+				return true
+			}
+		}
+		return false
+	}
+	key, _, _ := strings.Cut(line, "=")
+	switch strings.TrimSpace(key) {
+	case "name", "verify_ssl":
+		return false
+	}
+	return true
+}
+
+// pytorchURL reports whether a URL is on the PyTorch package index.
+func pytorchURL(u string) bool {
+	parsed, err := url.Parse(u)
+	return err == nil && strings.EqualFold(parsed.Hostname(), "download.pytorch.org")
+}
+
+// sourceName returns the name of the package that stands for the registry, index or channel of a file.
+func sourceName(path string) string {
+	return "(the registry, index or channel of " + filepath.Base(path) + ")"
+}
+
 // ManifestChanges returns the dependencies that after adds or changes compared with before. A nil before is a new
-// file. It returns an error when after cannot be read.
+// file. It returns an error when after cannot be read. A change to the registry, index or channel of a manifest or
+// of a package manager configuration file gives a package that cannot be verified.
 func ManifestChanges(path string, before, after []byte) ([]Package, error) {
+	if eco, ok := configEcosystem(path); ok {
+		if !configSourceChanged(eco, before, after) {
+			return nil, nil
+		}
+		return []Package{{Ecosystem: eco, Name: sourceName(path), Problem: problemSourceChanged}}, nil
+	}
 	kind := kindOf(path)
 	if kind == notManifest {
 		return nil, nil
@@ -84,7 +197,82 @@ func ManifestChanges(path string, before, after []byte) ([]Package, error) {
 		out = append(out, p)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return depKey(out[i]) < depKey(out[j]) })
+	if eco := manifestEcosystem[kind]; !slices.Equal(manifestSources(kind, eco, before), manifestSources(kind, eco, after)) {
+		out = append(out, Package{Ecosystem: eco, Name: sourceName(path), Problem: problemSourceChanged})
+	}
 	return out, nil
+}
+
+// manifestEcosystem is the ecosystem of the registry, index or channel of a manifest.
+var manifestEcosystem = map[manifestKind]Ecosystem{manifestPackageJSON: EcosystemNPM, manifestRequirements: EcosystemPyPI,
+	manifestPyproject: EcosystemPyPI, manifestPipfile: EcosystemPyPI, manifestEnvironment: EcosystemConda,
+	manifestGoMod: EcosystemGo, manifestCargo: EcosystemCargo, manifestGemfile: EcosystemGem}
+
+// tomlSourceTables are the TOML tables of a manifest that name a registry, index or channel.
+var tomlSourceTables = []string{"tool.uv.index", "tool.uv.sources", "tool.poetry.source", "tool.pdm.source", "source",
+	"registries", "patch"}
+
+// manifestSources returns the sorted lines of a manifest that name a registry, index or channel that is not the
+// public one of eco: the index, source and channel tables of pyproject.toml, Pipfile and Cargo.toml, the keys of
+// [tool.uv] and [tool.pdm] that name an index, the index lines of a requirements file, the channels of environment.yml
+// and the source lines of a Gemfile.
+func manifestSources(kind manifestKind, eco Ecosystem, data []byte) []string {
+	var out []string
+	add := func(prefix, line string) {
+		if namesOtherSource(eco, line) {
+			out = append(out, prefix+line)
+		}
+	}
+	switch kind {
+	case manifestPyproject, manifestPipfile, manifestCargo:
+		section := ""
+		for _, raw := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(stripComment(raw))
+			if m := tomlHeader.FindStringSubmatch(line); m != nil {
+				section = strings.Trim(m[1], `"`)
+				continue
+			}
+			if line == "" {
+				continue
+			}
+			for _, t := range tomlSourceTables {
+				if section == t || strings.HasPrefix(section, t+".") {
+					add(section+": ", line)
+				}
+			}
+			if (section == "tool.uv" || section == "tool.pdm" || strings.HasPrefix(section, "tool.pdm.")) &&
+				(strings.Contains(line, "index") || strings.Contains(line, "find-links") || strings.Contains(line, "://")) {
+				add(section+": ", line)
+			}
+		}
+	case manifestRequirements:
+		for _, raw := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(stripComment(raw))
+			for _, flag := range []string{"-i", "--index-url", "--extra-index-url", "-f", "--find-links"} {
+				if line == flag || strings.HasPrefix(line, flag+" ") || strings.HasPrefix(line, flag+"=") {
+					add("", line)
+				}
+			}
+		}
+	case manifestEnvironment:
+		var doc struct {
+			Channels []string `yaml:"channels"`
+		}
+		_ = yaml.Unmarshal(data, &doc)
+		for _, c := range doc.Channels {
+			if !defaultSource(eco, c) {
+				out = append(out, c)
+			}
+		}
+	case manifestGemfile:
+		for _, raw := range strings.Split(string(data), "\n") {
+			if line := strings.TrimSpace(raw); strings.HasPrefix(line, "source ") || strings.HasPrefix(line, "source(") {
+				add("", line)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func depKey(p Package) string {

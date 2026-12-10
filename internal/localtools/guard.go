@@ -42,11 +42,12 @@ func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Req
 	return Result{}, false
 }
 
-// checkPackages checks the packages of a shell command or the dependencies of a manifest change.
+// checkPackages checks the packages of a shell command, which runs in the working folder, or the dependencies of a
+// manifest change.
 func (x *executorImpl) checkPackages(ctx context.Context, req permissions.Request, p preparedCall) (pkgpolicy.Report, bool) {
 	switch {
 	case req.Tool == permissions.ToolBash:
-		return x.guards.Packages.CheckCommand(ctx, req.Command)
+		return x.guards.Packages.CheckCommand(ctx, req.Command, x.env.Cwd)
 	case p.change != nil:
 		return x.guards.Packages.CheckManifest(ctx, p.change.path, p.change.before, p.change.after)
 	}

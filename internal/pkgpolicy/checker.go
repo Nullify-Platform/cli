@@ -158,20 +158,22 @@ func (r Report) Outcome() Outcome {
 	return OutcomeAllowed
 }
 
-// CheckCommand checks the packages that a shell command installs. ok is false when the command installs no named
-// package.
-func (c *Checker) CheckCommand(ctx context.Context, command string) (Report, bool) {
-	pkgs, ok := ParseCommand(command)
+// CheckCommand checks the packages that a shell command installs when it runs in the folder dir, as ParseCommandIn
+// reads them. An empty dir is a folder that is not known. ok is false when the command installs no named package.
+func (c *Checker) CheckCommand(ctx context.Context, command, dir string) (Report, bool) {
+	pkgs, ok := ParseCommandIn(command, dir)
 	if !ok {
 		return Report{}, false
 	}
 	return c.Check(ctx, pkgs), true
 }
 
-// CheckManifest checks the dependencies that a change to a manifest adds or changes. before is nil for a new file.
-// ok is false when path is not a manifest or the change adds and changes no dependency.
+// CheckManifest checks the dependencies that a change to a manifest adds or changes, and a change to the registry,
+// index or channel of a manifest or of a package manager configuration file, such as .npmrc. before is nil for a new
+// file. ok is false when path is neither, or the change adds and changes no dependency and no registry, index or
+// channel.
 func (c *Checker) CheckManifest(ctx context.Context, path string, before, after []byte) (Report, bool) {
-	if !IsManifest(path) {
+	if !IsManifest(path) && !IsPackageConfig(path) {
 		return Report{}, false
 	}
 	pkgs, err := ManifestChanges(path, before, after)
@@ -294,7 +296,7 @@ func (c *Checker) Slash(ctx context.Context, args string) (string, error) {
 		}
 		return rep.Text(), nil
 	}
-	rep, ok := c.CheckCommand(ctx, args)
+	rep, ok := c.CheckCommand(ctx, args, "")
 	if !ok {
 		return "", ErrNotInstall
 	}
