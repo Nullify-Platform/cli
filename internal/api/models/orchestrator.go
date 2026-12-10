@@ -632,6 +632,7 @@ type EndpointsStartRepositoryScanInput struct {
 	Branch *string `json:"branch,omitempty"`
 	CommitSha *string `json:"commitSha,omitempty"`
 	FullHistory *bool `json:"fullHistory,omitempty"`
+	OutageRescanActionID *string `json:"outageRescanActionId,omitempty"`
 	RegenerateContext *bool `json:"regenerateContext,omitempty"`
 	ScopeBackfill *bool `json:"scopeBackfill,omitempty"`
 	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
@@ -885,7 +886,7 @@ type ModelsRetriageMessage struct {
 	Entrypoints map[string][]string `json:"entrypoints,omitempty"`
 	GitBuildProvider *ModelsGitBuildProvider `json:"gitBuildProvider,omitempty"`
 	GitRepositoryProvider *ModelsGitRepositoryProvider `json:"gitRepositoryProvider,omitempty"`
-	HeadCommit ModelsCommit `json:"headCommit"`
+	HeadCommit *ModelsCommit `json:"headCommit,omitempty"`
 	PullRequestProvider *ModelsGitPullRequestProvider `json:"pullRequestProvider,omitempty"`
 	Pullrequest *ModelsPullRequest `json:"pullrequest,omitempty"`
 	Push *ModelsPush `json:"push,omitempty"`
@@ -894,7 +895,6 @@ type ModelsRetriageMessage struct {
 	ReviewerContext *string `json:"reviewerContext,omitempty"`
 	ScanCommitSHA *string `json:"scanCommitSHA,omitempty"`
 	SkipScanHistory *bool `json:"skipScanHistory,omitempty"`
-	TicketProvider ModelsTicketProvider `json:"ticketProvider"`
 	Timestamp *string `json:"timestamp,omitempty"`
 	Tool *string `json:"tool,omitempty"`
 	ToolGroup *ModelsFindingType `json:"toolGroup,omitempty"`
