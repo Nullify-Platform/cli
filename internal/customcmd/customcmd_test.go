@@ -82,6 +82,7 @@ func TestExpand(t *testing.T) {
 		{name: "positional arguments", body: "Fix $1 at $2.", args: "123 high", want: "Fix 123 at high."},
 		{name: "quotes keep spaces", body: "Title: $1; body: $2", args: `"SQL injection" 'in the users API'`, want: "Title: SQL injection; body: in the users API"},
 		{name: "a missing argument is empty", body: "Fix $1 at [$2].", args: "123", want: "Fix 123 at []."},
+		{name: "a dollar number in the arguments stays", body: "Estimate: $ARGUMENTS", args: "costs $5 and $1", want: "Estimate: costs $5 and $1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

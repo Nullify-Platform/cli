@@ -198,14 +198,17 @@ func firstLine(text string) string {
 	return strings.TrimSpace(strings.TrimLeft(line, "# "))
 }
 
-var positional = regexp.MustCompile(`\$([1-9])`)
+var placeholder = regexp.MustCompile(`\$(?:ARGUMENTS|[1-9])`)
 
 // Expand returns the prompt of c for args: $ARGUMENTS becomes args, and $1 to $9 become the arguments split at spaces,
-// where double or single quotes keep spaces in one argument. A missing argument becomes empty.
+// where double or single quotes keep spaces in one argument. A missing argument becomes empty. Only the body is
+// expanded, so a "$1" in args stays as it is.
 func (c Command) Expand(args string) string {
 	fields := splitArgs(args)
-	out := strings.ReplaceAll(c.Body, "$ARGUMENTS", args)
-	return positional.ReplaceAllStringFunc(out, func(s string) string {
+	return placeholder.ReplaceAllStringFunc(c.Body, func(s string) string {
+		if s == "$ARGUMENTS" {
+			return args
+		}
 		n, _ := strconv.Atoi(s[1:])
 		if n > len(fields) {
 			return ""

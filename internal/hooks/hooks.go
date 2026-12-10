@@ -1,7 +1,8 @@
 // Package hooks runs the user's hook commands at points of a chat session, in the model of Claude Code hooks:
 // PreToolUse, PostToolUse, UserPromptSubmit and Stop. Hooks come from the "hooks" key of ~/.nullify/settings.json,
-// <project>/.nullify/settings.json and <project>/.nullify/settings.local.json. A hook in the project settings file
-// can come from a cloned repository, so it runs only after the user approved that exact command.
+// <project>/.nullify/settings.json and <project>/.nullify/settings.local.json. The project settings files load only
+// in a folder that the user trusts. A hook in the project settings file can come from a cloned repository, so it runs
+// only after the user approved that exact command and the content of the project files that the command runs.
 package hooks
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Event is a point in a session where hooks run.
@@ -53,6 +55,9 @@ var (
 	ErrInvalidSettings = errors.New("invalid hooks settings")
 	// ErrNotProjectHook is returned by Approve for a hook that needs no approval.
 	ErrNotProjectHook = errors.New("only project hooks need approval")
+	// ErrUnsafeCommand is returned by Approve for a command with control or invisible characters, which can make a
+	// terminal show a command that is not the one that runs.
+	ErrUnsafeCommand = errors.New("the command holds control or invisible characters")
 )
 
 // Hook is one hook command.
@@ -65,8 +70,15 @@ type Hook struct {
 	File    string
 	// Approved is false for a project hook that the user did not approve yet. Such a hook does not run.
 	Approved bool
+	// Pinned are the files in the project folder that the command names as a path, relative to the project folder.
+	// The approval of a project hook covers their content, so a change to one of them needs a new approval.
+	Pinned []string
+	// Changed is true for a project hook whose command the user approved before, when the content of a pinned file
+	// is not the content that the user approved.
+	Changed bool
 
 	match *regexp.Regexp
+	pins  []pin
 }
 
 // Config configures Load.
@@ -83,6 +95,9 @@ type Config struct {
 	ManagedFile string
 	// ManagedOnly runs only the managed hooks: the hooks of the user, project and local settings do not run.
 	ManagedOnly bool
+	// Trusted reads the project and local settings files of Root. Set it only when the user trusts Root, or to list
+	// the hooks for approval. Without it, only the managed hooks and the user's hooks load.
+	Trusted bool
 }
 
 // Runner runs hooks. It is safe for concurrent use.
@@ -90,8 +105,10 @@ type Runner struct {
 	cfg   Config
 	hooks []Hook
 
-	mu     sync.Mutex
-	warned map[string]bool // unapproved hooks already reported in this session
+	mu      sync.Mutex
+	project bool            // the project settings files were read
+	notices []string        // problems to report in the next run of hooks
+	warned  map[string]bool // unapproved hooks already reported in this session
 }
 
 type settingsFile struct {
@@ -105,8 +122,9 @@ type settingsFile struct {
 	} `json:"hooks"`
 }
 
-// Load reads the managed hooks and the hooks of the three settings files. A settings file with an invalid hooks
-// section returns an error that names the file. With ManagedOnly, the settings files are not read.
+// Load reads the managed hooks and the hooks of the settings files: the user's, and with Trusted the project and
+// local settings files of Root. A settings file with an invalid hooks section returns an error that names the file.
+// With ManagedOnly, the settings files are not read.
 func Load(cfg Config) (*Runner, error) {
 	r := &Runner{cfg: cfg, warned: map[string]bool{}}
 	if len(cfg.Managed) > 0 {
@@ -123,52 +141,100 @@ func Load(cfg Config) (*Runner, error) {
 		return r, nil
 	}
 
-	approvals, err := readApprovals(cfg.Home)
+	user, err := readHooks(filepath.Join(cfg.Home, ".nullify", "settings.json"), SourceUser)
 	if err != nil {
 		return nil, err
 	}
-	local := filepath.Join(cfg.Root, ".nullify", "settings.local.json")
-	localSource := SourceLocal
-	if tracked(cfg.Root, local) {
-		localSource = SourceProject
+	for _, h := range user {
+		h.Approved = true
+		r.hooks = append(r.hooks, h)
+	}
+	if !cfg.Trusted {
+		return r, nil
+	}
+	project, err := r.projectHooks()
+	if err != nil {
+		return nil, err
+	}
+	r.hooks, r.project = append(r.hooks, project...), true
+	return r, nil
+}
+
+// TrustProject loads the hooks of the project and local settings files, after the user trusted the project folder.
+// It does nothing when they are loaded already, or with ManagedOnly. When a settings file cannot be read, the project
+// hooks stay off and the next run of hooks reports why in its notices.
+func (r *Runner) TrustProject() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.project || r.cfg.ManagedOnly {
+		return
+	}
+	r.project = true
+	project, err := r.projectHooks()
+	if err != nil {
+		r.notices = append(r.notices, "The project hooks are off, because they could not be read: "+err.Error())
+		return
+	}
+	r.hooks = append(r.hooks, project...)
+}
+
+// projectHooks reads the hooks of the project and local settings files. A project hook runs only after the user
+// approved it. A hook in the local settings file needs approval too, unless git confirms that it does not track the
+// file.
+func (r *Runner) projectHooks() ([]Hook, error) {
+	approvals, err := readApprovals(r.cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	local := filepath.Join(r.cfg.Root, ".nullify", "settings.local.json")
+	localSource := SourceProject
+	if untracked(r.cfg.Root, local) {
+		localSource = SourceLocal
 	}
 	files := []struct {
 		path   string
 		source Source
 	}{
-		{filepath.Join(cfg.Home, ".nullify", "settings.json"), SourceUser},
-		{filepath.Join(cfg.Root, ".nullify", "settings.json"), SourceProject},
+		{filepath.Join(r.cfg.Root, ".nullify", "settings.json"), SourceProject},
 		{local, localSource},
 	}
 
+	var out []Hook
 	for _, f := range files {
 		hooks, err := readHooks(f.path, f.source)
 		if err != nil {
 			return nil, err
 		}
 		for _, h := range hooks {
-			h.Approved = h.Source != SourceProject || approvals[approvalKey(cfg.Root, h)]
-			r.hooks = append(r.hooks, h)
+			if h.Source == SourceProject {
+				h.pins = pinnedFiles(r.cfg.Root, h.Command)
+				for _, p := range h.pins {
+					h.Pinned = append(h.Pinned, p.rel)
+				}
+				h.Approved = approvals.keys[approvalKey(r.cfg.Root, h)]
+				h.Changed = !h.Approved && len(h.pins) > 0 && approvals.commands[commandKey(r.cfg.Root, h)]
+			} else {
+				h.Approved = true
+			}
+			out = append(out, h)
 		}
 	}
-	return r, nil
+	return out, nil
 }
 
-// tracked reports whether git tracks file. A local settings file that is committed can come from a cloned
-// repository, so its hooks need approval as project hooks do. When git cannot tell, the file counts as tracked.
-func tracked(root, file string) bool {
+// untracked reports whether git confirms that it does not track file. A local settings file that is committed can
+// come from a cloned repository, so its hooks need approval as project hooks do. When git cannot tell, for example
+// in a folder that is not a git repository, the file counts as tracked.
+func untracked(root, file string) bool {
 	if _, err := os.Lstat(file); err != nil {
-		return false
-	}
-	if _, err := os.Lstat(filepath.Join(root, ".git")); err != nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--error-unmatch", "--", file)
-	err := cmd.Run()
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-C", root, "ls-files", "--error-unmatch", "--", file)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	var exitErr *exec.ExitError
-	return !errors.As(err, &exitErr) || exitErr.ExitCode() != 1
+	return errors.As(cmd.Run(), &exitErr) && exitErr.ExitCode() == 1
 }
 
 func readHooks(path string, source Source) ([]Hook, error) {
@@ -271,10 +337,14 @@ func (r *Runner) Pending() []Hook {
 	return out
 }
 
-// Approve records that the user approved a project hook, and lets it run in this session.
+// Approve records that the user approved a project hook, and lets it run in this session. The approval covers the
+// content of the pinned files as they were when the hooks loaded. It refuses a command for which CheckCommand fails.
 func (r *Runner) Approve(h Hook) error {
 	if h.Source != SourceProject {
 		return ErrNotProjectHook
+	}
+	if err := CheckCommand(h.Command); err != nil {
+		return err
 	}
 	if err := saveApproval(r.cfg.Home, r.cfg.Root, h); err != nil {
 		return err
@@ -283,7 +353,7 @@ func (r *Runner) Approve(h Hook) error {
 	defer r.mu.Unlock()
 	for i := range r.hooks {
 		if approvalKey(r.cfg.Root, r.hooks[i]) == approvalKey(r.cfg.Root, h) {
-			r.hooks[i].Approved = true
+			r.hooks[i].Approved, r.hooks[i].Changed = true, false
 		}
 	}
 	return nil
@@ -338,6 +408,7 @@ func (r *Runner) run(ctx context.Context, ev Event, tool string, fields map[stri
 	var res Result
 	r.mu.Lock()
 	hooks := append([]Hook(nil), r.hooks...)
+	res.Notices, r.notices = r.notices, nil
 	r.mu.Unlock()
 
 	fields["session_id"] = r.cfg.SessionID
@@ -374,8 +445,24 @@ func (r *Runner) warnUnapproved(res *Result, h Hook) {
 		return
 	}
 	r.warned[key] = true
-	res.Notices = append(res.Notices, fmt.Sprintf("A %s hook in %s did not run, because you have not approved it: %s. "+
-		"Run 'nullify hooks approve' in this project to review it.", h.Event, displayFile(r.cfg.Root, h.File), oneLine(h.Command)))
+	why := "you have not approved it"
+	if h.Changed {
+		why = "a file that it runs changed after you approved it (" + strings.Join(h.Pinned, ", ") + ")"
+	}
+	res.Notices = append(res.Notices, fmt.Sprintf("A %s hook in %s did not run, because %s: %s. "+
+		"Run 'nullify hooks approve' in this project to review it.", h.Event, displayFile(r.cfg.Root, h.File), why, oneLine(h.Command)))
+}
+
+// CheckCommand returns ErrUnsafeCommand for a command with a character that a terminal does not show as itself:
+// a control character other than tab and newline, or an invisible or bidirectional formatting character.
+func CheckCommand(command string) error {
+	unsafe := strings.ContainsFunc(command, func(r rune) bool {
+		return r != '\n' && r != '\t' && r != ' ' && !unicode.IsPrint(r)
+	})
+	if unsafe {
+		return ErrUnsafeCommand
+	}
+	return nil
 }
 
 func (res *Result) merge(o Result) {

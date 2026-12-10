@@ -314,15 +314,22 @@ func restoreFile(e *entry) error {
 	if err != nil {
 		return err
 	}
-	tmp := e.path + ".nullify-restore"
-	if err := os.WriteFile(tmp, data, e.mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(e.path), "."+filepath.Base(e.path)+".nullify-restore-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, e.mode); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(e.mode)
 	}
-	if err := os.Rename(tmp, e.path); err != nil {
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp, e.path)
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

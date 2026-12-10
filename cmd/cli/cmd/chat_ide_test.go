@@ -3,15 +3,19 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/ide"
+	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/tui"
 )
 
@@ -47,7 +51,7 @@ func TestIDEPick(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, strconv.Itoa(port)+".lock"), data, 0o600))
 			}
 
-			lock, err := newIDEBridge(cwd).pick(tt.target)
+			lock, err := newIDEBridge(cwd, home, nil).pick(tt.target)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantPort, lock.Port)
@@ -61,29 +65,76 @@ func TestEditorContext(t *testing.T) {
 	tests := []struct {
 		name      string
 		in        ide.Context
+		localOff  bool
+		untrusted bool
 		want      tui.IDEContext
 		wantLabel string
 	}{
 		{name: "nothing open"},
-		{name: "an active file and no selection", in: ide.Context{ActiveFile: &ide.ActiveFile{Path: "/src/app/db.js"}},
-			want: tui.IDEContext{ActiveFile: "/src/app/db.js"}},
+		{name: "an active file and no selection", in: ide.Context{ActiveFile: &ide.ActiveFile{Path: "ROOT/app/db.js"}},
+			want: tui.IDEContext{ActiveFile: "ROOT/app/db.js"}},
 		{name: "a selection is sent with its lines counted from 1",
-			in:        ide.Context{ActiveFile: &ide.ActiveFile{Path: "/src/app/db.js"}, Selection: &ide.Selection{Path: "/src/app/db.js", Range: lines, Text: query, Truncated: true}},
-			want:      tui.IDEContext{ActiveFile: "/src/app/db.js", SelectionPath: "/src/app/db.js", Selection: query, StartLine: 6, EndLine: 10, Truncated: true},
+			in:        ide.Context{ActiveFile: &ide.ActiveFile{Path: "ROOT/app/db.js"}, Selection: &ide.Selection{Path: "ROOT/app/db.js", Range: lines, Text: query, Truncated: true}},
+			want:      tui.IDEContext{ActiveFile: "ROOT/app/db.js", SelectionPath: "ROOT/app/db.js", Selection: query, StartLine: 6, EndLine: 10, Truncated: true},
 			wantLabel: "db.js:6-10 selected"},
 		{name: "a selection in a sensitive file is withheld",
-			in:        ide.Context{Selection: &ide.Selection{Path: "/src/app/.env", Range: ide.Range{Start: ide.Position{Line: 2}, End: ide.Position{Line: 2}}, Text: "DEBUG=1"}},
-			want:      tui.IDEContext{SelectionPath: "/src/app/.env", StartLine: 3, EndLine: 3, Withheld: "the file may hold secrets"},
+			in:        ide.Context{Selection: &ide.Selection{Path: "ROOT/app/.env", Range: ide.Range{Start: ide.Position{Line: 2}, End: ide.Position{Line: 2}}, Text: "DEBUG=1"}},
+			want:      tui.IDEContext{SelectionPath: "ROOT/app/.env", StartLine: 3, EndLine: 3, Withheld: "the file may hold secrets"},
 			wantLabel: ".env:3 selected"},
 		{name: "a selection with a secret is withheld",
-			in:        ide.Context{Selection: &ide.Selection{Path: "/src/app/deploy.sh", Range: lines, Text: "export GITHUB_TOKEN=ghp_R4nd0mT0k3nV4lu3F0rT3st1ngPurp0s3s12"}},
-			want:      tui.IDEContext{SelectionPath: "/src/app/deploy.sh", StartLine: 6, EndLine: 10, Withheld: "it may hold a secret (github-pat)"},
+			in:        ide.Context{Selection: &ide.Selection{Path: "ROOT/app/deploy.sh", Range: lines, Text: "export GITHUB_TOKEN=ghp_R4nd0mT0k3nV4lu3F0rT3st1ngPurp0s3s12"}},
+			want:      tui.IDEContext{SelectionPath: "ROOT/app/deploy.sh", StartLine: 6, EndLine: 10, Withheld: "it may hold a secret (github-pat)"},
 			wantLabel: "deploy.sh:6-10 selected"},
+		{name: "a selection in a file that a deny rule covers is withheld",
+			in:        ide.Context{Selection: &ide.Selection{Path: "ROOT/secrets/keys.txt", Range: lines, Text: "rotate on Monday"}},
+			want:      tui.IDEContext{SelectionPath: "ROOT/secrets/keys.txt", StartLine: 6, EndLine: 10, Withheld: "your permission rules do not allow Nullify to read the file"},
+			wantLabel: "keys.txt:6-10 selected"},
+		{name: "a selection outside the project folder is withheld",
+			in:        ide.Context{Selection: &ide.Selection{Path: "OUTSIDE/notes.txt", Range: lines, Text: "rotate on Monday"}},
+			want:      tui.IDEContext{SelectionPath: "OUTSIDE/notes.txt", StartLine: 6, EndLine: 10, Withheld: "Nullify must ask you before it reads the file"},
+			wantLabel: "notes.txt:6-10 selected"},
+		{name: "a selection is withheld when local tools are off", localOff: true,
+			in:        ide.Context{Selection: &ide.Selection{Path: "ROOT/app/db.js", Range: lines, Text: query}},
+			want:      tui.IDEContext{SelectionPath: "ROOT/app/db.js", StartLine: 6, EndLine: 10, Withheld: "local tools are off"},
+			wantLabel: "db.js:6-10 selected"},
+		{name: "a selection is withheld in a folder that is not trusted", untrusted: true,
+			in:        ide.Context{Selection: &ide.Selection{Path: "ROOT/app/db.js", Range: lines, Text: query}},
+			want:      tui.IDEContext{SelectionPath: "ROOT/app/db.js", StartLine: 6, EndLine: 10, Withheld: "this folder is not trusted"},
+			wantLabel: "db.js:6-10 selected"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, editorContext(tt.in))
-			require.Equal(t, tt.wantLabel, selectionLabel(tt.in))
+			home, root, outside := resolvedTempDir(t), resolvedTempDir(t), resolvedTempDir(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "settings.json"),
+				[]byte(`{"permissions":{"deny":["Read(secrets/**)"]}}`), 0o600))
+			trustHome := map[bool]string{false: home, true: t.TempDir()}[tt.untrusted]
+			require.NoError(t, permissions.Trust(trustHome, root))
+			engine, err := permissions.Load(context.Background(), permissions.Options{Root: root, Cwd: root, Home: home, GOOS: runtime.GOOS})
+			require.NoError(t, err)
+			bridge := newIDEBridge(root, home, map[bool]*permissions.Engine{false: engine, true: nil}[tt.localOff])
+			paths := strings.NewReplacer("ROOT", root, "OUTSIDE", outside)
+			in, want := withPaths(t, paths, tt.in), withPaths(t, paths, tt.want)
+
+			require.Equal(t, want, bridge.editorContext(context.Background(), in))
+			require.Equal(t, tt.wantLabel, selectionLabel(in))
 		})
 	}
+}
+
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	return dir
+}
+
+// withPaths returns v with the ROOT and OUTSIDE placeholders of its paths replaced.
+func withPaths[T any](t *testing.T, paths *strings.Replacer, v T) T {
+	t.Helper()
+	data, err := json.Marshal(v)
+	require.NoError(t, err)
+	var out T
+	require.NoError(t, json.Unmarshal([]byte(paths.Replace(string(data))), &out))
+	return out
 }

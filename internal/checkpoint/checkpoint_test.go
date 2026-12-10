@@ -21,6 +21,7 @@ func TestRestore(t *testing.T) {
 		initial   map[string]string
 		changes   []change
 		userEdits map[string]string // written by the user after the agent's changes
+		links     map[string]string // symbolic links in the folder, to files in another folder
 		restoreID string
 		force     bool
 		wantPaths []string
@@ -42,10 +43,17 @@ func TestRestore(t *testing.T) {
 			restoreID: "1", force: true, wantPaths: []string{"a.go"}, wantFiles: map[string]string{"a.go": "v0"}},
 		{name: "unknown checkpoint", initial: map[string]string{"a.go": "v0"}, changes: []change{{"a.go", "v1"}},
 			restoreID: "9", wantFiles: map[string]string{"a.go": "v1"}, wantErr: ErrUnknownCheckpoint, wantLeft: 1},
+		{name: "a link at the old temporary name is not followed", initial: map[string]string{"a.go": "v0"},
+			changes: []change{{"a.go", "v1"}}, links: map[string]string{"a.go.nullify-restore": "target"},
+			restoreID: "1", wantPaths: []string{"a.go"}, wantFiles: map[string]string{"a.go": "v0"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			home, dir := t.TempDir(), t.TempDir()
+			home, dir, outside := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "target"), []byte("outside"), 0o644))
+			for name, target := range tt.links {
+				require.NoError(t, os.Symlink(filepath.Join(outside, target), filepath.Join(dir, name)))
+			}
 			for p, c := range tt.initial {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, p), []byte(c), 0o644))
 			}
@@ -71,6 +79,7 @@ func TestRestore(t *testing.T) {
 			require.Equal(t, want, paths)
 			require.Equal(t, tt.wantFiles, readAll(t, dir, tt.wantFiles))
 			require.Len(t, s.List(), tt.wantLeft)
+			require.Equal(t, map[string]string{"target": "outside"}, readAll(t, outside, map[string]string{"target": ""}))
 		})
 	}
 }

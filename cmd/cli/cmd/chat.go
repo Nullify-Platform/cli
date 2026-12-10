@@ -336,6 +336,7 @@ type localSetup struct {
 	offReason    string
 	// root is the trusted root of the local tools: the git root, or the working folder.
 	root      string
+	home      string
 	trustRoot string
 	trust     func() error
 }
@@ -390,7 +391,7 @@ func prepareLocalToolsOn(ctx context.Context, general chat.General, cwd string, 
 	}
 	env := localtools.Env{Root: status.Root, Cwd: cwd, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH}
 
-	setup := localSetup{executor: localtools.NewExecutor(engine, env), engine: engine, root: status.Root}
+	setup := localSetup{executor: localtools.NewExecutor(engine, env), engine: engine, root: status.Root, home: home}
 	for _, d := range localtools.Definitions(env) {
 		setup.declarations = append(setup.declarations, chat.LocalToolDeclaration{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema})
 	}
@@ -502,7 +503,7 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 			Declarations: local.declarations,
 			OffReason:    local.offReason,
 			TrustRoot:    local.trustRoot,
-			Trust:        local.trust,
+			Trust:        wiring.trust,
 		},
 		NewChats:        setup.general.NewChats,
 		ReviewMode:      setup.general.ReviewMode,
@@ -520,7 +521,7 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		Usage:           wiring.usage,
 		Notices:         wiring.notices,
 		Info:            wiring.info,
-		IDE:             newIDEBridge(cwd),
+		IDE:             newIDEBridge(cwd, local.home, local.engine),
 		ConnectIDE:      opts.ide,
 	}
 	if local.executor != nil {
@@ -787,6 +788,8 @@ type chatWiring struct {
 	statusLine  func(ctx context.Context) (string, error)
 	usage       func(ctx context.Context, chatID string, since time.Time) (string, error)
 	doctor      func(ctx context.Context) []tui.DoctorCheck
+	// trust trusts the folder and loads the project hooks; nil when the chat does not ask for trust.
+	trust func() error
 	// notices are problems found while the chat was set up. info are other messages for the user.
 	notices, info []string
 }
@@ -820,12 +823,18 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 	w.statusLine, w.usage = sec.StatusLine, sec.Usage
 
 	home, homeErr := os.UserHomeDir()
-	root := local.root
-	if root == "" {
-		root = cwd
+	hooksCfg := hooks.Config{Home: home, Root: cwd, SessionID: sessionID}
+	if homeErr == nil {
+		switch st, err := permissions.CheckTrust(home, cwd); {
+		case err != nil:
+			w.notices = append(w.notices, "Project hooks are off, because folder trust could not be read: "+chat.SafeLine(err.Error()))
+		default:
+			hooksCfg.Root, hooksCfg.Trusted = st.Root, st.Trusted
+		}
 	}
-	hooksCfg := managedHooksConfig(hooks.Config{Home: home, Root: root, SessionID: sessionID}, managedSettings)
+	hooksCfg = managedHooksConfig(hooksCfg, managedSettings)
 	guards := localtools.Guards{Packages: checker}
+	w.trust = local.trust
 	switch runner, err := hooks.Load(hooksCfg); {
 	case homeErr != nil:
 		w.notices = append(w.notices, "Hooks are off, because your home folder is unknown: "+chat.SafeLine(homeErr.Error()))
@@ -833,6 +842,7 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 		w.notices = append(w.notices, "Hooks are off, because they could not be read: "+chat.SafeLine(err.Error()))
 	default:
 		w.hooks, guards.Hooks = promptHooks{runner: runner}, runner
+		w.trust = trustWithHooks(local.trust, runner)
 	}
 
 	if local.executor != nil && homeErr == nil {
@@ -863,6 +873,21 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 		w.notices = append(w.notices, chat.Sentence(err.Error()))
 	}
 	return w
+}
+
+// trustWithHooks returns a trust function that also loads the project hooks of runner after the folder is trusted.
+// It returns nil when trust is nil.
+func trustWithHooks(trust func() error, runner *hooks.Runner) func() error {
+	if trust == nil {
+		return nil
+	}
+	return func() error {
+		if err := trust(); err != nil {
+			return err
+		}
+		runner.TrustProject()
+		return nil
+	}
 }
 
 // chatDoctorDeps returns the dependencies of /doctor in a chat.

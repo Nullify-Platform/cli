@@ -657,6 +657,10 @@ func TestDiffShowsTheChangesSafely(t *testing.T) {
 	git("add", "db.go")
 	git("commit", "-q", "-m", "first")
 	require.ErrorIs(t, os.WriteFile(filepath.Join(dir, "db.go"), []byte("new \x1b]52;c;ZXZpbA==\x07line\n"), 0o600), nil)
+	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+	monitor := filepath.Join(t.TempDir(), "fsmonitor.sh")
+	require.ErrorIs(t, os.WriteFile(monitor, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700), nil)
+	git("config", "core.fsmonitor", monitor)
 
 	tests := []struct {
 		name        string
@@ -681,6 +685,7 @@ func TestDiffShowsTheChangesSafely(t *testing.T) {
 				require.Contains(t, view, want)
 			}
 			require.NotContains(t, view, "\x1b]52")
+			require.NoFileExists(t, marker)
 		})
 	}
 }

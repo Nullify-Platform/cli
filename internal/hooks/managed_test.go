@@ -32,7 +32,7 @@ func TestManagedHooks(t *testing.T) {
 			writeSettings(t, filepath.Join(root, ".nullify", "settings.json"), PreToolUse, "shell", "echo project >> order", 0)
 
 			r, err := Load(Config{Home: home, Root: root, Managed: managed, ManagedFile: "/etc/nullify/managed-settings.json",
-				ManagedOnly: tt.managedOnly})
+				ManagedOnly: tt.managedOnly, Trusted: true})
 			require.NoError(t, err)
 			r.PreToolUse(context.Background(), "shell", json.RawMessage(`{}`))
 

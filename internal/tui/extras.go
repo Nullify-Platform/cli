@@ -319,12 +319,14 @@ func runDiff(m model, _ string) (model, tea.Cmd) {
 	})
 }
 
-// gitDiff returns the changes of the working tree against HEAD. External diff and textconv programs do not run.
+// gitDiff returns the changes of the working tree against HEAD. External diff, textconv and fsmonitor programs do
+// not run.
 func gitDiff(dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.external=",
+		"-C", dir, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &limitedWriter{w: &out, left: maxDiffBytes}
 	cmd.Stderr = &limitedWriter{w: &errOut, left: 4096}

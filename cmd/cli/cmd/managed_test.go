@@ -78,27 +78,39 @@ func TestInstallManagedGitHooks(t *testing.T) {
 		RequiredGuardrails: managed.Guardrails{GitHooks: []string{"pre-commit", "pre-push"}}}
 	tests := []struct {
 		name      string
+		setup     string
 		existing  map[string]string
 		wantAdded int
 		wantErrs  int
 		wantStart map[string]string
 		wantKept  map[string]string
+		wantNone  []string
 	}{
-		{name: "missing hooks are created", wantAdded: 2,
-			wantStart: map[string]string{"pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>", "pre-push": "#!/bin/sh\n# >>> nullify pre-push >>>"}},
-		{name: "a foreign shell hook is chained, not replaced", existing: map[string]string{"pre-commit": "#!/bin/sh\necho team hook\n"},
-			wantAdded: 2, wantStart: map[string]string{"pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>"},
-			wantKept: map[string]string{"pre-commit": "echo team hook"}},
-		{name: "a hook that is not a shell script is reported", existing: map[string]string{"pre-push": "#!/usr/bin/env python3\nprint(1)\n"},
-			wantAdded: 1, wantErrs: 1, wantStart: map[string]string{"pre-push": "#!/usr/bin/env python3\nprint(1)\n"}},
+		{name: "missing hooks are created", setup: "git init -q", wantAdded: 2,
+			wantStart: map[string]string{".git/hooks/pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>", ".git/hooks/pre-push": "#!/bin/sh\n# >>> nullify pre-push >>>"}},
+		{name: "a foreign shell hook is chained, not replaced", setup: "git init -q", existing: map[string]string{".git/hooks/pre-commit": "#!/bin/sh\necho team hook\n"},
+			wantAdded: 2, wantStart: map[string]string{".git/hooks/pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>"},
+			wantKept: map[string]string{".git/hooks/pre-commit": "echo team hook"}},
+		{name: "a hook that is not a shell script is reported", setup: "git init -q", existing: map[string]string{".git/hooks/pre-push": "#!/usr/bin/env python3\nprint(1)\n"},
+			wantAdded: 1, wantErrs: 1, wantStart: map[string]string{".git/hooks/pre-push": "#!/usr/bin/env python3\nprint(1)\n"}},
+		{name: "a hooks folder in the work tree is not changed, and each hook is reported", setup: "git init -q && git config core.hooksPath .husky",
+			existing: map[string]string{".husky/pre-commit": "#!/bin/sh\nnpx lint-staged\n"}, wantErrs: 2,
+			wantStart: map[string]string{".husky/pre-commit": "#!/bin/sh\nnpx lint-staged\n"}, wantNone: []string{".husky/pre-push"}},
+		{name: "a hooks folder outside the work tree is changed", setup: "git init -q && git config core.hooksPath \"$PWD/../shared-hooks\"",
+			wantAdded: 2, wantStart: map[string]string{"../shared-hooks/pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>"}},
+		{name: "outside a git repository nothing happens", setup: "true", wantNone: []string{".git"}},
+		{name: "a git failure is reported", setup: "git init -q && echo '[core' >> .git/config", wantErrs: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			require.NoError(t, exec.Command("git", "init", "-q", dir).Run())
+			dir := filepath.Join(t.TempDir(), "repo")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
 			t.Chdir(dir)
+			out, err := exec.Command("/bin/sh", "-c", tt.setup).CombinedOutput()
+			require.ErrorIs(t, err, nil, string(out))
 			for name, content := range tt.existing {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "hooks", name), []byte(content), 0o755))
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755))
 			}
 
 			added, errs := installManagedGitHooks(context.Background(), settings)
@@ -106,14 +118,17 @@ func TestInstallManagedGitHooks(t *testing.T) {
 			require.Len(t, added, tt.wantAdded)
 			require.Len(t, errs, tt.wantErrs)
 			for name, start := range tt.wantStart {
-				data, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", name))
+				data, err := os.ReadFile(filepath.Join(dir, name))
 				require.NoError(t, err)
 				require.True(t, strings.HasPrefix(string(data), start), string(data))
 			}
 			for name, kept := range tt.wantKept {
-				data, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", name))
+				data, err := os.ReadFile(filepath.Join(dir, name))
 				require.NoError(t, err)
 				require.Contains(t, string(data), kept)
+			}
+			for _, name := range tt.wantNone {
+				require.NoFileExists(t, filepath.Join(dir, name))
 			}
 		})
 	}

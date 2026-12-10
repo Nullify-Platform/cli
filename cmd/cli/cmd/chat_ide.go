@@ -27,7 +27,11 @@ var (
 
 // ideBridge is the tui.IDEBridge over the editor extension connection in internal/ide.
 type ideBridge struct {
-	cwd string
+	cwd  string
+	home string
+	// engine decides whether the text of a selection may go to Nullify, as for a read of its file. It is nil when
+	// local tools are off, and then no selection text goes to Nullify.
+	engine *permissions.Engine
 
 	mu      sync.Mutex
 	conn    *ide.Conn
@@ -35,8 +39,8 @@ type ideBridge struct {
 	changed chan struct{} // closed and replaced at each change of the selection or the connection
 }
 
-func newIDEBridge(cwd string) *ideBridge {
-	return &ideBridge{cwd: cwd, changed: make(chan struct{})}
+func newIDEBridge(cwd, home string, engine *permissions.Engine) *ideBridge {
+	return &ideBridge{cwd: cwd, home: home, engine: engine, changed: make(chan struct{})}
 }
 
 // Connect connects to the one editor that can connect from the working folder, or to the editor on port target.
@@ -195,8 +199,9 @@ func (b *ideBridge) current() (*ide.Conn, error) {
 	return b.conn, nil
 }
 
-// Context returns the active file and the selection of the editor. It withholds the selection text when the file
-// is a sensitive file or when the local secrets scan finds a secret in the text.
+// Context returns the active file and the selection of the editor. It withholds the selection text unless local
+// tools are on in a trusted folder and the permission rules allow a read of the file without asking, and when the
+// file is a sensitive file or the local secrets scan finds a secret in the text.
 func (b *ideBridge) Context(ctx context.Context) (tui.IDEContext, error) {
 	conn, err := b.current()
 	if err != nil {
@@ -206,11 +211,11 @@ func (b *ideBridge) Context(ctx context.Context) (tui.IDEContext, error) {
 	if err != nil {
 		return tui.IDEContext{}, err
 	}
-	return editorContext(c), nil
+	return b.editorContext(ctx, c), nil
 }
 
 // editorContext returns the editor context to send with a prompt.
-func editorContext(c ide.Context) tui.IDEContext {
+func (b *ideBridge) editorContext(ctx context.Context, c ide.Context) tui.IDEContext {
 	var out tui.IDEContext
 	if c.ActiveFile != nil {
 		out.ActiveFile = c.ActiveFile.Path
@@ -221,15 +226,44 @@ func editorContext(c ide.Context) tui.IDEContext {
 	sel := c.Selection
 	out.SelectionPath, out.Truncated = sel.Path, sel.Truncated
 	out.StartLine, out.EndLine = sel.Range.Start.Line+1, sel.Range.End.Line+1
-	switch matches := scanfile.Find(sel.Text); {
+	switch withheld, matches := b.readWithheld(ctx, sel.Path), scanfile.Find(sel.Text); {
 	case permissions.IsSensitive(sel.Path, ""):
 		out.Withheld = "the file may hold secrets"
+	case withheld != "":
+		out.Withheld = withheld
 	case len(matches) > 0:
 		out.Withheld = "it may hold a secret (" + matches[0].RuleID + ")"
 	default:
 		out.Selection = sel.Text
 	}
 	return out
+}
+
+// readWithheld returns why the text of a selection in path must not go to Nullify, or "" when the folder is
+// trusted, local tools are on and the permission rules allow a read of path without asking.
+func (b *ideBridge) readWithheld(ctx context.Context, path string) string {
+	if b.engine == nil {
+		return "local tools are off"
+	}
+	switch st, err := permissions.CheckTrust(b.home, b.cwd); {
+	case err != nil:
+		return "the trust of this folder could not be read"
+	case !st.Trusted:
+		return "this folder is not trusted"
+	}
+	resolved, err := permissions.ResolvePath(path)
+	if err != nil {
+		return "its path could not be resolved"
+	}
+	d, _ := b.engine.Decide(ctx, "editor-selection", permissions.Request{Tool: permissions.ToolRead,
+		Paths: []permissions.Access{{Requested: path, Resolved: resolved}}})
+	switch d.Behavior {
+	case permissions.Allow:
+		return ""
+	case permissions.Deny:
+		return "your permission rules do not allow Nullify to read the file"
+	}
+	return "Nullify must ask you before it reads the file"
 }
 
 // Diagnostics returns the problems that the editor shows for paths.

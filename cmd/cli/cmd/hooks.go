@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ var (
 	errForeignHook = errors.New("a git hook that Nullify cannot add to already exists")
 	// errNotConfirmed is returned when the user did not confirm the change.
 	errNotConfirmed = errors.New("nothing was changed")
+	// errNotGitRepository is returned when the working folder is not in a git repository.
+	errNotGitRepository = errors.New("not in a git repository")
 )
 
 // gitHook is one git hook that 'nullify hooks install' manages.
@@ -201,20 +204,32 @@ them until you approve each exact command. This shows each hook that is not appr
 			return usageError("approving hooks needs a terminal, so that you see each command")
 		}
 		in := bufio.NewReader(cmd.InOrStdin())
+		out := cmd.OutOrStdout()
 		for _, h := range pending {
-			fmt.Fprintf(cmd.OutOrStdout(), "\n%s hook (matcher %q) from %s:\n  %s\n", h.Event, h.Matcher, h.File, h.Command)
-			ok, err := confirm(in, cmd.OutOrStdout(), "Approve this command to run in this project? [y/N] ")
+			fmt.Fprintf(out, "\n%s hook (matcher %q) from %q:\n  %s\n", h.Event, h.Matcher, h.File, strconv.Quote(h.Command))
+			if err := hooks.CheckCommand(h.Command); err != nil {
+				fmt.Fprintf(out, "Not approved: %s, so the terminal may not show the command that runs. Remove them from %q.\n", err, h.File)
+				continue
+			}
+			if h.Changed {
+				fmt.Fprintln(out, "You approved this command before. A file that it runs changed since then.")
+			}
+			if len(h.Pinned) > 0 {
+				fmt.Fprintf(out, "The approval covers the content of %s. If it changes, the hook does not run until you approve it again.\n",
+					strings.Join(quoteAll(h.Pinned), ", "))
+			}
+			ok, err := confirm(in, out, "Approve this command to run in this project? [y/N] ")
 			if err != nil {
 				return err
 			}
 			if !ok {
-				fmt.Fprintln(cmd.OutOrStdout(), "Not approved; it will not run.")
+				fmt.Fprintln(out, "Not approved; it will not run.")
 				continue
 			}
 			if err := runner.Approve(h); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Approved.")
+			fmt.Fprintln(out, "Approved.")
 		}
 		return nil
 	},
@@ -241,13 +256,30 @@ func selectedHooks() []gitHook {
 	return out
 }
 
-// gitHooksDir returns the folder that git runs hooks from, with core.hooksPath applied.
+// gitHooksDir returns the folder that git runs hooks from, with core.hooksPath applied. It returns
+// errNotGitRepository outside a git repository.
 func gitHooksDir(ctx context.Context) (string, error) {
+	return gitRevParse(ctx, "--path-format=absolute", "--git-path", "hooks")
+}
+
+// gitRevParse runs git rev-parse with args in the working folder and returns its output without the final newline.
+// It returns errNotGitRepository outside a git repository.
+func gitRevParse(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-path", "hooks").Output()
-	if err != nil {
-		return "", errors.New("not in a git repository")
+	cmd := exec.CommandContext(ctx, "git", append([]string{"rev-parse"}, args...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	detail := strings.TrimSpace(stderr.String())
+	switch {
+	case err != nil && strings.Contains(detail, "not a git repository"):
+		return "", errNotGitRepository
+	case err != nil && detail != "":
+		return "", fmt.Errorf("git rev-parse: %s: %w", detail, err)
+	case err != nil:
+		return "", fmt.Errorf("git rev-parse: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -311,7 +343,11 @@ func applyHookPlans(cmd *cobra.Command, dir string, plans []hookPlan) error {
 	if changes == 0 {
 		return nil
 	}
-	if inside, root := hooksDirInRepository(cmd.Context(), dir); inside {
+	inside, root, err := hooksDirInWorkTree(cmd.Context(), dir)
+	if err != nil {
+		return err
+	}
+	if inside {
 		fmt.Fprintf(out, "The hooks folder is inside the repository (%s), so this change can be committed and shared.\n", root)
 	}
 	if !hooksFlags.yes {
@@ -338,22 +374,39 @@ func applyHookPlans(cmd *cobra.Command, dir string, plans []hookPlan) error {
 	return nil
 }
 
-func hooksDirInRepository(ctx context.Context, dir string) (bool, string) {
-	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return false, ""
+// hooksDirInWorkTree reports whether the hooks folder dir is in the work tree of the repository of the working
+// folder, outside .git, where a change to a hook can be committed. root is the top of the work tree. A repository
+// with no work tree, such as a bare one, has no hooks folder in a work tree.
+func hooksDirInWorkTree(ctx context.Context, dir string) (inside bool, root string, err error) {
+	inWorkTree, err := gitRevParse(ctx, "--is-inside-work-tree")
+	if err != nil || inWorkTree != "true" {
+		return false, "", err
 	}
-	root := strings.TrimSpace(string(out))
+	root, err = gitRevParse(ctx, "--show-toplevel")
+	if err != nil {
+		return false, "", err
+	}
 	rel, err := filepath.Rel(root, dir)
-	inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
+	inside = err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
 		rel != ".git" && !strings.HasPrefix(rel, ".git"+string(filepath.Separator))
-	return inside, root
+	return inside, root, nil
+}
+
+// quoteAll returns each string of list in Go quotes.
+func quoteAll(list []string) []string {
+	out := make([]string, len(list))
+	for i, s := range list {
+		out[i] = strconv.Quote(s)
+	}
+	return out
 }
 
 func indent(s string) string {
 	return "    " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n    ")
 }
 
+// writeHook replaces the hook at path with content. It writes a new temporary file with a random name in the same
+// folder and renames it over path, so that it never writes through a symbolic link.
 func writeHook(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -362,15 +415,22 @@ func writeHook(path, content string) error {
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm() | 0o111
 	}
-	tmp := path + ".nullify-tmp"
-	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".nullify-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	tmp := f.Name()
+	_, err = f.WriteString(content)
+	if err == nil {
+		err = f.Chmod(mode)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -430,7 +490,7 @@ func loadProjectHooks() (*hooks.Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return hooks.Load(managedHooksConfig(hooks.Config{Home: home, Root: st.Root}, managedSettings))
+	return hooks.Load(managedHooksConfig(hooks.Config{Home: home, Root: st.Root, Trusted: true}, managedSettings))
 }
 
 // managedHooksConfig adds the managed hooks of settings to cfg.
@@ -446,15 +506,23 @@ func managedHooksConfig(cfg hooks.Config, settings *managed.Settings) hooks.Conf
 
 // installManagedGitHooks adds the git hooks that the managed settings require to the repository of the working
 // folder, when they are missing or out of date. An existing shell hook is kept and runs after the Nullify block. It
-// returns a line for each hook that it added, and an error for each hook that it could not add. Outside a git
-// repository it does nothing.
+// returns a line for each hook that it added, and an error for each hook that it could not add. When the hooks
+// folder is in the work tree, a change would edit files of the repository, so it changes nothing and returns an
+// error that asks the user to run 'nullify hooks install'. Outside a git repository it does nothing.
 func installManagedGitHooks(ctx context.Context, settings *managed.Settings) (added []string, errs []error) {
 	if !settings.Present() || len(settings.RequiredGuardrails.GitHooks) == 0 {
 		return nil, nil
 	}
 	dir, err := gitHooksDir(ctx)
-	if err != nil {
+	if errors.Is(err, errNotGitRepository) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, []error{fmt.Errorf("your organisation requires Nullify git hooks, and the git hooks folder could not be found: %w", err)}
+	}
+	inside, _, err := hooksDirInWorkTree(ctx, dir)
+	if err != nil {
+		return nil, []error{fmt.Errorf("your organisation requires Nullify git hooks, and Nullify could not tell whether the hooks folder %s is in the repository: %w", dir, err)}
 	}
 	for _, h := range []gitHook{preCommitHook, prePushHook} {
 		if !slices.Contains(settings.RequiredGuardrails.GitHooks, h.name) {
@@ -466,6 +534,11 @@ func installManagedGitHooks(ctx context.Context, settings *managed.Settings) (ad
 			continue
 		}
 		if plan.content == "" {
+			continue
+		}
+		if inside {
+			errs = append(errs, fmt.Errorf("your organisation requires the Nullify %s git hook. The hooks folder %s is in the repository, "+
+				"so Nullify did not change it; run 'nullify hooks install --%s' to add it", h.name, dir, h.name))
 			continue
 		}
 		if err := writeHook(plan.path, plan.content); err != nil {
@@ -494,7 +567,7 @@ func printProjectHooks(cmd *cobra.Command) error {
 		if !h.Approved {
 			state = "not approved (run 'nullify hooks approve')"
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "  %s %q from %s settings: %s — %s\n", h.Event, h.Matcher, h.Source, h.Command, state)
+		fmt.Fprintf(cmd.OutOrStdout(), "  %s %q from %s settings: %s — %s\n", h.Event, h.Matcher, h.Source, strconv.Quote(h.Command), state)
 	}
 	return nil
 }
