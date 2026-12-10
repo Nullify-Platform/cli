@@ -3,10 +3,14 @@ package selfupdate
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/sigstore/sigstore-go/pkg/verify"
+	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
 )
 
 // Verifier checks that a release's checksums.txt was signed by whoever may
@@ -30,12 +34,24 @@ type Sigstore struct {
 // main, which is the only workflow that signs releases.
 func releaseSigner() Sigstore {
 	return Sigstore{
-		Issuer: "https://token.actions.githubusercontent.com",
-		SAN:    "https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main",
-		TrustedRoot: func() (root.TrustedMaterial, error) {
-			return root.FetchTrustedRoot()
-		},
+		Issuer:      "https://token.actions.githubusercontent.com",
+		SAN:         "https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main",
+		TrustedRoot: fetchTrustedRoot,
 	}
+}
+
+// trustedRootTimeout bounds each download of the Sigstore trusted root, so
+// a stalled network cannot keep an update, and its lock, waiting.
+const trustedRootTimeout = 30 * time.Second
+
+// fetchTrustedRoot gets the Sigstore trusted root through TUF from
+// tuf-repo-cdn.sigstore.dev, and caches it in ~/.sigstore/root.
+func fetchTrustedRoot() (root.TrustedMaterial, error) {
+	opts := tuf.DefaultOptions()
+	tufFetcher := fetcher.NewDefaultFetcher()
+	tufFetcher.SetHTTPClient(&http.Client{Timeout: trustedRootTimeout})
+	opts.Fetcher = tufFetcher
+	return root.FetchTrustedRootWithOptions(opts)
 }
 
 // Verify checks the bundle against the Sigstore trusted root: the

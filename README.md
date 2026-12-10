@@ -101,7 +101,7 @@ It then puts the new binary in place of the running one. The next command in a t
 
 `nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
 
-Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. To check a release by hand:
+Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The update reaches `api.github.com`, `github.com` and its release downloads, and `tuf-repo-cdn.sigstore.dev`, which serves the Sigstore trusted root (cached in `~/.sigstore/root`). To check a release by hand:
 
 ```sh
 cosign verify-blob \

@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -79,7 +81,9 @@ func TestClaimAutoUpdate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			store, err := selfupdate.DefaultStore()
 			require.NoError(t, err)
 			lock, err := store.Lock(context.Background())
@@ -172,6 +176,30 @@ func TestUpgradeApplies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.current+" to "+tt.latestTag, func(t *testing.T) {
 			require.Equal(t, tt.want, upgradeApplies(tt.current, tt.latestTag))
+		})
+	}
+}
+
+func TestBackgroundEnv(t *testing.T) {
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		flagBundle string
+		envBundle  string
+		want       []string
+	}{
+		{name: "no CA bundle"},
+		{name: "flag", flagBundle: "/etc/ca.pem", envBundle: "/other.pem", want: []string{"NULLIFY_CA_BUNDLE=/etc/ca.pem"}},
+		{name: "environment", envBundle: "/etc/ca.pem", want: []string{"NULLIFY_CA_BUNDLE=/etc/ca.pem"}},
+		{name: "relative path made absolute", envBundle: "certs/ca.pem", want: []string{"NULLIFY_CA_BUNDLE=" + filepath.Join(wd, "certs", "ca.pem")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, err := backgroundEnv(tt.flagBundle, tt.envBundle)
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, env)
 		})
 	}
 }
