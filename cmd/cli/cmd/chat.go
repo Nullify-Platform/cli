@@ -534,7 +534,6 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		return chatExitError(err)
 	}
 	defer session.Close()
-	recordChat(ctx, recent, folder, chatID)
 
 	notice := func(line string) {
 		if !quiet {
@@ -580,6 +579,9 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	}
 
 	result, runErr := chat.RunTurn(ctx, session, setup.rest, turn)
+	if result.Sent {
+		recordChat(ctx, recent, folder, chatID)
+	}
 	if err := writePrintResult(cmd, result); err != nil {
 		return err
 	}

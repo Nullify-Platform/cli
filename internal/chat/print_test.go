@@ -538,3 +538,35 @@ func TestChatIDsAreCheckedBeforeTheyGoIntoAPath(t *testing.T) {
 		})
 	}
 }
+
+func TestRunTurnReportsWhetherTheMessageWasSent(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		wantSent bool
+		wantErr  error
+	}{
+		{name: "a message that Nullify gets", text: "hi", wantSent: true},
+		{name: "a message too large to send", text: strings.Repeat("a", 121_000), wantErr: ErrMessageTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := newWSServer(t, turnAttempt(wsReply{frames: []string{frame("chat.response", `{"requestId":"r1","status":"Finished","message":"ok"}`)}}))
+			sess, err := Open(context.Background(), ws.config(testTokens))
+			require.NoError(t, err)
+			defer sess.Close()
+
+			got, err := RunTurn(context.Background(), sess, newResultServer(t, nil).rest(), Turn{
+				ChatID:     testChatID,
+				Message:    Message{RequestID: "r1", Text: tt.text},
+				Now:        time.Now,
+				CancelWait: 50 * time.Millisecond,
+				StallLimit: time.Minute,
+				TurnLimit:  time.Minute,
+			})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantSent, got.Sent)
+		})
+	}
+}

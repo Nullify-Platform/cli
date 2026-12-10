@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/output"
@@ -234,12 +235,12 @@ func githubLevel(severity string) string {
 	}
 }
 
-// noWorkflowCommands puts a backslash before each line that starts with "::" after spaces, so that agent text in the
+// noWorkflowCommands puts a backslash before each line that starts with "::" after white space, so that agent text in the
 // text and markdown formats cannot run a GitHub Actions workflow command when CI writes it to the job log.
 func noWorkflowCommands(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
-		rest := strings.TrimLeft(line, " \t")
+		rest := strings.TrimLeftFunc(line, unicode.IsSpace)
 		if strings.HasPrefix(rest, "::") {
 			lines[i] = line[:len(line)-len(rest)] + `\` + rest
 		}

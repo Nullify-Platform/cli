@@ -15,6 +15,10 @@ func fakeSlackWebhook() string {
 	return "https://hooks.slack.com/services/" + "T0AB12CD3/B0EF45GH6/" + "q8Wz3Xk1Lm9Np2Rs7Tv4Yb6C"
 }
 
+func fakeDeepSeekKey() string {
+	return "sk-" + "9f3k2m8q1z7x4c6v0b5n3j8h2g7d1s4a"
+}
+
 func fakePrivateKey() string {
 	return "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Zx9\nqQ7wLm3\n-----END RSA " + "PRIVATE KEY-----"
 }
@@ -55,6 +59,12 @@ func TestRedact(t *testing.T) {
 			text:        "-----BEGIN " + "PRIVATE KEY-----\nMIIEow",
 			want:        "[secret withheld: pem-private-key]",
 			wantMatches: []Match{{RuleID: "pem-private-key", Line: 1, Start: 0, End: 34}},
+		},
+		{
+			name:        "a part of a key file with its END line and no BEGIN line",
+			text:        "port: 1\n\nMIIEowIBAAKCAQEA0Zx9\nqQ7wLm3\n-----END RSA " + "PRIVATE KEY-----\n",
+			want:        "port: 1\n\n[secret withheld: pem-private-key]\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 3, Start: 9, End: 9 + len("MIIEowIBAAKCAQEA0Zx9\nqQ7wLm3\n-----END RSA PRIVATE KEY-----")}},
 		},
 		{
 			name: "innocuous lookalike",
@@ -131,6 +141,16 @@ func TestBlocks(t *testing.T) {
 			name:  "a key with no END line runs to the end",
 			lines: []string{"-----BEGIN " + "PRIVATE KEY-----", "MIIE", "more"},
 			want:  []string{"pem-private-key", "pem-private-key", "pem-private-key"},
+		},
+		{
+			name:  "a key whose keyword is on the line before it",
+			lines: []string{"deepseek:", "  api_key: " + fakeDeepSeekKey(), "next: 1"},
+			want:  []string{"", "deepseek-api-key", ""},
+		},
+		{
+			name:  "a key on one long line closes on that line",
+			lines: []string{`{"private_key": "-----BEGIN ` + `PRIVATE KEY-----\n` + strings.Repeat("A", 1600) + `\n-----END ` + `PRIVATE KEY-----\n"}`, "after"},
+			want:  []string{"pem-private-key", ""},
 		},
 		{
 			name:  "text with no key",
