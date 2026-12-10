@@ -24,7 +24,7 @@ import (
 // check is tested in internal/selfupdate.
 type releaseSignature struct{}
 
-func (releaseSignature) Verify(_, bundleJSON []byte) error {
+func (releaseSignature) Verify(_ context.Context, _, bundleJSON []byte) error {
 	if string(bundleJSON) != "signed" {
 		return selfupdate.ErrSignature
 	}

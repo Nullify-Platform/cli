@@ -44,7 +44,7 @@ var commandsWithoutAutoUpdate = map[string]bool{
 // background update reports its own failures as a notice.
 func autoUpdate(cmd *cobra.Command) {
 	interactive := terminal.IsInteractive(os.Stderr)
-	if !autoUpdateApplies(topLevelName(cmd), isReleaseBuild(), interactive, os.Getenv) {
+	if !autoUpdateApplies(topLevelName(cmd), isReleaseBuild(), interactive, os.LookupEnv) {
 		return
 	}
 	ctx := cmd.Context()
@@ -75,9 +75,10 @@ func claimAutoUpdate(w io.Writer, now time.Time, quiet bool) (bool, error) {
 	defer func() { _ = lock.Unlock() }()
 
 	state, err := store.Load()
-	if err != nil {
-		logger.L(context.Background()).Debug("automatic update state unreadable, starting over", logger.Err(err))
+	if errors.Is(err, selfupdate.ErrInvalidState) {
 		state = selfupdate.State{}
+	} else if err != nil {
+		return false, err
 	}
 	notice, start, next := planAutoUpdate(state, now, quiet)
 	if notice == "" && !start {
@@ -122,7 +123,7 @@ func startBackgroundUpdate(ctx context.Context) {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 		return
 	}
-	if err := selfupdate.StartBackground(exe, env, "update", "--background"); err != nil {
+	if err := selfupdate.StartBackground(env); err != nil {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 	}
 }
@@ -150,11 +151,15 @@ func backgroundEnv(flagBundle, envBundle string) ([]string, error) {
 // does, so build agents, scripts and editors that start the MCP server keep
 // the version they installed. They are also off when DisableEnv is set and
 // for builds that did not come from a release archive.
-func autoUpdateApplies(command string, releaseBuild, interactive bool, getenv func(string) string) bool {
-	return releaseBuild &&
-		rootOpensChat(interactive, getenv("CI")) &&
-		!commandsWithoutAutoUpdate[command] &&
-		getenv(selfupdate.DisableEnv) == ""
+func autoUpdateApplies(command string, releaseBuild, interactive bool, lookupEnv func(string) (string, bool)) bool {
+	return !commandsWithoutAutoUpdate[command] &&
+		backgroundUpdateAllowed(releaseBuild, interactive, lookupEnv)
+}
+
+func backgroundUpdateAllowed(releaseBuild, interactive bool, lookupEnv func(string) (string, bool)) bool {
+	ci, _ := lookupEnv("CI")
+	_, disabled := lookupEnv(selfupdate.DisableEnv)
+	return releaseBuild && !disabled && rootOpensChat(interactive, ci)
 }
 
 // topLevelName returns the name of the child of the root command that cmd
@@ -189,6 +194,9 @@ func runBackgroundUpdate(ctx context.Context) {
 	defer func() { _ = lock.Unlock() }()
 
 	exe, err := selfupdate.Executable()
+	if err == nil && selfupdate.Managed(exe, logger.Version, os.Args[0]) {
+		return
+	}
 	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, err, logger.Version, runtime.GOOS, runtime.GOARCH)
 
 	state, err := store.Load()

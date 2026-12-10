@@ -8,43 +8,73 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
 
-// swapExecutable moves exe aside to a unique exe.old-<n> name and the new
-// binary to exe. Windows does not let a running binary be replaced, but it
-// lets it be renamed. Old binaries that no process runs any more are
-// deleted first; one that still runs, such as a long MCP server, stays until
-// a later update, and does not block this one.
 func swapExecutable(newPath, exe string) error {
-	if leftovers, err := filepath.Glob(exe + ".old*"); err == nil {
-		for _, old := range leftovers {
-			_ = os.Remove(old)
-		}
-	}
-
 	old := fmt.Sprintf("%s.old-%d", exe, time.Now().UnixNano())
-	if err := os.Rename(exe, old); err != nil {
+	if err := moveExecutable(exe, old); err != nil {
 		return fmt.Errorf("move %s aside: %w", exe, err)
 	}
-	if err := os.Rename(newPath, exe); err != nil {
-		return errors.Join(fmt.Errorf("replace %s: %w", exe, err), os.Rename(old, exe))
+	if err := moveExecutable(newPath, exe); err != nil {
+		replaceErr := fmt.Errorf("replace %s: %w", exe, err)
+		if err := moveExecutable(old, exe); err != nil {
+			return errors.Join(replaceErr, fmt.Errorf("restore %s from %s: %w", exe, old, err))
+		}
+		return replaceErr
+	}
+
+	dir, base := filepath.Split(exe)
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if name == base+".old" {
+			_ = os.Remove(filepath.Join(dir, name))
+			continue
+		}
+		prefix := base + ".old-"
+		if len(name) > len(prefix) && name[:len(prefix)] == prefix {
+			if _, err := strconv.ParseUint(name[len(prefix):], 10, 64); err == nil {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
 	}
 	return nil
+}
+
+// MoveFile refuses to overwrite a destination created during the swap.
+func moveExecutable(from, to string) error {
+	fromPath, err := syscall.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	toPath, err := syscall.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	const sharingViolation = syscall.Errno(32)
+	for attempt := 0; ; attempt++ {
+		err := syscall.MoveFile(fromPath, toPath)
+		if !errors.Is(err, sharingViolation) || attempt == 10 {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 const (
 	createNewProcessGroup = 0x00000200
 	detachedProcess       = 0x00000008
-	createNoWindow        = 0x08000000
 )
 
-// detach starts cmd with no console and in its own process group, so
-// closing the console or a Ctrl-C in it does not stop cmd.
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: createNewProcessGroup | detachedProcess | createNoWindow,
+		CreationFlags: createNewProcessGroup | detachedProcess,
 		HideWindow:    true,
 	}
 }

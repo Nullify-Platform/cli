@@ -93,7 +93,7 @@ The installer verifies SHA-256 checksums automatically and refuses an archive wi
 
 The CLI updates itself, like Claude Code. At most every 6 hours, a command run in a terminal starts a background process that asks GitHub for the latest release. When it is newer, the process downloads the archive for your platform and installs it only if all of these hold:
 
-- the release's `checksums.txt` carries a keyless [Sigstore](https://www.sigstore.dev/) signature of this repository's release workflow on `main`
+- the release tag and the release's `checksums.txt` carry a keyless [Sigstore](https://www.sigstore.dev/) signature of this repository's release workflow on `main`
 - the archive matches its SHA-256 in `checksums.txt`
 - the new binary runs and reports the new version
 
@@ -101,13 +101,14 @@ It then puts the new binary in place of the running one. The next command in a t
 
 `nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
 
-Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The update reaches `api.github.com`, `github.com` and its release downloads, and `tuf-repo-cdn.sigstore.dev`, which serves the Sigstore trusted root (cached in `~/.sigstore/root`). To check a release by hand:
+Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The updater needs HTTPS access to `api.github.com`, GitHub release assets and `tuf-repo-cdn.sigstore.dev`. Sigstore caches its trusted root in `~/.sigstore/root`. To check a release by hand, set `tag` to its exact tag and verify the signed payload:
 
 ```sh
+{ printf '%s\n' "$tag"; cat checksums.txt; } > release-checksums
 cosign verify-blob \
   --certificate-identity https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --bundle checksums.txt.sigstore.json checksums.txt
+  --bundle checksums.txt.sigstore.json release-checksums
 ```
 
 ## Quick Start
