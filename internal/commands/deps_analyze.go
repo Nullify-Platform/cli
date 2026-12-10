@@ -112,7 +112,14 @@ scpm /scpm/dependencies/analyze.
 
 Analysis is asynchronous: by default each dep is enqueued and the command
 returns immediately with whatever verdict is already cached. Pass --wait
-to block (per --wait-timeout) until every job reaches a terminal verdict.
+to poll every job together until all of them reach a terminal verdict or
+--wait-timeout ends; a progress line goes to stderr on each poll.
+
+The diff runs from the merge base of --base and --head, so changes that
+reached the base branch after the branch point are not counted. A
+package.json whose lockfile did not change is read too: each new or
+changed range is analysed at the version it starts at, and a range with
+no single version (such as "*" or a git URL) has no verdict.
 
 The gate never passes a dependency without a verdict. A job that is still
 queued or running, that failed, timed out or was cancelled, that completed
@@ -156,7 +163,7 @@ Exit codes:
 	analyzeCmd.Flags().StringVar(&headRef, "head", "HEAD", "Head commit SHA or ref")
 	analyzeCmd.Flags().StringVar(&repoPath, "repo", ".", "Path to the git repository")
 	analyzeCmd.Flags().BoolVar(&wait, "wait", false, "Block until every analysis job reaches a terminal verdict")
-	analyzeCmd.Flags().DurationVar(&waitTimeout, "wait-timeout", defaultWaitTimeout, "With --wait, give up polling a job after this long")
+	analyzeCmd.Flags().DurationVar(&waitTimeout, "wait-timeout", defaultWaitTimeout, "With --wait, stop polling every job after this long in total")
 	analyzeCmd.Flags().DurationVar(&waitInterval, "wait-interval", defaultWaitInterval, "With --wait, delay between poll attempts")
 	analyzeCmd.Flags().StringVar(&failOn, "fail-on", "malicious", "Exit non-zero when any finding of this severity or worse: vulnerable|suspicious|malicious|none")
 	analyzeCmd.Flags().StringVar(&outputFormat, "format", "text", "Output format: text|json")
@@ -266,25 +273,7 @@ func runDepsAnalyze(ctx context.Context, client *api.Client, opts depsAnalyzeOpt
 	}
 	fmt.Fprintf(os.Stderr, "nullify deps analyze: %d changed, %d actionable\n", len(changed), len(actionable))
 
-	analyzed := make([]analyzedDep, 0, len(actionable))
-	for _, d := range actionable {
-		req := scpmAnalyzeRequest{
-			Ecosystem:       d.Ecosystem,
-			Name:            d.Name,
-			Version:         d.Version,
-			PreviousVersion: d.PreviousVersion,
-			IdempotencyKey:  buildIdempotencyKey(opts.IdempotencySeed, d),
-		}
-		resp, err := analyzeDep(ctx, client, provider, req, opts)
-		if err != nil {
-			// A single failed/incomplete analysis shouldn't be silently
-			// greenlit — record it; depsGateResult fails the run on it.
-			fmt.Fprintf(os.Stderr, "  %s/%s@%s: analyze failed: %v\n", d.Ecosystem, d.Name, d.Version, err)
-			analyzed = append(analyzed, analyzedDep{Dep: d, Err: err.Error()})
-			continue
-		}
-		analyzed = append(analyzed, analyzedDep{Dep: d, Resp: resp})
-	}
+	analyzed := analyzeDeps(ctx, client, provider, actionable, opts, os.Stderr)
 
 	if err := renderResults(opts.OutputFormat, analyzed); err != nil {
 		return exitError(exitTransientFailure, "render: %v", err)
@@ -309,18 +298,51 @@ func buildIdempotencyKey(seed string, d scan.ChangedDep) string {
 	return fmt.Sprintf("%s|%s|%s|%s", seed, d.Ecosystem, d.Name, d.Version)
 }
 
-// analyzeDep POSTs one analyze request and, when --wait is set, polls the
-// same idempotent request until the job reaches a terminal state or the
-// wait timeout elapses. Re-POSTing with the same idempotency key coalesces
-// onto the existing job (idempotent within 24h) and returns its updated
-// status/verdict.
-func analyzeDep(ctx context.Context, client *api.Client, provider ci.Provider, req scpmAnalyzeRequest, opts depsAnalyzeOpts) (*scpmAnalyzeResponse, error) {
-	resp, err := postSCPMAnalyze(ctx, client, provider, req)
-	if err != nil {
-		return nil, err
+// errNoSingleVersion reports a manifest range that names no single version to analyse.
+const errNoSingleVersion = "the manifest names a range with no single version, so it cannot be analysed; update the lockfile"
+
+// analyzeDeps POSTs one analyze request a dependency and, when --wait is set, polls every job that is not finished
+// in one loop until all of them finish or one overall wait timeout ends. Re-POSTing with the same idempotency key
+// coalesces onto the existing job (idempotent within 24h) and returns its updated status/verdict. Progress lines go
+// to progress.
+func analyzeDeps(
+	ctx context.Context,
+	client *api.Client,
+	provider ci.Provider,
+	deps []scan.ChangedDep,
+	opts depsAnalyzeOpts,
+	progress io.Writer,
+) []analyzedDep {
+	analyzed := make([]analyzedDep, len(deps))
+	requests := make([]scpmAnalyzeRequest, len(deps))
+	var pending []int
+	for i, d := range deps {
+		analyzed[i] = analyzedDep{Dep: d}
+		if d.Version == "" {
+			analyzed[i].Err = errNoSingleVersion
+			fmt.Fprintf(progress, "  %s/%s (%s): %s\n", d.Ecosystem, d.Name, d.File, errNoSingleVersion)
+			continue
+		}
+		requests[i] = scpmAnalyzeRequest{
+			Ecosystem:       d.Ecosystem,
+			Name:            d.Name,
+			Version:         d.Version,
+			PreviousVersion: d.PreviousVersion,
+			IdempotencyKey:  buildIdempotencyKey(opts.IdempotencySeed, d),
+		}
+		resp, err := postSCPMAnalyze(ctx, client, provider, requests[i])
+		if err != nil {
+			analyzed[i].Err = err.Error()
+			fmt.Fprintf(progress, "  %s/%s@%s: analyze failed: %v\n", d.Ecosystem, d.Name, d.Version, err)
+			continue
+		}
+		analyzed[i].Resp = resp
+		if !isTerminal(resp) {
+			pending = append(pending, i)
+		}
 	}
-	if !opts.Wait || isTerminal(resp) {
-		return resp, nil
+	if !opts.Wait || len(pending) == 0 {
+		return analyzed
 	}
 
 	interval := opts.WaitInterval
@@ -332,27 +354,44 @@ func analyzeDep(ctx context.Context, client *api.Client, provider ci.Provider, r
 		timeout = defaultWaitTimeout
 	}
 	deadline := time.Now().Add(timeout)
-	for {
-		wait := interval
-		if remaining := time.Until(deadline); remaining < wait {
-			wait = remaining
+	for len(pending) > 0 {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			for _, i := range pending {
+				analyzed[i].Err = fmt.Sprintf("analysis still %q after %s wait timeout", analyzed[i].Resp.Status, timeout)
+				analyzed[i].Resp = nil
+			}
+			return analyzed
 		}
-		if wait <= 0 {
-			return nil, fmt.Errorf("analysis still %q after %s wait timeout", resp.Status, timeout)
-		}
+		fmt.Fprintf(progress, "nullify deps analyze: waiting for %d of %d analyses (%s left)\n",
+			len(pending), len(deps), remaining.Round(time.Second))
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
+			for _, i := range pending {
+				analyzed[i].Err = ctx.Err().Error()
+				analyzed[i].Resp = nil
+			}
+			return analyzed
+		case <-time.After(min(interval, remaining)):
 		}
-		resp, err = postSCPMAnalyze(ctx, client, provider, req)
-		if err != nil {
-			return nil, err
+
+		var still []int
+		for _, i := range pending {
+			resp, err := postSCPMAnalyze(ctx, client, provider, requests[i])
+			if err != nil {
+				analyzed[i].Err = err.Error()
+				analyzed[i].Resp = nil
+				fmt.Fprintf(progress, "  %s/%s@%s: analyze failed: %v\n", deps[i].Ecosystem, deps[i].Name, deps[i].Version, err)
+				continue
+			}
+			analyzed[i].Resp = resp
+			if !isTerminal(resp) {
+				still = append(still, i)
+			}
 		}
-		if isTerminal(resp) {
-			return resp, nil
-		}
+		pending = still
 	}
+	return analyzed
 }
 
 // isTerminal reports whether an analyze response represents a finished

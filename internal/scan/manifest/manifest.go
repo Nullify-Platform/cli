@@ -104,6 +104,7 @@ func DefaultParsers() []Parser {
 		NewGoMod(),
 		NewCargoLock(),
 		NewGemfileLock(),
+		NewPackageJSON(),
 	}
 }
 

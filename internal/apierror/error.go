@@ -6,7 +6,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
+
+// MaxMessageBytes is the most bytes of an error body that an APIError keeps. A longer body is cut, and the message
+// says how long the full body was.
+const MaxMessageBytes = 2048
 
 type errorBody struct {
 	Error string `json:"error"`
@@ -54,7 +59,7 @@ func HandleError(resp *http.Response) error {
 		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
 			return &APIError{
 				StatusCode: resp.StatusCode,
-				Message:    errBody.Error,
+				Message:    boundMessage(errBody.Error),
 				Path:       path,
 			}
 		}
@@ -62,7 +67,20 @@ func HandleError(resp *http.Response) error {
 
 	return &APIError{
 		StatusCode: resp.StatusCode,
-		Message:    string(body),
+		Message:    boundMessage(string(body)),
 		Path:       path,
 	}
+}
+
+// boundMessage returns msg cut to MaxMessageBytes on a character boundary, with a note of the full length when it
+// was cut.
+func boundMessage(msg string) string {
+	if len(msg) <= MaxMessageBytes {
+		return msg
+	}
+	n := MaxMessageBytes
+	for n > 0 && !utf8.RuneStart(msg[n]) {
+		n--
+	}
+	return fmt.Sprintf("%s... [cut at %d of %d bytes]", msg[:n], n, len(msg))
 }

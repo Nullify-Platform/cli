@@ -1,7 +1,11 @@
 package output
 
 import (
+	"bytes"
 	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsArray(t *testing.T) {
@@ -47,6 +51,36 @@ func TestFormatValue(t *testing.T) {
 			if got := formatValue(tt.val); got != tt.want {
 				t.Errorf("formatValue(%v) = %q, want %q", tt.val, got, tt.want)
 			}
+		})
+	}
+}
+
+func TestPrintPicksTheFormat(t *testing.T) {
+	data := `{"items":[{"id":"a","name":"x"}],"total":1}`
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "no flag on a pipe is json", args: nil, want: "{\n  \"items\": [\n    {\n      \"id\": \"a\",\n      \"name\": \"x\"\n    }\n  ],\n  \"total\": 1\n}\n"},
+		{name: "explicit json", args: []string{"-o", "json"}, want: "{\n  \"items\": [\n    {\n      \"id\": \"a\",\n      \"name\": \"x\"\n    }\n  ],\n  \"total\": 1\n}\n"},
+		{name: "explicit table", args: []string{"-o", "table"}, want: "ID  NAME\na   x\n"},
+		{name: "explicit yaml", args: []string{"-o", "yaml"}, want: "items:\n    - id: a\n      name: x\ntotal: 1\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			cmd := &cobra.Command{
+				Use:  "test",
+				RunE: func(cmd *cobra.Command, _ []string) error { return Print(cmd, []byte(data)) },
+			}
+			cmd.Flags().StringP("output", "o", "json", "")
+			cmd.SetOut(&buf)
+			cmd.SetArgs(tt.args)
+
+			require.ErrorIs(t, cmd.Execute(), nil)
+			require.Equal(t, tt.want, buf.String())
 		})
 	}
 }

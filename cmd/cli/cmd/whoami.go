@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/output"
@@ -52,8 +53,14 @@ var whoamiCmd = &cobra.Command{
 			info["authenticated"] = true
 			info["auth"] = "login"
 			info["org"] = describeOrg(ctx, whoamiHost)
-			if hostCreds.ExpiresAt > 0 {
-				info["expires_at"] = hostCreds.ExpiresAt
+
+			// Reading the organization can refresh the login, so the expiry is read after it.
+			hostCreds, _, ok, err = auth.LookupCredentials(whoamiHost)
+			if err != nil {
+				return fmt.Errorf("read the credentials after sign-in: %w", err)
+			}
+			if ok && hostCreds.ExpiresAt > 0 {
+				info["expires_at"] = expiryTime(hostCreds.ExpiresAt)
 			}
 		}
 
@@ -64,6 +71,11 @@ var whoamiCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// expiryTime returns a Unix time in RFC 3339 in local time, as 'nullify auth status' shows it.
+func expiryTime(unix int64) string {
+	return time.Unix(unix, 0).Format(time.RFC3339)
 }
 
 // machineTokenSource names the token source usesMachineToken found, in the

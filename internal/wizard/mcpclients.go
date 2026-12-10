@@ -1,7 +1,7 @@
 package wizard
 
 import (
-	"context"
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -9,21 +9,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
-// claudeCommandTimeout bounds the run of 'claude mcp add'.
-const claudeCommandTimeout = 30 * time.Second
-
-// mcpEnv is what the MCP step reads from the machine and runs on it. Tests
-// replace it, so that they never run the claude CLI.
+// mcpEnv is what the MCP step reads from the machine and asks the person.
 type mcpEnv struct {
 	projectRoot string
 	// home is the home directory, empty when it is unknown.
 	home     string
 	lookPath func(file string) (string, error)
-	// run runs a program and returns its combined output.
-	run func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// confirm asks the person a yes or no question and reports a yes. With no terminal it reports no.
+	confirm func(question string) bool
 }
 
 // systemMCPEnv is the working directory, the home directory, and the PATH of
@@ -41,22 +36,31 @@ func systemMCPEnv() (mcpEnv, error) {
 		projectRoot: projectRoot,
 		home:        home,
 		lookPath:    exec.LookPath,
-		run:         runCommand,
+		confirm:     confirmOnTerminal,
 	}, nil
 }
 
-func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, claudeCommandTimeout)
-	defer cancel()
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+// confirmOnTerminal asks question on stdout and reads the answer from stdin. Only "y" or "yes" is a yes. With no
+// terminal on stdin, it asks nothing and reports no.
+func confirmOnTerminal(question string) bool {
+	if !stdinIsTTY() {
+		return false
+	}
+	fmt.Printf("  %s [y/N]: ", question)
+	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
 }
 
 // mcpServeArgs is the command that every client runs to start the server.
 var mcpServeArgs = []string{"mcp", "serve"}
 
-// claudeAddArgs adds the server to Claude Code's user scope, which is
-// ~/.claude.json.
-var claudeAddArgs = append([]string{"mcp", "add", "--scope", "user", mcpServerName, "--", "nullify"}, mcpServeArgs...)
+// claudeUserScopeCommand adds the server to Claude Code's user scope, which is ~/.claude.json. The CLI only shows it:
+// the person runs it to use Nullify in every project.
+var claudeUserScopeCommand = "claude " + strings.Join(append([]string{"mcp", "add", "--scope", "user", mcpServerName, "--", "nullify"}, mcpServeArgs...), " ")
 
 var (
 	// cursorFormat is .cursor/mcp.json.
@@ -76,24 +80,42 @@ var (
 	}
 )
 
-// configureMCPClients configures each AI tool that it detects, and says so
-// only for a config that the tool reads.
-func configureMCPClients(ctx context.Context, out io.Writer, env mcpEnv) {
-	configured := false
+// configureMCPClients offers to configure each AI tool that it detects, and says so only for a config that the tool
+// reads. It writes only project files, and each one only after the person says yes. With no terminal, it writes
+// nothing and shows the entries to add.
+func configureMCPClients(out io.Writer, env mcpEnv) {
+	detected, configured := false, false
 
 	if dirExists(filepath.Join(env.projectRoot, ".cursor")) {
-		configured = configureByFile(out, "Cursor", filepath.Join(env.projectRoot, ".cursor", "mcp.json"), cursorFormat) || configured
+		detected = true
+		configured = offerFile(out, env, "Cursor", filepath.Join(env.projectRoot, ".cursor", "mcp.json"), cursorFormat) || configured
 	}
 	if hasClaudeCode(env) {
-		configured = configureClaudeCode(ctx, out, env) || configured
+		detected = true
+		configured = offerFile(out, env, "Claude Code", filepath.Join(env.projectRoot, ".mcp.json"), claudeProjectFormat) || configured
+		fmt.Fprintf(out, "  To use Nullify in every Claude Code project, run: %s\n", claudeUserScopeCommand)
 	}
 	if dirExists(filepath.Join(env.projectRoot, ".vscode")) {
-		configured = configureByFile(out, "VS Code", filepath.Join(env.projectRoot, ".vscode", "mcp.json"), vscodeFormat) || configured
+		detected = true
+		configured = offerFile(out, env, "VS Code", filepath.Join(env.projectRoot, ".vscode", "mcp.json"), vscodeFormat) || configured
 	}
 
-	if !configured {
+	switch {
+	case !detected:
 		fmt.Fprintln(out, "  No AI tools detected. You can manually configure MCP by running 'nullify mcp serve'.")
+	case !configured:
+		fmt.Fprintln(out, "  No MCP config was changed.")
 	}
+}
+
+// offerFile asks before it adds the nullify entry to one client's project config file. With a no, it shows the
+// entry to add by hand.
+func offerFile(out io.Writer, env mcpEnv, client, path string, format mcpConfigFormat) bool {
+	if !env.confirm(fmt.Sprintf("Add the Nullify MCP server for %s to %s?", client, path)) {
+		fmt.Fprintf(out, "  Did not change %s. To use Nullify in %s, add this entry to it:\n%s\n", path, client, indent(format.snippet(), "    "))
+		return false
+	}
+	return configureByFile(out, client, path, format)
 }
 
 // hasClaudeCode reports whether Claude Code is installed: its CLI is on the
@@ -106,31 +128,6 @@ func hasClaudeCode(env mcpEnv) bool {
 		return false
 	}
 	return dirExists(filepath.Join(env.home, ".claude")) || fileExists(filepath.Join(env.home, ".claude.json"))
-}
-
-// configureClaudeCode adds the server with 'claude mcp add' when the CLI is on
-// the PATH. Otherwise it writes .mcp.json in the project root, which Claude
-// Code reads for the project.
-func configureClaudeCode(ctx context.Context, out io.Writer, env mcpEnv) bool {
-	if _, err := env.lookPath("claude"); err != nil {
-		return configureByFile(out, "Claude Code", filepath.Join(env.projectRoot, ".mcp.json"), claudeProjectFormat)
-	}
-
-	output, err := env.run(ctx, "claude", claudeAddArgs...)
-	if err == nil {
-		fmt.Fprintln(out, "  Configured MCP for Claude Code (user scope)")
-		return true
-	}
-	if strings.Contains(strings.ToLower(string(output)), "already exists") {
-		fmt.Fprintln(out, "  Claude Code already has a nullify MCP server")
-		return true
-	}
-	fmt.Fprintf(out, "  Did not configure Claude Code: 'claude %s' failed: %v\n", strings.Join(claudeAddArgs, " "), err)
-	if text := strings.TrimSpace(string(output)); text != "" {
-		fmt.Fprintln(out, indent(text, "    "))
-	}
-	fmt.Fprintf(out, "  Run it yourself, or add this entry to .mcp.json in the project root:\n%s\n", indent(claudeProjectFormat.snippet(), "    "))
-	return false
 }
 
 // configureByFile adds the nullify entry to one client's config file, tells

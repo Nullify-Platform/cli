@@ -330,6 +330,8 @@ func TestSearchReportsCompleteness(t *testing.T) {
 		{name: "a zero limit is rejected", opts: SearchOptions{Limit: 0}, wantErr: ErrInvalidLimit},
 		{name: "a negative limit is rejected", opts: SearchOptions{Limit: -1}, wantErr: ErrInvalidLimit},
 		{name: "an unknown status is rejected", opts: SearchOptions{Limit: 10, Status: "allowlisted"}, wantErr: ErrInvalidStatus},
+		{name: "an unknown severity is rejected", opts: SearchOptions{Limit: 10, Severity: "bogus"}, wantErr: ErrInvalidSeverity},
+		{name: "an upper-case severity is accepted", opts: SearchOptions{Limit: 10, Severity: "HIGH"}, pages: []string{page(0, 0, false)}, wantCalls: 1},
 		{name: "a plain from date is rejected", opts: SearchOptions{Limit: 10, From: "2026-11-01"}, wantErr: ErrInvalidTime},
 		{name: "a plain to date is rejected", opts: SearchOptions{Limit: 10, To: "2026-11-01"}, wantErr: ErrInvalidTime},
 		{name: "a to time with a space is rejected", opts: SearchOptions{Limit: 10, To: "2026-11-01 10:00:00"}, wantErr: ErrInvalidTime},

@@ -22,6 +22,7 @@ func TestResolveRepositoryScope(t *testing.T) {
 		id      string
 		all     bool
 		detect  func() (ci.RepositoryID, bool)
+		remote  string
 		want    repositoryScope
 		wantErr error
 	}{
@@ -80,14 +81,18 @@ func TestResolveRepositoryScope(t *testing.T) {
 		{name: "a zero padded id cannot match stored findings", id: "0042", detect: notDetected, wantErr: errInvalidRepositoryID},
 		{name: "zero is not a repository id", id: "0", detect: notDetected, wantErr: errInvalidRepositoryID},
 		{name: "a numeric id too large for any provider", id: "99999999999999999999", detect: notDetected, wantErr: errInvalidRepositoryID},
-		{name: "a repository name is not an id", id: "acme/app", detect: notDetected, wantErr: errInvalidRepositoryID},
-		{name: "a bare name is not an id", id: "app", detect: notDetected, wantErr: errInvalidRepositoryID},
+		{name: "a repository name is looked up", id: "acme/app", detect: notDetected, want: repositoryScope{lookup: "acme/app", source: "--repository-id"}},
+		{name: "a bare name is looked up", id: "app", detect: notDetected, want: repositoryScope{lookup: "app", source: "--repository-id"}},
+		{name: "a nullify id is looked up", id: "01HK153X00YBBXKH0A9551AJWF", detect: notDetected, want: repositoryScope{lookup: "01HK153X00YBBXKH0A9551AJWF", source: "--repository-id"}},
+		{name: "the git remote is looked up", detect: notDetected, remote: "acme/app", want: repositoryScope{lookup: "acme/app", source: "git remote"}},
+		{name: "the CI platform wins over the git remote", detect: detected(ci.GitProviderGitHub, "7", "GITHUB_REPOSITORY_ID"), remote: "acme/app", want: repositoryScope{id: "7", source: "GITHUB_REPOSITORY_ID", providerParams: []string{"githubRepositoryId", "7"}}},
+		{name: "text that is neither an id nor a name", id: "acme app", detect: notDetected, wantErr: errInvalidRepositoryID},
 		{name: "a malformed uuid is not an id", id: "0f1e2d3c-aaaa", detect: notDetected, wantErr: errInvalidRepositoryID},
 		{name: "both an id and every repository", id: "42", all: true, detect: notDetected, wantErr: errConflictingRepositoryScope},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveRepositoryScope(tt.id, tt.id != "", tt.all, tt.detect)
+			got, err := resolveRepositoryScope(tt.id, tt.id != "", tt.all, tt.detect, func() string { return tt.remote })
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)

@@ -34,6 +34,7 @@ func useCIEnv(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
 	t.Setenv("NULLIFY_HOST", "acme.nullify.ai")
 	t.Setenv("NULLIFY_TOKEN", "synthetic")
 	originalHost, originalToken, originalGithub := host, nullifyToken, githubToken

@@ -3,6 +3,7 @@ package output
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -279,11 +280,11 @@ func SARIFBytes(data []byte) ([]byte, error) {
 	return json.MarshalIndent(log, "", "  ")
 }
 
-func printSARIF(data []byte) error {
+func printSARIF(w io.Writer, data []byte) error {
 	out, err := SARIFBytes(data)
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(out))
+	fmt.Fprintln(w, string(out))
 	return nil
 }

@@ -3,11 +3,12 @@ package output
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"gopkg.in/yaml.v3"
 )
 
-func printYAML(data []byte) error {
+func printYAML(w io.Writer, data []byte) error {
 	var obj any
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return fmt.Errorf("failed to parse JSON: %w", err)
@@ -16,6 +17,6 @@ func printYAML(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("failed to convert to YAML: %w", err)
 	}
-	fmt.Print(string(out))
+	fmt.Fprint(w, string(out))
 	return nil
 }

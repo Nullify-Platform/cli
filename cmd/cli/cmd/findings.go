@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/findings"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
@@ -104,18 +105,75 @@ func runFindingsList(cmd *cobra.Command, _ []string) error {
 		return findingsError(err)
 	}
 
-	if result.Truncated && !quiet {
+	if result.Truncated && !quiet && output.Format(cmd) != "table" {
 		fmt.Fprintf(os.Stderr, "Showing %d of %d findings; raise --limit to read more\n", result.Returned, result.Total)
+	}
+	if repo == "" && opts.Repository != "" && result.Total == 0 {
+		if err := noteUnmonitoredRepository(cmd, authCtx.APIClient(), opts.Repository); err != nil {
+			output.Msg(cmd, "Could not check whether %s is a monitored repository: %v", opts.Repository, err)
+		}
 	}
 
 	out, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := output.Print(cmd, out); err != nil {
+	if err := output.PrintTable(cmd, out, findingsTable); err != nil {
 		fmt.Fprintln(os.Stderr, string(out))
 	}
 	return nil
+}
+
+// noteUnmonitoredRepository says when the repository detected from the git remote is not monitored, so that an
+// empty result is not read as a clean repository.
+func noteUnmonitoredRepository(cmd *cobra.Command, c *api.Client, repo string) error {
+	repos, err := listAdminRepositories(cmd.Context(), c, repo[strings.LastIndex(repo, "/")+1:])
+	if err != nil {
+		return err
+	}
+	if _, ok := monitoredRepository(repos, repo); !ok {
+		output.Msg(cmd, "%s (from the git remote) is not a monitored repository in this organization, so it has no findings. Pass --repo to choose another; 'nullify repos' lists them.", output.Cell(repo, 0))
+	}
+	return nil
+}
+
+// findingsTable shows one finding a row in the table format.
+var findingsTable = output.Table{
+	Rows: "findings",
+	Columns: []output.Column{
+		{Header: "id", Fields: []string{"id"}, Width: 26},
+		{Header: "priority", Fields: []string{"effectivePriority", "priorityLabel"}},
+		{Header: "severity", Fields: []string{"severityOverride", "effectiveSeverity", "severity", "vulnerabilitiesMaxSeverity"}},
+		{Header: "type", Fields: []string{"type"}},
+		{Header: "title", Fields: []string{"aiTitle", "title"}, Width: 70},
+		{Header: "repository", Fields: []string{"repository", "repositoryName"}, Width: 40},
+		{Header: "location", Fields: []string{"filePath", "packageFilePath", "endpointPath", "targetUrl", "host"}, Line: "startLine", Width: 50},
+	},
+	Summary: func(doc map[string]any) string {
+		return fmt.Sprintf("%v of %v findings", doc["returned"], doc["total"])
+	},
+}
+
+// findingRecord shows the main fields of one finding in the table format.
+var findingRecord = output.Table{
+	Object: "finding",
+	Record: []output.Column{
+		{Header: "ID", Fields: []string{"id"}},
+		{Header: "Title", Fields: []string{"aiTitle", "title"}, Width: 120},
+		{Header: "Priority", Fields: []string{"priorityOverride", "effectivePriority", "priorityLabel"}},
+		{Header: "Severity", Fields: []string{"severityOverride", "effectiveSeverity", "severity", "vulnerabilitiesMaxSeverity"}},
+		{Header: "Type", Fields: []string{"type", "category"}},
+		{Header: "Status", Fields: []string{"metricState", "status"}},
+		{Header: "Repository", Fields: []string{"repository", "repositoryName"}},
+		{Header: "Branch", Fields: []string{"branch"}},
+		{Header: "Location", Fields: []string{"filePath", "packageFilePath", "endpointPath", "targetUrl", "host"}, Line: "startLine", Width: 120},
+		{Header: "Package", Fields: []string{"package"}},
+		{Header: "Rule", Fields: []string{"ruleId"}},
+		{Header: "CWE", Fields: []string{"cwe"}},
+		{Header: "Autofix", Fields: []string{"autoFixState"}},
+		{Header: "Created", Fields: []string{"createdAt"}},
+		{Header: "Summary", Fields: []string{"description", "summary", "message"}, Width: 300},
+	},
 }
 
 // findingsRepository returns the repository filter: the flag if set, otherwise the
@@ -133,7 +191,7 @@ func findingsError(err error) error {
 	for _, invalid := range []error{
 		findings.ErrUnknownType, findings.ErrUnsupported, findings.ErrFindingIDRequired,
 		findings.ErrReasonRequired, findings.ErrInvalidAllowlistType, findings.ErrInvalidVerdict,
-		findings.ErrInvalidLimit, findings.ErrInvalidStatus, findings.ErrInvalidTime, findings.ErrInvalidTimeout,
+		findings.ErrInvalidLimit, findings.ErrInvalidStatus, findings.ErrInvalidSeverity, findings.ErrInvalidTime, findings.ErrInvalidTimeout,
 	} {
 		if errors.Is(err, invalid) {
 			return err
@@ -143,7 +201,7 @@ func findingsError(err error) error {
 }
 
 func addFindingsListFlags(cmd *cobra.Command) {
-	cmd.Flags().String("severity", "", "Filter by severity (critical, high, medium, low)")
+	cmd.Flags().String("severity", "", "Filter by severity ("+strings.Join(findings.Severities, ", ")+")")
 	cmd.Flags().String("status", "", "Filter by status ("+strings.Join(findings.Statuses, ", ")+")")
 	cmd.Flags().String("type", "", "Filter by type ("+strings.Join(findings.Names(), ", ")+")")
 	cmd.Flags().String("repo", "", "Exact repository name, owner/name preferred (auto-detected from git if not set, except for cspm and bughunt)")
@@ -187,6 +245,9 @@ func newFindingVerbCommand(verb findings.Verb) *cobra.Command {
 			data, err := verb.Run(cmd.Context(), authCtx.APIClient(), findingType, args[0], findings.Params{Reason: reason, AllowlistType: allowlistType})
 			if err != nil {
 				return findingsError(err)
+			}
+			if verb.Name == "get" {
+				return output.PrintTable(cmd, data, findingRecord)
 			}
 			return output.Print(cmd, data)
 		},

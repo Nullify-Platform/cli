@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,10 +16,14 @@ import (
 
 // Errors that Search returns before it calls the API.
 var (
-	ErrInvalidLimit  = errors.New("limit must be greater than zero")
-	ErrInvalidStatus = errors.New("invalid status")
-	ErrInvalidTime   = errors.New("invalid time")
+	ErrInvalidLimit    = errors.New("limit must be greater than zero")
+	ErrInvalidStatus   = errors.New("invalid status")
+	ErrInvalidSeverity = errors.New("invalid severity")
+	ErrInvalidTime     = errors.New("invalid time")
 )
+
+// Severities are the values that SearchOptions.Severity accepts.
+var Severities = []string{"critical", "high", "medium", "low", "informational"}
 
 // Statuses are the values that SearchOptions.Status accepts.
 var Statuses = []string{"open", "fixed", "false_positive", "accepted_risk"}
@@ -153,6 +158,9 @@ func (o SearchOptions) query() (models.ModelsUnifiedFindingsQuery, error) {
 		query.Repository = RepositoryFilter(o.Repository)
 	}
 	if o.Severity != "" {
+		if !slices.Contains(Severities, strings.ToLower(o.Severity)) {
+			return query, fmt.Errorf("%w %q, valid severities: %s", ErrInvalidSeverity, o.Severity, strings.Join(Severities, ", "))
+		}
 		query.Severity = []string{strings.ToUpper(o.Severity)}
 	}
 	if o.From != "" {

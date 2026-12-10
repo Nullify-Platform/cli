@@ -31,6 +31,8 @@ type postureType struct {
 // BySeverity add up the types that were counted, and Complete is false when a
 // type failed.
 type postureSummary struct {
+	// Scope says which repositories the counts cover.
+	Scope      string         `json:"scope"`
 	Status     string         `json:"status"`
 	Total      int            `json:"total"`
 	BySeverity map[string]int `json:"bySeverity"`
@@ -49,13 +51,20 @@ type postureCell struct {
 func registerPostureSummaryTool(s *server.MCPServer, c *api.Client, d Defaults) {
 	s.AddTool(
 		readOnlyTool("get_security_posture_summary",
-			mcp.WithDescription("High-level security posture across all scanner types: the number of open findings of each type by severity (critical, high, medium, low), and the totals. Typically the first tool to call to understand overall state. "+findingsSearchScope),
+			mcp.WithDescription("High-level security posture across all scanner types: the number of open findings of each type by severity (critical, high, medium, low), and the totals. Typically the first tool to call to understand overall state. "+
+				"The counts cover the repository argument, else the repository this server started with, else every repository; the scope field of the result says which. Pass repository * for every repository. "+findingsSearchScope),
+			mcp.WithString("repository", mcp.Description(repositoryFilterHelp+" Pass * for every repository.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			summary := summarizePosture(countPosture(ctx, c, d))
+			repo := getStringArg(req.GetArguments(), "repository")
+			summary := summarizePosture(countPosture(ctx, c, d, repo))
+			summary.Scope = d.postureScope(repo)
 			out, err := json.MarshalIndent(summary, "", "  ")
 			if err != nil {
 				return toolError(err), nil
+			}
+			if repo != "" {
+				return toolResult(string(out)), nil
 			}
 			return withNote(toolResult(string(out)), d.fanOutNote()), nil
 		},
@@ -64,7 +73,7 @@ func registerPostureSummaryTool(s *server.MCPServer, c *api.Client, d Defaults) 
 
 // countPosture counts the open findings of every scanner type and severity.
 // Each count reads one finding, and at most postureConcurrency run at once.
-func countPosture(ctx context.Context, c *api.Client, d Defaults) []postureCell {
+func countPosture(ctx context.Context, c *api.Client, d Defaults, repo string) []postureCell {
 	cells := make([]postureCell, 0, len(scannerTypes)*len(postureSeverities))
 	for i := range scannerTypes {
 		for _, severity := range postureSeverities {
@@ -81,20 +90,24 @@ func countPosture(ctx context.Context, c *api.Client, d Defaults) []postureCell 
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			results[i] = countCell(ctx, c, d, cell)
+			results[i] = countCell(ctx, c, d, repo, cell)
 		}(i, cell)
 	}
 	wg.Wait()
 	return results
 }
 
-func countCell(ctx context.Context, c *api.Client, d Defaults, cell postureCell) postureCell {
+func countCell(ctx context.Context, c *api.Client, d Defaults, repo string, cell postureCell) postureCell {
 	apiTypes := findings.Types[scannerTypes[cell.typeIndex]].APITypes
+	repository := ""
+	if findings.HasRepository(apiTypes) {
+		repository = d.searchRepository(repo, apiTypes)
+	}
 	count, err := findings.Count(ctx, c, findings.SearchOptions{
 		APITypes:   apiTypes,
 		Severity:   cell.severity,
 		Status:     "open",
-		Repository: d.searchRepository("", apiTypes),
+		Repository: repository,
 	})
 	return postureCell{typeIndex: cell.typeIndex, severity: cell.severity, count: count, err: err}
 }
@@ -133,4 +146,18 @@ func summarizePosture(cells []postureCell) postureSummary {
 	}
 	summary.Types = types
 	return summary
+}
+
+// postureScope says which repositories the posture counts cover for the repository argument repo.
+func (d Defaults) postureScope(repo string) string {
+	switch {
+	case repo == allRepositories:
+		return "every repository"
+	case repo != "":
+		return "repository " + repo + ". Cloud and bug hunt findings have no repository, so they are counted for every repository."
+	case d.Repository != "":
+		return "repository " + d.Repository + ", the default this server started with. Cloud and bug hunt findings have no repository, so they are counted for every repository. Pass repository * for every repository."
+	default:
+		return "every repository"
+	}
 }

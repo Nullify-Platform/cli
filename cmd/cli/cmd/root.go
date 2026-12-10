@@ -89,14 +89,18 @@ func Execute() error {
 }
 
 func setRuntimeErrorBehavior(cmd *cobra.Command) {
-	if cmd.RunE != nil && !commands.PreservesRuntimeUsage(cmd) {
+	if cmd.RunE != nil {
 		run := cmd.RunE
+		keepUsage := commands.PreservesRuntimeUsage(cmd)
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			err := run(cmd, args)
-			if err != nil {
+			if err == nil {
+				return nil
+			}
+			if !keepUsage {
 				cmd.SilenceUsage = true
 			}
-			return err
+			return &terminalError{err: err}
 		}
 	}
 	for _, child := range cmd.Commands() {

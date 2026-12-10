@@ -3,10 +3,12 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -116,10 +118,10 @@ func TestAnalyzeDep_WaitKeepsPollingACachedJobThatIsStillRunning(t *testing.T) {
 
 	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
 	opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: 5 * time.Second}
-	resp, err := analyzeDep(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Name: "x"}, opts)
+	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, opts, io.Discard)
 
-	require.NoError(t, err)
-	require.Equal(t, VerdictBenign, resp.Verdict)
+	require.Empty(t, got[0].Err)
+	require.Equal(t, VerdictBenign, got[0].Resp.Verdict)
 	require.Equal(t, int32(3), calls.Load())
 }
 
@@ -252,13 +254,9 @@ func TestAnalyzeDep_CacheHitNoWait(t *testing.T) {
 	defer srv.Close()
 
 	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	resp, err := analyzeDep(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Name: "x"}, depsAnalyzeOpts{})
-	if err != nil {
-		t.Fatalf("analyzeDep: %v", err)
-	}
-	if resp.Verdict != VerdictBenign {
-		t.Errorf("verdict = %q, want benign", resp.Verdict)
-	}
+	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, depsAnalyzeOpts{}, io.Discard)
+	require.Empty(t, got[0].Err)
+	require.Equal(t, VerdictBenign, got[0].Resp.Verdict)
 }
 
 func TestAnalyzeDep_WaitPollsUntilTerminal(t *testing.T) {
@@ -275,13 +273,9 @@ func TestAnalyzeDep_WaitPollsUntilTerminal(t *testing.T) {
 
 	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
 	opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: 5 * time.Second}
-	resp, err := analyzeDep(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Name: "x"}, opts)
-	if err != nil {
-		t.Fatalf("analyzeDep: %v", err)
-	}
-	if resp.Verdict != VerdictMalicious {
-		t.Errorf("verdict = %q, want confirmed_malicious", resp.Verdict)
-	}
+	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, opts, io.Discard)
+	require.Empty(t, got[0].Err)
+	require.Equal(t, VerdictMalicious, got[0].Resp.Verdict)
 	if calls.Load() < 3 {
 		t.Errorf("expected >=3 polls, got %d", calls.Load())
 	}
@@ -295,8 +289,75 @@ func TestAnalyzeDep_WaitTimeout(t *testing.T) {
 
 	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
 	opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: 20 * time.Millisecond}
-	if _, err := analyzeDep(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Name: "x"}, opts); err == nil {
-		t.Fatal("expected wait-timeout error")
+	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, opts, io.Discard)
+	require.Nil(t, got[0].Resp)
+	require.Contains(t, got[0].Err, "wait timeout")
+}
+
+func TestAnalyzeDepsPollsEveryJobUnderOneTimeout(t *testing.T) {
+	tests := []struct {
+		name      string
+		deps      []scan.ChangedDep
+		doneAfter map[string]int32
+		timeout   time.Duration
+		wantOrder []string
+		wantErrs  []string
+	}{
+		{
+			name:      "jobs are polled together, not one after another",
+			deps:      []scan.ChangedDep{dep("a"), dep("b"), dep("c")},
+			doneAfter: map[string]int32{"a": 3, "b": 3, "c": 3},
+			timeout:   5 * time.Second,
+			wantOrder: []string{"a", "b", "c", "a", "b", "c", "a", "b", "c"},
+			wantErrs:  []string{"", "", ""},
+		},
+		{
+			name:      "a finished job is not polled again",
+			deps:      []scan.ChangedDep{dep("a"), dep("b")},
+			doneAfter: map[string]int32{"a": 1, "b": 3},
+			timeout:   5 * time.Second,
+			wantOrder: []string{"a", "b", "b", "b"},
+			wantErrs:  []string{"", ""},
+		},
+		{
+			name:      "a manifest range with no single version is not sent",
+			deps:      []scan.ChangedDep{{Ecosystem: manifest.EcosystemNPM, Name: "x", Kind: scan.KindAdded, File: "package.json"}, dep("b")},
+			doneAfter: map[string]int32{"b": 1},
+			timeout:   5 * time.Second,
+			wantOrder: []string{"b"},
+			wantErrs:  []string{errNoSingleVersion, ""},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var order []string
+			calls := map[string]int32{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req scpmAnalyzeRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				mu.Lock()
+				order = append(order, req.Name)
+				calls[req.Name]++
+				done := calls[req.Name] >= tt.doneAfter[req.Name]
+				mu.Unlock()
+				status := map[bool]string{true: `{"jobId":"j","status":"completed","verdict":"benign"}`, false: `{"jobId":"j","status":"queued"}`}[done]
+				_, _ = w.Write([]byte(status))
+			}))
+			defer srv.Close()
+
+			client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+			opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: tt.timeout}
+			got := analyzeDeps(context.Background(), client, ci.NewLocal(), tt.deps, opts, io.Discard)
+
+			errs := make([]string, len(got))
+			for i, a := range got {
+				errs[i] = a.Err
+			}
+			require.Equal(t, tt.wantErrs, errs)
+			require.Equal(t, tt.wantOrder, order)
+		})
 	}
 }
 

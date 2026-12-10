@@ -97,3 +97,103 @@ func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestRepositoryScopeOfFindingTools(t *testing.T) {
+	tests := []struct {
+		name         string
+		tool         string
+		defaults     Defaults
+		args         map[string]any
+		wantError    bool
+		wantRequests bool
+		wantRepo     []string
+		wantPageSize int
+		wantText     []string
+		never        []string
+	}{
+		{
+			name:      "findings for repo with no repository on a server with no default is refused",
+			tool:      "get_findings_for_repo",
+			args:      map[string]any{},
+			wantError: true,
+			wantText:  []string{"repository is required"},
+		},
+		{
+			name:         "findings for repo uses the default repository",
+			tool:         "get_findings_for_repo",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{},
+			wantRequests: true,
+			wantRepo:     []string{"acme/widgets", "widgets"},
+			wantPageSize: 20,
+			wantText:     []string{"Scope: repository acme/widgets, the default"},
+		},
+		{
+			name:         "findings for every repository are capped and compact",
+			tool:         "get_findings_for_repo",
+			args:         map[string]any{"repository": "*", "limit": 500},
+			wantRequests: true,
+			wantPageSize: 50,
+			wantText:     []string{"Scope: every repository", `"title": "SQL injection"`, `"vulnerabilitiesCVEIdsTotal": 12`, `"CVE-10"`},
+			never:        []string{"responseBody", "CVE-11"},
+		},
+		{
+			name:         "posture says it used the default repository",
+			tool:         "get_security_posture_summary",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{},
+			wantRequests: true,
+			wantRepo:     []string{"acme/widgets", "widgets"},
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "repository acme/widgets, the default this server started with.`},
+		},
+		{
+			name:         "posture for every repository",
+			tool:         "get_security_posture_summary",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{"repository": "*"},
+			wantRequests: true,
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "every repository"`},
+		},
+		{
+			name:         "posture for another repository",
+			tool:         "get_security_posture_summary",
+			args:         map[string]any{"repository": "acme/api"},
+			wantRequests: true,
+			wantRepo:     []string{"acme/api", "api"},
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "repository acme/api.`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ft := &fakeTransport{respond: func(capturedReq) (int, string) {
+				return 200, `{"findings":[{"id":"f1","title":"SQL injection","responseBody":"<html>very large</html>",` +
+					`"vulnerabilitiesCVEIds":["CVE-1","CVE-2","CVE-3","CVE-4","CVE-5","CVE-6","CVE-7","CVE-8","CVE-9","CVE-10","CVE-11","CVE-12"]}],"total":1,"hasMoreData":false}`
+			}}
+			s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
+			registerCompositeTools(s, testClient(ft), tt.defaults)
+
+			result := callFindingTool(t, s, tt.tool, tt.args)
+
+			text := result.Content[0].(mcp.TextContent).Text
+			require.Equal(t, tt.wantError, result.IsError, text)
+			require.Equal(t, tt.wantRequests, len(ft.requests) > 0)
+			for _, want := range tt.wantText {
+				require.Contains(t, text, want)
+			}
+			for _, never := range tt.never {
+				require.NotContains(t, text, never)
+			}
+			for _, r := range ft.requests {
+				var q countQuery
+				require.NoError(t, json.Unmarshal(r.body, &q))
+				require.Equal(t, tt.wantPageSize, q.Query.PageSize)
+				noRepository := map[string]bool{"Cloud": true, "BugHunt": true}[strings.Join(q.Query.Type, ",")]
+				require.Equal(t, map[bool][]string{false: tt.wantRepo}[noRepository], q.Query.Repository)
+			}
+		})
+	}
+}

@@ -69,15 +69,15 @@ func TestScannerSeveritiesCollapseWithoutServerSideFilter(t *testing.T) {
 
 	require.Equal(t,
 		"FAIL: secrets has open findings (its findings carry no severity, so every open one counts)",
-		gateFailLine(gateCheck{ep: byName["secrets"]}, severityHigh),
+		gateFailLine(gateResult{check: gateCheck{ep: byName["secrets"]}}, severityHigh),
 	)
 	require.Equal(t,
 		"FAIL: sca_dependencies has open findings at or above high severity",
-		gateFailLine(gateCheck{ep: byName["sca_dependencies"]}, severityHigh),
+		gateFailLine(gateResult{check: gateCheck{ep: byName["sca_dependencies"]}}, severityHigh),
 	)
 	require.Equal(t,
 		"FAIL: sast has open critical findings",
-		gateFailLine(gateCheck{ep: byName["sast"], severity: "critical"}, severityHigh),
+		gateFailLine(gateResult{check: gateCheck{ep: byName["sast"], severity: "critical"}}, severityHigh),
 	)
 }
 

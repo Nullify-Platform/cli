@@ -118,7 +118,7 @@ func MCPConfigStep() Step {
 			if err != nil {
 				return err
 			}
-			configureMCPClients(ctx, os.Stdout, env)
+			configureMCPClients(os.Stdout, env)
 			return nil
 		},
 	}
