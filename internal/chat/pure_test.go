@@ -407,8 +407,8 @@ func TestFindReply(t *testing.T) {
 		}, want: HistoryProbe{Stored: true}},
 		{name: "the same text an hour before is not the message", history: []HistoryMessage{user("hi", "2026-12-06T09:00:00Z"), nullify("old", "2026-12-06T09:00:05Z")},
 			want: HistoryProbe{}},
-		{name: "a message dated a few seconds early still counts", history: []HistoryMessage{user("hi", "2026-12-06T09:59:55Z"), nullify("hello", "2026-12-06T10:00:05Z")},
-			want: HistoryProbe{Stored: true, Reply: "hello"}},
+		{name: "a message dated a few minutes early, by a clock offset not measured, still counts", history: []HistoryMessage{user("hi", "2026-12-06T09:57:00Z")},
+			want: HistoryProbe{Stored: true}},
 		{name: "a reply after another user message is not the reply", history: []HistoryMessage{
 			user("hi", "2026-12-06T10:00:01Z"), user("other", "2026-12-06T10:00:02Z"), nullify("answer to other", "2026-12-06T10:00:09Z"),
 		}, want: HistoryProbe{Stored: true}},

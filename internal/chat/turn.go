@@ -106,22 +106,26 @@ type HistoryProbe struct {
 	Reply string
 }
 
-// replySlack is how far before the send a stored message may be dated and still count as the message of the turn or
-// its reply. The send time is in Nullify's clock, corrected by the measured clock offset, so an earlier exchange with
-// the same text is dated before it.
+// historyWindow is how far before the send a stored message may be dated and still count as the message of the
+// turn. It allows for a clock difference that the client could not measure.
+const historyWindow = 5 * time.Minute
+
+// replySlack is how far before the send a stored reply may be dated and still count as the reply of the turn. The send
+// time is in Nullify's clock when the client measured the clock offset, so a reply to an earlier message with the
+// same text is dated before it.
 const replySlack = 10 * time.Second
 
 // FindReply looks in history, oldest first, for the last user message with the text body that is dated no earlier
-// than replySlack before sentAt and has no reply dated before that, and for the Nullify reply that comes after it and
-// before the next user message. A message with no readable date counts.
+// than historyWindow before sentAt and has no reply dated more than replySlack before sentAt, and for the Nullify reply
+// that comes right after it. A message with no readable date counts.
 func FindReply(history []HistoryMessage, body string, sentAt time.Time) HistoryProbe {
-	want, since := strings.TrimSpace(body), sentAt.Add(-replySlack)
+	want := strings.TrimSpace(body)
 	at := -1
 	for i, h := range history {
-		if h.IsNullify || strings.TrimSpace(h.Body) != want || datedBefore(h, since) {
+		if h.IsNullify || strings.TrimSpace(h.Body) != want || datedBefore(h, sentAt.Add(-historyWindow)) {
 			continue
 		}
-		if reply, ok := replyTo(history[i+1:]); ok && datedBefore(reply, since) {
+		if reply, ok := replyTo(history[i+1:]); ok && datedBefore(reply, sentAt.Add(-replySlack)) {
 			continue
 		}
 		at = i

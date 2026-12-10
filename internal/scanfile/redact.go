@@ -2,6 +2,7 @@ package scanfile
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -51,8 +52,9 @@ func Find(text string) []Match {
 	return out
 }
 
-// headlessBlocks returns a secret for each END line of a rule with an End that no span in found covers. It starts at
-// the first line of the run of lines with text that ends at the END line.
+// headlessBlocks returns a secret for each END line of a rule with an End that no span in found covers and that comes
+// right after lines of key body, as in a part of a key file. The secret starts at the first of those lines. A line
+// prefix that a tool adds, such as a line number, stays outside it.
 func headlessBlocks(text string, lineOffsets []int, found []match) []match {
 	var out []match
 	for _, rule := range rules() {
@@ -64,13 +66,45 @@ func headlessBlocks(text string, lineOffsets []int, found []match) []match {
 				continue
 			}
 			line := lineOf(lineOffsets, loc[0])
-			for line > 0 && strings.TrimSpace(text[lineOffsets[line-1]:lineOffsets[line]]) != "" {
+			start, long := -1, false
+			for line > 0 {
+				prev := text[lineOffsets[line-1] : lineOffsets[line]-1]
+				body, size := keyBody(prev)
+				if body < 0 {
+					break
+				}
 				line--
+				start, long = lineOffsets[line]+body, long || size >= minKeyBodyLine
 			}
-			out = append(out, match{rule: rule, start: lineOffsets[line], end: loc[1]})
+			if long {
+				out = append(out, match{rule: rule, start: start, end: loc[1]})
+			}
 		}
 	}
 	return out
+}
+
+// toolLinePrefix is a prefix that a tool adds to a line of a file: a read line number, a grep "path:line:" or
+// "path-line-", or a diff marker.
+var toolLinePrefix = regexp.MustCompile(`^(?:\s*\d+\t|[^\s:]+[:-]\d+[:-]|[+\- ])?`)
+
+// keyBodyLine is the text of a line of a PEM key body: base64, or a header such as Proc-Type and DEK-Info.
+var keyBodyLine = regexp.MustCompile(`^\s*(?:[A-Za-z0-9+/]+={0,2}|Proc-Type:.*|DEK-Info:.*)\s*\r?$`)
+
+// minKeyBodyLine is the length of the longest base64 line that a run of lines must have to count as a key body. PEM
+// lines are 64 characters.
+const minKeyBodyLine = 40
+
+// keyBody returns the offset in line of the key body that it holds and the length of that body, or -1 when it holds
+// none.
+func keyBody(line string) (int, int) {
+	prefix := len(toolLinePrefix.FindString(line))
+	rest := line[prefix:]
+	if !keyBodyLine.MatchString(rest) {
+		return -1, 0
+	}
+	trimmed := strings.TrimSpace(rest)
+	return prefix + len(rest) - len(strings.TrimLeft(rest, " \t")), len(trimmed)
 }
 
 func covered(spans []match, pos int) bool {

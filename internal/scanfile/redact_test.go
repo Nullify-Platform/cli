@@ -15,6 +15,10 @@ func fakeSlackWebhook() string {
 	return "https://hooks.slack.com/services/" + "T0AB12CD3/B0EF45GH6/" + "q8Wz3Xk1Lm9Np2Rs7Tv4Yb6C"
 }
 
+func keyBodyPart() string {
+	return "MIIEowIBAAKCAQEA0Zx9qQ7wLm3Tz8Vb2Nc4Xd6Yf1Ge5Hh7Ji9Kk0Ll3Mm8Nn2Oo4\nqQ7wLm3==\n"
+}
+
 func fakeDeepSeekKey() string {
 	return "sk-" + "9f3k2m8q1z7x4c6v0b5n3j8h2g7d1s4a"
 }
@@ -62,9 +66,26 @@ func TestRedact(t *testing.T) {
 		},
 		{
 			name:        "a part of a key file with its END line and no BEGIN line",
-			text:        "port: 1\n\nMIIEowIBAAKCAQEA0Zx9\nqQ7wLm3\n-----END RSA " + "PRIVATE KEY-----\n",
-			want:        "port: 1\n\n[secret withheld: pem-private-key]\n",
-			wantMatches: []Match{{RuleID: "pem-private-key", Line: 3, Start: 9, End: 9 + len("MIIEowIBAAKCAQEA0Zx9\nqQ7wLm3\n-----END RSA PRIVATE KEY-----")}},
+			text:        "port: 1\n" + keyBodyPart() + "-----END RSA " + "PRIVATE KEY-----\n",
+			want:        "port: 1\n[secret withheld: pem-private-key]\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 2, Start: 8, End: 8 + len(keyBodyPart()+"-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name: "read output of a part of a key file keeps the line numbers",
+			text: "     7\tport: 1\n     8\t" + strings.TrimSuffix(keyBodyPart(), "\n") + "\n     9\t-----END RSA " + "PRIVATE KEY-----\n",
+			want: "     7\tport: 1\n     8\t[secret withheld: pem-private-key]\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 2, Start: 22,
+				End: 22 + len(strings.TrimSuffix(keyBodyPart(), "\n")+"\n     9\t-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name: "code that names the END line is not a key",
+			text: "     7\tfunc trim(s string) string {\n     8\t\treturn strings.TrimSuffix(s, \"-----END RSA " + "PRIVATE KEY-----\")\n     9\t}\n",
+			want: "     7\tfunc trim(s string) string {\n     8\t\treturn strings.TrimSuffix(s, \"-----END RSA " + "PRIVATE KEY-----\")\n     9\t}\n",
+		},
+		{
+			name: "a grep result above an END line in another file stays",
+			text: "a.go:3:\treturn\nb.go:2:-----END RSA " + "PRIVATE KEY-----\n",
+			want: "a.go:3:\treturn\nb.go:2:-----END RSA " + "PRIVATE KEY-----\n",
 		},
 		{
 			name: "innocuous lookalike",
