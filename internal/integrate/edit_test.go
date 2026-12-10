@@ -66,13 +66,27 @@ func TestSetServer(t *testing.T) {
 func TestSetCodexServer(t *testing.T) {
 	ours := "[mcp_servers.nullify]\ncommand = \"nullify\"\nargs = [\"mcp\", \"serve\"]\n"
 
+	hosted := "[mcp_servers.nullify]\nurl = \"https://api.nullify.ai/mcp\"\n"
+
 	tests := []struct {
 		name    string
+		url     string
 		before  string
 		want    string
 		wantErr error
 	}{
 		{name: "a new file", before: "", want: ours},
+		{name: "a new file with the hosted server", url: "https://api.nullify.ai/mcp", before: "", want: hosted},
+		{
+			name: "the hosted server replaces the command and args of the local one", url: "https://api.nullify.ai/mcp",
+			before: "[mcp_servers.nullify]\ncommand = \"nullify\"\nargs = [\n  \"mcp\",\n  \"serve\",\n]\nstartup_timeout_sec = 20\n",
+			want:   "[mcp_servers.nullify]\nurl = \"https://api.nullify.ai/mcp\"\nstartup_timeout_sec = 20\n",
+		},
+		{
+			name:   "the local server replaces the url of the hosted one",
+			before: hosted + "bearer_token_env_var = \"T\"\n",
+			want:   ours,
+		},
 		{
 			name:   "a table is added after the comments and tables there",
 			before: "# my config\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"x\"",
@@ -98,7 +112,7 @@ func TestSetCodexServer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := setCodexServer(tt.before)
+			got, err := setCodexServer(tt.before, codexServerFor(tt.url))
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)

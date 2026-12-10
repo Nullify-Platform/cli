@@ -208,28 +208,3 @@ func TestApplyRunsCommands(t *testing.T) {
 	require.Equal(t, [][]string{{"claude", "mcp", "add", "--scope", "user", "nullify", "--", "nullify", "mcp", "serve"}}, m.ran)
 	require.Equal(t, []string{"Ran: claude mcp add --scope user nullify -- nullify mcp serve"}, done)
 }
-
-func TestManaged(t *testing.T) {
-	tests := []struct {
-		target  string
-		want    []string
-		wantErr error
-	}{
-		{target: "claude-code", want: []string{`"command": "nullify packages check --hook claude-code"`, `"allowedMcpServers"`, "/etc/claude-code/managed-mcp.json", "exclusive control"}},
-		{target: "codex", want: []string{"[mcp_servers.nullify.identity]", "requirements_toml_base64", "/etc/codex/managed_config.toml"}},
-		{target: "cursor", want: []string{`"mcpAllowlist": ["nullify:*"]`}},
-		{target: "vscode", want: []string{"AllowedExtensions", "merge this"}},
-		{target: "all", want: []string{"Claude Code", "Codex", "Cursor", "VS Code"}},
-		{target: "jetbrains", wantErr: ErrUnknownTarget},
-	}
-	for _, tt := range tests {
-		t.Run(tt.target, func(t *testing.T) {
-			got, err := Managed(tt.target)
-
-			require.ErrorIs(t, err, tt.wantErr)
-			for _, want := range tt.want {
-				require.Contains(t, got, want)
-			}
-		})
-	}
-}

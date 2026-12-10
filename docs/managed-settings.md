@@ -115,23 +115,38 @@ missing or do not parse. `-o json` gives the same report as JSON. Checks:
 
 ## 5. `nullify integrate <target> --managed --print`
 
-Prints the exact payloads an administrator deploys with MDM for each agent or editor, with the target path for
-each platform. It never writes a system path. `nullify integrate all --managed --print` prints every target. The
+`nullify integrate <target>|all --managed --print [--os macos|linux|windows] [--cli-path <abs path>] [--mcp-url <https url>] [--restrict-mcp]`
+prints the payloads an administrator deploys with MDM for one operating system (`--os`, default the one that runs
+the CLI), with the target path or MDM key of each. It never writes a system path. `all` prints every target. The
 keys below were checked against each vendor's documentation on 2026-12-10 (sources in section 6) and match the
-managed-devices kit in the public docs.
+managed-devices kit in the public docs (`shared/` for macOS and Linux, `Remediate-NullifyCompliance.ps1` for
+Windows); the tests compare the printed payloads with those files.
 
 - Every hook and MCP command uses the absolute path of the CLI: `--cli-path <path>` when given, otherwise the
-  standard install path for the platform (`/opt/nullify/bin/nullify` on macOS and Linux,
-  `C:\Program Files\Nullify\nullify.exe` on Windows). The CLI says which path it used.
-- No payload restricts other MCP servers unless the admin passes `--restrict-mcp`.
+  standard install path of the kit (`/opt/nullify/bin/nullify` on macOS and Linux,
+  `C:\Program Files\Nullify\bin\nullify.exe` on Windows). The CLI says which path it used and refuses a path that
+  is not absolute on the chosen operating system.
+- Hook commands quote the path for the program that runs them. macOS and Linux: a POSIX shell word (single quotes
+  when the path has a space). Claude Code on Windows: the exec form, `"command": "<path>"` with `"args": [...]`, so
+  no shell parses the path. Cursor on Windows runs hooks in PowerShell: `& '<path>' ...`. Codex on Windows does not
+  document the shell that runs hooks: the CLI prints the kit's form `"<path>" ...` with a note to test it on one
+  machine first (Codex documents `command_windows`, a Windows-only override, but not its shell).
+- MCP server: with `--mcp-url` (the hosted Nullify MCP server, for example `https://api.nullify.ai/mcp`), the payloads
+  name it and print the local server, `<path> mcp serve`, as the documented fallback. Without `--mcp-url` they use
+  the local server. A managed print has no sign-in to check, so it never probes the URL.
+- No payload restricts other MCP servers unless the admin passes `--restrict-mcp`, and each allowlist is printed
+  with a warning that it blocks every server it does not list.
+- `nullify integrate claude-code` (managed or not) runs `claude --version` when `claude` is on PATH and says when it is
+  older than 2.1.295, or that the version could not be checked. It never fails the command.
 
 ### Claude Code (`claude-code`)
 
 A fragment for `managed-settings.d/50-nullify.json` next to `managed-settings.json`
 (`/Library/Application Support/ClaudeCode/`, `/etc/claude-code/`, `C:\Program Files\ClaudeCode\`), or the same keys
 in the macOS managed preferences domain `com.anthropic.claudecode`. `onFailure: "block"` needs Claude Code 2.1.295
-or later. The package hook runs on every shell command and returns at once for a command that is not an install.
-On Windows the matcher is `Bash|PowerShell`.
+or later; with it, Claude Code blocks every shell command while the CLI is missing or broken. The package hook runs
+on every shell command and returns at once for a command that is not an install. On Windows the matcher is
+`Bash|PowerShell` and each hook uses the exec form.
 
 ```json
 {
@@ -146,11 +161,17 @@ On Windows the matcher is `Bash|PowerShell`.
 }
 ```
 
-With `--restrict-mcp`, the fragment also has
-`"allowedMcpServers": [{ "serverCommand": ["/opt/nullify/bin/nullify", "mcp", "serve"] }]`, and the CLI warns that
-this blocks every other local MCP server that is not in the list.
+With `--mcp-url`, the fragment also has `"managedMcpServers": { "nullify": { "type": "http", "url": "<url>" } }`
+(Claude Code 2.1.259 or later; earlier versions ignore it), which gives every user the hosted server and keeps their
+own servers. Each user signs in in the browser the first time Claude Code connects. The local `managed-mcp.json`
+below is then printed only as the fallback note.
 
-`managed-mcp.json` (same folders) is printed with a warning that it takes exclusive control of MCP in Claude Code:
+With `--restrict-mcp`, the fragment also has `"allowedMcpServers": [{ "serverCommand": ["<path>", "mcp", "serve"] }]`,
+or `[{ "serverUrl": "<url>" }]` with `--mcp-url`, and the CLI warns that this blocks every other MCP server that is
+not in the list.
+
+Without `--mcp-url`, `managed-mcp.json` (same folders, optional) is printed with a warning that it takes exclusive
+control of MCP in Claude Code:
 
 ```json
 { "mcpServers": { "nullify": { "type": "stdio", "command": "/opt/nullify/bin/nullify", "args": ["mcp", "serve"] } } }
@@ -185,18 +206,23 @@ command = "/opt/nullify/bin/nullify secrets scan-file --hook codex"
 timeout = 30
 ```
 
-With `--restrict-mcp`, it adds the MCP allowlist entry
-`[mcp_servers.nullify.identity]` with `command = { executable = "/opt/nullify/bin/nullify", args = [ { match = "exact", value = "mcp" }, { match = "exact", value = "serve" } ] }`
-and warns that Codex then turns off every MCP server that no entry matches. The managed defaults
-(`/etc/codex/managed_config.toml`, or `com.openai.codex` key `config_toml_base64`) add the server:
-`[mcp_servers.nullify]` with `command = "/opt/nullify/bin/nullify"` and `args = ["mcp", "serve"]`. On Windows the
-shell that Codex uses to run hook commands is not documented, so the Windows hook command form is untested; the CLI
-prints it with a note to test it on one machine first.
+On Windows the folder key is `windows_managed_dir` and each command is `'"C:\Program Files\Nullify\bin\nullify.exe" ...'`,
+printed with the note to test it on one machine first. With `--restrict-mcp`, it adds the MCP allowlist entry
+`[mcp_servers.nullify.identity]` with
+`command = { executable = "<path>", args = [ { match = "exact", value = "mcp" }, { match = "exact", value = "serve" } ] }`,
+or `[mcp_servers.nullify]` `identity = { url = "<url>" }` with `--mcp-url`, and warns that Codex then turns off every
+MCP server that no entry matches.
+
+The managed defaults (`/etc/codex/managed_config.toml`, or `com.openai.codex` key `config_toml_base64`; on Windows
+`%USERPROFILE%\.codex\managed_config.toml`, which the user can change, so the CLI says it is a default, not a
+requirement) add the server: `[mcp_servers.nullify]` with `command = "<path>"` and `args = ["mcp", "serve"]`, or with
+`url = "<url>"` when `--mcp-url` is given. Each user then signs in once with `codex mcp login nullify`, and the local
+server is printed as the fallback.
 
 ### Cursor (`cursor`)
 
 Enterprise `hooks.json` at `/Library/Application Support/Cursor/hooks.json`, `/etc/cursor/hooks.json` or
-`C:\ProgramData\Cursor\hooks.json`:
+`C:\ProgramData\Cursor\hooks.json` (on Windows each command is `& '<path>' ...`):
 
 ```json
 {
@@ -213,28 +239,36 @@ Enterprise `hooks.json` at `/Library/Application Support/Cursor/hooks.json`, `/e
 }
 ```
 
-Optional `~/.cursor/permissions.json` that lets the read-only Nullify MCP tools run without a prompt. It lists each
-read-only tool of the `default` tool set as `nullify:<tool>`, never `nullify:*` (which would include write tools).
+Optional `~/.cursor/permissions.json` (per user) that lets the read-only Nullify MCP tools run without a prompt. It
+lists each read-only tool of the local `default` tool set as `nullify:<tool>`, derived from the MCP tool definitions,
+never `nullify:*` (which would include write tools). The same names are served by the hosted server. The CLI warns
+that `mcpAllowlist` replaces the user's in-app allowlist. Each user adds the server itself with
+`nullify integrate cursor --scope user`. With `--restrict-mcp`, the CLI says to add a command entry (or a URL entry
+with `--mcp-url`) to the MCP allowlist in the Cursor dashboard (Team Settings > MCP Configuration), with its warning.
 
 ### VS Code (`vscode`)
 
 Policy `AllowedExtensions` (setting `extensions.allowed`). The CLI prints the value to merge into the organisation's
-existing allow list, `{"nullify.nullify-vscode": true}`, and the forms for each platform: Linux
+existing allow list, `{"nullify.nullify-vscode": true}`, and the form for the chosen platform: Linux
 `/etc/vscode/policy.json` (`{"AllowedExtensions": {"nullify.nullify-vscode": true}}`), Windows registry
-`Software\Policies\Microsoft\VSCode` value `AllowedExtensions` (REG_SZ JSON), macOS configuration profile payload
-type `com.microsoft.VSCode` key `AllowedExtensions` (string JSON). An `AllowedExtensions` value replaces the user's
-setting, so the printed value is only the Nullify entry and the CLI says to merge it.
+`HKLM\Software\Policies\Microsoft\VSCode` value `AllowedExtensions` (REG_SZ JSON), macOS configuration profile
+payload type `com.microsoft.VSCode` key `AllowedExtensions` (string JSON). An `AllowedExtensions` value replaces the
+user's setting, so the printed value is only the Nullify entry and the CLI says to merge it.
 
 ## 6. Sources for third-party keys (checked 2026-12-10)
 
-- Claude Code: https://code.claude.com/docs/en/managed-settings.md, https://code.claude.com/docs/en/managed-mcp.md,
-  https://code.claude.com/docs/en/permissions.md, https://code.claude.com/docs/en/hooks.
-- Codex: https://developers.openai.com/codex/enterprise/managed-configuration (served from
-  learn.chatgpt.com/docs/enterprise/managed-configuration) and the Codex MCP page.
-- Cursor: https://cursor.com/docs/enterprise/model-and-integration-management and the Cursor hooks and permissions
-  pages it links (enterprise `hooks.json`, `beforeShellExecution`, `afterFileEdit`, `failClosed`, `matcher`,
-  `~/.cursor/permissions.json` `mcpAllowlist`).
-- Codex hooks: https://learn.chatgpt.com/docs/hooks (`[features] hooks`, `[[hooks.PreToolUse]]`, `[hooks] managed_dir`).
+- Claude Code: https://code.claude.com/docs/en/managed-settings.md, https://code.claude.com/docs/en/managed-mcp.md
+  (`managedMcpServers`, 2.1.259; `allowedMcpServers` `serverCommand`/`serverUrl`; `managed-mcp.json` exclusive
+  control), https://code.claude.com/docs/en/permissions.md, https://code.claude.com/docs/en/hooks (`onFailure`,
+  2.1.295; exec form `args` with no shell; `PowerShell` tool name; `systemMessage`).
+- Codex: https://learn.chatgpt.com/docs/enterprise/managed-configuration (requirements `identity` command and url
+  forms, `config_toml_base64`), https://learn.chatgpt.com/docs/hooks (`[features] hooks`, `[[hooks.PreToolUse]]`,
+  `managed_dir`, `windows_managed_dir`, `command_windows`, PostToolUse exit 2 and `systemMessage`),
+  https://learn.chatgpt.com/docs/extend/mcp (remote server `url`, `codex mcp login`).
+- Cursor (served from docs.grok.com after a redirect): https://cursor.com/docs/agent/hooks (enterprise `hooks.json`
+  paths, `beforeShellExecution` `matcher` and `failClosed`, `afterFileEdit` input `file_path` and `edits`, PowerShell
+  on Windows, exit 2), https://cursor.com/docs/reference/permissions (`~/.cursor/permissions.json` `mcpAllowlist`,
+  `server:tool` entries), https://cursor.com/docs/context/mcp (remote entry `url`; dashboard MCP allowlist).
 - VS Code: https://code.visualstudio.com/docs/enterprise/policies, https://code.visualstudio.com/docs/enterprise/extensions.
   The macOS payload type `com.microsoft.VSCode` comes from the sample profile shipped in VS Code 1.145
   (`Contents/Resources/app/policies`), as the managed-devices kit checked.

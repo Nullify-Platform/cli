@@ -1,0 +1,38 @@
+# Nullify requirements for Codex. Deploy as /etc/codex/requirements.toml
+# (macOS and Linux) or %ProgramData%\OpenAI\Codex\requirements.toml (Windows),
+# or base64-encode this file into the macOS managed preference
+# com.openai.codex requirements_toml_base64. If you already deploy
+# requirements, merge these tables into your file.
+
+# Hooks stay on, even when a user turns hooks off.
+[features]
+hooks = true
+
+# The folder that holds the hook commands. Only root can change it.
+[hooks]
+managed_dir = "/opt/nullify/bin"
+
+# Check package installs before the agent runs them.
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/opt/nullify/bin/nullify packages check --hook codex"
+timeout = 30
+
+# Scan the files that the agent changed for secrets.
+[[hooks.PostToolUse]]
+matcher = "^apply_patch$"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "/opt/nullify/bin/nullify secrets scan-file --hook codex"
+timeout = 30
+
+# Optional MCP allowlist. A [mcp_servers] table in requirements is an
+# allowlist: Codex turns off every MCP server that no entry matches. Remove
+# the leading "# " from the three lines below only if you also list every
+# other MCP server that your engineers may use.
+# [mcp_servers.nullify.identity]
+# command = { executable = "/opt/nullify/bin/nullify", args = [ { match = "exact", value = "mcp" }, { match = "exact", value = "serve" } ] }
