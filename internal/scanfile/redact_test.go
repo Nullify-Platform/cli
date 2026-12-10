@@ -15,6 +15,10 @@ func fakeSlackWebhook() string {
 	return "https://hooks.slack.com/services/" + "T0AB12CD3/B0EF45GH6/" + "q8Wz3Xk1Lm9Np2Rs7Tv4Yb6C"
 }
 
+func keyLine() string {
+	return "MIIEowIBAAKCAQEA0Zx9qQ7wLm3Tz8Vb2Nc4Xd6Yf1Ge5Hh7Ji9Kk0Ll3Mm8Nn2Oo4"
+}
+
 func keyBodyPart() string {
 	return "MIIEowIBAAKCAQEA0Zx9qQ7wLm3Tz8Vb2Nc4Xd6Yf1Ge5Hh7Ji9Kk0Ll3Mm8Nn2Oo4\nqQ7wLm3==\n"
 }
@@ -76,6 +80,40 @@ func TestRedact(t *testing.T) {
 			want: "     7\tport: 1\n     8\t[secret withheld: pem-private-key]\n",
 			wantMatches: []Match{{RuleID: "pem-private-key", Line: 2, Start: 22,
 				End: 22 + len(strings.TrimSuffix(keyBodyPart(), "\n")+"\n     9\t-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name: "a key in Go string literals",
+			text: "\t\"" + keyLine() + "\\n\" +\n\t\"qQ7wLm3==\\n\" +\n\t\"-----END RSA " + "PRIVATE KEY-----\"\n",
+			want: "\t[secret withheld: pem-private-key]\"\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 1, Start: 1,
+				End: 1 + len("\""+keyLine()+"\\n\" +\n\t\"qQ7wLm3==\\n\" +\n\t\"-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name: "a key in a JSON array",
+			text: "  \"" + keyLine() + "\",\n  \"qQ7wLm3==\",\n  \"-----END RSA " + "PRIVATE KEY-----\"\n",
+			want: "  [secret withheld: pem-private-key]\"\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 1, Start: 2,
+				End: 2 + len("\""+keyLine()+"\",\n  \"qQ7wLm3==\",\n  \"-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name: "grep of one file with context lines",
+			text: "3-" + keyLine() + "\n4-qQ7wLm3==\n5:-----END RSA " + "PRIVATE KEY-----\n",
+			want: "3-[secret withheld: pem-private-key]\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 1, Start: 2,
+				End: 2 + len(keyLine()+"\n4-qQ7wLm3==\n5:-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name: "grep of a path with a space",
+			text: "my dir/k.pem-3-" + keyLine() + "\nmy dir/k.pem-4-qQ7wLm3==\nmy dir/k.pem:5:-----END RSA " + "PRIVATE KEY-----\n",
+			want: "my dir/k.pem-3-[secret withheld: pem-private-key]\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 1, Start: 15,
+				End: 15 + len(keyLine()+"\nmy dir/k.pem-4-qQ7wLm3==\nmy dir/k.pem:5:-----END RSA PRIVATE KEY-----")}},
+		},
+		{
+			name:        "a key line that starts with a plus keeps the plus withheld",
+			text:        "+" + keyLine() + "\n-----END RSA " + "PRIVATE KEY-----\n",
+			want:        "[secret withheld: pem-private-key]\n",
+			wantMatches: []Match{{RuleID: "pem-private-key", Line: 1, Start: 0, End: len("+" + keyLine() + "\n-----END RSA PRIVATE KEY-----")}},
 		},
 		{
 			name: "code that names the END line is not a key",

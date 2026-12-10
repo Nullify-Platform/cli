@@ -30,6 +30,8 @@ type ChatSession interface {
 	Reconnect()
 	// ClockOffset returns how far the server clock is ahead of the local clock.
 	ClockOffset() time.Duration
+	// ClockMeasured reports whether ClockOffset was measured.
+	ClockMeasured() bool
 	Close()
 }
 

@@ -169,7 +169,9 @@ type Session struct {
 	seen   *recentIDs
 	// clockOffset is the server clock minus the local clock, in nanoseconds, from the last handshake.
 	clockOffset atomic.Int64
-	skewSent    atomic.Bool
+	// clockMeasured is set once a handshake gave a valid clock offset.
+	clockMeasured atomic.Bool
+	skewSent      atomic.Bool
 
 	mu          sync.Mutex
 	conn        *websocket.Conn
@@ -603,6 +605,11 @@ func (s *Session) ClockOffset() time.Duration {
 	return time.Duration(s.clockOffset.Load())
 }
 
+// ClockMeasured reports whether a handshake gave a valid clock offset, so that ClockOffset gives server time.
+func (s *Session) ClockMeasured() bool {
+	return s.clockMeasured.Load()
+}
+
 // maxClockOffset is the largest clock offset the session accepts. The session keeps the offset it had instead of a
 // larger one, which can come from a wrong Date header, and reports ClockSkew once.
 const maxClockOffset = 10 * time.Minute
@@ -623,6 +630,7 @@ func (s *Session) measureClock(date string) {
 		return
 	}
 	s.clockOffset.Store(int64(offset))
+	s.clockMeasured.Store(true)
 }
 
 // serve reads frames until the connection fails or the session closes. It pings the server while it runs.

@@ -84,27 +84,42 @@ func headlessBlocks(text string, lineOffsets []int, found []match) []match {
 	return out
 }
 
-// toolLinePrefix is a prefix that a tool adds to a line of a file: a read line number, a grep "path:line:" or
-// "path-line-", or a diff marker.
-var toolLinePrefix = regexp.MustCompile(`^(?:\s*\d+\t|[^\s:]+[:-]\d+[:-]|[+\- ])?`)
+// toolLinePrefixes are prefixes that a tool adds to a line of a file: a read line number, a grep "path:line:" or
+// "path-line-" (the path may hold spaces), a single-file grep "line:" or "line-", and a diff marker. keyBody tries the
+// line without a prefix first, because "+" is also a base64 character.
+var toolLinePrefixes = []*regexp.Regexp{
+	regexp.MustCompile(`^\s*\d+\t`),
+	regexp.MustCompile(`^.+?[:-]\d+[:-]`),
+	regexp.MustCompile(`^\d+[:-]`),
+	regexp.MustCompile(`^[+\- ]`),
+}
 
-// keyBodyLine is the text of a line of a PEM key body: base64, or a header such as Proc-Type and DEK-Info.
-var keyBodyLine = regexp.MustCompile(`^\s*(?:[A-Za-z0-9+/]+={0,2}|Proc-Type:.*|DEK-Info:.*)\s*\r?$`)
+// keyBodyLine is the text of a line of a PEM key body: base64, alone or in a quoted string with a literal \n and a
+// trailing comma, "+" or backslash, as in code, JSON and YAML; or a header such as Proc-Type and DEK-Info. The
+// submatch is the base64.
+var keyBodyLine = regexp.MustCompile(`^\s*(?:["'\x60]?([A-Za-z0-9+/]+={0,2})(?:\\n)?["'\x60]?\s*[,+\\]?|Proc-Type:.*|DEK-Info:.*)\s*\r?$`)
 
 // minKeyBodyLine is the length of the longest base64 line that a run of lines must have to count as a key body. PEM
 // lines are 64 characters.
 const minKeyBodyLine = 40
 
-// keyBody returns the offset in line of the key body that it holds and the length of that body, or -1 when it holds
-// none.
+// keyBody returns the offset in line where the key body starts and the length of its base64, or -1 when the line
+// holds no key body.
 func keyBody(line string) (int, int) {
-	prefix := len(toolLinePrefix.FindString(line))
-	rest := line[prefix:]
-	if !keyBodyLine.MatchString(rest) {
-		return -1, 0
+	if m := keyBodyLine.FindStringSubmatch(line); m != nil {
+		return len(line) - len(strings.TrimLeft(line, " \t")), len(m[1])
 	}
-	trimmed := strings.TrimSpace(rest)
-	return prefix + len(rest) - len(strings.TrimLeft(rest, " \t")), len(trimmed)
+	for _, prefix := range toolLinePrefixes {
+		cut := len(prefix.FindString(line))
+		if cut == 0 {
+			continue
+		}
+		if m := keyBodyLine.FindStringSubmatch(line[cut:]); m != nil {
+			rest := line[cut:]
+			return cut + len(rest) - len(strings.TrimLeft(rest, " \t")), len(m[1])
+		}
+	}
+	return -1, 0
 }
 
 func covered(spans []match, pos int) bool {

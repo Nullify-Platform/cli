@@ -394,9 +394,10 @@ func TestFindReply(t *testing.T) {
 		return HistoryMessage{Body: body, IsNullify: true, CreatedAt: at}
 	}
 	tests := []struct {
-		name    string
-		history []HistoryMessage
-		want    HistoryProbe
+		name       string
+		history    []HistoryMessage
+		unmeasured bool
+		want       HistoryProbe
 	}{
 		{name: "an empty history", want: HistoryProbe{}},
 		{name: "the message and its reply", history: []HistoryMessage{user("hi", "2026-12-06T10:00:01Z"), nullify("hello", "2026-12-06T10:00:09Z")},
@@ -408,7 +409,10 @@ func TestFindReply(t *testing.T) {
 		{name: "the same text an hour before is not the message", history: []HistoryMessage{user("hi", "2026-12-06T09:00:00Z"), nullify("old", "2026-12-06T09:00:05Z")},
 			want: HistoryProbe{}},
 		{name: "a message dated a few minutes early, by a clock offset not measured, still counts", history: []HistoryMessage{user("hi", "2026-12-06T09:57:00Z")},
-			want: HistoryProbe{Stored: true}},
+			unmeasured: true, want: HistoryProbe{Stored: true}},
+		{name: "a reply dated a minute early, by a clock offset not measured, is the reply", history: []HistoryMessage{
+			user("hi", "2026-12-06T09:59:00Z"), nullify("hello", "2026-12-06T09:59:05Z"),
+		}, unmeasured: true, want: HistoryProbe{Stored: true, Reply: "hello"}},
 		{name: "a reply after another user message is not the reply", history: []HistoryMessage{
 			user("hi", "2026-12-06T10:00:01Z"), user("other", "2026-12-06T10:00:02Z"), nullify("answer to other", "2026-12-06T10:00:09Z"),
 		}, want: HistoryProbe{Stored: true}},
@@ -425,7 +429,7 @@ func TestFindReply(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, FindReply(tt.history, "hi", sentAt))
+			require.Equal(t, tt.want, FindReply(tt.history, "hi", sentAt, !tt.unmeasured))
 		})
 	}
 }

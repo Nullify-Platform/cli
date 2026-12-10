@@ -50,6 +50,7 @@ func (s *stubSession) Approve(context.Context, string) error    { return nil }
 func (s *stubSession) Deny(context.Context, string) error       { return nil }
 func (s *stubSession) Reconnect()                               { s.reconnects++ }
 func (s *stubSession) ClockOffset() time.Duration               { return s.offset }
+func (s *stubSession) ClockMeasured() bool                      { return true }
 func (s *stubSession) Close()                                   {}
 
 func TestModelWritesToTheChatLog(t *testing.T) {
