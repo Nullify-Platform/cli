@@ -47,6 +47,7 @@ func TestClaimAutoUpdate(t *testing.T) {
 
 	tests := []struct {
 		name      string
+		stateFile string
 		file      string
 		quiet     bool
 		wantStart bool
@@ -54,29 +55,34 @@ func TestClaimAutoUpdate(t *testing.T) {
 		wantState selfupdate.State
 	}{
 		{
-			name:      "empty state file starts an update",
+			name:      "first run, with no state file, starts an update",
+			stateFile: "unrelated.json",
 			wantStart: true,
 			wantState: selfupdate.State{CheckedAt: now},
 		},
 		{
 			name:      "unreadable state starts over",
+			stateFile: "update.json",
 			file:      `{`,
 			wantStart: true,
 			wantState: selfupdate.State{CheckedAt: now},
 		},
 		{
 			name:      "recent check does nothing",
+			stateFile: "update.json",
 			file:      `{"checked_at":"2026-12-10T11:00:00Z","notice_key":"updated:v1.3.0"}`,
 			wantState: selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
 		},
 		{
 			name:      "notice prints once",
+			stateFile: "update.json",
 			file:      `{"checked_at":"2026-12-10T11:00:00Z","notice":"Nullify CLI updated from 1.2.3 to 1.3.0.","notice_key":"updated:v1.3.0"}`,
 			wantOut:   "Nullify CLI updated from 1.2.3 to 1.3.0.\n",
 			wantState: selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
 		},
 		{
 			name:      "quiet keeps the notice for later",
+			stateFile: "update.json",
 			file:      `{"checked_at":"2026-12-10T06:00:00Z","notice":"Nullify CLI updated from 1.2.3 to 1.3.0.","notice_key":"updated:v1.3.0"}`,
 			quiet:     true,
 			wantStart: true,
@@ -89,7 +95,7 @@ func TestClaimAutoUpdate(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "update.json"), []byte(tt.file), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", tt.stateFile), []byte(tt.file), 0o600))
 
 			var out bytes.Buffer
 			start, err := claimAutoUpdate(&out, now, tt.quiet)
