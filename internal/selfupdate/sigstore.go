@@ -11,6 +11,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/sigstore/sigstore-go/pkg/verify"
+	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
 )
 
 // Verifier checks that a release's checksums.txt was signed by whoever may
@@ -77,16 +78,21 @@ func fetchTrustedRoot(ctx context.Context) (root.TrustedMaterial, error) {
 	const trustedRootTimeout = 30 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, trustedRootTimeout)
 	defer cancel()
-	source := Source{HTTP: &http.Client{Timeout: trustedRootTimeout}}
 	opts := tuf.DefaultOptions()
-	opts.Fetcher = rootFetcher(func(url string, limit int64) ([]byte, error) {
-		return source.get(ctx, url, limit)
-	})
+	tufFetcher, ok := opts.Fetcher.(*fetcher.DefaultFetcher)
+	if !ok {
+		return nil, fmt.Errorf("unexpected TUF fetcher type %T", opts.Fetcher)
+	}
+	client := &http.Client{Timeout: trustedRootTimeout}
+	tufFetcher.SetHTTPClient(rootHTTPClient(func(req *http.Request) (*http.Response, error) {
+		return client.Do(req.WithContext(ctx))
+	}))
+	tufFetcher.SetRetry(0, 1)
 	return root.FetchTrustedRootWithOptions(opts)
 }
 
-type rootFetcher func(string, int64) ([]byte, error)
+type rootHTTPClient func(*http.Request) (*http.Response, error)
 
-func (f rootFetcher) DownloadFile(url string, limit int64, _ time.Duration) ([]byte, error) {
-	return f(url, limit)
+func (c rootHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	return c(req)
 }

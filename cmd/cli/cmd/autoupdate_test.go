@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,42 +48,40 @@ func TestAutoUpdateApplies(t *testing.T) {
 func TestClaimAutoUpdate(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	recent := now.Add(-time.Hour)
-	stale := now.Add(-autoUpdateInterval)
 
 	tests := []struct {
 		name      string
-		state     selfupdate.State
-		corrupt   bool
+		file      string
 		quiet     bool
 		wantStart bool
 		wantOut   string
 		wantState selfupdate.State
 	}{
 		{
-			name:      "first run starts an update",
+			name:      "empty state file starts an update",
 			wantStart: true,
 			wantState: selfupdate.State{CheckedAt: now},
 		},
 		{
-			name:      "corrupt state is replaced",
-			corrupt:   true,
+			name:      "unreadable state starts over",
+			file:      `{`,
 			wantStart: true,
 			wantState: selfupdate.State{CheckedAt: now},
 		},
 		{
 			name:      "recent check does nothing",
-			state:     selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
+			file:      `{"checked_at":"2026-12-10T11:00:00Z","notice_key":"updated:v1.3.0"}`,
 			wantState: selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
 		},
 		{
 			name:      "notice prints once",
-			state:     selfupdate.State{CheckedAt: recent, Notice: "Nullify CLI updated from 1.2.3 to 1.3.0.", NoticeKey: "updated:v1.3.0"},
+			file:      `{"checked_at":"2026-12-10T11:00:00Z","notice":"Nullify CLI updated from 1.2.3 to 1.3.0.","notice_key":"updated:v1.3.0"}`,
 			wantOut:   "Nullify CLI updated from 1.2.3 to 1.3.0.\n",
 			wantState: selfupdate.State{CheckedAt: recent, NoticeKey: "updated:v1.3.0"},
 		},
 		{
 			name:      "quiet keeps the notice for later",
-			state:     selfupdate.State{CheckedAt: stale, Notice: "Nullify CLI updated from 1.2.3 to 1.3.0.", NoticeKey: "updated:v1.3.0"},
+			file:      `{"checked_at":"2026-12-10T06:00:00Z","notice":"Nullify CLI updated from 1.2.3 to 1.3.0.","notice_key":"updated:v1.3.0"}`,
 			quiet:     true,
 			wantStart: true,
 			wantState: selfupdate.State{CheckedAt: now, Notice: "Nullify CLI updated from 1.2.3 to 1.3.0.", NoticeKey: "updated:v1.3.0"},
@@ -95,16 +92,8 @@ func TestClaimAutoUpdate(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
-			store, err := selfupdate.DefaultStore()
-			require.NoError(t, err)
-			lock, err := store.Lock(context.Background())
-			require.NoError(t, err)
-			if tt.corrupt {
-				require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "update.json"), []byte("{"), 0o600))
-			} else {
-				require.NoError(t, store.Save(tt.state))
-			}
-			require.NoError(t, lock.Unlock())
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "update.json"), []byte(tt.file), 0o600))
 
 			var out bytes.Buffer
 			start, err := claimAutoUpdate(&out, now, tt.quiet)
@@ -112,6 +101,8 @@ func TestClaimAutoUpdate(t *testing.T) {
 			require.Equal(t, tt.wantStart, start)
 			require.Equal(t, tt.wantOut, out.String())
 
+			store, err := selfupdate.DefaultStore()
+			require.NoError(t, err)
 			got, err := store.Load()
 			require.NoError(t, err)
 			require.True(t, tt.wantState.CheckedAt.Equal(got.CheckedAt), "checked_at %s, want %s", got.CheckedAt, tt.wantState.CheckedAt)
@@ -198,9 +189,9 @@ func TestUpgradeApplies(t *testing.T) {
 func TestBackgroundEnv(t *testing.T) {
 	wd, err := os.Getwd()
 	require.NoError(t, err)
+	bundle := filepath.Join(t.TempDir(), "ca.pem")
+	other := filepath.Join(t.TempDir(), "other.pem")
 
-	abs := filepath.Join(wd, "ca.pem")
-	other := filepath.Join(wd, "other.pem")
 	tests := []struct {
 		name       string
 		flagBundle string
@@ -208,8 +199,8 @@ func TestBackgroundEnv(t *testing.T) {
 		want       []string
 	}{
 		{name: "no CA bundle"},
-		{name: "flag", flagBundle: abs, envBundle: other, want: []string{"NULLIFY_CA_BUNDLE=" + abs}},
-		{name: "environment", envBundle: abs, want: []string{"NULLIFY_CA_BUNDLE=" + abs}},
+		{name: "flag wins", flagBundle: bundle, envBundle: other, want: []string{"NULLIFY_CA_BUNDLE=" + bundle}},
+		{name: "environment", envBundle: bundle, want: []string{"NULLIFY_CA_BUNDLE=" + bundle}},
 		{name: "relative path made absolute", envBundle: filepath.Join("certs", "ca.pem"), want: []string{"NULLIFY_CA_BUNDLE=" + filepath.Join(wd, "certs", "ca.pem")}},
 	}
 	for _, tt := range tests {
