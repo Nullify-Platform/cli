@@ -1072,7 +1072,7 @@ nullify hooks install			pre-commit,pre-push,yes	active
 nullify hooks status				active
 nullify hooks uninstall			pre-commit,pre-push	active
 nullify init				active
-nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		dry-run,managed,print,scope,yes	active
+nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
 nullify integrations				active
 nullify integrations list				active
 nullify mcp				active
