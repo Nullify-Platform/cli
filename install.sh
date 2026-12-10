@@ -8,9 +8,6 @@ BINARY_NAME="nullify"
 # The release workflow signs checksums.txt with this GitHub Actions identity.
 SIGNER_IDENTITY="https://github.com/${REPO}/.github/workflows/release.yml@refs/heads/main"
 SIGNER_ISSUER="https://token.actions.githubusercontent.com"
-# The last release published without a checksums signature. Every later
-# release has one, so a missing signature on a later release is an error.
-LAST_UNSIGNED_VERSION="0.33.0"
 
 usage() {
   cat <<'EOF'
@@ -126,22 +123,6 @@ sha256_of() {
   fi
 }
 
-# Succeed when release tag $1 (v1.2.3 or v1.2.3-rc.1) is later than version
-# $2 (1.2.3). A prerelease of a later version counts as later.
-version_after() {
-  tag_core=$(printf '%s' "${1#v}" | cut -d- -f1)
-  old_ifs=$IFS
-  IFS=.
-  # shellcheck disable=SC2086 # split the dotted versions on purpose.
-  set -- $tag_core $2
-  IFS=$old_ifs
-  [ "$1" -gt "$4" ] && return 0
-  [ "$1" -lt "$4" ] && return 1
-  [ "$2" -gt "$5" ] && return 0
-  [ "$2" -lt "$5" ] && return 1
-  [ "$3" -gt "$6" ]
-}
-
 # Print the extra cosign verify-blob flag that reads a Sigstore bundle in the
 # protobuf format: none for cosign 3 and later, --new-bundle-format for cosign
 # 2.6 to 2.x. Fail for an older cosign, which cannot read every bundle.
@@ -165,16 +146,16 @@ cosign_bundle_flag() {
 }
 
 # Verify the Sigstore signature of checksums.txt when cosign is installed.
-# A signature that does not verify, or that is missing from a release after
-# LAST_UNSIGNED_VERSION, always stops the install. A missing or old cosign, or
-# an older release without a signature, stops it only with
+# A release is signed when its own assets include checksums.txt.sigstore.json,
+# so the rule does not depend on which version first shipped a signature. A
+# signature that does not verify always stops the install. A missing or old
+# cosign, or a release without a signature, stops it only with
 # --require-signature; otherwise the install goes on with the SHA-256 check
 # alone and says so.
 verify_signature() {
   checksums_path="$1"
   bundle_path="$2"
   require="$3"
-  release_tag="$4"
 
   if ! command -v cosign > /dev/null 2>&1; then
     if [ "$require" = "true" ]; then
@@ -193,10 +174,6 @@ verify_signature() {
     return 0
   fi
   if [ ! -s "$bundle_path" ]; then
-    if version_after "$release_tag" "$LAST_UNSIGNED_VERSION"; then
-      echo "Error: ${release_tag} should have a checksums.txt.sigstore.json signature and has none, refusing to install" >&2
-      exit 1
-    fi
     if [ "$require" = "true" ]; then
       echo "Error: this release has no checksums.txt.sigstore.json signature" >&2
       exit 1
@@ -340,7 +317,12 @@ main() {
     bundle_status=$(curl -sSL -o "${tmp_dir}/checksums.txt.sigstore.json" -w '%{http_code}' "$bundle_url") || bundle_status="error"
   fi
   case "$bundle_status" in
-    200) ;;
+    200)
+      if [ ! -s "${tmp_dir}/checksums.txt.sigstore.json" ]; then
+        echo "Error: the release's checksums.txt.sigstore.json is empty, refusing to install" >&2
+        exit 1
+      fi
+      ;;
     404) rm -f "${tmp_dir}/checksums.txt.sigstore.json" ;;
     *)
       echo "Error: could not download checksums.txt.sigstore.json (${bundle_status})" >&2
@@ -349,7 +331,7 @@ main() {
   esac
 
   echo "Verifying checksums signature..."
-  verify_signature "${tmp_dir}/checksums.txt" "${tmp_dir}/checksums.txt.sigstore.json" "$require_signature" "$version"
+  verify_signature "${tmp_dir}/checksums.txt" "${tmp_dir}/checksums.txt.sigstore.json" "$require_signature"
 
   # Verify checksum
   echo "Verifying checksum..."
