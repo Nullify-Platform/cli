@@ -507,8 +507,20 @@ jobs:
           } >>"$GITHUB_ENV"
       - name: Create and push tag
         run: |
-          git tag "v${VERSION}"
-          git push origin "v${VERSION}"
+          set -euo pipefail
+          # A rerun after a failed publish finds the tag it pushed; any other
+          # commit under that tag stops the release.
+          if REMOTE_SHA="$(git ls-remote --exit-code origin "refs/tags/v${VERSION}^{}" "refs/tags/v${VERSION}" | awk 'NR == 1 { print $1 }')"; then
+            git fetch --quiet origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
+            if [[ "$(git rev-list -n 1 "v${VERSION}")" != "$GITHUB_SHA" ]]; then
+              echo "::error::v${VERSION} already exists on another commit (${REMOTE_SHA})."
+              exit 1
+            fi
+            echo "v${VERSION} already points at ${GITHUB_SHA}: reusing it."
+          else
+            git tag "v${VERSION}"
+            git push origin "v${VERSION}"
+          fi
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

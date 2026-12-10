@@ -332,9 +332,13 @@ main() {
     exit 1
   fi
   curl -sSfL -o "${tmp_dir}/checksums.txt" "$checksums_url"
-  # Only a 404 means the release has no signature. Any other failure stops
-  # the install, so a network error is never read as "unsigned".
-  bundle_status=$(curl -sSL -o "${tmp_dir}/checksums.txt.sigstore.json" -w '%{http_code}' "$bundle_url") || bundle_status="error"
+  # Fetch the signature only when it will be checked. Only a 404 means the
+  # release has no signature. Any other failure stops the install, so a
+  # network error is never read as "unsigned".
+  bundle_status=404
+  if [ "$require_signature" = "true" ] || { command -v cosign > /dev/null 2>&1 && cosign_bundle_flag > /dev/null; }; then
+    bundle_status=$(curl -sSL -o "${tmp_dir}/checksums.txt.sigstore.json" -w '%{http_code}' "$bundle_url") || bundle_status="error"
+  fi
   case "$bundle_status" in
     200) ;;
     404) rm -f "${tmp_dir}/checksums.txt.sigstore.json" ;;

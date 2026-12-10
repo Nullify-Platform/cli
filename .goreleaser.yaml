@@ -103,6 +103,8 @@ release:
   # The release workflow publishes the draft after its checks and the build
   # provenance attestation.
   draft: true
+  # A rerun after a failed publish replaces the draft it left.
+  replace_existing_draft: true
   prerelease: auto
   extra_files:
     - glob: '{{ envOrDefault "NULLIFY_INSTALLERS_DIR" "./installers" }}/*'
