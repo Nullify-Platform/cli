@@ -101,7 +101,7 @@ func runReview(m model, args string) (model, tea.Cmd) {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
 	case m.conn == connDisconnected:
-		m.setHint("Not connected. Press ctrl+r to reconnect.")
+		m.setHint("Not connected. Type /reconnect to connect again.")
 		return m, nil
 	}
 

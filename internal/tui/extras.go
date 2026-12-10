@@ -17,6 +17,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/customcmd"
+	"github.com/nullify-platform/cli/internal/gitsafe"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
@@ -57,6 +58,11 @@ type (
 		paths      []string
 		err        error
 	}
+	// restoreMsg is the Yes answer to a restore question.
+	restoreMsg struct {
+		checkpoint Checkpoint
+		force      bool
+	}
 	btwMsg struct {
 		question string
 		answer   string
@@ -90,7 +96,7 @@ func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.println(text))
 	}
 	if p := msg.result.Proposal; p != nil {
-		m = m.openInfo(m.proposalPanel(p))
+		m = m.showInfo(m.proposalPanel(p))
 	}
 	return m, tea.Sequence(cmds...)
 }
@@ -319,14 +325,17 @@ func runDiff(m model, _ string) (model, tea.Cmd) {
 	})
 }
 
-// gitDiff returns the changes of the working tree against HEAD. External diff, textconv and fsmonitor programs do
-// not run.
+// gitDiff returns the changes of the working tree against HEAD. External diff, textconv, fsmonitor and the filter
+// programs of the repository's configuration do not run.
 func gitDiff(dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.external=",
-		"-C", dir, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
+	opts, err := gitsafe.Options(ctx, dir)
+	if err != nil {
+		return "", fmt.Errorf("git diff: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "git", append(opts, "-C", dir, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv")...)
+	cmd.Env = append(os.Environ(), gitsafe.Env...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout = &limitedWriter{w: &out, left: maxDiffBytes}
 	cmd.Stderr = &limitedWriter{w: &errOut, left: 4096}
@@ -363,11 +372,15 @@ func (m model) diffLoaded(msg diffMsg) (tea.Model, tea.Cmd) {
 		lines = append(lines, m.theme.Bold.Render("Uncommitted changes (git diff HEAD):"))
 		lines = append(lines, m.diffText(msg.diff, inner)...)
 	}
-	return m.openInfo(newPager("Changes", lines)), nil
+	return m.showInfo(newPager("Changes", lines)), nil
 }
 
 // runRewind lists the checkpoints. The user picks one and confirms, and the files go back to their state before it.
 func runRewind(m model, _ string) (model, tea.Cmd) {
+	if m.busy() {
+		m.setHint("Wait for this reply to finish, or press esc to stop it.")
+		return m, nil
+	}
 	if m.opts.Checkpoints == nil {
 		return m, m.println("Rewind is not available: this session keeps no checkpoints.")
 	}
@@ -395,7 +408,27 @@ func (m model) confirmRewind(c Checkpoint) (model, tea.Cmd) {
 		lines = append(lines, "  "+chat.SafeLine(homeRelative(path)))
 	}
 	return m.openInfo(newConfirm("Restore "+chat.SafeLine(c.Label)+"?", lines, "Yes, restore the files", "No",
-		m.restoreCheckpoint(c, false))), nil
+		confirmRestore(c, false))), nil
+}
+
+// busy reports whether a reply, a prompt hook or a local tool call runs, which can still change files.
+func (m model) busy() bool {
+	return m.state.Turn != nil || m.hookPending || m.running != nil
+}
+
+// confirmRestore returns the command of the Yes answer to a restore question. The restore starts in restoreConfirmed, which
+// checks then that no reply runs.
+func confirmRestore(c Checkpoint, force bool) tea.Cmd {
+	return func() tea.Msg { return restoreMsg{checkpoint: c, force: force} }
+}
+
+// restoreConfirmed restores the files of c, unless a reply, a prompt hook or a local tool call runs, which could change the
+// files again while they are restored.
+func (m model) restoreConfirmed(msg restoreMsg) (tea.Model, tea.Cmd) {
+	if m.busy() {
+		return m, m.notice(transcript.NoticeError, "The files were not restored, because a reply is running. Wait for it to finish, or press esc to stop it, then use /rewind again.")
+	}
+	return m, m.restoreCheckpoint(msg.checkpoint, msg.force)
 }
 
 // restoreCheckpoint restores the files of c. Without force, files that changed after Nullify wrote them stop the
@@ -417,8 +450,8 @@ func (m model) rewound(msg rewoundMsg) (tea.Model, tea.Cmd) {
 		for _, path := range conflict.Paths {
 			lines = append(lines, "  "+chat.SafeLine(homeRelative(path)))
 		}
-		return m.openInfo(newConfirm("Replace your changes?", lines, "Yes, replace them and restore the files", "No",
-			m.restoreCheckpoint(msg.checkpoint, true))), nil
+		return m.showInfo(newConfirm("Replace your changes?", lines, "Yes, replace them and restore the files", "No",
+			confirmRestore(msg.checkpoint, true))), nil
 	}
 	if msg.err != nil {
 		return m, m.notice(transcript.NoticeError, "The files were not restored: "+chat.SafeLine(msg.err.Error()))
@@ -504,7 +537,7 @@ func (m model) btwAnswered(msg btwMsg) (tea.Model, tea.Cmd) {
 	}
 	answer := m.render.Render(transcript.AnswerItem{Markdown: msg.answer}, m.infoWidth()-4)
 	lines := append(strings.Split(answer, "\n"), "", m.theme.Muted.Render("This side question is a separate chat. It does not join this chat."))
-	return m.openInfo(newPager("By the way: "+chat.SafeLine(msg.question), lines)), nil
+	return m.showInfo(newPager("By the way: "+chat.SafeLine(msg.question), lines)), nil
 }
 
 // runAddDir lets the local tools use one more folder, and adds it to @ completion.

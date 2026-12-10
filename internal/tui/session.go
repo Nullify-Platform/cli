@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -212,14 +213,40 @@ func (m model) stopHookDone(msg stopHookMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Sequence(cmds...)
 }
 
-// sendNextQueued sends the oldest queued prompt.
+// sendNextQueued sends the oldest queued prompt. While the chat is not connected, the queue waits and the input
+// keeps what the user types.
 func (m model) sendNextQueued() (model, tea.Cmd) {
 	if len(m.queue) == 0 {
+		return m, nil
+	}
+	if m.conn == connDisconnected {
+		m.setHint("Not connected, so your queued messages wait. Type /reconnect to connect again.")
 		return m, nil
 	}
 	next := m.queue[0]
 	m.queue = m.queue[1:]
 	return m.sendPrompt(next.display, next.text)
+}
+
+// restoreQueue moves the queued prompts back into the input, oldest first and before what the user is typing, so that
+// none is sent after the user stopped the reply or left the chat. Claude Code does the same.
+func (m model) restoreQueue() model {
+	if len(m.queue) == 0 {
+		return m
+	}
+	m.pushUndo(m.snapshot())
+	var parts []string
+	for _, q := range m.queue {
+		parts = append(parts, q.text)
+	}
+	if draft := m.input.Value(); draft != "" {
+		parts = append(parts, draft)
+	}
+	m.queue = nil
+	m.input.SetValue(strings.Join(parts, "\n"))
+	m.input.CursorEnd()
+	m.setHint("Your queued messages are back in the input. Press enter to send them.")
+	return m
 }
 
 // editQueued takes the newest queued prompt back into the empty input, so the user can change or remove it.

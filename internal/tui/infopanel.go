@@ -68,6 +68,28 @@ func (m model) openInfo(p *infoPanel) model {
 	return m
 }
 
+// showInfo opens p, a panel that a command opens when its result arrives. While a question or a list is open, p waits
+// until the open panel closes, so that a result never replaces a question that the user has not answered.
+func (m model) showInfo(p *infoPanel) model {
+	if m.info != nil && m.info.kind != infoPager {
+		m.waitingInfo = append(m.waitingInfo, p)
+		m.setHint("A result opens after you answer this question.")
+		return m
+	}
+	return m.openInfo(p)
+}
+
+// closeInfo closes the open panel and opens the next panel that waits, if any.
+func (m model) closeInfo() model {
+	m.info = nil
+	if len(m.waitingInfo) == 0 {
+		return m
+	}
+	next := m.waitingInfo[0]
+	m.waitingInfo = m.waitingInfo[1:]
+	return m.openInfo(next)
+}
+
 // infoWidth is the width of an info panel.
 func (m model) infoWidth() int {
 	return max(min(m.width, 120), 20)
@@ -141,8 +163,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "esc":
-		m.info = nil
-		return m, nil
+		return m.closeInfo(), nil
 	case "pgdown", "space":
 		p.top = min(p.top+max(window-1, 1), maxTop)
 		return m, nil
@@ -165,7 +186,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			p.top = min(p.top+1, maxTop)
 		case "q", "enter":
-			m.info = nil
+			m = m.closeInfo()
 		}
 		return m, nil
 	case infoList:
@@ -175,7 +196,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			p.selected = min(p.selected+1, len(p.items)-1)
 		case "q":
-			m.info = nil
+			m = m.closeInfo()
 		case "enter":
 			if quiet && p.onPick != nil {
 				return p.onPick(m, p.selected)
@@ -203,11 +224,11 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	}
 	switch {
 	case choice == confirmNo:
-		m.info = nil
+		m = m.closeInfo()
 		m.setHint("Nothing was changed.")
 		return m, nil
 	case choice == confirmYes && quiet && p.top >= maxTop:
-		m.info = nil
+		m = m.closeInfo()
 		return m, p.onYes
 	case choice == confirmYes && p.top < maxTop:
 		m.setHint("Scroll to the end first: press End.")

@@ -217,8 +217,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 	case m.serverPanel != nil:
 		return m.serverPanelKey("3", true)
 	case m.info != nil:
-		m.info = nil
-		return m, nil
+		return m.closeInfo(), nil
 	case m.search != nil:
 		m.input.SetValue(m.search.original)
 		m.search = nil
@@ -227,7 +226,8 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.overlay, m.completions = overlayNone, nil
 		return m, nil
 	case m.state.Turn != nil:
-		return m.reduce(transcript.Interrupt{At: m.now()})
+		next, cmd := m.reduce(transcript.Interrupt{At: m.now()})
+		return next.(model).restoreQueue(), cmd
 	case m.userRun != nil:
 		m.userRun.cancel()
 		return m, nil
@@ -292,7 +292,8 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 		m.input.SetValue(strings.TrimSuffix(value, `\`) + "\n")
 		return m, nil
 	}
-	if len(m.completions) > 0 && strings.HasPrefix(value, "/") && !strings.Contains(value, " ") {
+	// A partial command name runs the first completion, but a name that already names a command runs that command.
+	if len(m.completions) > 0 && strings.HasPrefix(value, "/") && !strings.Contains(value, " ") && !m.isCommand(value) {
 		value = m.completions[0]
 	}
 

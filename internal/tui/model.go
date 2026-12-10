@@ -19,6 +19,7 @@ import (
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
@@ -138,9 +139,11 @@ type model struct {
 	stats    sessionStats
 	exported []transcript.Item
 
-	info     *infoPanel
-	cmds     []slashCommand
-	external int
+	info *infoPanel
+	// waitingInfo are result panels that wait until the open question or list closes.
+	waitingInfo []*infoPanel
+	cmds        []slashCommand
+	external    int
 
 	prefs  preferences
 	status statusLine
@@ -456,6 +459,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.diffLoaded(msg)
 	case rewoundMsg:
 		return m.rewound(msg)
+	case restoreMsg:
+		return m.restoreConfirmed(msg)
 	case btwMsg:
 		return m.btwAnswered(msg)
 	case doctorMsg:
@@ -655,6 +660,7 @@ func (m model) submit(text string) (model, tea.Cmd) {
 func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	message := chat.Message{RequestID: ulid.Make().String(), Text: text}
 	if hookContext != "" {
+		hookContext, _ = scanfile.Redact(hookContext)
 		message.Text += "\n\n<hook-context>\n" + escapeLocalCommand(hookContext) + "\n</hook-context>"
 	}
 	if m.userCommand != "" {

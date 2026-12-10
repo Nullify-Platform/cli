@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 // MemoryFileNames are the project instruction files. In each folder, the CLI reads the first of them that exists.
@@ -119,7 +121,8 @@ func readMemoryFile(dir *os.Root, folder string, limit int) (MemoryFile, error) 
 		if err != nil {
 			return MemoryFile{}, fmt.Errorf("read %s: %w", filepath.ToSlash(rel), err)
 		}
-		text := strings.ToValidUTF8(string(data), "�")
+		// A secret in an instruction file is withheld, as in every other text that the CLI sends from this computer.
+		text, _ := scanfile.Redact(strings.ToValidUTF8(string(data), "�"))
 		cut := len(text) > limit
 		if cut {
 			text = truncateUTF8(text, limit)

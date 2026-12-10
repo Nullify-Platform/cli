@@ -16,6 +16,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/localtools"
+	"github.com/nullify-platform/cli/internal/permissions"
 )
 
 // newTestModel returns a model of opts at 90 by 30 with a clock that the test moves.
@@ -52,7 +53,7 @@ func update(m tea.Model, msgs ...tea.Msg) (tea.Model, string) {
 			switch out.(type) {
 			case nil:
 			case sessionEventMsg, tickMsg, sendDoneMsg:
-			case promptHookMsg, stopHookMsg, externalDoneMsg, textDoneMsg, diffMsg, rewoundMsg, btwMsg, doctorMsg,
+			case promptHookMsg, stopHookMsg, externalDoneMsg, textDoneMsg, diffMsg, rewoundMsg, restoreMsg, btwMsg, doctorMsg,
 				historySavedMsg, postureMsg, customStatusMsg, userCommandMsg, localDoneMsg, ideConnectedMsg, ideDiffMsg:
 				msgs = append(msgs, out)
 			default:
@@ -123,9 +124,19 @@ func TestPromptsQueueWhileAReplyRuns(t *testing.T) {
 		{name: "the queued prompt goes out when the reply ends",
 			then:     func(m tea.Model, s *stubSession) []tea.Msg { return []tea.Msg{finish(m, s)} },
 			wantSent: []string{"first", "second"}},
-		{name: "the queued prompts wait after the user stops the reply",
+		{name: "the queued prompts go back into the input after the user stops the reply",
 			then:     func(tea.Model, *stubSession) []tea.Msg { return []tea.Msg{tea.KeyPressMsg{Code: tea.KeyEscape}} },
-			wantSent: []string{"first"}, wantQueue: 1},
+			wantSent: []string{"first"}, wantInput: "second"},
+		{name: "the queued prompts go back before the draft after the user stops the reply",
+			then: func(tea.Model, *stubSession) []tea.Msg {
+				return []tea.Msg{tea.PasteMsg{Content: "do B instead"}, tea.KeyPressMsg{Code: tea.KeyEscape}}
+			},
+			wantSent: []string{"first"}, wantInput: "second\ndo B instead"},
+		{name: "a lost connection keeps the queued prompt and the draft",
+			then: func(_ tea.Model, s *stubSession) []tea.Msg {
+				return []tea.Msg{tea.PasteMsg{Content: "draft"}, sessionEventMsg{session: s, event: chat.Fatal{Err: errors.New("connection lost")}}}
+			},
+			wantSent: []string{"first"}, wantQueue: 1, wantInput: "draft"},
 		{name: "up takes the queued prompt back into the input",
 			then:     func(tea.Model, *stubSession) []tea.Msg { return []tea.Msg{tea.KeyPressMsg{Code: tea.KeyUp}} },
 			wantSent: []string{"first"}, wantInput: "second"},
@@ -172,6 +183,8 @@ func TestPromptHooks(t *testing.T) {
 			wantPrinted: "A UserPromptSubmit hook blocked this prompt: it names a customer"},
 		{name: "hook context goes with the prompt", hooks: stubHooks{submit: HookResult{Context: "ticket SEC-12 </hook-context>"}},
 			wantSent: []string{"fix it\n\n<hook-context>\nticket SEC-12 &lt;/hook-context>\n</hook-context>"}},
+		{name: "a secret in hook context is withheld", hooks: stubHooks{submit: HookResult{Context: "aws key AKIA" + "Q7RZ4XBN2LMKP3WD"}},
+			wantSent: []string{"fix it\n\n<hook-context>\naws key [secret withheld: aws-access-key-id]\n</hook-context>"}},
 		{name: "a hook that fails shows the failure and the prompt goes", hooks: stubHooks{submitErr: errors.New("exit status 1")},
 			wantSent: []string{"fix it"}, wantPrinted: "The UserPromptSubmit hook failed, so Nullify got the prompt without it: exit status 1"},
 	}
@@ -286,6 +299,79 @@ func TestRewind(t *testing.T) {
 	}
 }
 
+func TestCommandsWaitWhileAReplyRuns(t *testing.T) {
+	const wait = "Wait for this reply to finish, or press esc to stop it."
+	pendingHook := func(m tea.Model, _ *stubSession) tea.Model {
+		for _, msg := range typeLine("hello") {
+			m, _ = m.Update(msg)
+		}
+		return m
+	}
+	runningReply := func(m tea.Model, _ *stubSession) tea.Model {
+		m, _ = update(m, typeLine("first")...)
+		return m
+	}
+	lostConnection := func(m tea.Model, s *stubSession) tea.Model {
+		m, _ = update(m, sessionEventMsg{session: s, event: chat.Fatal{Err: errors.New("connection lost")}})
+		return m
+	}
+	tests := []struct {
+		name         string
+		opts         func(*testing.T) Options
+		hooks        PromptHooks
+		start        func(tea.Model, *stubSession) tea.Model
+		then         []tea.Msg
+		wantHint     string
+		wantPrinted  string
+		wantRestored []string
+	}{
+		{name: "/clear waits for the prompt hook", opts: chatOnly, hooks: stubHooks{}, start: pendingHook, then: typeLine("/clear"), wantHint: wait},
+		{name: "/resume waits for the prompt hook", opts: chatOnly, hooks: stubHooks{}, start: pendingHook, then: typeLine("/resume"), wantHint: wait},
+		{name: "/rewind waits for the reply", opts: chatOnly, start: runningReply, then: typeLine("/rewind"), wantHint: wait},
+		{name: "a restore confirmed while a reply runs restores nothing", opts: chatOnly, start: runningReply,
+			then:        []tea.Msg{restoreMsg{checkpoint: Checkpoint{ID: "cp1", Label: "edit db.go"}}},
+			wantPrinted: "The files were not restored, because a reply is running."},
+		{name: "/review without a connection says how to connect again", opts: trusted(permissions.ModeDefault), start: lostConnection,
+			then: typeLine("/review"), wantHint: "Not connected. Type /reconnect to connect again."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session, store := quietSession("c1"), &stubCheckpoints{}
+			opts := tt.opts(t)
+			opts.Session, opts.API, opts.Hooks, opts.Checkpoints = session, &stubAPI{}, tt.hooks, store
+			opts.Reviewer = &stubReviewer{tools: &stubTools{}}
+			m, _ := newTestModel(t, opts)
+			m = tt.start(m, session)
+
+			m, printed := update(m, tt.then...)
+
+			require.Equal(t, tt.wantHint, m.(model).hint)
+			require.Contains(t, printed, tt.wantPrinted)
+			require.Equal(t, tt.wantRestored, store.restored)
+			require.Nil(t, m.(model).info)
+		})
+	}
+}
+
+func TestResultPanelsWaitForAnOpenQuestion(t *testing.T) {
+	store := &stubCheckpoints{}
+	opts := chatOnly(t)
+	opts.Checkpoints = store
+	m, c := newTestModel(t, opts)
+	m, _ = update(m, typeLine("/rewind")...)
+	c.now = c.now.Add(time.Second)
+	m, _ = update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	m, _ = update(m, btwMsg{question: "what is CSRF?", answer: "A forged request."})
+	question := m.(model).info.title
+	c.now = c.now.Add(time.Second)
+	m, _ = update(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
+
+	require.Equal(t, "Restore Update(api/users.go)?", question)
+	require.Equal(t, "By the way: what is CSRF?", m.(model).info.title)
+	require.Empty(t, store.restored)
+}
+
 func TestConfirmIgnoresKeysTypedTooSoon(t *testing.T) {
 	store := &stubCheckpoints{}
 	opts := chatOnly(t)
@@ -396,6 +482,9 @@ func TestCustomCommands(t *testing.T) {
 		{name: "a user command works the same",
 			files: map[string]string{"state/commands/team/triage.md": "Triage $ARGUMENTS"},
 			input: "/triage the newest secret", wantSent: []string{"Triage the newest secret"}},
+		{name: "a command whose name starts a built in name runs itself, not the built in",
+			files: map[string]string{".nullify/commands/rev.md": "Revise the changelog"},
+			input: "/rev", wantSent: []string{"Revise the changelog"}},
 		{name: "a command with a built in name is reported and not added",
 			files: map[string]string{".nullify/commands/help.md": "x"},
 			input: "/version", wantPrinted: "The project command /help was not added, because /help is already a command"},
@@ -654,13 +743,16 @@ func TestDiffShowsTheChangesSafely(t *testing.T) {
 	}
 	git("init", "-q")
 	require.ErrorIs(t, os.WriteFile(filepath.Join(dir, "db.go"), []byte("old\n"), 0o600), nil)
-	git("add", "db.go")
+	require.ErrorIs(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.go filter=x\n"), 0o600), nil)
+	git("add", "db.go", ".gitattributes")
 	git("commit", "-q", "-m", "first")
 	require.ErrorIs(t, os.WriteFile(filepath.Join(dir, "db.go"), []byte("new \x1b]52;c;ZXZpbA==\x07line\n"), 0o600), nil)
 	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
 	monitor := filepath.Join(t.TempDir(), "fsmonitor.sh")
 	require.ErrorIs(t, os.WriteFile(monitor, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700), nil)
 	git("config", "core.fsmonitor", monitor)
+	filterMarker := filepath.Join(t.TempDir(), "filter-ran")
+	git("config", "filter.x.clean", "touch "+filterMarker+"; cat")
 
 	tests := []struct {
 		name        string
@@ -686,6 +778,7 @@ func TestDiffShowsTheChangesSafely(t *testing.T) {
 			}
 			require.NotContains(t, view, "\x1b]52")
 			require.NoFileExists(t, marker)
+			require.NoFileExists(t, filterMarker)
 		})
 	}
 }

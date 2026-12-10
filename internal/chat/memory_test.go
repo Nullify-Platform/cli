@@ -99,6 +99,16 @@ func TestLoadProjectMemory(t *testing.T) {
 	}
 }
 
+func TestLoadProjectMemoryWithholdsSecrets(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte("Deploy with AKIA"+"Q7RZ4XBN2LMKP3WD.\n"), 0o644))
+
+	got, err := LoadProjectMemory(root, root)
+
+	require.ErrorIs(t, err, nil)
+	require.Equal(t, []MemoryFile{{Path: filepath.Join(root, "CLAUDE.md"), Rel: "CLAUDE.md", Text: "Deploy with [secret withheld: aws-access-key-id].\n"}}, got.Files)
+}
+
 func TestProjectMemoryBlock(t *testing.T) {
 	tests := []struct {
 		name   string

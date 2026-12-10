@@ -160,7 +160,7 @@ func runFeedback(m model, _ string) (model, tea.Cmd) {
 }
 
 func runClear(m model, _ string) (model, tea.Cmd) {
-	if m.state.Turn != nil {
+	if m.state.Turn != nil || m.hookPending {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
 	}
@@ -209,7 +209,7 @@ func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 }
 
 func runResume(m model, _ string) (model, tea.Cmd) {
-	if m.state.Turn != nil {
+	if m.state.Turn != nil || m.hookPending {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
 	}
@@ -313,6 +313,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 
 	if msg.clear || msg.session.ChatID() != m.chatID {
 		m.userCommand = ""
+		m = m.restoreQueue()
 	}
 	if msg.clear {
 		m.memorySent = false
