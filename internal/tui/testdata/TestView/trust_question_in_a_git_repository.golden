@@ -1,0 +1,14 @@
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ Do you trust the files in this folder?                                                 │
+│ /work/payments                                                                         │
+│                                                                                        │
+│ Trusting this folder lets Nullify read files here and, after you approve each one,     │
+│ edit files and run commands, including git, which follows this repository's git        │
+│ settings. Trust only folders you know.                                                 │
+│                                                                                        │
+│ ❯ 1. Yes, I trust this folder                                                          │
+│   2. No, chat without local tools                                                      │
+│                                                                                        │
+│ Enter to choose · esc to exit                                                          │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+  esc to exit                                                           ● connected · acme

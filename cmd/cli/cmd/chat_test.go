@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -84,6 +88,7 @@ func TestRootWithoutATerminal(t *testing.T) {
 	}{
 		{name: "no flags prints help", args: nil},
 		{name: "resume needs a terminal", args: []string{"--resume", "01JCHAT"}, wantCode: ExitUsageError},
+		{name: "continue needs a terminal", args: []string{"--continue"}, wantCode: ExitUsageError},
 		{name: "permission mode needs a terminal", args: []string{"--permission-mode", "plan"}, wantCode: ExitUsageError},
 	}
 	for _, tt := range tests {
@@ -191,24 +196,92 @@ func TestLocalToolsOffReasonIsSafeToPrint(t *testing.T) {
 	}
 }
 
-func TestResumeChatID(t *testing.T) {
+func TestChooseChat(t *testing.T) {
 	general := chat.General{ChatID: "01JGENERAL"}
+	newChats := chat.General{ChatID: "01JGENERAL", NewChats: true}
 	tests := []struct {
-		name     string
-		resume   string
-		want     string
-		wantCode int
+		name         string
+		general      chat.General
+		opts         chatOptions
+		recent       []string
+		sessions     string
+		want         openedChat
+		wantRequests []string
+		wantCode     int
 	}{
-		{name: "no flag opens the general chat", want: "01JGENERAL"},
-		{name: "a chat id", resume: "01JCHAT", want: "01JCHAT"},
-		{name: "a path is refused", resume: "../general", wantCode: ExitUsageError},
+		{name: "a new run starts a new chat", general: newChats, want: openedChat{id: "01JNEW"},
+			wantRequests: []string{"POST /manager/chat/sessions"}},
+		{name: "a server that cannot start a chat gives the general chat with a note", general: general,
+			want: openedChat{id: "01JGENERAL", note: "This Nullify server cannot start a separate chat, so Nullify uses your general chat."}},
+		{name: "continue opens the last chat in this folder", general: newChats, opts: chatOptions{continueChat: true},
+			recent: []string{"01JLAST", "01JOLDER"}, want: openedChat{id: "01JLAST", resumed: true}},
+		{name: "continue with no chat in this folder opens the most recent chat", general: newChats, opts: chatOptions{continueChat: true},
+			sessions:     `{"sessions":[{"id":"01JRECENT"}]}`,
+			want:         openedChat{id: "01JRECENT", resumed: true, note: "No earlier chat in this folder, so Nullify continues your most recent chat."},
+			wantRequests: []string{"GET /manager/chat/sessions"}},
+		{name: "continue with no chat at all starts a new chat", general: newChats, opts: chatOptions{continueChat: true},
+			sessions: `{"sessions":[]}`, want: openedChat{id: "01JNEW", note: "You have no earlier chat, so Nullify starts a new one."},
+			wantRequests: []string{"GET /manager/chat/sessions", "POST /manager/chat/sessions"}},
+		{name: "resume opens that chat", general: newChats, opts: chatOptions{resume: "01JCHAT"}, want: openedChat{id: "01JCHAT", resumed: true}},
+		{name: "a resume id that leaves its path is refused", general: newChats, opts: chatOptions{resume: "../general"}, wantCode: ExitUsageError},
+		{name: "resume and continue together are refused", general: newChats, opts: chatOptions{resume: "01JCHAT", continueChat: true},
+			wantCode: ExitUsageError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resumeChatID(general, tt.resume)
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				body := map[string]string{http.MethodPost: `{"chatId":"01JNEW"}`, http.MethodGet: tt.sessions}[r.Method]
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			rest := &chat.REST{BaseURL: srv.URL, HTTPClient: srv.Client()}
+			recent := chat.NewRecentChats(t.TempDir(), time.Now)
+			for i := len(tt.recent) - 1; i >= 0; i-- {
+				require.NoError(t, recent.Record("/work/payments", tt.recent[i]))
+			}
 
-			require.Equal(t, tt.want, got)
+			got, err := chooseChat(context.Background(), rest, tt.general, recent, "/work/payments", tt.opts)
+
 			require.Equal(t, tt.wantCode, ExitCodeForError(err))
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantRequests, requests)
+		})
+	}
+}
+
+func TestPrintMessage(t *testing.T) {
+	repo := chat.Repo{Root: "/work/payments", Remote: "github.com/acme/payments", Branch: "main"}
+	tests := []struct {
+		name       string
+		general    chat.General
+		repo       chat.Repo
+		memory     string
+		wantRepo   *chat.LocalRepository
+		wantText   string
+		wantPrompt string
+	}{
+		{name: "a server with local tools gets the repository in its own field", general: chat.General{LocalTools: true}, repo: repo,
+			wantRepo: &chat.LocalRepository{Remote: "github.com/acme/payments", Branch: "main"}, wantText: "hi",
+			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; cwd=/work/payments"},
+		{name: "an older server gets no repository field", general: chat.General{}, repo: repo, wantText: "hi",
+			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; repo=github.com/acme/payments branch=main; cwd=/work/payments"},
+		{name: "a folder without a remote gets no repository field", general: chat.General{LocalTools: true}, repo: chat.Repo{Root: "/work/payments"}, wantText: "hi",
+			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; cwd=/work/payments"},
+		{name: "project instructions come before the prompt", general: chat.General{LocalTools: true}, memory: "<project-instructions>x</project-instructions>",
+			wantText:   "<project-instructions>x</project-instructions>\n\nhi",
+			wantPrompt: "Terminal session in the Nullify CLI. Local tools are off in this session: you cannot read or change files on the user's computer. os=" + runtime.GOOS + "; cwd=/work/payments"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := printMessage(tt.general, localSetup{}, tt.repo, "/work/payments", "hi", tt.memory)
+
+			require.Equal(t, tt.wantRepo, got.LocalRepository)
+			require.Equal(t, tt.wantText, got.Text)
+			require.Equal(t, tt.wantPrompt, got.ExtraSystemPrompt)
+			require.Empty(t, got.Mode)
+			require.Nil(t, got.LocalTools)
 		})
 	}
 }

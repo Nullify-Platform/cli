@@ -277,17 +277,14 @@ func prefixLines(lines []string, prefix string) []string {
 	return out
 }
 
+// spinnerLine shows what the turn does: the latest status from Nullify, or a neutral word until one comes.
 func (m model) spinnerLine(t *transcript.Turn) string {
-	verb := transcript.SpinnerVerbs[transcript.VerbIndex(t.RequestID)]
 	frame := spinnerFrames[m.spinner%len(spinnerFrames)]
 	suffix := fmt.Sprintf("(%s · esc to stop)", transcript.FormatElapsed(m.elapsed()))
 	if m.localPanel != nil || m.serverPanel != nil {
 		suffix = fmt.Sprintf("(%s · waiting for you)", transcript.FormatElapsed(m.elapsed()))
 	}
-	line := m.theme.Accent.Render(frame+" "+verb+"…") + " " + m.theme.Muted.Render(suffix)
-	if t.Status != "" {
-		line += m.theme.Muted.Render(" · " + t.Status)
-	}
+	line := m.theme.Accent.Render(frame+" "+t.Activity()) + " " + m.theme.Muted.Render(suffix)
 	return ansi.Truncate(line, m.width, "…")
 }
 
@@ -319,7 +316,7 @@ func (m model) belowInputView() string {
 		}
 		line := "  " + c
 		if strings.HasPrefix(c, "/") {
-			line = fmt.Sprintf("  %-14s %s", c, m.theme.Muted.Render(commandDescription(c)))
+			line = fmt.Sprintf("  %-17s %s", c, m.theme.Muted.Render(m.commandDescription(c)))
 		}
 		if i == 0 {
 			line = m.theme.Accent.Render(line)
@@ -329,10 +326,10 @@ func (m model) belowInputView() string {
 	return strings.Join(lines, "\n")
 }
 
-func commandDescription(name string) string {
+func (m model) commandDescription(name string) string {
 	for _, c := range commandTable {
 		if "/"+c.name == name {
-			return c.description
+			return m.describe(c)
 		}
 	}
 	return ""
@@ -573,7 +570,7 @@ func (m model) helpView() string {
 			if len(c.aliases) > 0 {
 				name += " (/" + strings.Join(c.aliases, ", /") + ")"
 			}
-			body = append(body, fmt.Sprintf("%-22s %s", name, m.theme.Muted.Render(c.description)))
+			body = append(body, fmt.Sprintf("%-22s %s", name, m.theme.Muted.Render(m.describe(c))))
 		}
 	default:
 		for _, row := range shortcutRows {
@@ -592,7 +589,11 @@ func (m model) pickerView() string {
 		if title == "" {
 			title = "(untitled)"
 		}
-		line := fmt.Sprintf("%s  %s", ansi.Truncate(title, width-30, "…"), m.theme.Muted.Render(chat.SafeLine(s.UpdatedAt)))
+		when := relativeTime(m.now(), s.UpdatedAt)
+		if m.picker.here[s.ID] {
+			when += " · this folder"
+		}
+		line := fmt.Sprintf("%s  %s", ansi.Truncate(title, width-36, "…"), m.theme.Muted.Render(when))
 		if i == m.picker.selected {
 			line = m.theme.Accent.Render("❯ ") + line
 		} else {

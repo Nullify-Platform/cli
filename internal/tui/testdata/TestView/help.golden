@@ -11,6 +11,8 @@
 │   Press shift+tab to switch mode: ask before edits and commands, accept edits, or plan │
 │   (read only).                                                                         │
 │   Type @ to point at a file, and ! to run a command yourself and share its output.     │
+│   Type /review to check your changes for security risks, and /init to write NULLIFY.md │
+│   for this repository.                                                                 │
 │                                                                                        │
 │ Ask about everything Nullify knows about your organisation                             │
 │   Findings and their triage, pentests, campaigns, fixes and pull requests, and your    │

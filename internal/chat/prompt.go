@@ -97,6 +97,16 @@ type PromptContext struct {
 	Mode string
 	// LocalTools is set when the turn declares local tools.
 	LocalTools bool
+	// RepoSent is set when the message carries the repository in Message.LocalRepository, so the prompt leaves it out.
+	RepoSent bool
+}
+
+// LocalRepositoryOf returns the LocalRepository of repo, or nil when repo has no remote.
+func LocalRepositoryOf(repo Repo) *LocalRepository {
+	if repo.Remote == "" {
+		return nil
+	}
+	return &LocalRepository{Remote: repo.Remote, Branch: repo.Branch}
 }
 
 // ExtraSystemPrompt returns the extra system prompt of a turn, at most 900 bytes. The mode and local tool
@@ -114,14 +124,13 @@ func ExtraSystemPrompt(pc PromptContext) string {
 		case "acceptEdits":
 			b.WriteString(" File edits in the folder run without asking; commands still ask.")
 		}
-		b.WriteString(" If NULLIFY.md exists in cwd, read it before working on code.")
 	}
 
 	b.WriteString(" os=" + pc.OS)
-	if pc.Repo.Remote != "" {
+	if pc.Repo.Remote != "" && !pc.RepoSent {
 		b.WriteString("; repo=" + pc.Repo.Remote)
 	}
-	if pc.Repo.Branch != "" {
+	if pc.Repo.Branch != "" && !pc.RepoSent {
 		b.WriteString(" branch=" + pc.Repo.Branch)
 	}
 	b.WriteString("; cwd=" + pc.Cwd)

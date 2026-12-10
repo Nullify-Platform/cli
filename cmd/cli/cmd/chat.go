@@ -26,6 +26,7 @@ import (
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/review"
 	"github.com/nullify-platform/cli/internal/terminal"
 	"github.com/nullify-platform/cli/internal/tui"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
@@ -38,6 +39,7 @@ const maxPromptBytes = 64 << 10
 type chatOptions struct {
 	print          string
 	resume         string
+	continueChat   bool
 	permissionMode string
 }
 
@@ -51,10 +53,12 @@ var chatCmd = &cobra.Command{
 	Long: "Open an interactive chat with Nullify in this terminal. Nullify can read, search and edit files and run " +
 		"commands in this folder, and asks before it changes anything. It also knows your organisation's findings, " +
 		"triage, pentests, campaigns, fixes and security posture.\n\n" +
-		"Running 'nullify' with no arguments in a terminal opens the same chat. Use -p to print one answer for scripts.",
+		"Running 'nullify' with no arguments in a terminal opens the same chat. Use -p to print one answer for scripts.\n\n" +
+		"Each run starts a new chat. Use --continue to continue the last chat in this folder, or --resume with a chat id.",
 	Example: "  nullify chat\n" +
 		"  nullify chat \"what are my critical findings in this repo?\"\n" +
-		"  nullify -p \"summarise the open pentest findings\" -o json",
+		"  nullify -p \"summarise the open pentest findings\" -o json\n" +
+		"  nullify -c -p \"and which of them are in this repo?\"",
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("print") {
@@ -82,6 +86,7 @@ func init() {
 func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
 	fs.StringVarP(&opts.print, "print", "p", "", "Print one answer to this prompt and exit, for scripts ('-' reads the prompt from standard input)")
 	fs.StringVar(&opts.resume, "resume", "", "Continue the chat with this id")
+	fs.BoolVarP(&opts.continueChat, "continue", "c", false, "Continue the last chat in this folder")
 	fs.StringVar(&opts.permissionMode, "permission-mode", "", "Permission mode for local tools: default, acceptEdits or plan (default: defaultMode in your settings, else default)")
 }
 
@@ -93,8 +98,8 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		return runChatPrint(cmd, chatFlags)
 	}
 	interactive := rootOpensChat(chatTerminal(), os.Getenv("CI"))
-	if !interactive && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("permission-mode")) {
-		return usageError("the chat needs a terminal; use 'nullify -p \"<prompt>\"' with --resume or --permission-mode in scripts")
+	if !interactive && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue") || cmd.Flags().Changed("permission-mode")) {
+		return usageError("the chat needs a terminal; use 'nullify -p \"<prompt>\"' with --resume, --continue or --permission-mode in scripts")
 	}
 	if !interactive {
 		return cmd.Help()
@@ -121,15 +126,87 @@ func chatMode(flag string) (permissions.Mode, error) {
 	return mode, nil
 }
 
-// resumeChatID returns the chat to open: the --resume flag, or the general chat.
-func resumeChatID(general chat.General, resume string) (string, error) {
-	if resume == "" {
-		return general.ChatID, nil
+// openedChat is the chat that a session opens.
+type openedChat struct {
+	id string
+	// resumed is set for an earlier chat, which already has the project instructions.
+	resumed bool
+	// note tells the user how the chat was chosen, or is empty.
+	note string
+}
+
+// chooseChat returns the chat to open. --resume opens that chat. --continue opens the last chat used in folder, or
+// else the user's most recent chat, or else a new chat. Without either flag, the session starts a new chat when the
+// server can, and otherwise uses the general chat.
+func chooseChat(ctx context.Context, rest *chat.REST, general chat.General, recent *chat.RecentChats, folder string, opts chatOptions) (openedChat, error) {
+	switch {
+	case opts.resume != "" && opts.continueChat:
+		return openedChat{}, usageError("use --resume or --continue, not both")
+	case opts.resume != "":
+		if err := chat.CheckChatID(opts.resume); err != nil {
+			return openedChat{}, usageError("invalid --resume: %w", err)
+		}
+		return openedChat{id: opts.resume, resumed: true}, nil
+	case opts.continueChat:
+		ids, err := recent.In(folder)
+		if err != nil {
+			logger.L(ctx).Warn("recent chats not read", logger.Err(err))
+		}
+		if len(ids) > 0 {
+			return openedChat{id: ids[0], resumed: true}, nil
+		}
+		sessions, _, err := rest.ListSessions(ctx, 1, "")
+		if err != nil {
+			return openedChat{}, chatExitError(err)
+		}
+		if len(sessions) > 0 && chat.CheckChatID(sessions[0].ID) == nil {
+			return openedChat{id: sessions[0].ID, resumed: true, note: "No earlier chat in this folder, so Nullify continues your most recent chat."}, nil
+		}
+		chosen, err := newChat(ctx, rest, general)
+		chosen.note = strings.TrimSpace("You have no earlier chat, so Nullify starts a new one. " + chosen.note)
+		return chosen, err
+	default:
+		return newChat(ctx, rest, general)
 	}
-	if err := chat.CheckChatID(resume); err != nil {
-		return "", usageError("invalid --resume: %w", err)
+}
+
+// newChat starts a new chat when the server can, and otherwise returns the general chat with a note.
+func newChat(ctx context.Context, rest *chat.REST, general chat.General) (openedChat, error) {
+	if !general.NewChats {
+		return openedChat{id: general.ChatID, note: "This Nullify server cannot start a separate chat, so Nullify uses your general chat."}, nil
 	}
-	return resume, nil
+	id, err := rest.NewChat(ctx)
+	if err != nil {
+		return openedChat{}, chatExitError(err)
+	}
+	return openedChat{id: id}, nil
+}
+
+// chatFolder returns the folder that recent chats are recorded for: the repository root, or cwd outside a repository.
+func chatFolder(repo chat.Repo, cwd string) string {
+	if repo.Root != "" {
+		return repo.Root
+	}
+	return cwd
+}
+
+// recentChats returns the recent chats of the user, or nil when the home folder is unknown.
+func recentChats() *chat.RecentChats {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	return chat.NewRecentChats(home, time.Now)
+}
+
+// recordChat records that folder used chatID. A failure is logged, because the chat works without the record.
+func recordChat(ctx context.Context, recent *chat.RecentChats, folder, chatID string) {
+	if recent == nil {
+		return
+	}
+	if err := recent.Record(folder, chatID); err != nil {
+		logger.L(ctx).Warn("recent chat not saved", logger.Err(err))
+	}
 }
 
 // withStopSignals returns a context that ends when the process gets an interrupt, SIGTERM or SIGHUP. SIGHUP comes
@@ -251,7 +328,7 @@ func prepareLocalTools(ctx context.Context, general chat.General, cwd string, mo
 		return localSetup{offReason: "an API token is in use, so only chat is available"}
 	}
 	if !general.LocalTools {
-		return localSetup{offReason: "they need a newer Nullify server"}
+		return localSetup{offReason: "this Nullify server does not support local tools in the CLI chat yet, so Nullify cannot read or change files here"}
 	}
 
 	home, err := os.UserHomeDir()
@@ -325,18 +402,27 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
 	local := prepareLocalTools(ctx, setup.general, cwd, mode, true)
+	repo := chat.ReadRepo(cwd)
+	folder, recent := chatFolder(repo, cwd), recentChats()
 
-	chatID, err := resumeChatID(setup.general, opts.resume)
+	opened, err := chooseChat(ctx, setup.rest, setup.general, recent, folder, opts)
 	if err != nil {
 		return err
 	}
+	chatID := opened.id
 	session, err := chat.Open(ctx, setup.sessionConfig(chatID))
 	if err != nil {
 		return chatExitError(err)
 	}
-	logger.L(ctx).Info("chat connected", logger.String("chatId", chatID), logger.String("tenantId", setup.tenant.ID))
+	logger.L(ctx).Info("chat connected", logger.String("chatId", chatID), logger.String("tenantId", setup.tenant.ID),
+		logger.Any("localTools", setup.general.LocalTools), logger.Any("newChats", setup.general.NewChats),
+		logger.Any("reviewMode", setup.general.ReviewMode))
+	recordChat(ctx, recent, folder, chatID)
 
-	if opts.resume != "" {
+	if opened.note != "" && !quiet {
+		fmt.Fprintln(os.Stderr, opened.note)
+	}
+	if opened.resumed {
 		printHistory(ctx, setup.rest, chatID, !noColor)
 	}
 
@@ -355,7 +441,7 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		Host:     setup.auth.DataHost,
 		Version:  logger.Version,
 		Cwd:      cwd,
-		Repo:     chat.ReadRepo(cwd),
+		Repo:     repo,
 		OS:       runtime.GOOS,
 		Arch:     runtime.GOARCH,
 		LogPath:  logPath,
@@ -367,6 +453,13 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 			TrustRoot:    local.trustRoot,
 			Trust:        local.trust,
 		},
+		NewChats:        setup.general.NewChats,
+		ReviewMode:      setup.general.ReviewMode,
+		Reviewer:        tui.NewReviewer(review.NewAPIContextSource(setup.rest.HTTPClient, setup.rest.BaseURL, setup.rest.Query), setup.general.ReviewMode),
+		LocalRepository: localRepository(setup.general, repo),
+		Recent:          recent,
+		Folder:          folder,
+		Resumed:         opened.resumed,
 	}
 	if local.executor != nil {
 		tuiOpts.Local.Runner = local.executor
@@ -429,35 +522,53 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
 	local := prepareLocalTools(ctx, setup.general, cwd, mode, false)
+	repo := chat.ReadRepo(cwd)
+	folder, recent := chatFolder(repo, cwd), recentChats()
 
-	chatID, err := resumeChatID(setup.general, opts.resume)
+	opened, err := chooseChat(ctx, setup.rest, setup.general, recent, folder, opts)
 	if err != nil {
 		return err
 	}
+	chatID := opened.id
 	session, err := chat.Open(ctx, setup.sessionConfig(chatID))
 	if err != nil {
 		return chatExitError(err)
 	}
 	defer session.Close()
+	recordChat(ctx, recent, folder, chatID)
 
+	notice := func(line string) {
+		if !quiet {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
 	progress := func(string) {}
 	if !quiet && terminal.IsInteractive(os.Stderr) {
 		progress = func(line string) { fmt.Fprintln(os.Stderr, line) }
 	}
+	if opened.note != "" {
+		notice(opened.note)
+	}
+	if local.offReason != "" {
+		notice("Local tools are off: " + chat.SafeLine(local.offReason) + ".")
+	}
+
+	memory := ""
+	if local.executor != nil && !opened.resumed {
+		loaded, err := chat.LoadProjectMemory(folder, cwd)
+		if err != nil {
+			notice("Some project instructions could not be read: " + chat.SafeLine(err.Error()))
+		}
+		memory = loaded.Block()
+	}
 
 	turn := chat.Turn{
-		ChatID: chatID,
-		Message: chat.Message{
-			RequestID:  ulid.Make().String(),
-			Text:       prompt,
-			LocalTools: local.declarations,
-			ExtraSystemPrompt: chat.ExtraSystemPrompt(chat.PromptContext{
-				Cwd: cwd, Repo: chat.ReadRepo(cwd), OS: runtime.GOOS, Mode: string(local.mode()), LocalTools: local.executor != nil,
-			}),
-		},
+		ChatID:     chatID,
+		Message:    printMessage(setup.general, local, repo, cwd, prompt, memory),
 		Progress:   progress,
 		Now:        time.Now,
-		CancelWait: 5 * time.Second,
+		CancelWait: chat.CancelWait,
+		ProbeAfter: chat.ProbeAfter,
 		StallLimit: chat.StallLimit,
 		TurnLimit:  chat.TurnLimit,
 	}
@@ -467,11 +578,6 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 			result := local.executor.Handle(ctx, localtools.Call{ID: call.CallID, Name: call.ToolName, Input: call.Input}, printAsker{}, nil)
 			return chat.LocalToolOutcome{Outcome: string(result.Outcome), Output: result.Output, Summary: result.Summary, Ran: result.Ran}
 		}
-	} else {
-		turn.Message.LocalTools = nil
-	}
-	if local.offReason != "" {
-		progress("Local tools are off: " + chat.SafeLine(local.offReason) + ".")
 	}
 
 	result, runErr := chat.RunTurn(ctx, session, setup.rest, turn)
@@ -483,12 +589,44 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	}
 
 	switch {
+	case errors.Is(runErr, chat.ErrReplyStalled) && !debug:
+		return chatExitError(fmt.Errorf("%w; run again with --debug to see what Nullify sent", runErr))
 	case runErr != nil:
 		return chatExitError(runErr)
+	case result.Status == chat.StatusFromHistory:
+		return withExitCode(1, fmt.Errorf("no update came from Nullify for this reply, so the reply above was read from the chat history (chat %s, request %s)",
+			chatID, result.RequestID))
 	case result.Status != chat.StatusFinished:
 		return withExitCode(1, fmt.Errorf("the reply did not finish (%s): %s", strings.ToLower(chat.SafeLine(result.Status)), chat.SafeLine(result.Reply)))
 	}
 	return nil
+}
+
+// localRepository returns the repository to send with each message: only to a server that runs local tools, which is
+// the server that reads the field.
+func localRepository(general chat.General, repo chat.Repo) *chat.LocalRepository {
+	if !general.LocalTools {
+		return nil
+	}
+	return chat.LocalRepositoryOf(repo)
+}
+
+// printMessage builds the message of a -p turn. It declares the local tools when they are on, and puts the project
+// instructions block, which may be empty, before the prompt.
+func printMessage(general chat.General, local localSetup, repo chat.Repo, cwd, prompt, memory string) chat.Message {
+	message := chat.Message{
+		RequestID:       ulid.Make().String(),
+		Text:            chat.WithProjectMemory(prompt, memory),
+		LocalRepository: localRepository(general, repo),
+	}
+	if local.executor != nil {
+		message.LocalTools = local.declarations
+	}
+	message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
+		Cwd: cwd, Repo: repo, OS: runtime.GOOS, Mode: string(local.mode()), LocalTools: local.executor != nil,
+		RepoSent: message.LocalRepository != nil,
+	})
+	return message
 }
 
 func readPrintPrompt(flag string, stdin io.Reader) (string, error) {

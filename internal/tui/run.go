@@ -36,6 +36,7 @@ type ChatSession interface {
 // ChatAPI is the REST part of the chat that the TUI uses. *chat.REST implements it.
 type ChatAPI interface {
 	EnsureGeneral(ctx context.Context) (chat.General, error)
+	NewChat(ctx context.Context) (string, error)
 	SubmitResult(ctx context.Context, chatID, callID string, result chat.LocalToolResult) error
 	ListSessions(ctx context.Context, limit int, nextToken string) ([]chat.SessionSummary, string, error)
 	History(ctx context.Context, chatID string, pageSize int) ([]chat.HistoryMessage, error)
@@ -78,6 +79,21 @@ type Options struct {
 	Reopen func(ctx context.Context, chatID string) (ChatSession, error)
 	API    ChatAPI
 	Local  LocalTools
+	// NewChats is set when the server can start a new chat, so /clear starts one.
+	NewChats bool
+	// ReviewMode is set when the server accepts review turns, see chat.ModeReview.
+	ReviewMode bool
+	// Reviewer prepares /review. Nil turns /review off.
+	Reviewer Reviewer
+	// LocalRepository is sent with every message. It is nil when the server does not run local tools or the folder
+	// has no git remote.
+	LocalRepository *chat.LocalRepository
+	// Recent records the chats used in Folder, for /resume. It may be nil.
+	Recent *chat.RecentChats
+	// Folder is the repository root, or the working folder outside a repository.
+	Folder string
+	// Resumed is set when the session continues an earlier chat, which already has the project instructions.
+	Resumed bool
 	// Org and Host describe where the chat runs, for the header and /status.
 	Org      string
 	TenantID string

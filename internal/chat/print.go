@@ -43,6 +43,9 @@ type Turn struct {
 	Now func() time.Time
 	// CancelWait is how long RunTurn waits for the server to confirm a stop.
 	CancelWait time.Duration
+	// ProbeAfter is the time without a frame after which RunTurn reads the chat history once, see ProbeAfter. Zero
+	// turns the probe off.
+	ProbeAfter time.Duration
 	// StallLimit is the longest time without a frame before RunTurn stops the turn with ErrReplyStalled.
 	StallLimit time.Duration
 	// TurnLimit is the longest time the turn can run before RunTurn stops it with ErrNoReply.
@@ -76,8 +79,10 @@ type PendingSummary struct {
 }
 
 // RunTurn sends one message and waits for the end of its turn. It runs the turn's local tool calls with t.Handle,
-// one at a time, and posts their results. When ctx ends, no frame comes for t.StallLimit or the turn runs for
-// t.TurnLimit, it asks the server to stop the turn and waits up to t.CancelWait for the stop.
+// one at a time, and posts their results. After t.ProbeAfter without a frame it reads the chat history once: a reply
+// that Nullify stored after the message ends the turn with StatusFromHistory, and otherwise RunTurn says that it still
+// waits. When ctx ends, no frame comes for t.StallLimit or the turn runs for t.TurnLimit, it asks the server to stop
+// the turn and waits up to t.CancelWait for the stop.
 func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnResult, error) {
 	res := TurnResult{
 		ChatID:         t.ChatID,
@@ -100,6 +105,7 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 		}
 	}
 
+	sentAt := t.Now()
 	if err := sess.SendMessage(ctx, t.Message); err != nil {
 		return res, fmt.Errorf("send message: %w", err)
 	}
@@ -108,13 +114,23 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 	defer stall.Stop()
 	limit := time.NewTimer(t.TurnLimit)
 	defer limit.Stop()
+	probe := time.NewTimer(t.ProbeAfter)
+	defer probe.Stop()
+	if t.ProbeAfter <= 0 {
+		probe.Stop()
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return stopTurn(sess, t, res, ctx.Err())
+		case <-probe.C:
+			if reply, ok := probeHistory(ctx, results, t, sentAt, progress); ok {
+				res.Status, res.Reply = StatusFromHistory, reply
+				return res, nil
+			}
 		case <-stall.C:
-			return stopTurn(sess, t, res, ErrReplyStalled)
+			return stopTurn(sess, t, res, fmt.Errorf("%w (chat %s, request %s)", ErrReplyStalled, t.ChatID, t.Message.RequestID))
 		case <-limit.C:
 			return stopTurn(sess, t, res, ErrNoReply)
 		case ev, ok := <-sess.Events():
@@ -137,6 +153,9 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 				progress(ClockSkewNotice)
 			case FrameEvent:
 				stall.Reset(t.StallLimit)
+				if t.ProbeAfter > 0 {
+					probe.Reset(t.ProbeAfter)
+				}
 				if end := EndOfTurn(t.Message.RequestID, ev.Frame); end.Ended {
 					res.Status, res.Reply = end.Status, end.Message
 					return res, nil
@@ -146,9 +165,36 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 				}
 				res = recordFrame(ctx, results, t, guard, res, ev.Frame, progress)
 				stall.Reset(t.StallLimit)
+				if t.ProbeAfter > 0 {
+					probe.Reset(t.ProbeAfter)
+				}
 			}
 		}
 	}
+}
+
+// probeHistory reads the chat history once for the reply of a turn that has had no frame for a while. It returns the
+// reply and true when Nullify stored one after the message, and otherwise reports that the turn still waits.
+func probeHistory(ctx context.Context, results *REST, t Turn, sentAt time.Time, progress func(string)) (string, bool) {
+	history, err := results.History(ctx, t.ChatID, 20)
+	if err != nil {
+		logger.L(ctx).Debug("chat history probe failed", logger.String("requestId", t.Message.RequestID), logger.Err(err))
+		progress(StillWaitingNotice)
+		return "", false
+	}
+
+	found := FindReply(history, t.Message.Text, sentAt)
+	logger.L(ctx).Debug("chat history probe", logger.String("requestId", t.Message.RequestID),
+		logger.Any("stored", found.Stored), logger.Int("replyBytes", len(found.Reply)))
+	switch {
+	case found.Reply != "":
+		return found.Reply, true
+	case found.Stored:
+		progress(StillWaitingNotice)
+	default:
+		progress(NotStoredNotice)
+	}
+	return "", false
 }
 
 func recordFrame(ctx context.Context, results *REST, t Turn, guard *CallGuard, res TurnResult, f Frame, progress func(string)) TurnResult {

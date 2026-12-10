@@ -48,7 +48,7 @@ var (
 	ErrCallTooLate = errors.New("too little time was left to run this action before Nullify stops waiting")
 
 	// ErrReplyStalled reports that the server sent nothing for StallLimit while a reply ran in print mode.
-	ErrReplyStalled = errors.New("the Nullify server sent no update for 2 minutes, so the reply was stopped; ask again to continue")
+	ErrReplyStalled = errors.New("no answer from Nullify within 2 minutes, so the reply was stopped; ask again to continue")
 
 	// ErrNoReply reports that a reply ran for longer than TurnLimit in print mode.
 	ErrNoReply = errors.New("no reply from Nullify after 16 minutes, so the reply was stopped; ask again to continue")
@@ -58,6 +58,12 @@ var (
 
 	// ErrUnexpectedResponse reports a server response that the CLI cannot read.
 	ErrUnexpectedResponse = errors.New("unexpected response from the Nullify server")
+
+	// ErrNotRegularFile reports a project instruction file that is not a regular file, for example a link or a folder.
+	ErrNotRegularFile = errors.New("not a regular file")
+
+	// ErrMemoryFileExists reports that NULLIFY.md exists and the caller did not ask to replace it.
+	ErrMemoryFileExists = errors.New("NULLIFY.md already exists")
 
 	errSubscribeFailed = errors.New("subscribe failed")
 )

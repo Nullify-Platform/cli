@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -112,6 +113,11 @@ type model struct {
 	historyPos int
 	files      []string
 	quitting   bool
+
+	// memorySent is set once the project instructions went with a message of this chat.
+	memorySent bool
+	// review is the review turn that runs, or nil.
+	review *activeReview
 }
 
 type runningCall struct {
@@ -179,9 +185,10 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 		m.chatID = opts.Session.ChatID()
 	}
 	if opts.Local.Runner != nil && opts.Local.TrustRoot != "" && opts.Local.OffReason == "" {
-		m.trust = newTrustPanel(opts.Local.TrustRoot)
+		m.trust = newTrustPanel(opts.Local.TrustRoot, opts.Repo.Root != "")
 		m.lastKey = opts.Now()
 	}
+	m.memorySent = opts.Resumed
 	return m
 }
 
@@ -239,11 +246,21 @@ type (
 	}
 	sessionsMsg struct {
 		sessions []chat.SessionSummary
+		here     map[string]bool
 		err      error
 	}
 	approvalsMsg struct {
 		actions []chat.ChatAction
 		err     error
+	}
+	historyProbeMsg struct {
+		requestID string
+		probe     chat.HistoryProbe
+		err       error
+	}
+	newChatMsg struct {
+		chatID string
+		err    error
 	}
 )
 
@@ -346,6 +363,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.approvalsLoaded(msg)
 	case generalMsg:
 		return m.generalLoaded(msg)
+	case newChatMsg:
+		return m.newChatStarted(msg)
+	case historyProbeMsg:
+		return m.reduce(transcript.HistoryProbed{RequestID: msg.requestID, Probe: msg.probe, Err: msg.err, At: m.now()})
+	case reviewPreparedMsg:
+		return m.reviewPrepared(msg)
+	case editorDoneMsg:
+		if msg.err == nil {
+			return m, nil
+		}
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor did not run: " + chat.SafeLine(msg.err.Error())}, m.width))
 	case filesMsg:
 		m.files = msg.files
 		return m, m.refreshCompletions()
@@ -400,7 +428,8 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 	}
 }
 
-// reduce applies an event to the transcript state and turns the effects into commands.
+// reduce applies an event to the transcript state and turns the effects into commands. When the review turn ends, it
+// prints the review.
 func (m model) reduce(ev transcript.Event) (tea.Model, tea.Cmd) {
 	state, effects := transcript.Reduce(m.state, ev)
 	m.state = state
@@ -409,6 +438,11 @@ func (m model) reduce(ev transcript.Event) (tea.Model, tea.Cmd) {
 	for _, effect := range effects {
 		var cmd tea.Cmd
 		m, cmd = m.apply(effect)
+		cmds = append(cmds, cmd)
+	}
+	if m.review != nil && (m.state.Turn == nil || m.state.Turn.RequestID != m.review.requestID) {
+		var cmd tea.Cmd
+		m, cmd = m.finishReview()
 		cmds = append(cmds, cmd)
 	}
 	return m, tea.Sequence(cmds...)
@@ -436,15 +470,37 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		m.openNextServerPanel()
 		return m, nil
 	case transcript.Reconnect:
-		m.log.Warn("no chat frame during a reply for too long; connecting again")
+		m.log.Warn("no chat frame for too long; connecting again")
 		m.session.Reconnect()
 		return m, nil
+	case transcript.Stalled:
+		m.log.Warn("no chat frame during a reply for too long; the reply was stopped",
+			logger.String("chatId", m.chatID), logger.String("requestId", e.RequestID))
+		text := fmt.Sprintf("%s Chat %s, request %s. Details are in %s.", transcript.StalledText, m.chatID, e.RequestID, homeRelative(m.opts.LogPath))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: text}, m.width))
+	case transcript.ProbeHistory:
+		return m, m.probeHistory(e)
 	case transcript.Debug:
 		m.log.Debug(e.Message, logger.String("callId", e.CallID), logger.Err(e.Err))
 		return m, nil
 	default:
 		return m, nil
 	}
+}
+
+// probeHistory reads the chat history for a turn that has had no frame for a while, see chat.ProbeAfter.
+func (m model) probeHistory(e transcript.ProbeHistory) tea.Cmd {
+	api, chatID, sentAt := m.opts.API, m.chatID, e.SentAt.Add(m.session.ClockOffset())
+	m.log.Debug("no chat frame for a while; reading the chat history", logger.String("requestId", e.RequestID))
+	return m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		defer cancel()
+		history, err := api.History(ctx, chatID, 20)
+		if err != nil {
+			return historyProbeMsg{requestID: e.RequestID, err: err}
+		}
+		return historyProbeMsg{requestID: e.RequestID, probe: chat.FindReply(history, e.Body, sentAt)}
+	})
 }
 
 func (m model) println(text string) tea.Cmd {
@@ -464,8 +520,12 @@ func (m model) submit(text string) (model, tea.Cmd) {
 	m.addHistory(trimmed)
 
 	switch {
-	case strings.HasPrefix(trimmed, "/"):
+	case strings.HasPrefix(trimmed, "/") && !strings.Contains(trimmed, "\n"):
 		return m.runSlash(trimmed)
+	case strings.HasPrefix(trimmed, "/") && isCommand(trimmed):
+		m.input.SetValue(text)
+		m.setHint("A command must be on one line. Type it on its own to run it.")
+		return m, nil
 	case strings.HasPrefix(trimmed, "!"):
 		return m.runUserCommand(strings.TrimSpace(strings.TrimPrefix(trimmed, "!")))
 	}
@@ -483,24 +543,53 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		message.Text = m.userCommand + "\n\n" + text
 		m.userCommand = ""
 	}
+	var notices []tea.Cmd
+	if m.localOn && !m.memorySent {
+		m.memorySent = true
+		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
+		if err != nil {
+			m.log.Warn("project instructions not read", logger.Err(err))
+			notices = append(notices, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
+				Text: "Some project instructions could not be read: " + chat.SafeLine(err.Error())}, m.width)))
+		}
+		message.Text = chat.WithProjectMemory(message.Text, memory.Block())
+	}
+
+	next, cmd := m.startTurn(text, message, nil)
+	return next, tea.Sequence(append(notices, cmd)...)
+}
+
+// memoryRoot is the folder where the project instructions start: the repository root, or the working folder.
+func (m model) memoryRoot() string {
+	if m.opts.Folder != "" {
+		return m.opts.Folder
+	}
+	return m.opts.Cwd
+}
+
+// startTurn sends message as a new turn and shows display in the transcript. When local tools are on, the turn
+// declares them and extra.
+func (m model) startTurn(display string, message chat.Message, extra []chat.LocalToolDeclaration) (model, tea.Cmd) {
 	declared := []string{}
 	var runner ToolRunner
 	if m.localOn {
-		message.LocalTools = m.opts.Local.Declarations
-		for _, d := range m.opts.Local.Declarations {
+		message.LocalTools = append(append([]chat.LocalToolDeclaration{}, m.opts.Local.Declarations...), extra...)
+		for _, d := range message.LocalTools {
 			declared = append(declared, d.Name)
 		}
 		runner = m.opts.Local.Runner
 	}
+	message.LocalRepository = m.opts.LocalRepository
 	message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
 		Cwd:        m.opts.Cwd,
 		Repo:       m.opts.Repo,
 		OS:         m.opts.OS,
 		Mode:       string(m.mode()),
 		LocalTools: m.localOn,
+		RepoSent:   message.LocalRepository != nil,
 	})
 
-	next, cmd := m.reduce(transcript.Sent{RequestID: message.RequestID, Text: text, Declared: declared, At: m.now()})
+	next, cmd := m.reduce(transcript.Sent{RequestID: message.RequestID, Text: display, Body: message.Text, Declared: declared, At: m.now()})
 	nm := next.(model)
 	nm.progress = ""
 	session := nm.session
@@ -566,11 +655,21 @@ func (m model) startNextCall() (model, tea.Cmd) {
 	return m, tea.Sequence(skipped...)
 }
 
-// runCall starts call with the time limit budget.
+// runCall starts call with the time limit budget. A review tool call of the review turn goes to the review tools.
 func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (model, tea.Cmd) {
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	m.running = &runningCall{call: call, cancel: cancel}
 	m.progress = ""
+
+	if m.review != nil && m.review.requestID == call.RequestID && m.review.tools.Handles(call.ToolName) {
+		tools := m.review.tools
+		run := m.rt.track(func() tea.Msg {
+			defer cancel()
+			out := tools.Handle(ctx, call)
+			return localDoneMsg{call: call, result: localtools.Result{Output: out.Output, Outcome: localtools.Outcome(out.Outcome), Summary: out.Summary, Ran: out.Ran}}
+		})
+		return m, tea.Batch(run, m.startTicking())
+	}
 
 	runner, rt := m.opts.Local.Runner, m.rt
 	ask := &asker{rt: rt, now: m.now}
@@ -674,7 +773,7 @@ func (m model) mode() permissions.Mode {
 }
 
 func (m *model) setHint(text string) {
-	m.hint = text
+	m.hint = chat.SafeLine(text)
 	m.hintUntil = m.now().Add(4 * time.Second)
 }
 

@@ -62,6 +62,13 @@ func untrusted(t *testing.T) Options {
 	return opts
 }
 
+// untrustedRepository returns the options of a chat in a git repository that the user has not trusted yet.
+func untrustedRepository(t *testing.T) Options {
+	opts := untrusted(t)
+	opts.Repo = chat.Repo{Root: "/work/payments", Remote: "github.com/acme/payments", Branch: "main"}
+	return opts
+}
+
 var editPrompt = localtools.Prompt{
 	Preview: localtools.Preview{
 		Kind:        localtools.PreviewEdit,
@@ -108,6 +115,8 @@ func TestView(t *testing.T) {
 		{name: "accept edits mode", opts: trusted(permissions.ModeAcceptEdits)},
 		{name: "plan mode", opts: trusted(permissions.ModePlan)},
 		{name: "trust question", opts: untrusted},
+		{name: "trust question in a git repository", opts: untrustedRepository},
+		{name: "a reply that waits for Nullify", opts: chatOnly, msgs: []tea.Msg{tea.PasteMsg{Content: "hi"}, tea.KeyPressMsg{Code: tea.KeyEnter}}},
 		{name: "edit approval", opts: trusted(permissions.ModeDefault), msgs: []tea.Msg{askMsg{prompt: editPrompt, reply: make(chan localtools.Answer, 1)}}},
 		{
 			name: "shell approval shows the whole command",
@@ -152,6 +161,7 @@ func TestView(t *testing.T) {
 		},
 		{name: "shortcuts", opts: trusted(permissions.ModeDefault), msgs: []tea.Msg{tea.KeyPressMsg{Code: '?', Text: "?"}}},
 		{name: "help", opts: chatOnly, msgs: []tea.Msg{tea.PasteMsg{Content: "/help"}, tea.KeyPressMsg{Code: tea.KeyEnter}}},
+		{name: "help commands", opts: chatOnly, msgs: []tea.Msg{tea.PasteMsg{Content: "/help"}, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyTab}}},
 		{name: "slash completion", opts: chatOnly, msgs: []tea.Msg{tea.KeyPressMsg{Code: '/', Text: "/"}, tea.KeyPressMsg{Code: 'r', Text: "r"}}},
 		{
 			name: "shell approval in a narrow window",

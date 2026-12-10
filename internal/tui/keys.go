@@ -195,7 +195,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.overlay, m.completions = overlayNone, nil
 		return m, nil
 	case m.state.Turn != nil:
-		return m.reduce(transcript.Interrupt{})
+		return m.reduce(transcript.Interrupt{At: m.now()})
 	case m.userRun != nil:
 		m.userRun.cancel()
 		return m, nil
@@ -203,16 +203,19 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// esc stops what runs or closes what is open. A second esc soon after clears the input, also while a reply runs.
 func (m model) esc() (tea.Model, tea.Cmd) {
-	if m.overlay != overlayNone || len(m.completions) > 0 || m.state.Turn != nil || m.userRun != nil {
-		return m.escape()
-	}
 	if m.input.Value() != "" && !m.lastEsc.IsZero() && m.now().Sub(m.lastEsc) < doubleEscWindow {
 		m.input.Reset()
+		m.completions = nil
+		m.hint = ""
 		m.lastEsc = time.Time{}
 		return m, nil
 	}
 	m.lastEsc = m.now()
+	if m.overlay != overlayNone || len(m.completions) > 0 || m.state.Turn != nil || m.userRun != nil {
+		return m.escape()
+	}
 	if m.input.Value() != "" {
 		m.setHint("Press esc again to clear the input.")
 	}

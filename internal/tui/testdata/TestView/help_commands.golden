@@ -1,0 +1,20 @@
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│  General  [Commands]  Shortcuts                                                        │
+│                                                                                        │
+│ /help                  Show what Nullify can do, the commands and the shortcuts        │
+│ /clear (/new)          Clear the screen (Nullify keeps this chat's context)            │
+│ /resume                Continue an earlier chat                                        │
+│ /review                Review the security of your changes since the base branch       │
+│ /security-review       Review the security of your changes, the same as /review        │
+│ /init                  Create NULLIFY.md, the project instructions for Nullify         │
+│ /memory                Show the project instructions and edit NULLIFY.md               │
+│ /status                Show the connection, organisation, folder and settings          │
+│ /permissions           List the rules that allow, ask about or deny local actions      │
+│ /approvals             Review actions that wait for your approval                      │
+│ /version               Show the version of the Nullify CLI                             │
+│ /feedback (/bug)       Report a problem or suggest a change                            │
+│ /exit (/quit)          Exit                                                            │
+│                                                                                        │
+│ Tab to switch · esc to close                                                           │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+  chat only · local tools off                                           ● connected · acme

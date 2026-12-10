@@ -1,5 +1,6 @@
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ [37m[m/r[7;37m [m                                                                                   
 ──────────────────────────────────────────────────────────────────────────────────────────
-  /resume        Continue an earlier chat
+  /resume           Continue an earlier chat
+  /review           Review the security of your changes since the base branch
   chat only · local tools off                                           ● connected · acme

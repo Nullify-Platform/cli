@@ -136,6 +136,21 @@ func TestEndOfTurn(t *testing.T) {
 			want:  TurnEnd{Ended: true, Status: StatusErrored, Message: "failed"},
 		},
 		{
+			name:  "an error with no request id ends the turn as a server failure",
+			frame: ErrorFrame{Status: StatusErrored, Message: "Nullify could not answer this message."},
+			want:  TurnEnd{Ended: true, Status: StatusErrored, Message: "Nullify could not answer this message."},
+		},
+		{
+			name:  "an error of another turn does not end the turn",
+			frame: ErrorFrame{RequestID: "r2", Status: StatusErrored, Message: "other"},
+			want:  TurnEnd{},
+		},
+		{
+			name:  "a stop refusal with no request id does not end the turn",
+			frame: ErrorFrame{CancelRequestID: "r1", Status: StatusErrored, Message: "too late"},
+			want:  TurnEnd{},
+		},
+		{
 			name:  "approval error does not end the turn",
 			frame: ErrorFrame{RequestID: "r1", ActionID: "a1", Status: StatusErrored},
 			want:  TurnEnd{},
@@ -336,8 +351,12 @@ func TestExtraSystemPrompt(t *testing.T) {
 			pc:   PromptContext{Cwd: "/src/payments", Repo: repo, OS: "linux", Mode: "plan", LocalTools: true},
 			want: "Terminal session in the Nullify CLI. Mode: plan. " +
 				"Plan mode: do not change files or run commands; read what you need and give a plan. " +
-				"If NULLIFY.md exists in cwd, read it before working on code. " +
 				"os=linux; repo=github.com/acme/payments branch=main; cwd=/src/payments",
+		},
+		{
+			name: "the repository goes in its own field",
+			pc:   PromptContext{Cwd: "/src/payments", Repo: repo, OS: "linux", Mode: "default", LocalTools: true, RepoSent: true},
+			want: "Terminal session in the Nullify CLI. Mode: default. os=linux; cwd=/src/payments",
 		},
 		{
 			name: "local tools off",
@@ -350,7 +369,7 @@ func TestExtraSystemPrompt(t *testing.T) {
 			pc:   PromptContext{Cwd: "/" + strings.Repeat("é", 600), OS: "linux", Mode: "plan", LocalTools: true},
 			want: truncateUTF8("Terminal session in the Nullify CLI. Mode: plan. "+
 				"Plan mode: do not change files or run commands; read what you need and give a plan. "+
-				"If NULLIFY.md exists in cwd, read it before working on code. os=linux; cwd=/"+strings.Repeat("é", 600), 900),
+				"os=linux; cwd=/"+strings.Repeat("é", 600), 900),
 		},
 		{
 			name: "a long path is cut and local tools stay off",
@@ -364,6 +383,40 @@ func TestExtraSystemPrompt(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, ExtraSystemPrompt(tt.pc))
+		})
+	}
+}
+
+func TestFindReply(t *testing.T) {
+	sentAt := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	user := func(body, at string) HistoryMessage { return HistoryMessage{Body: body, CreatedAt: at} }
+	nullify := func(body, at string) HistoryMessage {
+		return HistoryMessage{Body: body, IsNullify: true, CreatedAt: at}
+	}
+	tests := []struct {
+		name    string
+		history []HistoryMessage
+		want    HistoryProbe
+	}{
+		{name: "an empty history", want: HistoryProbe{}},
+		{name: "the message and its reply", history: []HistoryMessage{user("hi", "2026-12-06T10:00:01Z"), nullify("hello", "2026-12-06T10:00:09Z")},
+			want: HistoryProbe{Stored: true, Reply: "hello"}},
+		{name: "the message with no reply yet", history: []HistoryMessage{user("hi", "2026-12-06T10:00:01Z")}, want: HistoryProbe{Stored: true}},
+		{name: "an earlier answer to the same text before the message", history: []HistoryMessage{
+			user("hi", "2026-12-06T09:59:58Z"), nullify("old", "2026-12-06T09:59:59Z"), user("hi", "2026-12-06T10:00:01Z"),
+		}, want: HistoryProbe{Stored: true}},
+		{name: "the same text an hour before is not the message", history: []HistoryMessage{user("hi", "2026-12-06T09:00:00Z"), nullify("old", "2026-12-06T09:00:05Z")},
+			want: HistoryProbe{}},
+		{name: "a clock a few minutes off still finds the message", history: []HistoryMessage{user("hi", "2026-12-06T09:57:00Z"), nullify("hello", "2026-12-06T09:57:05Z")},
+			want: HistoryProbe{Stored: true, Reply: "hello"}},
+		{name: "spaces around the text do not matter", history: []HistoryMessage{user(" hi\n", ""), nullify("hello", "")},
+			want: HistoryProbe{Stored: true, Reply: "hello"}},
+		{name: "another message is not the message", history: []HistoryMessage{user("bye", "2026-12-06T10:00:01Z"), nullify("hello", "2026-12-06T10:00:02Z")},
+			want: HistoryProbe{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, FindReply(tt.history, "hi", sentAt))
 		})
 	}
 }

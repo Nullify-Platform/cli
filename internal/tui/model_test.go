@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -27,21 +28,29 @@ type stubSession struct {
 	events     chan chat.Event
 	reconnects int
 	offset     time.Duration
+
+	mu   sync.Mutex
+	sent []chat.Message
 }
 
 func newStubSession(id string) *stubSession {
 	return &stubSession{id: id, events: make(chan chat.Event)}
 }
 
-func (s *stubSession) Events() <-chan chat.Event                       { return s.events }
-func (s *stubSession) ChatID() string                                  { return s.id }
-func (s *stubSession) SendMessage(context.Context, chat.Message) error { return nil }
-func (s *stubSession) CancelTurn(context.Context, string) error        { return nil }
-func (s *stubSession) Approve(context.Context, string) error           { return nil }
-func (s *stubSession) Deny(context.Context, string) error              { return nil }
-func (s *stubSession) Reconnect()                                      { s.reconnects++ }
-func (s *stubSession) ClockOffset() time.Duration                      { return s.offset }
-func (s *stubSession) Close()                                          {}
+func (s *stubSession) Events() <-chan chat.Event { return s.events }
+func (s *stubSession) ChatID() string            { return s.id }
+func (s *stubSession) SendMessage(_ context.Context, m chat.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, m)
+	return nil
+}
+func (s *stubSession) CancelTurn(context.Context, string) error { return nil }
+func (s *stubSession) Approve(context.Context, string) error    { return nil }
+func (s *stubSession) Deny(context.Context, string) error       { return nil }
+func (s *stubSession) Reconnect()                               { s.reconnects++ }
+func (s *stubSession) ClockOffset() time.Duration               { return s.offset }
+func (s *stubSession) Close()                                   {}
 
 func TestModelWritesToTheChatLog(t *testing.T) {
 	tests := []struct {

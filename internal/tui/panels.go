@@ -68,7 +68,13 @@ type choicePanel struct {
 	action   *chat.PendingActionFrame
 }
 
-func newTrustPanel(root string) *choicePanel {
+// newTrustPanel returns the folder trust question. In a git repository, "Yes" is selected, so enter trusts the
+// folder; elsewhere "No" is selected. Typing while the panel is open still selects "No", see panelKey.
+func newTrustPanel(root string, repository bool) *choicePanel {
+	selected := 1
+	if repository {
+		selected = 0
+	}
 	return &choicePanel{
 		title: "Do you trust the files in this folder?",
 		body: []string{
@@ -78,7 +84,7 @@ func newTrustPanel(root string) *choicePanel {
 				"commands, including git, which follows this repository's git settings. Trust only folders you know.",
 		},
 		options:  []string{"Yes, I trust this folder", "No, chat without local tools"},
-		selected: 1,
+		selected: selected,
 		safe:     1,
 	}
 }
