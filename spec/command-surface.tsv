@@ -817,6 +817,46 @@ nullify api orchestrator list-codereviews		GET /orchestrator/codereviews	blocked
 nullify api orchestrator list-pull-request-exemptions		GET /orchestrator/pull-request-exemptions	github-installation-id,repository-id	active
 nullify api orchestrator list-requirements		GET /orchestrator/onboarding/requirements	github-installation-id	active
 nullify api orchestrator list-status		GET /orchestrator/onboarding/status	github-installation-id	active
+nullify api pkgfirewall				active
+nullify api pkgfirewall create-bulk-approve		POST /pkgfirewall/devices/bulk-approve	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-ci-tokens		POST /pkgfirewall/ci-tokens	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-ci-tokens-rotate-by-id	<deviceId>	POST /pkgfirewall/ci-tokens/{deviceId}/rotate	github-installation-id	active
+nullify api pkgfirewall create-deny-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/deny	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-devices-approve-by-id	<deviceId>	POST /pkgfirewall/devices/{deviceId}/approve	github-installation-id	active
+nullify api pkgfirewall create-enrollment-keys		POST /pkgfirewall/enrollment-keys	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-enrollment-keys-rotate-by-id	<keyId>	POST /pkgfirewall/enrollment-keys/{keyId}/rotate	github-installation-id	active
+nullify api pkgfirewall create-exception-requests		POST /pkgfirewall/exception-requests	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-exception-requests-approve-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/approve	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-exceptions		POST /pkgfirewall/exceptions	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-inventory-import		POST /pkgfirewall/coverage/inventory-import	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-pool-tokens		POST /pkgfirewall/pool-tokens	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-pool-tokens-rotate-by-id	<deviceId>	POST /pkgfirewall/pool-tokens/{deviceId}/rotate	github-installation-id	active
+nullify api pkgfirewall create-revoke-by-id	<deviceId>	POST /pkgfirewall/devices/{deviceId}/revoke	github-installation-id	active
+nullify api pkgfirewall create-self-enroll		POST /pkgfirewall/devices/self-enroll	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-simulate		POST /pkgfirewall/policy/simulate	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-windows.mst		POST /pkgfirewall/installers/windows.mst	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-withdraw-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/withdraw	github-installation-id	active
+nullify api pkgfirewall delete-ci-tokens	<deviceId>	DELETE /pkgfirewall/ci-tokens/{deviceId}	github-installation-id	active
+nullify api pkgfirewall delete-enrollment-keys	<keyId>	DELETE /pkgfirewall/enrollment-keys/{keyId}	github-installation-id	active
+nullify api pkgfirewall delete-exceptions	<exceptionId>	DELETE /pkgfirewall/exceptions/{exceptionId}	github-installation-id	active
+nullify api pkgfirewall delete-pool-tokens	<deviceId>	DELETE /pkgfirewall/pool-tokens/{deviceId}	github-installation-id	active
+nullify api pkgfirewall get-devices	<deviceId>	GET /pkgfirewall/devices/{deviceId}	github-installation-id	active
+nullify api pkgfirewall get-exception-requests	<requestId>	GET /pkgfirewall/exception-requests/{requestId}	github-installation-id	active
+nullify api pkgfirewall get-exceptions	<exceptionId>	GET /pkgfirewall/exceptions/{exceptionId}	github-installation-id	active
+nullify api pkgfirewall list-ci-tokens		GET /pkgfirewall/ci-tokens	github-installation-id	active
+nullify api pkgfirewall list-coverage		GET /pkgfirewall/coverage	cursor,github-installation-id,limit	active
+nullify api pkgfirewall list-devices		GET /pkgfirewall/devices	cursor,github-installation-id,kind,limit,search,state	active
+nullify api pkgfirewall list-downloads		GET /pkgfirewall/downloads	action,cursor,device-id,ecosystem,github-installation-id,limit,name,rule,since,until	active
+nullify api pkgfirewall list-enrollment-keys		GET /pkgfirewall/enrollment-keys	cursor,github-installation-id,limit	active
+nullify api pkgfirewall list-exception-requests		GET /pkgfirewall/exception-requests	cursor,github-installation-id,limit,state	active
+nullify api pkgfirewall list-exception-requests-explain		GET /pkgfirewall/exception-requests/explain	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-exceptions		GET /pkgfirewall/exceptions	cursor,github-installation-id,limit,state	active
+nullify api pkgfirewall list-explain		GET /pkgfirewall/explain	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-exposure		GET /pkgfirewall/downloads/exposure	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-policy		GET /pkgfirewall/policy	github-installation-id	active
+nullify api pkgfirewall list-pool-tokens		GET /pkgfirewall/pool-tokens	github-installation-id	active
+nullify api pkgfirewall update-exceptions	<exceptionId>	PUT /pkgfirewall/exceptions/{exceptionId}	data,data-file,github-installation-id	active
+nullify api pkgfirewall update-policy		PUT /pkgfirewall/policy	data,data-file,github-installation-id	active
 nullify api sast				active
 nullify api sast create-allowlist		POST /sast/findings/allowlist	data,data-file,github-installation-id	active
 nullify api sast create-allowlist-by-id	<findingId>	POST /sast/findings/{findingId}/allowlist	data,data-file,github-installation-id	active

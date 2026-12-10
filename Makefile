@@ -43,6 +43,11 @@ SPEC_REF ?= fbed0797e859ca2dec4d6ab8ce893bea0911d4b2
 SPEC_REPO ?= nullify-platform/nullify
 SPEC_PATH_IN_REPO ?= public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
 SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
+# The package firewall's public routes are not in the published bundle yet
+# (the bundle follows the services released to prod). Its own public spec is
+# vendored from the same SPEC_REF and merged in; routes the bundle carries win.
+PKGFIREWALL_SPEC_PATH_IN_REPO ?= pkgfirewall/api/openapi-public.yml
+PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
 
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.
@@ -51,9 +56,12 @@ fetch-spec:
 	gh api "repos/$(SPEC_REPO)/contents/$(SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" > $(SPEC_LOCAL)
 	@echo "fetched $(SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
+	gh api "repos/$(SPEC_REPO)/contents/$(PKGFIREWALL_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" > $(PKGFIREWALL_SPEC_LOCAL)
+	@echo "fetched $(PKGFIREWALL_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
 
 generate-api:
-	go run ./scripts/generate --spec $(SPEC_LOCAL) --output internal/api --cmd-output internal/commands
+	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
 # MCP tools against spec/mcp-tools.tsv, and rewrites both snapshots. It fails on a
