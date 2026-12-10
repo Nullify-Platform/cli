@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,9 +40,14 @@ func TestProbeHostedMCP(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var asked []string
+			var (
+				mu    sync.Mutex
+				asked []string
+			)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
 				asked = append(asked, r.Method+" "+r.URL.Path+" auth="+r.Header.Get("Authorization"))
+				mu.Unlock()
 				tt.serve(w)
 			}))
 			t.Cleanup(srv.Close)
@@ -49,6 +55,8 @@ func TestProbeHostedMCP(t *testing.T) {
 			err := ProbeHostedMCP(context.Background(), srv.Client(), srv.URL+"/mcp")
 
 			require.ErrorIs(t, err, tt.wantErr)
+			mu.Lock()
+			defer mu.Unlock()
 			require.Equal(t, []string{"POST /mcp auth="}, asked)
 		})
 	}
