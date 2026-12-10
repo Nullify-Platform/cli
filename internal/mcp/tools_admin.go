@@ -104,13 +104,15 @@ func registerAdminTools(s *server.MCPServer, c *api.Client, d Defaults) {
 
 	s.AddTool(
 		readOnlyTool("list_teams",
-			mcp.WithDescription("List teams in the organization (used for assigning findings and access)."),
+			mcp.WithDescription("List teams in the organization (used for assigning findings and access). A result with a nextToken has more teams: pass it as next_token to read the next page."),
 			mcp.WithNumber("limit", mcp.Description("Max results")),
+			mcp.WithString("next_token", mcp.Description("The nextToken of the previous page, to read the page after it")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			in := api.ListAdminTeamsInput{}
-			if n := getIntArg(req.GetArguments(), "limit", 0); n > 0 {
-				in.Limit = &n
+			args := req.GetArguments()
+			in := api.ListAdminTeamsInput{
+				Limit:     optionalPositive(getIntArg(args, "limit", 0)),
+				NextToken: optionalString(getStringArg(args, "next_token")),
 			}
 			out, err := c.ListAdminTeams(ctx, in)
 			if err != nil {
