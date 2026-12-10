@@ -18,6 +18,7 @@ func TestConfigureMCPClientsAsksFirst(t *testing.T) {
 		homeDirs    []string
 		onPath      bool
 		answer      bool
+		mcpURL      string
 		wantFiles   map[string]string
 		wantOut     []string
 		wantAsked   int
@@ -27,7 +28,7 @@ func TestConfigureMCPClientsAsksFirst(t *testing.T) {
 			onPath:    true,
 			answer:    true,
 			wantFiles: map[string]string{".mcp.json": claudeProject},
-			wantOut:   []string{"Configured MCP for Claude Code", "claude mcp add --scope user nullify -- nullify mcp serve"},
+			wantOut:   []string{"Warning: the hosted server did not answer", "Configured MCP for Claude Code", "claude mcp add --scope user nullify -- nullify mcp serve"},
 			wantAsked: 1,
 		},
 		{
@@ -63,6 +64,33 @@ func TestConfigureMCPClientsAsksFirst(t *testing.T) {
 			wantAsked:   1,
 		},
 		{
+			name:      "claude code gets the hosted server when it answered the probe",
+			onPath:    true,
+			answer:    true,
+			mcpURL:    "https://api.nullify.ai/mcp",
+			wantFiles: map[string]string{".mcp.json": `{"mcpServers":{"nullify":{"type":"http","url":"https://api.nullify.ai/mcp"}}}`},
+			wantOut:   []string{"hosted server at https://api.nullify.ai/mcp", "claude mcp add --transport http --scope user nullify https://api.nullify.ai/mcp"},
+			wantAsked: 1,
+		},
+		{
+			name:        "vs code gets the hosted server over http",
+			projectDirs: []string{".vscode"},
+			answer:      true,
+			mcpURL:      "https://api.nullify.ai/mcp",
+			wantFiles:   map[string]string{".vscode/mcp.json": `{"servers":{"nullify":{"type":"http","url":"https://api.nullify.ai/mcp"}}}`},
+			wantOut:     []string{"Configured MCP for VS Code"},
+			wantAsked:   1,
+		},
+		{
+			name:        "cursor gets the hosted server url",
+			projectDirs: []string{".cursor"},
+			answer:      true,
+			mcpURL:      "https://api.nullify.ai/mcp",
+			wantFiles:   map[string]string{".cursor/mcp.json": `{"mcpServers":{"nullify":{"url":"https://api.nullify.ai/mcp"}}}`},
+			wantOut:     []string{"Configured MCP for Cursor"},
+			wantAsked:   1,
+		},
+		{
 			name:      "no client detected",
 			wantFiles: map[string]string{},
 			wantOut:   []string{"No AI tools detected"},
@@ -90,6 +118,8 @@ func TestConfigureMCPClientsAsksFirst(t *testing.T) {
 					asked++
 					return tt.answer
 				},
+				mcpURL:  tt.mcpURL,
+				mcpNote: "the hosted server did not answer",
 			}
 			var out bytes.Buffer
 

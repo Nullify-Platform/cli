@@ -72,17 +72,29 @@ MCP server.`,
 			if !integrateFlags.managed || !integrateFlags.print {
 				return usageError("--managed and --print go together: nullify prints managed payloads and never writes a system path")
 			}
-			m, err := integrate.Managed(integrate.ManagedOptions{
+			hostedURL := integrateFlags.mcpURL
+			if hostedURL == "" {
+				router, _ := auth.RouterFor(auth.RouterHost)
+				hostedURL = integrate.HostedMCPURL(router.AuthHost)
+			}
+			options := integrate.ManagedOptions{
 				Target:      target,
 				OS:          integrateFlags.os,
 				CLIPath:     integrateFlags.cliPath,
 				RestrictMCP: integrateFlags.restrictMCP,
-				MCPURL:      integrateFlags.mcpURL,
-			})
+			}
+			local, err := integrate.Managed(options)
 			if err != nil {
 				return usageError("%w", err)
 			}
-			fmt.Fprint(out, m.Render())
+			options.MCPURL = hostedURL
+			hosted, err := integrate.Managed(options)
+			if err != nil {
+				return usageError("%w", err)
+			}
+
+			probeErr := integrate.ProbeHostedMCP(cmd.Context(), &http.Client{Timeout: 10 * time.Second}, hostedURL)
+			fmt.Fprint(out, managedVariants(hostedURL, probeErr, hosted.Render(), local.Render()))
 			if target == "claude-code" || target == "all" {
 				integrateClaudeVersion(cmd)
 			}
@@ -181,6 +193,23 @@ func integrateClaudeVersion(cmd *cobra.Command) {
 	if note := integrate.ClaudeVersionNote(cmd.Context(), env); note != "" {
 		fmt.Fprintln(cmd.ErrOrStderr(), note)
 	}
+}
+
+// managedVariants prints the hosted and the local variant of the managed payloads, and says which one the probe of
+// hostedURL picked. Both are printed, because the administrator deploys to devices that this computer may not
+// represent.
+func managedVariants(hostedURL string, probeErr error, hosted, local string) string {
+	var b strings.Builder
+	if probeErr == nil {
+		fmt.Fprintf(&b, "Probe: the hosted Nullify MCP server at %s answered with an OAuth sign-in challenge, so variant A (hosted) is the one to deploy. Variant B (local) is the fallback.\n", hostedURL)
+	} else {
+		fmt.Fprintf(&b, "Warning: %v. Variant B (local 'nullify mcp serve') is the one to deploy until the hosted server answers. Variant A (hosted) is printed for when it does.\n", probeErr)
+	}
+	b.WriteString("\n##### Variant A: hosted MCP server #####\n\n")
+	b.WriteString(hosted)
+	b.WriteString("\n##### Variant B: local MCP server #####\n\n")
+	b.WriteString(local)
+	return b.String()
 }
 
 // hostedMCP returns the hosted MCP server of the router that the user signed in through, when it answers. Else it

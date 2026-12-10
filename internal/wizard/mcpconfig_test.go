@@ -149,7 +149,7 @@ func TestMCPConfigPreservesInteger(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp.json")
 	const id = "9007199254740993"
 	require.NoError(t, os.WriteFile(path, []byte(`{"id":`+id+`}`), 0600))
-	_, err := writeMCPConfig(path, cursorFormat)
+	_, err := writeMCPConfig(path, mcpEnv{}.cursorFormat())
 	require.NoError(t, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -159,7 +159,7 @@ func TestMCPConfigPreservesInteger(t *testing.T) {
 func TestMCPConfigRefusesDanglingSymlink(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp.json")
 	require.NoError(t, os.Symlink("missing.json", path))
-	_, err := writeMCPConfig(path, cursorFormat)
+	_, err := writeMCPConfig(path, mcpEnv{}.cursorFormat())
 	require.Error(t, err)
 	target, err := os.Readlink(path)
 	require.NoError(t, err)

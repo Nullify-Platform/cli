@@ -2,12 +2,12 @@ package integrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -22,40 +22,38 @@ func HostedMCPURL(apiHost string) string {
 	return "https://" + apiHost + "/mcp"
 }
 
-// ProbeHostedMCP reads the OAuth protected resource metadata (RFC 9728) of the hosted MCP server at mcpURL. It
-// returns nil only when the server names mcpURL as its resource and names an authorization server. When the server
-// is off for the deployment, it answers 404 and ProbeHostedMCP returns ErrHostedMCPUnavailable.
+// ProbeHostedMCP checks whether the hosted Nullify MCP server answers at mcpURL. It sends an MCP initialize request
+// with no credentials. A hosted server that is on refuses it with 401 and a WWW-Authenticate header that names its
+// OAuth protected resource metadata (RFC 9728, resource_metadata), and then ProbeHostedMCP returns nil. Any other
+// answer (404 while the server is off, a self-hosted instance, no network) returns ErrHostedMCPUnavailable with the
+// answer it got, so the caller can use the local server and say why.
 func ProbeHostedMCP(ctx context.Context, client *http.Client, mcpURL string) error {
 	u, err := url.Parse(mcpURL)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrHostedMCPUnavailable, err)
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
+		return fmt.Errorf("%w: %q is not an http or https URL", ErrHostedMCPUnavailable, mcpURL)
 	}
-	metadata := u.Scheme + "://" + u.Host + "/.well-known/oauth-protected-resource" + u.Path
 
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metadata, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, strings.NewReader(probeRequest))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrHostedMCPUnavailable, err)
 	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrHostedMCPUnavailable, err)
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: %s answered %s", ErrHostedMCPUnavailable, metadata, resp.Status)
-	}
-	var doc struct {
-		Resource             string   `json:"resource"`
-		AuthorizationServers []string `json:"authorization_servers"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&doc); err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrHostedMCPUnavailable, metadata, err)
-	}
-	if doc.Resource != mcpURL || len(doc.AuthorizationServers) == 0 {
-		return fmt.Errorf("%w: %s names resource %q and %d authorization servers", ErrHostedMCPUnavailable, metadata, doc.Resource, len(doc.AuthorizationServers))
+	challenge := strings.Join(resp.Header.Values("WWW-Authenticate"), ", ")
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(challenge, "resource_metadata=") {
+		return fmt.Errorf("%w: POST %s answered %s with no OAuth resource metadata", ErrHostedMCPUnavailable, mcpURL, resp.Status)
 	}
 	return nil
 }
+
+// probeRequest is the MCP initialize request that ProbeHostedMCP sends.
+const probeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"nullify-cli","version":"probe"}}}`

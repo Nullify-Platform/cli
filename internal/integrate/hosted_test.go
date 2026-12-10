@@ -3,7 +3,6 @@ package integrate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,13 +13,13 @@ import (
 )
 
 func TestProbeHostedMCP(t *testing.T) {
-	answer := func(status int, body string) func(w http.ResponseWriter, origin string) {
-		return func(w http.ResponseWriter, origin string) {
+	challenge := func(status int, header string) func(w http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("WWW-Authenticate", header)
 			w.WriteHeader(status)
-			fmt.Fprint(w, strings.ReplaceAll(body, "ORIGIN", origin))
 		}
 	}
-	hangUp := func(w http.ResponseWriter, _ string) {
+	hangUp := func(w http.ResponseWriter) {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		require.ErrorIs(t, err, nil)
 		conn.Close()
@@ -28,29 +27,29 @@ func TestProbeHostedMCP(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		serve   func(w http.ResponseWriter, origin string)
+		serve   func(w http.ResponseWriter)
 		wantErr error
 	}{
-		{name: "the server names itself and an authorization server", serve: answer(200, `{"resource": "ORIGIN/mcp", "authorization_servers": ["ORIGIN/auth/mcp"], "resource_name": "Nullify"}`)},
-		{name: "the server flag is off", serve: answer(404, "404 page not found"), wantErr: ErrHostedMCPUnavailable},
-		{name: "another resource", serve: answer(200, `{"resource": "https://elsewhere/mcp", "authorization_servers": ["ORIGIN"]}`), wantErr: ErrHostedMCPUnavailable},
-		{name: "no authorization server", serve: answer(200, `{"resource": "ORIGIN/mcp", "authorization_servers": []}`), wantErr: ErrHostedMCPUnavailable},
-		{name: "not JSON", serve: answer(200, "<html>ORIGIN</html>"), wantErr: ErrHostedMCPUnavailable},
+		{name: "the hosted server asks for OAuth", serve: challenge(401, `Bearer resource_metadata="https://api.nullify.ai/.well-known/oauth-protected-resource/mcp"`)},
+		{name: "the server flag is off", serve: challenge(404, ""), wantErr: ErrHostedMCPUnavailable},
+		{name: "401 without resource metadata", serve: challenge(401, `Bearer realm="nullify"`), wantErr: ErrHostedMCPUnavailable},
+		{name: "a server that answers without sign-in", serve: challenge(200, ""), wantErr: ErrHostedMCPUnavailable},
+		{name: "a gateway error", serve: challenge(502, ""), wantErr: ErrHostedMCPUnavailable},
 		{name: "the connection drops", serve: hangUp, wantErr: ErrHostedMCPUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var asked []string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				asked = append(asked, r.Method+" "+r.URL.Path)
-				tt.serve(w, "http://"+r.Host)
+				asked = append(asked, r.Method+" "+r.URL.Path+" auth="+r.Header.Get("Authorization"))
+				tt.serve(w)
 			}))
 			t.Cleanup(srv.Close)
 
 			err := ProbeHostedMCP(context.Background(), srv.Client(), srv.URL+"/mcp")
 
 			require.ErrorIs(t, err, tt.wantErr)
-			require.Equal(t, []string{"GET /.well-known/oauth-protected-resource/mcp"}, asked)
+			require.Equal(t, []string{"POST /mcp auth="}, asked)
 		})
 	}
 }

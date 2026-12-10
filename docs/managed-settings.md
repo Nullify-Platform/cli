@@ -131,9 +131,13 @@ Windows); the tests compare the printed payloads with those files.
   no shell parses the path. Cursor on Windows runs hooks in PowerShell: `& '<path>' ...`. Codex on Windows does not
   document the shell that runs hooks: the CLI prints the kit's form `"<path>" ...` with a note to test it on one
   machine first (Codex documents `command_windows`, a Windows-only override, but not its shell).
-- MCP server: with `--mcp-url` (the hosted Nullify MCP server, for example `https://api.nullify.ai/mcp`), the payloads
-  name it and print the local server, `<path> mcp serve`, as the documented fallback. Without `--mcp-url` they use
-  the local server. A managed print has no sign-in to check, so it never probes the URL.
+- MCP server: the CLI prints two variants: A names the hosted Nullify MCP server (`--mcp-url`, default
+  `https://api.nullify.ai/mcp`), B the local server, `<path> mcp serve`. It probes the hosted URL and says which
+  variant to deploy. The probe is an unauthenticated MCP `initialize` POST to the URL: a 401 whose
+  `WWW-Authenticate` header carries `resource_metadata` means the hosted server is on; any other answer (today a 404,
+  because the server is off) means the local server, with a warning that names the answer. `nullify integrate`
+  (unmanaged), `nullify init` and `nullify doctor --managed` use the same probe; in `doctor --managed` the local
+  fallback is compliant with a notice, not drift.
 - No payload restricts other MCP servers unless the admin passes `--restrict-mcp`, and each allowlist is printed
   with a warning that it blocks every server it does not list.
 - `nullify integrate claude-code` (managed or not) runs `claude --version` when `claude` is on PATH and says when it is
