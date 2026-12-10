@@ -18,6 +18,8 @@ const (
 	EcosystemGo      Ecosystem = "go"
 	EcosystemCargo   Ecosystem = "cargo"
 	EcosystemGem     Ecosystem = "gem"
+	// EcosystemJSR is the JSR registry of Deno packages, which the package firewall does not cover.
+	EcosystemJSR Ecosystem = "jsr"
 )
 
 // Covered reports whether the package firewall has policy for the ecosystem.

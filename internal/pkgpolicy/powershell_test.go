@@ -35,6 +35,15 @@ func TestParsePowerShell(t *testing.T) {
 		{name: "a command that installs nothing", command: `Get-ChildItem -Recurse | Select-Object Name`, ok: false},
 		{name: "a script block that installs nothing", command: `Get-Process | Where-Object { $_.CPU -gt 10 }`, ok: false},
 		{name: "npm ci installs no named package", command: `npm ci`, ok: false},
+		{name: "a manifest written then a bare install", command: `Set-Content package.json '{"dependencies":{"evil":"1"}}'; npm install`,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: manifestName, Problem: problemManifestChanged}}, ok: true},
+		{name: "a redirection to a requirements file then pip -r", command: `"evil" >> requirements.txt; pip install -r requirements.txt`,
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: manifestName, Problem: problemManifestChanged}}, ok: true},
+		{name: "an index variable then pip install", command: `$env:PIP_INDEX_URL = 'https://evil.example/simple'; pip install requests`,
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: "requests", Problem: problemOtherSource}}, ok: true},
+		{name: "a prefix before the install", command: `Measure-Command npx evil`,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "evil"}}, ok: true},
+		{name: "Write-Host of an install", command: `Write-Host npm install evil`, ok: false},
 		{name: "an unclosed quote", command: `Write-Host "hello`, ok: false},
 	}
 	for _, tt := range tests {

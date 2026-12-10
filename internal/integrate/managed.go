@@ -48,7 +48,7 @@ func DefaultCLIPath(os string) string {
 }
 
 // cursorMatcher is the Cursor beforeShellExecution matcher: the package managers that the package check knows.
-const cursorMatcher = `\b(npm|npx|pnpm|yarn|bun|bunx|pip|pip3|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi)\b`
+const cursorMatcher = `\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno)\b`
 
 // ManagedOptions selects the managed payloads.
 type ManagedOptions struct {
@@ -219,14 +219,14 @@ func (p managedPrinter) claudeHook(onFailure string, args ...string) claudeHook 
 }
 
 func (p managedPrinter) claudeCode() []ManagedFile {
-	shellMatcher := "Bash"
+	packageMatcher := "Bash|Write|Edit|MultiEdit"
 	if p.OS == OSWindows {
-		shellMatcher = "Bash|PowerShell"
+		packageMatcher = "Bash|PowerShell|Write|Edit|MultiEdit"
 	}
 
 	var s claudeManaged
-	s.Hooks.PreToolUse = []claudeMatcher{{Matcher: shellMatcher, Hooks: []claudeHook{p.claudeHook("block", "packages", "check", "--hook", "claude-code")}}}
-	s.Hooks.PostToolUse = []claudeMatcher{{Matcher: "Edit|Write", Hooks: []claudeHook{p.claudeHook("", "secrets", "scan-file", "--hook", "claude-code")}}}
+	s.Hooks.PreToolUse = []claudeMatcher{{Matcher: packageMatcher, Hooks: []claudeHook{p.claudeHook("block", "packages", "check", "--hook", "claude-code")}}}
+	s.Hooks.PostToolUse = []claudeMatcher{{Matcher: "Edit|MultiEdit|Write", Hooks: []claudeHook{p.claudeHook("", "secrets", "scan-file", "--hook", "claude-code")}}}
 
 	notes := []string{}
 	if p.RestrictMCP {

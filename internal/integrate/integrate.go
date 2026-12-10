@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,7 @@ var (
 	ErrUnreadableConfig    = errors.New("the configuration file cannot be read safely")
 	ErrClaudeNotFound      = errors.New("the claude command is not on PATH")
 	ErrChangedSincePlanned = errors.New("the file changed after the plan was made")
+	ErrLinkedConfig        = errors.New("the configuration file is reached through a symbolic link, which Nullify does not change")
 )
 
 // BackupSuffix ends the name of the copy that Apply makes of a file before its first change.
@@ -60,6 +62,8 @@ type FileChange struct {
 	Path   string
 	Before []byte
 	After  []byte
+	// root is the project or home folder that holds Path. Apply refuses a link between root and Path.
+	root string
 }
 
 // Plan is what an integration changes. Files and Commands hold only real changes, so a plan with neither changes
@@ -126,6 +130,9 @@ func Build(env Env, target, scope string) (Plan, error) {
 	case "jetbrains":
 		p.jetbrains()
 	}
+	if err == nil {
+		err = p.err
+	}
 	if err != nil {
 		return Plan{}, err
 	}
@@ -136,15 +143,62 @@ type planner struct {
 	env     Env
 	plan    Plan
 	project string
+	// err is the first file that the plan cannot change safely.
+	err error
 }
 
-// file adds the change of the file at path from its text to after, or names it as unchanged.
+// file adds the change of the file at path from its text to after, or names it as unchanged. It refuses a file
+// that is, or sits in a folder that is, a symbolic link below the project or home folder, because the change would
+// go to the file that the link points to.
 func (p *planner) file(path string, before []byte, after []byte) {
 	if before != nil && string(before) == string(after) {
 		p.plan.Unchanged = append(p.plan.Unchanged, path)
 		return
 	}
-	p.plan.Files = append(p.plan.Files, FileChange{Path: path, Before: before, After: after})
+	root := p.rootOf(path)
+	if err := noLinks(root, path); err != nil {
+		if p.err == nil {
+			p.err = err
+		}
+		return
+	}
+	p.plan.Files = append(p.plan.Files, FileChange{Path: path, Before: before, After: after, root: root})
+}
+
+// rootOf returns the project or home folder that holds path, else the folder of path.
+func (p *planner) rootOf(path string) string {
+	for _, root := range []string{p.project, p.env.Home} {
+		if root == "" {
+			continue
+		}
+		rel, err := filepath.Rel(root, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return root
+		}
+	}
+	return filepath.Dir(path)
+}
+
+// noLinks returns ErrLinkedConfig when path, or a folder between root and path, is a symbolic link.
+func noLinks(root, path string) error {
+	for d := path; d != root && d != filepath.Dir(d); d = filepath.Dir(d) {
+		info, err := os.Lstat(d)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrUnreadableConfig, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(d)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrLinkedConfig, d, err)
+		}
+		return fmt.Errorf("%w: %s points to %s. Change the file there by hand, or remove the link", ErrLinkedConfig, d, target)
+	}
+	return nil
 }
 
 // read returns the content of path, nil when it does not exist.
@@ -244,6 +298,13 @@ func Apply(ctx context.Context, env Env, p Plan) ([]string, error) {
 }
 
 func applyFile(f FileChange) (string, error) {
+	root := f.root
+	if root == "" {
+		root = filepath.Dir(f.Path)
+	}
+	if err := noLinks(root, f.Path); err != nil {
+		return "", err
+	}
 	now, err := read(f.Path)
 	if err != nil {
 		return "", err
@@ -262,13 +323,12 @@ func applyFile(f FileChange) (string, error) {
 
 	backup := ""
 	if f.Before != nil {
-		backup = f.Path + BackupSuffix
-		if _, err := os.Stat(backup); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(backup, f.Before, mode); err != nil {
-				return "", err
-			}
-		} else {
-			backup = ""
+		made, err := writeBackup(f.Path+BackupSuffix, f.Before, mode)
+		if err != nil {
+			return "", err
+		}
+		if made {
+			backup = f.Path + BackupSuffix
 		}
 	}
 
@@ -283,6 +343,30 @@ func applyFile(f FileChange) (string, error) {
 	default:
 		return "Changed " + f.Path + " (the copy from the first change stays at " + f.Path + BackupSuffix + ")", nil
 	}
+}
+
+// writeBackup writes data to a new file at path. It keeps a file that is already there, the copy from the first
+// change, and refuses a symbolic link. made is true when it wrote the file. It never writes through a link.
+func writeBackup(path string, data []byte, mode os.FileMode) (made bool, err error) {
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		return false, fmt.Errorf("%w: %s", ErrLinkedConfig, path)
+	case err == nil:
+		return false, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, err
+	}
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return false, err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return false, err
+	}
+	return true, f.Close()
 }
 
 // writeAtomic writes data to a new file next to path and renames it over path, so a reader never sees half a file.

@@ -196,6 +196,49 @@ func TestApplyRefusesAFileChangedAfterThePlan(t *testing.T) {
 	require.ErrorIs(t, err, ErrChangedSincePlanned)
 }
 
+func TestSymbolicLinksAreNeverFollowed(t *testing.T) {
+	tests := []struct {
+		name         string
+		target       string
+		files        map[string]string
+		links        map[string]string
+		wantBuildErr error
+		wantApplyErr error
+		untouched    string
+	}{
+		{name: "a dangling link at the backup path", target: "claude-code",
+			files:        map[string]string{"proj/.mcp.json": `{"mcpServers": {}}`},
+			links:        map[string]string{"proj/.mcp.json" + BackupSuffix: "home/.claude/settings.json"},
+			wantApplyErr: ErrLinkedConfig, untouched: "home/.claude/settings.json"},
+		{name: "a project config that links to a user config", target: "claude-code",
+			files:        map[string]string{"home/.claude/settings.json": `{"mcpServers": {}}`},
+			links:        map[string]string{"proj/.mcp.json": "home/.claude/settings.json"},
+			wantBuildErr: ErrLinkedConfig},
+		{name: "a project config folder that links to a user folder", target: "vscode",
+			files:        map[string]string{"home/.config/mcp.json": `{"servers": {}}`},
+			links:        map[string]string{"proj/.vscode": "home/.config"},
+			wantBuildErr: ErrLinkedConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMachine(t, tt.files)
+			root := filepath.Dir(m.home)
+			for name, target := range tt.links {
+				require.NoError(t, os.Symlink(filepath.Join(root, target), filepath.Join(root, name)))
+			}
+			env := m.Env(true)
+
+			plan, err := Build(env, tt.target, "")
+			require.ErrorIs(t, err, tt.wantBuildErr)
+			_, err = Apply(context.Background(), env, plan)
+
+			require.ErrorIs(t, err, tt.wantApplyErr)
+			_, err = os.Lstat(filepath.Join(root, tt.untouched))
+			require.ErrorIs(t, err, map[bool]error{true: os.ErrNotExist, false: nil}[tt.untouched != ""])
+		})
+	}
+}
+
 func TestApplyRunsCommands(t *testing.T) {
 	m := newMachine(t, nil)
 	env := m.Env(true)

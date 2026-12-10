@@ -1,7 +1,7 @@
 # Nullify plugin for Claude Code
 
-Adds the `/nullify-review` command, a hook that checks packages before a shell command installs them, a hook that
-scans each edited file for secrets, and the Nullify MCP server. The hooks run the `nullify` CLI, so install the CLI
+Adds the `/nullify-review` command, a hook that checks packages before a shell command installs them or a file
+write or edit adds them to a manifest, a hook that scans each edited file for secrets, and the Nullify MCP server. The hooks run the `nullify` CLI, so install the CLI
 first.
 
 Install it in Claude Code 2.1.275 or later:
