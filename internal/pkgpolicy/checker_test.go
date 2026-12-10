@@ -126,7 +126,7 @@ func TestCheckCommand(t *testing.T) {
 			c := NewChecker(Config{Explainer: explainerFor(fw),
 				NPMRegistry: reg.URL, PyPI: reg.URL})
 
-			rep, installs := c.CheckCommand(context.Background(), tt.command)
+			rep, installs := c.CheckCommand(context.Background(), tt.command, "")
 
 			require.Equal(t, tt.installs, installs)
 			require.Equal(t, strings.ReplaceAll(tt.want, "{registry}", strings.TrimPrefix(reg.URL, "http://")), rep.Text())
@@ -140,8 +140,8 @@ func TestCheckNoPolicyOncePerSession(t *testing.T) {
 	fw := newFirewall(t, nil, nil, &calls)
 	c := NewChecker(Config{Explainer: explainerFor(fw)})
 
-	first, _ := c.CheckCommand(context.Background(), "npm install a@1.0.0")
-	second, _ := c.CheckCommand(context.Background(), "npm install b@1.0.0")
+	first, _ := c.CheckCommand(context.Background(), "npm install a@1.0.0", "")
+	second, _ := c.CheckCommand(context.Background(), "npm install b@1.0.0", "")
 
 	require.Equal(t, "No package policy for this organisation, so packages are not checked.\n"+
 		"npm a 1.0.0: not checked, no package policy for this organisation\n", first.Text())
@@ -174,7 +174,7 @@ func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
 	fw := newFirewall(t, nil, nil, &calls)
 	c := NewChecker(Config{Explainer: explainerFor(fw)})
 
-	rep, _ := c.CheckCommand(context.Background(), "npm install github:evil/x")
+	rep, _ := c.CheckCommand(context.Background(), "npm install github:evil/x", "")
 
 	require.Equal(t, "No package policy for this organisation, so packages are not checked.\n"+
 		"npm github:evil/x: not checked, no package policy for this organisation\n", rep.Text())

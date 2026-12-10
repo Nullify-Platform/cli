@@ -20,11 +20,16 @@ import (
 )
 
 // newPolicy serves the package policy route: evil-pkg is blocked, lodash 4.17.21 is allowed, down-pkg gets HTTP 502
-// and every other package gets 404, as for an organisation with no package firewall. It also puts a fake npm first on
-// PATH, so a command that the guard lets through installs nothing.
+// and every other package gets 404, as for an organisation with no package firewall. It serves the npm registry too,
+// which knows only tsc 5.4.5. It also puts a fake npm and npx first on PATH, so a command that the guard lets through
+// installs nothing.
 func newPolicy(t *testing.T, denyUnchecked bool) *pkgpolicy.Checker {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tsc" {
+			_, _ = w.Write([]byte(`{"dist-tags":{"latest":"5.4.5"},"versions":{"5.4.5":{}}}`))
+			return
+		}
 		switch r.URL.Query().Get("name") + "@" + r.URL.Query().Get("version") {
 		case "evil-pkg@1.0.0":
 			_, _ = w.Write([]byte(`{"action":"block","rule":"malware","reason":"Known malware.","requestable":false}`))
@@ -39,13 +44,14 @@ func newPolicy(t *testing.T, denyUnchecked bool) *pkgpolicy.Checker {
 	t.Cleanup(srv.Close)
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\necho fake npm \"$@\"\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "npx"), []byte("#!/bin/sh\necho fake npx \"$@\"\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	explainer := pkgpolicy.APIExplainer{Client: func(context.Context) (*api.Client, error) {
 		c := api.NewClient("acme.nullify.ai", "token", nil, api.WithHTTPClient(srv.Client()))
 		c.BaseURL = srv.URL
 		return c, nil
 	}}
-	return pkgpolicy.NewChecker(pkgpolicy.Config{Explainer: explainer, DenyUnchecked: denyUnchecked})
+	return pkgpolicy.NewChecker(pkgpolicy.Config{Explainer: explainer, NPMRegistry: srv.URL, DenyUnchecked: denyUnchecked})
 }
 
 const evilDenial = "The organisation's package policy blocks this change, so it did not run.\n" +
@@ -96,6 +102,15 @@ func TestPackagePolicyGuard(t *testing.T) {
 			fixture: fixture{user: map[string][]string{"allow": {"Bash(npm install *)"}}},
 			tool:    "shell", input: `{"command":"npm install a-pkg@1.0.0"}`,
 			want: Result{Output: "fake npm install a-pkg@1.0.0\n", Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true,
+				Notices: []string{"No package policy for this organisation, so packages are not checked."}}},
+		{name: "npx of a command that the project has runs without a check",
+			fixture: fixture{user: map[string][]string{"allow": {"Bash(npx *)"}}, files: map[string]string{"node_modules/.bin/tsc": "#!/bin/sh\n"}},
+			tool:    "shell", input: `{"command":"npx tsc --noEmit"}`,
+			want: Result{Output: "fake npx tsc --noEmit\n", Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true}},
+		{name: "npx of a command that the project does not have is checked",
+			fixture: fixture{user: map[string][]string{"allow": {"Bash(npx *)"}}},
+			tool:    "shell", input: `{"command":"npx tsc --noEmit"}`,
+			want: Result{Output: "fake npx tsc --noEmit\n", Outcome: OutcomeOK, Summary: "Exit 0 · 1 line", Ran: true,
 				Notices: []string{"No package policy for this organisation, so packages are not checked."}}},
 		{name: "allowed install asks as usual and shows the verdict",
 			tool: "shell", input: `{"command":"npm install lodash@4.17.21"}`, answer: Answer{Allow: true},
