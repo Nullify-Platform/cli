@@ -74,6 +74,9 @@ func (s Store) Lock(ctx context.Context) (*flock.Flock, error) {
 	return lock, nil
 }
 
+// ErrInvalidState reports a state file that can be replaced under the lock.
+var ErrInvalidState = errors.New("invalid update state")
+
 // Load reads the state. A missing file is the zero state.
 func (s Store) Load() (State, error) {
 	data, err := os.ReadFile(s.path())
@@ -86,7 +89,7 @@ func (s Store) Load() (State, error) {
 
 	var state State
 	if err := json.Unmarshal(data, &state); err != nil {
-		return State{}, fmt.Errorf("read %s: %w", s.path(), err)
+		return State{}, fmt.Errorf("%w: read %s: %w", ErrInvalidState, s.path(), err)
 	}
 	return state, nil
 }
@@ -144,12 +147,16 @@ func Managed(exe, version string, args0 string) bool {
 	return false
 }
 
-// StartBackground starts exe with args and the extra environment env as a
+// StartBackground starts the running executable with the extra environment as a
 // detached process with no standard input or output, in the temporary
 // directory so that it holds no directory of the user's open. It does not
 // wait for the process to end.
-func StartBackground(exe string, env []string, args ...string) error {
-	cmd := exec.Command(exe, args...)
+func StartBackground(env []string) error {
+	exe, err := Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "update", "--background")
 	cmd.Dir = os.TempDir()
 	cmd.Env = append(os.Environ(), env...)
 	detach(cmd)

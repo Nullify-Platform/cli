@@ -1,6 +1,7 @@
 package selfupdate
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -21,7 +22,7 @@ func TestSigstoreVerify(t *testing.T) {
 	require.NoError(t, err)
 	bundleJSON, err := os.ReadFile("testdata/goreleaser-v2.20.6/checksums.txt.sigstore.json")
 	require.NoError(t, err)
-	trustedRoot := func() (root.TrustedMaterial, error) {
+	trustedRoot := func(context.Context) (root.TrustedMaterial, error) {
 		return root.NewTrustedRootFromPath("testdata/trusted_root.json")
 	}
 
@@ -42,7 +43,7 @@ func TestSigstoreVerify(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			signer := Sigstore{Issuer: tt.issuer, SAN: tt.san, TrustedRoot: trustedRoot}
-			require.ErrorIs(t, signer.Verify(tt.checksums, tt.bundle), tt.wantErr)
+			require.ErrorIs(t, signer.Verify(context.Background(), tt.checksums, tt.bundle), tt.wantErr)
 		})
 	}
 }

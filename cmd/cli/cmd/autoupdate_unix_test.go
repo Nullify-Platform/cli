@@ -24,7 +24,7 @@ import (
 // check is tested in internal/selfupdate.
 type releaseSignature struct{}
 
-func (releaseSignature) Verify(_, bundleJSON []byte) error {
+func (releaseSignature) Verify(_ context.Context, _, bundleJSON []byte) error {
 	if string(bundleJSON) != "signed" {
 		return selfupdate.ErrSignature
 	}
@@ -76,7 +76,7 @@ func TestBackgroundUpdateNotice(t *testing.T) {
 		},
 		{
 			name: "unsigned release", latest: `{"tag_name":"v1.3.0"}`, signature: "forged", current: "1.2.3",
-			wantKey: "install-failed:v1.3.0", wantBinary: "old",
+			wantKey: "signature-invalid:v1.3.0", wantNotice: "Nullify CLI did not update to 1.3.0: release signature is not valid. Report this to Nullify.", wantBinary: "old",
 		},
 		{
 			name: "binary not found", latest: `{"tag_name":"v1.3.0"}`, signature: "signed", current: "1.2.3", exeErr: errors.New("no /proc"),

@@ -51,7 +51,7 @@ var (
 )
 
 // releaseTag is a tag that is safe to put in a download URL.
-var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // Source is where releases come from.
 type Source struct {
@@ -84,12 +84,14 @@ func (s Source) LatestTag(ctx context.Context) (string, error) {
 	}
 
 	var release struct {
-		TagName string `json:"tag_name"`
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
 	}
 	if err := json.Unmarshal(body, &release); err != nil {
 		return "", fmt.Errorf("read the latest release: %w", err)
 	}
-	if !releaseTag.MatchString(release.TagName) {
+	if release.Draft || release.Prerelease || !releaseTag.MatchString(release.TagName) {
 		return "", fmt.Errorf("%w: the latest release has the tag %q", ErrBadRelease, release.TagName)
 	}
 	return release.TagName, nil
@@ -124,6 +126,14 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 		return err
 	}
 
+	target, err := os.Lstat(exe)
+	if err != nil {
+		return fmt.Errorf("inspect executable: %w", err)
+	}
+	if !target.Mode().IsRegular() {
+		return fmt.Errorf("%w: executable is not a regular file", ErrBadRelease)
+	}
+
 	sums, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt", maxChecksumsBytes)
 	if err != nil {
 		return err
@@ -135,7 +145,7 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 	if err != nil {
 		return err
 	}
-	if err := s.Verifier.Verify(sums, signature); err != nil {
+	if err := s.Verifier.Verify(ctx, append([]byte(tag+"\n"), sums...), signature); err != nil {
 		return err
 	}
 	want, err := checksumFor(sums, asset)
@@ -155,7 +165,7 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 	if err != nil {
 		return err
 	}
-	return replaceExecutable(ctx, exe, binary, strings.TrimPrefix(tag, "v"))
+	return replaceExecutable(ctx, exe, target, binary, strings.TrimPrefix(tag, "v"))
 }
 
 func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -219,6 +229,7 @@ func extractTarGz(archive []byte, asset, name string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: read %s: %v", ErrBadRelease, asset, err)
 	}
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	for {
 		header, err := tr.Next()
@@ -266,26 +277,39 @@ func readBinary(r io.Reader, asset string) ([]byte, error) {
 
 // replaceExecutable writes binary next to exe, checks that it runs and
 // reports version, and then moves it into the place of exe.
-func replaceExecutable(ctx context.Context, exe string, binary []byte, version string) error {
+func replaceExecutable(ctx context.Context, exe string, target os.FileInfo, binary []byte, version string) error {
 	dir := filepath.Dir(exe)
-	tmp, err := os.CreateTemp(dir, ".nullify-update-*")
+	stage, err := os.MkdirTemp(dir, ".nullify-update-*")
 	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrNotWritable, dir, err)
+		return fmt.Errorf("%w: %s: %w", ErrNotWritable, dir, err)
 	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
+	defer func() { _ = os.RemoveAll(stage) }()
 
-	_, writeErr := tmp.Write(binary)
-	closeErr := tmp.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		return fmt.Errorf("write %s: %w", tmpPath, err)
+	tmpPath := filepath.Join(stage, filepath.Base(exe))
+	tmp, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("stage executable: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0o755); err != nil {
-		return fmt.Errorf("make %s executable: %w", tmpPath, err)
+	_, writeErr := tmp.Write(binary)
+	chmodErr := tmp.Chmod(target.Mode().Perm() & 0o755)
+	syncErr := tmp.Sync()
+	closeErr := tmp.Close()
+	if err := errors.Join(writeErr, chmodErr, syncErr, closeErr); err != nil {
+		return fmt.Errorf("stage executable: %w", err)
 	}
 
 	if err := verifyVersion(ctx, tmpPath, version); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	current, err := os.Lstat(exe)
+	if err != nil {
+		return fmt.Errorf("recheck executable: %w", err)
+	}
+	if !os.SameFile(target, current) || target.Mode() != current.Mode() {
+		return fmt.Errorf("%w: executable changed during update", ErrBadRelease)
 	}
 	return swapExecutable(tmpPath, exe)
 }
@@ -298,6 +322,7 @@ func verifyVersion(ctx context.Context, binary, version string) error {
 
 	cmd := exec.CommandContext(ctx, binary, "--version")
 	cmd.Env = append(os.Environ(), DisableEnv+"=1")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("%w: run the new binary: %v", ErrBadRelease, err)

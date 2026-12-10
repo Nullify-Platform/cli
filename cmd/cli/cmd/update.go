@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -38,7 +39,9 @@ var updateCmd = &cobra.Command{
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if updateBackground {
-			runBackgroundUpdate(cmd.Context())
+			if !updateCheckOnly && backgroundUpdateAllowed(isReleaseBuild(), true, os.LookupEnv) {
+				runBackgroundUpdate(cmd.Context())
+			}
 			return nil
 		}
 		return runUpdate(cmd.Context(), cmd.OutOrStdout())
@@ -55,6 +58,15 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 		return writeUpdateAdvice(w, logger.Version, tag, runtime.GOOS, runtime.GOARCH)
 	}
 
+	exe, err := selfupdate.Executable()
+	if err != nil {
+		return fmt.Errorf("find the nullify binary: %w", err)
+	}
+	original, err := os.Lstat(exe)
+	if err != nil {
+		return fmt.Errorf("inspect the nullify binary: %w", err)
+	}
+
 	store, err := selfupdate.DefaultStore()
 	if err != nil {
 		return err
@@ -67,9 +79,19 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	}
 	defer func() { _ = lock.Unlock() }()
 
-	exe, err := selfupdate.Executable()
+	current, err := os.Lstat(exe)
 	if err != nil {
-		return fmt.Errorf("find the nullify binary: %w", err)
+		return fmt.Errorf("inspect the nullify binary: %w", err)
+	}
+	if !os.SameFile(original, current) {
+		return fmt.Errorf("the nullify binary changed during the update, rerun nullify update using the installed binary")
+	}
+	tag, err = source.LatestTag(ctx)
+	if err != nil {
+		return fmt.Errorf("checking for updates: %w", err)
+	}
+	if !upgradeApplies(logger.Version, tag) {
+		return writeUpdateAdvice(w, logger.Version, tag, runtime.GOOS, runtime.GOARCH)
 	}
 	latest := strings.TrimPrefix(tag, "v")
 	fmt.Fprintf(w, "Updating Nullify CLI from %s to %s...\n", logger.Version, latest)
@@ -96,7 +118,7 @@ func upgradeApplies(current, latestTag string) bool {
 		return false
 	}
 	latest, ok := parseSemver(latestTag)
-	return ok && compareSemver(running, latest) < 0
+	return ok && len(latest.prerelease) == 0 && compareSemver(running, latest) < 0
 }
 
 // isReleaseBuild reports whether the binary came from a release archive.

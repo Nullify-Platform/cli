@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -43,7 +44,7 @@ var commandsWithoutAutoUpdate = map[string]bool{
 // background update reports its own failures as a notice.
 func autoUpdate(cmd *cobra.Command) {
 	interactive := terminal.IsInteractive(os.Stderr)
-	if !autoUpdateApplies(topLevelName(cmd), isReleaseBuild(), interactive, os.Getenv) {
+	if !autoUpdateApplies(topLevelName(cmd), isReleaseBuild(), interactive, os.LookupEnv) {
 		return
 	}
 	ctx := cmd.Context()
@@ -74,7 +75,9 @@ func claimAutoUpdate(w io.Writer, now time.Time, quiet bool) (bool, error) {
 	defer func() { _ = lock.Unlock() }()
 
 	state, err := store.Load()
-	if err != nil {
+	if errors.Is(err, selfupdate.ErrInvalidState) {
+		state = selfupdate.State{}
+	} else if err != nil {
 		return false, err
 	}
 	notice, start, next := planAutoUpdate(state, now, quiet)
@@ -115,13 +118,32 @@ func startBackgroundUpdate(ctx context.Context) {
 		return
 	}
 
-	var env []string
-	if caBundle != "" {
-		env = append(env, "NULLIFY_CA_BUNDLE="+caBundle)
+	env, err := backgroundEnv(caBundle, os.Getenv("NULLIFY_CA_BUNDLE"))
+	if err != nil {
+		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
+		return
 	}
-	if err := selfupdate.StartBackground(exe, env, "update", "--background"); err != nil {
+	if err := selfupdate.StartBackground(env); err != nil {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 	}
+}
+
+// backgroundEnv returns the environment the background update adds: the CA
+// bundle of --ca-bundle, or else of NULLIFY_CA_BUNDLE, as an absolute path,
+// because the background update runs in another directory.
+func backgroundEnv(flagBundle, envBundle string) ([]string, error) {
+	bundle := flagBundle
+	if bundle == "" {
+		bundle = envBundle
+	}
+	if bundle == "" {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(bundle)
+	if err != nil {
+		return nil, fmt.Errorf("CA bundle %s: %w", bundle, err)
+	}
+	return []string{"NULLIFY_CA_BUNDLE=" + abs}, nil
 }
 
 // autoUpdateApplies reports whether command may update the CLI. Automatic
@@ -129,11 +151,15 @@ func startBackgroundUpdate(ctx context.Context) {
 // does, so build agents, scripts and editors that start the MCP server keep
 // the version they installed. They are also off when DisableEnv is set and
 // for builds that did not come from a release archive.
-func autoUpdateApplies(command string, releaseBuild, interactive bool, getenv func(string) string) bool {
-	return releaseBuild &&
-		rootOpensChat(interactive, getenv("CI")) &&
-		!commandsWithoutAutoUpdate[command] &&
-		getenv(selfupdate.DisableEnv) == ""
+func autoUpdateApplies(command string, releaseBuild, interactive bool, lookupEnv func(string) (string, bool)) bool {
+	return !commandsWithoutAutoUpdate[command] &&
+		backgroundUpdateAllowed(releaseBuild, interactive, lookupEnv)
+}
+
+func backgroundUpdateAllowed(releaseBuild, interactive bool, lookupEnv func(string) (string, bool)) bool {
+	ci, _ := lookupEnv("CI")
+	_, disabled := lookupEnv(selfupdate.DisableEnv)
+	return releaseBuild && !disabled && rootOpensChat(interactive, ci)
 }
 
 // topLevelName returns the name of the child of the root command that cmd
@@ -168,6 +194,9 @@ func runBackgroundUpdate(ctx context.Context) {
 	defer func() { _ = lock.Unlock() }()
 
 	exe, err := selfupdate.Executable()
+	if err == nil && selfupdate.Managed(exe, logger.Version, os.Args[0]) {
+		return
+	}
 	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, err, logger.Version, runtime.GOOS, runtime.GOARCH)
 
 	state, err := store.Load()
@@ -213,6 +242,8 @@ func backgroundUpdateNotice(ctx context.Context, source selfupdate.Source, exe s
 	}
 	err = source.Install(ctx, tag, goos, goarch, exe)
 	switch {
+	case errors.Is(err, selfupdate.ErrSignature):
+		return "signature-invalid:" + tag, fmt.Sprintf("Nullify CLI did not update to %s: %v. Report this to Nullify. %s", latest, err, retryHint)
 	case err == nil:
 		return "updated:" + tag, fmt.Sprintf("Nullify CLI updated from %s to %s.", current, latest)
 	case errors.Is(err, selfupdate.ErrNotWritable), errors.Is(err, selfupdate.ErrNoBuild):

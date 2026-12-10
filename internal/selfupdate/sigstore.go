@@ -2,19 +2,23 @@ package selfupdate
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"net/http"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 )
 
 // Verifier checks that a release's checksums.txt was signed by whoever may
 // publish releases.
 type Verifier interface {
-	// Verify checks bundleJSON, the signature bundle of checksums, and
+	// Verify checks bundleJSON, the signature bundle of the artifact, and
 	// returns an error that wraps ErrSignature when it is not valid.
-	Verify(checksums, bundleJSON []byte) error
+	Verify(ctx context.Context, artifact, bundleJSON []byte) error
 }
 
 // Sigstore verifies a keyless Sigstore bundle, as `cosign sign-blob --bundle`
@@ -23,31 +27,29 @@ type Verifier interface {
 type Sigstore struct {
 	Issuer      string
 	SAN         string
-	TrustedRoot func() (root.TrustedMaterial, error)
+	TrustedRoot func(context.Context) (root.TrustedMaterial, error)
 }
 
 // releaseSigner is the GitHub Actions release workflow of this repository on
 // main, which is the only workflow that signs releases.
 func releaseSigner() Sigstore {
 	return Sigstore{
-		Issuer: "https://token.actions.githubusercontent.com",
-		SAN:    "https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main",
-		TrustedRoot: func() (root.TrustedMaterial, error) {
-			return root.FetchTrustedRoot()
-		},
+		Issuer:      "https://token.actions.githubusercontent.com",
+		SAN:         "https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main",
+		TrustedRoot: fetchTrustedRoot,
 	}
 }
 
 // Verify checks the bundle against the Sigstore trusted root: the
 // certificate chain, its certificate transparency timestamp, the
 // transparency log entry, the identity and the signature over checksums.
-func (s Sigstore) Verify(checksums, bundleJSON []byte) error {
+func (s Sigstore) Verify(ctx context.Context, artifact, bundleJSON []byte) error {
 	var b bundle.Bundle
 	if err := b.UnmarshalJSON(bundleJSON); err != nil {
 		return fmt.Errorf("%w: read the signature bundle: %v", ErrSignature, err)
 	}
 
-	trusted, err := s.TrustedRoot()
+	trusted, err := s.TrustedRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("load the Sigstore trusted root: %w", err)
 	}
@@ -64,9 +66,27 @@ func (s Sigstore) Verify(checksums, bundleJSON []byte) error {
 		return fmt.Errorf("set up signature verification: %w", err)
 	}
 
-	policy := verify.NewPolicy(verify.WithArtifact(bytes.NewReader(checksums)), verify.WithCertificateIdentity(identity))
+	policy := verify.NewPolicy(verify.WithArtifact(bytes.NewReader(artifact)), verify.WithCertificateIdentity(identity))
 	if _, err := verifier.Verify(&b, policy); err != nil {
 		return fmt.Errorf("%w: %v", ErrSignature, err)
 	}
 	return nil
+}
+
+func fetchTrustedRoot(ctx context.Context) (root.TrustedMaterial, error) {
+	const trustedRootTimeout = 30 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, trustedRootTimeout)
+	defer cancel()
+	source := Source{HTTP: &http.Client{Timeout: trustedRootTimeout}}
+	opts := tuf.DefaultOptions()
+	opts.Fetcher = rootFetcher(func(url string, limit int64) ([]byte, error) {
+		return source.get(ctx, url, limit)
+	})
+	return root.FetchTrustedRootWithOptions(opts)
+}
+
+type rootFetcher func(string, int64) ([]byte, error)
+
+func (f rootFetcher) DownloadFile(url string, limit int64, _ time.Duration) ([]byte, error) {
+	return f(url, limit)
 }
