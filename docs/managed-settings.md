@@ -236,4 +236,5 @@ setting, so the printed value is only the Nullify entry and the CLI says to merg
   `~/.cursor/permissions.json` `mcpAllowlist`).
 - Codex hooks: https://learn.chatgpt.com/docs/hooks (`[features] hooks`, `[[hooks.PreToolUse]]`, `[hooks] managed_dir`).
 - VS Code: https://code.visualstudio.com/docs/enterprise/policies, https://code.visualstudio.com/docs/enterprise/extensions.
-  The macOS profile payload domain for VS Code is not named in those pages; the CLI does not print one.
+  The macOS payload type `com.microsoft.VSCode` comes from the sample profile shipped in VS Code 1.145
+  (`Contents/Resources/app/policies`), as the managed-devices kit checked.
