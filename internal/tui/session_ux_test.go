@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -742,6 +743,35 @@ func TestChatIsRecordedWhenAMessageIsSent(t *testing.T) {
 			got, err := recent.In("/work/payments")
 			require.ErrorIs(t, err, nil)
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestReviewTurnReadsNoChatHistory(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		wantHistory bool
+	}{
+		{name: "a quiet chat turn reads the history", input: "hi", wantHistory: true},
+		{name: "a quiet review turn waits for its review tools", input: "/review"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &clock{now: viewNow}
+			api := &stubAPI{}
+			opts := trusted(permissions.ModeDefault)(t)
+			opts.Session, opts.Now, opts.API, opts.Reviewer = newStubSession("c1"), c.Now, api, &stubReviewer{tools: &stubTools{}}
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+			m, msgs := send(m, tt.input)
+			m = applyEach[reviewPreparedMsg](m, msgs)
+
+			c.now = c.now.Add(chat.ProbeAfter)
+			_, cmd := m.Update(tickMsg{})
+			drain(cmd)
+
+			require.Equal(t, tt.wantHistory, slices.Contains(api.calls, "History"))
 		})
 	}
 }

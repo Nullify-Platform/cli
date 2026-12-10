@@ -129,7 +129,7 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 		lineNo++
 		switch {
 		case lineNo < offset:
-			blocks.Line(string(buf))
+			blocks.Line(string(bytes.TrimRight(buf, "\r\n")))
 		case lineNo >= offset+limit || partial:
 			more = true
 		default:

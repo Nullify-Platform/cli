@@ -76,6 +76,21 @@ func TestRedactOutput(t *testing.T) {
 			want:    "config/app.yml:2:[secret withheld: deepseek-api-key]\n",
 		},
 		{
+			name:    "a DeepSeek key at the furthest reach of its keyword is withheld from a read that starts after the keyword",
+			tool:    "read",
+			input:   `{"file_path":"config/app.yml","offset":2}`,
+			content: "deepseek:\n  " + strings.Repeat("k", 34) + ": sk-" + "9f3k2m8q1z7x4c6v0b5n3j8h2g7d1s4a\n",
+			want:    "     2\t[secret withheld: deepseek-api-key]\n",
+		},
+		{
+			name:    "a read of code that names the END line of a key shows every line",
+			tool:    "read",
+			input:   `{"file_path":"config/app.yml"}`,
+			content: "func trim(s string) string {\n\treturn strings.TrimSuffix(s, \"-----END RSA " + "PRIVATE KEY-----\")\n}\n",
+			want: "     1\tfunc trim(s string) string {\n     2\t\treturn strings.TrimSuffix(s, \"-----END RSA PRIVATE KEY-----\")\n" +
+				"     3\t}\n",
+		},
+		{
 			name:    "a key on one long line before the range does not hide the lines after it",
 			tool:    "read",
 			input:   `{"file_path":"config/app.yml","offset":2}`,
