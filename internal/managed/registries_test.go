@@ -14,6 +14,10 @@ func TestRedactURL(t *testing.T) {
 	}{
 		{name: "a Gemfury token in the path", raw: "https://npm.fury.io/3xYz9Qa7Lm2Nb8Kc4Rt1/acme/",
 			want: "https://npm.fury.io/REDACTED/acme/"},
+		{name: "a Gemfury token with fewer than 2 digits", raw: "https://npm.fury.io/AbCdEfGhIjKlMnOpQrSt/acct/",
+			want: "https://npm.fury.io/REDACTED/acct/"},
+		{name: "a Gemfury token with a port and no digits", raw: "https://pypi.fury.io:443/AbCdEfGhIjKlMnOpQr/acct/simple",
+			want: "https://pypi.fury.io:443/REDACTED/acct/simple"},
 		{name: "a known token prefix in the path", raw: "https://npm.example/npm_aB3dE5fG7hJ9kL1mN3pQ/registry/",
 			want: "https://npm.example/REDACTED/registry/"},
 		{name: "a fragment", raw: "https://pkgs.example/simple#token=s3cr3tvalue", want: "https://pkgs.example/simple#REDACTED"},

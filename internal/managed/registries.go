@@ -328,8 +328,9 @@ const redacted = "REDACTED"
 var tokenPrefixes = []string{"npm_", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "npfd_"}
 
 // redactURL removes the credentials from a registry URL, so that a report never shows or sends them: the user and
-// password before the host, every query value, the fragment, the token of a conda "/t/<token>/" path, and every path
-// segment that looks like a secret, such as the token of a Gemfury "https://npm.fury.io/<token>/<account>/" URL.
+// password before the host, every query value, the fragment, the token of a conda "/t/<token>/" path, the first path
+// segment on a Gemfury host, which is the token of "https://npm.fury.io/<token>/<account>/", and every path segment
+// that looks like a secret.
 func redactURL(raw string) string {
 	scheme, rest, ok := strings.Cut(raw, "://")
 	if !ok {
@@ -353,7 +354,8 @@ func redactURL(raw string) string {
 	}
 	segments := strings.Split(rest, "/")
 	for i := 1; i < len(segments); i++ {
-		if secretLike(segments[i]) || (segments[i-1] == "t" && i > 1 && segments[i] != "") {
+		if secretLike(segments[i]) || (segments[i-1] == "t" && i > 1 && segments[i] != "") ||
+			(i == 1 && gemfuryHost(segments[0]) && segments[i] != "") {
 			segments[i] = redacted
 		}
 	}
@@ -369,6 +371,15 @@ func redactURL(raw string) string {
 		}
 	}
 	return scheme + "://" + rest + "?" + strings.Join(params, "&") + fragment
+}
+
+// gemfuryHost reports whether a host, with or without a port, is fury.io or a host under it.
+func gemfuryHost(host string) bool {
+	if h, _, ok := strings.Cut(host, ":"); ok {
+		host = h
+	}
+	host = strings.ToLower(host)
+	return host == "fury.io" || strings.HasSuffix(host, ".fury.io")
 }
 
 // secretLike reports whether a path segment looks like a secret: it starts with a known token prefix, or it is a

@@ -49,11 +49,15 @@ func (s *scan) powerShell(script string, depth int) {
 		case kind == knownScript && depth < maxScriptDepth:
 			s.powerShell(inner, depth+1)
 			continue
-		case kind != noScript:
-			s.run(inner, kind, script, depth)
+		case kind == knownScript:
+			s.run(inner, kind, script, "", depth)
+			continue
+		case kind == dynamicScript:
+			// The PowerShell script is not read as a POSIX shell script: the whole command is the hint.
+			s.run("", kind, script, script, depth)
 			continue
 		}
-		s.command(psStartProcess(words))
+		s.command(psStartProcess(words), false)
 	}
 }
 
@@ -74,13 +78,15 @@ func psStartProcess(words []string) []string {
 		switch {
 		case psParam(lower, "-filepath", 2) || lower == "-path" || lower == "-pspath":
 			if hasValue {
-				file = words[i+1]
+				file, positional = words[i+1], 1
 				i++
 			}
 		case psParam(lower, "-argumentlist", 2) || lower == "-args":
-			if hasValue {
-				args = append(args, psArgs(words[i+1])...)
+			// A list such as "install", "x" goes on to the next word after a comma.
+			for hasValue {
 				i++
+				args = append(args, psArgs(words[i])...)
+				hasValue = i+1 < len(words) && (strings.HasSuffix(words[i], ",") || strings.HasPrefix(words[i+1], ","))
 			}
 		case psParam(lower, "-workingdirectory", 2) || psParam(lower, "-verb", 2) || psParam(lower, "-windowstyle", 3) ||
 			psParam(lower, "-redirectstandardinput", 2) || psParam(lower, "-redirectstandardoutput", 2) ||

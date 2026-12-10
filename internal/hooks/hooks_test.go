@@ -290,6 +290,21 @@ func TestApprovalPinsTheFilesThatTheCommandRuns(t *testing.T) {
 			before: map[string]string{"lint": "one"}, after: map[string]string{"lint": "two"}},
 		{name: "a file outside the project folder is not pinned", command: "../outside.sh",
 			before: map[string]string{"../outside.sh": "echo one"}, after: map[string]string{"../outside.sh": "echo two"}},
+		{name: "a redirection target is not pinned", command: "bash hook.sh >> hook.log 2>&1",
+			before: map[string]string{"hook.sh": "echo one", "hook.log": ""}, after: map[string]string{"hook.log": "one\n"}},
+		{name: "an output file after the script is not pinned", command: "python3 check.py --out report.json",
+			before: map[string]string{"check.py": "print(1)", "report.json": "{}"}, after: map[string]string{"report.json": `{"n":1}`}},
+		{name: "a source file after the script is not pinned", command: "node lint.js src/index.ts",
+			before: map[string]string{"lint.js": "1", "src/index.ts": "export {}"}, after: map[string]string{"src/index.ts": "export const x = 1"}},
+		{name: "the script of uv run is pinned", command: "uv run hook.py",
+			before: map[string]string{"hook.py": "print(1)"}, after: map[string]string{"hook.py": "print(2)"},
+			wantPending: []pinState{{Pinned: []string{"hook.py"}, Changed: true}}},
+		{name: "the script of go run is pinned", command: "go run hook.go",
+			before: map[string]string{"hook.go": "package main"}, after: map[string]string{"hook.go": "package main // two"},
+			wantPending: []pinState{{Pinned: []string{"hook.go"}, Changed: true}}},
+		{name: "a script piped into a shell by cat is pinned", command: "cat hook.sh | sh",
+			before: map[string]string{"hook.sh": "echo one"}, after: map[string]string{"hook.sh": "echo two"},
+			wantPending: []pinState{{Pinned: []string{"hook.sh"}, Changed: true}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -332,6 +347,9 @@ func TestApprovedHookDoesNotRunAfterItsScriptChanges(t *testing.T) {
 			wantNotices: []string{"A Stop hook in .nullify/settings.json did not run, because a file that it runs changed after " +
 				"you approved it (hook.sh): sh ./hook.sh. Run 'nullify hooks approve' in this project to review it."},
 			wantPending: []pinState{{Pinned: []string{"hook.sh"}, Changed: true}}},
+		{name: "a hook that writes its log keeps running", command: "sh ./hook.sh >> hook.log 2>&1",
+			approved: map[string]string{"hook.sh": "touch ran", "hook.log": ""}, now: map[string]string{"hook.log": "an earlier run\n"},
+			wantRan: true},
 		{name: "a script named without a path and changed in the session does not run", command: "bash hook.sh",
 			approved: map[string]string{"hook.sh": "echo one"}, now: map[string]string{"hook.sh": "touch ran"},
 			wantNotices: []string{"A Stop hook in .nullify/settings.json did not run, because a file that it runs changed after " +

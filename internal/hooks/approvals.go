@@ -11,8 +11,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // approvalStore is the format of ~/.nullify/hook-approvals.json.
@@ -91,50 +95,220 @@ var interpreters = map[string]bool{
 	"osascript": true, "pwsh": true, "powershell": true, "cmd": true,
 }
 
-// isInterpreter reports whether word runs an interpreter, such as bash, /usr/bin/python3.12 or pwsh.exe.
-func isInterpreter(word string) bool {
+// runTools are the commands whose run verb runs a script file, such as uv run hook.py and go run hook.go.
+var runTools = map[string]bool{"uv": true, "go": true, "deno": true, "bun": true}
+
+// shells are the interpreters whose -c flag, alone or at the end of a group such as -lc, takes a script.
+var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "mksh": true,
+	"fish": true, "csh": true, "tcsh": true}
+
+// interpreterFlags are the interpreter flags that take the next word as their value, such as the ignore of
+// python3 -W ignore hook.py. inlineFlags are the flags of the other interpreters whose value is code or a module, not
+// a file, such as python -m and node -e: after them the command names no script file.
+var (
+	interpreterFlags = map[string]bool{"-W": true, "-X": true, "-r": true, "--require": true, "--import": true,
+		"--loader": true, "-o": true, "-O": true}
+	inlineFlags = map[string]bool{"-c": true, "-m": true, "-e": true, "--eval": true}
+)
+
+// toolBase returns the name of a command word in lower case, without its folder, ".exe" and a version number at the
+// end, such as python for /usr/bin/python3.12.
+func toolBase(word string) string {
 	name := strings.ToLower(word[strings.LastIndexAny(word, `/\`)+1:])
 	name = strings.TrimSuffix(name, ".exe")
 	if trimmed := strings.TrimRight(name, "0123456789."); trimmed != "" {
 		name = trimmed
 	}
-	return interpreters[name]
+	return name
 }
 
-// pinnedFiles returns the regular files inside root that command runs, with the SHA-256 sums of their content: a
-// word with a path separator, such as ./scripts/hook.sh or "$CLAUDE_PROJECT_DIR"/.nullify/hooks/check.sh, and a word
-// after an interpreter, such as the hook.sh of "bash hook.sh". A relative word is a path from root, the folder where
-// the hook runs. A word without a path separator after another command, such as the lint of "make lint", is not
-// pinned. A ;, & or | at the end of a word ends the interpreter's part of the command.
+// isInterpreter reports whether word runs an interpreter, such as bash, /usr/bin/python3.12 or pwsh.exe.
+func isInterpreter(word string) bool {
+	return interpreters[toolBase(word)]
+}
+
+// pinnedFiles returns the regular files inside root that command runs, with the SHA-256 sums of their content. These
+// are the program of each simple command when it is a path, such as ./scripts/hook.sh or
+// "$CLAUDE_PROJECT_DIR"/.nullify/hooks/check.sh; the script of an interpreter, which is its first argument that is
+// not a flag, such as the hook.sh of "bash hook.sh" and the hook.py of "uv run hook.py"; the script of a shell's -c;
+// and the file that a shell reads its script from, such as the hook.sh of "cat hook.sh | sh" and "sh < hook.sh".
+// Redirection targets and the other arguments, such as the hook.log of "bash hook.sh >> hook.log" or the
+// src/index.ts of "node lint.js src/index.ts", are not pinned: the hook or the agent can write them. A relative path
+// is a path from root, the folder where the hook runs. A command that cannot be parsed pins each word with a path
+// separator.
 func pinnedFiles(root, command string) []pin {
-	unquote := strings.NewReplacer(`"`, "", `'`, "", "${CLAUDE_PROJECT_DIR}", root, "$CLAUDE_PROJECT_DIR", root,
-		"${NULLIFY_PROJECT_DIR}", root, "$NULLIFY_PROJECT_DIR", root)
 	var out []pin
 	seen := map[string]bool{}
-	script := false // an interpreter came before word, in the same part of the command
-	for _, word := range strings.Fields(command) {
-		word = unquote.Replace(word)
-		path := strings.TrimRight(word, ";&|")
-		named := script || strings.ContainsAny(path, `/\`)
-		script = (script || isInterpreter(path)) && path == word
-		if !named || path == "" {
-			continue
+	add := func(path string) {
+		if path == "" {
+			return
 		}
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(root, path)
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || seen[rel] {
-			continue
+			return
 		}
 		sum, ok := fileSum(path)
 		if !ok {
-			continue
+			return
 		}
 		seen[rel] = true
 		out = append(out, pin{rel: filepath.ToSlash(rel), sum: sum})
 	}
+	for _, path := range scriptPaths(root, command, 0) {
+		add(path)
+	}
 	return out
+}
+
+// maxHookDepth bounds how deep the -c scripts of a hook command are read.
+const maxHookDepth = 3
+
+// scriptPaths returns the paths that pinnedFiles pins in command, which runs in root.
+func scriptPaths(root, command string, depth int) []string {
+	if runtime.GOOS == "windows" {
+		// cmd /C runs hooks on Windows, where a backslash separates folders and escapes nothing.
+		command = strings.ReplaceAll(command, `\`, `\\`)
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		var out []string
+		for _, w := range strings.Fields(command) {
+			if w = strings.Trim(w, `"';&|`); strings.ContainsAny(w, `/\`) {
+				out = append(out, w)
+			}
+		}
+		return out
+	}
+	cfg := &expand.Config{Env: expand.ListEnviron("CLAUDE_PROJECT_DIR="+root, "NULLIFY_PROJECT_DIR="+root)}
+	words := func(call *syntax.CallExpr) []string {
+		var out []string
+		for _, w := range call.Args {
+			// A word that cannot be expanded, such as a command substitution, is empty and pins nothing.
+			v, _ := expand.Literal(cfg, w)
+			out = append(out, v)
+		}
+		return out
+	}
+	var out []string
+	syntax.Walk(f, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.Stmt:
+			// sh < hook.sh
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 && readsScript(words(call)) {
+				for _, r := range n.Redirs {
+					if r.Op == syntax.RdrIn && r.Word != nil {
+						v, _ := expand.Literal(cfg, r.Word)
+						out = append(out, v)
+					}
+				}
+			}
+		case *syntax.BinaryCmd:
+			// cat hook.sh | sh
+			x, xok := n.X.Cmd.(*syntax.CallExpr)
+			y, yok := n.Y.Cmd.(*syntax.CallExpr)
+			if (n.Op == syntax.Pipe || n.Op == syntax.PipeAll) && xok && yok && len(x.Args) > 1 && len(y.Args) > 0 &&
+				toolBase(words(x)[0]) == "cat" && readsScript(words(y)) {
+				for _, w := range words(x)[1:] {
+					if !strings.HasPrefix(w, "-") {
+						out = append(out, w)
+					}
+				}
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 {
+				out = append(out, commandScripts(root, words(n), depth)...)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// commandScripts returns the paths that pinnedFiles pins in one simple command.
+func commandScripts(root string, words []string, depth int) []string {
+	var out []string
+	if strings.ContainsAny(words[0], `/\`) {
+		out = append(out, words[0])
+	}
+	words = fromInterpreter(words)
+	if len(words) == 0 {
+		return out
+	}
+	tool, args := toolBase(words[0]), words[1:]
+	if runTools[tool] && len(args) > 0 && args[0] == "run" {
+		args = args[1:]
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case shells[tool] && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.HasSuffix(a, "c"):
+			if i+1 < len(args) && depth < maxHookDepth {
+				return append(out, scriptPaths(root, args[i+1], depth+1)...)
+			}
+			return out
+		case commandFlag(tool, a):
+			// cmd /c and pwsh -Command run the rest of the words as a command.
+			if i+1 < len(args) && depth < maxHookDepth {
+				return append(out, scriptPaths(root, strings.Join(args[i+1:], " "), depth+1)...)
+			}
+			return out
+		case !shells[tool] && inlineFlags[strings.ToLower(a)]:
+			return out
+		case interpreterFlags[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			out = append(out, a)
+			if isInterpreter(a) {
+				// uv run python hook.py
+				out = append(out, commandScripts(root, args[i:], depth)...)
+			}
+			return out
+		}
+	}
+	return out
+}
+
+// commandFlag reports whether a flag of cmd or PowerShell runs the rest of the words as a command.
+func commandFlag(tool, flag string) bool {
+	flag = strings.ToLower(flag)
+	switch tool {
+	case "cmd":
+		return flag == "/c" || flag == "/k"
+	case "pwsh", "powershell":
+		return flag == "-c" || flag == "-command" || flag == "/c" || flag == "/command"
+	}
+	return false
+}
+
+// readsScript reports whether a command runs an interpreter with no script argument, which reads its script from its
+// input.
+func readsScript(words []string) bool {
+	words = fromInterpreter(words)
+	if len(words) == 0 || !isInterpreter(words[0]) {
+		return false
+	}
+	for _, a := range words[1:] {
+		if !strings.HasPrefix(a, "-") {
+			return false
+		}
+	}
+	return true
+}
+
+// fromInterpreter returns the words of a command from its first interpreter, or from its first run tool followed by
+// run, such as the python3 of env PYTHONSAFEPATH=1 python3 check.py and the tsx of npx tsx hook.ts. It returns nil
+// when the command runs neither.
+func fromInterpreter(words []string) []string {
+	for i, w := range words {
+		if isInterpreter(w) || (runTools[toolBase(w)] && i+1 < len(words) && words[i+1] == "run") {
+			return words[i:]
+		}
+	}
+	return nil
 }
 
 // fileSum returns the SHA-256 sum of the regular file at path. ok is false when path is not a regular file that can

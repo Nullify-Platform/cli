@@ -315,8 +315,11 @@ func (s *Store) Restore(ctx context.Context, id string, force bool) ([]string, e
 	return restored, nil
 }
 
-// folderLinks returns the folders of path that are symbolic links, with their targets. A folder that does not exist
-// is not a link.
+// irregularTarget is the target of an irregular folder whose target os.Readlink cannot read.
+const irregularTarget = "(a reparse point with no target)"
+
+// folderLinks returns the folders of path that are symbolic links, Windows junctions or other irregular folders, with
+// their targets. A folder that does not exist is not a link.
 func folderLinks(path string) (map[string]string, error) {
 	out := map[string]string{}
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
@@ -329,6 +332,15 @@ func folderLinks(path string) (map[string]string, error) {
 			target, err := os.Readlink(dir)
 			if err != nil {
 				return nil, err
+			}
+			out[dir] = target
+		case info.Mode()&fs.ModeIrregular != 0:
+			// Since Go 1.23 a Windows junction reports ModeIrregular, not ModeSymlink. Other reparse points, such
+			// as a OneDrive folder, are irregular too and have no target that os.Readlink reads; they count as a link
+			// with an unknown target, which a restore accepts only when the folder was the same at the checkpoint.
+			target, err := os.Readlink(dir)
+			if err != nil {
+				target = irregularTarget
 			}
 			out[dir] = target
 		}

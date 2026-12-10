@@ -16,6 +16,10 @@ func TestParseCommand(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(project, "node_modules", ".bin", bin), []byte("#!/bin/sh\n"), 0o755))
 	}
 	empty := t.TempDir()
+	mono := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(mono, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(mono, "frontend", "node_modules", ".bin"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(mono, "frontend", "node_modules", ".bin", "tsc"), []byte("#!/bin/sh\n"), 0o755))
 
 	tests := []struct {
 		name     string
@@ -336,6 +340,51 @@ func TestParseCommand(t *testing.T) {
 			want: []Package{{Ecosystem: EcosystemNPM, Name: "lodash"}}, installs: true},
 		{name: "unparsed install", command: "npm install lodash $(",
 			want: []Package{{Name: "npm install lodash $(", Problem: problemUnparsed}}, installs: true},
+
+		// A script with a variable is read with the variable as a word made when the command runs.
+		{name: "sh -c of a build in a folder from a variable", command: `sh -c "cd $DIR && npm run build"`, installs: false},
+		{name: "bash -c of go run with a variable", command: `bash -c "go run ./cmd/server --port $PORT"`, installs: false},
+		{name: "docker run of sh -c with a variable", command: `docker run --rm -v "$PWD":/app node:20 sh -c "npm run build -- --mode=$MODE"`,
+			installs: false},
+		{name: "bash -c of a loop with a variable", command: `bash -c "for i in 1 2 3; do npm test -- --shard=$i/3; done"`,
+			installs: false},
+		{name: "sh -c of a command from a variable that holds an install", command: `SETUP="pip install evil"; sh -c "cd /tmp && $SETUP"`,
+			want: []Package{{Name: `sh -c "cd /tmp && $SETUP"`, Problem: problemScript}}, installs: true},
+		{name: "sh -c of an install of a name from a variable", command: `sh -c "cd /app && npm install $PKG"`,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: dynamicName, Problem: problemDynamic}}, installs: true},
+
+		// A verb from a variable that installs no named package.
+		{name: "go -C takes a folder", command: `go -C "$DIR" test ./...`, installs: false},
+		{name: "cargo +toolchain from a variable", command: "cargo +$TC build", installs: false},
+		{name: "a loop over go verbs", command: "for c in vet test; do go $c ./...; done", installs: false},
+		{name: "yarn of a script from a variable", command: `yarn "$SCRIPT"`, installs: false},
+		{name: "a verb from a variable that holds install", command: "V=install; npm $V",
+			want: []Package{{Ecosystem: EcosystemNPM, Name: dynamicName, Problem: problemDynamic}}, installs: true},
+		{name: "cargo +toolchain install", command: "cargo +nightly install evil",
+			want: []Package{{Ecosystem: EcosystemCargo, Name: "evil"}}, installs: true},
+
+		// The folder of a command after a subshell, popd or an inner script.
+		{name: "npx after a cd in a subshell", command: "(cd frontend && npm ci); npx tsc", dir: mono,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "tsc"}}, installs: true},
+		{name: "npx after popd", command: "pushd frontend; popd; npx tsc", dir: mono,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "tsc"}}, installs: true},
+		{name: "npx after a cd in bash -c", command: `bash -c "cd frontend"; npx tsc`, dir: mono,
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "tsc"}}, installs: true},
+
+		// Flags and sources.
+		{name: "npm --location takes a value", command: "npm --location global install evil",
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "evil"}}, installs: true},
+		{name: "yarn --use-yarnrc", command: "yarn --use-yarnrc /tmp/y add x",
+			want: []Package{{Ecosystem: EcosystemNPM, Name: "x", Problem: problemOtherSource}}, installs: true},
+		{name: "pdm config of the pypi url", command: "pdm config pypi.url http://evil && pdm add x",
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: "x", Problem: problemOtherSource}}, installs: true},
+		{name: "pdm add with a group in a group of short flags", command: "pdm add -dG test evil",
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: "evil"}}, installs: true},
+		{name: "a manifest taken from a branch by git checkout then npm ci", command: "git checkout feature -- package.json && npm ci",
+			want: []Package{{Ecosystem: EcosystemNPM, Name: manifestName, Problem: problemManifestChanged}}, installs: true},
+		{name: "a lock file taken from a branch by git restore then npm ci",
+			command: "git restore --source=origin/x package-lock.json && npm ci",
+			want:    []Package{{Ecosystem: EcosystemNPM, Name: manifestName, Problem: problemManifestChanged}}, installs: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

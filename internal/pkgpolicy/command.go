@@ -75,6 +75,8 @@ type scan struct {
 	dir string
 	// assigned holds the text of the variable assignments of the script, which a dynamic script can run.
 	assigned []string
+	// dynamicCommand is set when a command of the script has a name that is made when the command runs, as $CMD has.
+	dynamicCommand bool
 }
 
 func (s *scan) shell(script string, depth int) {
@@ -85,8 +87,17 @@ func (s *scan) shell(script string, depth int) {
 		}
 		return
 	}
-	syntax.Walk(f, func(node syntax.Node) bool {
+	var visit func(node syntax.Node) bool
+	visit = func(node syntax.Node) bool {
 		switch n := node.(type) {
+		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
+			// A subshell runs in its own folder: a cd inside it does not move the commands after it.
+			dir := s.dir
+			for _, st := range subshellStmts(n) {
+				syntax.Walk(st, visit)
+			}
+			s.dir = dir
+			return false
 		case *syntax.Assign:
 			s.assigned = append(s.assigned, nodeText(script, n))
 		case *syntax.Stmt:
@@ -101,14 +112,54 @@ func (s *scan) shell(script string, depth int) {
 			}
 			words := callWords(n)
 			inner, kind := innerScript(words)
-			if kind == noScript {
+			hint := ""
+			switch kind {
+			case dynamicScript:
+				var templates []string
+				templates, hint = callTemplates(script, n)
+				inner, _ = innerScript(templates)
+			case noScript:
 				inner, kind = procScript(n, words)
+				hint = nodeText(script, n)
 			}
-			s.run(inner, kind, nodeText(script, n), depth)
-			s.command(words)
+			s.run(inner, kind, nodeText(script, n), hint, depth)
+			s.command(words, spreads(n))
 		}
 		return true
-	})
+	}
+	syntax.Walk(f, visit)
+}
+
+// subshellStmts returns the statements of a subshell, a command substitution or a process substitution.
+func subshellStmts(n syntax.Node) []*syntax.Stmt {
+	switch n := n.(type) {
+	case *syntax.Subshell:
+		return n.Stmts
+	case *syntax.CmdSubst:
+		return n.Stmts
+	case *syntax.ProcSubst:
+		return n.Stmts
+	}
+	return nil
+}
+
+// spreads reports whether a word of a command expands to all the arguments of the script or a function, or to all the
+// elements of an array, such as "$@": how many words it gives and what they are is not known.
+func spreads(call *syntax.CallExpr) bool {
+	found := false
+	for _, w := range call.Args {
+		syntax.Walk(w, func(node syntax.Node) bool {
+			if p, ok := node.(*syntax.ParamExp); ok && p.Param != nil {
+				found = found || p.Param.Value == "@" || p.Param.Value == "*"
+				if idx, ok := p.Index.(*syntax.Word); ok {
+					v := wordValue(idx)
+					found = found || v == "@" || v == "*"
+				}
+			}
+			return !found
+		})
+	}
+	return found
 }
 
 // nodeText returns the text of a node in the script that it was parsed from.
@@ -129,17 +180,54 @@ const (
 	dynamicScript
 )
 
-// run reads a script that a command runs. A script that is made when the command runs gives a package that cannot
-// be verified when its text, or the text of the variables of the command, looks like an install. raw is the text of
-// the command.
-func (s *scan) run(script string, kind scriptKind, raw string, depth int) {
+// run reads a script that a command runs. raw is the text of the command, and the name of a package that cannot be
+// verified. For a script that is made when the command runs, script is its text with each part that is made when the
+// command runs replaced by a variable, and hint is the text of those parts. The literal text of such a script is read as
+// a known script is, with the replaced parts as words made when the command runs, as in sh -c "cd $DIR && npm run
+// build". The script gives a package that cannot be verified when it has no literal text, or when it runs a command
+// whose name is made when the command runs, and the hint or the variables of the script look like an install, as in
+// curl https://get.example/install | sh or eval $CMD.
+func (s *scan) run(script string, kind scriptKind, raw, hint string, depth int) {
 	switch {
+	case kind == noScript:
+		return
 	case kind == knownScript && depth < maxScriptDepth:
-		s.shell(script, depth+1)
-	case kind == knownScript && looksLikeInstall(script):
-		s.pkgs = append(s.pkgs, Package{Name: strings.TrimSpace(script), Problem: problemUnparsed})
-	case kind == dynamicScript && looksLikeInstall(raw+"\n"+strings.Join(s.assigned, "\n")):
+		s.inner(script, depth)
+		return
+	case kind == knownScript:
+		if looksLikeInstall(script) {
+			s.pkgs = append(s.pkgs, Package{Name: strings.TrimSpace(script), Problem: problemUnparsed})
+		}
+		return
+	}
+	if strings.TrimSpace(strings.ReplaceAll(script, dynamicPart, "")) != "" && depth < maxScriptDepth {
+		outer, found := s.dynamicCommand, len(s.pkgs)
+		s.dynamicCommand = false
+		s.inner(script, depth)
+		runsDynamic := s.dynamicCommand
+		s.dynamicCommand = outer
+		for i := found; i < len(s.pkgs); i++ {
+			// A package named by the text of the script is named by the command that runs it, not by the placeholder.
+			if strings.Contains(s.pkgs[i].Name, dynamicPart) {
+				s.pkgs[i].Name = strings.TrimSpace(raw)
+			}
+		}
+		if !runsDynamic {
+			return
+		}
+	}
+	if looksLikeInstall(hint + "\n" + strings.Join(s.assigned, "\n")) {
 		s.pkgs = append(s.pkgs, Package{Name: strings.TrimSpace(raw), Problem: problemScript})
+	}
+}
+
+// inner reads a script that a command runs. A cd in the script leaves the folder of the commands after it not known:
+// a child shell does not move them, and eval or source does.
+func (s *scan) inner(script string, depth int) {
+	dir := s.dir
+	s.shell(script, depth+1)
+	if s.dir != dir {
+		s.dir = ""
 	}
 }
 
@@ -150,10 +238,10 @@ func (s *scan) pipe(script string, b *syntax.BinaryCmd, depth int) {
 		return
 	}
 	if out, ok := echoOutput([]*syntax.Stmt{b.X}); ok {
-		s.run(out, knownScript, nodeText(script, b), depth)
+		s.run(out, knownScript, nodeText(script, b), "", depth)
 		return
 	}
-	s.run("", dynamicScript, nodeText(script, b), depth)
+	s.run("", dynamicScript, nodeText(script, b), nodeText(script, b), depth)
 }
 
 // redirects notes a statement that writes a manifest, a lock file or a package manager configuration, with a
@@ -181,11 +269,13 @@ func (s *scan) redirects(script string, stmt *syntax.Stmt, depth int) {
 		switch {
 		case body == nil:
 		case stdinShell:
-			value, kind := wordValue(body), knownScript
+			value, kind, hint := wordValue(body), knownScript, ""
 			if strings.Contains(value, dynamicWord) {
-				kind = dynamicScript
+				var parts []string
+				value, parts = expandWord(script, body)
+				kind, hint = dynamicScript, strings.Join(parts, "\n")
 			}
-			s.run(value, kind, nodeText(script, stmt)+"\n"+nodeText(script, body), depth)
+			s.run(value, kind, nodeText(script, stmt)+"\n"+nodeText(script, body), hint, depth)
 		case r.Hdoc != nil && !reader:
 			s.wrote(wordValue(r.Hdoc))
 		}
@@ -198,7 +288,7 @@ func callWords(call *syntax.CallExpr) []string {
 	for _, w := range call.Args {
 		braced := *w
 		if !syntax.SplitBraces(&braced) {
-			words = append(words, wordValue(w))
+			words = append(words, plusValue(w))
 			continue
 		}
 		n := 0
@@ -214,6 +304,16 @@ func callWords(call *syntax.CallExpr) []string {
 		}
 	}
 	return words
+}
+
+// plusValue returns the value of a word, keeping the + of a word that starts with + and is made when the command runs,
+// such as the toolchain of cargo +$TC build.
+func plusValue(w *syntax.Word) string {
+	v := wordValue(w)
+	if lit, ok := w.Parts[0].(*syntax.Lit); ok && v == dynamicWord && strings.HasPrefix(lit.Value, "+") {
+		return "+" + dynamicWord
+	}
+	return v
 }
 
 // maxBraceWords bounds the words of one brace expansion. A larger expansion is a word made when the command runs.
@@ -342,11 +442,20 @@ func procScript(call *syntax.CallExpr, words []string) (string, scriptKind) {
 	return "", noScript
 }
 
-// command reads one simple command.
-func (s *scan) command(words []string) {
+// command reads one simple command. spread is set when a word of the command gives words that are not known, as
+// "$@" does.
+func (s *scan) command(words []string, spread bool) {
 	s.chdir(words)
+	if name := stripWrappers(words); len(name) > 0 && name[0] == dynamicWord {
+		s.dynamicCommand = true
+	}
 	if ins := findInstalls(words); len(ins) > 0 {
 		for _, in := range ins {
+			if in.dynamicVerb && !in.namesPackage && !spread && !s.assignsVerb() {
+				// A verb made when the command runs with no package after it, as in go $c ./... or yarn "$SCRIPT",
+				// installs a named package only when its words come from "$@" or from a variable that holds a verb.
+				continue
+			}
 			if in.localBin != "" && s.hasLocalBin(in.localBin) {
 				in.pkgs = dropPackage(in.pkgs, in.localBin)
 			}
@@ -366,6 +475,21 @@ func (s *scan) command(words []string) {
 	}
 }
 
+// assignsVerb reports whether a variable of the script holds an install or update verb, such as the install of
+// V="install evil".
+func (s *scan) assignsVerb() bool {
+	for _, a := range s.assigned {
+		_, value, _ := strings.Cut(a, "=")
+		for _, w := range strings.Fields(strings.Trim(value, `"'()`)) {
+			w = strings.Trim(w, `"'`)
+			if installVerbs[w] || updateVerbs[w] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // chdir follows cd, pushd and Set-Location. A folder that is not known, such as cd $DIR or cd with no folder, makes
 // the working folder not known.
 func (s *scan) chdir(words []string) {
@@ -374,6 +498,9 @@ func (s *scan) chdir(words []string) {
 	}
 	switch toolName(words[0]) {
 	case "cd", "pushd", "chdir", "set-location", "sl":
+	case "popd", "pop-location":
+		s.dir = ""
+		return
 	default:
 		return
 	}
@@ -454,7 +581,32 @@ func (s *scan) result(script string) ([]Package, bool) {
 // wordValue returns the value of a word made of literal and quoted parts and of command substitutions that echo
 // known words, or dynamicWord. It removes the backslashes of escaped characters, so \npm is npm.
 func wordValue(w *syntax.Word) string {
+	value, dynamic := expandWord("", w)
+	if len(dynamic) > 0 {
+		return dynamicWord
+	}
+	return value
+}
+
+// dynamicPart stands for a part of a word that is made when the command runs, in the text of a script that a command
+// runs, such as the $DIR of sh -c "cd $DIR && make".
+const dynamicPart = "${NULLIFY_DYNAMIC}"
+
+// expandWord returns the value of a word as wordValue does, with each part that is made when the command runs
+// replaced by dynamicPart, and the text of those parts in script, the script that the word is part of.
+func expandWord(script string, w *syntax.Word) (value string, dynamic []string) {
 	var b strings.Builder
+	hole := func(n syntax.Node) {
+		b.WriteString(dynamicPart)
+		dynamic = append(dynamic, nodeText(script, n))
+	}
+	subst := func(c *syntax.CmdSubst) {
+		if out, ok := echoOutput(c.Stmts); ok {
+			b.WriteString(out)
+			return
+		}
+		hole(c)
+	}
 	for _, part := range w.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
@@ -467,26 +619,30 @@ func wordValue(w *syntax.Word) string {
 				case *syntax.Lit:
 					b.WriteString(unescape(q.Value, "$`\"\\\n"))
 				case *syntax.CmdSubst:
-					out, ok := echoOutput(q.Stmts)
-					if !ok {
-						return dynamicWord
-					}
-					b.WriteString(out)
+					subst(q)
 				default:
-					return dynamicWord
+					hole(q)
 				}
 			}
 		case *syntax.CmdSubst:
-			out, ok := echoOutput(p.Stmts)
-			if !ok {
-				return dynamicWord
-			}
-			b.WriteString(out)
+			subst(p)
 		default:
-			return dynamicWord
+			hole(p)
 		}
 	}
-	return b.String()
+	return b.String(), dynamic
+}
+
+// callTemplates returns the values of the words of a command as expandWord does, and the text of their parts that
+// are made when the command runs.
+func callTemplates(script string, call *syntax.CallExpr) (words []string, hint string) {
+	var parts []string
+	for _, w := range call.Args {
+		value, dynamic := expandWord(script, w)
+		words = append(words, value)
+		parts = append(parts, dynamic...)
+	}
+	return words, strings.Join(parts, "\n")
 }
 
 // unescape removes the backslash before a character. Empty special removes it before every character, as outside
@@ -641,14 +797,51 @@ func reads(words []string) bool {
 }
 
 // namesWrites reports whether a command can write the files that it names. Readers do not. Commands that delete
-// files and git, which restores files from the repository, do not write a manifest that a package manager then
-// reads: npm install after rm package-lock.json reads package.json.
+// files do not write a manifest that a package manager then reads: npm install after rm package-lock.json reads
+// package.json. git writes the files that it names only when it takes them from another commit, as git checkout
+// feature -- package.json and git restore --source=main package.json do, not when it restores them from the index or
+// HEAD, as git checkout -- package-lock.json does.
 func namesWrites(words []string) bool {
 	if reads(words) {
 		return false
 	}
-	tool := toolName(stripWrappers(words)[0])
-	return !removers[tool] && tool != "git"
+	words = stripWrappers(words)
+	switch tool := toolName(words[0]); {
+	case removers[tool]:
+		return false
+	case tool == "git":
+		return gitTakesFromCommit(words[1:])
+	}
+	return true
+}
+
+// gitTakesFromCommit reports whether the arguments of git restore files from another commit: git checkout with a commit
+// and files, or git restore --source.
+func gitTakesFromCommit(args []string) bool {
+	args = skipFlags(args, map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true})
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "checkout":
+		var operands []string
+		for _, a := range args[1:] {
+			if a == "--" {
+				return len(operands) > 0
+			}
+			if !strings.HasPrefix(a, "-") {
+				operands = append(operands, a)
+			}
+		}
+		return len(operands) > 1
+	case "restore":
+		for _, a := range args[1:] {
+			if a == "--source" || strings.HasPrefix(a, "--source=") || (strings.HasPrefix(a, "-s") && !strings.HasPrefix(a, "--")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // toolName returns the command name of a word: the last part of a path, in lower case, without the .exe, .cmd,
@@ -686,7 +879,7 @@ var (
 )
 
 // sourceWords are the words of a configuration command that names a registry, index or channel.
-var sourceWords = []string{"registry", "index", "find-links", "channel", "mirror", "source", "repositories"}
+var sourceWords = []string{"registry", "index", "find-links", "channel", "mirror", "source", "repositories", "url"}
 
 // configWrites are the words of a configuration command that changes a value, as opposed to npm config get or
 // conda config --show.
@@ -776,6 +969,11 @@ type install struct {
 	// localBin is the command name of npx, npm exec or bunx, which runs the local copy from node_modules/.bin when
 	// the project has one.
 	localBin string
+	// dynamicVerb is set when the verb of the command is made when the command runs, as in npm $V evil.
+	dynamicVerb bool
+	// namesPackage is set for a command with a dynamic verb that names a package when the verb is an install verb, as
+	// npm $V evil does and go $c ./... does not.
+	namesPackage bool
 }
 
 // findInstalls finds the installs of a simple command. It also finds an install after a prefix that it does not
@@ -858,7 +1056,8 @@ var (
 		"--https-proxy", "--noproxy", "--local-address", "--fetch-retries", "--fetch-retry-factor",
 		"--fetch-retry-mintimeout", "--fetch-retry-maxtimeout", "--fetch-timeout", "--maxsockets", "--node-options",
 		"--script-shell", "--shell", "--otp", "--lockfile-version", "--depth", "--reporter", "--modules-folder",
-		"--cache-folder", "--cache-dir", "--network-timeout", "--mutex", "--backend", "--config"}
+		"--cache-folder", "--cache-dir", "--network-timeout", "--mutex", "--backend", "--config", "--location",
+		"--use-yarnrc"}
 	npxValued = append(append([]string{}, npmValued...), "-p", "--package", "-c", "--call")
 	pipValued = []string{"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url",
 		"-t", "--target", "--prefix", "--root", "-f", "--find-links", "--trusted-host", "--platform", "--python-version",
@@ -872,7 +1071,8 @@ var (
 	cargoValued  = []string{"--vers", "--version", "--git", "--branch", "--tag", "--rev", "--path", "--registry", "-p", "--package", "-F", "--features", "--rename", "--target", "--root", "--index", "-j", "--jobs", "--profile", "--manifest-path"}
 	gemValued    = []string{"-v", "--version", "-i", "--install-dir", "-n", "--bindir", "--source", "-s", "--platform", "--group", "--git", "--github", "--branch", "--path"}
 	denoValued   = []string{"-c", "--config", "--root", "-n", "--name", "--import-map", "--lock", "--cert", "--location", "--seed", "--v8-flags", "--env-file"}
-	npmSources   = []string{"--registry", "--userconfig", "--globalconfig", "--config"}
+	goValued     = []string{"-C"}
+	npmSources   = []string{"--registry", "--userconfig", "--globalconfig", "--config", "--use-yarnrc"}
 	pipSources   = []string{"-i", "--index-url", "--extra-index-url", "-f", "--find-links", "--index", "--default-index", "--source", "--pypi-mirror", "--config-file"}
 	condaSources = []string{"-c", "--channel"}
 	cargoSources = []string{"--git", "--registry", "--index", "--path"}
@@ -918,7 +1118,7 @@ var verbTools = map[string]struct {
 	"bun": {EcosystemNPM, npxValued}, "volta": {EcosystemNPM, npxValued}, "uv": {EcosystemPyPI, pipValued},
 	"poetry": {EcosystemPyPI, pipValued}, "pipenv": {EcosystemPyPI, pipValued}, "pipx": {EcosystemPyPI, pipValued},
 	"pdm": {EcosystemPyPI, pipValued}, "conda": {EcosystemConda, condaValued}, "mamba": {EcosystemConda, condaValued},
-	"micromamba": {EcosystemConda, condaValued}, "pixi": {EcosystemConda, condaValued}, "go": {EcosystemGo, nil},
+	"micromamba": {EcosystemConda, condaValued}, "pixi": {EcosystemConda, condaValued}, "go": {EcosystemGo, goValued},
 	"cargo": {EcosystemCargo, cargoValued}, "gem": {EcosystemGem, gemValued}, "bundle": {EcosystemGem, gemValued},
 	"deno": {EcosystemNPM, denoValued},
 }
@@ -956,6 +1156,10 @@ func dropFlagValue(args []string, valued []string) []string {
 // selectInstaller returns the installer of a command and the arguments that it reads, from the verb on. ok is false
 // when the command is not an install.
 func selectInstaller(tool string, args []string) (installer, []string, bool) {
+	if tool == "cargo" && len(args) > 0 && strings.HasPrefix(args[0], "+") {
+		// The toolchain of cargo +nightly install x.
+		args = args[1:]
+	}
 	if vt, ok := verbTools[tool]; ok {
 		args = dropFlagValue(args, vt.valued)
 		if firstArg(args, vt.valued) == dynamicWord {
@@ -1081,8 +1285,8 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	case tool == "pixi" && (verb == "install" || verb == "update" || verb == "upgrade"):
 		conda.manifest = true
 		return conda, args, true
-	case tool == "go" && (firstArg(args, nil) == "get" || firstArg(args, nil) == "install"):
-		return installer{eco: EcosystemGo, parse: parseGoArg}, args, true
+	case tool == "go" && (firstArg(args, goValued) == "get" || firstArg(args, goValued) == "install"):
+		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg}, args, true
 	case tool == "cargo" && (firstArg(args, cargoValued) == "add" || firstArg(args, cargoValued) == "install"):
 		return installer{eco: EcosystemCargo, valued: cargoValued, sources: cargoSources, parse: parseAtArg(EcosystemCargo)}, args, true
 	case tool == "gem" && (firstArg(args, gemValued) == "install" || firstArg(args, gemValued) == "update"):
@@ -1137,6 +1341,11 @@ func parseInstall(words []string) (install, bool) {
 	out := install{eco: in.eco, runs: in.runner || in.noArgs}
 	if in.dynamicVerb {
 		out.pkgs = []Package{{Ecosystem: in.eco, Name: dynamicName, Problem: problemDynamic}}
+		out.dynamicVerb = true
+		for _, verb := range []string{"install", "add"} {
+			sub, ok := parseInstall(append([]string{words[0]}, replaceWord(args, dynamicWord, verb)...))
+			out.namesPackage = out.namesPackage || (ok && len(sub.pkgs) > 0)
+		}
 		return out, true
 	}
 	if in.localBin && runsLocalOnly(args, in.valued, in.noVerb) {
@@ -1173,6 +1382,10 @@ func parseInstall(words []string) (install, bool) {
 			name, value, hasValue := strings.Cut(a, "=")
 			if !hasValue && len(name) > 2 && name[1] != '-' && contains(in.sources, name[:2]) {
 				name, value, hasValue = name[:2], name[2:], true
+			}
+			if last := "-" + name[len(name)-1:]; !hasValue && len(name) > 2 && name[1] != '-' && contains(in.valued, last) {
+				// A group of short flags whose last flag takes the next word, such as the -G of pdm add -dG test.
+				name = last
 			}
 			if !hasValue && contains(in.valued, name) && i+1 < len(args) {
 				value, hasValue = args[i+1], true
@@ -1319,6 +1532,18 @@ func firstArg(args []string, valued []string) string {
 		}
 	}
 	return ""
+}
+
+// replaceWord returns args with the first word that is word replaced by with.
+func replaceWord(args []string, word, with string) []string {
+	out := append([]string{}, args...)
+	for i, a := range out {
+		if a == word {
+			out[i] = with
+			break
+		}
+	}
+	return out
 }
 
 func dropWord(args []string, word string) []string {
