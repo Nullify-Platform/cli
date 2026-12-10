@@ -65,4 +65,5 @@ jobs:
           args: release --clean
         env:
           RELEASE_TAG: v${{ needs.get-version.outputs.version }}
+          GORELEASER_CURRENT_TAG: v${{ needs.get-version.outputs.version }}
           GITHUB_TOKEN: ${{ github.token }}
