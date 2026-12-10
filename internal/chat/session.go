@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nullify-platform/cli/internal/instance"
 )
 
 const (
@@ -104,11 +105,8 @@ func DefaultConfig() Config {
 
 // BroadcastURL returns the chat websocket URL for a data host, for example acme.nullify.ai.
 func BroadcastURL(dataHost, tenantID string) string {
-	apiHost := dataHost
-	if !strings.HasPrefix(apiHost, "api.") {
-		apiHost = "api." + apiHost
-	}
-	return "wss://" + apiHost + "/broadcast?tenantId=" + url.QueryEscape(tenantID)
+	base := strings.TrimPrefix(instance.BaseURL(dataHost), "https://")
+	return "wss://" + base + "/broadcast?tenantId=" + url.QueryEscape(tenantID)
 }
 
 // Event is one event from a Session.

@@ -2,11 +2,15 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // newAuthServer points the package's auth calls at h and isolates the
@@ -254,4 +258,58 @@ func refreshStored(t *testing.T, host, rt string) (string, error) {
 		t.Fatalf("SaveHostCredentials: %v", err)
 	}
 	return refreshToken(context.Background(), host, stored)
+}
+
+func TestSelfHostedDiscoveryRefreshAndOrganizationScope(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/cli/config":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"auth_host":    r.Host,
+				"api_base_url": "https://" + r.Host + "/api",
+			})
+		case "/api/auth/refresh_token":
+			if cookie, err := r.Cookie("refresh_token"); err != nil || cookie.Value != "fixture-refresh" {
+				http.Error(w, "missing refresh cookie", http.StatusUnauthorized)
+				return
+			}
+			refreshHandler(w, r)
+		case "/api/admin/installations":
+			if r.Header.Get("Authorization") != "Bearer new-id-token" {
+				http.Error(w, "missing API token", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"installations": []any{
+				map[string]any{
+					"name":            "Fixture GitLab",
+					"provider":        map[string]string{"id": "GitLab"},
+					"nullifyBaseUrl":  "https://" + r.Host + "/api",
+					"queryParameters": map[string]string{"gitlabGroupId": "42"},
+				},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	oldClient := httpClient
+	httpClient = server.Client()
+	t.Cleanup(func() { httpClient = oldClient })
+
+	base := strings.TrimPrefix(server.URL, "https://") + "/api"
+	authHost, err := DiscoverAuthHost(t.Context(), base)
+	require.NoError(t, err)
+	require.Equal(t, base, authHost)
+
+	token, err := refreshStored(t, authHost, "fixture-refresh")
+	require.NoError(t, err)
+	require.Equal(t, "new-id-token", token)
+
+	list, err := ListOrgs(t.Context(), base, authHost, token)
+	require.NoError(t, err)
+	require.Len(t, list.Orgs, 1)
+	require.Equal(t, base, list.Orgs[0].DataHost())
+	require.Equal(t, map[string]string{"gitlabGroupId": "42"}, list.Orgs[0].Query())
 }

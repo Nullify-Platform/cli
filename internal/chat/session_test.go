@@ -23,6 +23,11 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }
 
+func TestBroadcastURLUsesInstanceAPI(t *testing.T) {
+	require.Equal(t, "wss://api.acme.nullify.ai/broadcast?tenantId=GitHub-42", BroadcastURL("acme.nullify.ai", "GitHub-42"))
+	require.Equal(t, "wss://nullify.example.com:8443/nullify/api/broadcast?tenantId=GitLab-42", BroadcastURL("nullify.example.com:8443/nullify/api", "GitLab-42"))
+}
+
 const testChatID = "01JCHAT"
 
 // wsReply is what the scripted server sends after it reads one action. When reached is set, the server closes it

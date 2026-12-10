@@ -30,6 +30,13 @@ func TestCheckAuthURL(t *testing.T) {
 		{name: "lookalike domain", authURL: "https://api.acme.nullify.ai.example.com/auth", authHost: "acme.nullify.ai", wantErr: true},
 		{name: "userinfo", authURL: "https://user@api.acme.nullify.ai/auth", authHost: "acme.nullify.ai", wantErr: true},
 		{name: "not a web URL", authURL: "file:///etc/passwd", authHost: "acme.nullify.ai", wantErr: true},
+		{name: "self-hosted install under its API path", authURL: "https://nullify.example.com/api/auth/cli/start?session_id=s1", authHost: "nullify.example.com/api"},
+		{name: "self-hosted install on a port", authURL: "https://nullify.example.com:8443/api/auth/cli/start", authHost: "nullify.example.com:8443/api"},
+		{name: "self-hosted install on its api host", authURL: "https://api.nullify.example.com/auth/cli/start", authHost: "api.nullify.example.com/"},
+		{name: "self-hosted sign-in outside the API path", authURL: "https://nullify.example.com/auth/cli/start", authHost: "nullify.example.com/api", wantErr: true},
+		{name: "self-hosted install on another port", authURL: "https://nullify.example.com:9443/api/auth/cli/start", authHost: "nullify.example.com:8443/api", wantErr: true},
+		{name: "self-hosted install on another host", authURL: "https://evil.example.com/api/auth/cli/start", authHost: "nullify.example.com/api", wantErr: true},
+		{name: "self-hosted install over http", authURL: "http://nullify.example.com/api/auth/cli/start", authHost: "nullify.example.com/api", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

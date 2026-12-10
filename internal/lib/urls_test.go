@@ -39,8 +39,123 @@ func TestParseCustomerDomain(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "invalid domain with dots",
-			input:   "acme.example.com",
+			name:  "self-hosted host without a path is the API root",
+			input: "acme.example.com",
+			want:  "acme.example.com/",
+		},
+		{
+			name:  "self-hosted URL with scheme",
+			input: "https://Nullify.Example.com",
+			want:  "nullify.example.com/",
+		},
+		{
+			name:  "self-hosted API base URL",
+			input: "https://nullify.example.com/api/",
+			want:  "nullify.example.com/api",
+		},
+		{
+			name:  "self-hosted API under a proxy prefix",
+			input: "https://tools.example.com/nullify/api",
+			want:  "tools.example.com/nullify/api",
+		},
+		{
+			name:  "self-hosted API on its own host",
+			input: "api.nullify.example.com",
+			want:  "api.nullify.example.com/",
+		},
+		{
+			name:  "self-hosted API at the root of another host",
+			input: "https://nullify-api.example.com/",
+			want:  "nullify-api.example.com/",
+		},
+		{
+			name:  "self-hosted with a port",
+			input: "https://nullify.example.com:8443",
+			want:  "nullify.example.com:8443/",
+		},
+		{
+			name:  "self-hosted with the default port",
+			input: "https://nullify.example.com:443/api",
+			want:  "nullify.example.com/api",
+		},
+		{
+			name:  "self-hosted canonical form is kept",
+			input: "nullify.example.com:8443/api",
+			want:  "nullify.example.com:8443/api",
+		},
+		{
+			name:    "self-hosted over http",
+			input:   "http://nullify.example.com",
+			wantErr: true,
+		},
+		{
+			name:    "self-hosted dashboard URL is not an API base URL",
+			input:   "https://nullify.example.com/findings",
+			wantErr: true,
+		},
+		{
+			name:    "self-hosted with a query",
+			input:   "https://nullify.example.com/api?x=1",
+			wantErr: true,
+		},
+		{
+			name:    "self-hosted with a dot-dot segment",
+			input:   "https://nullify.example.com/../api",
+			wantErr: true,
+		},
+		{
+			name:    "self-hosted with an invalid port",
+			input:   "https://nullify.example.com:70000",
+			wantErr: true,
+		},
+		{
+			name:  "in-cluster host name with a port and path",
+			input: "https://nullify-internal:8443/api",
+			want:  "nullify-internal:8443/api",
+		},
+		{
+			name:  "in-cluster host name with an API path",
+			input: "https://nullify-api/api/",
+			want:  "nullify-api/api",
+		},
+		{
+			name:  "customer name with the root path",
+			input: "https://acme/",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:  "customer name with a dashboard path",
+			input: "acme/dashboard",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:  "customer name over http",
+			input: "http://acme/",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:    "customer name with the default port",
+			input:   "acme:443",
+			wantErr: true,
+		},
+		{
+			name:  "in-cluster host name with a port",
+			input: "nullify-api:8443",
+			want:  "nullify-api:8443/",
+		},
+		{
+			name:  "customer name with a scheme",
+			input: "https://acme",
+			want:  "api.acme.nullify.ai",
+		},
+		{
+			name:    "in-cluster host name over http",
+			input:   "http://nullify-api:8443",
+			wantErr: true,
+		},
+		{
+			name:    "nullify.ai instance with a port",
+			input:   "acme.nullify.ai:8443",
 			wantErr: true,
 		},
 		{
@@ -139,6 +254,16 @@ func TestSanitizeNullifyHost(t *testing.T) {
 			name:         "pasted tenant dashboard URL",
 			inputHost:    "https://app.acme.nullify.ai/findings?tab=open",
 			expectedHost: "acme.nullify.ai",
+		},
+		{
+			name:         "self-hosted install keeps its api host",
+			inputHost:    "https://api.nullify.example.com",
+			expectedHost: "api.nullify.example.com/",
+		},
+		{
+			name:         "self-hosted install keeps its API path",
+			inputHost:    "https://tools.example.com/nullify/api/",
+			expectedHost: "tools.example.com/nullify/api",
 		},
 		{
 			name:         "input host with invalid scheme delimiter",

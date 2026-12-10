@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/logger"
 )
 
@@ -24,7 +25,7 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // authBaseURL builds the API origin for the auth endpoints. It is a var so
 // tests can point the auth calls at an httptest server.
-var authBaseURL = func(host string) string { return "https://" + apiHost(host) }
+var authBaseURL = instance.BaseURL
 
 // authClient is httpClient without redirects. Session, redeem and refresh
 // carry secrets, and a 307 would replay them to wherever it points.
@@ -222,10 +223,7 @@ func checkAuthURL(raw, authHost string) error {
 	if err != nil {
 		return fmt.Errorf("the server returned an invalid sign-in URL: %w", err)
 	}
-	expectedHost := apiHost(authHost)
-	sameOrigin := strings.EqualFold(u.Host, expectedHost) ||
-		strings.EqualFold(u.Host, expectedHost+":443")
-	if u.Scheme != "https" || u.User != nil || !sameOrigin {
+	if !instance.IsAPIOrigin(authHost, u) {
 		return fmt.Errorf("the server returned a sign-in URL that is not on %s: %q", apiHost(authHost), raw)
 	}
 	return nil
@@ -690,6 +688,8 @@ func routerAuthHost(host string) bool {
 
 // DiscoverAuthHost asks host where its CLI login runs (GET /auth/cli/config).
 // A stack that predates the endpoint answers 404 and logs in on its own host.
+// A self-hosted install always logs in on its own host: it names the
+// authority of its API, and the login runs under the API path of host.
 // Any other failure, or an answer that is neither this tenant nor a known
 // router, is an error: credentials never go to a host the CLI did not expect,
 // and a failed discovery is never retried on another host.
@@ -720,14 +720,17 @@ func DiscoverAuthHost(ctx context.Context, host string) (string, error) {
 		AuthHost string `json:"auth_host"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&config); err != nil {
+		if instance.IsSelfHosted(host) {
+			return "", fmt.Errorf("%s did not answer as a Nullify API; give the address of your install's API, for example https://api.nullify.example.com: %w", instance.BaseURL(host), err)
+		}
 		return "", fmt.Errorf("decode auth config: %w", err)
 	}
 
 	authHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(config.AuthHost)), ":443")
 	switch {
-	case strings.EqualFold(authHost, own):
+	case authHost == instance.Authority(host):
 		return own, nil
-	case routerAuthHost(authHost):
+	case routerAuthHost(authHost) && !instance.IsSelfHosted(host):
 		return authHost, nil
 	default:
 		return "", fmt.Errorf("%s names %q as its login host, which is neither this tenant nor a Nullify router", own, config.AuthHost)
@@ -899,12 +902,9 @@ func cookieLifetime(c *http.Cookie) int {
 	return 0
 }
 
-// apiHost returns the API hostname, prepending "api." if not already present.
+// apiHost returns the API of host without the scheme; see instance.APIHost.
 func apiHost(host string) string {
-	if strings.HasPrefix(host, "api.") {
-		return host
-	}
-	return "api." + host
+	return instance.APIHost(host)
 }
 
 // openBrowser is OpenBrowser, a var so tests can stand in for the user.

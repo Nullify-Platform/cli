@@ -26,6 +26,7 @@ type commandOutput struct {
 
 var (
 	host      string
+	caBundle  string
 	orgFlag   string
 	verbose   bool
 	debug     bool
@@ -58,6 +59,16 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	}
 	cmd.Root().SetContext(ctx)
 	cmd.SetContext(ctx)
+
+	bundle := caBundle
+	if bundle == "" {
+		bundle = os.Getenv("NULLIFY_CA_BUNDLE")
+	}
+	if bundle != "" {
+		if err := client.TrustCABundle(bundle); err != nil {
+			return withExitCode(1, err)
+		}
+	}
 	return nil
 }
 
@@ -122,7 +133,8 @@ func resetCommandOutput(
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Your Nullify instance (e.g., acme.nullify.ai), or nullify.ai to sign in through the Nullify router")
+	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Your Nullify instance (e.g., acme.nullify.ai), nullify.ai to sign in through the Nullify router, or the https address of your self-hosted install's API (e.g., https://api.nullify.example.com)")
+	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE)")
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
@@ -183,7 +195,7 @@ func resolveHostE(ctx context.Context) (string, error) {
 	if host != "" {
 		sanitized, err := lib.SanitizeNullifyHost(host)
 		if err != nil {
-			return "", withExitCode(1, fmt.Errorf("invalid host %q, must be nullify.ai or <your-instance>.nullify.ai", host))
+			return "", withExitCode(1, fmt.Errorf("invalid host %q, %s: %w", host, hostFormats, err))
 		}
 		return sanitized, nil
 	}
@@ -193,7 +205,7 @@ func resolveHostE(ctx context.Context) (string, error) {
 	if envHost := os.Getenv("NULLIFY_HOST"); envHost != "" {
 		sanitized, err := lib.SanitizeNullifyHost(envHost)
 		if err != nil {
-			return "", withExitCode(1, fmt.Errorf("invalid NULLIFY_HOST %q, must be nullify.ai or <your-instance>.nullify.ai", envHost))
+			return "", withExitCode(1, fmt.Errorf("invalid NULLIFY_HOST %q, %s: %w", envHost, hostFormats, err))
 		}
 		return sanitized, nil
 	}
@@ -202,13 +214,16 @@ func resolveHostE(ctx context.Context) (string, error) {
 	if err == nil && cfg.Host != "" {
 		sanitized, err := lib.SanitizeNullifyHost(cfg.Host)
 		if err != nil {
-			return "", withExitCode(1, fmt.Errorf("invalid host %q in ~/.nullify/config.json, must be nullify.ai or <your-instance>.nullify.ai", cfg.Host))
+			return "", withExitCode(1, fmt.Errorf("invalid host %q in ~/.nullify/config.json, %s: %w", cfg.Host, hostFormats, err))
 		}
 		return sanitized, nil
 	}
 
 	return "", authError("%w. Run 'nullify init' to set up, or 'nullify auth login' to sign in.", errNoHost)
 }
+
+// hostFormats names the host forms --host, NULLIFY_HOST and the config accept.
+const hostFormats = "must be nullify.ai, <your-instance>.nullify.ai or the https address of your self-hosted install's API"
 
 // errNoHost reports that no --host, NULLIFY_HOST or configured host was set,
 // as opposed to one that was set and is invalid.

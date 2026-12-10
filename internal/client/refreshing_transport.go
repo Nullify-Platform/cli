@@ -7,11 +7,11 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/apierror"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/logger"
 )
 
@@ -108,14 +108,9 @@ func NewRefreshingNullifyClient(nullifyHost string, tokenProvider, refreshProvid
 		return nil, err
 	}
 
-	apiHost := nullifyHost
-	if !strings.HasPrefix(nullifyHost, "api.") {
-		apiHost = "api." + nullifyHost
-	}
-
 	return &NullifyClient{
 		Host:       nullifyHost,
-		BaseURL:    "https://" + apiHost,
+		BaseURL:    instance.BaseURL(nullifyHost),
 		Token:      "", // Token is managed by the refreshing transport; do not use this field directly.
 		HttpClient: httpClient,
 	}, nil

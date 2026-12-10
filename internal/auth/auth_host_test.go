@@ -111,6 +111,46 @@ func TestDiscoverAuthHost(t *testing.T) {
 	}
 }
 
+func TestDiscoverAuthHostOnASelfHostedInstall(t *testing.T) {
+	const selfHosted = "nullify.example.com/api"
+	tests := []struct {
+		name    string
+		handler func(w http.ResponseWriter)
+		want    string
+		wantErr string
+	}{
+		{"names its own host", func(w http.ResponseWriter) { authConfig(w, "nullify.example.com") }, selfHosted, ""},
+		{"names its own host with port 443 and case", func(w http.ResponseWriter) { authConfig(w, "Nullify.Example.com:443") }, selfHosted, ""},
+		{"install without the endpoint", func(w http.ResponseWriter) { http.NotFound(w, nil) }, selfHosted, ""},
+		{"router fails closed", func(w http.ResponseWriter) { authConfig(w, routerAPI) }, "", "neither this tenant nor a Nullify router"},
+		{"another host fails closed", func(w http.ResponseWriter) { authConfig(w, "evil.example.com") }, "", "neither this tenant nor a Nullify router"},
+		{"another port fails closed", func(w http.ResponseWriter) { authConfig(w, "nullify.example.com:8443") }, "", "neither this tenant nor a Nullify router"},
+		{"web app page names the API address to give", func(w http.ResponseWriter) { _, _ = w.Write([]byte("<!doctype html>")) }, "", "did not answer as a Nullify API; give the address of your install's API"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := newRoutedAuthServer(t, func(w http.ResponseWriter, _ *http.Request, _, _ string) {
+				tt.handler(w)
+			})
+
+			got, err := DiscoverAuthHost(context.Background(), selfHosted)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("DiscoverAuthHost: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("auth host = %q, want %q", got, tt.want)
+			}
+			if len(*calls) != 1 || (*calls)[0] != (hostCall{"nullify.example.com", "/api/auth/cli/config"}) {
+				t.Errorf("calls = %v, want exactly one config lookup under the API path", *calls)
+			}
+		})
+	}
+}
+
 // fakeRouterLogin answers the tenant's config with the router and runs the
 // session and redeem on the router. Anything else is a test failure.
 func fakeRouterLogin(t *testing.T) func(w http.ResponseWriter, r *http.Request, host, path string) {

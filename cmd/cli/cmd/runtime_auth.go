@@ -96,7 +96,7 @@ func resolveCommandHosts(ctx context.Context) (*commandAuthContext, error) {
 	if errors.Is(err, errNoHost) && usesMachineToken() {
 		// An API token never signs in, so 'nullify auth login' is the wrong
 		// advice: the token needs the instance it belongs to.
-		return nil, authError("%w: an API token needs its instance - set --host or NULLIFY_HOST to <instance>.nullify.ai", errNoHost)
+		return nil, authError("%w: an API token needs its instance - set --host or NULLIFY_HOST to <instance>.nullify.ai or the https address of your self-hosted install's API", errNoHost)
 	}
 	if err != nil {
 		return nil, err
@@ -112,7 +112,7 @@ func resolveCommandHosts(ctx context.Context) (*commandAuthContext, error) {
 func commandHostsFor(ctx context.Context, commandHost string) (*commandAuthContext, error) {
 	if router, ok := auth.RouterFor(commandHost); ok {
 		if usesMachineToken() {
-			return nil, authError("%s serves sign-in only - with --nullify-token or NULLIFY_TOKEN, set --host or NULLIFY_HOST to <instance>.nullify.ai", router.Key)
+			return nil, authError("%s serves sign-in only - with --nullify-token or NULLIFY_TOKEN, set --host or NULLIFY_HOST to <instance>.nullify.ai or the https address of your self-hosted install's API", router.Key)
 		}
 		dataHost, err := auth.DataHost(router.Key)
 		if err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -155,6 +156,11 @@ type chatSetup struct {
 func (s chatSetup) sessionConfig(chatID string) chat.Config {
 	cfg := chat.DefaultConfig()
 	cfg.URL = chat.BroadcastURL(s.auth.DataHost, s.tenant.ID)
+	if instance.IsSelfHosted(s.auth.DataHost) {
+		dashboard := strings.TrimPrefix(instance.DashboardURL(s.auth.DataHost), "https://")
+		authority, _, _ := strings.Cut(dashboard, "/")
+		cfg.Origin = "https://" + authority
+	}
 	cfg.UserAgent = "Nullify-CLI/" + logger.Version
 	cfg.Tenant = s.tenant
 	cfg.ChatID = chatID
@@ -193,12 +199,8 @@ func prepareChat(ctx context.Context) (chatSetup, error) {
 		return chatSetup{}, authError("%w", err)
 	}
 
-	apiHost := authCtx.DataHost
-	if !strings.HasPrefix(apiHost, "api.") {
-		apiHost = "api." + apiHost
-	}
 	rest := &chat.REST{
-		BaseURL:    "https://" + apiHost,
+		BaseURL:    instance.BaseURL(authCtx.DataHost),
 		HTTPClient: httpClient,
 		Query:      query,
 		UserAgent:  "Nullify-CLI/" + logger.Version,
