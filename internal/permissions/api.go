@@ -176,6 +176,16 @@ func (e *Engine) Approve(callID string, req Request, d Decision, s *Suggestion) 
 	return e.impl.approve(callID, req, d, s)
 }
 
+// AddDir adds a working folder that the file tools (read, write, edit, glob and grep) treat as part of the project,
+// for this session. Writes in it follow the same rules as writes in the project folder, and its protected files
+// (.git, .nullify, CI and tool settings) still ask. The path must be a folder that exists, and it must not be the home
+// folder, a folder that holds it, a top or system folder, a settings folder or a credential store. Shell commands
+// still treat the folder as outside the project.
+func (e *Engine) AddDir(path string) error { return e.impl.addDir(path) }
+
+// Dirs returns the folders that AddDir added.
+func (e *Engine) Dirs() []string { return e.impl.dirs() }
+
 // Mode returns the current mode.
 func (e *Engine) Mode() Mode { return e.impl.mode() }
 

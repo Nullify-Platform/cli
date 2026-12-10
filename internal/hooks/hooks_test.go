@@ -1,0 +1,172 @@
+//go:build !windows
+
+package hooks
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// writeSettings writes a settings file with one hook group. A zero timeout leaves the default.
+func writeSettings(t *testing.T, path string, event Event, matcher, command string, timeout int) {
+	t.Helper()
+	hook := map[string]any{"type": "command", "command": command}
+	if timeout > 0 {
+		hook["timeout"] = timeout
+	}
+	s := map[string]any{"hooks": map[string]any{string(event): []any{map[string]any{"matcher": matcher, "hooks": []any{hook}}}}}
+	data, err := json.Marshal(s)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+}
+
+func TestPreToolUse(t *testing.T) {
+	tests := []struct {
+		name      string
+		source    Source
+		matcher   string
+		command   string
+		timeout   int
+		tool      string
+		want      Result
+		wantRan   bool
+		wantStdin string
+	}{
+		{name: "exit 2 blocks with stderr", source: SourceUser, matcher: "Bash", tool: "shell",
+			command: `touch ran; echo "no curl to prod" >&2; exit 2`,
+			want:    Result{Block: true, Reason: "no curl to prod"}, wantRan: true},
+		{name: "JSON deny blocks", source: SourceLocal, matcher: "shell|write", tool: "write",
+			command: `touch ran; echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"generated file"}}'`,
+			want:    Result{Block: true, Reason: "generated file"}, wantRan: true},
+		{name: "JSON ask asks", source: SourceUser, matcher: "Edit", tool: "edit",
+			command: `touch ran; echo '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"check the diff"}}'`,
+			want:    Result{Ask: true, Reason: "check the diff"}, wantRan: true},
+		{name: "JSON allow does not skip approval", source: SourceUser, matcher: "*", tool: "shell",
+			command: `touch ran; echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'`, want: Result{}, wantRan: true},
+		{name: "other exit code is a notice", source: SourceUser, matcher: "", tool: "read",
+			command: `touch ran; echo broken >&2; exit 1`,
+			want:    Result{Notices: []string{"The PreToolUse hook touch ran; echo broken >&2; exit 1 failed with exit code 1: broken"}}, wantRan: true},
+		{name: "matcher that does not match", source: SourceUser, matcher: "Write", tool: "shell", command: `touch ran; exit 2`},
+		{name: "unapproved project hook does not run", source: SourceProject, matcher: "Bash", tool: "shell",
+			command: `touch ran; exit 2`,
+			want: Result{Notices: []string{"A PreToolUse hook in .nullify/settings.json did not run, because you have not approved it: " +
+				"touch ran; exit 2. Run 'nullify hooks approve' in this project to review it."}}},
+		{name: "timeout is a notice", source: SourceUser, matcher: "Bash", tool: "shell", timeout: 1,
+			command: `touch ran; sleep 5`,
+			want:    Result{Notices: []string{"The PreToolUse hook touch ran; sleep 5 timed out after 1s and was stopped"}}, wantRan: true},
+		{name: "stdin carries the call", source: SourceUser, matcher: "Bash", tool: "shell",
+			command: `cat > ran`, wantRan: true,
+			wantStdin: `{"cwd":"{root}","hook_event_name":"PreToolUse","session_id":"s1","tool_input":{"command":"ls"},"tool_name":"Bash"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			files := map[Source]string{
+				SourceUser:    filepath.Join(home, ".nullify", "settings.json"),
+				SourceProject: filepath.Join(root, ".nullify", "settings.json"),
+				SourceLocal:   filepath.Join(root, ".nullify", "settings.local.json"),
+			}
+			writeSettings(t, files[tt.source], PreToolUse, tt.matcher, tt.command, tt.timeout)
+			r, err := Load(Config{Home: home, Root: root, SessionID: "s1"})
+			require.NoError(t, err)
+
+			got := r.PreToolUse(context.Background(), tt.tool, json.RawMessage(`{"command":"ls"}`))
+
+			require.Equal(t, tt.want, got)
+			stdin, err := os.ReadFile(filepath.Join(root, "ran"))
+			require.Equal(t, tt.wantRan, err == nil)
+			require.Equal(t, replaceRoot(tt.wantStdin, root), string(stdin))
+		})
+	}
+}
+
+func replaceRoot(s, root string) string {
+	data, _ := json.Marshal(root)
+	return strings.ReplaceAll(s, `"{root}"`, string(data))
+}
+
+func TestApprovalSurvivesReload(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	writeSettings(t, filepath.Join(root, ".nullify", "settings.json"), Stop, "", "echo hi", 10)
+	r, err := Load(Config{Home: home, Root: root})
+	require.NoError(t, err)
+	require.Len(t, r.Pending(), 1)
+
+	require.NoError(t, r.Approve(r.Pending()[0]))
+	again, err := Load(Config{Home: home, Root: root})
+
+	require.NoError(t, err)
+	require.Empty(t, again.Pending())
+	res, err := again.Stop(context.Background(), "chat-1")
+	require.NoError(t, err)
+	require.Equal(t, Result{}, res)
+	info, err := os.Stat(approvalsPath(home))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	writeSettings(t, filepath.Join(root, ".nullify", "settings.json"), Stop, "", "echo changed", 10)
+	changed, err := Load(Config{Home: home, Root: root})
+	require.NoError(t, err)
+	require.Len(t, changed.Pending(), 1)
+}
+
+func TestPromptAndPostHooks(t *testing.T) {
+	tests := []struct {
+		name    string
+		event   Event
+		command string
+		run     func(r *Runner) (Result, error)
+		want    Result
+	}{
+		{name: "prompt context from stdout", event: UserPromptSubmit, run: func(r *Runner) (Result, error) { return r.UserPromptSubmit(context.Background(), "hello") },
+			command: `echo "ticket SEC-1 is open"`,
+			want:    Result{Context: "ticket SEC-1 is open"}},
+		{name: "prompt blocked", event: UserPromptSubmit, run: func(r *Runner) (Result, error) { return r.UserPromptSubmit(context.Background(), "hello") },
+			command: `echo "no secrets in prompts" >&2; exit 2`,
+			want:    Result{Block: true, Reason: "no secrets in prompts"}},
+		{name: "post output is context", event: PostToolUse, run: func(r *Runner) (Result, error) {
+			return r.PostToolUse(context.Background(), "shell", json.RawMessage(`{"command":"make lint"}`), "ok"), nil
+		},
+			command: `echo "lint: 2 warnings"`,
+			want:    Result{Context: "lint: 2 warnings"}},
+		{name: "post exit 2 is context, not a block", event: PostToolUse, run: func(r *Runner) (Result, error) {
+			return r.PostToolUse(context.Background(), "shell", json.RawMessage(`{"command":"make lint"}`), "ok"), nil
+		},
+			command: `echo "tests fail" >&2; exit 2`,
+			want:    Result{Context: "A hook reported: tests fail"}},
+		{name: "stop blocked", event: Stop, run: func(r *Runner) (Result, error) { return r.Stop(context.Background(), "chat-1") },
+			command: `echo '{"decision":"block","reason":"run the tests"}'`,
+			want:    Result{Block: true, Reason: "run the tests"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			writeSettings(t, filepath.Join(home, ".nullify", "settings.json"), tt.event, "", tt.command, 10)
+			r, err := Load(Config{Home: home, Root: root})
+			require.NoError(t, err)
+
+			got, err := tt.run(r)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestLoadRefusesInvalidHooks(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "settings.json"),
+		[]byte(`{"hooks":{"BeforeEverything":[]}}`), 0o600))
+
+	_, err := Load(Config{Home: home, Root: root})
+
+	require.ErrorIs(t, err, ErrInvalidSettings)
+}

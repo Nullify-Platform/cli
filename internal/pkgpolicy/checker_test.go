@@ -1,0 +1,166 @@
+package pkgpolicy
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// newFirewall serves the policy route. decisions maps a package name to the answer; a name that is not in it gets
+// the status code in statuses, or 404.
+func newFirewall(t *testing.T, decisions map[string]string, statuses map[string]int, calls *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		require.Equal(t, explainRoute, r.URL.Path)
+		require.Equal(t, "acme", r.URL.Query().Get("githubOwner"))
+		name := r.URL.Query().Get("name")
+		if body, ok := decisions[name+"@"+r.URL.Query().Get("version")]; ok {
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		code, ok := statuses[name]
+		if !ok {
+			code = http.StatusNotFound
+		}
+		w.WriteHeader(code)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newRegistry(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/lodash":
+			_ = json.NewEncoder(w).Encode(map[string]any{"dist-tags": map[string]string{"latest": "4.17.21"},
+				"versions": map[string]any{"4.17.20": map[string]any{}, "4.17.21": map[string]any{}}})
+		case "/pypi/requests/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"info": map[string]string{"version": "2.32.3"},
+				"releases": map[string]any{"2.31.0": []any{map[string]bool{"yanked": false}}, "2.32.3": []any{map[string]bool{"yanked": false}}}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestCheckCommand(t *testing.T) {
+	decisions := map[string]string{
+		"lodash@4.17.21":             `{"ecosystem":"npm","name":"lodash","packageVersion":"4.17.21","action":"allow","rule":"","reason":"","requestable":false}`,
+		"requests@2.31.0":            `{"ecosystem":"pypi","name":"requests","packageVersion":"2.31.0","action":"allow","requestable":false}`,
+		"evil-pkg@1.0.0":             `{"ecosystem":"npm","name":"evil-pkg","packageVersion":"1.0.0","action":"block","rule":"malware","reason":"Known malware.","requestable":false}`,
+		"fresh-pkg@2.0.0":            `{"ecosystem":"npm","name":"fresh-pkg","packageVersion":"2.0.0","action":"hide","rule":"cooldown","reason":"Published 2 days ago.","requestable":true,"openRequest":{"requestId":"r1","state":"pending","url":"https://app.acme.nullify.ai/r/r1"}}`,
+		"typo-pkg@1.0.0":             `{"ecosystem":"npm","name":"typo-pkg","packageVersion":"1.0.0","action":"block","rule":"typosquat","reason":"Looks like lodash.","requestable":true}`,
+		"strange-pkg@1.0.0":          `{"action":"maybe"}`,
+		"nullify-policy-probe@0.0.0": `{"action":"allow"}`,
+	}
+	statuses := map[string]int{"down-pkg": http.StatusBadGateway, "denied-pkg": http.StatusForbidden}
+	tests := []struct {
+		name     string
+		command  string
+		want     string
+		outcome  Outcome
+		installs bool
+	}{
+		{name: "allowed after the registry gives the latest version", command: "npm install lodash", installs: true,
+			want: "npm lodash 4.17.21 (the latest version on npm): allowed by your package policy\n", outcome: OutcomeAllowed},
+		{name: "allowed pinned pip package", command: "pip install requests==2.31.0", installs: true,
+			want: "pypi requests 2.31.0: allowed by your package policy\n", outcome: OutcomeAllowed},
+		{name: "blocked malware", command: "npm install evil-pkg@1.0.0 lodash@4.17.21", installs: true,
+			want: "npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware)\n" +
+				"  This rule does not take exception requests.\n" +
+				"npm lodash 4.17.21: allowed by your package policy\n", outcome: OutcomeBlocked},
+		{name: "held back with an open request", command: "npm install fresh-pkg@2.0.0", installs: true,
+			want: "npm fresh-pkg 2.0.0: held back by your package policy (rule cooldown: Published 2 days ago)\n" +
+				"  Your exception request is pending: https://app.acme.nullify.ai/r/r1\n", outcome: OutcomeBlocked},
+		{name: "blocked and requestable", command: "npm install typo-pkg@1.0.0", installs: true,
+			want: "npm typo-pkg 1.0.0: blocked by your package policy (rule typosquat: Looks like lodash)\n" +
+				"  An exception can be requested in the Nullify dashboard (Package firewall, exception requests).\n", outcome: OutcomeBlocked},
+		{name: "firewall unavailable asks", command: "npm install down-pkg@1.0.0", installs: true,
+			want: "npm down-pkg 1.0.0: could not check, the package policy could not be read: Nullify answered HTTP 502\n", outcome: OutcomeUnchecked},
+		{name: "firewall refuses access asks", command: "npm install denied-pkg@1.0.0", installs: true,
+			want:    "npm denied-pkg 1.0.0: could not check, the package policy could not be read: Nullify refused access (HTTP 403); check that you are signed in to the right organisation\n",
+			outcome: OutcomeUnchecked},
+		{name: "unknown action asks", command: "npm install strange-pkg@1.0.0", installs: true,
+			want: "npm strange-pkg 1.0.0: could not check, the package policy could not be read: unknown action \"maybe\"\n", outcome: OutcomeUnchecked},
+		{name: "registry cannot give a version", command: "npm install no-such-pkg", installs: true,
+			want: "npm no-such-pkg: could not check, no exact version: the public registry could not give a version: the package is not on the registry (" +
+				"{registry})\n", outcome: OutcomeUnchecked},
+		{name: "git source asks", command: "pip install git+https://example.com/x.git", installs: true,
+			want: "pypi git+https://example.com/x.git: could not check, it does not come from the public registry (a path, URL or git source)\n", outcome: OutcomeUnchecked},
+		{name: "ecosystem not covered", command: "cargo add serde@1.0.200", installs: true,
+			want: "cargo serde 1.0.200: not covered by your package policy\n", outcome: OutcomeAllowed},
+		{name: "not an install", command: "ls -la", installs: false, want: "", outcome: OutcomeAllowed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, decisions, statuses, &calls)
+			reg := newRegistry(t)
+			c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}},
+				NPMRegistry: reg.URL, PyPI: reg.URL})
+
+			rep, installs := c.CheckCommand(context.Background(), tt.command)
+
+			require.Equal(t, tt.installs, installs)
+			require.Equal(t, strings.ReplaceAll(tt.want, "{registry}", strings.TrimPrefix(reg.URL, "http://")), rep.Text())
+			require.Equal(t, tt.outcome, rep.Outcome())
+		})
+	}
+}
+
+func TestCheckNoPolicyOncePerSession(t *testing.T) {
+	var calls atomic.Int32
+	fw := newFirewall(t, nil, nil, &calls)
+	c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}}})
+
+	first, _ := c.CheckCommand(context.Background(), "npm install a@1.0.0")
+	second, _ := c.CheckCommand(context.Background(), "npm install b@1.0.0")
+
+	require.Equal(t, "No package policy for this organisation, so packages are not checked.\n"+
+		"npm a 1.0.0: not checked, no package policy for this organisation\n", first.Text())
+	require.Equal(t, "Package policy: No package policy for this organisation, so packages are not checked.", first.Summary())
+	require.Equal(t, OutcomeAllowed, first.Outcome())
+	require.Equal(t, "", second.Summary())
+	require.Equal(t, OutcomeAllowed, second.Outcome())
+	require.Equal(t, int32(1), calls.Load())
+}
+
+func TestCheckManifestDenial(t *testing.T) {
+	var calls atomic.Int32
+	fw := newFirewall(t, map[string]string{
+		"evil-pkg@1.0.0": `{"ecosystem":"npm","name":"evil-pkg","packageVersion":"1.0.0","action":"block","rule":"malware","reason":"Known malware.","requestable":false}`,
+	}, nil, &calls)
+	c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}}})
+
+	rep, ok := c.CheckManifest(context.Background(), "package.json", []byte(`{}`), []byte(`{"dependencies":{"evil-pkg":"1.0.0"}}`))
+
+	require.True(t, ok)
+	require.Equal(t, OutcomeBlocked, rep.Outcome())
+	require.Equal(t, "The organisation's package policy blocks this change, so it did not run.\n"+
+		"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). This rule does not take exception requests.\n"+
+		"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request.",
+		rep.Denial())
+}
+
+func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
+	var calls atomic.Int32
+	fw := newFirewall(t, nil, nil, &calls)
+	c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}}})
+
+	rep, _ := c.CheckCommand(context.Background(), "npm install github:evil/x")
+
+	require.Equal(t, "No package policy for this organisation, so packages are not checked.\n"+
+		"npm github:evil/x: not checked, no package policy for this organisation\n", rep.Text())
+	require.Equal(t, OutcomeAllowed, rep.Outcome())
+	require.Equal(t, int32(1), calls.Load())
+}

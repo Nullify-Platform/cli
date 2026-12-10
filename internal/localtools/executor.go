@@ -17,6 +17,15 @@ import (
 type preparedCall struct {
 	preview Preview
 	run     func(ctx context.Context, progress func(string)) Result
+	// change is the file content before and after a write or edit; nil for other calls.
+	change *fileChange
+}
+
+// fileChange is the content of a file before and after a change. before is nil for a new file.
+type fileChange struct {
+	path   string
+	before []byte
+	after  []byte
 }
 
 // tool validates one kind of call. request resolves the paths without reading any file, so the engine can deny a
@@ -30,9 +39,11 @@ type executorImpl struct {
 	engine *permissions.Engine
 	env    Env
 
-	mu     sync.Mutex // calls run one at a time
-	ledger ledger
-	turn   string
+	mu      sync.Mutex // calls run one at a time
+	ledger  ledger
+	turn    string
+	guards  Guards
+	notices []string // notices of the current call
 }
 
 func newExecutor(engine *permissions.Engine, env Env) *Executor {
@@ -78,6 +89,13 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	x.mu.Lock()
 	defer x.mu.Unlock()
 
+	x.notices = nil
+	r := x.handleCall(ctx, call, asker, progress)
+	r.Notices = append(r.Notices, x.notices...)
+	return r
+}
+
+func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, progress func(string)) Result {
 	// Checks before the call is looked at.
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
@@ -118,6 +136,9 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 		}
 		p = x.unprepared(call.Name, req, err)
 	}
+	if r, stop := x.guard(ctx, call, req, &d, p); stop {
+		return r
+	}
 
 	if d.Behavior == permissions.Ask {
 		var r Result
@@ -135,6 +156,9 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	r := p.run(ctx, progress)
 	r.Ran = !r.notStarted
 	r.notStarted = false
+	if r.Ran {
+		x.postToolUse(ctx, call, &r)
+	}
 	return r
 }
 

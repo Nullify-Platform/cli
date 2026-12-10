@@ -15,6 +15,8 @@ var (
 	ErrInvalidScope = errors.New("invalid rule scope or behavior")
 	// ErrTrustRefused is returned by Trust for a folder that cannot be trusted, such as the home folder.
 	ErrTrustRefused = errors.New("this folder cannot be trusted")
+	// ErrInvalidDir is returned by AddDir for a path that cannot be added as a working folder.
+	ErrInvalidDir = errors.New("the folder cannot be added")
 	// ErrUnresolvablePath is returned by ResolvePath for a broken or looping symbolic link.
 	ErrUnresolvablePath = errors.New("the path cannot be resolved")
 )
