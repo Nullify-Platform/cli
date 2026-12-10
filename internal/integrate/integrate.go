@@ -48,6 +48,11 @@ type Env struct {
 	LookPath func(file string) (string, error)
 	// Run runs a command and returns its combined output.
 	Run func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// MCPURL is the hosted Nullify MCP server that answered ProbeHostedMCP. Empty uses the local server,
+	// 'nullify mcp serve'.
+	MCPURL string
+	// MCPNote tells the user why the plan uses the local server. Empty adds no note.
+	MCPNote string
 }
 
 // FileChange is a file that a plan writes. Before is nil when the file does not exist.
@@ -103,6 +108,9 @@ func Build(env Env, target, scope string) (Plan, error) {
 	}
 
 	p := planner{env: env, plan: Plan{Target: target, Scope: scope}, project: projectRoot(env.Dir)}
+	if env.MCPNote != "" {
+		p.plan.Notes = append(p.plan.Notes, env.MCPNote)
+	}
 	var err error
 	switch target {
 	case "claude-code":

@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"time"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/integrate"
 	"github.com/spf13/cobra"
 )
@@ -17,11 +21,15 @@ import (
 var errNoTerminal = errors.New("nothing changed: run again in a terminal to confirm, or pass --yes")
 
 var integrateFlags struct {
-	scope   string
-	yes     bool
-	dryRun  bool
-	managed bool
-	print   bool
+	scope       string
+	yes         bool
+	dryRun      bool
+	managed     bool
+	print       bool
+	cliPath     string
+	restrictMCP bool
+	os          string
+	mcpURL      string
 }
 
 var integrateCmd = &cobra.Command{
@@ -33,6 +41,10 @@ packages and scan for secrets. Before it changes a file it shows the file and a 
 changes nothing unless you pass --yes. A second run changes nothing. It keeps every other setting in the file and
 makes a copy, <file>.nullify-bak, before the first change.
 
+When you signed in through Nullify (nullify.ai) and the hosted Nullify MCP server answers, the MCP server is the
+hosted one, which you sign in to in the browser. Otherwise it is the local server, 'nullify mcp serve', and the
+output says why.
+
   claude-code  .mcp.json (project) or 'claude mcp add --scope user' (user), and the commands to add the Nullify plugin
   codex        ~/.codex/config.toml [mcp_servers.nullify], and a marked block in AGENTS.md
   cursor       .cursor/mcp.json and .cursor/rules/nullify.mdc (project), or ~/.cursor/mcp.json (user)
@@ -40,12 +52,17 @@ makes a copy, <file>.nullify-bak, before the first change.
   windsurf     prints the entry and where to paste it; writes nothing
   jetbrains    prints the entry and where to paste it; writes nothing
 
-With --managed --print it prints the payloads that an administrator deploys with device management, and their paths
-on each platform. It never writes a system path. 'all' prints every target.`,
+With --managed --print it prints the payloads that an administrator deploys with device management for one
+operating system (--os, default this one), and their paths. It never writes a system path. 'all' prints every
+target. Every hook and MCP command uses the absolute path of the CLI: --cli-path, else the standard install path
+(/opt/nullify/bin/nullify, or C:\Program Files\Nullify\bin\nullify.exe on Windows). --mcp-url names the hosted
+MCP server; without it the payloads use the local server. --restrict-mcp adds MCP allowlists that block every other
+MCP server.`,
 	Example: `  nullify integrate claude-code
   nullify integrate codex --dry-run
   nullify integrate cursor --scope user --yes
-  nullify integrate all --managed --print`,
+  nullify integrate all --managed --print
+  nullify integrate codex --managed --print --os windows --mcp-url https://api.nullify.ai/mcp`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out := cmd.OutOrStdout()
@@ -55,18 +72,31 @@ on each platform. It never writes a system path. 'all' prints every target.`,
 			if !integrateFlags.managed || !integrateFlags.print {
 				return usageError("--managed and --print go together: nullify prints managed payloads and never writes a system path")
 			}
-			text, err := integrate.Managed(target)
+			m, err := integrate.Managed(integrate.ManagedOptions{
+				Target:      target,
+				OS:          integrateFlags.os,
+				CLIPath:     integrateFlags.cliPath,
+				RestrictMCP: integrateFlags.restrictMCP,
+				MCPURL:      integrateFlags.mcpURL,
+			})
 			if err != nil {
 				return usageError("%w", err)
 			}
-			fmt.Fprint(out, text)
+			fmt.Fprint(out, m.Render())
+			if target == "claude-code" || target == "all" {
+				integrateClaudeVersion(cmd)
+			}
 			return nil
+		}
+		if integrateFlags.cliPath != "" || integrateFlags.restrictMCP || integrateFlags.mcpURL != "" || cmd.Flags().Changed("os") {
+			return usageError("--cli-path, --restrict-mcp, --os and --mcp-url go with --managed --print")
 		}
 
 		env, err := integrateEnv()
 		if err != nil {
 			return err
 		}
+		env.MCPURL, env.MCPNote = hostedMCP(cmd.Context())
 		plan, err := integrate.Build(env, target, integrateFlags.scope)
 		switch {
 		case errors.Is(err, integrate.ErrUnknownTarget), errors.Is(err, integrate.ErrUnknownScope), errors.Is(err, integrate.ErrScopeNotSupported):
@@ -76,6 +106,9 @@ on each platform. It never writes a system path. 'all' prints every target.`,
 		}
 
 		fmt.Fprint(out, plan.Render())
+		if target == "claude-code" {
+			integrateClaudeVersion(cmd)
+		}
 		switch {
 		case plan.Empty() && len(plan.Unchanged) == 0:
 			return nil
@@ -119,7 +152,60 @@ func init() {
 	fs.BoolVar(&integrateFlags.dryRun, "dry-run", false, "Show the changes and make none")
 	fs.BoolVar(&integrateFlags.managed, "managed", false, "With --print, show the payloads for device management")
 	fs.BoolVar(&integrateFlags.print, "print", false, "With --managed, print the payloads; nothing is written")
+	fs.StringVar(&integrateFlags.cliPath, "cli-path", "", "With --managed, the absolute path of the CLI on the managed devices")
+	fs.BoolVar(&integrateFlags.restrictMCP, "restrict-mcp", false, "With --managed, add MCP allowlists that block every other MCP server")
+	fs.StringVar(&integrateFlags.os, "os", managedOS(runtime.GOOS), "With --managed, the operating system of the payloads: "+strings.Join(integrate.ManagedOSes, ", "))
+	fs.StringVar(&integrateFlags.mcpURL, "mcp-url", "", "With --managed, the https URL of the hosted Nullify MCP server")
 	rootCmd.AddCommand(integrateCmd)
+}
+
+// managedOS returns the --os value of goos.
+func managedOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return integrate.OSMacOS
+	case "windows":
+		return integrate.OSWindows
+	}
+	return integrate.OSLinux
+}
+
+// integrateClaudeVersion prints a note when Claude Code is too old for the blocking package hook, or when its
+// version could not be checked.
+func integrateClaudeVersion(cmd *cobra.Command) {
+	env, err := integrateEnv()
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify could not check the Claude Code version: %v\n", err)
+		return
+	}
+	if note := integrate.ClaudeVersionNote(cmd.Context(), env); note != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), note)
+	}
+}
+
+// hostedMCP returns the hosted MCP server of the router that the user signed in through, when it answers. Else it
+// returns no URL and the reason that the integration uses the local server.
+func hostedMCP(ctx context.Context) (mcpURL, note string) {
+	const local = " The MCP server is the local server, 'nullify mcp serve'."
+	host, err := resolveHostE(ctx)
+	if err != nil {
+		return "", "Nullify has no sign-in on this computer, so it cannot use the hosted Nullify MCP server." + local
+	}
+	authHost, err := auth.AuthHostFor(host)
+	if err != nil {
+		return "", fmt.Sprintf("Nullify could not read its sign-in details (%v)."+local, err)
+	}
+	router, ok := auth.RouterFor(authHost)
+	if !ok {
+		return "", "You did not sign in through Nullify (nullify.ai), so the hosted Nullify MCP server does not serve your instance." + local
+	}
+
+	mcpURL = integrate.HostedMCPURL(router.AuthHost)
+	client := &http.Client{Timeout: 10 * time.Second}
+	if err := integrate.ProbeHostedMCP(ctx, client, mcpURL); err != nil {
+		return "", fmt.Sprintf("Nullify checked the hosted MCP server at %s: %v."+local, mcpURL, err)
+	}
+	return mcpURL, ""
 }
 
 func integrateEnv() (integrate.Env, error) {

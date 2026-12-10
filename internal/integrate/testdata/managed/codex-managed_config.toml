@@ -1,0 +1,8 @@
+# Nullify managed defaults for Codex. Deploy as /etc/codex/managed_config.toml
+# (macOS and Linux), or base64-encode this file into the macOS managed
+# preference com.openai.codex config_toml_base64. Codex applies these
+# defaults again each time it starts.
+
+[mcp_servers.nullify]
+command = "/opt/nullify/bin/nullify"
+args = ["mcp", "serve"]

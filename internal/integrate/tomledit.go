@@ -3,6 +3,7 @@ package integrate
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -15,19 +16,29 @@ var (
 	tomlKey          = regexp.MustCompile(`^\s*([A-Za-z0-9_-]+)\s*=`)
 )
 
-// codexServerKeys are the keys of the Codex MCP server table that nullify sets, in their order.
-var codexServerKeys = []string{"command", "args"}
-
-// codexServerLines are the lines of codexServerKeys.
-var codexServerLines = map[string]string{
-	"command": `command = "nullify"`,
-	"args":    `args = ["mcp", "serve"]`,
+// codexServer is the [mcp_servers.nullify] table that nullify sets: its keys in order, the line of each key, and
+// the keys of the other transport, which nullify removes.
+type codexServer struct {
+	keys  []string
+	lines map[string]string
+	drop  []string
 }
 
-// setCodexServer returns the Codex config.toml text with the [mcp_servers.nullify] table set to run 'nullify mcp
-// serve'. Other keys of that table, other tables and comments keep their text and place. A config that defines the
+// codexServerFor returns the table of the hosted server at url, or of the local server when url is empty.
+func codexServerFor(url string) codexServer {
+	if url != "" {
+		return codexServer{keys: []string{"url"}, lines: map[string]string{"url": "url = " + tomlString(url)}, drop: []string{"command", "args", "env", "cwd"}}
+	}
+	return codexServer{
+		keys:  []string{"command", "args"},
+		lines: map[string]string{"command": `command = "nullify"`, "args": `args = ["mcp", "serve"]`},
+		drop:  []string{"url", "bearer_token_env_var", "http_headers", "env_http_headers"},
+	}
+}
+
+// setCodexServer returns the Codex config.toml text with the [mcp_servers.nullify] table set to srv. Other keys of that table, other tables and comments keep their text and place. A config that defines the
 // server in another form is refused, because a second definition would make the file invalid.
-func setCodexServer(text string) (string, error) {
+func setCodexServer(text string, srv codexServer) (string, error) {
 	lines := strings.Split(text, "\n")
 
 	start, inServers := -1, false
@@ -46,7 +57,10 @@ func setCodexServer(text string) (string, error) {
 	}
 
 	if start < 0 {
-		block := "[mcp_servers.nullify]\n" + codexServerLines["command"] + "\n" + codexServerLines["args"] + "\n"
+		block := "[mcp_servers.nullify]\n"
+		for _, key := range srv.keys {
+			block += srv.lines[key] + "\n"
+		}
 		switch {
 		case strings.TrimSpace(text) == "":
 			return block, nil
@@ -65,29 +79,32 @@ func setCodexServer(text string) (string, error) {
 		}
 	}
 
-	body := setTOMLKeys(lines[start+1 : end])
+	body := setTOMLKeys(lines[start+1:end], srv)
 	out := append(append(append([]string{}, lines[:start+1]...), body...), lines[end:]...)
 	return strings.Join(out, "\n"), nil
 }
 
-// setTOMLKeys sets codexServerKeys in the lines of one table. A key that spans several lines, such as a long
-// array, is replaced in full. Missing keys go after the header.
-func setTOMLKeys(body []string) []string {
+// setTOMLKeys sets the keys of srv in the lines of one table and removes the keys that srv drops. A key that spans
+// several lines, such as a long array, is replaced in full. Missing keys go after the header.
+func setTOMLKeys(body []string, srv codexServer) []string {
 	var out []string
 	seen := map[string]bool{}
 	for i := 0; i < len(body); i++ {
 		m := tomlKey.FindStringSubmatch(body[i])
-		line, ours := "", false
+		line, ours, drop := "", false, false
 		if m != nil {
-			line, ours = codexServerLines[m[1]]
+			line, ours = srv.lines[m[1]]
+			drop = slices.Contains(srv.drop, m[1])
 		}
-		if !ours {
+		if !ours && !drop {
 			out = append(out, body[i])
 			continue
 		}
 
-		seen[m[1]] = true
-		out = append(out, line)
+		if ours {
+			seen[m[1]] = true
+			out = append(out, line)
+		}
 		for depth := bracketDepth(body[i]); depth > 0 && i+1 < len(body); {
 			i++
 			depth += bracketDepth(body[i])
@@ -95,9 +112,9 @@ func setTOMLKeys(body []string) []string {
 	}
 
 	var missing []string
-	for _, key := range codexServerKeys {
+	for _, key := range srv.keys {
 		if !seen[key] {
-			missing = append(missing, codexServerLines[key])
+			missing = append(missing, srv.lines[key])
 		}
 	}
 	return append(missing, out...)
