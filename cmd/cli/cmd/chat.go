@@ -814,7 +814,7 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 	w.commands = append(w.commands,
 		tui.ExternalCommand{Name: "packages", Usage: "/packages <ecosystem>:<name>[@version]... | <install command>",
 			Description: "Check packages against your organisation's package policy", Run: textCommand(checker.Slash)},
-		tui.ExternalCommand{Name: "secrets", Usage: "/secrets",
+		tui.ExternalCommand{Name: "secrets",
 			Description: "Scan your uncommitted changes for secrets", Run: textCommand(scanfile.SecretsCommand(cwd))},
 	)
 	w.statusLine, w.usage = sec.StatusLine, sec.Usage
