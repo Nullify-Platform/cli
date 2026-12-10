@@ -277,3 +277,70 @@ reveals the position. Result: `{}`. A path outside the workspace folders gives `
   ignores fields it does not know.
 - A change that breaks a field or a method raises `protocolVersion`. The CLI then refuses the connection with "This
   editor extension needs a newer Nullify CLI. Run nullify update."
+
+## 7. CLI commands that the extension calls
+
+The extension also runs the CLI as a process. These commands have stable output.
+
+### 7.1 Capabilities: `nullify version -o json`
+
+```json
+{ "version": "0.34.0", "commit": "…", "built": "…", "capabilities": ["chat.ide.v1", "packages.check.json.v1", "…"] }
+```
+
+`capabilities` is a sorted list of strings. An extension checks for the string it needs and treats a missing field
+as "none". Version 1 strings:
+
+| Capability | Meaning |
+|---|---|
+| `chat.ide.v1` | `nullify chat --ide` connects to the bridge (this document, protocol version 1). |
+| `packages.check.json.v1` | `nullify packages check ... --json` prints the shape in 7.3. |
+| `packages.check.hook.claude-code`, `.codex`, `.cursor` | `nullify packages check --hook <agent>` reads that agent's hook input. |
+| `secrets.scan-file.hook.claude-code`, `.codex`, `.cursor` | `nullify secrets scan-file --hook <agent>` reads that agent's hook input. |
+| `doctor.managed`, `doctor.managed.report` | `nullify doctor --managed` and its `--report` option. |
+
+An older CLI has no `capabilities` field. For `chat.ide.v1` the extension may also check that `nullify chat --help`
+lists `--ide`.
+
+### 7.2 Chat with the bridge: `nullify chat --ide`
+
+Opens the terminal chat and connects to the bridge at start when exactly one lock file matches the working folder
+(section 1). When none or several match, the chat says why and runs without the bridge; `/ide` connects later.
+
+### 7.3 Package policy: `nullify packages check <ecosystem> <name>[@version] --json`
+
+Also accepts `<ecosystem>:<name>[@version]` and several packages. `--json` is the same as `-o json`. The CLI install
+guardrail, the agent hooks and the extension all take their verdict from this command, so verdicts match.
+
+```json
+{
+  "schemaVersion": 1,
+  "verdict": "deny",
+  "packages": [
+    {
+      "ecosystem": "npm",
+      "name": "event-stream",
+      "version": "3.3.6",
+      "verdict": "deny",
+      "action": "block",
+      "rule": "malware",
+      "reasons": ["Known malicious version."],
+      "exceptionUrl": "",
+      "requestable": false,
+      "source": "policy"
+    }
+  ],
+  "warnings": []
+}
+```
+
+| Field | Values |
+|---|---|
+| `verdict` (top level) | `deny` if any package is `deny`; else `unknown` if any is `unknown`; else `warn` if any is `warn`; else `allow`. |
+| `packages[].verdict` | `allow` (the policy allows it), `deny` (the policy blocks or hides it), `warn` (the organisation has no package policy, or the ecosystem is not covered), `unknown` (a git or URL source, Nullify could not be reached, or the version could not be resolved). |
+| `packages[].action` | The policy action: `allow`, `block`, `hide`, or empty when no policy answered. |
+| `packages[].source` | `policy`, `no-policy`, `not-covered`, `unverified` (git or URL source), `unavailable`. |
+| `exceptionUrl`, `requestable` | Where to ask for an exception, and whether one can be asked for. |
+
+Exit codes: 0 `allow` or `warn`, 1 `deny`, 3 `unknown`, 4 usage error. Managed settings can make `unknown` deny
+(`requiredGuardrails.packagePolicyUnavailable: "deny"`, see `docs/managed-settings.md`).
