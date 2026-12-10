@@ -35,6 +35,8 @@ func (v Verdict) Line() string {
 		return label + ": not checked, no package policy for this organisation"
 	case StatusUnchecked:
 		return label + ": could not check, " + chat.SafeLine(v.Problem)
+	case StatusUnverified:
+		return label + ": cannot be verified, " + chat.SafeLine(v.Problem)
 	}
 	return label + ": " + v.blockText()
 }
@@ -110,10 +112,12 @@ func (r Report) Denial() string {
 	var b strings.Builder
 	b.WriteString("The organisation's package policy blocks this change, so it did not run.")
 	for _, v := range r.Verdicts {
-		if v.Status != StatusBlocked {
-			continue
+		switch {
+		case v.Status == StatusBlocked:
+			b.WriteString("\n- " + v.Label() + ": " + v.blockText() + ". " + v.exceptionText())
+		case v.Ruling() == RulingUnknown && r.DenyUnchecked:
+			b.WriteString("\n- " + v.Line() + ". Your organisation does not allow a package that cannot be checked.")
 		}
-		b.WriteString("\n- " + v.Label() + ": " + v.blockText() + ". " + v.exceptionText())
 	}
 	b.WriteString("\nDo not try to install it another way. Use a version that the policy allows, or tell the user " +
 		"about the block and the exception request.")
@@ -131,6 +135,8 @@ func (s Status) String() string {
 		return "no_policy"
 	case StatusUnchecked:
 		return "unchecked"
+	case StatusUnverified:
+		return "unverified"
 	}
 	return "blocked"
 }

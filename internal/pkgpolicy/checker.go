@@ -40,6 +40,9 @@ type Config struct {
 	RegistryClient *http.Client
 	// NPMRegistry, PyPI and Conda are the public registries. Empty: the defaults.
 	NPMRegistry, PyPI, Conda string
+	// DenyUnchecked refuses a package that could not be checked, as the organisation's managed settings
+	// requiredGuardrails.packagePolicyUnavailable "deny" ask. False lets the user decide.
+	DenyUnchecked bool
 }
 
 // Checker checks packages against the organisation's package policy. It is safe for concurrent use.
@@ -50,6 +53,8 @@ type Checker struct {
 	npmURL    string
 	pypiURL   string
 	condaURL  string
+	// denyUnchecked refuses a package that could not be checked.
+	denyUnchecked bool
 
 	// noPolicy is set after the policy route says that the organisation has no package firewall.
 	noPolicy atomic.Bool
@@ -62,6 +67,7 @@ func NewChecker(cfg Config) *Checker {
 	c := &Checker{
 		explainer: cfg.Explainer, userAgent: cfg.UserAgent,
 		registry: cfg.RegistryClient, npmURL: cfg.NPMRegistry, pypiURL: cfg.PyPI, condaURL: cfg.Conda,
+		denyUnchecked: cfg.DenyUnchecked,
 	}
 	if c.registry == nil {
 		c.registry = &http.Client{Timeout: 10 * time.Second}
@@ -94,6 +100,8 @@ const (
 	StatusNoPolicy
 	// StatusUnchecked: the package could not be checked.
 	StatusUnchecked
+	// StatusUnverified: the package comes from a git host, a URL or an archive, which the policy cannot verify.
+	StatusUnverified
 	// StatusBlocked: the policy blocks or hides the version.
 	StatusBlocked
 )
@@ -131,20 +139,23 @@ type Report struct {
 	Verdicts []Verdict
 	// NoPolicyNote is set on the first report of the Checker for an organisation with no package policy.
 	NoPolicyNote bool
+	// DenyUnchecked is set when the organisation refuses a package that could not be checked.
+	DenyUnchecked bool
 }
 
-// Outcome returns the strictest result of the report.
+// Outcome returns what the chat does with the report. It follows Ruling: deny blocks, unknown asks the user, and
+// warn and allow run. An unknown ruling blocks when DenyUnchecked is set.
 func (r Report) Outcome() Outcome {
-	out := OutcomeAllowed
-	for _, v := range r.Verdicts {
-		switch v.Status {
-		case StatusBlocked:
+	switch r.Ruling() {
+	case RulingDeny:
+		return OutcomeBlocked
+	case RulingUnknown:
+		if r.DenyUnchecked {
 			return OutcomeBlocked
-		case StatusUnchecked:
-			out = OutcomeUnchecked
 		}
+		return OutcomeUnchecked
 	}
-	return out
+	return OutcomeAllowed
 }
 
 // CheckCommand checks the packages that a shell command installs. ok is false when the command installs no named
@@ -180,7 +191,7 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 
-	var rep Report
+	rep := Report{DenyUnchecked: c.denyUnchecked}
 	if len(pkgs) > maxPackages {
 		rep.Verdicts = append(rep.Verdicts, Verdict{Package: Package{Name: fmt.Sprintf("%d more packages", len(pkgs)-maxPackages)},
 			Status: StatusUnchecked, Problem: fmt.Sprintf("a check reads at most %d packages", maxPackages)})
@@ -211,6 +222,9 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 	v := Verdict{Package: p}
 	switch {
+	case p.Problem == problemNotRegistry:
+		v.Status, v.Problem = StatusUnverified, p.Problem
+		return v
 	case p.Problem != "":
 		v.Status, v.Problem = StatusUnchecked, p.Problem
 		return v
@@ -293,7 +307,7 @@ func (c *Checker) Slash(ctx context.Context, args string) (string, error) {
 func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 	unchecked, asked := false, false
 	for _, v := range verdicts {
-		unchecked = unchecked || v.Status == StatusUnchecked
+		unchecked = unchecked || v.Status == StatusUnchecked || v.Status == StatusUnverified
 		asked = asked || v.Status == StatusAllowed || v.Status == StatusBlocked || v.Status == StatusNoPolicy
 	}
 	if !unchecked {
@@ -308,7 +322,7 @@ func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 		return
 	}
 	for i, v := range verdicts {
-		if v.Status == StatusUnchecked && (v.Package.Ecosystem == "" || v.Package.Ecosystem.Covered()) {
+		if (v.Status == StatusUnchecked || v.Status == StatusUnverified) && (v.Package.Ecosystem == "" || v.Package.Ecosystem.Covered()) {
 			verdicts[i].Status, verdicts[i].Problem = StatusNoPolicy, ""
 		}
 	}
@@ -327,4 +341,15 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 		return d, nil
 	}
 	return Decision{}, fmt.Errorf("%w: unknown action %q", ErrFirewall, d.Action)
+}
+
+// Probe asks the policy route about a package that does not exist, to learn whether the package firewall answers.
+// It returns nil when the route answers, also for an organisation with no package policy, and an error that wraps
+// ErrFirewall otherwise.
+func (c *Checker) Probe(ctx context.Context) error {
+	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")
+	if errors.Is(err, ErrNoPolicy) {
+		return nil
+	}
+	return err
 }

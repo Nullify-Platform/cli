@@ -81,6 +81,7 @@ const (
 	SourceProject               // <root>/.nullify/settings.json (deny and ask only in v1)
 	SourceLocal                 // ~/.nullify/projects/<key>/settings.json
 	SourceSession               // this session only
+	SourceManaged               // the organisation's managed settings; always checked first
 )
 
 // Scope is where an approved suggestion stores its rule.
@@ -147,6 +148,24 @@ type Options struct {
 	Home string
 	GOOS string
 	Mode Mode
+	// Managed are the permission settings of the organisation's managed settings.
+	Managed Managed
+}
+
+// Managed are the permission settings of the organisation's managed settings. The zero value has no effect.
+type Managed struct {
+	// File is the managed settings file of the rules.
+	File             string
+	Allow, Ask, Deny []string
+	// DefaultMode is the mode at start. The --permission-mode flag must agree with it.
+	DefaultMode Mode
+	// RulesOnly ignores the rules of the user, project and local settings, and an approval never stores a rule.
+	RulesOnly bool
+	// NoBypass turns off acceptEdits, the mode that skips approval.
+	NoBypass bool
+	// Locked returns the error for a change to a managed key, such as "permissions.disableBypassPermissionsMode".
+	// Nil uses a short error that names the key.
+	Locked func(key string) error
 }
 
 // TrustStatus is the trust state of a folder.
@@ -189,8 +208,16 @@ func (e *Engine) Dirs() []string { return e.impl.dirs() }
 // Mode returns the current mode.
 func (e *Engine) Mode() Mode { return e.impl.mode() }
 
-// SetMode changes the mode.
+// NextMode returns the mode that shift+tab selects after the current mode. It skips acceptEdits when the managed
+// settings turn it off.
+func (e *Engine) NextMode() Mode { return e.impl.nextMode() }
+
+// SetMode changes the mode. It ignores acceptEdits when the managed settings turn it off.
 func (e *Engine) SetMode(m Mode) { e.impl.setMode(m) }
+
+// Notices returns messages for the user from the load of the settings, such as a mode in a settings file that the
+// organisation does not allow.
+func (e *Engine) Notices() []string { return append([]string(nil), e.impl.notices...) }
 
 // BeginTurn resets per-turn state, such as the search for symbolic links. The suspension of an allow rule after an
 // auto-approved edit stays until the user approves a command that the rule matches.

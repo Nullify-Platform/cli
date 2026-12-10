@@ -55,6 +55,8 @@ type ToolRunner interface {
 // ModeEngine is the permission engine state that the TUI shows and changes. *permissions.Engine implements it.
 type ModeEngine interface {
 	Mode() permissions.Mode
+	// NextMode returns the mode that shift+tab selects. It skips the modes that the organisation turned off.
+	NextMode() permissions.Mode
 	SetMode(m permissions.Mode)
 	Rules() []permissions.RuleEntry
 }
@@ -113,8 +115,14 @@ type Options struct {
 
 	// StateDir is the folder of the user's Nullify files, normally ~/.nullify. The chat keeps the prompt history,
 	// the TUI preferences and the user's custom commands there. Empty keeps the history in memory only and reads
-	// no preferences or user commands.
+	// no preferences or user commands, and the chat says so at start.
 	StateDir string
+	// Notices are problems found while the chat was set up, such as hooks that could not be read. The chat prints
+	// them at start.
+	Notices []string
+	// Info are messages for the user from the setup of the chat that are not problems, such as git hooks that were
+	// installed. The chat prints them at start.
+	Info []string
 	// Commands are the security slash commands.
 	Commands []ExternalCommand
 	// Hooks runs the user's UserPromptSubmit and Stop hooks. Nil runs no hooks.

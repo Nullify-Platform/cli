@@ -457,6 +457,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) start() (tea.Model, tea.Cmd) {
 	m.welcomed = true
 	cmds := []tea.Cmd{m.println(m.welcome())}
+	for _, info := range m.opts.Info {
+		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.width)))
+	}
 	for _, notice := range m.prefs.notices {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: notice}, m.width)))
 	}
@@ -671,17 +674,17 @@ func (m model) memoryRoot() string {
 func (m model) startTurn(display string, message chat.Message, readOnly bool, extra []chat.LocalToolDeclaration) (model, tea.Cmd) {
 	declared := []string{}
 	var runner ToolRunner
+	for _, d := range m.opts.Local.Declarations {
+		if (m.localOn && !readOnly) || localtools.ReadOnlyTool(d.Name) {
+			message.LocalTools = append(message.LocalTools, d)
+		}
+	}
 	if m.localOn {
-		for _, d := range m.opts.Local.Declarations {
-			if !readOnly || localtools.ReadOnlyTool(d.Name) {
-				message.LocalTools = append(message.LocalTools, d)
-			}
-		}
 		message.LocalTools = append(message.LocalTools, extra...)
-		for _, d := range message.LocalTools {
-			declared = append(declared, d.Name)
-		}
 		runner = m.opts.Local.Runner
+	}
+	for _, d := range message.LocalTools {
+		declared = append(declared, d.Name)
 	}
 	message.LocalRepository = m.opts.LocalRepository
 	message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
@@ -776,6 +779,14 @@ func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (mode
 		return m, tea.Batch(run, m.startTicking())
 	}
 
+	if !m.localOn {
+		result := localtools.OffResult(m.offText())
+		return m, func() tea.Msg {
+			cancel()
+			return localDoneMsg{call: call, result: result}
+		}
+	}
+
 	runner, rt := m.opts.Local.Runner, m.rt
 	ask := &asker{rt: rt, now: m.now}
 	run := rt.track(func() tea.Msg {
@@ -809,7 +820,8 @@ func (m model) localDone(msg localDoneMsg) (tea.Model, tea.Cmd) {
 		Detail:  callDetail(msg.call, preview, msg.result),
 	})
 	nm, startCmd := next.(model).startNextCall()
-	return nm, tea.Batch(cmd, startCmd)
+	notices := nm.hookNotices(msg.result.Notices)
+	return nm, tea.Sequence(append(notices, tea.Batch(cmd, startCmd))...)
 }
 
 // runUserCommand runs a command that the user typed after "!". Esc, ctrl+c and exit stop it.

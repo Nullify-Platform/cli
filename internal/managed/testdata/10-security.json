@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "deny": ["Read(./.env)", "Read(~/.aws/**)"],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "allowManagedPermissionRulesOnly": true,
+  "requiredGuardrails": { "packagePolicyUnavailable": "deny", "gitHooks": ["pre-commit", "pre-push"] },
+  "requiredIntegrations": ["codex"],
+  "futureKey": true
+}

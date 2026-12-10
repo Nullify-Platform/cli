@@ -53,8 +53,9 @@ type (
 		err  error
 	}
 	rewoundMsg struct {
-		paths []string
-		err   error
+		checkpoint Checkpoint
+		paths      []string
+		err        error
 	}
 	btwMsg struct {
 		question string
@@ -391,17 +392,32 @@ func (m model) confirmRewind(c Checkpoint) (model, tea.Cmd) {
 	for _, path := range c.Paths {
 		lines = append(lines, "  "+chat.SafeLine(homeRelative(path)))
 	}
-	store, id := m.opts.Checkpoints, c.ID
-	restore := m.rt.track(func() tea.Msg {
+	return m.openInfo(newConfirm("Restore "+chat.SafeLine(c.Label)+"?", lines, "Yes, restore the files", "No",
+		m.restoreCheckpoint(c, false))), nil
+}
+
+// restoreCheckpoint restores the files of c. Without force, files that changed after Nullify wrote them stop the
+// restore, and the user is asked whether to replace them.
+func (m model) restoreCheckpoint(c Checkpoint, force bool) tea.Cmd {
+	store := m.opts.Checkpoints
+	return m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		paths, err := store.Restore(ctx, id)
-		return rewoundMsg{paths: paths, err: err}
+		paths, err := store.Restore(ctx, c.ID, force)
+		return rewoundMsg{checkpoint: c, paths: paths, err: err}
 	})
-	return m.openInfo(newConfirm("Restore "+chat.SafeLine(c.Label)+"?", lines, "Yes, restore the files", "No", restore)), nil
 }
 
 func (m model) rewound(msg rewoundMsg) (tea.Model, tea.Cmd) {
+	var conflict *RestoreConflictError
+	if errors.As(msg.err, &conflict) {
+		lines := []string{"These files changed after Nullify wrote them. Restoring replaces your changes to them:"}
+		for _, path := range conflict.Paths {
+			lines = append(lines, "  "+chat.SafeLine(homeRelative(path)))
+		}
+		return m.openInfo(newConfirm("Replace your changes?", lines, "Yes, replace them and restore the files", "No",
+			m.restoreCheckpoint(msg.checkpoint, true))), nil
+	}
 	if msg.err != nil {
 		return m, m.notice(transcript.NoticeError, "The files were not restored: "+chat.SafeLine(msg.err.Error()))
 	}

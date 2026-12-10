@@ -1,8 +1,15 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nullify-platform/cli/internal/managed"
 
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/stretchr/testify/require"
@@ -37,7 +44,7 @@ func TestHookAfter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var in claudeHookInput
+			var in hookInput
 			require.NoError(t, json.Unmarshal([]byte(tt.in), &in))
 
 			got := hookAfter(in, before)
@@ -64,6 +71,106 @@ func TestPackagesExit(t *testing.T) {
 			err := packagesExit(pkgpolicy.Report{Verdicts: []pkgpolicy.Verdict{{Status: tt.status}}})
 
 			require.Equal(t, tt.want, ExitCodeForError(err))
+		})
+	}
+}
+
+func TestPackagesHook(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("NULLIFY_TOKEN", "")
+	t.Setenv("NULLIFY_HOST", "")
+	denyUnavailable := &managed.Settings{Files: []string{"/etc/nullify/managed-settings.json"},
+		RequiredGuardrails: managed.Guardrails{PackagePolicyUnavailable: managed.UnavailableDeny}}
+	bash := func(command string) string {
+		data, _ := json.Marshal(map[string]any{"cwd": "/work", "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
+		return string(data)
+	}
+	powerShell := func(command string) string {
+		data, _ := json.Marshal(map[string]any{"cwd": "/work", "tool_name": "PowerShell", "tool_input": map[string]string{"command": command}})
+		return string(data)
+	}
+	cursor := func(command string) string {
+		data, _ := json.Marshal(map[string]any{"hook_event_name": "beforeShellExecution", "cwd": "/work", "command": command, "sandbox": false})
+		return string(data)
+	}
+	const unchecked = "npm left-pad 1.3.0: could not check, the package policy could not be read: sign in to Nullify to check packages."
+	const unverified = "npm github:evil/x: cannot be verified, it does not come from the public registry (a git host, URL or archive)."
+
+	tests := []struct {
+		name     string
+		kind     string
+		settings *managed.Settings
+		input    string
+		wantOut  string
+		wantErr  string
+		wantExit int
+	}{
+		{name: "claude code: a command that installs nothing", kind: hookClaudeCode, input: bash("ls -la && go test ./..."), wantExit: ExitSuccess},
+		{name: "claude code: a PowerShell command that installs nothing", kind: hookClaudeCode, input: powerShell("Get-ChildItem | Select-Object Name"), wantExit: ExitSuccess},
+		{name: "claude code: a tool that runs no command", kind: hookClaudeCode, input: `{"tool_name":"Glob","tool_input":{"pattern":"**"}}`, wantExit: ExitSuccess},
+		{name: "claude code: a hook call that is not JSON warns and runs", kind: hookClaudeCode, input: "npm install left-pad",
+			wantOut: `{"systemMessage":"Nullify did not check packages: the hook call is not valid JSON: invalid character 'p' in literal null (expecting 'u')"}`, wantExit: ExitSuccess},
+		{name: "claude code: an empty hook call warns and runs", kind: hookClaudeCode, input: "",
+			wantOut: `{"systemMessage":"Nullify did not check packages: the hook call is not valid JSON: unexpected end of JSON input"}`, wantExit: ExitSuccess},
+		{name: "claude code: an install that cannot be checked warns and runs", kind: hookClaudeCode, input: bash("npm install left-pad@1.3.0"),
+			wantOut: `{"systemMessage":"Package policy: ` + unchecked + ` Nullify let the command run."}`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "claude code: a PowerShell install that cannot be checked warns and runs", kind: hookClaudeCode, input: powerShell("& npm.cmd i left-pad@1.3.0; Write-Host done"),
+			wantOut: `{"systemMessage":"Package policy: ` + unchecked + ` Nullify let the command run."}`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "claude code: the managed deny setting refuses an install that cannot be checked", kind: hookClaudeCode, settings: denyUnavailable,
+			input: bash("npm install left-pad@1.3.0"), wantErr: "Your organisation does not allow a package that cannot be checked.", wantExit: hookBlockExit},
+		{name: "claude code: a git source asks", kind: hookClaudeCode, input: bash("npm install github:evil/x"),
+			wantOut: `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"Package policy: ` + unverified + `"}}`, wantExit: ExitSuccess},
+		{name: "codex: a command that installs nothing", kind: hookCodex, input: bash("git status"), wantExit: ExitSuccess},
+		{name: "codex: a git source warns, because Codex cannot ask", kind: hookCodex, input: bash("npm install github:evil/x"),
+			wantOut: `{"systemMessage":"Package policy: ` + unverified + ` Codex cannot ask you here, so Nullify let the command run; check the package before you use it."}`, wantExit: ExitSuccess},
+		{name: "codex: the managed deny setting refuses an install that cannot be checked", kind: hookCodex, settings: denyUnavailable,
+			input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"deny"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "cursor: a command that installs nothing is allowed", kind: hookCursor, input: cursor("ls"), wantOut: `{"permission":"allow"}`, wantExit: ExitSuccess},
+		{name: "cursor: a hook call that is not JSON is allowed with a warning", kind: hookCursor, input: "{",
+			wantOut: `{"agent_message":"Nullify did not check packages: the hook call is not valid JSON: unexpected end of JSON input","permission":"allow","user_message":"Nullify did not check packages: the hook call is not valid JSON: unexpected end of JSON input"}`, wantExit: ExitSuccess},
+		{name: "cursor: a git source asks", kind: hookCursor, input: cursor("pip install git+https://github.com/acme/tool.git"),
+			wantOut: `"permission":"ask"`, wantExit: ExitSuccess},
+		{name: "cursor: the managed deny setting refuses an install that cannot be checked", kind: hookCursor, settings: denyUnavailable,
+			input: cursor("npm install left-pad@1.3.0"), wantOut: `"permission":"deny"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "an unknown agent warns and runs", kind: "windsurf", input: bash("npm install left-pad@1.3.0"),
+			wantOut: `{"systemMessage":"Nullify did not check packages: --hook \"windsurf\" is not claude-code, codex or cursor."}`, wantExit: ExitSuccess},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			previous := managedSettings
+			managedSettings = tt.settings
+			t.Cleanup(func() { managedSettings = previous })
+			var out, errOut bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetIn(strings.NewReader(tt.input))
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+
+			err := runPackagesHook(context.Background(), cmd, tt.kind)
+
+			require.Equal(t, tt.wantExit, ExitCodeForError(err))
+			require.Contains(t, out.String(), tt.wantOut)
+			require.Equal(t, tt.wantOut == "", out.Len() == 0)
+			require.Contains(t, errOut.String(), tt.wantErr)
+		})
+	}
+}
+
+func TestPackageSpecs(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "ecosystem then names", args: []string{"npm", "lodash@4.17.21", "left-pad"}, want: []string{"npm:lodash@4.17.21", "npm:left-pad"}},
+		{name: "an ecosystem alias", args: []string{"pip", "requests==2.31.0"}, want: []string{"pip:requests==2.31.0"}},
+		{name: "specs stay as they are", args: []string{"npm:lodash", "pypi:requests"}, want: []string{"npm:lodash", "pypi:requests"}},
+		{name: "a first word that is not an ecosystem stays", args: []string{"lodash", "left-pad"}, want: []string{"lodash", "left-pad"}},
+		{name: "one word stays", args: []string{"npm"}, want: []string{"npm"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, packageSpecs(tt.args))
 		})
 	}
 }

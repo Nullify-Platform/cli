@@ -3,9 +3,14 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -14,6 +19,8 @@ import (
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/managed"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/seccmd"
 	"github.com/spf13/cobra"
 )
@@ -24,9 +31,15 @@ var doctorCmd = &cobra.Command{
 	Long: `Check that the CLI can work: the sign-in and when the token expires, the API host and its latency, the
 features of the server, whether MCP clients can start nullify mcp serve, and whether Nullify monitors the
 repository of the git remote. Each failed check says what to do. The command exits 1 when a check fails.`,
-	Example: "  nullify doctor\n  nullify doctor -o json",
+	Example: "  nullify doctor\n  nullify doctor -o json\n  nullify doctor --managed\n  nullify doctor --managed --report",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if doctorReport && !doctorManaged {
+			return usageError("--report needs --managed")
+		}
+		if doctorManaged {
+			return runDoctorManaged(cmd)
+		}
 		checks := seccmd.Doctor(cmd.Context(), doctorDeps(cmd.Context()))
 
 		data, err := json.Marshal(checks)
@@ -50,8 +63,216 @@ repository of the git remote. Each failed check says what to do. The command exi
 	},
 }
 
+// doctorManaged selects the compliance report of the managed settings, and doctorReport also sends it to Nullify.
+var doctorManaged, doctorReport bool
+
 func init() {
+	doctorCmd.Flags().BoolVar(&doctorManaged, "managed", false, "Check that this device complies with your organisation's "+
+		"managed settings. Exits 0 when it complies, 1 on drift, 2 when the managed settings are missing or not valid")
+	doctorCmd.Flags().BoolVar(&doctorReport, "report", false, "With --managed, send the compliance report of this device to "+
+		"your organisation in Nullify, as you. It is sent when it changed or once a day. Exits 3 when it cannot be sent and "+
+		"the device complies")
 	rootCmd.AddCommand(doctorCmd)
+}
+
+// runDoctorManaged prints the compliance report of the managed settings. It exits 0 when the device complies, 1 on
+// drift and 2 when the managed settings are missing or do not parse.
+func runDoctorManaged(cmd *cobra.Command) error {
+	ctx := cmd.Context()
+	settings, loadErr := loadManagedSettings(ctx)
+	home, _ := os.UserHomeDir()
+	cwd, _ := os.Getwd()
+
+	cfg := managed.AuditConfig{
+		Settings:     settings,
+		LoadErr:      loadErr,
+		Version:      versionCheck(settings, logger.Version),
+		Env:          os.Getenv,
+		Packages:     managed.DefaultPackagePaths(runtime.GOOS, home, cwd, os.Getenv),
+		Integrations: managed.DefaultIntegrationPaths(runtime.GOOS, home, os.Getenv),
+		GatewayHost:  gatewayHost,
+		LookPath:     exec.LookPath,
+		GitHooks:     gitHookStates,
+	}
+	report := managed.Audit(ctx, cfg)
+
+	data, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	if err := printView(cmd, data, func() (string, error) { return managedReportText(report), nil }); err != nil {
+		return err
+	}
+
+	var sendErr error
+	if doctorReport {
+		sendErr = sendDeviceReport(ctx, cmd, report, settings, cfg, apiDeviceReporter{})
+	}
+	switch {
+	case !report.Present:
+		return withExitCode(2, errors.New("the managed settings are missing or not valid"))
+	case !report.Compliant():
+		return withExitCode(1, errors.New("this device does not comply with the managed settings"))
+	case sendErr != nil:
+		return withExitCode(ExitNetworkError, sendErr)
+	}
+	return nil
+}
+
+// sendDeviceReport sends the compliance report of this device with reporter, when it changed or once a day, and says
+// on stderr what happened.
+func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Report, settings *managed.Settings,
+	cfg managed.AuditConfig, reporter managed.DeviceReporter) error {
+	stateDir := chatStateDir()
+	if stateDir == "" {
+		err := errors.New("the device report cannot be sent: your home folder is unknown")
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return err
+	}
+	deviceID, err := managed.LoadDeviceID(filepath.Join(stateDir, "device-id"))
+	if err != nil {
+		err = fmt.Errorf("the device report cannot be sent: %w", err)
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return err
+	}
+	home, _ := os.UserHomeDir()
+	hostname, _ := os.Hostname()
+	firewall, fwErr := managed.ReadFirewallDevice(managed.FirewallDevicePaths(runtime.GOOS, home, os.Getenv))
+	if fwErr != nil {
+		report.Checks = append(report.Checks, managed.Check{Name: "Device helper link", Status: managed.StatusUnknown, Detail: fwErr.Error()})
+	}
+
+	device := managed.BuildDeviceReport(managed.ReportInput{
+		Report: report, Settings: settings, CLIVersion: logger.Version, Hostname: hostname, GOOS: runtime.GOOS,
+		DeviceID: deviceID, Firewall: firewall, Installed: integrationInstalled(home),
+		Integrations: managed.AuditIntegrations(ctx, cfg),
+	})
+	res, sent, err := managed.SendDeviceReport(ctx, reporter, device, filepath.Join(stateDir, "device-report.json"), time.Now())
+	switch {
+	case err != nil:
+		err = fmt.Errorf("the device report was not sent: %w", err)
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return err
+	case !sent:
+		fmt.Fprintln(cmd.ErrOrStderr(), "The device report was not sent: nothing changed since the last report, less than a day ago.")
+	default:
+		fmt.Fprintf(cmd.ErrOrStderr(), "Sent the device report. Nullify says this device is %s.\n", res.ComplianceState)
+	}
+	return nil
+}
+
+// integrationInstalled reports whether the tool of an integration is on this device: its program is on PATH, or its
+// folder is in the home folder home.
+func integrationInstalled(home string) func(target string) bool {
+	signs := map[string]struct {
+		program string
+		dirs    []string
+	}{
+		"claude-code": {program: "claude", dirs: []string{".claude"}},
+		"codex":       {program: "codex", dirs: []string{".codex"}},
+		"cursor":      {program: "cursor", dirs: []string{".cursor", "/Applications/Cursor.app"}},
+		"vscode":      {program: "code", dirs: []string{".vscode", "/Applications/Visual Studio Code.app"}},
+	}
+	return func(target string) bool {
+		sign := signs[target]
+		if _, err := exec.LookPath(sign.program); err == nil {
+			return true
+		}
+		for _, dir := range sign.dirs {
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(home, dir)
+			}
+			if _, err := os.Stat(dir); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// deviceReportSupported is false until the API client has the route of the device report.
+const deviceReportSupported = false
+
+// errDeviceReportRoute is returned until the API client has the route of the device report.
+var errDeviceReportRoute = errors.New("this version of the CLI cannot send it yet, because its API client has no route for device reports")
+
+// apiDeviceReporter sends device reports with POST /pkgfirewall/devices/checks.
+type apiDeviceReporter struct{}
+
+// ReportDevice implements managed.DeviceReporter.
+func (apiDeviceReporter) ReportDevice(context.Context, managed.DeviceReport) (managed.DeviceReportResult, error) {
+	return managed.DeviceReportResult{}, errDeviceReportRoute
+}
+
+// versionCheck compares the version of the CLI with the minimumVersion of settings.
+func versionCheck(settings *managed.Settings, version string) managed.Check {
+	check := managed.Check{Name: "CLI version", Status: managed.StatusOK}
+	if !settings.Present() || settings.MinimumVersion == "" {
+		check.Detail = "This is version " + version + ". The managed settings set no minimum version."
+		return check
+	}
+	if err := checkMinimumVersion(settings, version); err != nil {
+		check.Status, check.Detail = managed.StatusDrift, chat.Sentence(err.Error())
+		return check
+	}
+	check.Detail = fmt.Sprintf("This is version %s, and your organisation requires %s or later.", version, settings.MinimumVersion)
+	return check
+}
+
+// gatewayHost reads the host of the organisation's package firewall gateway from GET /pkgfirewall/policy. That route
+// needs the permission config:read, so for most members it is refused and the gateway cannot be confirmed.
+func gatewayHost(ctx context.Context) (string, error) {
+	authCtx, err := resolveCommandAuth(ctx)
+	if err != nil {
+		return "", fmt.Errorf("sign in to read the gateway of your organisation: %w", err)
+	}
+	c, err := orgAPIClient(ctx, authCtx, authCtx.QueryParams)
+	if err != nil {
+		return "", err
+	}
+	out, err := c.ListPkgfirewallPolicy(ctx, api.ListPkgfirewallPolicyInput{})
+	if err != nil {
+		return "", fmt.Errorf("the firewall settings of your organisation could not be read: %w", err)
+	}
+	if out.GatewayHost == nil || *out.GatewayHost == "" {
+		return "", errors.New("your organisation has no package firewall gateway")
+	}
+	return *out.GatewayHost, nil
+}
+
+// gitHookStates returns the state of each named Nullify git hook in the repository of the working folder.
+func gitHookStates(ctx context.Context, names []string) (map[string]string, bool, error) {
+	dir, err := gitHooksDir(ctx)
+	if err != nil {
+		return nil, false, nil
+	}
+	states := map[string]string{}
+	for _, h := range []gitHook{preCommitHook, prePushHook} {
+		if slices.Contains(names, h.name) {
+			states[h.name] = hookStatus(filepath.Join(dir, h.name), h)
+		}
+	}
+	return states, true, nil
+}
+
+// managedReportText returns the compliance report for a person to read.
+func managedReportText(r managed.Report) string {
+	var b strings.Builder
+	for _, c := range r.Checks {
+		fmt.Fprintf(&b, "%-8s %-24s %s\n", strings.ToUpper(string(c.Status)), c.Name, chat.SafeLine(c.Detail))
+		for _, item := range c.Items {
+			fmt.Fprintf(&b, "%34s- %s\n", "", chat.SafeLine(item))
+		}
+	}
+	switch {
+	case !r.Present:
+		b.WriteString("\nResult: the managed settings are missing or not valid.")
+	case r.Compliant():
+		b.WriteString("\nResult: this device complies with your organisation's managed settings.")
+	default:
+		b.WriteString("\nResult: this device does not comply with your organisation's managed settings.")
+	}
+	return b.String()
 }
 
 // doctorDeps builds the dependencies of the checks. A sign-in that fails makes the checks that need it fail with
@@ -60,6 +281,7 @@ func doctorDeps(ctx context.Context) seccmd.DoctorDeps {
 	deps := seccmd.DoctorDeps{
 		Repo:     lib.DetectRepoFullNameFromGit,
 		LookPath: exec.LookPath,
+		Hooks:    func(context.Context) error { _, err := loadProjectHooks(); return err },
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		deps.Home = home
@@ -70,6 +292,7 @@ func doctorDeps(ctx context.Context) seccmd.DoctorDeps {
 		deps.Token = func(context.Context) (string, error) { return "", err }
 		deps.Capabilities = func(context.Context) (chat.General, error) { return chat.General{}, err }
 		deps.Client = func(context.Context) (*api.Client, error) { return nil, err }
+		deps.PackageFirewall = func(context.Context) error { return err }
 		if hosts, hostErr := resolveCommandHosts(ctx); hostErr == nil {
 			deps.BaseURL = instance.BaseURL(hosts.DataHost)
 		}
@@ -77,6 +300,11 @@ func doctorDeps(ctx context.Context) seccmd.DoctorDeps {
 	}
 
 	deps.BaseURL = instance.BaseURL(authCtx.DataHost)
+	c, clientErr := orgAPIClient(ctx, authCtx, authCtx.QueryParams)
+	deps.PackageFirewall = pkgpolicy.NewChecker(pkgpolicy.Config{
+		Explainer: pkgpolicy.APIExplainer{Client: func(context.Context) (*api.Client, error) { return c, clientErr }},
+		UserAgent: "Nullify-CLI/" + logger.Version,
+	}).Probe
 	getToken, refreshToken := mcpTokenProviders(authCtx.AuthHost)
 	deps.Token = getToken
 	deps.Client = func(context.Context) (*api.Client, error) { return authCtx.APIClient(), nil }

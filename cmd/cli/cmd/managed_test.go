@@ -1,0 +1,162 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/managed"
+	"github.com/nullify-platform/cli/internal/permissions"
+)
+
+func TestCheckMinimumVersion(t *testing.T) {
+	settings := &managed.Settings{MinimumVersion: "0.34.0", Files: []string{"/etc/nullify/managed-settings.json"}}
+	tests := []struct {
+		name     string
+		settings *managed.Settings
+		version  string
+		wantErr  error
+	}{
+		{name: "the same version runs", settings: settings, version: "0.34.0"},
+		{name: "a newer version runs", settings: settings, version: "v0.35.1"},
+		{name: "an older version is refused", settings: settings, version: "0.33.9", wantErr: errBelowMinimumVersion},
+		{name: "a pre-release of the minimum is refused", settings: settings, version: "0.34.0-rc.1", wantErr: errBelowMinimumVersion},
+		{name: "a build without a release version is refused", settings: settings, version: "dev", wantErr: errBelowMinimumVersion},
+		{name: "no minimum version runs", settings: &managed.Settings{Files: []string{"/etc/nullify/managed-settings.json"}}, version: "dev"},
+		{name: "a minimum that is not a version is not valid",
+			settings: &managed.Settings{MinimumVersion: "soon", Files: []string{"/etc/nullify/managed-settings.json"}},
+			version:  "0.34.0", wantErr: managed.ErrInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorIs(t, checkMinimumVersion(tt.settings, tt.version), tt.wantErr)
+		})
+	}
+}
+
+func TestManagedExempt(t *testing.T) {
+	root := &cobra.Command{Use: "nullify"}
+	commands := map[string]*cobra.Command{}
+	for _, name := range []string{"version", "update", "doctor", "findings", "org", "help"} {
+		c := &cobra.Command{Use: name}
+		root.AddCommand(c)
+		commands[name] = c
+	}
+	use := &cobra.Command{Use: "use"}
+	commands["org"].AddCommand(use)
+
+	tests := []struct {
+		name string
+		cmd  *cobra.Command
+		want bool
+	}{
+		{name: "version", cmd: commands["version"], want: true},
+		{name: "update", cmd: commands["update"], want: true},
+		{name: "doctor", cmd: commands["doctor"], want: true},
+		{name: "help", cmd: commands["help"], want: true},
+		{name: "findings", cmd: commands["findings"], want: false},
+		{name: "org use", cmd: use, want: false},
+		{name: "the chat (root)", cmd: root, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, managedExempt(tt.cmd))
+		})
+	}
+}
+
+func TestInstallManagedGitHooks(t *testing.T) {
+	settings := &managed.Settings{Files: []string{"/etc/nullify/managed-settings.json"},
+		RequiredGuardrails: managed.Guardrails{GitHooks: []string{"pre-commit", "pre-push"}}}
+	tests := []struct {
+		name      string
+		existing  map[string]string
+		wantAdded int
+		wantErrs  int
+		wantStart map[string]string
+		wantKept  map[string]string
+	}{
+		{name: "missing hooks are created", wantAdded: 2,
+			wantStart: map[string]string{"pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>", "pre-push": "#!/bin/sh\n# >>> nullify pre-push >>>"}},
+		{name: "a foreign shell hook is chained, not replaced", existing: map[string]string{"pre-commit": "#!/bin/sh\necho team hook\n"},
+			wantAdded: 2, wantStart: map[string]string{"pre-commit": "#!/bin/sh\n# >>> nullify pre-commit >>>"},
+			wantKept: map[string]string{"pre-commit": "echo team hook"}},
+		{name: "a hook that is not a shell script is reported", existing: map[string]string{"pre-push": "#!/usr/bin/env python3\nprint(1)\n"},
+			wantAdded: 1, wantErrs: 1, wantStart: map[string]string{"pre-push": "#!/usr/bin/env python3\nprint(1)\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, exec.Command("git", "init", "-q", dir).Run())
+			t.Chdir(dir)
+			for name, content := range tt.existing {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "hooks", name), []byte(content), 0o755))
+			}
+
+			added, errs := installManagedGitHooks(context.Background(), settings)
+
+			require.Len(t, added, tt.wantAdded)
+			require.Len(t, errs, tt.wantErrs)
+			for name, start := range tt.wantStart {
+				data, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", name))
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(string(data), start), string(data))
+			}
+			for name, kept := range tt.wantKept {
+				data, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", name))
+				require.NoError(t, err)
+				require.Contains(t, string(data), kept)
+			}
+		})
+	}
+}
+
+func TestPrintTurnsAlwaysDeclareLocalTools(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, "secret.txt"), []byte("do not read"), 0o600))
+	require.NoError(t, permissions.Trust(home, cwd))
+	tests := []struct {
+		name         string
+		token        string
+		general      chat.General
+		wantDeclared []string
+		wantOutcome  string
+		wantOutput   string
+	}{
+		{name: "local tools on declares every tool", general: chat.General{LocalTools: true},
+			wantDeclared: []string{"read", "write", "edit", "glob", "grep", "shell"}, wantOutcome: "ok", wantOutput: "do not read"},
+		{name: "an API token declares the read-only tools and refuses the call", token: "nul_token", general: chat.General{LocalTools: true},
+			wantDeclared: []string{"read", "glob", "grep"}, wantOutcome: "denied",
+			wantOutput: "Local tools are off on the user's computer, so nothing ran: an API token is in use, so only chat is available. Do not call local tools in this chat; answer without them."},
+		{name: "a server without local tools declares the read-only tools and refuses the call", general: chat.General{},
+			wantDeclared: []string{"read", "glob", "grep"}, wantOutcome: "denied",
+			wantOutput: "Local tools are off on the user's computer, so nothing ran: this Nullify server does not support local tools in the CLI chat yet, so Nullify cannot read or change files here. Do not call local tools in this chat; answer without them."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("NULLIFY_TOKEN", tt.token)
+			local := prepareLocalTools(context.Background(), tt.general, cwd, permissions.ModeDefault, false)
+			message := printMessage(tt.general, local, chat.Repo{}, cwd, "read secret.txt", "")
+			var declared []string
+			for _, d := range message.LocalTools {
+				declared = append(declared, d.Name)
+			}
+
+			out := local.printHandler(func(string) {})(context.Background(), chat.LocalToolCallFrame{CallID: "c1", ToolName: "read",
+				Input: json.RawMessage(`{"file_path":"` + filepath.Join(cwd, "secret.txt") + `"}`)})
+
+			require.ElementsMatch(t, tt.wantDeclared, declared)
+			require.Equal(t, tt.wantOutcome, out.Outcome)
+			require.Contains(t, out.Output, tt.wantOutput)
+		})
+	}
+}

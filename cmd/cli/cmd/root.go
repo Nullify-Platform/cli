@@ -60,6 +60,10 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	cmd.Root().SetContext(ctx)
 	cmd.SetContext(ctx)
 
+	if err := applyManagedSettings(ctx, cmd); err != nil {
+		return err
+	}
+
 	bundle := caBundle
 	if bundle == "" {
 		bundle = os.Getenv("NULLIFY_CA_BUNDLE")

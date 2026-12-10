@@ -53,7 +53,7 @@ func update(m tea.Model, msgs ...tea.Msg) (tea.Model, string) {
 			case nil:
 			case sessionEventMsg, tickMsg, sendDoneMsg:
 			case promptHookMsg, stopHookMsg, externalDoneMsg, textDoneMsg, diffMsg, rewoundMsg, btwMsg, doctorMsg,
-				historySavedMsg, postureMsg, customStatusMsg, userCommandMsg:
+				historySavedMsg, postureMsg, customStatusMsg, userCommandMsg, localDoneMsg:
 				msgs = append(msgs, out)
 			default:
 				printed = append(printed, fmt.Sprint(out))
@@ -214,10 +214,11 @@ func TestStopHookRunsWhenTheReplyEnds(t *testing.T) {
 	}
 }
 
-// stubCheckpoints is a checkpoint store with two checkpoints.
+// stubCheckpoints is a checkpoint store with two checkpoints. conflict is the error of a restore without force.
 type stubCheckpoints struct {
 	restored []string
 	err      error
+	conflict error
 }
 
 func (s *stubCheckpoints) List() []Checkpoint {
@@ -227,8 +228,11 @@ func (s *stubCheckpoints) List() []Checkpoint {
 	}
 }
 
-func (s *stubCheckpoints) Restore(_ context.Context, id string) ([]string, error) {
-	s.restored = append(s.restored, id)
+func (s *stubCheckpoints) Restore(_ context.Context, id string, force bool) ([]string, error) {
+	s.restored = append(s.restored, fmt.Sprintf("%s force=%t", id, force))
+	if s.conflict != nil && !force {
+		return nil, s.conflict
+	}
 	return []string{"/work/payments/db.go"}, s.err
 }
 
@@ -240,19 +244,28 @@ func TestRewind(t *testing.T) {
 		name         string
 		keys         []tea.Msg
 		err          error
+		conflict     error
 		wantRestored []string
 		wantPrinted  string
 	}{
 		{name: "the chosen checkpoint is restored after yes", keys: []tea.Msg{down, enter, tea.KeyPressMsg{Code: '1', Text: "1"}},
-			wantRestored: []string{"cp1"}, wantPrinted: "Restored:"},
+			wantRestored: []string{"cp1 force=false"}, wantPrinted: "Restored:"},
 		{name: "no restores nothing", keys: []tea.Msg{enter, tea.KeyPressMsg{Code: '2', Text: "2"}}},
 		{name: "esc restores nothing", keys: []tea.Msg{enter, tea.KeyPressMsg{Code: tea.KeyEscape}}},
 		{name: "a failed restore says so", keys: []tea.Msg{enter, tea.KeyPressMsg{Code: 'y', Text: "y"}}, err: errors.New("db.go changed on disk"),
-			wantRestored: []string{"cp2"}, wantPrinted: "The files were not restored: db.go changed on disk"},
+			wantRestored: []string{"cp2 force=false"}, wantPrinted: "The files were not restored: db.go changed on disk"},
+		{name: "a file changed on disk asks to replace it, and yes restores with force",
+			keys:         []tea.Msg{enter, tea.KeyPressMsg{Code: 'y', Text: "y"}, tea.KeyPressMsg{Code: 'y', Text: "y"}},
+			conflict:     &RestoreConflictError{Paths: []string{"/work/payments/api/users.go"}},
+			wantRestored: []string{"cp2 force=false", "cp2 force=true"}, wantPrinted: "Restored:"},
+		{name: "a file changed on disk and no keeps it",
+			keys:         []tea.Msg{enter, tea.KeyPressMsg{Code: 'y', Text: "y"}, tea.KeyPressMsg{Code: 'n', Text: "n"}},
+			conflict:     &RestoreConflictError{Paths: []string{"/work/payments/api/users.go"}},
+			wantRestored: []string{"cp2 force=false"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &stubCheckpoints{err: tt.err}
+			store := &stubCheckpoints{err: tt.err, conflict: tt.conflict}
 			opts := chatOnly(t)
 			opts.Checkpoints = store
 			m, c := newTestModel(t, opts)

@@ -7,6 +7,8 @@ var (
 	ErrInvalidRule = errors.New("invalid permission rule")
 	// ErrInvalidSettings is returned for a settings file that cannot be used. The error names the file.
 	ErrInvalidSettings = errors.New("invalid settings file")
+	// ErrManaged is returned for a change that the organisation's managed settings do not allow.
+	ErrManaged = errors.New("your organisation manages this setting")
 	// ErrDenied is returned by Approve for a request that the engine denies.
 	ErrDenied = errors.New("the request is denied")
 	// ErrUnknownSuggestion is returned by Approve for a suggestion that the engine did not offer for the request.

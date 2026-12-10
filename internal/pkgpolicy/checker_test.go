@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/api"
 )
 
 // newFirewall serves the policy route. decisions maps a package name to the answer; a name that is not in it gets
@@ -18,7 +20,7 @@ func newFirewall(t *testing.T, decisions map[string]string, statuses map[string]
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		require.Equal(t, explainRoute, r.URL.Path)
+		require.Equal(t, "/pkgfirewall/exception-requests/explain", r.URL.Path)
 		require.Equal(t, "acme", r.URL.Query().Get("githubOwner"))
 		name := r.URL.Query().Get("name")
 		if body, ok := decisions[name+"@"+r.URL.Query().Get("version")]; ok {
@@ -33,6 +35,15 @@ func newFirewall(t *testing.T, decisions map[string]string, statuses map[string]
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// explainerFor returns an explainer that reads the policy from fw as organisation acme.
+func explainerFor(fw *httptest.Server) APIExplainer {
+	return APIExplainer{Client: func(context.Context) (*api.Client, error) {
+		c := api.NewClient("acme.nullify.ai", "token", map[string]string{"githubOwner": "acme"}, api.WithHTTPClient(fw.Client()))
+		c.BaseURL = fw.URL
+		return c, nil
+	}}
 }
 
 func newRegistry(t *testing.T) *httptest.Server {
@@ -96,7 +107,7 @@ func TestCheckCommand(t *testing.T) {
 			want: "npm no-such-pkg: could not check, no exact version: the public registry could not give a version: the package is not on the registry (" +
 				"{registry})\n", outcome: OutcomeUnchecked},
 		{name: "git source asks", command: "pip install git+https://example.com/x.git", installs: true,
-			want: "pypi git+https://example.com/x.git: could not check, it does not come from the public registry (a path, URL or git source)\n", outcome: OutcomeUnchecked},
+			want: "pypi git+https://example.com/x.git: cannot be verified, it does not come from the public registry (a git host, URL or archive)\n", outcome: OutcomeUnchecked},
 		{name: "ecosystem not covered", command: "cargo add serde@1.0.200", installs: true,
 			want: "cargo serde 1.0.200: not covered by your package policy\n", outcome: OutcomeAllowed},
 		{name: "not an install", command: "ls -la", installs: false, want: "", outcome: OutcomeAllowed},
@@ -106,7 +117,7 @@ func TestCheckCommand(t *testing.T) {
 			var calls atomic.Int32
 			fw := newFirewall(t, decisions, statuses, &calls)
 			reg := newRegistry(t)
-			c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}},
+			c := NewChecker(Config{Explainer: explainerFor(fw),
 				NPMRegistry: reg.URL, PyPI: reg.URL})
 
 			rep, installs := c.CheckCommand(context.Background(), tt.command)
@@ -121,7 +132,7 @@ func TestCheckCommand(t *testing.T) {
 func TestCheckNoPolicyOncePerSession(t *testing.T) {
 	var calls atomic.Int32
 	fw := newFirewall(t, nil, nil, &calls)
-	c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}}})
+	c := NewChecker(Config{Explainer: explainerFor(fw)})
 
 	first, _ := c.CheckCommand(context.Background(), "npm install a@1.0.0")
 	second, _ := c.CheckCommand(context.Background(), "npm install b@1.0.0")
@@ -140,7 +151,7 @@ func TestCheckManifestDenial(t *testing.T) {
 	fw := newFirewall(t, map[string]string{
 		"evil-pkg@1.0.0": `{"ecosystem":"npm","name":"evil-pkg","packageVersion":"1.0.0","action":"block","rule":"malware","reason":"Known malware.","requestable":false}`,
 	}, nil, &calls)
-	c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}}})
+	c := NewChecker(Config{Explainer: explainerFor(fw)})
 
 	rep, ok := c.CheckManifest(context.Background(), "package.json", []byte(`{}`), []byte(`{"dependencies":{"evil-pkg":"1.0.0"}}`))
 
@@ -155,7 +166,7 @@ func TestCheckManifestDenial(t *testing.T) {
 func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
 	var calls atomic.Int32
 	fw := newFirewall(t, nil, nil, &calls)
-	c := NewChecker(Config{Explainer: HTTPExplainer{Client: fw.Client(), BaseURL: fw.URL, Query: map[string]string{"githubOwner": "acme"}}})
+	c := NewChecker(Config{Explainer: explainerFor(fw)})
 
 	rep, _ := c.CheckCommand(context.Background(), "npm install github:evil/x")
 

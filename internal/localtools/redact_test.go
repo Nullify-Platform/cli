@@ -52,7 +52,7 @@ func TestRedactOutput(t *testing.T) {
 			input:   `{"file_path":"config/app.yml","offset":3}`,
 			content: keyFile,
 			want: "     3\t[secret withheld: pem-private-key]\n     4\t[secret withheld: pem-private-key]\n" +
-				"     5\t[secret withheld: pem-private-key]\n     6\tport: 443\n",
+				"     5\t[secret withheld: pem-private-key]\n     6\tport: 443\n[Showing lines 3-6 of 6. This is the end of the file.]\n",
 		},
 		{
 			name:    "a grep for the lines of a private key body withholds them",
@@ -66,7 +66,7 @@ func TestRedactOutput(t *testing.T) {
 			tool:    "read",
 			input:   `{"file_path":"config/app.yml","offset":2}`,
 			content: deepSeekFile,
-			want:    "     2\t[secret withheld: deepseek-api-key]\n     3\tport: 443\n",
+			want:    "     2\t[secret withheld: deepseek-api-key]\n     3\tport: 443\n[Showing lines 2-3 of 3. This is the end of the file.]\n",
 		},
 		{
 			name:    "a grep for the line of a DeepSeek key withholds it",
@@ -80,7 +80,7 @@ func TestRedactOutput(t *testing.T) {
 			tool:    "read",
 			input:   `{"file_path":"config/app.yml","offset":2}`,
 			content: "deepseek:\n  " + strings.Repeat("k", 34) + ": sk-" + "9f3k2m8q1z7x4c6v0b5n3j8h2g7d1s4a\n",
-			want:    "     2\t[secret withheld: deepseek-api-key]\n",
+			want:    "     2\t[secret withheld: deepseek-api-key]\n[Showing lines 2-2 of 2. This is the end of the file.]\n",
 		},
 		{
 			name:    "a read of code that names the END line of a key shows every line",
@@ -95,7 +95,7 @@ func TestRedactOutput(t *testing.T) {
 			tool:    "read",
 			input:   `{"file_path":"config/app.yml","offset":2}`,
 			content: jsonKeyFile,
-			want:    "     2\tport: 443\n",
+			want:    "     2\tport: 443\n[Showing lines 2-2 of 2. This is the end of the file.]\n",
 		},
 	}
 	for _, tt := range tests {

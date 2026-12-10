@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/checkpoint"
 	"github.com/nullify-platform/cli/internal/hooks"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -21,7 +22,7 @@ import (
 // newPolicy serves the package policy route: evil-pkg is blocked, lodash 4.17.21 is allowed, down-pkg gets HTTP 502
 // and every other package gets 404, as for an organisation with no package firewall. It also puts a fake npm first on
 // PATH, so a command that the guard lets through installs nothing.
-func newPolicy(t *testing.T) *pkgpolicy.Checker {
+func newPolicy(t *testing.T, denyUnchecked bool) *pkgpolicy.Checker {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("name") + "@" + r.URL.Query().Get("version") {
@@ -39,7 +40,12 @@ func newPolicy(t *testing.T) *pkgpolicy.Checker {
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\necho fake npm \"$@\"\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return pkgpolicy.NewChecker(pkgpolicy.Config{Explainer: pkgpolicy.HTTPExplainer{Client: srv.Client(), BaseURL: srv.URL}})
+	explainer := pkgpolicy.APIExplainer{Client: func(context.Context) (*api.Client, error) {
+		c := api.NewClient("acme.nullify.ai", "token", nil, api.WithHTTPClient(srv.Client()))
+		c.BaseURL = srv.URL
+		return c, nil
+	}}
+	return pkgpolicy.NewChecker(pkgpolicy.Config{Explainer: explainer, DenyUnchecked: denyUnchecked})
 }
 
 const evilDenial = "The organisation's package policy blocks this change, so it did not run.\n" +
@@ -53,6 +59,7 @@ func TestPackagePolicyGuard(t *testing.T) {
 		tool        string
 		input       string
 		answer      Answer
+		deny        bool
 		want        Result
 		wantReasons []string
 		wantFiles   map[string]string
@@ -67,6 +74,14 @@ func TestPackagePolicyGuard(t *testing.T) {
 			want: deniedResult("The user declined this action.", "Declined"),
 			wantReasons: []string{"Package policy: npm down-pkg 1.0.0: could not check, the package policy could not be read: " +
 				"Nullify answered HTTP 502."}},
+		{name: "unreachable policy is refused when the organisation denies unchecked packages",
+			fixture: fixture{user: map[string][]string{"allow": {"Bash(npm install *)"}}}, deny: true,
+			tool: "shell", input: `{"command":"npm install down-pkg@1.0.0"}`,
+			want: deniedResult("The organisation's package policy blocks this change, so it did not run.\n"+
+				"- npm down-pkg 1.0.0: could not check, the package policy could not be read: Nullify answered HTTP 502. "+
+				"Your organisation does not allow a package that cannot be checked.\n"+
+				"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request.",
+				"Blocked by your package policy")},
 		{name: "manifest write that adds a blocked dependency is refused",
 			fixture: fixture{mode: permissions.ModeAcceptEdits},
 			tool:    "write", input: `{"file_path":"package.json","content":"{\"dependencies\":{\"evil-pkg\":\"1.0.0\"}}"}`,
@@ -90,7 +105,7 @@ func TestPackagePolicyGuard(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			x, env := newTestExecutor(t, tt.fixture)
-			x.SetGuards(Guards{Packages: newPolicy(t)})
+			x.SetGuards(Guards{Packages: newPolicy(t, tt.deny)})
 			asker := &scriptedAsker{answer: tt.answer}
 
 			got := x.Handle(context.Background(), Call{ID: "c1", Name: tt.tool, Input: json.RawMessage(tt.input)}, asker, nil)

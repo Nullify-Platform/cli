@@ -63,6 +63,10 @@ func (m model) loadState() model {
 	var custom []customcmd.Command
 	var errs []error
 	dirs := []customcmd.Dir{{Path: filepath.Join(m.memoryRoot(), ".nullify", "commands"), Scope: customcmd.ScopeProject}}
+	if m.opts.StateDir == "" {
+		m.prefs.notices = append(m.prefs.notices, "Your home folder is unknown, so the prompt history is kept for this "+
+			"session only, and your preferences and personal commands are not read.")
+	}
 	if m.opts.StateDir != "" {
 		m.historyStore = history.New(filepath.Join(m.opts.StateDir, "history"))
 		prompts, err := m.historyStore.Load(m.memoryRoot())
@@ -92,6 +96,9 @@ func (m model) loadState() model {
 	}
 	for _, err := range errs {
 		m.prefs.notices = append(m.prefs.notices, chat.Sentence(chat.SafeLine(err.Error())))
+	}
+	for _, notice := range m.opts.Notices {
+		m.prefs.notices = append(m.prefs.notices, chat.Sentence(chat.SafeLine(notice)))
 	}
 	return m.applyTheme(m.prefs.Theme)
 }
@@ -137,20 +144,31 @@ func (m model) sendPrompt(display, text string) (model, tea.Cmd) {
 // prompt, but the failure shows.
 func (m model) promptHookDone(msg promptHookMsg) (tea.Model, tea.Cmd) {
 	m.hookPending = false
+	notices := m.hookNotices(msg.result.Notices)
 	switch {
 	case msg.err != nil:
 		notice := m.notice(transcript.NoticeError, "The UserPromptSubmit hook failed, so Nullify got the prompt without it: "+chat.SafeLine(msg.err.Error()))
 		next, cmd := m.deliver(msg.display, msg.text, "")
-		return next, tea.Sequence(notice, cmd)
+		return next, tea.Sequence(append(notices, notice, cmd)...)
 	case msg.result.Block:
 		if m.input.Value() == "" {
 			m.input.SetValue(msg.text)
 		}
 		notice := m.notice(transcript.NoticeError, "A UserPromptSubmit hook blocked this prompt: "+reasonText(msg.result.Reason))
 		next, cmd := m.sendNextQueued()
-		return next, tea.Sequence(notice, cmd)
+		return next, tea.Sequence(append(notices, notice, cmd)...)
 	}
-	return m.deliver(msg.display, msg.text, msg.result.Context)
+	next, cmd := m.deliver(msg.display, msg.text, msg.result.Context)
+	return next, tea.Sequence(append(notices, cmd)...)
+}
+
+// hookNotices prints the notices of hooks and local tools, such as a hook that failed.
+func (m model) hookNotices(notices []string) []tea.Cmd {
+	var cmds []tea.Cmd
+	for _, n := range notices {
+		cmds = append(cmds, m.notice(transcript.NoticeError, chat.Sentence(chat.SafeLine(n))))
+	}
+	return cmds
 }
 
 func reasonText(reason string) string {
@@ -184,13 +202,14 @@ func (m model) turnEnded(turn *transcript.Turn) (model, tea.Cmd) {
 }
 
 func (m model) stopHookDone(msg stopHookMsg) (tea.Model, tea.Cmd) {
+	cmds := m.hookNotices(msg.result.Notices)
 	switch {
 	case msg.err != nil:
-		return m, m.notice(transcript.NoticeError, "The Stop hook failed: "+chat.SafeLine(msg.err.Error()))
+		cmds = append(cmds, m.notice(transcript.NoticeError, "The Stop hook failed: "+chat.SafeLine(msg.err.Error())))
 	case msg.result.Block:
-		return m, m.notice(transcript.NoticeError, "A Stop hook says: "+reasonText(msg.result.Reason))
+		cmds = append(cmds, m.notice(transcript.NoticeError, "A Stop hook says: "+reasonText(msg.result.Reason)))
 	}
-	return m, nil
+	return m, tea.Sequence(cmds...)
 }
 
 // sendNextQueued sends the oldest queued prompt.

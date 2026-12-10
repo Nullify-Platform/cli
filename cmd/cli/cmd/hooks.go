@@ -11,10 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/hooks"
+	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/spf13/cobra"
 )
@@ -137,6 +139,11 @@ var hooksUninstallCmd = &cobra.Command{
 		hooks := []gitHook{preCommitHook, prePushHook}
 		if hooksFlags.preCommit || hooksFlags.prePush {
 			hooks = selectedHooks()
+		}
+		for _, h := range hooks {
+			if managedSettings.Present() && slices.Contains(managedSettings.RequiredGuardrails.GitHooks, h.name) {
+				return usageError("%w", managedSettings.Locked("requiredGuardrails.gitHooks"))
+			}
 		}
 		for _, h := range hooks {
 			path := filepath.Join(dir, h.name)
@@ -423,7 +430,52 @@ func loadProjectHooks() (*hooks.Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return hooks.Load(hooks.Config{Home: home, Root: st.Root})
+	return hooks.Load(managedHooksConfig(hooks.Config{Home: home, Root: st.Root}, managedSettings))
+}
+
+// managedHooksConfig adds the managed hooks of settings to cfg.
+func managedHooksConfig(cfg hooks.Config, settings *managed.Settings) hooks.Config {
+	if !settings.Present() {
+		return cfg
+	}
+	cfg.Managed = settings.HooksJSON()
+	cfg.ManagedFile = settings.Origin("hooks")
+	cfg.ManagedOnly = settings.AllowManagedHooksOnly
+	return cfg
+}
+
+// installManagedGitHooks adds the git hooks that the managed settings require to the repository of the working
+// folder, when they are missing or out of date. An existing shell hook is kept and runs after the Nullify block. It
+// returns a line for each hook that it added, and an error for each hook that it could not add. Outside a git
+// repository it does nothing.
+func installManagedGitHooks(ctx context.Context, settings *managed.Settings) (added []string, errs []error) {
+	if !settings.Present() || len(settings.RequiredGuardrails.GitHooks) == 0 {
+		return nil, nil
+	}
+	dir, err := gitHooksDir(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	for _, h := range []gitHook{preCommitHook, prePushHook} {
+		if !slices.Contains(settings.RequiredGuardrails.GitHooks, h.name) {
+			continue
+		}
+		plan, err := planInstall(dir, h)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("your organisation requires the Nullify %s git hook, and it could not be added: %w", h.name, err))
+			continue
+		}
+		if plan.content == "" {
+			continue
+		}
+		if err := writeHook(plan.path, plan.content); err != nil {
+			errs = append(errs, fmt.Errorf("your organisation requires the Nullify %s git hook, and %s could not be written: %w", h.name, plan.path, err))
+			continue
+		}
+		added = append(added, fmt.Sprintf("Your organisation requires the Nullify %s git hook, so Nullify added it to %s (%s).",
+			h.name, plan.path, plan.action))
+	}
+	return added, errs
 }
 
 func printProjectHooks(cmd *cobra.Command) error {

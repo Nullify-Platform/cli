@@ -195,6 +195,8 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 	case more:
 		fmt.Fprintf(&out, "[Showing lines %d-%d of %d. Call local_read with offset=%d to continue.]\n",
 			offset, last, total, last+1)
+	case offset > 1:
+		fmt.Fprintf(&out, "[Showing lines %d-%d of %d. This is the end of the file.]\n", offset, last, total)
 	}
 	return out.String(), "Read " + plural(last-offset+1, "line", "lines"), nil
 }

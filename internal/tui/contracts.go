@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -44,16 +46,29 @@ type HookResult struct {
 	Block   bool
 	Reason  string
 	Context string
+	// Notices are messages for the user, such as a hook that failed or a project hook that is not approved.
+	Notices []string
 }
 
 // CheckpointStore holds the checkpoints of the files that the agent changed in this session.
 type CheckpointStore interface {
 	// List returns the checkpoints, the newest first.
 	List() []Checkpoint
-	// Restore restores the files to their state before checkpoint id and returns the restored paths.
-	Restore(ctx context.Context, id string) ([]string, error)
+	// Restore restores the files to their state before checkpoint id and returns the restored paths. Without force,
+	// it returns a *RestoreConflictError when a file changed after the agent wrote it, and changes nothing.
+	Restore(ctx context.Context, id string, force bool) ([]string, error)
 	// Changed returns the files that the agent changed in this session.
 	Changed() []string
+}
+
+// RestoreConflictError is returned by CheckpointStore.Restore without force when files changed after the agent wrote
+// them. Paths are those files.
+type RestoreConflictError struct {
+	Paths []string
+}
+
+func (e *RestoreConflictError) Error() string {
+	return fmt.Sprintf("these files changed after Nullify wrote them: %s", strings.Join(e.Paths, ", "))
 }
 
 // Checkpoint is the state of some files before a change.

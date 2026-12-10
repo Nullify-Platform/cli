@@ -520,6 +520,7 @@ func sourceName(s permissions.Source) string {
 		permissions.SourceProject: "project .nullify/settings.json",
 		permissions.SourceLocal:   "your settings for this folder",
 		permissions.SourceSession: "this session",
+		permissions.SourceManaged: "your organisation's managed settings",
 	}[s]
 }
 

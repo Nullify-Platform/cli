@@ -184,3 +184,25 @@ func (x *Executor) RunUserCommand(ctx context.Context, command string) Result {
 	r.Output = sendableOutput(r.Output)
 	return r
 }
+
+// ReadOnlyDefinitions returns the definitions of the read-only tools: read, glob and grep. A turn declares them when
+// local tools are off, so that the server treats the turn as a turn with local tools; every call then gets OffResult.
+func ReadOnlyDefinitions(env Env) []Definition {
+	var out []Definition
+	for _, d := range definitions(env) {
+		if ReadOnlyTool(d.Name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// OffResult is the result of a call while local tools are off. Nothing runs and no file is read. reason says why the
+// tools are off.
+func OffResult(reason string) Result {
+	return Result{
+		Output:  "Local tools are off on the user's computer, so nothing ran: " + reason + ". Do not call local tools in this chat; answer without them.",
+		Outcome: OutcomeDenied,
+		Summary: "Not run: local tools are off",
+	}
+}

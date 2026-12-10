@@ -308,7 +308,7 @@ func (m model) cycleMode() (tea.Model, tea.Cmd) {
 		m.setHint("Modes need local tools, which are off: " + m.offText())
 		return m, nil
 	}
-	m.opts.Local.Engine.SetMode(m.opts.Local.Engine.Mode().Next())
+	m.opts.Local.Engine.SetMode(m.opts.Local.Engine.NextMode())
 	return m, nil
 }
 

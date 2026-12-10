@@ -36,6 +36,7 @@ var events = []Event{PreToolUse, PostToolUse, UserPromptSubmit, Stop}
 type Source string
 
 const (
+	SourceManaged Source = "managed" // the organisation's managed settings; runs first and needs no approval
 	SourceUser    Source = "user"    // ~/.nullify/settings.json
 	SourceProject Source = "project" // <project>/.nullify/settings.json, committed with the project
 	SourceLocal   Source = "local"   // <project>/.nullify/settings.local.json
@@ -75,6 +76,13 @@ type Config struct {
 	Root string
 	// SessionID is sent to every hook as session_id.
 	SessionID string
+	// Managed is the hooks key of the organisation's managed settings, or nil. Managed hooks run first and need no
+	// approval.
+	Managed json.RawMessage
+	// ManagedFile is the managed settings file of Managed, for messages.
+	ManagedFile string
+	// ManagedOnly runs only the managed hooks: the hooks of the user, project and local settings do not run.
+	ManagedOnly bool
 }
 
 // Runner runs hooks. It is safe for concurrent use.
@@ -97,9 +105,24 @@ type settingsFile struct {
 	} `json:"hooks"`
 }
 
-// Load reads the hooks of the three settings files. A settings file with an invalid hooks section returns an error
-// that names the file.
+// Load reads the managed hooks and the hooks of the three settings files. A settings file with an invalid hooks
+// section returns an error that names the file. With ManagedOnly, the settings files are not read.
 func Load(cfg Config) (*Runner, error) {
+	r := &Runner{cfg: cfg, warned: map[string]bool{}}
+	if len(cfg.Managed) > 0 {
+		managed, err := parseHooks(cfg.ManagedFile, SourceManaged, []byte(`{"hooks":`+string(cfg.Managed)+`}`))
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range managed {
+			h.Approved = true
+			r.hooks = append(r.hooks, h)
+		}
+	}
+	if cfg.ManagedOnly {
+		return r, nil
+	}
+
 	approvals, err := readApprovals(cfg.Home)
 	if err != nil {
 		return nil, err
@@ -118,7 +141,6 @@ func Load(cfg Config) (*Runner, error) {
 		{local, localSource},
 	}
 
-	r := &Runner{cfg: cfg, warned: map[string]bool{}}
 	for _, f := range files {
 		hooks, err := readHooks(f.path, f.source)
 		if err != nil {
@@ -164,6 +186,11 @@ func readHooks(path string, source Source) ([]Hook, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, path, err)
 	}
+	return parseHooks(path, source, data)
+}
+
+// parseHooks reads the hooks key of the settings in data, which come from path.
+func parseHooks(path string, source Source, data []byte) ([]Hook, error) {
 	var s settingsFile
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, path, err)

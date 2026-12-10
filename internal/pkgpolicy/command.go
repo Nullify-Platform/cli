@@ -16,7 +16,7 @@ const maxScriptDepth = 3
 
 const (
 	problemDynamic     = "its name is made when the command runs"
-	problemNotRegistry = "it does not come from the public registry (a path, URL or git source)"
+	problemNotRegistry = "it does not come from the public registry (a git host, URL or archive)"
 	problemUnparsed    = "the command could not be read"
 )
 
