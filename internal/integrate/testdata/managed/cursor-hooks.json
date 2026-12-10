@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "/opt/nullify/bin/nullify packages check --hook cursor",
+        "timeout": 30,
+        "matcher": "\\b(npm|npx|pnpm|yarn|bun|bunx|pip|pip3|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi)\\b",
+        "failClosed": true
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "/opt/nullify/bin/nullify secrets scan-file --hook cursor",
+        "timeout": 30
+      }
+    ]
+  }
+}

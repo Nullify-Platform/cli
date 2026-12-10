@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,11 +20,15 @@ type mcpEnv struct {
 	lookPath func(file string) (string, error)
 	// confirm asks the person a yes or no question and reports a yes. With no terminal it reports no.
 	confirm func(question string) bool
+	// mcpURL is the hosted Nullify MCP server when it answered the probe. Empty uses the local server.
+	mcpURL string
+	// mcpNote says why the local server is used, or is empty.
+	mcpNote string
 }
 
 // systemMCPEnv is the working directory, the home directory, and the PATH of
-// this process.
-func systemMCPEnv() (mcpEnv, error) {
+// this process, and the MCP server that hosted picks.
+func systemMCPEnv(ctx context.Context, hosted HostedMCP) (mcpEnv, error) {
 	projectRoot, err := os.Getwd()
 	if err != nil {
 		return mcpEnv{}, fmt.Errorf("failed to get working directory: %w", err)
@@ -32,13 +37,20 @@ func systemMCPEnv() (mcpEnv, error) {
 	if err != nil {
 		home = ""
 	}
+	mcpURL, mcpNote := hosted(ctx)
 	return mcpEnv{
 		projectRoot: projectRoot,
 		home:        home,
 		lookPath:    exec.LookPath,
 		confirm:     confirmOnTerminal,
+		mcpURL:      mcpURL,
+		mcpNote:     mcpNote,
 	}, nil
 }
+
+// HostedMCP returns the URL of the hosted Nullify MCP server when it answers the same probe that 'nullify
+// integrate' uses. Else it returns no URL and says why the local server, 'nullify mcp serve', is used.
+type HostedMCP func(ctx context.Context) (mcpURL, note string)
 
 // confirmOnTerminal asks question on stdout and reads the answer from stdin. Only "y" or "yes" is a yes. With no
 // terminal on stdin, it asks nothing and reports no.
@@ -58,46 +70,62 @@ func confirmOnTerminal(question string) bool {
 // mcpServeArgs is the command that every client runs to start the server.
 var mcpServeArgs = []string{"mcp", "serve"}
 
-// claudeUserScopeCommand adds the server to Claude Code's user scope, which is ~/.claude.json. The CLI only shows it:
-// the person runs it to use Nullify in every project.
-var claudeUserScopeCommand = "claude " + strings.Join(append([]string{"mcp", "add", "--scope", "user", mcpServerName, "--", "nullify"}, mcpServeArgs...), " ")
+// claudeUserScopeCommand is the command that adds the server to Claude Code's user scope, which is ~/.claude.json.
+// The CLI only shows it: the person runs it to use Nullify in every project.
+func (env mcpEnv) claudeUserScopeCommand() string {
+	if env.mcpURL != "" {
+		return "claude mcp add --transport http --scope user " + mcpServerName + " " + env.mcpURL
+	}
+	return "claude " + strings.Join(append([]string{"mcp", "add", "--scope", "user", mcpServerName, "--", "nullify"}, mcpServeArgs...), " ")
+}
 
-var (
-	// cursorFormat is .cursor/mcp.json.
-	cursorFormat = mcpConfigFormat{
-		key:   "mcpServers",
-		entry: map[string]any{"command": "nullify", "args": mcpServeArgs},
+// cursorFormat is .cursor/mcp.json.
+func (env mcpEnv) cursorFormat() mcpConfigFormat {
+	if env.mcpURL != "" {
+		return mcpConfigFormat{key: "mcpServers", entry: map[string]any{"url": env.mcpURL}}
 	}
-	// claudeProjectFormat is .mcp.json in the project root.
-	claudeProjectFormat = mcpConfigFormat{
-		key:   "mcpServers",
-		entry: map[string]any{"command": "nullify", "args": mcpServeArgs},
+	return mcpConfigFormat{key: "mcpServers", entry: map[string]any{"command": "nullify", "args": mcpServeArgs}}
+}
+
+// claudeProjectFormat is .mcp.json in the project root.
+func (env mcpEnv) claudeProjectFormat() mcpConfigFormat {
+	if env.mcpURL != "" {
+		return mcpConfigFormat{key: "mcpServers", entry: map[string]any{"type": "http", "url": env.mcpURL}}
 	}
-	// vscodeFormat is .vscode/mcp.json, whose servers are under "servers".
-	vscodeFormat = mcpConfigFormat{
-		key:   "servers",
-		entry: map[string]any{"type": "stdio", "command": "nullify", "args": mcpServeArgs},
+	return mcpConfigFormat{key: "mcpServers", entry: map[string]any{"command": "nullify", "args": mcpServeArgs}}
+}
+
+// vscodeFormat is .vscode/mcp.json, whose servers are under "servers".
+func (env mcpEnv) vscodeFormat() mcpConfigFormat {
+	if env.mcpURL != "" {
+		return mcpConfigFormat{key: "servers", entry: map[string]any{"type": "http", "url": env.mcpURL}}
 	}
-)
+	return mcpConfigFormat{key: "servers", entry: map[string]any{"type": "stdio", "command": "nullify", "args": mcpServeArgs}}
+}
 
 // configureMCPClients offers to configure each AI tool that it detects, and says so only for a config that the tool
 // reads. It writes only project files, and each one only after the person says yes. With no terminal, it writes
 // nothing and shows the entries to add.
 func configureMCPClients(out io.Writer, env mcpEnv) {
 	detected, configured := false, false
+	if env.mcpURL != "" {
+		fmt.Fprintf(out, "  The Nullify MCP server is the hosted server at %s. Each tool asks you to sign in to Nullify the first time it connects.\n", env.mcpURL)
+	} else {
+		fmt.Fprintf(out, "  Warning: %s\n", env.mcpNote)
+	}
 
 	if dirExists(filepath.Join(env.projectRoot, ".cursor")) {
 		detected = true
-		configured = offerFile(out, env, "Cursor", filepath.Join(env.projectRoot, ".cursor", "mcp.json"), cursorFormat) || configured
+		configured = offerFile(out, env, "Cursor", filepath.Join(env.projectRoot, ".cursor", "mcp.json"), env.cursorFormat()) || configured
 	}
 	if hasClaudeCode(env) {
 		detected = true
-		configured = offerFile(out, env, "Claude Code", filepath.Join(env.projectRoot, ".mcp.json"), claudeProjectFormat) || configured
-		fmt.Fprintf(out, "  To use Nullify in every Claude Code project, run: %s\n", claudeUserScopeCommand)
+		configured = offerFile(out, env, "Claude Code", filepath.Join(env.projectRoot, ".mcp.json"), env.claudeProjectFormat()) || configured
+		fmt.Fprintf(out, "  To use Nullify in every Claude Code project, run: %s\n", env.claudeUserScopeCommand())
 	}
 	if dirExists(filepath.Join(env.projectRoot, ".vscode")) {
 		detected = true
-		configured = offerFile(out, env, "VS Code", filepath.Join(env.projectRoot, ".vscode", "mcp.json"), vscodeFormat) || configured
+		configured = offerFile(out, env, "VS Code", filepath.Join(env.projectRoot, ".vscode", "mcp.json"), env.vscodeFormat()) || configured
 	}
 
 	switch {

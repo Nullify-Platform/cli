@@ -270,6 +270,11 @@ func TestRemoteName(t *testing.T) {
 		{name: "token in url is dropped", remote: "https://x-access-token:ghs_secret@github.com/acme/payments.git", want: "github.com/acme/payments"},
 		{name: "scp form", remote: "git@gitlab.com:group/sub/app.git", want: "gitlab.com/group/sub/app"},
 		{name: "ssh url with port", remote: "ssh://git@bitbucket.org:22/ws/repo", want: "bitbucket.org/ws/repo"},
+		{name: "azure https keeps the organization", remote: "https://acme@dev.azure.com/acme/Payments/_git/api", want: "dev.azure.com/acme/Payments/_git/api"},
+		{name: "azure ssh", remote: "git@ssh.dev.azure.com:v3/acme/Payments/api", want: "dev.azure.com/acme/Payments/_git/api"},
+		{name: "azure old ssh host", remote: "acme@vs-ssh.visualstudio.com:v3/acme/Payments/api", want: "dev.azure.com/acme/Payments/_git/api"},
+		{name: "azure old https host", remote: "https://acme.visualstudio.com/Payments/_git/api", want: "dev.azure.com/acme/Payments/_git/api"},
+		{name: "azure old host with the default collection", remote: "https://acme.visualstudio.com/DefaultCollection/Payments/_git/api", want: "dev.azure.com/acme/Payments/_git/api"},
 		{name: "local path", remote: "/srv/git/repo.git", want: ""},
 		{name: "windows path", remote: `C:\repos\app`, want: ""},
 	}
