@@ -1,0 +1,11 @@
+{
+  "host": "REPLACE_WITH_NULLIFY_HOST",
+  "org": "REPLACE_WITH_NULLIFY_ORG",
+  "minimumVersion": "REPLACE_WITH_MINIMUM_CLI_VERSION",
+  "requiredGuardrails": {
+    "packagePolicy": true,
+    "packagePolicyUnavailable": "deny",
+    "secretsWithholding": true
+  },
+  "requiredIntegrations": ["claude-code", "codex", "cursor", "vscode"]
+}

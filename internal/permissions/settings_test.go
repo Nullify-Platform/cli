@@ -31,6 +31,7 @@ func TestLoadSettings(t *testing.T) {
 		{name: "trailing data", userRaw: `{} {}`, wantErr: ErrInvalidSettings},
 		{name: "unknown key", userRaw: `{"permissions":{"additionalDirectories":["../x"]}}`, wantErr: ErrInvalidSettings},
 		{name: "unknown top level key", userRaw: `{"theme":"dark"}`, wantErr: ErrInvalidSettings},
+		{name: "hooks key is read by the hooks", userRaw: `{"hooks":{"PreToolUse":[]}}`, wantMode: ModeDefault},
 		{name: "root key outside the local file", userRaw: `{"root":"/x"}`, wantErr: ErrInvalidSettings},
 		{name: "bypass mode is not a mode", userRaw: `{"permissions":{"defaultMode":"bypassPermissions"}}`,
 			wantErr: ErrInvalidSettings},

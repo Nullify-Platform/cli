@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
 
-test "$(git rev-parse "refs/tags/${RELEASE_TAG:?}")" = "$(git rev-parse HEAD)"
+tag=${GORELEASER_CURRENT_TAG:?}
+tag_commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+head_commit=$(git rev-parse --verify HEAD)
+test "$tag_commit" = "$head_commit"
 payload=$(mktemp)
 trap 'rm -f "$payload"' EXIT
-printf '%s\n' "$RELEASE_TAG" > "$payload"
+printf '%s\n' "$tag" > "$payload"
 cat "$1" >> "$payload"
 cosign sign-blob --bundle="$2" --yes "$payload"

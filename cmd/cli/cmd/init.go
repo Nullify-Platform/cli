@@ -21,7 +21,7 @@ var initCmd = &cobra.Command{
 			wizard.DomainStep(),
 			wizard.AuthStep(),
 			wizard.RepoStep(),
-			wizard.MCPConfigStep(),
+			wizard.MCPConfigStep(hostedMCP),
 			// SummaryStep reads host/token at execution time (not init time)
 			// so it picks up values set by earlier wizard steps.
 			wizard.SummaryStep(),

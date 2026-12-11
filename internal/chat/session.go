@@ -15,7 +15,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"go.uber.org/zap/zapcore"
+
 	"github.com/nullify-platform/cli/internal/instance"
+	"github.com/nullify-platform/cli/internal/logger"
 )
 
 const (
@@ -158,13 +161,17 @@ func (ClockSkew) isEvent()    {}
 // the last replay cursor.
 type Session struct {
 	cfg    Config
+	log    *logger.Logger
+	debug  bool
 	events chan Event
 	quit   chan struct{}
 	wg     sync.WaitGroup
 	seen   *recentIDs
 	// clockOffset is the server clock minus the local clock, in nanoseconds, from the last handshake.
 	clockOffset atomic.Int64
-	skewSent    atomic.Bool
+	// clockMeasured is set once a handshake gave a valid clock offset.
+	clockMeasured atomic.Bool
+	skewSent      atomic.Bool
 
 	mu          sync.Mutex
 	conn        *websocket.Conn
@@ -177,10 +184,14 @@ type Session struct {
 }
 
 // Open dials the chat websocket, subscribes to cfg.ChatID and waits for the acknowledgement. A refused handshake
-// returns ErrHandshakeRefused and a refused subscription returns ErrChatRefused.
+// returns ErrHandshakeRefused and a refused subscription returns ErrChatRefused. At debug level, the logger of ctx
+// gets the connection, every frame and every sent action, without tokens, cookies or message text.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
+	log := logger.L(ctx)
 	s := &Session{
 		cfg:    cfg,
+		log:    log,
+		debug:  log.Core().Enabled(zapcore.DebugLevel),
 		events: make(chan Event, 256),
 		quit:   make(chan struct{}),
 		seen:   newRecentIDs(recentIDCount),
@@ -221,6 +232,8 @@ func (s *Session) SendMessage(ctx context.Context, m Message) error {
 		OwnerProvider:     s.cfg.Tenant.Owner,
 		ApprovalsEnabled:  true,
 		LocalTools:        m.LocalTools,
+		LocalRepository:   m.LocalRepository,
+		Mode:              m.Mode,
 	})
 }
 
@@ -289,6 +302,7 @@ func (s *Session) send(ctx context.Context, action any) error {
 	if len(payload) > maxOutboundBytes {
 		return fmt.Errorf("%w (%d bytes, limit %d)", ErrMessageTooLarge, len(payload), maxOutboundBytes)
 	}
+	s.logAction(action, len(payload))
 
 	conn, err := s.waitReady(ctx)
 	if err != nil {
@@ -480,6 +494,7 @@ func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, er
 		subscribe.SinceID, subscribe.StartAtLatest = s.cursor, false
 	}
 	s.mu.Unlock()
+	s.log.Debug("chat wire: subscribe", logger.String("chatId", s.cfg.ChatID), logger.String("sinceId", subscribe.SinceID))
 
 	ackCtx, cancel := context.WithTimeout(ctx, s.cfg.AckTimeout)
 	defer cancel()
@@ -558,6 +573,7 @@ func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, 
 		header.Set("User-Agent", s.cfg.UserAgent)
 	}
 
+	s.log.Debug("chat wire: dial", logger.String("url", s.cfg.URL), logger.String("origin", s.cfg.Origin))
 	dialCtx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
 	defer cancel()
 	conn, resp, err := websocket.Dial(dialCtx, s.cfg.URL, &websocket.DialOptions{
@@ -573,8 +589,10 @@ func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, 
 		}
 	}
 	if err != nil {
+		s.log.Debug("chat wire: dial failed", logger.Int("status", status), logger.Err(err))
 		return nil, status, fmt.Errorf("connect to Nullify: %w", err)
 	}
+	s.log.Debug("chat wire: connected", logger.Int("status", status))
 	conn.SetReadLimit(readLimitBytes)
 	s.measureClock(resp.Header.Get("Date"))
 	return conn, status, nil
@@ -585,6 +603,11 @@ func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, 
 // compares them. It is zero when the server sent no valid Date header.
 func (s *Session) ClockOffset() time.Duration {
 	return time.Duration(s.clockOffset.Load())
+}
+
+// ClockMeasured reports whether a handshake gave a valid clock offset, so that ClockOffset gives server time.
+func (s *Session) ClockMeasured() bool {
+	return s.clockMeasured.Load()
 }
 
 // maxClockOffset is the largest clock offset the session accepts. The session keeps the offset it had instead of a
@@ -607,6 +630,7 @@ func (s *Session) measureClock(date string) {
 		return
 	}
 	s.clockOffset.Store(int64(offset))
+	s.clockMeasured.Store(true)
 }
 
 // serve reads frames until the connection fails or the session closes. It pings the server while it runs.
@@ -672,8 +696,10 @@ func (s *Session) ping(conn *websocket.Conn, done <-chan struct{}) {
 func (s *Session) decode(data []byte) (Frame, bool, error) {
 	var env Envelope
 	if err := json.Unmarshal(data, &env); err != nil {
+		s.log.Debug("chat wire: unreadable frame", logger.Int("bytes", len(data)))
 		return nil, false, nil
 	}
+	s.logFrame(env, len(data))
 	if env.Topic != "chat#"+s.cfg.ChatID {
 		return nil, false, nil
 	}
@@ -739,4 +765,68 @@ func writeFragmented(ctx context.Context, conn *websocket.Conn, payload []byte) 
 		return fmt.Errorf("write: %w", err)
 	}
 	return nil
+}
+
+// frameIDs are the fields of a frame body that the debug log shows.
+type frameIDs struct {
+	RequestID       string `json:"requestId"`
+	ActionID        string `json:"actionId"`
+	CancelRequestID string `json:"cancelRequestId"`
+	CallID          string `json:"callId"`
+	Status          string `json:"status"`
+}
+
+// logFrame writes one received frame to the debug log: its type, topic, id, cursor, status, ids and size. It never
+// writes the body, which can hold reply text, file contents and command lines.
+func (s *Session) logFrame(env Envelope, size int) {
+	if !s.debug {
+		return
+	}
+	var ids frameIDs
+	_ = json.Unmarshal(env.Data, &ids)
+	s.log.Debug("chat wire: frame",
+		logger.String("type", env.Type),
+		logger.String("topic", env.Topic),
+		logger.String("id", env.ID),
+		logger.String("cursor", env.Cursor),
+		logger.String("status", ids.Status),
+		logger.String("requestId", ids.RequestID),
+		logger.String("actionId", ids.ActionID),
+		logger.String("cancelRequestId", ids.CancelRequestID),
+		logger.String("callId", ids.CallID),
+		logger.Int("bytes", size),
+	)
+}
+
+// logAction writes one sent action to the debug log: its name and ids, and the sizes of the message parts. It never
+// writes message text.
+func (s *Session) logAction(action any, size int) {
+	if !s.debug {
+		return
+	}
+	switch a := action.(type) {
+	case sendMessageAction:
+		repo := ""
+		if a.LocalRepository != nil {
+			repo = a.LocalRepository.Remote
+		}
+		s.log.Debug("chat wire: send",
+			logger.String("action", a.Action),
+			logger.String("chatId", a.ChatID),
+			logger.String("requestId", a.RequestID),
+			logger.Int("messageBytes", len(a.Message)),
+			logger.Int("extraPromptBytes", len(a.ExtraSystemPrompt)),
+			logger.Int("localTools", len(a.LocalTools)),
+			logger.String("localRepository", repo),
+			logger.String("mode", a.Mode),
+			logger.Int("bytes", size),
+		)
+	case controlAction:
+		s.log.Debug("chat wire: send",
+			logger.String("action", a.Action),
+			logger.String("chatId", a.ChatID),
+			logger.String("requestId", a.RequestID),
+			logger.String("actionId", a.ActionID),
+		)
+	}
 }

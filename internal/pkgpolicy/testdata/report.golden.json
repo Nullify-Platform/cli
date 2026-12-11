@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "verdict": "deny",
+  "packages": [
+    {
+      "ecosystem": "npm",
+      "name": "event-stream",
+      "version": "3.3.6",
+      "verdict": "deny",
+      "action": "block",
+      "rule": "malware",
+      "reasons": [
+        "Known malicious release."
+      ],
+      "exceptionUrl": "https://app.nullify.ai/pkgfirewall/requests/r1",
+      "requestable": true,
+      "source": "policy"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "lodash",
+      "version": "4.17.21",
+      "verdict": "allow",
+      "action": "allow",
+      "rule": "",
+      "reasons": [
+        "latest on the public registry"
+      ],
+      "exceptionUrl": "",
+      "requestable": false,
+      "source": "policy"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "github:evil/x",
+      "version": "",
+      "verdict": "unknown",
+      "action": "",
+      "rule": "",
+      "reasons": [
+        "it does not come from the public registry (a git host, URL or archive)"
+      ],
+      "exceptionUrl": "",
+      "requestable": false,
+      "source": "unverified"
+    },
+    {
+      "ecosystem": "go",
+      "name": "golang.org/x/text",
+      "version": "v0.20.0",
+      "verdict": "warn",
+      "action": "",
+      "rule": "",
+      "reasons": [],
+      "exceptionUrl": "",
+      "requestable": false,
+      "source": "not-covered"
+    }
+  ],
+  "warnings": [
+    "npm event-stream 3.3.6: blocked by your package policy (rule malware: Known malicious release)",
+    "npm github:evil/x: cannot be verified, it does not come from the public registry (a git host, URL or archive)",
+    "go golang.org/x/text v0.20.0: not covered by your package policy"
+  ]
+}

@@ -40,6 +40,8 @@ func (s Source) String() string {
 		return "local"
 	case SourceSession:
 		return "session"
+	case SourceManaged:
+		return "managed"
 	default:
 		return fmt.Sprintf("Source(%d)", int(s))
 	}

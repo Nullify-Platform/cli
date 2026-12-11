@@ -1,0 +1,17 @@
+{
+  "host": "acme.nullify.ai",
+  "org": "acme",
+  "minimumVersion": "0.34.0",
+  "permissions": {
+    "allow": ["Bash(npm test)"],
+    "deny": ["Read(./.env)"],
+    "defaultMode": "default"
+  },
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "shell", "hooks": [{ "type": "command", "command": "/usr/local/bin/acme-policy-check", "timeout": 30 }] }
+    ]
+  },
+  "requiredGuardrails": { "packagePolicy": true, "gitHooks": ["pre-commit"] },
+  "requiredIntegrations": ["claude-code"]
+}

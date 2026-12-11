@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -65,12 +66,27 @@ type cliTokenResponse struct {
 	QueryParameters map[string]string `json:"query_parameters,omitempty"`
 }
 
-// Login signs in for host in the browser. A router host signs in at that
+// LoginOptions changes how Login reaches the browser.
+type LoginOptions struct {
+	// NoBrowser prints the sign-in address and does not open a browser, for a session on another computer, such as
+	// over SSH.
+	NoBrowser bool
+	// In, when set, is where the user can paste the address that the browser shows after sign-in, if that page
+	// does not load on this computer. The organization prompt reads from it too.
+	In io.Reader
+}
+
+// Login signs in for host in the browser. It is LoginWith with no options.
+func Login(ctx context.Context, host string, picker InstallationPicker) error {
+	return LoginWith(ctx, host, picker, LoginOptions{})
+}
+
+// LoginWith signs in for host in the browser. A router host signs in at that
 // router. A tenant host is asked where its CLI login runs: a tenant on a
 // router signs in at the router, which then covers every tenant it lists for
 // the user, and picker chooses the org among those on host; any other
 // tenant signs in itself.
-func Login(ctx context.Context, host string, picker InstallationPicker) error {
+func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts LoginOptions) error {
 	// The login is saved across credentials and hosts; an unreadable hosts
 	// file would fail the second write after the first, so it fails first.
 	if _, err := LoadHosts(); err != nil {
@@ -93,7 +109,12 @@ func Login(ctx context.Context, host string, picker InstallationPicker) error {
 		}
 	}
 
-	tokenResp, err := browserLogin(ctx, authHost)
+	var feed *lineFeed
+	if opts.In != nil {
+		feed = newLineFeed(opts.In)
+		picker.In = feed
+	}
+	tokenResp, err := browserLogin(ctx, authHost, opts.NoBrowser, feed)
 	if err != nil {
 		return err
 	}
@@ -136,7 +157,9 @@ func pickTenantOrg(ctx context.Context, host, token string, picker InstallationP
 	return &org, nil
 }
 
-func browserLogin(ctx context.Context, authHost string) (*cliTokenResponse, error) {
+// browserLogin runs the browser sign-in at authHost. With noBrowser set it only prints the sign-in address. feed,
+// when set, takes a pasted callback address when the browser cannot reach this computer.
+func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *lineFeed) (*cliTokenResponse, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("failed to start local server: %w", err)
@@ -166,12 +189,26 @@ func browserLogin(ctx context.Context, authHost string) (*cliTokenResponse, erro
 		return nil, err
 	}
 
-	fmt.Printf("\nOpening browser to authenticate...\n")
-	fmt.Printf("If the browser doesn't open, visit:\n  %s\n\n", sessionResp.AuthURL)
+	pasteHelp := noBrowser
+	if noBrowser {
+		fmt.Printf("\nOpen this address in a browser on any computer to sign in:\n  %s\n\n", sessionResp.AuthURL)
+	} else {
+		fmt.Printf("\nOpening browser to authenticate...\n")
+		fmt.Printf("If the browser doesn't open, visit:\n  %s\n\n", sessionResp.AuthURL)
+		if err := openBrowser(sessionResp.AuthURL); err != nil {
+			logger.L(ctx).Debug("could not open browser automatically", logger.Err(err))
+			fmt.Printf("Could not open a browser on this computer (%s). Open the address above in a browser.\n", err)
+			pasteHelp = true
+		}
+	}
 
-	if err := openBrowser(sessionResp.AuthURL); err != nil {
-		logger.L(ctx).Debug("could not open browser automatically", logger.Err(err))
-		fmt.Println("(Could not open browser automatically. Please open the URL above manually.)")
+	var pasted <-chan string
+	if feed != nil {
+		pasted = feed.lines
+	}
+	if pasted != nil && pasteHelp {
+		fmt.Println("After you sign in, the browser goes to a 127.0.0.1 address. If that page does not load, for example because")
+		fmt.Println("the browser is on another computer, copy the full address from the browser's address bar and paste it here.")
 	}
 
 	fmt.Println("Waiting for authentication... (press Ctrl+C to cancel)")
@@ -187,6 +224,17 @@ waitLoop:
 		select {
 		case callback = <-sessionCh:
 			break waitLoop
+		case line, ok := <-pasted:
+			if !ok {
+				pasted = nil
+				continue
+			}
+			cb, err := parsePastedCallback(line, sessionResp.SessionID, port)
+			if err == nil {
+				callback = cb
+				break waitLoop
+			}
+			fmt.Printf("%s. Paste the full 127.0.0.1 address from the browser's address bar.\n", err)
 		case err := <-errCh:
 			return nil, fmt.Errorf("local server error: %w", err)
 		case <-ctx.Done():
@@ -910,7 +958,11 @@ func apiHost(host string) string {
 // openBrowser is OpenBrowser, a var so tests can stand in for the user.
 var openBrowser = OpenBrowser
 
-// OpenBrowser opens the given URL in the user's default browser.
+// browserWait is how long OpenBrowser waits for the opener to fail before it takes the browser as opened.
+const browserWait = 2 * time.Second
+
+// OpenBrowser opens the given URL in the user's default browser. It returns an error when the opener cannot start,
+// or stops with an error within a short time, for example when no browser is installed.
 func OpenBrowser(url string) error {
 	var cmd *exec.Cmd
 
@@ -925,5 +977,36 @@ func OpenBrowser(url string) error {
 		return fmt.Errorf("unsupported platform")
 	}
 
-	return cmd.Start()
+	return runOpener(cmd, browserWait)
+}
+
+// runOpener starts cmd and waits up to wait for it to end. An opener that is still running after wait counts as a
+// success; it is left to end on its own.
+func runOpener(cmd *exec.Cmd, wait time.Duration) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(cmd.Path), err)
+		}
+		return nil
+	case <-timer.C:
+		return nil
+	}
+}
+
+// RemoteSession reports whether the CLI seems to run where no browser can open: over SSH, or on Linux with no
+// display.
+func RemoteSession(getenv func(string) string, goos string) bool {
+	if getenv("SSH_CONNECTION") != "" || getenv("SSH_TTY") != "" {
+		return true
+	}
+	return goos == "linux" && getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == ""
 }

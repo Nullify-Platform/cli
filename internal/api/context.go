@@ -470,6 +470,44 @@ func (c *Client) UpdateContextApplicationsApplicationIdFolders(ctx context.Conte
 	return &out, nil
 }
 
+// ListContextApplicationsApplicationIdFoldersMembershipStatusInput is the input for ListContextApplicationsApplicationIdFoldersMembershipStatus — Read application membership status.
+type ListContextApplicationsApplicationIdFoldersMembershipStatusInput struct {
+	ApplicationID string `path:"applicationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextApplicationsApplicationIdFoldersMembershipStatus - Read application membership status
+// GET /context/applications/{applicationId}/folders/membership-status
+func (c *Client) ListContextApplicationsApplicationIdFoldersMembershipStatus(ctx context.Context, in ListContextApplicationsApplicationIdFoldersMembershipStatusInput) (*models.EndpointsApplicationFoldersMembershipStatusOutput, error) {
+	path := "/context/applications/{applicationId}/folders/membership-status"
+	path = strings.Replace(path, "{applicationId}", url.PathEscape(in.ApplicationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsApplicationFoldersMembershipStatusOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateContextApplicationsApplicationIdFoldersPreviewInput is the input for CreateContextApplicationsApplicationIdFoldersPreview — Preview application folder changes.
 type CreateContextApplicationsApplicationIdFoldersPreviewInput struct {
 	ApplicationID string `path:"applicationId" json:"-"`
@@ -8061,6 +8099,7 @@ type PatchContextOrganizationInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Name *string `json:"name,omitempty"`
 	Notes *string `json:"notes,omitempty"`
+	TimeZone *string `json:"timeZone,omitempty"`
 	models.RequestScope
 }
 
@@ -8086,9 +8125,11 @@ func (c *Client) PatchContextOrganization(ctx context.Context, in PatchContextOr
 	bodyBytes, err := json.Marshal(struct {
 		Name *string `json:"name,omitempty"`
 		Notes *string `json:"notes,omitempty"`
+		TimeZone *string `json:"timeZone,omitempty"`
 	}{
 		Name: in.Name,
 		Notes: in.Notes,
+		TimeZone: in.TimeZone,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)

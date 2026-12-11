@@ -115,3 +115,89 @@ func TestGitRevisionBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestDiffUsesTheMergeBase(t *testing.T) {
+	lock := func(deps map[string]string) string {
+		packages := `"": {}`
+		for _, name := range []string{"a", "b", "c"} {
+			version, ok := deps[name]
+			packages += map[bool]string{true: `, "node_modules/` + name + `": {"version": "` + version + `"}`, false: ""}[ok]
+		}
+		return `{"lockfileVersion": 3, "packages": {` + packages + `}}`
+	}
+	tests := []struct {
+		name  string
+		steps []fixtureStep
+		want  []ChangedDep
+	}{
+		{
+			name: "a bump on main after the branch point is not counted",
+			steps: []fixtureStep{
+				{branch: "main", file: "package-lock.json", content: lock(map[string]string{"a": "1.0.0"})},
+				{branch: "feature", from: "main", file: "package-lock.json", content: lock(map[string]string{"a": "1.0.0", "b": "1.0.0"})},
+				{branch: "main", file: "package-lock.json", content: lock(map[string]string{"a": "2.0.0"})},
+			},
+			want: []ChangedDep{{Ecosystem: manifest.EcosystemNPM, Name: "b", Version: "1.0.0", Kind: KindAdded, File: "package-lock.json"}},
+		},
+		{
+			name: "a package.json change without a lockfile change is counted",
+			steps: []fixtureStep{
+				{branch: "main", file: "package.json", content: `{"dependencies": {"a": "^1.0.0"}}`},
+				{branch: "feature", from: "main", file: "package.json", content: `{"dependencies": {"a": "^1.0.0", "left-pad": "1.3.0", "x": "latest"}}`},
+			},
+			want: []ChangedDep{
+				{Ecosystem: manifest.EcosystemNPM, Name: "left-pad", Version: "1.3.0", Kind: KindAdded, File: "package.json"},
+				{Ecosystem: manifest.EcosystemNPM, Name: "x", Kind: KindAdded, File: "package.json"},
+			},
+		},
+		{
+			name: "a package.json next to a changed lockfile is left to the lockfile",
+			steps: []fixtureStep{
+				{branch: "main", file: "package.json", content: `{"dependencies": {"a": "^1.0.0"}}`},
+				{branch: "main", file: "package-lock.json", content: lock(map[string]string{"a": "1.0.0"})},
+				{branch: "feature", from: "main", file: "package.json", content: `{"dependencies": {"a": "^1.0.0", "c": "^3.0.0"}}`},
+				{branch: "feature", file: "package-lock.json", content: lock(map[string]string{"a": "1.0.0", "c": "3.1.0"})},
+			},
+			want: []ChangedDep{{Ecosystem: manifest.EcosystemNPM, Name: "c", Version: "3.1.0", Kind: KindAdded, File: "package-lock.json"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := t.TempDir()
+			git := func(args ...string) {
+				cmd := exec.CommandContext(ctx, "git", args...)
+				cmd.Dir = repo
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+			}
+			git("init", "--initial-branch=main")
+			git("config", "user.email", "test@example.com")
+			git("config", "user.name", "Test")
+			git("config", "commit.gpgsign", "false")
+			git("commit", "--allow-empty", "-m", "init")
+			for _, step := range tt.steps {
+				git(append([]string{"checkout"}, step.checkoutArgs()...)...)
+				require.NoError(t, os.WriteFile(filepath.Join(repo, step.file), []byte(step.content), 0600))
+				git("add", "--", step.file)
+				git("commit", "-m", step.branch+" "+step.file)
+			}
+
+			got, err := Diff(ctx, repo, "main", "feature", manifest.DefaultParsers())
+			sort.Slice(got, func(i, j int) bool { return got[i].Name < got[j].Name })
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// fixtureStep commits one file on a branch. A step with from creates the branch from that branch.
+type fixtureStep struct {
+	branch, from, file, content string
+}
+
+func (s fixtureStep) checkoutArgs() []string {
+	return map[bool][]string{true: {"-b", s.branch, s.from}, false: {s.branch}}[s.from != ""]
+}

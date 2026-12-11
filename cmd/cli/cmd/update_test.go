@@ -84,9 +84,9 @@ func TestWriteUpdateAdvice(t *testing.T) {
 			notContains: []string{".tar.gz", "brew"},
 		},
 		{
-			name: "Windows on Arm uses the amd64 build", current: "1.2.3", latestTag: "v1.3.0", goos: "windows", goarch: "arm64",
-			contains:    []string{"nullify_windows_amd64.zip"},
-			notContains: []string{"nullify_windows_arm64"},
+			name: "Windows on Arm uses the native build", current: "1.2.3", latestTag: "v1.3.0", goos: "windows", goarch: "arm64",
+			contains:    []string{"nullify_windows_arm64.zip"},
+			notContains: []string{"nullify_windows_amd64"},
 		},
 		{
 			name: "string inequality is not a new version", current: "1.10.0", latestTag: "v1.9.0", goos: "linux", goarch: "amd64",

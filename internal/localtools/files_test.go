@@ -49,7 +49,23 @@ func TestRead(t *testing.T) {
 				"Read 2000 lines")},
 		{name: "range", fixture: fixture{files: map[string]string{"big.txt": lines(5000, lineN)}},
 			input: `{"file_path":"big.txt","offset":4999,"limit":5}`,
-			want:  okResult(numbered(4999, 5000, lineN), "Read 2 lines")},
+			want:  okResult(numbered(4999, 5000, lineN)+"[Showing lines 4999-5000 of 5000. This is the end of the file.]\n", "Read 2 lines")},
+		{name: "first page of a source file", fixture: fixture{files: map[string]string{"read.go": readSource}},
+			input: `{"file_path":"read.go","offset":1,"limit":40}`,
+			want: okResult(numbered(1, 40, readSourceLine)+fmt.Sprintf("[Showing lines 1-40 of %d. Call local_read with offset=41 to continue.]\n", readSourceLines),
+				"Read 40 lines")},
+		{name: "middle page of a source file", fixture: fixture{files: map[string]string{"read.go": readSource}},
+			input: `{"file_path":"read.go","offset":41,"limit":40}`,
+			want: okResult(numbered(41, 80, readSourceLine)+fmt.Sprintf("[Showing lines 41-80 of %d. Call local_read with offset=81 to continue.]\n", readSourceLines),
+				"Read 40 lines")},
+		{name: "last page of a source file says it is the end", fixture: fixture{files: map[string]string{"read.go": readSource}},
+			input: fmt.Sprintf(`{"file_path":"read.go","offset":%d,"limit":40}`, readSourceLines-9),
+			want: okResult(numbered(readSourceLines-9, readSourceLines, readSourceLine)+
+				fmt.Sprintf("[Showing lines %d-%d of %d. This is the end of the file.]\n", readSourceLines-9, readSourceLines, readSourceLines),
+				"Read 10 lines")},
+		{name: "whole read of a large source file asks for a range", fixture: fixture{files: map[string]string{"read.go": strings.Repeat(readSource, 40)}},
+			input: `{"file_path":"read.go"}`,
+			want:  failedRun(fmt.Sprintf("local_read: the file is too large: %d bytes; read a range with offset and limit", 40*len(readSource)))},
 		{name: "byte budget marks the read partial", fixture: fixture{files: map[string]string{"wide.txt": lines(400, wideLine)}},
 			input: `{"file_path":"wide.txt"}`,
 			want: okResult(numbered(1, 260, wideLine)+"[Showing lines 1-260 of 400. Output limit reached; call local_read with offset=261 to continue.]\n",
@@ -92,6 +108,19 @@ func TestRead(t *testing.T) {
 		})
 	}
 }
+
+// readSource is the source of the read tool: a real multi-line file for the paging rows.
+var readSource = func() string {
+	data, err := os.ReadFile("read.go")
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}()
+
+var readSourceLines = strings.Count(readSource, "\n")
+
+func readSourceLine(i int) string { return strings.Split(readSource, "\n")[i-1] }
 
 // minJS is a minified file of one line that is longer than local_read shows.
 var minJS = "var x=1;" + strings.Repeat("a", 2500) + "\n"
@@ -138,7 +167,7 @@ func TestChanges(t *testing.T) {
 			wantFiles: map[string]string{"wide.txt": lines(400, wideLine)}},
 		{name: "a range read counts for an edit", fixture: fixture{files: map[string]string{"main.go": mainGo}},
 			steps: []step{
-				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n[Showing lines 2-3 of 3. This is the end of the file.]\n", "Read 2 lines")},
 				{tool: "edit", input: readEdit, want: edited},
 			},
 			wantFiles: map[string]string{"main.go": "package main\n\nfunc main() { run() }\n"}},
@@ -151,13 +180,13 @@ func TestChanges(t *testing.T) {
 			wantFiles: map[string]string{"main.go": mainGo}},
 		{name: "a range read does not count for an append", fixture: fixture{files: map[string]string{"main.go": mainGo}},
 			steps: []step{
-				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n[Showing lines 2-3 of 3. This is the end of the file.]\n", "Read 2 lines")},
 				{tool: "write", input: `{"file_path":"main.go","content":"x\n","append":true}`, want: failed("local_write: " + ErrNotReadInFull.Error())},
 			},
 			wantFiles: map[string]string{"main.go": mainGo}},
 		{name: "range reads that show every line count for a write", fixture: fixture{files: map[string]string{"main.go": mainGo}},
 			steps: []step{
-				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n", "Read 2 lines")},
+				{tool: "read", input: `{"file_path":"main.go","offset":2,"limit":10}`, want: okResult("     2\t\n     3\tfunc main() {}\n[Showing lines 2-3 of 3. This is the end of the file.]\n", "Read 2 lines")},
 				{tool: "read", input: `{"file_path":"main.go","limit":1}`, want: okResult("     1\tpackage main\n"+
 					"[Showing lines 1-1 of 3. Call local_read with offset=2 to continue.]\n", "Read 1 line")},
 				{tool: "write", input: `{"file_path":"main.go","content":"package main\n"}`,

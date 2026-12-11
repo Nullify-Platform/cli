@@ -23,26 +23,79 @@ builds:
     goarch:
       - amd64
       - arm64
-    ignore:
-      - goos: windows
-        goarch: arm64
+    hooks:
+      # In the release workflow this puts the macOS and Windows binaries that
+      # the signing jobs signed in place of the fresh build, before the
+      # archives and checksums. Without NULLIFY_SIGNED_DIR it does nothing.
+      post:
+        - cmd: sh packaging/use-signed-binary.sh "{{ .Os }}" "{{ .Arch }}" "{{ .Path }}"
+          output: true
 
 archives:
-  - format: tar.gz
+  - formats: [tar.gz]
     name_template: "nullify_{{ .Os }}_{{ .Arch }}"
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
     files:
       - LICENSE*
       - README*
 
+nfpms:
+  - id: packages
+    package_name: nullify
+    file_name_template: "nullify_{{ .Os }}_{{ .Arch }}"
+    vendor: Nullify
+    homepage: https://nullify.ai
+    maintainer: Nullify <support@nullify.ai>
+    description: The Nullify CLI.
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    # The same root-owned path as the macOS pkg and the managed-device kit,
+    # with a link on the default PATH.
+    bindir: /opt/nullify/bin
+    contents:
+      - dst: /opt/nullify
+        type: dir
+        file_info:
+          mode: 0755
+          owner: root
+          group: root
+      - dst: /opt/nullify/bin
+        type: dir
+        file_info:
+          mode: 0755
+          owner: root
+          group: root
+      - src: /opt/nullify/bin/nullify
+        dst: /usr/bin/nullify
+        type: symlink
+
 checksum:
   name_template: "checksums.txt"
+  # The macOS pkg and Windows MSIs come from the signing jobs of the release
+  # workflow. checksums.txt covers them too.
+  extra_files:
+    - glob: '{{ envOrDefault "NULLIFY_INSTALLERS_DIR" "./installers" }}/*'
 
 signs:
-  - cmd: sh
+  # Keyless Sigstore signature of checksums.txt, with the GitHub Actions OIDC
+  # identity of the release workflow. It needs no secret.
+  - id: cosign
+    cmd: cosign
+    artifacts: checksum
     signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --bundle=${signature}
+      - --yes
+      - ${artifact}
+
+  - id: updater
+    cmd: sh
+    signature: "${artifact}.release.sigstore.json"
     artifacts: checksum
     args:
       - .github/sign-release-checksums.sh
@@ -56,5 +109,13 @@ release:
   github:
     owner: Nullify-Platform
     name: cli
-  draft: false
+  # The release workflow publishes the draft after its checks and the build
+  # provenance attestation.
+  draft: true
+  # A rerun after a failed publish replaces the draft it left.
+  replace_existing_draft: true
   prerelease: auto
+  extra_files:
+    - glob: '{{ envOrDefault "NULLIFY_INSTALLERS_DIR" "./installers" }}/*'
+  footer: |
+    {{ envOrDefault "NULLIFY_SIGNING_NOTES" "" }}

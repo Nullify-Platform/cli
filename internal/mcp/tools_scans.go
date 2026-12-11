@@ -43,7 +43,7 @@ var scanRunMethods = map[string]scanRunLister{
 		list: func(ctx context.Context, c *api.Client, q scanRunQuery) (json.RawMessage, error) {
 			return marshalOut(c.ListSastScanRuns(ctx, api.ListSastScanRunsInput{
 				RepositoryID: optionalString(q.repositoryID),
-				Limit:        optionalLimit(q.limit),
+				Limit:        optionalPositive(q.limit),
 			}))
 		},
 	},
@@ -54,7 +54,7 @@ var scanRunMethods = map[string]scanRunLister{
 			return marshalOut(c.ListScaScanRuns(ctx, api.ListScaScanRunsInput{
 				RepositoryID: optionalString(q.repositoryID),
 				ScanType:     optionalString(q.scanType),
-				Limit:        optionalLimit(q.limit),
+				Limit:        optionalPositive(q.limit),
 			}))
 		},
 	},
@@ -63,7 +63,7 @@ var scanRunMethods = map[string]scanRunLister{
 		list: func(ctx context.Context, c *api.Client, q scanRunQuery) (json.RawMessage, error) {
 			return marshalOut(c.ListSecretsScanRuns(ctx, api.ListSecretsScanRunsInput{
 				RepositoryID: optionalString(q.repositoryID),
-				Limit:        optionalLimit(q.limit),
+				Limit:        optionalPositive(q.limit),
 			}))
 		},
 	},
@@ -71,7 +71,7 @@ var scanRunMethods = map[string]scanRunLister{
 		list: func(ctx context.Context, c *api.Client, q scanRunQuery) (json.RawMessage, error) {
 			return marshalOut(c.ListScpmScanRuns(ctx, api.ListScpmScanRunsInput{
 				RepositoryID: optionalString(q.repositoryID),
-				Limit:        optionalLimit(q.limit),
+				Limit:        optionalPositive(q.limit),
 			}))
 		},
 	},
@@ -145,16 +145,17 @@ func optionalString(v string) *string {
 	return &v
 }
 
-// optionalLimit returns nil for a limit that is not positive, so that the
-// server applies its default.
-func optionalLimit(n int) *int {
+// optionalPositive returns nil for a value that is not positive, so that the
+// query leaves the parameter out and the server applies its default.
+func optionalPositive(n int) *int {
 	if n <= 0 {
 		return nil
 	}
 	return &n
 }
 
-func registerScanTools(s *server.MCPServer, c *api.Client) {
+// registerScanWriteTools adds the tool that starts a cloud scan.
+func registerScanWriteTools(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		writeTool("nullify_start_cloud_scan",
 			mcp.WithDescription("Start a cloud security scan (CSPM / cloud reconnaissance) for the authenticated installation. Every installed integration is scanned unless provider narrows it. Returns a scanId; poll nullify_get_cloud_scan_status."),
@@ -170,7 +171,9 @@ func registerScanTools(s *server.MCPServer, c *api.Client) {
 			return wrapTyped(c.CreateContextCloudScanStart(ctx, in))
 		},
 	)
+}
 
+func registerScanTools(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_get_cloud_scan_status",
 			mcp.WithDescription("Get the status of a cloud scan started with nullify_start_cloud_scan."),

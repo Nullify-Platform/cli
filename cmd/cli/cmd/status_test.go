@@ -1,9 +1,10 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,35 +78,60 @@ func TestFilterEndpointsByType(t *testing.T) {
 	require.Nil(t, noMatch)
 }
 
-func TestStatusDefaultsToTable(t *testing.T) {
-	// The global --output flag defaults to "json", but status should
-	// display a table when the user hasn't explicitly passed -o.
-	root := &cobra.Command{Use: "test"}
-	root.PersistentFlags().StringP("output", "o", "json", "Output format")
-
-	var sawTable bool
-	child := &cobra.Command{
-		Use: "status",
-		Run: func(cmd *cobra.Command, args []string) {
-			format, _ := cmd.Flags().GetString("output")
-			outputExplicit := cmd.Flags().Lookup("output").Changed
-			sawTable = format == "table" || !outputExplicit
+func TestPrintStatusTable(t *testing.T) {
+	tests := []struct {
+		name     string
+		overview string
+		scanners []scannerStatusOutput
+		want     string
+	}{
+		{
+			name: "types by total, repositories by name and scanners",
+			overview: `{"overviewType":{"api":{"value":""},"code":{"value":"Code","urgent":2,"important":1,"thisMonth":5},` +
+				`"dependency":{"value":"Dependencies","urgent":1,"negligible":7,"thisMonth":9}},` +
+				`"overviewRepos":[{"value":"payments-api\u001b[2J","urgent":3,"thisMonth":4}],` +
+				`"triagedFindings":{"thisMonth":12},"triageableFindings":{"thisMonth":14},"falsePositives":{"thisMonth":2},` +
+				`"openPastSLAFindings":{"thisMonth":1},"openWithSLAFindings":{"thisMonth":6},"autofixMerged":{"thisMonth":3},` +
+				`"appName":[{"value":"01KXH83DVSSCRA1PF9NCJ99K9A","urgent":64}]}`,
+			scanners: []scannerStatusOutput{{Name: "sast", Summary: "findings present"}, {Name: "cspm", Error: "API error 403"}},
+			want: "Findings this month by type\n" +
+				"TYPE          URGENT  IMPORTANT  NEGLIGIBLE  UNPRIORITISED  TOTAL\n" +
+				"Dependencies  1       0          7           0              9\n" +
+				"Code          2       1          0           0              5\n" +
+				"\n" +
+				"Triaged: 12 of 14 findings\n" +
+				"False positives: 2\n" +
+				"Open past SLA: 1 of 6 findings with an SLA\n" +
+				"Autofix pull requests merged: 3\n" +
+				"\n" +
+				"Repositories with the most urgent findings\n" +
+				"REPOSITORY    URGENT  IMPORTANT  NEGLIGIBLE  UNPRIORITISED  TOTAL\n" +
+				"payments-api  3       0          0           0              4\n" +
+				"\n" +
+				"Scanners\n" +
+				"SCANNER  STATUS\n" +
+				"sast     findings present\n" +
+				"cspm     error: API error 403\n",
+		},
+		{
+			name:     "an empty overview",
+			overview: `{}`,
+			want: "Findings this month by type\nNo findings\n\nTriaged: 0 of 0 findings\nFalse positives: 0\n" +
+				"Open past SLA: 0 of 0 findings with an SLA\nAutofix pull requests merged: 0\n\n" +
+				"Repositories with the most urgent findings\nNo findings\n\nScanners\nSCANNER  STATUS\n",
 		},
 	}
-	root.AddCommand(child)
 
-	// No flag -> defaults to table
-	root.SetArgs([]string{"status"})
-	require.NoError(t, root.Execute())
-	require.True(t, sawTable, "status should default to table when -o is not explicitly set")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var overview any
+			require.NoError(t, json.Unmarshal([]byte(tt.overview), &overview))
+			var buf bytes.Buffer
 
-	// Explicit -o json -> JSON
-	root.SetArgs([]string{"status", "-o", "json"})
-	require.NoError(t, root.Execute())
-	require.False(t, sawTable, "status should respect explicit -o json")
+			err := printStatusTable(&buf, securityStatusOutput{Overview: overview, Scanners: tt.scanners})
 
-	// Explicit -o table -> table
-	root.SetArgs([]string{"status", "-o", "table"})
-	require.NoError(t, root.Execute())
-	require.True(t, sawTable, "status should show table when -o table is explicit")
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, buf.String())
+		})
+	}
 }

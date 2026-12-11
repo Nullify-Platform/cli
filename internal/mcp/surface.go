@@ -23,10 +23,22 @@ type ToolDecisions struct {
 	Changed map[string]string
 }
 
+// leftReadOnlySets is the decision for a write tool that left the read-only tool sets.
+const leftReadOnlySets = "F-30: the default and findings tool sets are read-only, so an assistant cannot change a finding or start work without an opt-in. The tool is in findings-write, default-write and all."
+
 // Decisions holds the recorded decisions for the MCP tools.
 var Decisions = ToolDecisions{
 	Removed: map[string]string{
 		"list_escalations": "GET /manager/escalations is gone from prod (#5596), so the tool only returned errors. list_action_items returns a different schema, so it is not an alias.",
+	},
+	Changed: map[string]string{
+		"nullify_allowlist_finding":           leftReadOnlySets,
+		"nullify_unallowlist_finding":         leftReadOnlySets,
+		"nullify_create_ticket":               leftReadOnlySets,
+		"nullify_fix_finding":                 leftReadOnlySets,
+		"nullify_submit_finding_feedback":     leftReadOnlySets,
+		"nullify_start_cloud_scan":            "F-30: the default tool set is read-only. Starting a cloud scan is in default-write and all.",
+		"nullify_create_threat_investigation": "F-30: the default tool set is read-only. Recording a threat investigation is in default-write and all.",
 	},
 }
 
@@ -99,7 +111,8 @@ func ParseToolSurface(text string) ([]ToolEntry, error) {
 }
 
 // CheckToolSurface reports every tool in base that live does not have, or that
-// has another annotation or other tool sets in live, unless decisions records it.
+// has another annotation in live or is gone from one of its tool sets, unless
+// decisions records it. A tool that only joins more tool sets is not reported.
 func CheckToolSurface(base, live []ToolEntry, decisions ToolDecisions) error {
 	liveByName := map[string]ToolEntry{}
 	for _, e := range live {
@@ -114,9 +127,19 @@ func CheckToolSurface(base, live []ToolEntry, decisions ToolDecisions) error {
 		switch {
 		case !ok && !removed:
 			errs = append(errs, fmt.Errorf("%w: %s", ErrToolDisappeared, want.Name))
-		case ok && !changed && (got.Annotation != want.Annotation || !slices.Equal(got.Sets, want.Sets)):
+		case ok && !changed && (got.Annotation != want.Annotation || lostSet(want.Sets, got.Sets)):
 			errs = append(errs, fmt.Errorf("%w: %s: %s %v to %s %v", ErrToolChanged, want.Name, want.Annotation, want.Sets, got.Annotation, got.Sets))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// lostSet reports whether a tool set in base is not in live.
+func lostSet(base, live []string) bool {
+	for _, set := range base {
+		if !slices.Contains(live, set) {
+			return true
+		}
+	}
+	return false
 }

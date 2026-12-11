@@ -326,6 +326,7 @@ type ModelsSCPMFinding struct {
 	IsLatest bool `json:"isLatest"`
 	IsResolved bool `json:"isResolved"`
 	Language *string `json:"language,omitempty"`
+	Locations []string `json:"locations,omitempty"`
 	LockfilePath *string `json:"lockfilePath,omitempty"`
 	ManifestPath *string `json:"manifestPath,omitempty"`
 	Message *string `json:"message,omitempty"`

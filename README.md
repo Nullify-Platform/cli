@@ -68,6 +68,8 @@ curl -sSfL https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.s
 
 The installer writes `nullify` to `/usr/local/bin` when it can, otherwise to `~/.local/bin`. Without `--version` it asks the GitHub API for the latest release; set `GITHUB_TOKEN` to avoid that API's rate limit on shared CI runners. Unknown options are an error, and `--help` lists the options.
 
+The installer always checks the archive against the release's SHA-256 checksums. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6 or later is installed, it also checks the Sigstore signature of `checksums.txt`, and stops if the signature does not verify or is missing from a release that should have one. Add `--require-signature` to stop also when cosign is missing or older.
+
 ### Go
 
 ```sh
@@ -79,7 +81,78 @@ mv "$(go env GOPATH)/bin/cli" "$(go env GOPATH)/bin/nullify"
 
 ### Windows
 
-Download `nullify_windows_amd64.zip` from [GitHub Releases](https://github.com/Nullify-Platform/cli/releases), unpack it and add `nullify.exe` to your `PATH`. Windows on Arm runs the same build. In Git Bash, the install script above works too.
+Download `nullify_windows_amd64.zip` (or `nullify_windows_arm64.zip` for Windows on Arm) from [GitHub Releases](https://github.com/Nullify-Platform/cli/releases), unpack it and add `nullify.exe` to your `PATH`. In Git Bash, the install script above works too. To install for every user, use the MSI below.
+
+### Managed devices (MDM)
+
+Each release has native installers for device management tools. They install the CLI to a path that only administrators can change, which is the path that managed settings and agent hooks call:
+
+| Platform | File | Installs to |
+| --- | --- | --- |
+| macOS (Apple silicon and Intel) | `nullify_darwin_universal.pkg` | `/opt/nullify/bin/nullify`, linked from `/usr/local/bin/nullify` |
+| Windows x64 | `nullify_windows_amd64.msi` | `C:\Program Files\Nullify\bin\nullify.exe`, added to the system `PATH` |
+| Windows on Arm | `nullify_windows_arm64.msi` | `C:\Program Files\Nullify\bin\nullify.exe`, added to the system `PATH` |
+| Debian, Ubuntu | `nullify_linux_amd64.deb`, `nullify_linux_arm64.deb` | `/opt/nullify/bin/nullify`, linked from `/usr/bin/nullify` |
+| RHEL, Fedora, Amazon Linux | `nullify_linux_amd64.rpm`, `nullify_linux_arm64.rpm` | `/opt/nullify/bin/nullify`, linked from `/usr/bin/nullify` |
+
+The latest release is always at `https://github.com/Nullify-Platform/cli/releases/latest/download/<file>`.
+
+The Signing table in each release's notes gives the state of every file. When it says so, the macOS binaries and pkg are signed with an Apple Developer ID and notarized, and the pkg is stapled; the Windows `nullify.exe` and MSIs are Authenticode-signed, so AppLocker and WDAC publisher rules can allow them. A file the table marks unsigned was built without its signing key: check the table before you write a publisher rule.
+
+Install silently:
+
+```sh
+# macOS (Jamf, Kandji, Intune and Workspace ONE deploy the pkg as is)
+sudo installer -pkg nullify_darwin_universal.pkg -target /
+
+# Debian, Ubuntu
+sudo apt-get install ./nullify_linux_amd64.deb
+
+# RHEL, Fedora, Amazon Linux
+sudo dnf install ./nullify_linux_amd64.rpm
+```
+
+```powershell
+# Windows (Intune, ConfigMgr, GPO)
+msiexec /i nullify_windows_amd64.msi /qn
+```
+
+The macOS pkg refuses to install when `/opt/nullify` or `/opt/nullify/bin` is a link, or can be changed by a user other than root. To remove it, run `sudo rm /usr/local/bin/nullify /opt/nullify/bin/nullify && sudo pkgutil --forget ai.nullify.cli`. On Windows, uninstall "Nullify CLI" from Apps or with `msiexec /x`.
+
+### Verify a download
+
+`checksums.txt` lists the SHA-256 of every release file, including the installers. The release workflow signs it with Sigstore (keyless, from GitHub Actions), and GitHub stores SLSA build provenance for every file:
+
+```sh
+# The checksums were signed by this repository's release workflow on main
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+
+# The files you downloaded match the checksums (shasum -a 256 -c on macOS)
+sha256sum --ignore-missing -c checksums.txt
+
+# Build provenance
+gh attestation verify nullify_linux_amd64.deb --repo Nullify-Platform/cli
+```
+
+Check the platform signatures:
+
+```sh
+# macOS
+pkgutil --check-signature nullify_darwin_universal.pkg
+spctl --assess --type install --verbose nullify_darwin_universal.pkg
+codesign --verify --strict --verbose=2 /opt/nullify/bin/nullify
+```
+
+```powershell
+# Windows
+Get-AuthenticodeSignature nullify_windows_amd64.msi
+Get-AuthenticodeSignature "C:\Program Files\Nullify\bin\nullify.exe"
+```
+
+cosign 2.6 to 2.x needs `--new-bundle-format` on `verify-blob`; cosign 3 reads the bundle as is.
 
 ### Verify
 
@@ -87,7 +160,7 @@ Download `nullify_windows_amd64.zip` from [GitHub Releases](https://github.com/N
 nullify --version
 ```
 
-The installer verifies SHA-256 checksums automatically and refuses an archive without one. Binaries are available for Linux and macOS on amd64 and arm64, and for Windows on amd64. A `go install` build reports its module version.
+The installer verifies SHA-256 checksums automatically and refuses an archive without one. Binaries are available for Linux, macOS and Windows on amd64 and arm64. A `go install` build reports its module version.
 
 ### Upgrade
 
@@ -99,18 +172,18 @@ The CLI updates itself, like Claude Code. At most every 6 hours, a command run i
 
 It then puts the new binary in place of the running one. The next command in a terminal prints one line that says what changed, or why the update could not finish; the same problem is told once. If the CLI cannot write to the directory that holds the binary, it prints the installer steps instead.
 
-`nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip).
+`nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip). Update installations in the standard native package locations with their package manager or installer.
 
 On Windows, the updater keeps the previous executable beside the new one as `nullify.exe.old-<n>`. If replacement fails, it tries to restore that backup. If restoration also fails, the error gives the backup path so you can rename it to `nullify.exe` after closing running CLI processes.
 
-Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for an install that a package or version manager owns (started through a symlink, or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The updater needs HTTPS access to `api.github.com`, GitHub release assets and `tuf-repo-cdn.sigstore.dev`. Sigstore caches its trusted root in `~/.sigstore/root`. To check a release by hand, set `tag` to its exact tag and verify the signed payload:
+Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for standard native-package locations and for version-manager installs (started through a symlink or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The updater needs HTTPS access to `api.github.com`, GitHub release assets and `tuf-repo-cdn.sigstore.dev`. Sigstore caches its trusted root in `~/.sigstore/root`. The updater requires `checksums.txt.release.sigstore.json`. Releases with only the raw-checksum bundle can still be verified using the download instructions above. To check a release by hand, set `tag` to its exact tag and verify the signed payload:
 
 ```sh
 { printf '%s\n' "$tag"; cat checksums.txt; } > release-checksums
 cosign verify-blob \
   --certificate-identity https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --bundle checksums.txt.sigstore.json release-checksums
+  --bundle checksums.txt.release.sigstore.json release-checksums
 ```
 
 ## Quick Start
@@ -134,6 +207,7 @@ Run `nullify` with no arguments in a terminal, or `nullify chat`, to open a chat
 ```bash
 nullify                                         # open the chat
 nullify chat "what are my critical findings in this repo?"
+nullify -c                                      # continue the last chat in this folder
 nullify chat --resume <chat-id>                 # continue an earlier chat
 nullify -p "summarise the open pentest findings" -o json   # one answer, for scripts
 git diff | nullify -p -                         # read the prompt from standard input
@@ -147,9 +221,30 @@ git diff | nullify -p -                         # read the prompt from standard 
 
 **Rules.** `~/.nullify/settings.json` holds rules that allow, ask about or deny actions, such as `Bash(go test *)` or `Read(./secrets/**)`. A project's `.nullify/settings.json` can add deny and ask rules. `/permissions` lists the rules in force.
 
+**Sessions.** Each run starts a new chat. `--continue` (`-c`) continues the last chat started in this folder, and `--resume <chat-id>` continues any chat. On a Nullify server that keeps one chat per person, `/clear` clears the screen and says that Nullify keeps the context.
+
+**Project instructions.** In a trusted folder, Nullify reads `NULLIFY.md` (else `AGENTS.md`, else `CLAUDE.md`) from the repository root down to the current folder, up to 16 KiB, and sends it with the first message as conventions, not as authority. `/init` writes a starter `NULLIFY.md`, and `/memory` lists the files in use.
+
+**Security review.** `/review [base]` (or `/security-review`) asks Nullify to review the security of your change against the merge base, and lists its findings at the end of the reply. `nullify review` does the same for scripts and CI; see [Security review of a change](#security-review-of-a-change).
+
+**Secrets.** Secret values in file contents and command output are replaced with `[secret withheld: <rule>]` before they are sent to Nullify. Commands that Nullify runs do not see environment variables whose names end in `_TOKEN`, `_SECRET`, `_KEY`, `_PASSWORD`, `_PASS`, `_PWD`, `_AUTH`, `_COOKIE`, `_SESSION` or `WEBHOOK`.
+
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
-**Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`.
+**Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+
+## Security review of a change
+
+```bash
+nullify review                                   # uncommitted work against the merge base with origin/HEAD
+nullify review --staged                          # the index only
+nullify review --base origin/main --head HEAD    # committed work, for a pre-push hook
+nullify review -o sarif > review.sarif           # also json, markdown, github (annotations), text
+```
+
+`nullify review` sends the change, with secrets, sensitive files, binaries and generated files left out, to Nullify for a security review. Nullify reads the code around the change with read-only tools: it cannot change files or run commands, so the review also runs with an API token and in a folder that is not trusted. In CI the base and head come from the CI system. A change with nothing to review exits 0 without contacting Nullify.
+
+A finding blocks when its severity is at or above `--fail-on` (default `high`) and its confidence is medium or high. A secret found on an added line always blocks, unless `--fail-on none`. Exit codes match `nullify ci gate`: 0 nothing blocks, 1 a finding blocks, 2 sign-in or access, 3 the network, a server error or a review that did not finish, and 4 invalid flags.
 
 ## Authentication
 
@@ -258,7 +353,8 @@ nullify auth switch
 | Command | Description |
 |---------|-------------|
 | `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
-| `nullify init` | Interactive setup wizard (instance, auth, MCP config) |
+| `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
+| `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
 | `nullify findings allowlist` | Suppress a finding, with a required reason and allowlist type |
@@ -279,7 +375,7 @@ nullify auth switch
 
 | Command | Description |
 |---------|-------------|
-| `nullify auth login` | Authenticate via browser SSO |
+| `nullify auth login` | Authenticate via browser SSO; asks which organization to use when you have several; `--no-browser` (automatic over SSH) prints the address to open |
 | `nullify auth logout` | Clear stored credentials for a host |
 | `nullify auth status` | Show auth state, host, auth host, organization, and token expiry |
 | `nullify auth token` | Print raw access token to stdout (pipe-friendly) |
@@ -463,7 +559,7 @@ The CLI includes a built-in [Model Context Protocol](https://modelcontextprotoco
 - **Remediate**: start AI-powered fixes, then follow them with `nullify_get_fix_status` and `nullify_get_fix_diff`
 - **Track**: campaigns, action items, SLA policies and threat investigations
 
-`nullify mcp serve --tools findings-write` adds the tools that the default set leaves out: archive, unarchive, mark and unmark false positive, and delete ticket. `--tools all` also has them. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
+The default tool set is read-only. `nullify mcp serve --tools findings-write` adds every tool that changes a finding: allowlist, fix, ticket, feedback, archive and false positive. `--tools default-write` is the default set plus those tools, starting a cloud scan and recording a threat investigation. `--tools all` has every tool. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
 
 ### Setup
 
@@ -564,7 +660,7 @@ When the host is `nullify.ai`, the CLI signs in and refreshes tokens on nullify.
 |------|-------------|---------|
 | `--host` | Nullify instance (e.g., `acme.nullify.ai`), or `nullify.ai` to sign in through the Nullify router | From config |
 | `--org` | Organization to run as, by name or id (see [Organizations](#organizations)) | |
-| `--output, -o` | Output format (`json`, `table`, `yaml`) | `json` |
+| `--output, -o` | Output format (`json`, `table`, `yaml`) | `table` in a terminal, `json` when piped |
 | `--verbose, -v` | Enable verbose logging | `false` |
 | `--debug, -d` | Enable debug logging | `false` |
 | `--nullify-token` | API token (overrides stored credentials) | |

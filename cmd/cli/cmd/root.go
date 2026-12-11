@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/commands"
@@ -60,6 +61,10 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	cmd.Root().SetContext(ctx)
 	cmd.SetContext(ctx)
 
+	if err := applyManagedSettings(ctx, cmd); err != nil {
+		return err
+	}
+
 	bundle := configuredCABundle()
 	if bundle != "" {
 		if err := client.TrustCABundle(bundle); err != nil {
@@ -94,14 +99,20 @@ func Execute() error {
 }
 
 func setRuntimeErrorBehavior(cmd *cobra.Command) {
-	if cmd.RunE != nil && !commands.PreservesRuntimeUsage(cmd) {
+	if cmd.RunE != nil {
 		run := cmd.RunE
+		keepUsage := commands.PreservesRuntimeUsage(cmd)
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			err := run(cmd, args)
-			if err != nil {
+			if err == nil {
+				return nil
+			}
+			// An answer from the API is not a mistake in the flags or the arguments, so the usage would only bury it.
+			var apiErr *apierror.APIError
+			if !keepUsage || errors.As(err, &apiErr) {
 				cmd.SilenceUsage = true
 			}
-			return err
+			return &terminalError{err: err}
 		}
 	}
 	for _, child := range cmd.Commands() {

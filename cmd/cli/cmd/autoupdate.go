@@ -203,11 +203,11 @@ func runBackgroundUpdate(ctx context.Context) {
 
 	if original != nil {
 		current, err := selfupdate.InspectExecutable(exe)
-		if err != nil || !os.SameFile(original, current) {
+		if err != nil || !os.SameFile(original, current) || original.Mode() != current.Mode() {
 			return
 		}
 	}
-	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, exeErr, logger.Version, runtime.GOOS, runtime.GOARCH)
+	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, original, exeErr, logger.Version, runtime.GOOS, runtime.GOARCH)
 
 	state, err := store.Load()
 	if err != nil {
@@ -235,7 +235,7 @@ func recordNotice(state selfupdate.State, key, notice string) selfupdate.State {
 // newer than current. It returns a key that names the outcome and what to
 // tell the user, both empty when there is nothing to say. exeErr is the
 // error of finding exe.
-func backgroundUpdateNotice(ctx context.Context, source selfupdate.Source, exe string, exeErr error, current, goos, goarch string) (string, string) {
+func backgroundUpdateNotice(ctx context.Context, source selfupdate.Source, exe string, original os.FileInfo, exeErr error, current, goos, goarch string) (string, string) {
 	const retryHint = "Run 'nullify update' to try again, or set " + selfupdate.DisableEnv + "=1 to turn automatic updates off."
 
 	tag, err := source.LatestTag(ctx)
@@ -250,7 +250,7 @@ func backgroundUpdateNotice(ctx context.Context, source selfupdate.Source, exe s
 	if exeErr != nil {
 		return "install-failed:" + tag, fmt.Sprintf("Nullify CLI could not update to %s: find the nullify binary: %v. %s", latest, exeErr, retryHint)
 	}
-	err = source.Install(ctx, tag, goos, goarch, exe)
+	err = source.Install(ctx, tag, goos, goarch, exe, original)
 	switch {
 	case errors.Is(err, selfupdate.ErrSignature):
 		return "signature-invalid:" + tag, fmt.Sprintf("Nullify CLI did not update to %s: %v. Report this to Nullify. %s", latest, err, retryHint)

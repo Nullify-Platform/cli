@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "nullify": {
+      "type": "stdio",
+      "command": "/opt/nullify/bin/nullify",
+      "args": ["mcp", "serve"]
+    }
+  }
+}

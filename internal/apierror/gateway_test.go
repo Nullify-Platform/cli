@@ -3,6 +3,8 @@ package apierror
 import (
 	"net/http"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsGatewayForbidden(t *testing.T) {
@@ -25,6 +27,26 @@ func TestIsGatewayForbidden(t *testing.T) {
 			if got := IsGatewayForbidden(tt.status, []byte(tt.body)); got != tt.want {
 				t.Errorf("IsGatewayForbidden(%d, %q) = %v, want %v", tt.status, tt.body, got, tt.want)
 			}
+		})
+	}
+}
+
+func TestIsGatewayRouteMissing(t *testing.T) {
+	tests := []struct {
+		name string
+		err  *APIError
+		want bool
+	}{
+		{name: "no such route", err: &APIError{StatusCode: http.StatusNotFound, Message: `{"message":"Not Found"}`}, want: true},
+		{name: "no such route with newline", err: &APIError{StatusCode: http.StatusNotFound, Message: "{\"message\":\"Not Found\"}\n"}, want: true},
+		{name: "handler not found", err: &APIError{StatusCode: http.StatusNotFound, Message: "pkgfirewall: package firewall is not enabled for this tenant"}},
+		{name: "other message", err: &APIError{StatusCode: http.StatusNotFound, Message: `{"message":"Missing"}`}},
+		{name: "extra fields", err: &APIError{StatusCode: http.StatusNotFound, Message: `{"message":"Not Found","code":"x"}`}},
+		{name: "403", err: &APIError{StatusCode: http.StatusForbidden, Message: `{"message":"Not Found"}`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.err.IsRouteMissing())
 		})
 	}
 }

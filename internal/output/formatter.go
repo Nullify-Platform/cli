@@ -3,35 +3,61 @@ package output
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/terminal"
 	"github.com/spf13/cobra"
 )
 
-// Print formats and prints data based on the --output flag value.
+// Print formats and prints data based on the --output flag value. With no --output flag, a terminal gets a table
+// and a pipe or file gets JSON.
 func Print(cmd *cobra.Command, data []byte) error {
-	format, _ := cmd.Flags().GetString("output")
-	switch format {
-	case "json":
-		return printJSON(data)
+	return PrintTable(cmd, data, Table{})
+}
+
+// PrintTable prints data like Print, and uses t for the table format. A zero Table selects the generic table.
+func PrintTable(cmd *cobra.Command, data []byte, t Table) error {
+	w := cmd.OutOrStdout()
+	switch Format(cmd) {
 	case "yaml":
-		return printYAML(data)
+		return printYAML(w, data)
 	case "table":
-		return printTable(data)
+		return writeTable(w, data, t)
 	case "sarif":
-		return printSARIF(data)
+		return printSARIF(w, data)
 	default:
-		return printJSON(data)
+		return printJSON(w, data)
 	}
 }
 
-// Msg prints an informational message to stderr unless --quiet is set.
+// Format returns the output format of cmd: the --output flag value when the user set it, "table" when stdout is a
+// terminal, and "json" otherwise.
+func Format(cmd *cobra.Command) string {
+	format, _ := cmd.Flags().GetString("output")
+	if flag := cmd.Flags().Lookup("output"); flag != nil && flag.Changed {
+		return format
+	}
+	if isTerminal(cmd.OutOrStdout()) {
+		return "table"
+	}
+	return "json"
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && terminal.IsInteractive(f)
+}
+
+// Msg prints an informational message to stderr unless --quiet is set. The message is made safe to write to a
+// terminal, because its arguments can hold server text.
 func Msg(cmd *cobra.Command, format string, args ...any) {
 	q, _ := cmd.Flags().GetBool("quiet")
 	if q {
 		return
 	}
-	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	fmt.Fprintln(os.Stderr, chat.SafeText(fmt.Sprintf(format, args...)))
 }
 
 // isArray checks if JSON data is an array.

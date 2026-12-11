@@ -97,12 +97,8 @@ func (s Source) LatestTag(ctx context.Context) (string, error) {
 	return release.TagName, nil
 }
 
-// AssetName returns the release archive for goos/goarch. Windows on Arm runs
-// the amd64 build.
+// AssetName returns the release archive for goos/goarch.
 func AssetName(goos, goarch string) (string, error) {
-	if goos == "windows" && goarch == "arm64" {
-		goarch = "amd64"
-	}
 	switch {
 	case goarch != "amd64" && goarch != "arm64":
 		return "", fmt.Errorf("%w: %s/%s", ErrNoBuild, goos, goarch)
@@ -115,9 +111,10 @@ func AssetName(goos, goarch string) (string, error) {
 }
 
 // Install downloads the release tag for goos/goarch, checks the signature
-// of the release's checksums.txt and the archive against it, checks that the new binary reports the release
-// version, and puts it in place of the binary at exe.
-func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) error {
+// of the release tag and checksum manifest, then checks the archive against
+// the manifest and probes the binary's version before replacing exe. The
+// destination must still match the identity captured before taking the lock.
+func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string, expected os.FileInfo) error {
 	if !releaseTag.MatchString(tag) {
 		return fmt.Errorf("%w: unexpected tag %q", ErrBadRelease, tag)
 	}
@@ -131,13 +128,17 @@ func (s Source) Install(ctx context.Context, tag, goos, goarch, exe string) erro
 		return fmt.Errorf("inspect executable: %w", err)
 	}
 
+	if expected == nil || !os.SameFile(expected, target) || expected.Mode() != target.Mode() {
+		return fmt.Errorf("%w: executable changed during update", ErrBadRelease)
+	}
+
 	sums, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt", maxChecksumsBytes)
 	if err != nil {
 		return err
 	}
-	signature, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt.sigstore.json", maxChecksumsBytes)
+	signature, err := s.get(ctx, s.DownloadURL+"/"+tag+"/checksums.txt.release.sigstore.json", maxChecksumsBytes)
 	if errors.Is(err, errNotFound) {
-		return fmt.Errorf("%w: %s has no checksums.txt.sigstore.json", ErrSignature, tag)
+		return fmt.Errorf("%w: %s has no checksums.txt.release.sigstore.json", ErrSignature, tag)
 	}
 	if err != nil {
 		return err
@@ -344,6 +345,7 @@ func verifyVersion(ctx context.Context, binary, version string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, binary, "--version")
+	cmd.Dir = filepath.Dir(binary)
 	cmd.Env = append(os.Environ(), DisableEnv+"=1")
 	cmd.WaitDelay = time.Second
 	out := versionOutput{}

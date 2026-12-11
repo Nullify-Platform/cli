@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"sync"
 )
 
@@ -21,7 +20,10 @@ type gateCheck struct {
 type gateResult struct {
 	check   gateCheck
 	blocked bool
-	err     error
+	// unknownOnly is true when every blocking finding read has an unknown severity, and unknown counts them.
+	unknownOnly bool
+	unknown     int
+	err         error
 	// unnarrowed counts findings of other repositories on a list the server
 	// was asked to narrow to the scope's repository.
 	unnarrowed int
@@ -58,9 +60,9 @@ func runGateChecks(
 	return results
 }
 
-// runGateCheck reads one list until a finding blocks the gate or the list
-// ends. It stops at the first blocking finding, because one is enough to
-// fail the gate.
+// runGateCheck reads one list until a finding of a known severity blocks the gate or the list ends. It stops at
+// the first such finding, because one is enough to fail the gate. Findings of unknown severity also block, and the
+// check reads on to count them, so the result can say how many there are.
 func runGateCheck(
 	ctx context.Context,
 	get findingsGetter,
@@ -69,19 +71,32 @@ func runGateCheck(
 	threshold severityLevel,
 	scope repositoryScope,
 ) gateResult {
-	blocked, outOfScope := false, 0
+	known, unknown, outOfScope := false, 0, 0
 	err := visitFindingPages(
 		ctx, get, check.ep.path, base,
 		scannerQueryParams(check.ep, check.severity, scope),
 		func(page []json.RawMessage) bool {
 			outOfScope += countOutOfScope(check.ep, scope, page)
-			blocked = slices.ContainsFunc(page, func(finding json.RawMessage) bool {
-				return blocksGate(check.ep, scope, finding, threshold)
-			})
-			return !blocked
+			for _, finding := range page {
+				if !blocksGate(check.ep, scope, finding, threshold) {
+					continue
+				}
+				if len(check.ep.severityFields) > 0 && findingSeverity(check.ep, finding) == severityUnknown {
+					unknown++
+					continue
+				}
+				known = true
+			}
+			return !known
 		},
 	)
-	result := gateResult{check: check, blocked: blocked, err: err}
+	result := gateResult{
+		check:       check,
+		blocked:     known || unknown > 0,
+		unknownOnly: !known && unknown > 0,
+		unknown:     unknown,
+		err:         err,
+	}
 	if len(scope.queryParams(check.ep)) > 0 {
 		result.unnarrowed = outOfScope
 	}
@@ -109,7 +124,7 @@ func blocksGate(ep scannerEndpoint, scope repositoryScope, finding json.RawMessa
 // A list that could not be read fails the gate even when the others are
 // clean, because the gate cannot confirm a clean result without it.
 func gateVerdict(results []gateResult, threshold severityLevel) error {
-	var denied, failed, unreadable, blocked int
+	var denied, failed, unreadable, blocked, unknownOnly int
 	for _, result := range results {
 		label := scannerLabel(result.check.ep, result.check.severity)
 		warnUnnarrowed(label, result.unnarrowed)
@@ -128,7 +143,10 @@ func gateVerdict(results []gateResult, threshold severityLevel) error {
 			fmt.Fprintf(os.Stderr, "Warning: failed to query %s: %v\n", label, result.err)
 		case result.blocked:
 			blocked++
-			fmt.Println(gateFailLine(result.check, threshold))
+			if result.unknownOnly {
+				unknownOnly++
+			}
+			fmt.Println(gateFailLine(result, threshold))
 		}
 	}
 
@@ -139,6 +157,9 @@ func gateVerdict(results []gateResult, threshold severityLevel) error {
 		return networkError("%d scanner request(s) failed; failing the gate (cannot confirm a clean result)", failed)
 	case unreadable > 0:
 		return networkError("%d scanner response(s) could not be read; failing the gate (cannot confirm a clean result)", unreadable)
+	case blocked > 0 && blocked == unknownOnly:
+		fmt.Println("\nGate failed: open findings with unknown severity, which count at every threshold")
+		return withExitCode(ExitFindings, errors.New("gate failed: open findings with unknown severity"))
 	case blocked > 0:
 		fmt.Printf("\nGate failed: open findings at or above %s severity\n", threshold)
 		return withExitCode(ExitFindings, fmt.Errorf("gate failed: open findings at or above %s severity", threshold))
@@ -163,14 +184,15 @@ func warnUnnarrowed(label string, unnarrowed int) {
 }
 
 // gateFailLine reports a check that found a blocking finding.
-func gateFailLine(check gateCheck, threshold severityLevel) string {
+func gateFailLine(result gateResult, threshold severityLevel) string {
+	check := result.check
 	switch {
-	case check.severity == severityUnknown.String():
-		return fmt.Sprintf("FAIL: %s has open findings of unknown severity", check.ep.name)
-	case check.severity != "":
-		return fmt.Sprintf("FAIL: %s has open %s findings", check.ep.name, check.severity)
 	case len(check.ep.severityFields) == 0:
 		return fmt.Sprintf("FAIL: %s has open findings (its findings carry no severity, so every open one counts)", check.ep.name)
+	case result.unknownOnly:
+		return fmt.Sprintf("FAIL: %s has %d open finding(s) with unknown severity", check.ep.name, result.unknown)
+	case check.severity != "":
+		return fmt.Sprintf("FAIL: %s has open %s findings", check.ep.name, check.severity)
 	default:
 		return fmt.Sprintf("FAIL: %s has open findings at or above %s severity", check.ep.name, threshold)
 	}

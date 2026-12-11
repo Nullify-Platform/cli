@@ -23,7 +23,7 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args := req.GetArguments()
 			return wrapTyped(c.ListContextRepositories(ctx, api.ListContextRepositoriesInput{
-				Limit:     optionalLimit(getIntArg(args, "limit", 0)),
+				Limit:     optionalPositive(getIntArg(args, "limit", 0)),
 				NextToken: optionalString(getStringArg(args, "next_token")),
 			}))
 		},
@@ -43,12 +43,15 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 
 	s.AddTool(
 		readOnlyTool("list_applications",
-			mcp.WithDescription("List applications (logical groupings of repositories) in the org."),
+			mcp.WithDescription("List applications (logical groupings of repositories) in the org. totalCount is the number of applications: pass offset to read the ones after the first page."),
 			mcp.WithNumber("limit", mcp.Description("Max results")),
+			mcp.WithNumber("offset", mcp.Description("Number of applications to skip")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			args := req.GetArguments()
 			return wrapTyped(c.ListContextApplications(ctx, api.ListContextApplicationsInput{
-				Limit: optionalLimit(getIntArg(req.GetArguments(), "limit", 0)),
+				Limit:  optionalPositive(getIntArg(args, "limit", 0)),
+				Offset: optionalPositive(getIntArg(args, "offset", 0)),
 			}))
 		},
 	)

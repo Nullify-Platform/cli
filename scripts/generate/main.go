@@ -3,12 +3,19 @@
 // pinned monorepo commit (see `make fetch-spec`).
 //
 // Usage: go run ./scripts/generate/main.go --spec spec/nullify-openapi-bundle.yaml
+//
+//	[--extra-spec spec/pkgfirewall-openapi-public.yaml ...]
+//
+// An extra spec adds the public routes of a service that the published bundle
+// does not carry yet (see mergeExtraSpec).
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -97,6 +104,7 @@ var serviceMapping = map[string]string{
 	"/scpm/":         "scpm",
 	"/orchestrator/": "orchestrator",
 	"/findings/":     "findings",
+	"/pkgfirewall/":  "pkgfirewall",
 }
 
 // serviceDescriptions maps service names to human-readable descriptions.
@@ -112,6 +120,7 @@ var serviceDescriptions = map[string]string{
 	"scpm":         "SaaS Security Posture Management (SCPM)",
 	"orchestrator": "Scan Orchestration (autofix batches, code reviews, retriage, onboarding)",
 	"findings":     "Findings across all scanner types (feedback)",
+	"pkgfirewall":  "Package Firewall (package policy, exceptions, devices)",
 }
 
 // Paths to exclude from CLI generation.
@@ -142,16 +151,17 @@ var excludePrefixes = []string{
 // or its handler refuses anyone who is not Nullify staff) or a deprecated
 // alias of another route the CLI already has.
 var excludeOperations = map[string]string{
-	"POST /context/azure-connector-pr/runs/{runId}/recover":       "staff only: OperatorAuth",
-	"POST /context/cloud-connector-pr/runs/{runId}/recover":       "staff only: OperatorAuth",
-	"POST /context/gcp-connector-pr/runs/{runId}/recover":         "staff only: OperatorAuth",
-	"POST /context/waf-allowlist-pr/runs/{runId}/recover":         "staff only: OperatorAuth",
-	"POST /dast/credentials/migration/census":                     "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/migration/{operation}": "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/login-reset":           "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/recorded-login":        "staff only: the handler admits only staff",
-	"POST /secrets/findings/allowlist":                            "deprecated alias of POST /secrets/credentials/findings/allowlist",
-	"POST /secrets/findings/unallowlist":                          "deprecated alias of POST /secrets/credentials/findings/unallowlist",
+	"POST /context/azure-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
+	"POST /context/cloud-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
+	"POST /context/gcp-connector-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
+	"POST /context/waf-allowlist-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
+	"POST /dast/credentials/migration/census":                         "staff only: the handler admits only staff",
+	"POST /dast/credentials/{credentialId}/migration/{operation}":     "staff only: the handler admits only staff",
+	"POST /dast/credentials/{credentialId}/login-reset":               "staff only: the handler admits only staff",
+	"POST /dast/credentials/{credentialId}/recorded-login":            "staff only: the handler admits only staff",
+	"GET /dast/credentials/{credentialId}/recorded-logins/{uploadId}": "staff only: the handler admits only staff",
+	"POST /secrets/findings/allowlist":                                "deprecated alias of POST /secrets/credentials/findings/allowlist",
+	"POST /secrets/findings/unallowlist":                              "deprecated alias of POST /secrets/credentials/findings/unallowlist",
 }
 
 // excludedOperation reports whether method and path name an operation in
@@ -182,6 +192,7 @@ func main() {
 	outputDir := "internal/api"
 	cmdOutputDir := "internal/commands"
 	namesPath := "spec/command-names.lock"
+	var extraSpecPaths []string
 
 	for i, arg := range os.Args {
 		if arg == "--spec" && i+1 < len(os.Args) {
@@ -196,6 +207,9 @@ func main() {
 		if arg == "--names" && i+1 < len(os.Args) {
 			namesPath = os.Args[i+1]
 		}
+		if arg == "--extra-spec" && i+1 < len(os.Args) {
+			extraSpecPaths = append(extraSpecPaths, os.Args[i+1])
+		}
 	}
 
 	data, err := os.ReadFile(specPath)
@@ -209,6 +223,27 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error parsing spec: %v\n", err)
 		os.Exit(1)
+	}
+
+	for _, extraPath := range extraSpecPaths {
+		extraData, err := os.ReadFile(extraPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error reading extra spec: %v\n", err)
+			os.Exit(1)
+		}
+		var extra OpenAPISpec
+		if err := yaml.Unmarshal(extraData, &extra); err != nil {
+			fmt.Fprintf(os.Stderr, "Error parsing extra spec %s: %v\n", extraPath, err)
+			os.Exit(1)
+		}
+		skipped, err := mergeExtraSpec(&spec, extra)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error merging extra spec %s: %v\n", extraPath, err)
+			os.Exit(1)
+		}
+		for _, path := range skipped {
+			fmt.Printf("  %s: the bundle already has %s; the bundle copy is used\n", extraPath, path)
+		}
 	}
 
 	if err := assertSpecCompatible(spec); err != nil {
@@ -958,4 +993,49 @@ func assignCobraUses(grouped map[string][]Endpoint, names *commandNames) {
 			endpoints[i].CobraUse = use
 		}
 	}
+}
+
+// ErrSpecConflict is returned when an extra spec defines a schema that the
+// bundle also defines, with a different definition.
+var ErrSpecConflict = errors.New("the extra spec conflicts with the bundle")
+
+// mergeExtraSpec adds the paths and schemas of extra that spec does not have.
+// A path that the bundle already has stays as the bundle defines it, and is
+// returned in skipped, so a service that later joins the bundle needs no
+// change here. A schema with the same name must have the same definition.
+func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err error) {
+	if spec.Paths == nil {
+		spec.Paths = map[string]map[string]Operation{}
+	}
+	if spec.Components.Schemas == nil {
+		spec.Components.Schemas = map[string]Schema{}
+	}
+
+	names := make([]string, 0, len(extra.Components.Schemas))
+	for name := range extra.Components.Schemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		schema := extra.Components.Schemas[name]
+		existing, ok := spec.Components.Schemas[name]
+		if ok && !reflect.DeepEqual(existing, schema) {
+			return nil, fmt.Errorf("%w: schema %s has another definition in the bundle", ErrSpecConflict, name)
+		}
+		spec.Components.Schemas[name] = schema
+	}
+
+	paths := make([]string, 0, len(extra.Paths))
+	for path := range extra.Paths {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		if _, ok := spec.Paths[path]; ok {
+			skipped = append(skipped, path)
+			continue
+		}
+		spec.Paths[path] = extra.Paths[path]
+	}
+	return skipped, nil
 }

@@ -1,0 +1,623 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/managed"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/spf13/cobra"
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// hookBlockExit is the exit code that makes Claude Code block a tool call and show stderr to the model.
+const hookBlockExit = 2
+
+// maxHookInputBytes bounds the hook JSON read from stdin.
+const maxHookInputBytes = 8 << 20
+
+// Time limits of an agent hook. The agents stop a hook after 30 seconds and then decide on their own, without
+// Nullify's answer, so one deadline bounds the whole hook well inside that, and sign-in gets a short part of it.
+const (
+	hookDeadline  = 20 * time.Second
+	hookAuthLimit = 8 * time.Second
+)
+
+var packagesFlags struct {
+	manifest string
+	hook     string
+	json     bool
+}
+
+var packagesCmd = &cobra.Command{
+	Use:   "packages",
+	Short: "Check packages against your organisation's package policy",
+	Long: `Checks packages against your organisation's package firewall policy before you install them. Packages
+without a version get the version that the package manager would install, from the public registry.`,
+}
+
+var packagesCheckCmd = &cobra.Command{
+	Use:   "check [<ecosystem>:<name>[@version]...] [-- <install command>]",
+	Short: "Check packages, an install command or a manifest change against your package policy",
+	Long: `Checks packages against your organisation's package policy: packages given as <ecosystem> <name>[@version]
+or <ecosystem>:<name>[@version], the packages of an install command after --, or the dependencies that a manifest
+adds or changes compared with the last commit (--manifest). Ecosystems: npm, pypi, conda and pytorch are covered by
+the policy; go, cargo and gem are shown as not covered. Packages from a git host, a URL or an archive cannot be
+verified.
+
+--json (or -o json) writes one JSON document: schemaVersion 1, a verdict (allow, warn, unknown or deny), the
+packages with their verdict, action, rule, reasons, exceptionUrl, requestable and source, and warnings.
+
+With --hook claude-code, codex or cursor it reads that agent's hook call on stdin and answers in its hook contract.
+Only a policy block, or your organisation's managed setting that refuses packages that cannot be checked, refuses
+the call. When Nullify cannot check a package, the call runs with a visible warning.
+
+Exit codes: 0 allowed or warned, 1 a package is blocked, 3 a package could not be checked, 4 usage.`,
+	Example: `  nullify packages check npm lodash@4.17.21
+  nullify packages check npm:lodash@4.17.21 pypi:requests --json
+  nullify packages check -- npm install left-pad
+  nullify packages check --manifest package.json -o json
+  nullify packages check --hook claude-code < hook-input.json`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, stop := withStopSignals(cmd.Context())
+		defer stop()
+		if packagesFlags.hook != "" {
+			return runPackagesHook(ctx, cmd, packagesFlags.hook)
+		}
+
+		jsonOut := packagesFlags.json || (cmd.Flags().Changed("output") && outputFmt == "json")
+		if cmd.Flags().Changed("output") && outputFmt != "json" && outputFmt != "text" && outputFmt != "table" {
+			return usageError("nullify packages check writes text or json, not %q", outputFmt)
+		}
+		rep, err := packagesReport(ctx, cmd, args)
+		if err != nil {
+			return err
+		}
+		if err := writePackagesReport(cmd.OutOrStdout(), rep, jsonOut); err != nil {
+			return err
+		}
+		return packagesExit(rep)
+	},
+}
+
+func init() {
+	fs := packagesCheckCmd.Flags()
+	fs.StringVar(&packagesFlags.manifest, "manifest", "", "Check the dependencies that this manifest adds or changes since the last commit")
+	fs.StringVar(&packagesFlags.hook, "hook", "", "Read an agent hook call on stdin and answer in its contract: claude-code, codex or cursor")
+	fs.BoolVar(&packagesFlags.json, "json", false, "Write the result as JSON (the same as -o json)")
+	packagesCheckCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%w", err) })
+	packagesCmd.AddCommand(packagesCheckCmd)
+	rootCmd.AddCommand(packagesCmd)
+}
+
+// packagesReport checks the packages named by args, the install command after --, or the --manifest change.
+func packagesReport(ctx context.Context, cmd *cobra.Command, args []string) (pkgpolicy.Report, error) {
+	dash := cmd.ArgsLenAtDash()
+	switch {
+	case packagesFlags.manifest != "" && len(args) > 0:
+		return pkgpolicy.Report{}, usageError("give packages, an install command or --manifest, not more than one")
+	case packagesFlags.manifest == "" && len(args) == 0:
+		return pkgpolicy.Report{}, usageError("give packages (npm:lodash@4.17.21), an install command after --, or --manifest")
+	}
+
+	checker := newPackageChecker(ctx, cmd.ErrOrStderr(), 0)
+	switch {
+	case packagesFlags.manifest != "":
+		before, after, err := manifestVersions(ctx, packagesFlags.manifest)
+		if err != nil {
+			return pkgpolicy.Report{}, usageError("%w", err)
+		}
+		rep, _ := checker.CheckManifest(ctx, packagesFlags.manifest, before, after)
+		return rep, nil
+	case dash >= 0:
+		if dash > 0 {
+			return pkgpolicy.Report{}, usageError("give packages or an install command after --, not both")
+		}
+		command, err := shellJoin(args)
+		if err != nil {
+			return pkgpolicy.Report{}, usageError("%w", err)
+		}
+		rep, ok := checker.CheckCommand(ctx, command, "")
+		if !ok {
+			return pkgpolicy.Report{}, usageError("%w: %s", pkgpolicy.ErrNotInstall, command)
+		}
+		return rep, nil
+	}
+	rep, err := checker.CheckSpecs(ctx, packageSpecs(args))
+	if err != nil {
+		return pkgpolicy.Report{}, usageError("%w", err)
+	}
+	return rep, nil
+}
+
+// shellJoin quotes each argument for the shell, so that "django>=4,<5" stays one word and not redirections.
+func shellJoin(args []string) (string, error) {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		q, err := syntax.Quote(a, syntax.LangBash)
+		if err != nil {
+			return "", err
+		}
+		quoted[i] = q
+	}
+	return strings.Join(quoted, " "), nil
+}
+
+// newPackageChecker returns a checker that reads the policy of the signed-in organisation. When sign-in fails, it
+// says so on errOut, and every covered package is "could not check". A positive authLimit bounds the sign-in and the
+// organisation lookup.
+func newPackageChecker(ctx context.Context, errOut io.Writer, authLimit time.Duration) *pkgpolicy.Checker {
+	cfg := pkgpolicy.Config{UserAgent: "Nullify-CLI/" + logger.Version, DenyUnchecked: managedDenyUnchecked(managedSettings)}
+	authCtx := ctx
+	if authLimit > 0 {
+		var cancel context.CancelFunc
+		authCtx, cancel = context.WithTimeout(ctx, authLimit)
+		defer cancel()
+	}
+	signedIn, err := resolveCommandAuth(authCtx)
+	if err != nil {
+		fmt.Fprintf(errOut, "Packages cannot be checked against your policy: %s\n", chat.SafeLine(err.Error()))
+		return pkgpolicy.NewChecker(cfg)
+	}
+	c, err := orgAPIClient(authCtx, signedIn, signedIn.QueryParams)
+	if err != nil {
+		fmt.Fprintf(errOut, "Packages cannot be checked against your policy: %s\n", chat.SafeLine(err.Error()))
+		return pkgpolicy.NewChecker(cfg)
+	}
+	cfg.Explainer = pkgpolicy.APIExplainer{Client: func(context.Context) (*api.Client, error) { return c, nil }}
+	return pkgpolicy.NewChecker(cfg)
+}
+
+// managedDenyUnchecked reports whether the managed settings refuse a package that could not be checked.
+func managedDenyUnchecked(settings *managed.Settings) bool {
+	return settings.Present() && settings.RequiredGuardrails.PackagePolicyUnavailable == managed.UnavailableDeny
+}
+
+// manifestVersions returns the manifest at the last commit (nil when it is new) and on disk.
+func manifestVersions(ctx context.Context, path string) (before, after []byte, err error) {
+	if !pkgpolicy.IsManifest(path) {
+		return nil, nil, fmt.Errorf("%s is not a manifest that the check reads (package.json, requirements*.txt, "+
+			"pyproject.toml, Pipfile, environment.yml, go.mod, Cargo.toml, Gemfile)", path)
+	}
+	after, err = os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", filepath.Dir(abs), "show", "HEAD:./"+filepath.Base(abs)).Output()
+	if err != nil {
+		return nil, after, nil
+	}
+	return out, after, nil
+}
+
+func writePackagesReport(out io.Writer, rep pkgpolicy.Report, jsonOut bool) error {
+	if jsonOut {
+		return rep.WriteJSON(out)
+	}
+	_, err := io.WriteString(out, rep.Text())
+	return err
+}
+
+// packageSpecs turns the positional form <ecosystem> <name>[@version]... into <ecosystem>:<name>[@version]... specs.
+// Other arguments stay as they are.
+func packageSpecs(args []string) []string {
+	if len(args) < 2 || strings.Contains(args[0], ":") {
+		return args
+	}
+	if _, err := pkgpolicy.ParseEcosystem(args[0]); err != nil {
+		return args
+	}
+	specs := make([]string, 0, len(args)-1)
+	for _, name := range args[1:] {
+		specs = append(specs, args[0]+":"+name)
+	}
+	return specs
+}
+
+// packagesExit returns the exit code of a report: 0 allowed, 1 blocked, 3 could not check.
+func packagesExit(rep pkgpolicy.Report) error {
+	switch rep.Outcome() {
+	case pkgpolicy.OutcomeBlocked:
+		return withExitCode(ExitFindings, errors.New("your package policy blocks a package"))
+	case pkgpolicy.OutcomeUnchecked:
+		return withExitCode(ExitNetworkError, errors.New("a package could not be checked against your package policy"))
+	}
+	return nil
+}
+
+// Agent hook contracts of 'nullify packages check --hook'.
+const (
+	hookClaudeCode = "claude-code"
+	hookCodex      = "codex"
+	hookCursor     = "cursor"
+)
+
+// hookInput is the part of an agent hook call that the check reads: a Claude Code or Codex PreToolUse call, or a
+// Cursor beforeShellExecution call, whose command is a top-level field.
+type hookInput struct {
+	Cwd       string `json:"cwd"`
+	ToolName  string `json:"tool_name"`
+	Command   string `json:"command"`
+	ToolInput struct {
+		// Command is the shell command of a Bash or PowerShell call, or the patch of a Codex apply_patch call.
+		Command    string     `json:"command"`
+		FilePath   string     `json:"file_path"`
+		Content    string     `json:"content"`
+		OldString  string     `json:"old_string"`
+		NewString  string     `json:"new_string"`
+		ReplaceAll bool       `json:"replace_all"`
+		Edits      []hookEdit `json:"edits"`
+	} `json:"tool_input"`
+}
+
+type hookEdit struct {
+	OldString  string `json:"old_string"`
+	NewString  string `json:"new_string"`
+	ReplaceAll bool   `json:"replace_all"`
+}
+
+// runPackagesHook answers an agent hook call within hookDeadline. It applies the managed unavailable policy to a
+// call it cannot read or check. A command that installs nothing is answered without a network call.
+func runPackagesHook(ctx context.Context, cmd *cobra.Command, kind string) error {
+	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
+	defer cancel()
+	cmd.SilenceErrors = true
+	answer := hookAnswer{kind: kind, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
+	switch kind {
+	case hookClaudeCode, hookCodex, hookCursor:
+	default:
+		answer.kind = hookClaudeCode
+		return answer.write(pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check packages: --hook %q is not claude-code, codex or cursor.", kind))
+	}
+
+	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes+1))
+	if err != nil {
+		return answer.unreadable("the hook call could not be read: " + chat.SafeLine(err.Error()))
+	}
+	if len(data) > maxHookInputBytes {
+		return answer.unreadable(fmt.Sprintf("the hook call is over %d bytes", maxHookInputBytes))
+	}
+	var in *hookInput
+	if err := json.Unmarshal(data, &in); err != nil {
+		return answer.unreadable("the hook call is not valid JSON: " + chat.SafeLine(err.Error()))
+	}
+	if in == nil {
+		return answer.unreadable("the hook call must be a JSON object")
+	}
+
+	rep, ok := hookReport(ctx, cmd, kind, *in, runtime.GOOS)
+	if !ok {
+		return answer.write(pkgpolicy.GateAllow, "")
+	}
+	unavailable := managedUnavailable(managedSettings)
+	rep.DenyUnchecked = unavailable == pkgpolicy.UnavailableDeny
+	gate := rep.HookGate(unavailable)
+	text := rep.Summary()
+	if gate == pkgpolicy.GateDeny {
+		text = rep.Denial()
+	}
+	finalGate, finalText := managedHookGate(gate, text, kind)
+	if gate == pkgpolicy.GateWarn && finalGate == pkgpolicy.GateWarn {
+		finalText += " Nullify let the command run."
+	}
+	return answer.write(finalGate, finalText)
+}
+
+// managedHookGate adds the problems of managedHookState to the answer of an install. When the managed settings could
+// not be read, an install that the policy does not refuse asks the user, and Codex, which cannot ask, refuses it.
+func managedHookGate(gate pkgpolicy.Gate, text, kind string) (pkgpolicy.Gate, string) {
+	notices := managedHookState.notices
+	if err := managedHookState.loadErr; err != nil {
+		notices = append([]string{"Nullify could not read your organisation's managed settings, so it asks before " +
+			"each install until they are fixed: " + chat.SafeLine(err.Error()) + "."}, notices...)
+		if gate != pkgpolicy.GateDeny {
+			gate = pkgpolicy.GateAsk
+		}
+		if kind == hookCodex && gate == pkgpolicy.GateAsk {
+			gate, notices[0] = pkgpolicy.GateDeny, "Nullify could not read your organisation's managed settings, and "+
+				"Codex cannot ask you, so Nullify refused this install: "+chat.SafeLine(err.Error())+"."
+		}
+	}
+	if len(notices) == 0 {
+		return gate, text
+	}
+	if gate == pkgpolicy.GateAllow {
+		gate = pkgpolicy.GateWarn
+	}
+	return gate, strings.TrimSpace(strings.Join(notices, " ") + " " + text)
+}
+
+// hookAnswer writes the answer of an agent hook in the contract of its agent.
+type hookAnswer struct {
+	kind        string
+	out, errOut io.Writer
+}
+
+func (a hookAnswer) unreadable(reason string) error {
+	unavailable := managedUnavailable(managedSettings)
+	text := "Nullify did not check packages: " + reason
+	rep := pkgpolicy.Report{Verdicts: []pkgpolicy.Verdict{{Status: pkgpolicy.StatusUnchecked}}}
+	gate := rep.HookGate(unavailable)
+	if gate == pkgpolicy.GateDeny {
+		text += ". Your organisation denies calls that cannot be checked."
+	}
+	return a.write(managedHookGate(gate, text, a.kind))
+}
+
+// write translates the gate into the agent's hook protocol. Codex refuses a call when a gate requires approval,
+// because it cannot ask. Cursor needs an explicit answer for every gate.
+func (a hookAnswer) write(gate pkgpolicy.Gate, text string) error {
+	if a.kind == hookCodex && gate == pkgpolicy.GateAsk {
+		gate = pkgpolicy.GateDeny
+		text += " Codex cannot ask for approval here, so Nullify refused the call."
+	}
+
+	var answer map[string]any
+	switch {
+	case a.kind == hookCursor:
+		permission := string(gate)
+		if gate == pkgpolicy.GateWarn {
+			permission = string(pkgpolicy.GateAllow)
+		}
+		answer = map[string]any{"permission": permission}
+		if text != "" {
+			answer["user_message"], answer["agent_message"] = text, text
+		}
+	case gate == pkgpolicy.GateAllow:
+		return nil
+	case gate == pkgpolicy.GateDeny && a.kind == hookClaudeCode:
+		fmt.Fprintln(a.errOut, text)
+		return withExitCode(hookBlockExit, errors.New("blocked by the package policy"))
+	case gate == pkgpolicy.GateDeny, gate == pkgpolicy.GateAsk && a.kind == hookClaudeCode:
+		answer = map[string]any{"hookSpecificOutput": map[string]any{
+			"hookEventName":            "PreToolUse",
+			"permissionDecision":       string(gate),
+			"permissionDecisionReason": text,
+		}}
+	default:
+		answer = map[string]any{"systemMessage": text}
+	}
+	if err := json.NewEncoder(a.out).Encode(answer); err != nil {
+		fmt.Fprintln(a.errOut, text)
+	}
+	return nil
+}
+
+// managedUnavailable returns the managed setting requiredGuardrails.packagePolicyUnavailable, or warn.
+func managedUnavailable(settings *managed.Settings) pkgpolicy.Unavailable {
+	if !settings.Present() {
+		return pkgpolicy.UnavailableWarn
+	}
+	u, ok := pkgpolicy.ParseUnavailable(settings.RequiredGuardrails.PackagePolicyUnavailable)
+	if !ok {
+		return pkgpolicy.UnavailableWarn
+	}
+	return u
+}
+
+// hookReport checks the packages of a shell command, or the manifest or package manager configuration change of a
+// Write, Edit or MultiEdit call. A shell command runs in the folder cwd of the call. ok is false when the call installs
+// nothing.
+func hookReport(ctx context.Context, cmd *cobra.Command, kind string, in hookInput, goos string) (pkgpolicy.Report, bool) {
+	command, powerShell := in.ToolInput.Command, in.ToolName == "PowerShell"
+	switch {
+	case kind == hookCursor:
+		command, powerShell = in.Command, goos == "windows"
+	case in.ToolName == "Bash", in.ToolName == "PowerShell":
+	case in.ToolName == "Write", in.ToolName == "Edit", in.ToolName == "MultiEdit":
+		return hookManifestReport(ctx, cmd, in)
+	case in.ToolName == "apply_patch":
+		return hookPatchReport(ctx, cmd, in)
+	default:
+		return pkgpolicy.Report{}, false
+	}
+
+	parse := pkgpolicy.ParseCommandIn
+	if powerShell {
+		parse = pkgpolicy.ParsePowerShellIn
+	}
+	dir := in.Cwd
+	if !filepath.IsAbs(dir) {
+		dir = ""
+	}
+	pkgs, ok := parse(command, dir)
+	if !ok {
+		return pkgpolicy.Report{}, false
+	}
+	return newPackageChecker(ctx, cmd.ErrOrStderr(), hookAuthLimit).Check(ctx, pkgs), true
+}
+
+// hookManifestReport checks the dependencies that a Write, Edit or MultiEdit call adds to a manifest, and a change to
+// the registry, index or channel of a manifest or of a package manager configuration file, such as .npmrc.
+func hookManifestReport(ctx context.Context, cmd *cobra.Command, in hookInput) (pkgpolicy.Report, bool) {
+	path := in.ToolInput.FilePath
+	if !pkgpolicy.IsManifest(path) && !pkgpolicy.IsPackageConfig(path) {
+		return pkgpolicy.Report{}, false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(in.Cwd, path)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return unreadableManifest(path, "the manifest cannot be read: "+err.Error()), true
+	}
+	after, err := hookAfter(in, before)
+	if err != nil {
+		return unreadableManifest(path, err.Error()), true
+	}
+	return newPackageChecker(ctx, cmd.ErrOrStderr(), hookAuthLimit).CheckManifest(ctx, path, before, after)
+}
+
+func unreadableManifest(path, problem string) pkgpolicy.Report {
+	return pkgpolicy.Report{Verdicts: []pkgpolicy.Verdict{{Package: pkgpolicy.Package{Name: path},
+		Status: pkgpolicy.StatusUnchecked, Problem: problem}}}
+}
+
+// errEditNotFound is returned when the text that an edit replaces is not in the file as the hook reads it, for
+// example after a change of line endings or quotes. The agent may still match it, so the change cannot be checked.
+var errEditNotFound = errors.New("the text that the edit replaces is not in the manifest as Nullify reads it")
+
+// hookAfter returns the manifest after a Write, Edit or MultiEdit call. It returns errEditNotFound when the text that
+// an edit replaces is not in the file.
+func hookAfter(in hookInput, before []byte) ([]byte, error) {
+	if in.ToolName == "Write" {
+		return []byte(in.ToolInput.Content), nil
+	}
+	text := string(before)
+	edits := in.ToolInput.Edits
+	if in.ToolName == "Edit" {
+		edits = []hookEdit{{OldString: in.ToolInput.OldString, NewString: in.ToolInput.NewString, ReplaceAll: in.ToolInput.ReplaceAll}}
+	}
+	for _, e := range edits {
+		switch {
+		case !strings.Contains(text, e.OldString):
+			return nil, errEditNotFound
+		case e.ReplaceAll:
+			text = strings.ReplaceAll(text, e.OldString, e.NewString)
+		default:
+			text = strings.Replace(text, e.OldString, e.NewString, 1)
+		}
+	}
+	return []byte(text), nil
+}
+
+// hookPatchReport checks the manifests and package manager configuration files that a Codex apply_patch call adds or
+// changes, as hookManifestReport does for one file. The patch is in tool_input.command.
+func hookPatchReport(ctx context.Context, cmd *cobra.Command, in hookInput) (pkgpolicy.Report, bool) {
+	var rep pkgpolicy.Report
+	var checker *pkgpolicy.Checker
+	found := false
+	for _, f := range patchChanges(in.ToolInput.Command) {
+		path := hookPath(in.Cwd, f.path)
+		if !pkgpolicy.IsManifest(path) && !pkgpolicy.IsPackageConfig(path) {
+			continue
+		}
+		var before []byte
+		if f.from != "" {
+			var err error
+			before, err = os.ReadFile(hookPath(in.Cwd, f.from))
+			if err != nil {
+				rep.Verdicts, found = append(rep.Verdicts, unreadableManifest(path, "the manifest cannot be read: "+err.Error()).Verdicts...), true
+				continue
+			}
+		}
+		after, err := f.apply(before)
+		if err != nil {
+			rep.Verdicts, found = append(rep.Verdicts, unreadableManifest(path, err.Error()).Verdicts...), true
+			continue
+		}
+		if checker == nil {
+			checker = newPackageChecker(ctx, cmd.ErrOrStderr(), hookAuthLimit)
+		}
+		one, ok := checker.CheckManifest(ctx, path, before, after)
+		if ok {
+			rep.Verdicts, found = append(rep.Verdicts, one.Verdicts...), true
+			rep.NoPolicyNote = rep.NoPolicyNote || one.NoPolicyNote
+		}
+	}
+	rep.DenyUnchecked = managedDenyUnchecked(managedSettings)
+	return rep, found
+}
+
+// patchChange is one file that an apply_patch patch adds or changes. from is the file it reads, empty for a new file;
+// path is the file it writes, which differs from from after "*** Move to:".
+type patchChange struct {
+	from, path string
+	add        []string
+	// hunks are the lines of each change of an updated file, with their " ", "-" or "+" prefix.
+	hunks [][]string
+}
+
+// errPatchNotFound is returned when the lines that a patch changes are not in the file as the hook reads it.
+var errPatchNotFound = errors.New("the lines that the patch changes are not in the manifest as Nullify reads it")
+
+// apply returns the file after the change.
+func (c patchChange) apply(before []byte) ([]byte, error) {
+	if c.from == "" {
+		return []byte(strings.Join(c.add, "\n") + "\n"), nil
+	}
+	text := strings.ReplaceAll(string(before), "\r\n", "\n")
+	at := 0
+	for _, hunk := range c.hunks {
+		var old, next []string
+		for _, line := range hunk {
+			if line == "" {
+				line = " "
+			}
+			if line[0] != '+' {
+				old = append(old, line[1:])
+			}
+			if line[0] != '-' {
+				next = append(next, line[1:])
+			}
+		}
+		if len(old) == 0 {
+			text += strings.Join(next, "\n") + "\n"
+			continue
+		}
+		oldText := strings.Join(old, "\n")
+		i := strings.Index(text[at:], oldText)
+		if i < 0 {
+			return nil, errPatchNotFound
+		}
+		nextText := strings.Join(next, "\n")
+		text = text[:at+i] + nextText + text[at+i+len(oldText):]
+		at += i + len(nextText)
+	}
+	return []byte(text), nil
+}
+
+// patchChanges returns the files that an apply_patch patch adds or updates. A file that it deletes is left out.
+func patchChanges(patch string) []patchChange {
+	var changes []patchChange
+	current := -1
+	for _, line := range strings.Split(patch, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "*** Add File: "):
+			path := strings.TrimSpace(strings.TrimPrefix(line, "*** Add File: "))
+			changes, current = append(changes, patchChange{path: path}), len(changes)
+		case strings.HasPrefix(line, "*** Update File: "):
+			path := strings.TrimSpace(strings.TrimPrefix(line, "*** Update File: "))
+			changes, current = append(changes, patchChange{from: path, path: path}), len(changes)
+		case strings.HasPrefix(line, "*** Move to: ") && current >= 0:
+			changes[current].path = strings.TrimSpace(strings.TrimPrefix(line, "*** Move to: "))
+		case line == "*** End of File":
+		case strings.HasPrefix(line, "*** "):
+			current = -1
+		case current < 0:
+		case changes[current].from == "":
+			if text, ok := strings.CutPrefix(line, "+"); ok {
+				changes[current].add = append(changes[current].add, text)
+			}
+		case strings.HasPrefix(line, "@@"):
+			changes[current].hunks = append(changes[current].hunks, nil)
+		case line == "" || strings.ContainsAny(line[:1], " +-"):
+			c := &changes[current]
+			if len(c.hunks) == 0 {
+				c.hunks = append(c.hunks, nil)
+			}
+			c.hunks[len(c.hunks)-1] = append(c.hunks[len(c.hunks)-1], line)
+		}
+	}
+	return changes
+}

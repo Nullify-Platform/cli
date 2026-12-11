@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -194,6 +195,12 @@ func TestRunTurn(t *testing.T) {
 			wantTools:    []TurnToolCall{{Name: "read", Local: true, Success: true, Summary: "Read 3 lines"}},
 		},
 		{
+			name:       "an error frame with no request id ends the turn as a server failure",
+			attempts:   []wsAttempt{turnAttempt(wsReply{frames: []string{frame("chat.error", `{"status":"Errored","message":"Nullify could not answer this message."}`)}})},
+			wantStatus: StatusErrored,
+			wantTools:  []TurnToolCall{},
+		},
+		{
 			name: "a dropped connection stops the turn",
 			attempts: []wsAttempt{
 				turnAttempt(wsReply{drop: true}),
@@ -330,6 +337,111 @@ func TestRunTurnWatchdogs(t *testing.T) {
 	}
 }
 
+func TestRunTurnReadsTheHistoryWhenNoFrameComes(t *testing.T) {
+	sent := "2026-12-06T10:00:00Z"
+	tests := []struct {
+		name         string
+		history      string
+		wantStatus   string
+		wantReply    string
+		wantProgress []string
+		wantErr      error
+	}{
+		{
+			name: "a reply stored after the message ends the turn and stops it on Nullify",
+			history: `{"messages":[{"body":"hi","isNullify":false,"createdAt":"` + sent + `"},` +
+				`{"body":"Nullify could not finish this reply.","isNullify":true,"createdAt":"` + sent + `"}]}`,
+			wantStatus: StatusFromHistory,
+			wantReply:  "Nullify could not finish this reply.",
+		},
+		{
+			name:         "a stored message with no reply keeps waiting",
+			history:      `{"messages":[{"body":"hi","isNullify":false,"createdAt":"` + sent + `"}]}`,
+			wantStatus:   StatusCancelled,
+			wantProgress: []string{StillWaitingNotice},
+			wantErr:      ErrReplyStalled,
+		},
+		{
+			name:         "a message that Nullify has not stored keeps waiting and says so",
+			history:      `{"messages":[]}`,
+			wantStatus:   StatusCancelled,
+			wantProgress: []string{NotStoredNotice},
+			wantErr:      ErrReplyStalled,
+		},
+		{
+			name:         "an earlier answer to the same text does not end the turn",
+			history:      `{"messages":[{"body":"hi","isNullify":false,"createdAt":"2026-12-06T09:00:00Z"},{"body":"old","isNullify":true,"createdAt":"2026-12-06T09:00:01Z"}]}`,
+			wantStatus:   StatusCancelled,
+			wantProgress: []string{NotStoredNotice},
+			wantErr:      ErrReplyStalled,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := newWSServer(t, turnAttempt(wsReply{}))
+			var requests []string
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				_, _ = w.Write([]byte(tt.history))
+			}))
+			defer api.Close()
+			sess, err := Open(context.Background(), ws.config(testTokens))
+			require.NoError(t, err)
+			defer sess.Close()
+
+			var progress []string
+			got, err := RunTurn(context.Background(), sess, &REST{BaseURL: api.URL, HTTPClient: api.Client()}, Turn{
+				ChatID:     testChatID,
+				Message:    Message{RequestID: "r1", Text: "hi"},
+				Progress:   func(line string) { progress = append(progress, line) },
+				Now:        func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) },
+				CancelWait: 50 * time.Millisecond,
+				ProbeAfter: 50 * time.Millisecond,
+				StallLimit: 500 * time.Millisecond,
+				TurnLimit:  time.Minute,
+			})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantStatus, got.Status)
+			require.Equal(t, tt.wantReply, got.Reply)
+			require.Equal(t, tt.wantProgress, progress)
+			require.Equal(t, []string{"GET /manager/chat/sessions/" + testChatID + "/history"}, requests)
+			require.Eventually(t, func() bool { return strings.Contains(fmt.Sprint(ws.actions()), `"action":"cancelTurn"`) },
+				time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestStallErrorNamesTheChatAndTheRequest(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+	}{
+		{name: "no frame for the stall limit", want: "no answer from Nullify within 2 minutes, so the reply was stopped; ask again to continue (chat 01JCHAT, request r1)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := newWSServer(t, turnAttempt(wsReply{}))
+			sess, err := Open(context.Background(), ws.config(testTokens))
+			require.NoError(t, err)
+			defer sess.Close()
+
+			_, err = RunTurn(context.Background(), sess, newResultServer(t, nil).rest(), Turn{
+				ChatID:     testChatID,
+				Message:    Message{RequestID: "r1", Text: "hi"},
+				Now:        time.Now,
+				CancelWait: 50 * time.Millisecond,
+				StallLimit: 100 * time.Millisecond,
+				TurnLimit:  time.Minute,
+			})
+
+			require.ErrorIs(t, err, ErrReplyStalled)
+			require.Equal(t, tt.want, err.Error())
+		})
+	}
+}
+
 func TestSubmitResultRetries(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -423,6 +535,38 @@ func TestChatIDsAreCheckedBeforeTheyGoIntoAPath(t *testing.T) {
 			require.ErrorIs(t, actionsErr, tt.wantErr)
 			require.ErrorIs(t, submitErr, tt.wantErr)
 			require.Equal(t, len(requests) == 0, tt.wantErr != nil)
+		})
+	}
+}
+
+func TestRunTurnReportsWhetherTheMessageWasSent(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		wantSent bool
+		wantErr  error
+	}{
+		{name: "a message that Nullify gets", text: "hi", wantSent: true},
+		{name: "a message too large to send", text: strings.Repeat("a", 121_000), wantErr: ErrMessageTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := newWSServer(t, turnAttempt(wsReply{frames: []string{frame("chat.response", `{"requestId":"r1","status":"Finished","message":"ok"}`)}}))
+			sess, err := Open(context.Background(), ws.config(testTokens))
+			require.NoError(t, err)
+			defer sess.Close()
+
+			got, err := RunTurn(context.Background(), sess, newResultServer(t, nil).rest(), Turn{
+				ChatID:     testChatID,
+				Message:    Message{RequestID: "r1", Text: tt.text},
+				Now:        time.Now,
+				CancelWait: 50 * time.Millisecond,
+				StallLimit: time.Minute,
+				TurnLimit:  time.Minute,
+			})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantSent, got.Sent)
 		})
 	}
 }

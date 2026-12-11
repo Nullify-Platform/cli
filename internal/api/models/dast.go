@@ -272,6 +272,17 @@ type EndpointsExploitValidationAttempt struct {
 	UpdatedAt *string `json:"updatedAt,omitempty"`
 }
 
+type EndpointsExploitValidationBlocker struct {
+	Code string `json:"code"`
+	Fix *EndpointsExploitValidationBlockerFix `json:"fix,omitempty"`
+	Message string `json:"message"`
+}
+
+type EndpointsExploitValidationBlockerFix struct {
+	ID *string `json:"id,omitempty"`
+	Screen string `json:"screen"`
+}
+
 type EndpointsExploitValidationConsentOutput struct {
 	AcceptedAt *string `json:"acceptedAt,omitempty"`
 	AcceptedBy *string `json:"acceptedBy,omitempty"`
@@ -291,6 +302,14 @@ type EndpointsExploitValidationConsentOutput struct {
 	State string `json:"state"`
 	TargetID string `json:"targetId"`
 	WarningText string `json:"warningText"`
+}
+
+type EndpointsExploitValidationCurrent struct {
+	At *string `json:"at,omitempty"`
+	Outcome *string `json:"outcome,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	RunID *string `json:"runId,omitempty"`
+	State string `json:"state"`
 }
 
 type EndpointsExploitValidationRunAttempt struct {
@@ -380,6 +399,7 @@ type EndpointsGetBugHuntSuiteRunsOutput struct {
 }
 
 type EndpointsGetCredentialOutput struct {
+	ApplicationOrigins []string `json:"applicationOrigins,omitempty"`
 	Credential ModelsCredential `json:"credential"`
 }
 
@@ -459,6 +479,13 @@ type EndpointsGetExploitEvidenceOutput struct {
 	URL string `json:"url"`
 }
 
+type EndpointsGetExploitValidationReadinessOutput struct {
+	Blockers []EndpointsExploitValidationBlocker `json:"blockers,omitempty"`
+	Current *EndpointsExploitValidationCurrent `json:"current,omitempty"`
+	Ready *bool `json:"ready,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsGetExploitValidationRunOutput struct {
 	Attempts []EndpointsExploitValidationRunAttempt `json:"attempts,omitempty"`
 	CompletedAt *string `json:"completedAt,omitempty"`
@@ -527,6 +554,7 @@ type EndpointsGetPentestFindingEventsOutput struct {
 
 type EndpointsGetPentestFindingFullOutput struct {
 	Finding ModelsPentestFinding `json:"finding"`
+	Group *ModelsPentestFindingGroupDetail `json:"group,omitempty"`
 	HasCurrentExploitProof *bool `json:"hasCurrentExploitProof,omitempty"`
 	Version *string `json:"version,omitempty"`
 	VulnManagementFrameworks *FrameworksVulnManagementFrameworks `json:"vulnManagementFrameworks,omitempty"`
@@ -534,6 +562,7 @@ type EndpointsGetPentestFindingFullOutput struct {
 
 type EndpointsGetPentestFindingOutput struct {
 	Finding ModelsPentestFinding `json:"finding"`
+	Group *ModelsPentestFindingGroupDetail `json:"group,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -583,7 +612,9 @@ type EndpointsGetPentestScanFindingLinksOutput struct {
 }
 
 type EndpointsGetPentestScanFindingsOutput struct {
+	FindingGroups map[string]EndpointsPentestScanFindingGroupRef `json:"findingGroups,omitempty"`
 	Findings []ModelsPentestFinding `json:"findings,omitempty"`
+	Groups []ModelsPentestFindingGroup `json:"groups,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -806,6 +837,11 @@ type EndpointsPentestScanActivityLogEntry struct {
 	EventType *string `json:"eventType,omitempty"`
 	ID *string `json:"id,omitempty"`
 	Metadata *string `json:"metadata,omitempty"`
+}
+
+type EndpointsPentestScanFindingGroupRef struct {
+	GroupID string `json:"groupId"`
+	Repeats int `json:"repeats"`
 }
 
 type EndpointsPentestStartMode string
@@ -1249,6 +1285,7 @@ type EndpointsStartExploitValidationOutput struct {
 	ExecutionArns []string `json:"executionArns,omitempty"`
 	Queued *bool `json:"queued,omitempty"`
 	Reason *string `json:"reason,omitempty"`
+	ReasonCode *string `json:"reasonCode,omitempty"`
 	RunID *string `json:"runId,omitempty"`
 	Started *bool `json:"started,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -2880,8 +2917,22 @@ const (
 	ModelsExploitValidationAcceptorKindNullifyOperator ModelsExploitValidationAcceptorKind = "nullify_operator"
 )
 
+type ModelsExploreHostCall struct {
+	Count int `json:"count"`
+	CredentialID string `json:"credentialId"`
+	Method string `json:"method"`
+	PathTemplate string `json:"pathTemplate"`
+	Status *int `json:"status,omitempty"`
+}
+
+type ModelsExploreHostSighting struct {
+	Calls []ModelsExploreHostCall `json:"calls,omitempty"`
+	Origin string `json:"origin"`
+}
+
 type ModelsFindingSummary struct {
 	AffectedAsset string `json:"affectedAsset"`
+	GroupID *string `json:"groupId,omitempty"`
 	ID string `json:"id"`
 	Lineage []string `json:"lineage,omitempty"`
 	MemberKey *string `json:"memberKey,omitempty"`
@@ -3427,12 +3478,32 @@ type ModelsPentestFindingEndpoint struct {
 type ModelsPentestFindingGroup struct {
 	Cwes []int `json:"cwes,omitempty"`
 	DuplicateCount int `json:"duplicateCount"`
+	GroupID *string `json:"groupId,omitempty"`
 	MemberIds []string `json:"memberIds,omitempty"`
+	RelatedGroupIds []string `json:"relatedGroupIds,omitempty"`
+	Repeats *int `json:"repeats,omitempty"`
 	RepresentativeID string `json:"representativeId"`
+}
+
+type ModelsPentestFindingGroupDetail struct {
+	ChainConstituentGroupIds []string `json:"chainConstituentGroupIds,omitempty"`
+	Family *string `json:"family,omitempty"`
+	ID string `json:"id"`
+	Instances []ModelsPentestFindingGroupInstance `json:"instances,omitempty"`
+	Kind string `json:"kind"`
+	RelatedGroupIds []string `json:"relatedGroupIds,omitempty"`
+	Repeats int `json:"repeats"`
+	Title *string `json:"title,omitempty"`
+}
+
+type ModelsPentestFindingGroupInstance struct {
+	FindingIds []string `json:"findingIds,omitempty"`
+	Members int `json:"members"`
 }
 
 type ModelsPentestFindingMetrics struct {
 	CarriedForward *int `json:"carriedForward,omitempty"`
+	DroppedRepeats *int `json:"droppedRepeats,omitempty"`
 	New int `json:"new"`
 	Reconciled *bool `json:"reconciled,omitempty"`
 	Total int `json:"total"`
@@ -3519,6 +3590,7 @@ const (
 	ModelsPentestFindingSourceNmap ModelsPentestFindingSource = "Nmap"
 	ModelsPentestFindingSourceZap ModelsPentestFindingSource = "ZAP"
 	ModelsPentestFindingSourceRestler ModelsPentestFindingSource = "RESTler"
+	ModelsPentestFindingSourceServeddocument ModelsPentestFindingSource = "ServedDocument"
 	ModelsPentestFindingSourceOther ModelsPentestFindingSource = "Other"
 )
 
@@ -3573,6 +3645,11 @@ type ModelsPentestMappedFinding struct {
 	CreatedAt string `json:"createdAt"`
 	FindingID string `json:"findingId"`
 	FindingType ModelsFindingType `json:"findingType"`
+}
+
+type ModelsPentestMemberJoin struct {
+	Pattern *string `json:"pattern,omitempty"`
+	Source *string `json:"source,omitempty"`
 }
 
 type ModelsPentestMetadata struct {
@@ -3783,6 +3860,7 @@ type ModelsPentestReport struct {
 	FindingLifecycle map[string]string `json:"findingLifecycle,omitempty"`
 	FindingScanCoverage *ModelsPentestFindingScanCoverage `json:"findingScanCoverage,omitempty"`
 	FindingsSummary []ModelsFindingSummary `json:"findingsSummary,omitempty"`
+	Groups []ModelsPentestFindingGroupDetail `json:"groups,omitempty"`
 	Limitations *string `json:"limitations,omitempty"`
 	Metadata ModelsPentestMetadata `json:"metadata"`
 	Methodology *ModelsMethodology `json:"methodology,omitempty"`
@@ -3973,6 +4051,7 @@ type ModelsPentestScopeMember struct {
 	CredentialIds []string `json:"credentialIds,omitempty"`
 	GraphqlPath *string `json:"graphqlPath,omitempty"`
 	IsProd *bool `json:"isProd,omitempty"`
+	JoinedBy *ModelsPentestMemberJoin `json:"joinedBy,omitempty"`
 	MountPath *string `json:"mountPath,omitempty"`
 	NonProductionConfirmed *bool `json:"nonProductionConfirmed,omitempty"`
 	Primary *bool `json:"primary,omitempty"`
@@ -4109,6 +4188,7 @@ type ModelsReportMemberCodeTasks struct {
 
 type ModelsReportMemberSession struct {
 	CredentialID string `json:"credentialId"`
+	Diagnostic *string `json:"diagnostic,omitempty"`
 	Label string `json:"label"`
 	Origin string `json:"origin"`
 	Verification string `json:"verification"`
@@ -4128,6 +4208,7 @@ type ModelsReportMetadata struct {
 type ModelsReportScope struct {
 	Excluded []ModelsExcludedRoute `json:"excluded,omitempty"`
 	ExploitSeverityFloor *ModelsSeverityFloor `json:"exploitSeverityFloor,omitempty"`
+	ExploreHosts []ModelsExploreHostSighting `json:"exploreHosts,omitempty"`
 	MemberSessions []ModelsReportMemberSession `json:"memberSessions,omitempty"`
 	Members []ModelsReportScopeMember `json:"members,omitempty"`
 	ObservedHosts []string `json:"observedHosts,omitempty"`
@@ -4146,6 +4227,7 @@ type ModelsReportScopeMember struct {
 	CodeTasks *ModelsReportMemberCodeTasks `json:"codeTasks,omitempty"`
 	FindingCount *int `json:"findingCount,omitempty"`
 	Host string `json:"host"`
+	JoinedBy *ModelsPentestMemberJoin `json:"joinedBy,omitempty"`
 	Primary *bool `json:"primary,omitempty"`
 	SignedIn *bool `json:"signedIn,omitempty"`
 	StagesRun []string `json:"stagesRun,omitempty"`

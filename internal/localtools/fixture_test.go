@@ -23,6 +23,7 @@ type fixture struct {
 	user      map[string][]string
 	mode      permissions.Mode
 	untrusted bool
+	readOnly  bool
 	goos      string
 }
 
@@ -87,7 +88,7 @@ func newTestExecutor(t *testing.T, f fixture) (*Executor, testEnv) {
 		Root: root, Cwd: root, Home: home, GOOS: goos, Mode: f.mode,
 	})
 	require.NoError(t, err)
-	x := NewExecutor(engine, Env{Root: root, Cwd: root, Home: home, OS: goos, Arch: runtime.GOARCH})
+	x := NewExecutor(engine, Env{Root: root, Cwd: root, Home: home, OS: goos, Arch: runtime.GOARCH, ReadOnly: f.readOnly})
 	x.BeginTurn("turn-1")
 	return x, env
 }

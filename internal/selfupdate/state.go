@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/nullify-platform/cli/internal/managed"
 )
 
 // DisableEnv turns automatic updates off when it is set to any value.
@@ -134,6 +136,9 @@ func Executable() (string, error) {
 // .../nullify/1.2.3/bin/nullify. Such an install must be updated by its
 // manager, not replaced in place.
 func Managed(exe, version string, args0 string) bool {
+	if NativePackage(exe) {
+		return true
+	}
 	if invoked, err := exec.LookPath(args0); err == nil {
 		if info, err := os.Lstat(invoked); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			return true
@@ -143,6 +148,22 @@ func Managed(exe, version string, args0 string) bool {
 		if part == version || part == "v"+version {
 			return true
 		}
+	}
+	return false
+}
+
+// NativePackage reports whether exe may belong to a native package.
+func NativePackage(exe string) bool {
+	switch runtime.GOOS {
+	case "linux", "darwin":
+		return exe == "/opt/nullify/bin/nullify"
+	case "windows":
+		paths, err := managed.DefaultPaths("windows")
+		if err != nil {
+			return true
+		}
+		target := filepath.Join(filepath.Dir(paths.File), "bin", "nullify.exe")
+		return strings.EqualFold(exe, target)
 	}
 	return false
 }

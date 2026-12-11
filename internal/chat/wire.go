@@ -280,12 +280,27 @@ type LocalToolDeclaration struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
+// ModeReview is the Message.Mode of a security review of a local change. Send it only when General.ReviewMode is set.
+const ModeReview = "review"
+
+// LocalRepository names the git repository of the folder where the CLI runs. Remote is host/owner/name from the git
+// remote, with no scheme and no credentials, and Branch is the checked-out branch. Nullify binds it to a repository of
+// the organisation and never uses it for authorization.
+type LocalRepository struct {
+	Remote string `json:"remote"`
+	Branch string `json:"branch,omitempty"`
+}
+
 // Message is one user message to send.
 type Message struct {
 	RequestID         string
 	Text              string
 	ExtraSystemPrompt string
 	LocalTools        []LocalToolDeclaration
+	// LocalRepository is the repository of the working folder. It is nil outside a git repository with a remote.
+	LocalRepository *LocalRepository
+	// Mode is empty for a normal turn, or ModeReview.
+	Mode string
 }
 
 type subscribeAction struct {
@@ -309,6 +324,8 @@ type sendMessageAction struct {
 	OwnerProvider     OwnerProvider          `json:"ownerProvider"`
 	ApprovalsEnabled  bool                   `json:"approvalsEnabled"`
 	LocalTools        []LocalToolDeclaration `json:"localTools,omitempty"`
+	LocalRepository   *LocalRepository       `json:"localRepository,omitempty"`
+	Mode              string                 `json:"mode,omitempty"`
 }
 
 type controlAction struct {

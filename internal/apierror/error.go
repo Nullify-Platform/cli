@@ -6,7 +6,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
+
+// MaxMessageBytes is the most bytes of an error body that an APIError keeps. A longer body is cut, and the message
+// says how long the full body was.
+const MaxMessageBytes = 2048
 
 type errorBody struct {
 	Error string `json:"error"`
@@ -16,10 +21,17 @@ type errorBody struct {
 type APIError struct {
 	StatusCode int
 	Message    string
-	Path       string
+	// Method is the HTTP method of the request. It is empty when the response has no request.
+	Method string
+	Path   string
 }
 
+// Error returns the status, the route and the message of the API. For a permission denial it first says which
+// permission the caller needs.
 func (e *APIError) Error() string {
+	if e.IsPermissionDenied() {
+		return fmt.Sprintf("%s (API error %d on %s %s: %s)", e.permissionHint(), e.StatusCode, e.Method, e.Path, e.Message)
+	}
 	return fmt.Sprintf("API error %d on %s: %s", e.StatusCode, e.Path, e.Message)
 }
 
@@ -35,9 +47,9 @@ func (e *APIError) IsUnauthorized() bool {
 
 // HandleError reads an HTTP error response and returns a structured *APIError.
 func HandleError(resp *http.Response) error {
-	path := ""
+	method, path := "", ""
 	if resp.Request != nil {
-		path = resp.Request.URL.Path
+		method, path = resp.Request.Method, resp.Request.URL.Path
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
@@ -45,6 +57,7 @@ func HandleError(resp *http.Response) error {
 		return &APIError{
 			StatusCode: resp.StatusCode,
 			Message:    fmt.Sprintf("failed to read error body: %v", err),
+			Method:     method,
 			Path:       path,
 		}
 	}
@@ -54,7 +67,8 @@ func HandleError(resp *http.Response) error {
 		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
 			return &APIError{
 				StatusCode: resp.StatusCode,
-				Message:    errBody.Error,
+				Message:    boundMessage(errBody.Error),
+				Method:     method,
 				Path:       path,
 			}
 		}
@@ -62,7 +76,21 @@ func HandleError(resp *http.Response) error {
 
 	return &APIError{
 		StatusCode: resp.StatusCode,
-		Message:    string(body),
+		Message:    boundMessage(string(body)),
+		Method:     method,
 		Path:       path,
 	}
+}
+
+// boundMessage returns msg cut to MaxMessageBytes on a character boundary, with a note of the full length when it
+// was cut.
+func boundMessage(msg string) string {
+	if len(msg) <= MaxMessageBytes {
+		return msg
+	}
+	n := MaxMessageBytes
+	for n > 0 && !utf8.RuneStart(msg[n]) {
+		n--
+	}
+	return fmt.Sprintf("%s... [cut at %d of %d bytes]", msg[:n], n, len(msg))
 }

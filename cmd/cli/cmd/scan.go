@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -46,12 +48,19 @@ var scanStartCmd = &cobra.Command{
 }
 
 var scanStatusCmd = &cobra.Command{
-	Use:     "status <scanId>",
-	Short:   "Get the status of a cloud scan",
-	Args:    cobra.ExactArgs(1),
-	Example: "  nullify scan status abc123",
+	Use:   "status <scanId>",
+	Short: "Get the status of a cloud scan",
+	Args:  cobra.ExactArgs(1),
+	Long: "Get the status of a cloud scan by the scan ID that 'nullify scan start' prints. " +
+		"Until a cloud provider reports on the scan, the status is in_progress with no providers. " +
+		"The server gives the same answer for a scan ID that does not exist.",
+	Example: "  nullify scan status 01J9Z8X7W6V5T4S3R2Q1P0N9M8",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
+
+		if !isNullifyID(args[0]) {
+			return usageError("%w %q: expected the 26-character scan ID that 'nullify scan start' prints", errInvalidScanID, args[0])
+		}
 
 		authCtx, err := resolveCommandAuth(ctx)
 		if err != nil {
@@ -64,6 +73,9 @@ var scanStatusCmd = &cobra.Command{
 		})
 		if err != nil {
 			return err
+		}
+		if len(result.Providers) == 0 {
+			output.Msg(cmd, "No cloud provider has reported on scan %s yet. A scan ID that does not exist gives the same answer.", args[0])
 		}
 
 		data, err := json.Marshal(result)
@@ -82,20 +94,27 @@ var scanRunsCmd = &cobra.Command{
 	Short: "List scan runs for a scanner type",
 	Long: "List historical scan runs for a repository. Use --type to select the scanner: " +
 		"sast, sca (dependencies, the same as sca_dependencies), sca_containers or secrets.",
-	Example: "  nullify scan runs --type sast --repository-id repo-123\n" +
-		"  nullify scan runs --type sca --repository-id repo-123 --limit 10\n" +
-		"  nullify scan runs --type sca_containers --repository-id repo-123",
+	Example: "  nullify scan runs --type sast\n" +
+		"  nullify scan runs --type sca --repository-id 200000001 --limit 10\n" +
+		"  nullify scan runs --type sca_containers --repository-id acme/payments-api",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 
 		scanType, _ := cmd.Flags().GetString("type")
-		repositoryID, _ := cmd.Flags().GetString("repository-id")
 		limit, _ := cmd.Flags().GetInt("limit")
 		if err := checkScanRunType(scanType); err != nil {
 			return err
 		}
+		ref, err := repositoryRefFromFlag(cmd, lib.DetectRepoFullNameFromGit)
+		if err != nil {
+			return err
+		}
 
 		authCtx, err := resolveCommandAuth(ctx)
+		if err != nil {
+			return err
+		}
+		repositoryID, err := resolveRepositoryID(ctx, authCtx.APIClient(), ref)
 		if err != nil {
 			return err
 		}
@@ -115,6 +134,9 @@ var scanRunsCmd = &cobra.Command{
 		return nil
 	},
 }
+
+// errInvalidScanID reports a scan ID that is not in the form that 'nullify scan start' prints.
+var errInvalidScanID = errors.New("invalid scan ID")
 
 // scanRunTypes lists the --type values of `scan runs`.
 const scanRunTypes = "sast, sca, sca_dependencies, sca_containers, secrets"
@@ -168,8 +190,7 @@ func init() {
 	scanCmd.AddCommand(scanRunsCmd)
 
 	scanRunsCmd.Flags().String("type", "", "Scanner type ("+scanRunTypes+")")
-	scanRunsCmd.Flags().String("repository-id", "", "Repository ID to list scan runs for")
+	scanRunsCmd.Flags().String("repository-id", "", "Repository to list scan runs for: "+repositoryIDKinds+" (detected from the git remote if not set)")
 	scanRunsCmd.Flags().Int("limit", 0, "Maximum number of scan runs to return")
 	_ = scanRunsCmd.MarkFlagRequired("type")
-	_ = scanRunsCmd.MarkFlagRequired("repository-id")
 }

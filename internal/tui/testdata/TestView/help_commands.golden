@@ -1,0 +1,29 @@
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│  General  [Commands]  Shortcuts                                                        │
+│                                                                                        │
+│ /help                        Show what Nullify can do, the commands and the shortcuts  │
+│ /clear (/new)                Clear the screen (Nullify keeps this chat's context)      │
+│ /resume                      Continue an earlier chat                                  │
+│ /review                      Review the security of your changes since the base branch │
+│ /security-review             Review the security of your changes, the same as /review  │
+│ /init                        Create NULLIFY.md, the project instructions for Nullify   │
+│ /memory                      Show the project instructions and edit NULLIFY.md         │
+│ /status                      Show the connection, organisation, folder and settings    │
+│ /statusline [cmd|off]        Show or set the status line under the input               │
+│ /permissions                 List the rules that allow, ask about or deny local actio… │
+│ /approvals                   Review actions that wait for your approval                │
+│ /add-dir <path>              Let Nullify work in one more folder                       │
+│ /diff                        Show the uncommitted changes and the files Nullify chang… │
+│ /rewind (/checkpoint)        Restore files to a checkpoint before Nullify changed them │
+│ /tasks (/bashes)             List the commands that run in the background              │
+│ /btw <question>              Ask a side question that does not join this chat          │
+│ /compact                     Make room in the chat context                             │
+│ /context                     Show what this chat sent to Nullify                       │
+│ /export [file]               Save this chat as a Markdown file                         │
+│ /copy                        Copy the last reply to the clipboard                      │
+│ /doctor                      Check the CLI setup                                       │
+│ /ide [port|list|off]         Connect to your editor, list the editors, or disconnect   │
+│                                                                                        │
+│ ↑ ↓ to scroll (1-22 of 31) · tab to switch · esc to close                              │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+  chat only · local tools off                                                  ● connected

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "nullify": {
+      "type": "stdio",
+      "command": "C:\\Program Files\\Nullify\\bin\\nullify.exe",
+      "args": ["mcp", "serve"]
+    }
+  }
+}

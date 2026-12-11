@@ -24,7 +24,12 @@ import (
 // Constructed routes and methods passed separately from the literal need
 // request-level tests.
 
-const specFile = "../../spec/nullify-openapi-bundle.yaml"
+// specFiles are the vendored specs that the generator reads: the API bundle and
+// the package firewall spec that make generate-api merges into it.
+var specFiles = []string{
+	"../../spec/nullify-openapi-bundle.yaml",
+	"../../spec/pkgfirewall-openapi-public.yaml",
+}
 
 // privateRoutes are routes that hand-written code calls and that the API
 // serves but leaves out of the published spec.
@@ -37,6 +42,13 @@ var privateRoutes = map[string]string{
 	"/manager/chat/sessions/{}/local-tool-calls/": "nullify chat: returns the result of a local tool call; PrivateTag in the manager spec",
 }
 
+// unreleasedRoutes are method and path pairs that hand-written code calls only when the server advertises them, and
+// that the vendored spec does not list yet because the server release that adds them is not in it.
+var unreleasedRoutes = map[string]string{
+	"POST /manager/chat/sessions":      "nullify chat: starts a new chat; called only when PUT /manager/chat/general returns newChats",
+	"POST /pkgfirewall/devices/checks": "nullify doctor --managed --report: sends the device report; a 404 says the server does not have the route yet",
+}
+
 // specRoutes maps each spec path, with its parameters written as {}, to the
 // methods the spec lists for it. Paths that differ only in parameter names
 // share one entry.
@@ -44,23 +56,25 @@ type specRoutes map[string]map[string]bool
 
 func loadSpecRoutes(t *testing.T) specRoutes {
 	t.Helper()
-	data, err := os.ReadFile(specFile)
-	require.NoError(t, err)
-
-	var spec struct {
-		Paths map[string]map[string]yaml.Node `yaml:"paths"`
-	}
-	require.NoError(t, yaml.Unmarshal(data, &spec))
-	require.NotEmpty(t, spec.Paths, "the spec lists no paths")
-
 	routes := specRoutes{}
-	for path, operations := range spec.Paths {
-		key := specParam.ReplaceAllString(path, "{}")
-		if routes[key] == nil {
-			routes[key] = map[string]bool{}
+	for _, file := range specFiles {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+
+		var spec struct {
+			Paths map[string]map[string]yaml.Node `yaml:"paths"`
 		}
-		for method := range operations {
-			routes[key][strings.ToUpper(method)] = true
+		require.NoError(t, yaml.Unmarshal(data, &spec))
+		require.NotEmpty(t, spec.Paths, "%s lists no paths", file)
+
+		for path, operations := range spec.Paths {
+			key := specParam.ReplaceAllString(path, "{}")
+			if routes[key] == nil {
+				routes[key] = map[string]bool{}
+			}
+			for method := range operations {
+				routes[key][strings.ToUpper(method)] = true
+			}
 		}
 	}
 	return routes
@@ -122,7 +136,8 @@ func firstSegment(path string) string {
 }
 
 // routesInSource lists the API paths that one Go file names, with the method
-// of the nearest enclosing call that names one.
+// of the nearest enclosing call that names one. A literal that is a regexp
+// pattern matches routes and names none.
 func routesInSource(fset *token.FileSet, file *ast.File, services map[string]bool) []handWrittenRoute {
 	var routes []handWrittenRoute
 	var calls []*ast.CallExpr
@@ -139,7 +154,7 @@ func routesInSource(fset *token.FileSet, file *ast.File, services map[string]boo
 				return true
 			}
 			literal, err := strconv.Unquote(node.Value)
-			if err != nil {
+			if err != nil || inRegexpCall(calls, node) {
 				return true
 			}
 			if path := apiPath(literal, services); path != "" {
@@ -168,6 +183,25 @@ func enclosingMethod(calls []*ast.CallExpr, lit *ast.BasicLit) string {
 		}
 	}
 	return ""
+}
+
+// inRegexpCall reports whether lit is an argument of a regexp.Compile or
+// regexp.MustCompile call.
+func inRegexpCall(calls []*ast.CallExpr, lit *ast.BasicLit) bool {
+	for _, call := range calls {
+		if lit.Pos() < call.Pos() || lit.End() > call.End() {
+			continue
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if ok && pkg.Name == "regexp" && (sel.Sel.Name == "Compile" || sel.Sel.Name == "MustCompile") {
+			return true
+		}
+	}
+	return false
 }
 
 func callMethod(call *ast.CallExpr) string {
@@ -234,6 +268,9 @@ func TestHandWrittenCallsUseRoutesInTheSpec(t *testing.T) {
 		if _, private := privateRoutes[r.Path]; private {
 			continue
 		}
+		if _, unreleased := unreleasedRoutes[r.Method+" "+r.Path]; unreleased {
+			continue
+		}
 		if !spec.has(r.Method, r.Path) {
 			missing = append(missing, strings.TrimSpace(r.Pos+": "+r.Method+" "+r.Path))
 		}
@@ -252,6 +289,11 @@ func TestPrivateRoutesAreStillCalledAndStillPrivate(t *testing.T) {
 	for path := range privateRoutes {
 		require.True(t, called[path], "%s is no longer called; drop it from privateRoutes", path)
 		require.False(t, spec.has("", path), "%s is now in the spec; drop it from privateRoutes", path)
+	}
+	for route := range unreleasedRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		require.True(t, called[path], "%s is no longer called; drop it from unreleasedRoutes", route)
+		require.False(t, spec.has(method, path), "%s is now in the spec; drop it from unreleasedRoutes", route)
 	}
 }
 

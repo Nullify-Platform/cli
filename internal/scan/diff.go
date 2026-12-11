@@ -9,6 +9,8 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path"
+	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/lib"
@@ -41,20 +43,24 @@ type ChangedDep struct {
 	File            string     // Lockfile path change was detected in
 }
 
-// Diff compares two commits by reading their lockfiles via `git show`
-// and diffing the parsed manifest entries. Returns the changed deps
-// ordered by (file, name) for stable display.
+// Diff compares the merge base of two commits with the head commit by reading their lockfiles via `git show` and
+// diffing the parsed manifest entries. The merge base keeps changes that reached the base branch after the head
+// branched off out of the diff. A manifest is read only when no lockfile in its directory changed.
 func Diff(ctx context.Context, repoPath, baseRef, headRef string, parsers []manifest.Parser) ([]ChangedDep, error) {
-	changedPaths, err := listChangedFiles(ctx, repoPath, baseRef, headRef)
+	mergeBase, err := findMergeBase(ctx, repoPath, baseRef, headRef)
 	if err != nil {
 		return nil, err
 	}
-	lockfilePaths := filterLockfiles(changedPaths, parsers)
+	changedPaths, err := listChangedFiles(ctx, repoPath, mergeBase, headRef)
+	if err != nil {
+		return nil, err
+	}
+	lockfilePaths := dropCoveredManifests(filterLockfiles(changedPaths, parsers))
 	if len(lockfilePaths) == 0 {
 		return nil, nil
 	}
 
-	baseEntries, err := parseAtRef(ctx, repoPath, baseRef, lockfilePaths, parsers)
+	baseEntries, err := parseAtRef(ctx, repoPath, mergeBase, lockfilePaths, parsers)
 	if err != nil {
 		return nil, fmt.Errorf("parse base lockfiles: %w", err)
 	}
@@ -64,6 +70,38 @@ func Diff(ctx context.Context, repoPath, baseRef, headRef string, parsers []mani
 	}
 
 	return diffEntries(baseEntries, headEntries), nil
+}
+
+// findMergeBase returns the best common ancestor of base and head.
+func findMergeBase(ctx context.Context, repoPath, base, head string) (string, error) {
+	if err := lib.ValidateGitRef(base); err != nil {
+		return "", err
+	}
+	if err := lib.ValidateGitRef(head); err != nil {
+		return "", err
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "merge-base", "--end-of-options", base, head)
+	cmd.Dir = repoPath
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git merge-base %s %s: %w", base, head, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// dropCoveredManifests removes each manifest whose directory also has a changed lockfile, because the lockfile
+// names the installed versions.
+func dropCoveredManifests(paths []string) []string {
+	lockDirs := map[string]bool{}
+	for _, p := range paths {
+		if !manifest.IsManifest(p) {
+			lockDirs[path.Dir(p)] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
+		return manifest.IsManifest(p) && lockDirs[path.Dir(p)]
+	})
 }
 
 // listChangedFiles runs `git diff --name-only base..head`. Missing

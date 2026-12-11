@@ -30,12 +30,15 @@ type ChatSession interface {
 	Reconnect()
 	// ClockOffset returns how far the server clock is ahead of the local clock.
 	ClockOffset() time.Duration
+	// ClockMeasured reports whether ClockOffset was measured.
+	ClockMeasured() bool
 	Close()
 }
 
 // ChatAPI is the REST part of the chat that the TUI uses. *chat.REST implements it.
 type ChatAPI interface {
 	EnsureGeneral(ctx context.Context) (chat.General, error)
+	NewChat(ctx context.Context) (string, error)
 	SubmitResult(ctx context.Context, chatID, callID string, result chat.LocalToolResult) error
 	ListSessions(ctx context.Context, limit int, nextToken string) ([]chat.SessionSummary, string, error)
 	History(ctx context.Context, chatID string, pageSize int) ([]chat.HistoryMessage, error)
@@ -52,6 +55,8 @@ type ToolRunner interface {
 // ModeEngine is the permission engine state that the TUI shows and changes. *permissions.Engine implements it.
 type ModeEngine interface {
 	Mode() permissions.Mode
+	// NextMode returns the mode that shift+tab selects. It skips the modes that the organisation turned off.
+	NextMode() permissions.Mode
 	SetMode(m permissions.Mode)
 	Rules() []permissions.RuleEntry
 }
@@ -78,6 +83,21 @@ type Options struct {
 	Reopen func(ctx context.Context, chatID string) (ChatSession, error)
 	API    ChatAPI
 	Local  LocalTools
+	// NewChats is set when the server can start a new chat, so /clear starts one.
+	NewChats bool
+	// ReviewMode is set when the server accepts review turns, see chat.ModeReview.
+	ReviewMode bool
+	// Reviewer prepares /review. Nil turns /review off.
+	Reviewer Reviewer
+	// LocalRepository is sent with every message. It is nil when the server does not run local tools or the folder
+	// has no git remote.
+	LocalRepository *chat.LocalRepository
+	// Recent records the chats used in Folder, for /resume. It may be nil.
+	Recent *chat.RecentChats
+	// Folder is the repository root, or the working folder outside a repository.
+	Folder string
+	// Resumed is set when the session continues an earlier chat, which already has the project instructions.
+	Resumed bool
 	// Org and Host describe where the chat runs, for the header and /status.
 	Org      string
 	TenantID string
@@ -92,6 +112,35 @@ type Options struct {
 	Prompt string
 	Color  bool
 	Now    func() time.Time
+
+	// StateDir is the folder of the user's Nullify files, normally ~/.nullify. The chat keeps the prompt history,
+	// the TUI preferences and the user's custom commands there. Empty keeps the history in memory only and reads
+	// no preferences or user commands, and the chat says so at start.
+	StateDir string
+	// Notices are problems found while the chat was set up, such as hooks that could not be read. The chat prints
+	// them at start.
+	Notices []string
+	// Info are messages for the user from the setup of the chat that are not problems, such as git hooks that were
+	// installed. The chat prints them at start.
+	Info []string
+	// Commands are the security slash commands.
+	Commands []ExternalCommand
+	// Hooks runs the user's UserPromptSubmit and Stop hooks. Nil runs no hooks.
+	Hooks PromptHooks
+	// Checkpoints are the checkpoints of the agent's edits, for /rewind and /diff. Nil turns /rewind off.
+	Checkpoints CheckpointStore
+	// AddDir lets the local tools use one more folder, for /add-dir. Nil turns /add-dir off.
+	AddDir func(path string) error
+	// StatusLine returns the security posture of the repository for the status line. Nil leaves it out.
+	StatusLine func(ctx context.Context) (string, error)
+	// Doctor runs the checks of /doctor. Nil turns /doctor off.
+	Doctor func(ctx context.Context) []DoctorCheck
+	// Usage returns the usage and cost of the chat since a time, for /usage and /cost. Nil turns them off.
+	Usage func(ctx context.Context, chatID string, since time.Time) (string, error)
+	// IDE is the editor bridge, for /ide. Nil means no editor bridge.
+	IDE IDEBridge
+	// ConnectIDE connects to the editor when the chat starts, as /ide does.
+	ConnectIDE bool
 	// Input and Output are the terminal. Nil means the process's standard input and output.
 	Input  io.Reader
 	Output io.Writer

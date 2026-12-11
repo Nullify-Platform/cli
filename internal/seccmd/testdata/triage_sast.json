@@ -1,0 +1,65 @@
+{
+ "triageStatus": "completed",
+ "finding": {
+  "isFalsePositive": false,
+  "triage": {
+   "title": "Hardcoded session key lets anyone forge an admin cookie and take over the API",
+   "descriptionSummary": "- What's wrong: The session cookie is signed with a hard-coded key, so anyone who can reach the app can forge a valid admin session cookie and get full API access without logging in.\n- Where: session/session.go:43\n- Fix: Load the signing key from a deployment secret and generate a fresh random value per environment.",
+   "priority": "IMPORTANT",
+   "severity": {
+    "confidence": "LOW",
+    "label": "HIGH",
+    "score": 80,
+    "unknowns": [
+     "Internet exposure of the :8080 listener is unobserved (no infra graph, three cloud inputs unread); if observed network policy shows the service is unreachable by attackers, severity drops one level, though the auth bypass itself remains.",
+     "If evidence showed the application is never deployed or holds no real data, the consequence would drop to LOW; nothing read this run establishes that."
+    ]
+   },
+   "exploitability": {
+    "attackVector": {
+     "label": "NETWORK"
+    },
+    "confidence": "MEDIUM",
+    "description": "The entire code chain is read and unobstructed: the signing key is hardcoded at session/session.go:43, the cookie value flows to GetAccount (session/session.go:124-131) and the Admin check trusts it (middleware/middleware.go:139) with admin_path /api/.* in the docker profile. No authentication, validation or network control blocks the forgery itself. The open prerequisite is deployment reachability: the listener binds :8080 (main.go:61) but no infrastructure graph was supplied and three cloud inputs are unread, so whether an attacker can reach the service is unobserved \u2014 hence NEUTRAL rather than LIKELY.",
+    "label": "NEUTRAL",
+    "unknowns": [
+     "Internet exposure of the :8080 listener is unobserved (no infra graph supplied; cloud inputs 000000000456, 00000000-0000-4000-8000-000000000001, nullify-gcp-connector unread). An observed public route would raise this to LIKELY at HIGH confidence.",
+     "Whether a front proxy or network policy restricts who can reach the port; such a control would narrow the attacker population but would not remediate the hardcoded key."
+    ]
+   },
+   "impact": {
+    "confidence": "MEDIUM",
+    "description": "A forged Admin session grants every /api/* operation (admin_path /api/.*, middleware/middleware.go:139-141): full control of the book catalogue and access to account management endpoints backed by account_master, which per the repository context holds usernames, bcrypt-hashed passwords and role assignments. That is unauthorized access to credential-bearing data and full functional compromise of the application, bounded to this one service.",
+    "label": "HIGH",
+    "unknowns": [
+     "The deployed data scope is unverified: the account/book data domains come from repository context claims, not an observed database. If the deployed instance holds no real user data, impact drops accordingly."
+    ]
+   },
+   "investigationConfidence": "LOW",
+   "investigationUnknowns": [
+    "Internet exposure of the :8080 listener is unobserved: no infrastructure graph was supplied and cloud inputs 000000000456, 00000000-0000-4000-8000-000000000001 and nullify-gcp-connector were not readable this run.",
+    "The forgery was not executed at runtime (no shell in this run); the exploit chain is static code and library-source evidence only."
+   ]
+  },
+  "investigationSteps": [
+   {
+    "title": "Read the flagged session code"
+   },
+   {
+    "title": "Traced the authorization path"
+   },
+   {
+    "title": "Traced the session content"
+   },
+   {
+    "title": "Verified the library's key handling"
+   },
+   {
+    "title": "Checked entrypoint, exposure and organisational context"
+   },
+   {
+    "title": "Memory evidence provenance"
+   }
+  ]
+ }
+}

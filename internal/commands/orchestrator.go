@@ -1275,7 +1275,7 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 		cmd := &cobra.Command{
 			Use:   "create-scans-by-id <repositoryId>",
 			Short: "Start Repository Scan",
-			Long: "Request body (JSON) fields: branch (string), commitSha (string), fullHistory (boolean), regenerateContext (boolean), scopeBackfill (boolean), services (array, required), triage (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: branch (string), commitSha (string), fullHistory (boolean), outageRescanActionId (string), regenerateContext (boolean), scopeBackfill (boolean), services (array, required), triage (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())

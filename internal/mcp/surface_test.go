@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,8 @@ func TestCheckToolSurface(t *testing.T) {
 		{name: "gone", base: []ToolEntry{readOnly}, want: ErrToolDisappeared},
 		{name: "gone with a decision", base: []ToolEntry{readOnly}, decisions: ToolDecisions{Removed: evidence}},
 		{name: "annotation changed", base: []ToolEntry{destructive}, live: []ToolEntry{readOnly}, want: ErrToolChanged},
-		{name: "tool sets changed", base: []ToolEntry{optIn}, live: []ToolEntry{readOnly}, want: ErrToolChanged},
+		{name: "left a tool set", base: []ToolEntry{readOnly}, live: []ToolEntry{optIn}, want: ErrToolChanged},
+		{name: "joined a tool set", base: []ToolEntry{optIn}, live: []ToolEntry{readOnly}},
 		{name: "changed with a decision", base: []ToolEntry{destructive}, live: []ToolEntry{readOnly}, decisions: ToolDecisions{Changed: evidence}},
 	}
 	for _, tt := range tests {
@@ -62,24 +64,24 @@ func TestToolAccess(t *testing.T) {
 		annotation string
 		sets       []string
 	}{
-		{tool: "list_organizations", annotation: "read-only", sets: []string{"admin", "all", "default", "findings", "findings-write", "minimal"}},
-		{tool: "nullify_search_findings", annotation: "read-only", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_get_finding", annotation: "read-only", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "get_security_trends", annotation: "read-only", sets: []string{"admin", "all", "default", "findings", "findings-write", "minimal"}},
-		{tool: "nullify_get_fix_status", annotation: "read-only", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_get_fix_diff", annotation: "read-only", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_allowlist_finding", annotation: "destructive", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_unallowlist_finding", annotation: "destructive", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_create_ticket", annotation: "destructive", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_fix_finding", annotation: "destructive", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_submit_finding_feedback", annotation: "destructive", sets: []string{"all", "default", "findings", "findings-write"}},
-		{tool: "nullify_archive_finding", annotation: "destructive", sets: []string{"all", "findings-write"}},
-		{tool: "nullify_unarchive_finding", annotation: "destructive", sets: []string{"all", "findings-write"}},
-		{tool: "nullify_mark_false_positive", annotation: "destructive", sets: []string{"all", "findings-write"}},
-		{tool: "nullify_unmark_false_positive", annotation: "destructive", sets: []string{"all", "findings-write"}},
-		{tool: "nullify_delete_ticket", annotation: "destructive", sets: []string{"all", "findings-write"}},
-		{tool: "nullify_start_cloud_scan", annotation: "destructive", sets: []string{"all", "default"}},
-		{tool: "nullify_create_threat_investigation", annotation: "destructive", sets: []string{"all", "default"}},
+		{tool: "list_organizations", annotation: "read-only", sets: []string{"admin", "all", "default", "default-write", "findings", "findings-write", "minimal"}},
+		{tool: "nullify_search_findings", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
+		{tool: "nullify_get_finding", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
+		{tool: "get_security_trends", annotation: "read-only", sets: []string{"admin", "all", "default", "default-write", "findings", "findings-write", "minimal"}},
+		{tool: "nullify_get_fix_status", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
+		{tool: "nullify_get_fix_diff", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
+		{tool: "nullify_allowlist_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_unallowlist_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_create_ticket", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_fix_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_submit_finding_feedback", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_archive_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_unarchive_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_mark_false_positive", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_unmark_false_positive", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_delete_ticket", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
+		{tool: "nullify_start_cloud_scan", annotation: "destructive", sets: []string{"all", "default-write"}},
+		{tool: "nullify_create_threat_investigation", annotation: "destructive", sets: []string{"all", "default-write"}},
 		{tool: "start_pentest", annotation: "destructive", sets: []string{"all"}},
 		{tool: "stop_pentest_scan", annotation: "destructive", sets: []string{"all"}},
 	}
@@ -91,6 +93,23 @@ func TestToolAccess(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
 			require.Equal(t, ToolEntry{Name: tt.tool, Annotation: tt.annotation, Sets: tt.sets}, live[tt.tool])
+		})
+	}
+}
+
+func TestReadOnlyToolSetsHaveNoWrites(t *testing.T) {
+	tests := []struct {
+		set string
+	}{
+		{set: "default"},
+		{set: "findings"},
+		{set: "minimal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.set, func(t *testing.T) {
+			for _, e := range ToolSurface() {
+				require.False(t, slices.Contains(e.Sets, tt.set) && e.Annotation != "read-only", "%s changes state", e.Name)
+			}
 		})
 	}
 }

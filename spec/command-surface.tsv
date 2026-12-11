@@ -1,9 +1,10 @@
-nullify			ca-bundle,debug,github-token,host,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
+nullify			ca-bundle,continue,debug,github-token,host,ide,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
 nullify api				active
 nullify api admin				active
 nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active
 nullify api admin create-acknowledgment		POST /admin/privacy/acknowledgment	data,data-file,github-installation-id	active
 nullify api admin create-activate		POST /admin/users/activate	data,data-file,github-installation-id	active
+nullify api admin create-app-manifest		POST /admin/integrations/github/app-manifest	data,data-file,github-installation-id	active
 nullify api admin create-atlassian		POST /admin/integrations/atlassian	data,data-file,github-installation-id	active
 nullify api admin create-azure		POST /admin/integrations/azure	dry-run,github-installation-id,reconcile	active
 nullify api admin create-bulk-add-comment		POST /admin/ticketing/tickets/bulk-add-comment	data,data-file,github-installation-id	active
@@ -49,6 +50,8 @@ nullify api admin create-installations		POST /admin/integrations/azure/installat
 nullify api admin create-integrations-asana-ticket-config		POST /admin/integrations/asana/ticket-config	data,data-file,github-installation-id	active
 nullify api admin create-integrations-azure-codeowners-preview		POST /admin/integrations/azure/codeowners/preview	data,data-file,github-installation-id	active
 nullify api admin create-integrations-azure-connect		POST /admin/integrations/azure/connect	data,data-file,github-installation-id	active
+nullify api admin create-integrations-azure-server-connections		POST /admin/integrations/azure/server/connections	data,data-file,github-installation-id	active
+nullify api admin create-integrations-bitbucket-datacenter-connections		POST /admin/integrations/bitbucket/datacenter/connections	data,data-file,github-installation-id	active
 nullify api admin create-integrations-buildkite-token		POST /admin/integrations/buildkite/token	data,data-file,github-installation-id	active
 nullify api admin create-integrations-circleci-token		POST /admin/integrations/circleci/token	data,data-file,github-installation-id	active
 nullify api admin create-integrations-cloud-aws-settings		POST /admin/integrations/cloud/aws/settings	data,data-file,github-installation-id	active
@@ -56,7 +59,7 @@ nullify api admin create-integrations-cloud-azure-settings		POST /admin/integrat
 nullify api admin create-integrations-cloud-azure-validate		POST /admin/integrations/cloud/azure/validate	data,data-file,github-installation-id	active
 nullify api admin create-integrations-cloud-gcp-settings		POST /admin/integrations/cloud/gcp/settings	data,data-file,github-installation-id	active
 nullify api admin create-integrations-connections-test-by-id	<connectionId>	POST /admin/integrations/connections/{connectionId}/test	github-installation-id	active
-nullify api admin create-integrations-gitlab-connect		POST /admin/integrations/gitlab/connect	github-installation-id	active
+nullify api admin create-integrations-gitlab-connect		POST /admin/integrations/gitlab/connect	data,data-file,github-installation-id	active
 nullify api admin create-integrations-jenkins-token		POST /admin/integrations/jenkins/token	data,data-file,github-installation-id	active
 nullify api admin create-integrations-linear-ticket-config		POST /admin/integrations/linear/ticket-config	data,data-file,github-installation-id	active
 nullify api admin create-integrations-test-by-id	<providerId> <capability>	POST /admin/integrations/{providerId}/{capability}/test	github-installation-id	active
@@ -77,6 +80,7 @@ nullify api admin create-preview		POST /admin/identity/slack/link/preview	data,d
 nullify api admin create-preview-by-id	<findingType>	POST /admin/ticketing/settings/{findingType}/preview	data,data-file,github-installation-id	active
 nullify api admin create-progress		POST /admin/findings/progress	data,data-file,github-installation-id	active
 nullify api admin create-pullrequests		POST /admin/pullrequests	data,data-file,github-installation-id	active
+nullify api admin create-purge		POST /admin/tenant/purge	data,data-file,github-installation-id	active
 nullify api admin create-raw		POST /admin/metrics/raw	data,data-file,github-installation-id	active
 nullify api admin create-reactivate		POST /admin/users/reactivate	data,data-file,github-installation-id	active
 nullify api admin create-recheck-by-id	<handle>	POST /admin/integrations/azure/connect/{handle}/recheck	github-installation-id	active
@@ -101,6 +105,7 @@ nullify api admin create-teams		POST /admin/teams	data,data-file,github-installa
 nullify api admin create-teams-findings		POST /admin/teams/findings	data,data-file,github-installation-id	active
 nullify api admin create-test		POST /admin/integrations/azure/installations/test	data,data-file,github-installation-id	active
 nullify api admin create-tickets		POST /admin/metrics/tickets	data,data-file,github-installation-id	active
+nullify api admin create-upload		POST /admin/integrations/cloud/k8s/collector/upload	data,data-file,github-installation-id	active
 nullify api admin create-users		POST /admin/users	data,data-file,github-installation-id	active
 nullify api admin create-validate		POST /admin/integrations/cloud/gcp/validate	data,data-file,github-installation-id	active
 nullify api admin create-validate-role		POST /admin/integrations/cloud/aws/validate-role	data,data-file,github-installation-id	active
@@ -117,6 +122,8 @@ nullify api admin delete-erasure	<userId>	DELETE /admin/users/{userId}/erasure	g
 nullify api admin delete-google-workspace		DELETE /admin/identity/google-workspace	github-installation-id	active
 nullify api admin delete-handoff	<id>	DELETE /admin/identity/entra/handoff/{id}	github-installation-id	active
 nullify api admin delete-installations		DELETE /admin/integrations/azure/installations	github-installation-id,organization-id,project-id	active
+nullify api admin delete-integrations-azure-server-connections	<id>	DELETE /admin/integrations/azure/server/connections/{id}	github-installation-id	active
+nullify api admin delete-integrations-bitbucket-datacenter-connections	<id>	DELETE /admin/integrations/bitbucket/datacenter/connections/{id}	github-installation-id	active
 nullify api admin delete-integrations-cloud-aws-settings		DELETE /admin/integrations/cloud/aws/settings	github-installation-id	active
 nullify api admin delete-integrations-cloud-azure-settings		DELETE /admin/integrations/cloud/azure/settings	github-installation-id	active
 nullify api admin delete-integrations-cloud-gcp-settings		DELETE /admin/integrations/cloud/gcp/settings	github-installation-id	active
@@ -193,11 +200,14 @@ nullify api admin list-integrations-cloud-azure-settings		GET /admin/integration
 nullify api admin list-integrations-cloud-gcp-settings		GET /admin/integrations/cloud/gcp/settings	github-installation-id	active
 nullify api admin list-integrations-cloud-k8s-settings		GET /admin/integrations/cloud/k8s/settings	github-installation-id	active
 nullify api admin list-integrations-cloud-k8s-setup		GET /admin/integrations/cloud/k8s/setup	github-installation-id	active
+nullify api admin list-integrations-github-app-manifest-status		GET /admin/integrations/github/app-manifest/status	github-installation-id	active
 nullify api admin list-integrations-linear-install		GET /admin/integrations/linear/install	github-installation-id	active
 nullify api admin list-integrations-linear-teams		GET /admin/integrations/linear/teams	github-installation-id	active
+nullify api admin list-integrations-scm-connections		GET /admin/integrations/scm/connections	github-installation-id	active
 nullify api admin list-integrations-slack-install		GET /admin/integrations/slack/install	github-installation-id	active
 nullify api admin list-integrations-teams		GET /admin/integrations/teams	github-installation-id,provider	active
 nullify api admin list-integrations-users		GET /admin/integrations/users	github-installation-id,provider	active
+nullify api admin list-integrations-webhook-relay-status		GET /admin/integrations/webhook-relay/status	github-installation-id	active
 nullify api admin list-interactions		GET /admin/metrics/interactions	from-date,github-installation-id,to-date	active
 nullify api admin list-ip-allowlist		GET /admin/network/ip-allowlist	github-installation-id	active
 nullify api admin list-jenkins		GET /admin/integrations/jenkins	github-installation-id	active
@@ -223,6 +233,7 @@ nullify api admin list-pullrequests		GET /admin/pullrequests	github-installation
 nullify api admin list-recommendations		GET /admin/repositories/recommendations	github-installation-id	active
 nullify api admin list-repositories		GET /admin/repositories	github-installation-id,ids,include-archived,include-archived-enrolled,limit,next-token,offset,search,team-i-ds	active
 nullify api admin list-repository-property-team-keys		GET /admin/repository-property-team-keys	github-installation-id	active
+nullify api admin list-retention		GET /admin/tenant/retention	github-installation-id	active
 nullify api admin list-routing-exclusions		GET /admin/config/routing-exclusions	github-installation-id	active
 nullify api admin list-saved-filters		GET /admin/ticketing/saved-filters	github-installation-id	active
 nullify api admin list-savedViews		GET /admin/ui/savedViews	github-installation-id	active
@@ -271,6 +282,7 @@ nullify api admin update-notifications		PUT /admin/integrations/notifications	da
 nullify api admin update-policy		PUT /admin/identity/entra/policy	data,data-file,github-installation-id	active
 nullify api admin update-pr-gate-settings		PUT /admin/pr-gate-settings	data,data-file,github-installation-id	active
 nullify api admin update-repositories-scan-scope		PUT /admin/repositories/scan-scope	data,data-file,github-installation-id	active
+nullify api admin update-retention		PUT /admin/tenant/retention	data,data-file,github-installation-id	active
 nullify api admin update-review	<provider> <id>	PUT /admin/scanners/{provider}/findings/{id}/review	data,data-file,github-installation-id	active
 nullify api admin update-roles		PUT /admin/access/users/roles	data,data-file,github-installation-id	active
 nullify api admin update-rotate	<connectionId>	PUT /admin/integrations/connections/{connectionId}/rotate	data,data-file,github-installation-id	active
@@ -393,6 +405,7 @@ nullify api context get-infrastructure-graphs-versions	<accountId>	GET /context/
 nullify api context get-infrastructure-graphs-versions-2	<accountId> <version>	GET /context/infrastructure/graphs/{accountId}/versions/{version}	github-installation-id	active
 nullify api context get-latest	<accountId>	GET /context/cloud-recon/accounts/{accountId}/synthesis/latest	github-installation-id,scan-id	active
 nullify api context get-load-balancer	<id>	GET /context/asset-inventory/load-balancer/{id}	github-installation-id	active
+nullify api context get-membership-status	<applicationId>	GET /context/applications/{applicationId}/folders/membership-status	github-installation-id	active
 nullify api context get-memories	<memoryId>	GET /context/memories/{memoryId}	github-installation-id	active
 nullify api context get-messaging	<id>	GET /context/asset-inventory/messaging/{id}	github-installation-id	active
 nullify api context get-metadata	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/schema/metadata	github-installation-id	active
@@ -642,6 +655,7 @@ nullify api dast get-pentest-scans-report-pdf	<scanId>	GET /dast/pentest/scans/{
 nullify api dast get-pentest-scans-status	<scanId>	GET /dast/pentest/scans/{scanId}/status	github-installation-id	active
 nullify api dast get-preflights	<preflightId>	GET /dast/pentest/preflights/{preflightId}	github-installation-id	active
 nullify api dast get-quota	<applicationId>	GET /dast/pentest/applications/{applicationId}/preflight/quota	github-installation-id	active
+nullify api dast get-readiness	<findingId>	GET /dast/exploit-validation/findings/{findingId}/readiness	github-installation-id	active
 nullify api dast get-report	<scanId>	GET /dast/pentest/scans/{scanId}/report	exclude,github-installation-id,view	active
 nullify api dast get-runs	<runId>	GET /dast/exploit-validation/runs/{runId}	execution-arn,github-installation-id	active
 nullify api dast get-schedule	<applicationId>	GET /dast/pentest/applications/{applicationId}/schedule	github-installation-id	active
@@ -817,6 +831,46 @@ nullify api orchestrator list-codereviews		GET /orchestrator/codereviews	blocked
 nullify api orchestrator list-pull-request-exemptions		GET /orchestrator/pull-request-exemptions	github-installation-id,repository-id	active
 nullify api orchestrator list-requirements		GET /orchestrator/onboarding/requirements	github-installation-id	active
 nullify api orchestrator list-status		GET /orchestrator/onboarding/status	github-installation-id	active
+nullify api pkgfirewall				active
+nullify api pkgfirewall create-bulk-approve		POST /pkgfirewall/devices/bulk-approve	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-ci-tokens		POST /pkgfirewall/ci-tokens	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-ci-tokens-rotate-by-id	<deviceId>	POST /pkgfirewall/ci-tokens/{deviceId}/rotate	github-installation-id	active
+nullify api pkgfirewall create-deny-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/deny	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-devices-approve-by-id	<deviceId>	POST /pkgfirewall/devices/{deviceId}/approve	github-installation-id	active
+nullify api pkgfirewall create-enrollment-keys		POST /pkgfirewall/enrollment-keys	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-enrollment-keys-rotate-by-id	<keyId>	POST /pkgfirewall/enrollment-keys/{keyId}/rotate	github-installation-id	active
+nullify api pkgfirewall create-exception-requests		POST /pkgfirewall/exception-requests	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-exception-requests-approve-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/approve	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-exceptions		POST /pkgfirewall/exceptions	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-inventory-import		POST /pkgfirewall/coverage/inventory-import	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-pool-tokens		POST /pkgfirewall/pool-tokens	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-pool-tokens-rotate-by-id	<deviceId>	POST /pkgfirewall/pool-tokens/{deviceId}/rotate	github-installation-id	active
+nullify api pkgfirewall create-revoke-by-id	<deviceId>	POST /pkgfirewall/devices/{deviceId}/revoke	github-installation-id	active
+nullify api pkgfirewall create-self-enroll		POST /pkgfirewall/devices/self-enroll	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-simulate		POST /pkgfirewall/policy/simulate	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-windows.mst		POST /pkgfirewall/installers/windows.mst	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-withdraw-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/withdraw	github-installation-id	active
+nullify api pkgfirewall delete-ci-tokens	<deviceId>	DELETE /pkgfirewall/ci-tokens/{deviceId}	github-installation-id	active
+nullify api pkgfirewall delete-enrollment-keys	<keyId>	DELETE /pkgfirewall/enrollment-keys/{keyId}	github-installation-id	active
+nullify api pkgfirewall delete-exceptions	<exceptionId>	DELETE /pkgfirewall/exceptions/{exceptionId}	github-installation-id	active
+nullify api pkgfirewall delete-pool-tokens	<deviceId>	DELETE /pkgfirewall/pool-tokens/{deviceId}	github-installation-id	active
+nullify api pkgfirewall get-devices	<deviceId>	GET /pkgfirewall/devices/{deviceId}	github-installation-id	active
+nullify api pkgfirewall get-exception-requests	<requestId>	GET /pkgfirewall/exception-requests/{requestId}	github-installation-id	active
+nullify api pkgfirewall get-exceptions	<exceptionId>	GET /pkgfirewall/exceptions/{exceptionId}	github-installation-id	active
+nullify api pkgfirewall list-ci-tokens		GET /pkgfirewall/ci-tokens	github-installation-id	active
+nullify api pkgfirewall list-coverage		GET /pkgfirewall/coverage	cursor,github-installation-id,limit	active
+nullify api pkgfirewall list-devices		GET /pkgfirewall/devices	cursor,github-installation-id,kind,limit,search,state	active
+nullify api pkgfirewall list-downloads		GET /pkgfirewall/downloads	action,cursor,device-id,ecosystem,github-installation-id,limit,name,rule,since,until	active
+nullify api pkgfirewall list-enrollment-keys		GET /pkgfirewall/enrollment-keys	cursor,github-installation-id,limit	active
+nullify api pkgfirewall list-exception-requests		GET /pkgfirewall/exception-requests	cursor,github-installation-id,limit,state	active
+nullify api pkgfirewall list-exception-requests-explain		GET /pkgfirewall/exception-requests/explain	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-exceptions		GET /pkgfirewall/exceptions	cursor,github-installation-id,limit,state	active
+nullify api pkgfirewall list-explain		GET /pkgfirewall/explain	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-exposure		GET /pkgfirewall/downloads/exposure	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-policy		GET /pkgfirewall/policy	github-installation-id	active
+nullify api pkgfirewall list-pool-tokens		GET /pkgfirewall/pool-tokens	github-installation-id	active
+nullify api pkgfirewall update-exceptions	<exceptionId>	PUT /pkgfirewall/exceptions/{exceptionId}	data,data-file,github-installation-id	active
+nullify api pkgfirewall update-policy		PUT /pkgfirewall/policy	data,data-file,github-installation-id	active
 nullify api sast				active
 nullify api sast create-allowlist		POST /sast/findings/allowlist	data,data-file,github-installation-id	active
 nullify api sast create-allowlist-by-id	<findingId>	POST /sast/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
@@ -966,7 +1020,7 @@ nullify api secrets patch-findings	<findingId>	PATCH /secrets/findings/{findingI
 nullify api secrets patch-sensitivedata-findings	<findingId>	PATCH /secrets/sensitivedata/findings/{findingId}	data,data-file,github-installation-id	active
 nullify auth				active
 nullify auth config				active
-nullify auth login			installation	active
+nullify auth login			installation,no-browser	active
 nullify auth logout				active
 nullify auth status				active
 nullify auth switch			installation	active
@@ -998,13 +1052,17 @@ nullify bughunt list-config		GET /dast/bughunt/config	github-installation-id	act
 nullify bughunt list-suite-runs		GET /dast/bughunt/suite-runs	github-installation-id	active
 nullify bughunt patch-allowlist	<findingId>	PATCH /dast/bughunt/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify bughunt update-config		PUT /dast/bughunt/config	data,data-file,github-installation-id	active
-nullify chat	[prompt]		permission-mode,print,resume	active
+nullify campaigns				active
+nullify campaigns get	<campaign-id>			active
+nullify campaigns list				active
+nullify chat	[prompt]		continue,ide,permission-mode,print,resume	active
 nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
+nullify doctor			managed,report	active
 nullify findings			debug,from,limit,repo,severity,status,to,type	active
 nullify findings allowlist	<finding-id>		allowlist-type,reason,type	active
 nullify findings archive	<finding-id>		type	active
@@ -1022,13 +1080,26 @@ nullify findings unallowlist	<finding-id>		reason,type	active
 nullify findings unarchive	<finding-id>		type	active
 nullify findings unmark-false-positive	<finding-id>		type	active
 nullify fix	<finding-id>		create-pr,no-wait,timeout,type	active
+nullify hooks				active
+nullify hooks approve				active
+nullify hooks install			pre-commit,pre-push,yes	active
+nullify hooks status				active
+nullify hooks uninstall			pre-commit,pre-push	active
 nullify init				active
+nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
+nullify integrations				active
+nullify integrations list				active
 nullify mcp				active
 nullify mcp serve			repo,tools	active
+nullify memories				active
+nullify memories list				active
+nullify memories search	<query>			active
 nullify open				active
 nullify org				active
 nullify org list				active
 nullify org use	<name|id>			active
+nullify packages				active
+nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
 nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
 nullify pentest create-allowlist-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify pentest create-answer-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/answer	data,data-file,github-installation-id	active
@@ -1112,7 +1183,9 @@ nullify pentest update-applications-2	<applicationId>	PUT /dast/applications/{ap
 nullify pentest update-credentials	<credentialId>	PUT /dast/credentials/{credentialId}	data,data-file,github-installation-id	active
 nullify pentest update-login-definition	<credentialId>	PUT /dast/credentials/{credentialId}/login-definition	data,data-file,github-installation-id	active
 nullify pentest update-schedule	<applicationId>	PUT /dast/pentest/applications/{applicationId}/schedule	data,data-file,github-installation-id	active
+nullify posture			all	active
 nullify repos				active
+nullify review			base,fail-on,head,no-context,paths,staged	active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active
@@ -1120,12 +1193,14 @@ nullify scan runs			limit,repository-id,type	active
 nullify scan start				active
 nullify scan status	<scanId>			active
 nullify secrets				active
-nullify secrets scan-file	[path]		path,repository,stdin	active
+nullify secrets scan-file	[path]		hook,path,repository,stdin	active
+nullify secrets scan-staged				active
 nullify status				active
 nullify threat				active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
 nullify threat get	<id>			active
-nullify threat list				active
-nullify update			background,check	active
+nullify threat list			limit	active
+nullify update				active
 nullify version				active
+nullify vuln	<CVE id>			active
 nullify whoami				active

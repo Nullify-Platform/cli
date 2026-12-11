@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 type readTool struct {
@@ -105,6 +106,7 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 	var out strings.Builder
 	var shown []lineSpan
 	var buf []byte
+	var blocks scanfile.Blocks
 	lineNo, last := 0, 0
 	partial, notUTF8, more := false, false, false
 	for {
@@ -112,7 +114,7 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 			return "", "", err
 		}
 		keep := 0
-		if lineNo+1 >= offset && lineNo+1 < offset+limit && !partial {
+		if lineNo+1 < offset+limit && !partial {
 			keep = readKeepLineBytes
 		}
 		var size int
@@ -127,6 +129,7 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 		lineNo++
 		switch {
 		case lineNo < offset:
+			blocks.Line(string(bytes.TrimRight(buf, "\r\n")))
 		case lineNo >= offset+limit || partial:
 			more = true
 		default:
@@ -143,6 +146,9 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 				notUTF8 = true
 			}
 			text := cleanFileText(string(raw))
+			if rule := blocks.Line(text); rule != "" {
+				text = scanfile.WithheldText(rule)
+			}
 			cut := long || utf8.RuneCountInString(text) > readMaxLineRunes
 			if cut {
 				text = string([]rune(text)[:min(readMaxLineRunes, utf8.RuneCountInString(text))]) + " [line cut]"
@@ -189,6 +195,8 @@ func (x *executorImpl) readFile(ctx context.Context, path string, in readInput) 
 	case more:
 		fmt.Fprintf(&out, "[Showing lines %d-%d of %d. Call local_read with offset=%d to continue.]\n",
 			offset, last, total, last+1)
+	case offset > 1:
+		fmt.Fprintf(&out, "[Showing lines %d-%d of %d. This is the end of the file.]\n", offset, last, total)
 	}
 	return out.String(), "Read " + plural(last-offset+1, "line", "lines"), nil
 }

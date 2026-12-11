@@ -106,19 +106,20 @@ func RepoStep() Step {
 }
 
 // MCPConfigStep detects AI tools and adds the nullify MCP server to the config
-// that each one reads.
-func MCPConfigStep() Step {
+// that each one reads: the hosted server when hosted finds it, else the local
+// server.
+func MCPConfigStep(hosted HostedMCP) Step {
 	return Step{
 		Name: "Configure MCP for AI tools",
 		Check: func(ctx context.Context) bool {
 			return false // always offer to configure
 		},
 		Execute: func(ctx context.Context) error {
-			env, err := systemMCPEnv()
+			env, err := systemMCPEnv(ctx, hosted)
 			if err != nil {
 				return err
 			}
-			configureMCPClients(ctx, os.Stdout, env)
+			configureMCPClients(os.Stdout, env)
 			return nil
 		},
 	}

@@ -55,6 +55,10 @@ type General struct {
 	ChatID string
 	// LocalTools is set when the server runs local tools in this chat.
 	LocalTools bool
+	// ReviewMode is set when sendMessage accepts Mode ModeReview.
+	ReviewMode bool
+	// NewChats is set when NewChat can start a new chat.
+	NewChats bool
 }
 
 // EnsureGeneral returns the user's general chat and creates it when it does not exist.
@@ -62,6 +66,8 @@ func (r *REST) EnsureGeneral(ctx context.Context) (General, error) {
 	var out struct {
 		ChatID     string `json:"chatId"`
 		LocalTools bool   `json:"localTools"`
+		ReviewMode bool   `json:"reviewMode"`
+		NewChats   bool   `json:"newChats"`
 	}
 	if err := r.do(ctx, http.MethodPut, r.url("/manager/chat/general", nil), nil, &out); err != nil {
 		return General{}, fmt.Errorf("open your Nullify chat: %w", err)
@@ -69,7 +75,22 @@ func (r *REST) EnsureGeneral(ctx context.Context) (General, error) {
 	if err := CheckChatID(out.ChatID); err != nil {
 		return General{}, fmt.Errorf("open your Nullify chat: %w: %w", ErrUnexpectedResponse, err)
 	}
-	return General{ChatID: out.ChatID, LocalTools: out.LocalTools}, nil
+	return General{ChatID: out.ChatID, LocalTools: out.LocalTools, ReviewMode: out.ReviewMode, NewChats: out.NewChats}, nil
+}
+
+// NewChat starts a new chat with POST /manager/chat/sessions and returns its id. Call it only when General.NewChats
+// is set: an older server does not have the route.
+func (r *REST) NewChat(ctx context.Context) (string, error) {
+	var out struct {
+		ChatID string `json:"chatId"`
+	}
+	if err := r.do(ctx, http.MethodPost, r.url("/manager/chat/sessions", nil), nil, &out); err != nil {
+		return "", fmt.Errorf("start a new Nullify chat: %w", err)
+	}
+	if err := CheckChatID(out.ChatID); err != nil {
+		return "", fmt.Errorf("start a new Nullify chat: %w: %w", ErrUnexpectedResponse, err)
+	}
+	return out.ChatID, nil
 }
 
 // LocalToolResult is the result of one local tool call.

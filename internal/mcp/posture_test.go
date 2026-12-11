@@ -80,7 +80,7 @@ func TestPostureSummaryUsesTheDefaultRepository(t *testing.T) {
 	result := callFindingTool(t, s, "get_security_posture_summary", nil)
 
 	require.False(t, result.IsError, result.Content)
-	require.Len(t, result.Content, 2, "the result says which repository it counted")
+	require.Contains(t, result.Content[0].(mcp.TextContent).Text, `"repository": "acme/widgets"`, "the result says which repository it counted")
 	for _, r := range ft.requests {
 		var q countQuery
 		require.NoError(t, json.Unmarshal(r.body, &q))
@@ -96,4 +96,139 @@ func TestPostureSummaryUsesTheDefaultRepository(t *testing.T) {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestRepositoryScopeOfFindingTools(t *testing.T) {
+	tests := []struct {
+		name         string
+		tool         string
+		defaults     Defaults
+		args         map[string]any
+		wantError    bool
+		wantRequests bool
+		wantRepo     []string
+		wantPageSize int
+		wantText     []string
+		never        []string
+	}{
+		{
+			name:      "findings for repo with no repository on a server with no default is refused",
+			tool:      "get_findings_for_repo",
+			args:      map[string]any{},
+			wantError: true,
+			wantText:  []string{"repository is required"},
+		},
+		{
+			name:         "findings for repo uses the default repository",
+			tool:         "get_findings_for_repo",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{},
+			wantRequests: true,
+			wantRepo:     []string{"acme/widgets", "widgets"},
+			wantPageSize: 20,
+			wantText:     []string{`"scope":"repository acme/widgets, the default`},
+		},
+		{
+			name:         "findings for every repository are capped and compact",
+			tool:         "get_findings_for_repo",
+			args:         map[string]any{"repository": "*", "limit": 500},
+			wantRequests: true,
+			wantPageSize: 50,
+			wantText:     []string{`"scope":"every repository"`, `{"id":"f1","type":"Code","priority":"URGENT","severity":"HIGH","title":"SQL injection","location":"app/db.go:42","repository":"acme/app"}`},
+			never:        []string{"responseBody", "CVE-1"},
+		},
+		{
+			name:         "posture says it used the default repository",
+			tool:         "get_security_posture_summary",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{},
+			wantRequests: true,
+			wantRepo:     []string{"acme/widgets", "widgets"},
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "repo"`, `"repository": "acme/widgets"`, `"scopeDetail": "repository acme/widgets, the default this server started with.`},
+		},
+		{
+			name:         "posture for every repository",
+			tool:         "get_security_posture_summary",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{"repository": "*"},
+			wantRequests: true,
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "org"`, `"scopeDetail": "every repository"`},
+			never:        []string{`"repository"`},
+		},
+		{
+			name:         "posture for another repository",
+			tool:         "get_security_posture_summary",
+			args:         map[string]any{"repository": "acme/api"},
+			wantRequests: true,
+			wantRepo:     []string{"acme/api", "api"},
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "repo"`, `"repository": "acme/api"`},
+		},
+		{
+			name:         "posture with scope org counts every repository",
+			tool:         "get_security_posture_summary",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{"scope": "org"},
+			wantRequests: true,
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "org"`},
+			never:        []string{`"repository"`},
+		},
+		{
+			name:      "posture with scope org and a repository is refused",
+			tool:      "get_security_posture_summary",
+			args:      map[string]any{"scope": "org", "repository": "acme/api"},
+			wantError: true,
+			wantText:  []string{"scope org counts every repository"},
+		},
+		{
+			name:      "posture with scope repo and no repository on a server with no default is refused",
+			tool:      "get_security_posture_summary",
+			args:      map[string]any{"scope": "repo"},
+			wantError: true,
+			wantText:  []string{"repository is required"},
+		},
+		{
+			name:         "posture with scope repo uses the default repository",
+			tool:         "get_security_posture_summary",
+			defaults:     Defaults{Repository: "acme/widgets"},
+			args:         map[string]any{"scope": "repo"},
+			wantRequests: true,
+			wantRepo:     []string{"acme/widgets", "widgets"},
+			wantPageSize: 1,
+			wantText:     []string{`"scope": "repo"`, `"repository": "acme/widgets"`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ft := &fakeTransport{respond: func(capturedReq) (int, string) {
+				return 200, `{"findings":[{"id":"f1","type":"Code","title":"SQL injection","severity":"HIGH","effectivePriority":"URGENT","repository":"acme/app","filePath":"app/db.go","startLine":42,"responseBody":"<html>very large</html>",` +
+					`"vulnerabilitiesCVEIds":["CVE-1","CVE-2","CVE-3","CVE-4","CVE-5","CVE-6","CVE-7","CVE-8","CVE-9","CVE-10","CVE-11","CVE-12"]}],"total":1,"hasMoreData":false}`
+			}}
+			s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
+			registerCompositeTools(s, testClient(ft), tt.defaults)
+
+			result := callFindingTool(t, s, tt.tool, tt.args)
+
+			text := result.Content[0].(mcp.TextContent).Text
+			require.Equal(t, tt.wantError, result.IsError, text)
+			require.Equal(t, tt.wantRequests, len(ft.requests) > 0)
+			for _, want := range tt.wantText {
+				require.Contains(t, text, want)
+			}
+			for _, never := range tt.never {
+				require.NotContains(t, text, never)
+			}
+			for _, r := range ft.requests {
+				var q countQuery
+				require.NoError(t, json.Unmarshal(r.body, &q))
+				require.Equal(t, tt.wantPageSize, q.Query.PageSize)
+				noRepository := map[string]bool{"Cloud": true, "BugHunt": true}[strings.Join(q.Query.Type, ",")]
+				require.Equal(t, map[bool][]string{false: tt.wantRepo}[noRepository], q.Query.Repository)
+			}
+		})
+	}
 }

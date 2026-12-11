@@ -32,7 +32,7 @@ var updateCmd = &cobra.Command{
 	Use:   "update",
 	Short: "Update the CLI to the latest release",
 	Long: "Install the latest Nullify CLI release from GitHub in place of this binary, " +
-		"after checking it against the release's checksums. With --check, only report " +
+		"after verifying the signed release manifest and archive checksum. With --check, only report " +
 		"whether a newer release exists and how to install it.\n\n" +
 		"The CLI also updates itself in the background. Set " + selfupdate.DisableEnv +
 		"=1 to turn that off.",
@@ -62,6 +62,9 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("find the nullify binary: %w", err)
 	}
+	if selfupdate.NativePackage(exe) {
+		return errors.New("cannot replace this installation in place, update it through your native package manager or installer")
+	}
 	original, err := selfupdate.InspectExecutable(exe)
 	if err != nil {
 		return fmt.Errorf("inspect the nullify binary: %w", err)
@@ -83,7 +86,7 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("inspect the nullify binary: %w", err)
 	}
-	if !os.SameFile(original, current) {
+	if !os.SameFile(original, current) || original.Mode() != current.Mode() {
 		return errors.New("the nullify binary changed during the update, rerun nullify update using the installed binary")
 	}
 	tag, err = source.LatestTag(ctx)
@@ -95,7 +98,7 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	}
 	latest := strings.TrimPrefix(tag, "v")
 	fmt.Fprintf(w, "Updating Nullify CLI from %s to %s...\n", logger.Version, latest)
-	if err := source.Install(ctx, tag, runtime.GOOS, runtime.GOARCH, exe); err != nil {
+	if err := source.Install(ctx, tag, runtime.GOOS, runtime.GOARCH, exe, original); err != nil {
 		if errors.Is(err, selfupdate.ErrNotWritable) || errors.Is(err, selfupdate.ErrNoBuild) {
 			fmt.Fprintln(w)
 			writeUpgradeSteps(w, tag, runtime.GOOS, runtime.GOARCH)
@@ -167,34 +170,32 @@ func displayVersion(v string) string {
 	return v
 }
 
-// writeUpgradeSteps prints how to install the release tagged tag. Releases
-// exist for macOS and Linux on amd64 and arm64, and for Windows on amd64,
-// which Windows on Arm runs too.
+// writeUpgradeSteps prints how to install the release tagged tag.
 func writeUpgradeSteps(w io.Writer, tag, goos, goarch string) {
 	installer := fmt.Sprintf("curl -sSfL %s | sh -s -- --version %s", installScriptURL, tag)
-	hasBuild := goarch == "amd64" || goarch == "arm64"
+	asset, err := selfupdate.AssetName(goos, goarch)
 
 	switch {
-	case hasBuild && (goos == "darwin" || goos == "linux"):
+	case err == nil && goos != "windows":
 		fmt.Fprintf(w, "Install it with the installer:\n\n  %s\n\n", installer)
 		fmt.Fprintln(w, "It replaces nullify in /usr/local/bin when that is writable, otherwise in ~/.local/bin.")
-	case hasBuild && goos == "windows":
-		writeWindowsUpgradeSteps(w, tag, installer)
+	case err == nil:
+		writeWindowsUpgradeSteps(w, tag, asset, installer)
 	default:
 		fmt.Fprintf(w, "There is no release build for %s/%s. See %s/tag/%s.\n",
 			goos, goarch, releasesURL, tag)
 	}
 }
 
-func writeWindowsUpgradeSteps(w io.Writer, tag, installer string) {
+func writeWindowsUpgradeSteps(w io.Writer, tag, asset, installer string) {
 	download := fmt.Sprintf("%s/download/%s", releasesURL, tag)
 	dir := "nullify-" + tag
 
 	fmt.Fprintf(w, "Install it in PowerShell:\n\n")
-	fmt.Fprintf(w, "  Invoke-WebRequest %s/nullify_windows_amd64.zip -OutFile nullify.zip\n", download)
+	fmt.Fprintf(w, "  Invoke-WebRequest %s/%s -OutFile nullify.zip\n", download, asset)
 	fmt.Fprintf(w, "  Expand-Archive nullify.zip -DestinationPath %s\n\n", dir)
 	fmt.Fprintf(w, "Check that (Get-FileHash nullify.zip).Hash matches, ignoring case, the\n")
-	fmt.Fprintf(w, "nullify_windows_amd64.zip line of %s/checksums.txt.\n", download)
+	fmt.Fprintf(w, "%s line of %s/checksums.txt.\n", asset, download)
 	fmt.Fprintf(w, "Then replace the nullify.exe on your PATH with %s\\nullify.exe.\n\n", dir)
 	fmt.Fprintf(w, "Or install it in Git Bash:\n\n  %s\n", installer)
 }

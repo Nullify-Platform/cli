@@ -2,141 +2,144 @@ package wizard
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// fakeMCPEnv is a project and a home directory in temporary directories, with
-// a PATH that holds claude only when onPath is set. It records every command
-// that the step runs instead of running it.
-type fakeMCPEnv struct {
-	env    mcpEnv
-	ran    [][]string
-	output string
-	err    error
-}
-
-func newFakeMCPEnv(t *testing.T, onPath bool) *fakeMCPEnv {
-	t.Helper()
-	f := &fakeMCPEnv{}
-	f.env = mcpEnv{
-		projectRoot: t.TempDir(),
-		home:        t.TempDir(),
-		lookPath: func(file string) (string, error) {
-			if onPath && file == "claude" {
-				return "/usr/local/bin/claude", nil
-			}
-			return "", exec.ErrNotFound
-		},
-		run: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			f.ran = append(f.ran, append([]string{name}, args...))
-			return []byte(f.output), f.err
-		},
-	}
-	return f
-}
-
-func (f *fakeMCPEnv) mkdir(t *testing.T, base, dir string) {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(filepath.Join(base, dir), 0o700))
-}
-
-func readJSONFile(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	return string(data)
-}
-
-func TestClaudeCodeIsAddedWithItsCLIWhenItIsOnThePath(t *testing.T) {
-	f := newFakeMCPEnv(t, true)
-	var out bytes.Buffer
-
-	configureMCPClients(context.Background(), &out, f.env)
-
-	require.Equal(t, [][]string{{"claude", "mcp", "add", "--scope", "user", "nullify", "--", "nullify", "mcp", "serve"}}, f.ran)
-	require.Contains(t, out.String(), "Configured MCP for Claude Code (user scope)")
-	require.NoFileExists(t, filepath.Join(f.env.projectRoot, ".mcp.json"))
-	require.NoFileExists(t, filepath.Join(f.env.home, ".claude", "mcp.json"))
-}
-
-func TestClaudeCodeWithoutItsCLIGetsAProjectMCPFile(t *testing.T) {
-	f := newFakeMCPEnv(t, false)
-	f.mkdir(t, f.env.home, ".claude")
-	var out bytes.Buffer
-
-	configureMCPClients(context.Background(), &out, f.env)
-
-	require.Empty(t, f.ran)
-	path := filepath.Join(f.env.projectRoot, ".mcp.json")
-	require.JSONEq(t, `{"mcpServers":{"nullify":{"command":"nullify","args":["mcp","serve"]}}}`, readJSONFile(t, path))
-	require.Contains(t, out.String(), "Configured MCP for Claude Code ("+path+")")
-	require.NoFileExists(t, filepath.Join(f.env.home, ".claude", "mcp.json"), "Claude Code does not read this file")
-}
-
-func TestClaudeCodeCLIFailure(t *testing.T) {
+func TestConfigureMCPClientsAsksFirst(t *testing.T) {
+	claudeProject := `{"mcpServers":{"nullify":{"command":"nullify","args":["mcp","serve"]}}}`
 	tests := []struct {
-		name       string
-		output     string
-		configured bool
-		want       string
+		name        string
+		projectDirs []string
+		homeDirs    []string
+		onPath      bool
+		answer      bool
+		mcpURL      string
+		wantFiles   map[string]string
+		wantOut     []string
+		wantAsked   int
 	}{
-		{name: "an existing entry counts as configured", output: "MCP server nullify already exists in user config", configured: true, want: "Claude Code already has a nullify MCP server"},
-		{name: "another failure shows the command to run", output: "permission denied", want: "claude mcp add --scope user nullify -- nullify mcp serve"},
+		{
+			name:      "claude code on the path gets the project file after a yes",
+			onPath:    true,
+			answer:    true,
+			wantFiles: map[string]string{".mcp.json": claudeProject},
+			wantOut:   []string{"Warning: the hosted server did not answer", "Configured MCP for Claude Code", "claude mcp add --scope user nullify -- nullify mcp serve"},
+			wantAsked: 1,
+		},
+		{
+			name:      "claude code with a no changes nothing",
+			onPath:    true,
+			answer:    false,
+			wantFiles: map[string]string{},
+			wantOut:   []string{"Did not change", "No MCP config was changed."},
+			wantAsked: 1,
+		},
+		{
+			name:      "claude code found by its home directory",
+			homeDirs:  []string{".claude"},
+			answer:    true,
+			wantFiles: map[string]string{".mcp.json": claudeProject},
+			wantOut:   []string{"Configured MCP for Claude Code"},
+			wantAsked: 1,
+		},
+		{
+			name:        "vs code gets servers with the stdio type",
+			projectDirs: []string{".vscode"},
+			answer:      true,
+			wantFiles:   map[string]string{".vscode/mcp.json": `{"servers":{"nullify":{"type":"stdio","command":"nullify","args":["mcp","serve"]}}}`},
+			wantOut:     []string{"Configured MCP for VS Code"},
+			wantAsked:   1,
+		},
+		{
+			name:        "cursor gets mcp servers",
+			projectDirs: []string{".cursor"},
+			answer:      true,
+			wantFiles:   map[string]string{".cursor/mcp.json": `{"mcpServers":{"nullify":{"command":"nullify","args":["mcp","serve"]}}}`},
+			wantOut:     []string{"Configured MCP for Cursor"},
+			wantAsked:   1,
+		},
+		{
+			name:      "claude code gets the hosted server when it answered the probe",
+			onPath:    true,
+			answer:    true,
+			mcpURL:    "https://api.nullify.ai/mcp",
+			wantFiles: map[string]string{".mcp.json": `{"mcpServers":{"nullify":{"type":"http","url":"https://api.nullify.ai/mcp"}}}`},
+			wantOut:   []string{"hosted server at https://api.nullify.ai/mcp", "claude mcp add --transport http --scope user nullify https://api.nullify.ai/mcp"},
+			wantAsked: 1,
+		},
+		{
+			name:        "vs code gets the hosted server over http",
+			projectDirs: []string{".vscode"},
+			answer:      true,
+			mcpURL:      "https://api.nullify.ai/mcp",
+			wantFiles:   map[string]string{".vscode/mcp.json": `{"servers":{"nullify":{"type":"http","url":"https://api.nullify.ai/mcp"}}}`},
+			wantOut:     []string{"Configured MCP for VS Code"},
+			wantAsked:   1,
+		},
+		{
+			name:        "cursor gets the hosted server url",
+			projectDirs: []string{".cursor"},
+			answer:      true,
+			mcpURL:      "https://api.nullify.ai/mcp",
+			wantFiles:   map[string]string{".cursor/mcp.json": `{"mcpServers":{"nullify":{"url":"https://api.nullify.ai/mcp"}}}`},
+			wantOut:     []string{"Configured MCP for Cursor"},
+			wantAsked:   1,
+		},
+		{
+			name:      "no client detected",
+			wantFiles: map[string]string{},
+			wantOut:   []string{"No AI tools detected"},
+		},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeMCPEnv(t, true)
-			f.output, f.err = tt.output, errors.New("exit status 1")
+			project, home := t.TempDir(), t.TempDir()
+			for _, dir := range tt.projectDirs {
+				require.NoError(t, os.MkdirAll(filepath.Join(project, dir), 0o700))
+			}
+			for _, dir := range tt.homeDirs {
+				require.NoError(t, os.MkdirAll(filepath.Join(home, dir), 0o700))
+			}
+			asked := 0
+			env := mcpEnv{
+				projectRoot: project,
+				home:        home,
+				lookPath: func(file string) (string, error) {
+					return map[bool]string{true: "/usr/local/bin/claude"}[tt.onPath && file == "claude"],
+						map[bool]error{false: exec.ErrNotFound}[tt.onPath && file == "claude"]
+				},
+				confirm: func(string) bool {
+					asked++
+					return tt.answer
+				},
+				mcpURL:  tt.mcpURL,
+				mcpNote: "the hosted server did not answer",
+			}
 			var out bytes.Buffer
 
-			configured := configureClaudeCode(context.Background(), &out, f.env)
+			configureMCPClients(&out, env)
 
-			require.Equal(t, tt.configured, configured)
-			require.Contains(t, out.String(), tt.want)
-			require.NotContains(t, out.String(), "Configured MCP")
+			files := map[string]string{}
+			for _, name := range []string{".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json"} {
+				data, err := os.ReadFile(filepath.Join(project, name))
+				files[name] = string(data)
+				delete(files, map[bool]string{true: name}[err != nil])
+			}
+			require.Equal(t, tt.wantAsked, asked)
+			require.Equal(t, len(tt.wantFiles), len(files))
+			for name, want := range tt.wantFiles {
+				require.JSONEq(t, want, files[name])
+			}
+			for _, want := range tt.wantOut {
+				require.Contains(t, out.String(), want)
+			}
+			require.NoFileExists(t, filepath.Join(home, ".claude.json"))
 		})
 	}
-}
-
-func TestVSCodeGetsServersWithTheStdioType(t *testing.T) {
-	f := newFakeMCPEnv(t, false)
-	f.mkdir(t, f.env.projectRoot, ".vscode")
-	var out bytes.Buffer
-
-	configureMCPClients(context.Background(), &out, f.env)
-
-	path := filepath.Join(f.env.projectRoot, ".vscode", "mcp.json")
-	require.JSONEq(t, `{"servers":{"nullify":{"type":"stdio","command":"nullify","args":["mcp","serve"]}}}`, readJSONFile(t, path))
-	require.Contains(t, out.String(), "Configured MCP for VS Code ("+path+")")
-}
-
-func TestCursorGetsMCPServers(t *testing.T) {
-	f := newFakeMCPEnv(t, false)
-	f.mkdir(t, f.env.projectRoot, ".cursor")
-	var out bytes.Buffer
-
-	configureMCPClients(context.Background(), &out, f.env)
-
-	path := filepath.Join(f.env.projectRoot, ".cursor", "mcp.json")
-	require.JSONEq(t, `{"mcpServers":{"nullify":{"command":"nullify","args":["mcp","serve"]}}}`, readJSONFile(t, path))
-	require.Contains(t, out.String(), "Configured MCP for Cursor ("+path+")")
-}
-
-func TestNoClientDetected(t *testing.T) {
-	f := newFakeMCPEnv(t, false)
-	var out bytes.Buffer
-
-	configureMCPClients(context.Background(), &out, f.env)
-
-	require.Empty(t, f.ran)
-	require.Contains(t, out.String(), "No AI tools detected")
-	require.False(t, strings.Contains(out.String(), "Configured"))
 }

@@ -1,0 +1,28 @@
+# Nullify requirements for Codex. If you already deploy requirements, merge
+# these tables into your file.
+
+# Hooks stay on, even when a user turns hooks off.
+[features]
+hooks = true
+
+# The folder that holds the hook commands. Only administrators can change it.
+[hooks]
+windows_managed_dir = 'C:\Program Files\Nullify\bin'
+
+# Check package installs before the agent runs them.
+[[hooks.PreToolUse]]
+matcher = "^(Bash|apply_patch)$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = '"C:\Program Files\Nullify\bin\nullify.exe" packages check --hook codex'
+timeout = 30
+
+# Scan the files that the agent changed for secrets.
+[[hooks.PostToolUse]]
+matcher = "^apply_patch$"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = '"C:\Program Files\Nullify\bin\nullify.exe" secrets scan-file --hook codex'
+timeout = 30

@@ -1,0 +1,153 @@
+package pkgpolicy
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/chat"
+)
+
+// noPolicyText is shown once per session when the organisation has no package policy.
+const noPolicyText = "No package policy for this organisation, so packages are not checked."
+
+// Label returns the package as the user sees it, for example "npm lodash 4.17.21".
+func (v Verdict) Label() string {
+	p := v.Package
+	if p.Ecosystem == "" {
+		return chat.SafeLine(p.Name)
+	}
+	return chat.SafeLine(p.String())
+}
+
+// Line returns one line that says the result for the package.
+func (v Verdict) Line() string {
+	label := v.Label()
+	if v.Resolved != "" {
+		label += " (" + chat.SafeLine(v.Resolved) + ")"
+	}
+	switch v.Status {
+	case StatusAllowed:
+		return label + ": allowed by your package policy"
+	case StatusNotCovered:
+		return label + ": not covered by your package policy"
+	case StatusNoPolicy:
+		return label + ": not checked, no package policy for this organisation"
+	case StatusUnchecked:
+		return label + ": could not check, " + chat.SafeLine(v.Problem)
+	case StatusUnverified:
+		return label + ": cannot be verified, " + chat.SafeLine(v.Problem)
+	}
+	return label + ": " + v.blockText()
+}
+
+func (v Verdict) blockText() string {
+	verb := "blocked"
+	if v.Action == "hide" {
+		verb = "held back"
+	}
+	text := verb + " by your package policy"
+	switch {
+	case v.Rule != "" && v.Reason != "":
+		text += " (rule " + v.Rule + ": " + strings.TrimSuffix(v.Reason, ".") + ")"
+	case v.Rule != "":
+		text += " (rule " + v.Rule + ")"
+	case v.Reason != "":
+		text += " (" + strings.TrimSuffix(v.Reason, ".") + ")"
+	}
+	if v.RetryAfter != nil {
+		text += ". It is allowed after " + v.RetryAfter.UTC().Format(time.RFC3339)
+	}
+	return text
+}
+
+// exceptionText says how to get an exception for a blocked package.
+func (v Verdict) exceptionText() string {
+	switch {
+	case v.OpenRequest != nil && v.OpenRequest.URL != "":
+		return fmt.Sprintf("Your exception request is %s: %s", v.OpenRequest.State, v.OpenRequest.URL)
+	case v.OpenRequest != nil:
+		return fmt.Sprintf("Your exception request is %s.", v.OpenRequest.State)
+	case v.Requestable:
+		return "An exception can be requested in the Nullify dashboard (Package firewall, exception requests)."
+	}
+	return "This rule does not take exception requests."
+}
+
+// Summary returns one line for an approval panel, or "" for an empty report.
+func (r Report) Summary() string {
+	var parts []string
+	if r.NoPolicyNote {
+		parts = append(parts, noPolicyText)
+	}
+	for _, v := range r.Verdicts {
+		if v.Status == StatusNoPolicy {
+			continue
+		}
+		parts = append(parts, v.Line()+".")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Package policy: " + strings.Join(parts, " ")
+}
+
+// Text returns the report as lines for a terminal.
+func (r Report) Text() string {
+	var b strings.Builder
+	if r.NoPolicyNote {
+		b.WriteString(noPolicyText + "\n")
+	}
+	for _, v := range r.Verdicts {
+		b.WriteString(v.Line() + "\n")
+		if v.Status == StatusBlocked {
+			b.WriteString("  " + v.exceptionText() + "\n")
+		}
+	}
+	return b.String()
+}
+
+// Denial returns the text that tells the model which packages the policy blocks, why, and how to get an exception.
+func (r Report) Denial() string {
+	var b strings.Builder
+	b.WriteString("The organisation's package policy blocks this change, so it did not run.")
+	for _, v := range r.Verdicts {
+		switch {
+		case v.Status == StatusBlocked:
+			b.WriteString("\n- " + v.Label() + ": " + v.blockText() + ". " + v.exceptionText())
+		case v.Ruling() == RulingUnknown && r.DenyUnchecked:
+			b.WriteString("\n- " + v.Line() + ". Your organisation does not allow a package that cannot be checked.")
+		}
+	}
+	b.WriteString("\nDo not try to install it another way. Use a version that the policy allows, or tell the user " +
+		"about the block and the exception request.")
+	return b.String()
+}
+
+// String returns the status as a word for JSON output.
+func (s Status) String() string {
+	switch s {
+	case StatusAllowed:
+		return "allowed"
+	case StatusNotCovered:
+		return "not_covered"
+	case StatusNoPolicy:
+		return "no_policy"
+	case StatusUnchecked:
+		return "unchecked"
+	case StatusUnverified:
+		return "unverified"
+	}
+	return "blocked"
+}
+
+// String returns the outcome as a word for JSON output.
+func (o Outcome) String() string {
+	switch o {
+	case OutcomeAllowed:
+		return "allowed"
+	case OutcomeUnchecked:
+		return "unchecked"
+	}
+	return "blocked"
+}

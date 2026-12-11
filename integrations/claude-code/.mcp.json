@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nullify": {
+      "command": "nullify",
+      "args": ["mcp", "serve"]
+    }
+  }
+}

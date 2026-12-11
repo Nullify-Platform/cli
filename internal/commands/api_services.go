@@ -12,6 +12,7 @@ func RegisterAPICommands(parent *cobra.Command, getClient ClientFactory) {
 	RegisterFindingsCommands(parent, getClient)
 	RegisterManagerCommands(parent, getClient)
 	RegisterOrchestratorCommands(parent, getClient)
+	RegisterPkgfirewallCommands(parent, getClient)
 	RegisterSastCommands(parent, getClient)
 	RegisterScaCommands(parent, getClient)
 	RegisterScpmCommands(parent, getClient)

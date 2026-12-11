@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -81,7 +82,7 @@ func TestInstallationPickerPick(t *testing.T) {
 		{name: "prompt", picker: InstallationPicker{Interactive: true, In: strings.NewReader("2\n")}, orgs: []Org{acme, beta}, want: beta, wantPrompts: true},
 		{name: "prompt without newline", picker: InstallationPicker{Interactive: true, In: strings.NewReader("1")}, orgs: []Org{acme, beta}, want: acme, wantPrompts: true},
 		{name: "prompt out of range", picker: InstallationPicker{Interactive: true, In: strings.NewReader("3\n")}, orgs: []Org{acme, beta}, wantErr: "invalid selection", wantPrompts: true},
-		{name: "prompt not a number", picker: InstallationPicker{Interactive: true, In: strings.NewReader("acme\n")}, orgs: []Org{acme, beta}, wantErr: "invalid selection", wantPrompts: true},
+		{name: "prompt not a number", picker: InstallationPicker{Interactive: true, In: strings.NewReader("gamma\n")}, orgs: []Org{acme, beta}, wantErr: "invalid selection", wantPrompts: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,6 +110,45 @@ func TestInstallationPickerPick(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInstallationPickerPrompt(t *testing.T) {
+	acme := Org{Name: "acme", Key: "githubOwnerId", ID: "1", Host: "api.acme.nullify.ai"}
+	beta := Org{Name: "beta", Key: "githubOwnerId", ID: "2", Host: "api.beta.nullify.ai"}
+
+	tests := []struct {
+		name        string
+		interactive bool
+		input       string
+		want        Org
+		wantErr     error
+	}{
+		{name: "by number", interactive: true, input: "2\n", want: beta},
+		{name: "by name", interactive: true, input: "beta\n", want: beta},
+		{name: "a label that names no organization", interactive: true, input: "githubOwnerId 1\n", wantErr: errInvalidSelection},
+		{name: "asks again after a wrong answer", interactive: true, input: "9\ngamma\n1\n", want: acme},
+		{name: "stops after three wrong answers", interactive: true, input: "9\n8\n7\n1\n", wantErr: errInvalidSelection},
+		{name: "stops at the end of the input", interactive: true, input: "9\n", wantErr: errInvalidSelection},
+		{name: "without a terminal", wantErr: errOrgNotChosen},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			picker := InstallationPicker{Interactive: tt.interactive, In: strings.NewReader(tt.input), Out: io.Discard}
+
+			got, err := picker.Pick([]Org{acme, beta})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestInstallationPickerNamesTheOrgFlags(t *testing.T) {
+	orgs := []Org{{Name: "acme", Key: "githubOwnerId", ID: "1", Host: "api.acme.nullify.ai"}, {Name: "beta", Key: "githubOwnerId", ID: "2", Host: "api.beta.nullify.ai"}}
+
+	_, err := InstallationPicker{}.Pick(orgs)
+
+	require.EqualError(t, err, "multiple organizations are available (acme, beta) - pass --org <name> to choose one: --org acme, --org beta")
 }
 
 func TestFetchOrgsSendsBearerToRouter(t *testing.T) {

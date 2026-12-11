@@ -982,6 +982,7 @@ type EndpointsPutActionItemChatOutput struct {
 
 type EndpointsPutGeneralChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
+	LocalTools *bool `json:"localTools,omitempty"`
 }
 
 type EndpointsPutManagerEscalationConfigInput struct {

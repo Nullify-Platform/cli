@@ -22,7 +22,7 @@ var threatCmd = &cobra.Command{
 var threatListCmd = &cobra.Command{
 	Use:     "list",
 	Short:   "List threat investigations",
-	Example: "  nullify threat list",
+	Example: "  nullify threat list\n  nullify threat list --limit 100 -o json",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 
@@ -32,19 +32,43 @@ var threatListCmd = &cobra.Command{
 		}
 		apiClient := authCtx.APIClient()
 
-		result, err := apiClient.ListManagerThreatInvestigations(ctx, api.ListManagerThreatInvestigationsInput{})
+		limit, _ := cmd.Flags().GetInt("limit")
+		if limit <= 0 {
+			return usageError("invalid --limit %d: must be greater than zero", limit)
+		}
+
+		result, err := apiClient.ListManagerThreatInvestigations(ctx, api.ListManagerThreatInvestigationsInput{Limit: &limit})
 		if err != nil {
 			return err
+		}
+		if len(result.ThreatInvestigations) > limit {
+			result.ThreatInvestigations = result.ThreatInvestigations[:limit]
+		}
+		if result.Total > len(result.ThreatInvestigations) {
+			output.Msg(cmd, "Showing %d of %d threat investigations; raise --limit to read more", len(result.ThreatInvestigations), result.Total)
 		}
 
 		data, err := json.Marshal(result)
 		if err != nil {
 			return err
 		}
-		if err := output.Print(cmd, data); err != nil {
+		if err := output.PrintTable(cmd, data, threatTable); err != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), string(data))
 		}
 		return nil
+	},
+}
+
+// threatTable shows one threat investigation a row in the table format.
+var threatTable = output.Table{
+	Rows: "threatInvestigations",
+	Columns: []output.Column{
+		{Header: "id", Fields: []string{"id"}, Width: 26},
+		{Header: "status", Fields: []string{"status"}},
+		{Header: "severity", Fields: []string{"generalInfo.severity"}},
+		{Header: "title", Fields: []string{"generalInfo.title", "keywords"}, Width: 70},
+		{Header: "affected repos", Fields: []string{"clientImpact.affectedRepoCount"}},
+		{Header: "created", Fields: []string{"createdAt"}},
 	},
 }
 
@@ -190,6 +214,7 @@ func init() {
 	threatCmd.AddCommand(threatGetCmd)
 	threatCmd.AddCommand(threatCreateCmd)
 
+	threatListCmd.Flags().Int("limit", 25, "Maximum number of threat investigations to return")
 	addThreatCreateFlags(threatCreateCmd.Flags())
 	_ = threatCreateCmd.MarkFlagRequired("title")
 }

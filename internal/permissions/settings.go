@@ -26,6 +26,8 @@ const lockWait = 30 * time.Second
 type settingsFile struct {
 	Root        string             `json:"root,omitempty"`
 	Permissions *permissionsConfig `json:"permissions,omitempty"`
+	// Hooks is read by package hooks.
+	Hooks json.RawMessage `json:"hooks,omitempty"`
 }
 
 type permissionsConfig struct {
@@ -42,8 +44,14 @@ type ruleSet struct {
 	allow       []compiledRule
 	ask         []compiledRule
 	deny        []compiledRule
-	ignored     []Rule // project allow rules, which v1 does not honour
+	ignored     []ignoredRule // project allow rules, which v1 does not honour, and rules that managed settings turn off
 	defaultMode Mode
+}
+
+// ignoredRule is a rule that is listed but not used.
+type ignoredRule struct {
+	rule     Rule
+	behavior Behavior
 }
 
 type compiledRule struct {
@@ -154,7 +162,7 @@ func compileSettings(src Source, file string, s settingsFile, anchors pathAnchor
 	}
 	if src == SourceProject {
 		for _, c := range rs.allow {
-			rs.ignored = append(rs.ignored, c.rule)
+			rs.ignored = append(rs.ignored, ignoredRule{rule: c.rule, behavior: Allow})
 		}
 		rs.allow = nil
 		rs.defaultMode = ""

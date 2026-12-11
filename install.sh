@@ -5,18 +5,27 @@ set -e
 
 REPO="Nullify-Platform/cli"
 BINARY_NAME="nullify"
+# The release workflow signs checksums.txt with this GitHub Actions identity.
+SIGNER_IDENTITY="https://github.com/${REPO}/.github/workflows/release.yml@refs/heads/main"
+SIGNER_ISSUER="https://token.actions.githubusercontent.com"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--host <instance>] [--version <tag>]
+Usage: install.sh [--host <instance>] [--version <tag>] [--require-signature]
 
 Installs the Nullify CLI. Without --version it installs the latest release.
+It always checks the archive against the release's SHA-256 checksums. When
+cosign is installed, it also checks the Sigstore signature of the checksums.
 
 Options:
-  --host <instance>  Save your Nullify instance, for example acme.nullify.ai or
-                     https://api.nullify.example.com for a self-hosted install
-  --version <tag>    Install this release instead of the latest, for example v1.2.3
-  -h, --help         Show this help
+  --host <instance>     Save your Nullify instance, for example acme.nullify.ai
+                        or https://api.nullify.example.com for a self-hosted
+                        install
+  --version <tag>       Install this release instead of the latest, for
+                        example v1.2.3
+  --require-signature   Stop unless cosign is installed and the checksums
+                        signature verifies
+  -h, --help            Show this help
 
 Environment:
   GITHUB_TOKEN       If set, sent to the GitHub API when looking up the latest
@@ -114,6 +123,78 @@ sha256_of() {
   fi
 }
 
+# Print the extra cosign verify-blob flag that reads a Sigstore bundle in the
+# protobuf format: none for cosign 3 and later, --new-bundle-format for cosign
+# 2.6 to 2.x. Fail for an older cosign, which cannot read every bundle.
+cosign_bundle_flag() {
+  cosign_version=$(cosign version 2>/dev/null | awk '$1 == "GitVersion:" {print $2}' | sed 's/^v//')
+  cosign_major=$(printf '%s' "$cosign_version" | cut -d. -f1)
+  cosign_minor=$(printf '%s' "$cosign_version" | cut -d. -f2)
+  case "$cosign_major" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  case "$cosign_minor" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if [ "$cosign_major" -ge 3 ]; then
+    echo ""
+  elif [ "$cosign_major" -eq 2 ] && [ "$cosign_minor" -ge 6 ]; then
+    echo "--new-bundle-format"
+  else
+    return 1
+  fi
+}
+
+# Verify the Sigstore signature of checksums.txt when cosign is installed.
+# A release is signed when its own assets include checksums.txt.sigstore.json,
+# so the rule does not depend on which version first shipped a signature. A
+# signature that does not verify always stops the install. A missing or old
+# cosign, or a release without a signature, stops it only with
+# --require-signature; otherwise the install goes on with the SHA-256 check
+# alone and says so.
+verify_signature() {
+  checksums_path="$1"
+  bundle_path="$2"
+  require="$3"
+
+  if ! command -v cosign > /dev/null 2>&1; then
+    if [ "$require" = "true" ]; then
+      echo "Error: --require-signature needs cosign (https://docs.sigstore.dev/cosign/system_config/installation/)" >&2
+      exit 1
+    fi
+    echo "WARNING: cosign is missing. This install checks SHA-256 only. Install cosign and use --require-signature to verify the release signature." >&2
+    return 0
+  fi
+  if ! bundle_flag=$(cosign_bundle_flag); then
+    if [ "$require" = "true" ]; then
+      echo "Error: cosign 2.6 or later is needed to check the checksums signature" >&2
+      exit 1
+    fi
+    echo "cosign is older than 2.6: skipping the checksums signature check."
+    return 0
+  fi
+  if [ ! -s "$bundle_path" ]; then
+    if [ "$require" = "true" ]; then
+      echo "Error: this release has no checksums.txt.sigstore.json signature" >&2
+      exit 1
+    fi
+    echo "This release has no checksums signature: skipping the signature check."
+    return 0
+  fi
+
+  # shellcheck disable=SC2086 # bundle_flag is empty or one flag.
+  if ! cosign_output=$(cosign verify-blob $bundle_flag \
+    --bundle "$bundle_path" \
+    --certificate-identity "$SIGNER_IDENTITY" \
+    --certificate-oidc-issuer "$SIGNER_ISSUER" \
+    "$checksums_path" 2>&1); then
+    echo "$cosign_output" >&2
+    echo "Error: the checksums.txt signature does not verify against ${SIGNER_IDENTITY}, refusing to install" >&2
+    exit 1
+  fi
+  echo "Checksums signature verified."
+}
+
 # Verify an archive against checksums.txt. An archive missing from
 # checksums.txt is an error: installing it would skip the integrity check.
 verify_checksum() {
@@ -141,6 +222,7 @@ main() {
   # Parse arguments
   NULLIFY_HOST=""
   requested_version=""
+  require_signature="false"
   while [ $# -gt 0 ]; do
     case "$1" in
       --host)
@@ -169,6 +251,10 @@ main() {
         if [ -z "$requested_version" ]; then
           usage_error "--version needs a release tag, for example --version=v1.2.3"
         fi
+        shift
+        ;;
+      --require-signature)
+        require_signature="true"
         shift
         ;;
       -h|--help)
@@ -209,6 +295,7 @@ main() {
   archive_name="nullify_${os}_${arch}.${ext}"
   download_url="https://github.com/${REPO}/releases/download/${version}/${archive_name}"
   checksums_url="https://github.com/${REPO}/releases/download/${version}/checksums.txt"
+  bundle_url="${checksums_url}.sigstore.json"
 
   # Create temp directory
   tmp_dir=$(mktemp -d)
@@ -222,6 +309,29 @@ main() {
     exit 1
   fi
   curl -sSfL -o "${tmp_dir}/checksums.txt" "$checksums_url"
+  # Fetch the signature only when it will be checked. Only a 404 means the
+  # release has no signature. Any other failure stops the install, so a
+  # network error is never read as "unsigned".
+  bundle_status=404
+  if [ "$require_signature" = "true" ] || { command -v cosign > /dev/null 2>&1 && cosign_bundle_flag > /dev/null; }; then
+    bundle_status=$(curl -sSL -o "${tmp_dir}/checksums.txt.sigstore.json" -w '%{http_code}' "$bundle_url") || bundle_status="error"
+  fi
+  case "$bundle_status" in
+    200)
+      if [ ! -s "${tmp_dir}/checksums.txt.sigstore.json" ]; then
+        echo "Error: the release's checksums.txt.sigstore.json is empty, refusing to install" >&2
+        exit 1
+      fi
+      ;;
+    404) rm -f "${tmp_dir}/checksums.txt.sigstore.json" ;;
+    *)
+      echo "Error: could not download checksums.txt.sigstore.json (${bundle_status})" >&2
+      exit 1
+      ;;
+  esac
+
+  echo "Verifying checksums signature..."
+  verify_signature "${tmp_dir}/checksums.txt" "${tmp_dir}/checksums.txt.sigstore.json" "$require_signature"
 
   # Verify checksum
   echo "Verifying checksum..."
@@ -272,8 +382,10 @@ main() {
   # Configure host if provided
   if [ -n "$NULLIFY_HOST" ]; then
     config_dir="${HOME}/.nullify"
-    mkdir -m 0700 -p "$config_dir"
+    mkdir -p "$config_dir"
+    chmod 0700 "$config_dir"
     # Sanitize host: strip characters that could break JSON
+    # shellcheck disable=SC1003 # the single quotes hold a quote and a backslash.
     sanitized_host=$(printf '%s' "$NULLIFY_HOST" | tr -d '"\\')
     printf '{"host":"%s"}\n' "$sanitized_host" > "${config_dir}/config.json"
     chmod 0600 "${config_dir}/config.json"

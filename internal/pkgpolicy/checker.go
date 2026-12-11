@@ -1,0 +1,361 @@
+package pkgpolicy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/chat"
+	"golang.org/x/sync/errgroup"
+)
+
+// Default public registries.
+const (
+	DefaultNPMRegistry = "https://registry.npmjs.org"
+	DefaultPyPI        = "https://pypi.org"
+	DefaultConda       = "https://api.anaconda.org"
+)
+
+// checkTimeout bounds one check of all the packages of a command or manifest change.
+const checkTimeout = 20 * time.Second
+
+// policyProbeName is the package that a check asks about to learn whether the organisation has a package policy.
+const policyProbeName = "nullify-policy-probe"
+
+// maxPackages bounds the packages of one check.
+const maxPackages = 50
+
+// Config configures a Checker.
+type Config struct {
+	// Explainer reads the organisation's policy. nil: every covered package is "could not check".
+	Explainer Explainer
+	// UserAgent is the User-Agent header of the registry requests.
+	UserAgent string
+	// RegistryClient reads the public registries. nil: a client with a 10 second timeout.
+	RegistryClient *http.Client
+	// NPMRegistry, PyPI and Conda are the public registries. Empty: the defaults.
+	NPMRegistry, PyPI, Conda string
+	// DenyUnchecked refuses a package that could not be checked, as the organisation's managed settings
+	// requiredGuardrails.packagePolicyUnavailable "deny" ask. False lets the user decide.
+	DenyUnchecked bool
+}
+
+// Checker checks packages against the organisation's package policy. It is safe for concurrent use.
+type Checker struct {
+	explainer Explainer
+	userAgent string
+	registry  *http.Client
+	npmURL    string
+	pypiURL   string
+	condaURL  string
+	// denyUnchecked refuses a package that could not be checked.
+	denyUnchecked bool
+
+	// noPolicy is set after the policy route says that the organisation has no package firewall.
+	noPolicy atomic.Bool
+	// noted is set after a report told the user that the organisation has no package policy.
+	noted atomic.Bool
+}
+
+// NewChecker returns a Checker.
+func NewChecker(cfg Config) *Checker {
+	c := &Checker{
+		explainer: cfg.Explainer, userAgent: cfg.UserAgent,
+		registry: cfg.RegistryClient, npmURL: cfg.NPMRegistry, pypiURL: cfg.PyPI, condaURL: cfg.Conda,
+		denyUnchecked: cfg.DenyUnchecked,
+	}
+	if c.registry == nil {
+		c.registry = &http.Client{Timeout: 10 * time.Second}
+	}
+	if c.npmURL == "" {
+		c.npmURL = DefaultNPMRegistry
+	}
+	if c.pypiURL == "" {
+		c.pypiURL = DefaultPyPI
+	}
+	if c.condaURL == "" {
+		c.condaURL = DefaultConda
+	}
+	if c.userAgent == "" {
+		c.userAgent = "Nullify-CLI"
+	}
+	c.npmURL, c.pypiURL, c.condaURL = strings.TrimRight(c.npmURL, "/"), strings.TrimRight(c.pypiURL, "/"), strings.TrimRight(c.condaURL, "/")
+	return c
+}
+
+// Status is the result for one package.
+type Status int
+
+const (
+	// StatusAllowed: the policy allows the version.
+	StatusAllowed Status = iota
+	// StatusNotCovered: the policy does not cover the ecosystem, such as go, cargo or gem.
+	StatusNotCovered
+	// StatusNoPolicy: the organisation has no package policy.
+	StatusNoPolicy
+	// StatusUnchecked: the package could not be checked.
+	StatusUnchecked
+	// StatusUnverified: the package comes from a git host, a URL or an archive, which the policy cannot verify.
+	StatusUnverified
+	// StatusBlocked: the policy blocks or hides the version.
+	StatusBlocked
+)
+
+// Verdict is the result for one package.
+type Verdict struct {
+	Package Package
+	Status  Status
+	// Resolved says where the version came from when the command or manifest did not pin it.
+	Resolved    string
+	Action      string
+	Rule        string
+	Reason      string
+	RetryAfter  *time.Time
+	Requestable bool
+	OpenRequest *OpenRequest
+	// Problem is why the package could not be checked.
+	Problem string
+}
+
+// Outcome is the result of a whole check.
+type Outcome int
+
+const (
+	// OutcomeAllowed: nothing is blocked and every covered package was checked.
+	OutcomeAllowed Outcome = iota
+	// OutcomeUnchecked: a package could not be checked, so the user decides.
+	OutcomeUnchecked
+	// OutcomeBlocked: the policy blocks a package.
+	OutcomeBlocked
+)
+
+// Report is the result of one check.
+type Report struct {
+	Verdicts []Verdict
+	// NoPolicyNote is set on the first report of the Checker for an organisation with no package policy.
+	NoPolicyNote bool
+	// DenyUnchecked is set when the organisation refuses a package that could not be checked.
+	DenyUnchecked bool
+}
+
+// Outcome returns what the chat does with the report. It follows Ruling: deny blocks, unknown asks the user, and
+// warn and allow run. An unknown ruling blocks when DenyUnchecked is set.
+func (r Report) Outcome() Outcome {
+	switch r.Ruling() {
+	case RulingDeny:
+		return OutcomeBlocked
+	case RulingUnknown:
+		if r.DenyUnchecked {
+			return OutcomeBlocked
+		}
+		return OutcomeUnchecked
+	}
+	return OutcomeAllowed
+}
+
+// CheckCommand checks the packages that a shell command installs when it runs in the folder dir, as ParseCommandIn
+// reads them. An empty dir is a folder that is not known. ok is false when the command installs no named package.
+func (c *Checker) CheckCommand(ctx context.Context, command, dir string) (Report, bool) {
+	pkgs, ok := ParseCommandIn(command, dir)
+	if !ok {
+		return Report{}, false
+	}
+	return c.Check(ctx, pkgs), true
+}
+
+// CheckManifest checks the dependencies that a change to a manifest adds or changes, and a change to the registry,
+// index or channel of a manifest or of a package manager configuration file, such as .npmrc. before is nil for a new
+// file. ok is false when path is neither, or the change adds and changes no dependency and no registry, index or
+// channel.
+func (c *Checker) CheckManifest(ctx context.Context, path string, before, after []byte) (Report, bool) {
+	if !IsManifest(path) && !IsPackageConfig(path) {
+		return Report{}, false
+	}
+	pkgs, err := ManifestChanges(path, before, after)
+	if err != nil {
+		return Report{DenyUnchecked: c.denyUnchecked, Verdicts: []Verdict{{Package: Package{Name: path}, Status: StatusUnchecked,
+			Problem: err.Error()}}}, true
+	}
+	if len(pkgs) == 0 {
+		return Report{}, false
+	}
+	return c.Check(ctx, pkgs), true
+}
+
+// Check checks packages. A package without an exact version gets the version that its package manager would
+// install, from the public registry.
+func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+
+	rep := Report{DenyUnchecked: c.denyUnchecked}
+	if len(pkgs) > maxPackages {
+		rep.Verdicts = append(rep.Verdicts, Verdict{Package: Package{Name: fmt.Sprintf("%d more packages", len(pkgs)-maxPackages)},
+			Status: StatusUnchecked, Problem: fmt.Sprintf("a check reads at most %d packages", maxPackages)})
+		pkgs = pkgs[:maxPackages]
+	}
+	verdicts := make([]Verdict, len(pkgs))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
+	for i, p := range pkgs {
+		g.Go(func() error {
+			verdicts[i] = c.checkOne(gctx, p)
+			return nil
+		})
+	}
+	_ = g.Wait()
+	rep.Verdicts = append(verdicts, rep.Verdicts...)
+	c.markNoPolicy(ctx, rep.Verdicts)
+	sort.SliceStable(rep.Verdicts, func(i, j int) bool { return rep.Verdicts[i].Status > rep.Verdicts[j].Status })
+
+	for _, v := range rep.Verdicts {
+		if v.Status == StatusNoPolicy && c.noted.CompareAndSwap(false, true) {
+			rep.NoPolicyNote = true
+		}
+	}
+	return rep
+}
+
+func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
+	v := Verdict{Package: p}
+	switch {
+	case unverifiable(p.Problem):
+		v.Status, v.Problem = StatusUnverified, p.Problem
+		return v
+	case p.Problem != "":
+		v.Status, v.Problem = StatusUnchecked, p.Problem
+		return v
+	case !p.Ecosystem.Covered():
+		v.Status = StatusNotCovered
+		return v
+	case c.noPolicy.Load():
+		v.Status = StatusNoPolicy
+		return v
+	}
+
+	if p.Version == "" {
+		version, from, err := c.resolve(ctx, p)
+		if err != nil {
+			v.Status, v.Problem = StatusUnchecked, "no exact version: "+err.Error()
+			return v
+		}
+		v.Package.Version, v.Resolved = version, from
+	}
+
+	d, err := c.explain(ctx, p.Ecosystem, p.Name, v.Package.Version)
+	switch {
+	case errors.Is(err, ErrNoPolicy):
+		c.noPolicy.Store(true)
+		v.Status = StatusNoPolicy
+		return v
+	case err != nil:
+		v.Status, v.Problem = StatusUnchecked, err.Error()
+		return v
+	}
+	v.Action, v.Rule, v.Reason = d.Action, chat.SafeLine(d.Rule), chat.SafeLine(d.Reason)
+	v.RetryAfter, v.Requestable, v.OpenRequest = d.RetryAfter, d.Requestable, d.OpenRequest
+	if v.OpenRequest != nil {
+		v.OpenRequest.URL, v.OpenRequest.State = chat.SafeLine(v.OpenRequest.URL), chat.SafeLine(v.OpenRequest.State)
+	}
+	v.Status = StatusAllowed
+	if d.Action != "allow" {
+		v.Status = StatusBlocked
+	}
+	return v
+}
+
+// CheckSpecs checks packages written as <ecosystem>:<name>[@version].
+func (c *Checker) CheckSpecs(ctx context.Context, specs []string) (Report, error) {
+	pkgs := make([]Package, 0, len(specs))
+	for _, s := range specs {
+		p, err := ParseSpec(s)
+		if err != nil {
+			return Report{}, err
+		}
+		pkgs = append(pkgs, p)
+	}
+	return c.Check(ctx, pkgs), nil
+}
+
+// Slash runs the /packages command: args are package specs, such as npm:lodash@4.17.21, or an install command,
+// such as npm install lodash. It returns the report as text.
+func (c *Checker) Slash(ctx context.Context, args string) (string, error) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return "", fmt.Errorf("%w: write /packages npm:lodash@4.17.21 or /packages npm install lodash", ErrInvalidSpec)
+	}
+	if strings.Contains(fields[0], ":") {
+		rep, err := c.CheckSpecs(ctx, fields)
+		if err != nil {
+			return "", err
+		}
+		return rep.Text(), nil
+	}
+	rep, ok := c.CheckCommand(ctx, args, "")
+	if !ok {
+		return "", ErrNotInstall
+	}
+	return rep.Text(), nil
+}
+
+// markNoPolicy turns the packages that could not be checked into "no policy" when the organisation has no package
+// policy, because then there is nothing to check them against. When no package of the check reached the policy route,
+// it asks the route once to learn whether a policy exists. When the organisation refuses packages that cannot be
+// checked (denyUnchecked), only a package that the command names from the public registry becomes "no policy": a
+// package from a git host, URL, archive, local path or another registry, and a command or manifest that could not be
+// read, stay as they are, because no policy can vouch for them and the server may only lack the policy route.
+func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
+	unchecked, asked := false, false
+	for _, v := range verdicts {
+		unchecked = unchecked || v.Status == StatusUnchecked || v.Status == StatusUnverified
+		asked = asked || v.Status == StatusAllowed || v.Status == StatusBlocked || v.Status == StatusNoPolicy
+	}
+	if !unchecked {
+		return
+	}
+	if !asked && !c.noPolicy.Load() {
+		if _, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0"); errors.Is(err, ErrNoPolicy) {
+			c.noPolicy.Store(true)
+		}
+	}
+	if !c.noPolicy.Load() {
+		return
+	}
+	for i, v := range verdicts {
+		covered := v.Package.Ecosystem == "" || v.Package.Ecosystem.Covered()
+		if c.denyUnchecked {
+			covered = v.Package.Problem == "" && v.Package.Ecosystem.Covered()
+		}
+		if (v.Status == StatusUnchecked || v.Status == StatusUnverified) && covered {
+			verdicts[i].Status, verdicts[i].Problem = StatusNoPolicy, ""
+		}
+	}
+}
+
+func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string) (Decision, error) {
+	if c.explainer == nil {
+		return Decision{}, fmt.Errorf("%w: sign in to Nullify to check packages", ErrFirewall)
+	}
+	d, err := c.explainer.Explain(ctx, e, name, version)
+	if err != nil {
+		return Decision{}, err
+	}
+	switch d.Action {
+	case "allow", "hide", "block":
+		return d, nil
+	}
+	return Decision{}, fmt.Errorf("%w: unknown action %q", ErrFirewall, d.Action)
+}
+
+// Probe asks the policy route about a package that does not exist, to learn whether the package firewall answers.
+// It returns nil when the route answers with a decision and ErrNoPolicy when the organisation has no package policy.
+// Other errors wrap ErrFirewall, with ErrNoFirewall for a missing route and ErrAccessRefused for HTTP 401 or 403.
+func (c *Checker) Probe(ctx context.Context) error {
+	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")
+	return err
+}
