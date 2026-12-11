@@ -1,0 +1,33 @@
+name: CLI 187 Windows lifecycle validation
+on:
+  push:
+    branches: [codex-validation/cli-187-windows-lifecycle-461f2e9]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      GOWORK: 'off'
+      NULLIFY_DISABLE_AUTOUPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin exact source and add the disposable test fixture
+        shell: bash
+        run: |
+          cp .github/cli-187-windows-fixture_test.go "$RUNNER_TEMP/cli-187-windows-fixture_test.go"
+          git switch --detach 461f2e95fc04d0960bea0acbe874a1749b2e6e91
+          test "$(git rev-parse HEAD)" = 461f2e95fc04d0960bea0acbe874a1749b2e6e91
+          test -z "$(git status --porcelain)"
+          cp "$RUNNER_TEMP/cli-187-windows-fixture_test.go" internal/selfupdate/cli_187_fixture_windows_test.go
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          cache: false
+          go-version-file: go.mod
+      - name: Exercise a running copy, sharing retries and rollback
+        shell: bash
+        run: go test -count=1 -v ./internal/selfupdate -run 'Test(NativeSwapWithRunningExecutable|NativeMoveRetriesSharingViolation|SwapExecutableWindows)'
