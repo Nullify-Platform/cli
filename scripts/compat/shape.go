@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	// shapeToken is the only token a write command gets. The capture server
-	// accepts it and nothing else ever sees it.
+	// shapeToken is the only token a write command gets, so the configured
+	// token never reaches the capture server.
 	shapeToken = "compat-shape-check-token"
 
 	// shapeArg fills every path argument of a write command. It parses as a
