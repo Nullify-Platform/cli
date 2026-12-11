@@ -719,8 +719,10 @@ func TestMemoryListsTheProjectInstructions(t *testing.T) {
 			}
 			opts := trusted(permissions.ModeDefault)(t)
 			opts.Folder, opts.Cwd = dir, filepath.Join(dir, "api")
+			m := newModel(context.Background(), opts, &backgroundWork{})
+			m.width = 0
 
-			_, cmd := runMemory(newModel(context.Background(), opts, &backgroundWork{}), "")
+			_, cmd := runMemory(m, "")
 
 			printed := fmt.Sprint(cmd())
 			for _, want := range tt.want {
