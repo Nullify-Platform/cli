@@ -135,10 +135,15 @@ func TestInstallManagedGitHooks(t *testing.T) {
 }
 
 func TestPrintTurnsAlwaysDeclareLocalTools(t *testing.T) {
-	home, cwd := t.TempDir(), t.TempDir()
+	home := t.TempDir()
+	cwd, err := permissions.ResolvePath(t.TempDir())
+	require.NoError(t, err)
 	t.Setenv("HOME", home)
-	require.NoError(t, os.WriteFile(filepath.Join(cwd, "secret.txt"), []byte("do not read"), 0o600))
+	filePath := filepath.Join(cwd, "secret.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("do not read"), 0o600))
 	require.NoError(t, permissions.Trust(home, cwd))
+	input, err := json.Marshal(map[string]string{"file_path": filePath})
+	require.NoError(t, err)
 	tests := []struct {
 		name         string
 		token        string
@@ -166,8 +171,8 @@ func TestPrintTurnsAlwaysDeclareLocalTools(t *testing.T) {
 				declared = append(declared, d.Name)
 			}
 
-			out := local.printHandler(func(string) {})(context.Background(), chat.LocalToolCallFrame{CallID: "c1", ToolName: "read",
-				Input: json.RawMessage(`{"file_path":"` + filepath.Join(cwd, "secret.txt") + `"}`)})
+			out := local.printHandler(func(string) {})(context.Background(),
+				chat.LocalToolCallFrame{CallID: "c1", ToolName: "read", Input: input})
 
 			require.ElementsMatch(t, tt.wantDeclared, declared)
 			require.Equal(t, tt.wantOutcome, out.Outcome)
