@@ -2,10 +2,57 @@ package cmd
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/selfupdate"
 	"github.com/stretchr/testify/require"
 )
+
+func TestManualUpdateRejectsReplacementDuringReleaseLookup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	exe := filepath.Join(dir, "nullify.exe")
+	replacement := filepath.Join(dir, "replacement.exe")
+	require.NoError(t, os.WriteFile(exe, []byte("running"), 0o700))
+	require.NoError(t, os.WriteFile(replacement, []byte("replacement"), 0o700))
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 || r.URL.Path != "/latest" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		if err := os.Rename(exe, exe+".old"); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := os.Rename(replacement, exe); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, `{"tag_name":"v1.2.0"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	source := selfupdate.Source{
+		HTTP: server.Client(), LatestURL: server.URL + "/latest",
+		DownloadURL: server.URL,
+	}
+	err := runManualUpdate(t.Context(), io.Discard, source,
+		func() (string, error) { return exe, nil }, "1.1.0", true)
+	require.ErrorContains(t, err, "the nullify binary changed during the update")
+	require.EqualValues(t, 1, requests.Load())
+	data, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	require.Equal(t, "replacement", string(data))
+}
 
 func TestCompareSemver(t *testing.T) {
 	tests := []struct {
@@ -84,9 +131,9 @@ func TestWriteUpdateAdvice(t *testing.T) {
 			notContains: []string{".tar.gz", "brew"},
 		},
 		{
-			name: "Windows on Arm uses the amd64 build", current: "1.2.3", latestTag: "v1.3.0", goos: "windows", goarch: "arm64",
-			contains:    []string{"nullify_windows_amd64.zip"},
-			notContains: []string{"nullify_windows_arm64"},
+			name: "Windows on Arm uses the native build", current: "1.2.3", latestTag: "v1.3.0", goos: "windows", goarch: "arm64",
+			contains:    []string{"nullify_windows_arm64.zip"},
+			notContains: []string{"nullify_windows_amd64"},
 		},
 		{
 			name: "string inequality is not a new version", current: "1.10.0", latestTag: "v1.9.0", goos: "linux", goarch: "amd64",

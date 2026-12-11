@@ -93,6 +93,15 @@ signs:
       - --yes
       - ${artifact}
 
+  - id: updater
+    cmd: sh
+    signature: "${artifact}.release.sigstore.json"
+    artifacts: checksum
+    args:
+      - .github/sign-release-checksums.sh
+      - "${artifact}"
+      - "${signature}"
+
 changelog:
   use: github-native
 

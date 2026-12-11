@@ -26,6 +26,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
@@ -35,7 +38,7 @@ jobs:
           persist-credentials: false
       - name: Get Release Version
         id: get-version
-        uses: nullify-platform/github-actions/actions/release-version@ed364844651af2c552d0f0fb3f096ec507424f39 # main
+        uses: nullify-platform/github-actions/actions/release-version@ed364844651af2c552d0f0fb3f096ec507424f39 # v0.1.17
       - name: Check the version fits the installers
         env:
           VERSION: ${{ steps.get-version.outputs.version }}
@@ -85,6 +88,8 @@ jobs:
         with:
           version: v2.20.6
           args: build --clean
+        env:
+          GORELEASER_CURRENT_TAG: v${{ env.VERSION }}
       - name: Collect the macOS and Windows binaries to sign
         run: |
           set -euo pipefail
@@ -487,6 +492,7 @@ jobs:
           | Windows binaries (\`nullify_windows_*.zip\`) and MSIs (\`nullify_windows_*.msi\`) | ${WINDOWS_STATE} |
           | Linux archives, \`.deb\` and \`.rpm\` | Covered by \`checksums.txt\` |
           | \`checksums.txt\` | Sigstore keyless signature in \`checksums.txt.sigstore.json\` |
+          | Updater manifest | Tag-bound signature in \`checksums.txt.release.sigstore.json\` |
           | Build provenance | SLSA provenance attestation for every file in \`checksums.txt\` |
 
           Verify a download:
@@ -534,19 +540,31 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: v${{ env.VERSION }}
           NULLIFY_SIGNED_DIR: ${{ runner.temp }}/signed/bin
           NULLIFY_INSTALLERS_DIR: ${{ runner.temp }}/signed/installers
-      - name: Check the checksums and their signature
+      - name: Check release assets and both checksum signatures
         run: |
           set -euo pipefail
-          for f in nullify_darwin_universal.pkg nullify_windows_amd64.msi nullify_windows_arm64.msi \
+          for f in nullify_{darwin,linux}_{amd64,arm64}.tar.gz nullify_windows_{amd64,arm64}.zip \
+            nullify_darwin_universal.pkg nullify_windows_amd64.msi nullify_windows_arm64.msi \
             nullify_linux_amd64.deb nullify_linux_arm64.deb nullify_linux_amd64.rpm nullify_linux_arm64.rpm; do
-            awk -v f="$f" '$2 == f { found = 1 } END { exit !found }' dist/checksums.txt || { echo "::error::checksums.txt has no $f"; exit 1; }
+            if ! awk -v f="$f" '$2 == f { count++; valid = NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ } END { exit !(count == 1 && valid) }' dist/checksums.txt; then
+              echo "::error::checksums.txt must contain exactly one valid digest for $f"
+              exit 1
+            fi
           done
           cosign verify-blob --bundle dist/checksums.txt.sigstore.json \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             dist/checksums.txt
+          payload=$(mktemp)
+          trap 'rm -f "$payload"' EXIT
+          { printf 'v%s\n' "$VERSION"; cat dist/checksums.txt; } > "$payload"
+          cosign verify-blob --bundle dist/checksums.txt.release.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$payload"
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

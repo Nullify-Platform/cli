@@ -1,38 +1,148 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"strings"
+	"time"
 
-	"github.com/google/go-github/v85/github"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/selfupdate"
 	"github.com/spf13/cobra"
 )
 
 const (
-	releaseRepoOwner = "Nullify-Platform"
-	releaseRepoName  = "cli"
 	releasesURL      = "https://github.com/Nullify-Platform/cli/releases"
 	installScriptURL = "https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.sh"
+
+	updateLockWait   = 2 * time.Minute
+	backgroundBudget = 10 * time.Minute
+)
+
+var (
+	updateCheckOnly  bool
+	updateBackground bool
 )
 
 var updateCmd = &cobra.Command{
 	Use:   "update",
-	Short: "Check for CLI updates",
-	Long: "Check GitHub for the latest Nullify CLI release and print the commands " +
-		"that install it. The command does not change the installed binary.",
+	Short: "Update the CLI to the latest release",
+	Long: "Install the latest Nullify CLI release from GitHub in place of this binary, " +
+		"after verifying the signed release manifest and archive checksum. With --check, only report " +
+		"whether a newer release exists and how to install it.\n\n" +
+		"The CLI also updates itself in the background. Set " + selfupdate.DisableEnv +
+		"=1 to turn that off.",
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ghClient := github.NewClient(nil)
-		release, _, err := ghClient.Repositories.GetLatestRelease(
-			cmd.Context(), releaseRepoOwner, releaseRepoName)
-		if err != nil {
-			return fmt.Errorf("checking for updates: %w", err)
+		if updateBackground {
+			if !updateCheckOnly && backgroundUpdateAllowed(isReleaseBuild(), true, os.LookupEnv) {
+				runBackgroundUpdate(cmd.Context())
+			}
+			return nil
 		}
-		return writeUpdateAdvice(cmd.OutOrStdout(), logger.Version,
-			release.GetTagName(), runtime.GOOS, runtime.GOARCH)
+		return runUpdate(cmd.Context(), cmd.OutOrStdout())
 	},
+}
+
+func runUpdate(ctx context.Context, w io.Writer) error {
+	return runManualUpdate(ctx, w, selfupdate.GitHub(), selfupdate.Executable,
+		logger.Version, !updateCheckOnly && isReleaseBuild())
+}
+
+func runManualUpdate(ctx context.Context, w io.Writer, source selfupdate.Source,
+	executable func() (string, error), version string, canInstall bool,
+) error {
+	var exe string
+	var original os.FileInfo
+	var targetErr error
+	if canInstall {
+		exe, targetErr = executable()
+		if targetErr != nil {
+			targetErr = fmt.Errorf("find the nullify binary: %w", targetErr)
+		} else if selfupdate.NativePackage(exe) {
+			targetErr = errors.New("cannot replace this installation in place, update it through your native package manager or installer")
+		} else {
+			original, targetErr = selfupdate.InspectExecutable(exe)
+			if targetErr != nil {
+				targetErr = fmt.Errorf("inspect the nullify binary: %w", targetErr)
+			}
+		}
+	}
+	tag, err := source.LatestTag(ctx)
+	if err != nil {
+		return fmt.Errorf("checking for updates: %w", err)
+	}
+	if !canInstall || !upgradeApplies(version, tag) {
+		return writeUpdateAdvice(w, version, tag, runtime.GOOS, runtime.GOARCH)
+	}
+	if targetErr != nil {
+		return targetErr
+	}
+
+	store, err := selfupdate.DefaultStore()
+	if err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, updateLockWait)
+	defer cancel()
+	lock, err := store.Lock(lockCtx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	current, err := selfupdate.InspectExecutable(exe)
+	if err != nil {
+		return fmt.Errorf("inspect the nullify binary: %w", err)
+	}
+	if !os.SameFile(original, current) || original.Mode() != current.Mode() {
+		return errors.New("the nullify binary changed during the update, rerun nullify update using the installed binary")
+	}
+	tag, err = source.LatestTag(ctx)
+	if err != nil {
+		return fmt.Errorf("checking for updates: %w", err)
+	}
+	if !upgradeApplies(version, tag) {
+		return writeUpdateAdvice(w, version, tag, runtime.GOOS, runtime.GOARCH)
+	}
+	latest := strings.TrimPrefix(tag, "v")
+	fmt.Fprintf(w, "Updating Nullify CLI from %s to %s...\n", version, latest)
+	if err := source.Install(ctx, tag, runtime.GOOS, runtime.GOARCH, exe, original); err != nil {
+		if errors.Is(err, selfupdate.ErrNotWritable) || errors.Is(err, selfupdate.ErrNoBuild) {
+			fmt.Fprintln(w)
+			writeUpgradeSteps(w, tag, runtime.GOOS, runtime.GOARCH)
+		}
+		return fmt.Errorf("updating to %s: %w", latest, err)
+	}
+	fmt.Fprintf(w, "Updated %s to %s.\n", exe, latest)
+
+	if err := store.Save(selfupdate.State{CheckedAt: time.Now(), NoticeKey: "updated:" + tag}); err != nil {
+		logger.L(ctx).Debug("could not record the update", logger.Err(err))
+	}
+	return nil
+}
+
+// upgradeApplies reports whether latestTag is a newer release than current.
+// A development build has no release to compare.
+func upgradeApplies(current, latestTag string) bool {
+	running, ok := parseSemver(current)
+	if !ok {
+		return false
+	}
+	latest, ok := parseSemver(latestTag)
+	return ok && len(latest.prerelease) == 0 && compareSemver(running, latest) < 0
+}
+
+// isReleaseBuild reports whether the binary came from a release archive.
+// Release builds carry a version and a commit. A `go install` build has a
+// version and no commit: Go, not this command, manages its updates.
+func isReleaseBuild() bool {
+	_, ok := parseSemver(logger.Version)
+	return ok && buildCommit != "" && buildCommit != "unknown"
 }
 
 // writeUpdateAdvice compares the running version with the latest release tag
@@ -73,38 +183,39 @@ func displayVersion(v string) string {
 	return v
 }
 
-// writeUpgradeSteps prints how to install the release tagged tag. Releases
-// exist for macOS and Linux on amd64 and arm64, and for Windows on amd64,
-// which Windows on Arm runs too.
+// writeUpgradeSteps prints how to install the release tagged tag.
 func writeUpgradeSteps(w io.Writer, tag, goos, goarch string) {
 	installer := fmt.Sprintf("curl -sSfL %s | sh -s -- --version %s", installScriptURL, tag)
-	hasBuild := goarch == "amd64" || goarch == "arm64"
+	asset, err := selfupdate.AssetName(goos, goarch)
 
 	switch {
-	case hasBuild && (goos == "darwin" || goos == "linux"):
+	case err == nil && goos != "windows":
 		fmt.Fprintf(w, "Install it with the installer:\n\n  %s\n\n", installer)
 		fmt.Fprintln(w, "It replaces nullify in /usr/local/bin when that is writable, otherwise in ~/.local/bin.")
-	case hasBuild && goos == "windows":
-		writeWindowsUpgradeSteps(w, tag, installer)
+	case err == nil:
+		writeWindowsUpgradeSteps(w, tag, asset, installer)
 	default:
 		fmt.Fprintf(w, "There is no release build for %s/%s. See %s/tag/%s.\n",
 			goos, goarch, releasesURL, tag)
 	}
 }
 
-func writeWindowsUpgradeSteps(w io.Writer, tag, installer string) {
+func writeWindowsUpgradeSteps(w io.Writer, tag, asset, installer string) {
 	download := fmt.Sprintf("%s/download/%s", releasesURL, tag)
 	dir := "nullify-" + tag
 
 	fmt.Fprintf(w, "Install it in PowerShell:\n\n")
-	fmt.Fprintf(w, "  Invoke-WebRequest %s/nullify_windows_amd64.zip -OutFile nullify.zip\n", download)
+	fmt.Fprintf(w, "  Invoke-WebRequest %s/%s -OutFile nullify.zip\n", download, asset)
 	fmt.Fprintf(w, "  Expand-Archive nullify.zip -DestinationPath %s\n\n", dir)
 	fmt.Fprintf(w, "Check that (Get-FileHash nullify.zip).Hash matches, ignoring case, the\n")
-	fmt.Fprintf(w, "nullify_windows_amd64.zip line of %s/checksums.txt.\n", download)
+	fmt.Fprintf(w, "%s line of %s/checksums.txt.\n", asset, download)
 	fmt.Fprintf(w, "Then replace the nullify.exe on your PATH with %s\\nullify.exe.\n\n", dir)
 	fmt.Fprintf(w, "Or install it in Git Bash:\n\n  %s\n", installer)
 }
 
 func init() {
+	updateCmd.Flags().BoolVar(&updateCheckOnly, "check", false, "Only report whether a newer release exists and how to install it")
+	updateCmd.Flags().BoolVar(&updateBackground, "background", false, "Run the automatic background update")
+	_ = updateCmd.Flags().MarkHidden("background")
 	rootCmd.AddCommand(updateCmd)
 }

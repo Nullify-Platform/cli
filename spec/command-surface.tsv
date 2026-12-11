@@ -1200,7 +1200,7 @@ nullify threat				active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
 nullify threat get	<id>			active
 nullify threat list			limit	active
-nullify update				active
+nullify update			background,check	active
 nullify version				active
 nullify vuln	<CVE id>			active
 nullify whoami				active

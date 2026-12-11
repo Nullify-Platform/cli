@@ -164,7 +164,27 @@ The installer verifies SHA-256 checksums automatically and refuses an archive wi
 
 ### Upgrade
 
-`nullify update` checks for a newer release and prints the installer command pinned to it (on Windows, the steps for the zip). It does not change the installed binary itself.
+The CLI updates itself, like Claude Code. At most every 6 hours, a command run in a terminal starts a background process that asks GitHub for the latest release. When it is newer, the process downloads the archive for your platform and installs it only if all of these hold:
+
+- the release tag and the release's `checksums.txt` carry a keyless [Sigstore](https://www.sigstore.dev/) signature of this repository's release workflow on `main`
+- the archive matches its SHA-256 in `checksums.txt`
+- the new binary runs and reports the new version
+
+It then puts the new binary in place of the running one. The next command in a terminal prints one line that says what changed, or why the update could not finish; the same problem is told once. If the CLI cannot write to the directory that holds the binary, it prints the installer steps instead.
+
+`nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip). Update installations in the standard native package locations with their package manager or installer.
+
+On Windows, the updater keeps the previous executable beside the new one as `nullify.exe.old-<n>`. If replacement fails, it tries to restore that backup. If restoration also fails, the error gives the backup path so you can rename it to `nullify.exe` after closing running CLI processes.
+
+Automatic updates are off when stderr is not a terminal (scripts, build agents, an editor that starts `nullify mcp serve`), in CI (`CI` set to anything but `0` or `false`), for `go install` and development builds, for standard native-package locations and for version-manager installs (started through a symlink or in a directory named after its version), and when `NULLIFY_DISABLE_AUTOUPDATE` is set to any value. Pre-releases are never installed automatically. The updater needs HTTPS access to `api.github.com`, GitHub release assets and `tuf-repo-cdn.sigstore.dev`. Sigstore caches its trusted root in `~/.sigstore/root`. The updater requires `checksums.txt.release.sigstore.json`. Releases with only the raw-checksum bundle can still be verified using the download instructions above. To check a release by hand, set `tag` to its exact tag and verify the signed payload:
+
+```sh
+{ printf '%s\n' "$tag"; cat checksums.txt; } > release-checksums
+cosign verify-blob \
+  --certificate-identity https://github.com/Nullify-Platform/cli/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --bundle checksums.txt.release.sigstore.json release-checksums
+```
 
 ## Quick Start
 
@@ -394,7 +414,7 @@ nullify auth switch
 | `nullify mcp serve` | Start the MCP server for AI coding tools |
 | `nullify completion` | Generate shell completions (bash, zsh, fish, powershell) |
 | `nullify api` | Direct API access, one command per API route (see [Command stability](#command-stability)) |
-| `nullify update` | Check for a newer release and print how to install it |
+| `nullify update` | Install the latest release now (`--check` only reports it) |
 | `nullify version` | Show the version, commit, build date, Go version, and platform |
 
 ## Findings
