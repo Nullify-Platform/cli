@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nullify",
+  "version": "0.2.0",
+  "description": "Review code changes, check dependencies, scan edited files for secrets, and read Nullify findings in Codex.",
+  "author": {
+    "name": "Nullify",
+    "url": "https://nullify.ai"
+  },
+  "homepage": "https://github.com/Nullify-Platform/cli/tree/main/integrations/codex",
+  "repository": "https://github.com/Nullify-Platform/cli",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "Nullify",
+        "shortDescription": "Review code changes for security issues and read Nullify findings.",
+        "developerName": "Nullify",
+        "websiteURL": "https://nullify.ai"
+      }
+    }
+  }
+}
