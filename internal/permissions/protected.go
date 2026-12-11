@@ -26,8 +26,10 @@ var homeCredentialStores = []string{
 // systemTrees are hard-denied to the file tools.
 var systemTrees = []string{"/proc", "/sys", "/dev"}
 
-// protectedAnyDepth are path elements that make a write ask at any depth below the trusted root.
-var protectedAnyDepth = []string{".git", ".nullify", ".gitattributes"}
+// protectedAnyDepth are path elements that make a write ask at any depth below the trusted root. The project
+// instruction files are among them, because the chat reads them in every folder from the root down (see
+// chat.MemoryFileNames), so a write to one changes what every later chat is told.
+var protectedAnyDepth = []string{".git", ".nullify", ".gitattributes", "NULLIFY.md", "AGENTS.md", "CLAUDE.md"}
 
 // protectedAtRoot are paths relative to the trusted root that make a write ask.
 var protectedAtRoot = []string{
@@ -56,8 +58,6 @@ var protectedAtRoot = []string{
 	".claude",
 	".cursor",
 	".mcp.json",
-	"AGENTS.md",
-	"CLAUDE.md",
 }
 
 // shellStartupFiles are paths relative to the home folder that make a write ask.
@@ -91,7 +91,7 @@ type guards struct {
 	root        []string // spellings of the trusted root, folded when the file system ignores case
 	hardDeny    []pathPattern
 	hardDenyFS  []pathPattern // file tools only
-	settings    []pathPattern // <root>/.nullify/settings.json, hard-denied to writes
+	settings    []pathPattern // <root>/.nullify/settings.json and settings.local.json, hard-denied to writes
 	protected   []pathPattern
 	sensitive   []string
 	sensitiveOK []string
@@ -111,7 +111,8 @@ func newGuards(root, home, goos string) guards {
 	for _, p := range systemTrees {
 		g.hardDenyFS = append(g.hardDenyFS, fixedPattern(p, "**", true))
 	}
-	g.settings = append(g.settings, fixedPattern(root, ".nullify/settings.json", true))
+	g.settings = append(g.settings, fixedPattern(root, ".nullify/settings.json", true),
+		fixedPattern(root, ".nullify/settings.local.json", true))
 	rootAnchors := anchorSpellings(root, true)
 	for _, p := range protectedAnyDepth {
 		g.protected = append(g.protected, pathPattern{anchors: rootAnchors, pattern: foldString(p, true), anyDepth: true})
@@ -157,7 +158,8 @@ func (g guards) hardDenied(p string, fileTool bool) bool {
 	return fileTool && matchAny(g.hardDenyFS, p)
 }
 
-// isSettingsFile reports whether p is the project's settings file, which no tool may write.
+// isSettingsFile reports whether p is a settings file of the project, which no tool may write. The files can hold
+// hooks, which run commands.
 func (g guards) isSettingsFile(p string) bool {
 	return matchAny(g.settings, foldString(p, true))
 }

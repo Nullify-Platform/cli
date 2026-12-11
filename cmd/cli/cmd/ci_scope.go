@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/ci"
+	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/spf13/cobra"
 )
 
@@ -16,6 +19,7 @@ import (
 var (
 	errNoRepositoryScope = errors.New(
 		"cannot tell which repository to check: set --repository-id to the repository's ID at its git provider, " +
+			"its Nullify ID or owner/name, run the command inside a git checkout, " +
 			"or pass --all-repositories to count every repository " +
 			"(the ID is detected in GitHub Actions, GitLab CI, Bitbucket Pipelines and Azure Pipelines)",
 	)
@@ -34,6 +38,9 @@ type repositoryScope struct {
 	// providerParams are the query parameters that narrow a list route to
 	// the repository on the server.
 	providerParams []string
+	// lookup is a Nullify ID or a repository name that the API must resolve
+	// to the git provider's ID before the scope can be used.
+	lookup string
 }
 
 // providerParamNames maps a git provider to the request parameter that names
@@ -50,18 +57,38 @@ func scopeFromFlags(cmd *cobra.Command) (repositoryScope, error) {
 	id, _ := cmd.Flags().GetString("repository-id")
 	all, _ := cmd.Flags().GetBool("all-repositories")
 	detect := func() (ci.RepositoryID, bool) { return ci.DetectRepositoryID(ci.Default()) }
-	return resolveRepositoryScope(id, cmd.Flags().Changed("repository-id"), all, detect)
+	return resolveRepositoryScope(id, cmd.Flags().Changed("repository-id"), all, detect, lib.DetectRepoFullNameFromGit)
+}
+
+// resolveLookup returns the scope with its lookup resolved to the git
+// provider's repository ID. A scope without a lookup is returned as it is.
+func (s repositoryScope) resolveLookup(ctx context.Context, c *api.Client) (repositoryScope, error) {
+	if s.lookup == "" {
+		return s, nil
+	}
+	id, err := resolveRepositoryID(ctx, c, repositoryRef{value: s.lookup, source: s.source})
+	if err != nil {
+		return repositoryScope{}, err
+	}
+	resolved, err := explicitRepositoryScope(id)
+	if err != nil {
+		return repositoryScope{}, err
+	}
+	resolved.source = fmt.Sprintf("%s %s", s.source, s.lookup)
+	return resolved, nil
 }
 
 // resolveRepositoryScope picks the scope: --all-repositories, then
-// --repository-id, then the repository ID the CI platform exposes. With none
-// of them it fails, rather than counting every repository's findings in one
-// repository's pipeline.
+// --repository-id, then the repository ID the CI platform exposes, then the
+// repository of the git remote. With none of them it fails, rather than
+// counting every repository's findings in one repository's pipeline. A
+// Nullify ID or a name is kept as a lookup for the API to resolve.
 func resolveRepositoryScope(
 	id string,
 	idSet bool,
 	all bool,
 	detect func() (ci.RepositoryID, bool),
+	remote func() string,
 ) (repositoryScope, error) {
 	switch {
 	case all && idSet:
@@ -69,12 +96,28 @@ func resolveRepositoryScope(
 	case all:
 		return repositoryScope{all: true}, nil
 	case idSet:
+		value := normalizeRepositoryID(id)
+		if isNullifyID(value) || (isRepositoryName(value) && !looksLikeProviderID(value)) {
+			return repositoryScope{lookup: value, source: "--repository-id"}, nil
+		}
 		return explicitRepositoryScope(id)
 	}
 	if detected, ok := detect(); ok {
 		return detectedRepositoryScope(detected)
 	}
+	if name := remote(); name != "" {
+		return repositoryScope{lookup: name, source: "git remote"}, nil
+	}
 	return repositoryScope{}, errNoRepositoryScope
+}
+
+// looksLikeProviderID reports a value of only digits, or of hex digits and dashes with a dash, which is meant as a
+// git provider's ID even when it is malformed.
+func looksLikeProviderID(value string) bool {
+	if strings.Trim(value, "0123456789") == "" {
+		return true
+	}
+	return strings.Contains(value, "-") && strings.Trim(strings.ToLower(value), "0123456789abcdef-") == ""
 }
 
 // explicitRepositoryScope reads --repository-id. The flag does not say which
@@ -92,7 +135,7 @@ func explicitRepositoryScope(value string) (repositoryScope, error) {
 	case isNumericRepositoryID(id):
 		scope.providerParams = []string{"githubRepositoryId", id}
 	default:
-		return repositoryScope{}, fmt.Errorf("%w for --repository-id %q: expected a positive numeric ID without leading zeros or a UUID", errInvalidRepositoryID, value)
+		return repositoryScope{}, fmt.Errorf("%w for --repository-id %q: expected %s", errInvalidRepositoryID, value, repositoryIDKinds)
 	}
 	return scope, nil
 }

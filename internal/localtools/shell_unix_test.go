@@ -258,3 +258,13 @@ func TestShellOutputIsBounded(t *testing.T) {
 func approveAll() *scriptedAsker {
 	return &scriptedAsker{answer: Answer{Allow: true}}
 }
+
+func TestRunUserCommandWithholdsSecrets(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{})
+
+	got := x.RunUserCommand(context.Background(), "echo AKIA'Q7RZ4XBN2LMKP3WD'")
+
+	require.Equal(t, okResult("[secret withheld: aws-access-key-id]\n"+
+		"[Nullify withheld 1 secret from this output on the user's computer: aws-access-key-id at output line 1.]",
+		"Exit 0 · 1 line"), got)
+}

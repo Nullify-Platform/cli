@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -108,27 +110,53 @@ func TestGeneratedClientFactoryErrorsReturnThroughCobra(t *testing.T) {
 	require.NotContains(t, output.String(), "Usage:")
 }
 
-func TestGeneratedRuntimeErrorsIncludeUsage(t *testing.T) {
-	root := &cobra.Command{Use: "test"}
-	commands.RegisterAdminCommands(
-		root,
-		func(context.Context) (*api.Client, error) {
-			return &api.Client{
-				BaseURL: "https://example.com",
-				HTTPClient: &http.Client{
-					Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
-						return nil, errors.New("connection refused")
-					}),
-				},
-			}, nil
+func TestGeneratedRuntimeErrorsUsage(t *testing.T) {
+	answer := func(status int, body string) roundTripperFunc {
+		return func(r *http.Request) (*http.Response, error) {
+			header := http.Header{"Content-Type": []string{"application/json"}}
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}
+	}
+	tests := []struct {
+		name      string
+		transport roundTripperFunc
+		want      string
+		wantUsage bool
+	}{
+		{
+			name:      "a request that never reached the API keeps the usage",
+			transport: func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") },
+			want:      "connection refused",
+			wantUsage: true,
 		},
-	)
-	setRuntimeErrorBehavior(root)
+		{
+			name:      "a permission denial prints only the error",
+			transport: answer(http.StatusForbidden, `{"error":"permission denied: insufficient permissions"}`),
+			want:      "API error 403 on /admin/assessments/scan-coverage: permission denied: insufficient permissions",
+		},
+		{
+			name:      "a not found answer prints only the error",
+			transport: answer(http.StatusNotFound, `{"message":"Not Found"}`),
+			want:      `API error 404 on /admin/assessments/scan-coverage: {"message":"Not Found"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := &cobra.Command{Use: "test"}
+			commands.RegisterAdminCommands(
+				root,
+				func(context.Context) (*api.Client, error) {
+					return &api.Client{BaseURL: "https://example.com", HTTPClient: &http.Client{Transport: tt.transport}}, nil
+				},
+			)
+			setRuntimeErrorBehavior(root)
 
-	output := executeCommand(t, root, "admin", "list-scan-coverage")
+			output := executeCommand(t, root, "admin", "list-scan-coverage")
 
-	require.Contains(t, output, "connection refused")
-	require.Contains(t, output, "Usage:")
+			require.Contains(t, output, tt.want)
+			require.Equal(t, tt.wantUsage, strings.Contains(output, "Usage:"))
+		})
+	}
 }
 
 func TestContextDefaultFactoryErrorsSuppressUsage(t *testing.T) {

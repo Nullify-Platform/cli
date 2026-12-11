@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/nullify-platform/cli/internal/checkpoint"
+	"github.com/nullify-platform/cli/internal/hooks"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 )
 
 // Call is one decoded chat.localToolCall frame.
@@ -30,9 +33,13 @@ type Env struct {
 	Home string
 	OS   string // runtime.GOOS
 	Arch string // runtime.GOARCH
+	// ReadOnly declares and runs only read, glob and grep. It is for 'nullify review', which the user names
+	// explicitly: it runs in a folder that is not trusted and under an API token, because it can change nothing.
+	ReadOnly bool
 }
 
-// Definitions returns the tools to declare for env. shell is not declared on Windows.
+// Definitions returns the tools to declare for env. shell is not declared on Windows, and only read, glob and grep
+// are declared when env.ReadOnly is set.
 func Definitions(env Env) []Definition { return definitions(env) }
 
 // Asker asks the user to approve a call. The TUI implements it.
@@ -44,6 +51,16 @@ type Asker interface {
 type Prompt struct {
 	Preview  Preview
 	Decision permissions.Decision
+	// Change is the file content before and after a write or edit, so the user can review it in an editor. It is nil
+	// for other calls.
+	Change *Change
+}
+
+// Change is a proposed write or edit of the file at Path, an absolute path. Original is nil for a new file.
+type Change struct {
+	Path     string
+	Original *string
+	Proposed string
 }
 
 // Answer is the user's reply to a Prompt.
@@ -51,6 +68,9 @@ type Answer struct {
 	Allow      bool
 	Suggestion *permissions.Suggestion // nil: approve once
 	Feedback   string                  // text the user typed with "Tab to amend"; sent to the model on a refusal
+	// Content is the file content that the user accepted in the editor, for a Prompt with a Change. nil: the
+	// proposed content.
+	Content *string
 }
 
 // PreviewKind selects how the TUI draws a preview.
@@ -118,10 +138,13 @@ const (
 
 // Result is the result of one call.
 type Result struct {
-	Output  string // sent to the model, bounded
+	Output  string // sent to the model, bounded, with secrets withheld
 	Outcome Outcome
 	Summary string // one line for the transcript
 	Ran     bool   // the tool ran on the user's computer; false when it was refused or invalid
+	// Notices are messages for the user and not for the model, such as a hook that failed or an organisation with no
+	// package policy.
+	Notices []string
 
 	notStarted bool // the tool was approved but could not start, so it did not run
 }
@@ -134,18 +157,65 @@ type Executor struct {
 // NewExecutor returns an executor that decides with engine.
 func NewExecutor(engine *permissions.Engine, env Env) *Executor { return newExecutor(engine, env) }
 
+// Guards are the checks around the tools. A nil field turns its check off.
+type Guards struct {
+	// Packages checks the packages of an install command and the dependencies that a write or edit adds to a
+	// manifest against the organisation's package policy. A blocked package refuses the call; a package that could
+	// not be checked makes the call ask the user.
+	Packages *pkgpolicy.Checker
+	// Hooks runs the PreToolUse and PostToolUse hooks of the user.
+	Hooks *hooks.Runner
+	// Checkpoints saves the content of a file before each write and edit.
+	Checkpoints *checkpoint.Store
+}
+
+// SetGuards sets the checks around the tools. Call it before the first call.
+func (x *Executor) SetGuards(g Guards) {
+	x.impl.mu.Lock()
+	defer x.impl.mu.Unlock()
+	x.impl.guards = g
+}
+
 // BeginTurn starts a new chat turn: it clears the read ledger and the engine's per-turn state.
 func (x *Executor) BeginTurn(requestID string) { x.impl.beginTurn(requestID) }
 
 // Handle validates, decides, asks when needed and runs one call. The context deadline is the time left before the
 // server stops waiting; Handle refuses to start a tool with less than five seconds left. progress receives display
-// lines while a shell command runs; it may be nil.
+// lines while a shell command runs; it may be nil. Secrets in the output are withheld, because the output goes to
+// Nullify.
 func (x *Executor) Handle(ctx context.Context, call Call, asker Asker, progress func(string)) Result {
-	return x.impl.handle(ctx, call, asker, progress)
+	r := x.impl.handle(ctx, call, asker, progress)
+	r.Output = sendableOutput(r.Output)
+	return r
 }
 
 // RunUserCommand runs a command that the user typed after "!". It needs no approval, because the user typed it,
-// and it does not run in an untrusted folder.
+// and it does not run in an untrusted folder or in a read-only executor. Secrets in its output are withheld, as in
+// the output of every tool, because the output goes to Nullify.
 func (x *Executor) RunUserCommand(ctx context.Context, command string) Result {
-	return x.impl.runUserCommand(ctx, command)
+	r := x.impl.runUserCommand(ctx, command)
+	r.Output = sendableOutput(r.Output)
+	return r
+}
+
+// ReadOnlyDefinitions returns the definitions of the read-only tools: read, glob and grep. A turn declares them when
+// local tools are off, so that the server treats the turn as a turn with local tools; every call then gets OffResult.
+func ReadOnlyDefinitions(env Env) []Definition {
+	var out []Definition
+	for _, d := range definitions(env) {
+		if ReadOnlyTool(d.Name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// OffResult is the result of a call while local tools are off. Nothing runs and no file is read. reason says why the
+// tools are off.
+func OffResult(reason string) Result {
+	return Result{
+		Output:  "Local tools are off on the user's computer, so nothing ran: " + reason + ". Do not call local tools in this chat; answer without them.",
+		Outcome: OutcomeDenied,
+		Summary: "Not run: local tools are off",
+	}
 }

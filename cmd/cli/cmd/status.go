@@ -3,8 +3,10 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"sort"
+	"io"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -86,14 +88,8 @@ var securityStatusCmd = &cobra.Command{
 			})
 		}
 
-		format, _ := cmd.Flags().GetString("output")
-		outputExplicit := cmd.Flags().Lookup("output").Changed
-
-		if format == "table" || !outputExplicit {
-			if err := printStatusTable(statusOutput); err != nil {
-				return err
-			}
-			return nil
+		if output.Format(cmd) == "table" {
+			return printStatusTable(cmd.OutOrStdout(), statusOutput)
 		}
 
 		out, err := json.Marshal(statusOutput)
@@ -101,7 +97,7 @@ var securityStatusCmd = &cobra.Command{
 			return fmt.Errorf("failed to encode status output: %w", err)
 		}
 		if err := output.Print(cmd, out); err != nil {
-			fmt.Fprintln(os.Stderr, string(out))
+			fmt.Fprintln(cmd.ErrOrStderr(), string(out))
 		}
 		return nil
 	},
@@ -137,61 +133,96 @@ type scannerStatusOutput struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func printStatusTable(statusOutput securityStatusOutput) error {
-	fmt.Println("Security Posture Overview")
-	fmt.Println("========================")
+// postureOverview holds the parts of the metrics overview that the status table shows.
+type postureOverview struct {
+	OverviewType        map[string]priorityCounts `json:"overviewType"`
+	OverviewRepos       []priorityCounts          `json:"overviewRepos"`
+	TriageableFindings  monthCount                `json:"triageableFindings"`
+	TriagedFindings     monthCount                `json:"triagedFindings"`
+	FalsePositives      monthCount                `json:"falsePositives"`
+	OpenPastSLAFindings monthCount                `json:"openPastSLAFindings"`
+	OpenWithSLAFindings monthCount                `json:"openWithSLAFindings"`
+	AutofixMerged       monthCount                `json:"autofixMerged"`
+}
 
-	if overviewMap, ok := statusOutput.Overview.(map[string]any); ok {
-		overviewWriter := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(overviewWriter, "KEY\tVALUE")
+// priorityCounts are the findings of one group, such as a finding type or a repository, by priority.
+type priorityCounts struct {
+	Value         string `json:"value"`
+	Urgent        int    `json:"urgent"`
+	Important     int    `json:"important"`
+	Negligible    int    `json:"negligible"`
+	Unprioritised int    `json:"unprioritised"`
+	ThisMonth     int    `json:"thisMonth"`
+}
 
-		keys := make([]string, 0, len(overviewMap))
-		for key := range overviewMap {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+type monthCount struct {
+	ThisMonth float64 `json:"thisMonth"`
+}
 
-		for _, key := range keys {
-			fmt.Fprintf(overviewWriter, "%s\t%s\n", key, statusValueString(overviewMap[key]))
-		}
-		if err := overviewWriter.Flush(); err != nil {
-			return err
-		}
-	} else {
-		pretty, err := json.MarshalIndent(statusOutput.Overview, "", "  ")
-		if err != nil {
-			return err
-		}
-		fmt.Println(string(pretty))
+// topRepositories is the most repositories that the status table lists.
+const topRepositories = 10
+
+// printStatusTable writes the posture overview for a person to read: findings by type and priority, triage and SLA
+// counts, the repositories with the most urgent findings in the order the server gives, and the state of each scanner.
+func printStatusTable(w io.Writer, statusOutput securityStatusOutput) error {
+	var overview postureOverview
+	data, err := json.Marshal(statusOutput.Overview)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &overview); err != nil {
+		return fmt.Errorf("read the metrics overview: %w", err)
 	}
 
-	fmt.Println("\nFindings by Scanner")
-	fmt.Println("===================")
+	fmt.Fprintln(w, "Findings this month by type")
+	types := slices.Collect(maps.Values(overview.OverviewType))
+	types = slices.DeleteFunc(types, func(c priorityCounts) bool { return c.Value == "" })
+	slices.SortFunc(types, func(a, b priorityCounts) int { return b.ThisMonth - a.ThisMonth })
+	if err := writePriorityTable(w, "TYPE", types); err != nil {
+		return err
+	}
 
-	scannerWriter := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Triaged: %s of %s findings\n", count(overview.TriagedFindings), count(overview.TriageableFindings))
+	fmt.Fprintf(w, "False positives: %s\n", count(overview.FalsePositives))
+	fmt.Fprintf(w, "Open past SLA: %s of %s findings with an SLA\n", count(overview.OpenPastSLAFindings), count(overview.OpenWithSLAFindings))
+	fmt.Fprintf(w, "Autofix pull requests merged: %s\n", count(overview.AutofixMerged))
+
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Repositories with the most urgent findings")
+	repos := overview.OverviewRepos[:min(len(overview.OverviewRepos), topRepositories)]
+	if err := writePriorityTable(w, "REPOSITORY", repos); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Scanners")
+	scannerWriter := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(scannerWriter, "SCANNER\tSTATUS")
 	for _, scanner := range statusOutput.Scanners {
 		status := scanner.Summary
 		if scanner.Error != "" {
 			status = "error: " + scanner.Error
 		}
-		fmt.Fprintf(scannerWriter, "%s\t%s\n", scanner.Name, status)
+		fmt.Fprintf(scannerWriter, "%s\t%s\n", output.Cell(scanner.Name, 0), output.Cell(status, 120))
 	}
-
 	return scannerWriter.Flush()
 }
 
-func statusValueString(value any) string {
-	switch v := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	default:
-		data, err := json.Marshal(v)
-		if err != nil {
-			return fmt.Sprintf("%v", value)
-		}
-		return string(data)
+func writePriorityTable(w io.Writer, header string, rows []priorityCounts) error {
+	if len(rows) == 0 {
+		fmt.Fprintln(w, "No findings")
+		return nil
 	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "%s\tURGENT\tIMPORTANT\tNEGLIGIBLE\tUNPRIORITISED\tTOTAL\n", header)
+	for _, row := range rows {
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\n",
+			output.Cell(row.Value, 0), row.Urgent, row.Important, row.Negligible, row.Unprioritised, row.ThisMonth)
+	}
+	return tw.Flush()
+}
+
+func count(c monthCount) string {
+	return strconv.FormatFloat(c.ThisMonth, 'f', -1, 64)
 }

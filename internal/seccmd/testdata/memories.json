@@ -1,0 +1,46 @@
+{
+ "memories": [
+  {
+   "confidence": 0.9,
+   "content": "Q: How is data classified for repository #49? I need this to triage its findings correctly.\nA: Repository #49 is an internal admin console, accessible via VPN only. Data classification: internal-only. No customer data is stored or processed in this repository.",
+   "createdAt": "2026-07-09T19:01:17.122448Z",
+   "createdBy": "context_action_item",
+   "id": "ctxclar:4f6a5a77227eb86b1f93211e13ce8bfb",
+   "isUserCreated": true,
+   "memoryLineage": {
+    "isLatest": true,
+    "sessionId": "ctxclar:4f6a5a77227eb86b1f93211e13ce8bfb",
+    "timestamp": "2026-07-09T19:01:17.122448471Z"
+   },
+   "memoryType": "KNOWLEDGE",
+   "priority": "INFO",
+   "resourceId": "seed-github-100000001-ai-0049",
+   "resourceType": "",
+   "searchability": "LEXICAL_ONLY",
+   "status": "active",
+   "updatedAt": "2026-07-09T19:01:17.122601Z",
+   "version": 1
+  },
+  {
+   "confidence": 0.9,
+   "content": "Q: How is data classified for repository #48? I need this to triage its findings correctly.\nA: Repository #48 is an internal admin console, accessible only over the corporate VPN. Data classification is internal-only \u2014 no customer data is stored or processed.",
+   "createdAt": "2026-07-09T18:59:26.168585Z",
+   "createdBy": "context_action_item",
+   "id": "ctxclar:c2971d4e975147b85e3b7250f172ac13",
+   "isUserCreated": true,
+   "memoryLineage": {
+    "isLatest": true,
+    "sessionId": "ctxclar:c2971d4e975147b85e3b7250f172ac13",
+    "timestamp": "2026-07-09T18:59:26.168585572Z"
+   },
+   "memoryType": "KNOWLEDGE",
+   "priority": "INFO",
+   "resourceId": "seed-github-100000001-ai-0048",
+   "resourceType": "",
+   "searchability": "LEXICAL_ONLY",
+   "status": "active",
+   "updatedAt": "2026-07-09T18:59:26.168691Z",
+   "version": 1
+  }
+ ]
+}

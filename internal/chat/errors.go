@@ -16,8 +16,10 @@ var (
 	ErrHandshakeRefused = errors.New("the Nullify server refused the chat connection: your sign-in may have expired (run 'nullify auth login'), " +
 		"it may have no access to this organisation (check --org), or your network may not be on the organisation's IP allowlist")
 
-	// ErrChatRefused reports that the server refused the subscription to the chat.
-	ErrChatRefused = errors.New("the Nullify server refused to open this chat: your role cannot use the Nullify chat, or the chat is not yours")
+	// ErrChatRefused reports that the server refused the subscription to the chat. The CLI opens a chat only after
+	// Nullify gave it the general chat, which a role that cannot use the chat does not get, so the refusal is about
+	// the chat: Nullify answers the same for a chat that does not exist and for another user's chat.
+	ErrChatRefused = errors.New("the Nullify server could not open this chat: it does not exist, or it belongs to another user")
 
 	// ErrProtocolVersion reports a frame in a protocol version that this CLI does not know.
 	ErrProtocolVersion = errors.New("the Nullify server uses a newer chat protocol; update the Nullify CLI")
@@ -48,7 +50,7 @@ var (
 	ErrCallTooLate = errors.New("too little time was left to run this action before Nullify stops waiting")
 
 	// ErrReplyStalled reports that the server sent nothing for StallLimit while a reply ran in print mode.
-	ErrReplyStalled = errors.New("the Nullify server sent no update for 2 minutes, so the reply was stopped; ask again to continue")
+	ErrReplyStalled = errors.New("no answer from Nullify within 2 minutes, so the reply was stopped; ask again to continue")
 
 	// ErrNoReply reports that a reply ran for longer than TurnLimit in print mode.
 	ErrNoReply = errors.New("no reply from Nullify after 16 minutes, so the reply was stopped; ask again to continue")
@@ -58,6 +60,12 @@ var (
 
 	// ErrUnexpectedResponse reports a server response that the CLI cannot read.
 	ErrUnexpectedResponse = errors.New("unexpected response from the Nullify server")
+
+	// ErrNotRegularFile reports a project instruction file that is not a regular file, for example a link or a folder.
+	ErrNotRegularFile = errors.New("not a regular file")
+
+	// ErrMemoryFileExists reports that NULLIFY.md exists and the caller did not ask to replace it.
+	ErrMemoryFileExists = errors.New("NULLIFY.md already exists")
 
 	errSubscribeFailed = errors.New("subscribe failed")
 )

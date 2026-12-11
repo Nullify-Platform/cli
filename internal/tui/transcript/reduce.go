@@ -5,7 +5,6 @@ package transcript
 import (
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/chat"
@@ -21,12 +20,17 @@ type State struct {
 	Pending []chat.PendingActionFrame
 	// ActionNames maps server action ids to their display names.
 	ActionNames map[string]string
+	// ActionResults maps server action ids to the status of the result last shown. Nullify may send the same result
+	// more than once, and it is shown once.
+	ActionResults map[string]string
 }
 
 // Turn is the live state of a running turn.
 type Turn struct {
 	RequestID string
-	Started   time.Time
+	// Body is the message text as sent, to find the turn in the chat history.
+	Body    string
+	Started time.Time
 	// LastFrame is when the chat connection last delivered a frame, or when local work last kept the turn busy.
 	LastFrame  time.Time
 	Guard      *chat.CallGuard
@@ -37,6 +41,24 @@ type Turn struct {
 	Cards      []chat.AnswerCard
 	Results    []chat.ResultCard
 	Cancelling bool
+	// CancelAt is when the user asked to stop the turn.
+	CancelAt time.Time
+	// Heard is set when a frame of the turn came.
+	Heard bool
+	// Probed is set when the chat history was read for the turn since its last frame.
+	Probed bool
+}
+
+// Activity returns what the spinner shows for the turn: the latest status from Nullify, or a neutral word.
+func (t *Turn) Activity() string {
+	switch {
+	case t.Status != "":
+		return t.Status
+	case !t.Heard:
+		return "Waiting for Nullify…"
+	default:
+		return "Working…"
+	}
 }
 
 // Subtask is an open sub-task of a turn.
@@ -58,10 +80,12 @@ type Event interface {
 	isEvent()
 }
 
-// Sent reports that the user sent a message, which starts a turn.
+// Sent reports that the user sent a message, which starts a turn. Text is what the transcript shows and Body is the
+// message text as sent.
 type Sent struct {
 	RequestID string
 	Text      string
+	Body      string
 	Declared  []string
 	At        time.Time
 }
@@ -110,7 +134,17 @@ type NotStarted struct {
 }
 
 // Interrupt reports that the user asked to stop the running turn.
-type Interrupt struct{}
+type Interrupt struct {
+	At time.Time
+}
+
+// HistoryProbed carries what the chat history says about a turn that had no frame for chat.ProbeAfter.
+type HistoryProbed struct {
+	RequestID string
+	Probe     chat.HistoryProbe
+	Err       error
+	At        time.Time
+}
 
 // Tick reports the time while a turn runs, for the reply watchdogs. LocalBusy is set while a local tool call runs or
 // waits for the user's approval.
@@ -119,15 +153,16 @@ type Tick struct {
 	LocalBusy bool
 }
 
-func (Sent) isEvent()         {}
-func (SendFailed) isEvent()   {}
-func (Received) isEvent()     {}
-func (LocalDone) isEvent()    {}
-func (ResultPosted) isEvent() {}
-func (Dropped) isEvent()      {}
-func (NotStarted) isEvent()   {}
-func (Interrupt) isEvent()    {}
-func (Tick) isEvent()         {}
+func (Sent) isEvent()          {}
+func (SendFailed) isEvent()    {}
+func (Received) isEvent()      {}
+func (LocalDone) isEvent()     {}
+func (ResultPosted) isEvent()  {}
+func (Dropped) isEvent()       {}
+func (NotStarted) isEvent()    {}
+func (Interrupt) isEvent()     {}
+func (Tick) isEvent()          {}
+func (HistoryProbed) isEvent() {}
 
 // Effect is an action that the UI carries out for Reduce.
 type Effect interface {
@@ -167,6 +202,18 @@ type AskServer struct {
 // Reconnect drops the chat connection and connects again, because it stopped delivering frames.
 type Reconnect struct{}
 
+// ProbeHistory reads the chat history for a turn that has had no frame for chat.ProbeAfter.
+type ProbeHistory struct {
+	RequestID string
+	Body      string
+	SentAt    time.Time
+}
+
+// Stalled reports that a turn ended because Nullify sent nothing for chat.StallLimit.
+type Stalled struct {
+	RequestID string
+}
+
 // Debug writes a debug log line.
 type Debug struct {
 	Message string
@@ -174,20 +221,28 @@ type Debug struct {
 	Err     error
 }
 
-func (Print) isEffect()      {}
-func (RunLocal) isEffect()   {}
-func (PostResult) isEffect() {}
-func (CancelTurn) isEffect() {}
-func (StopLocal) isEffect()  {}
-func (AskServer) isEffect()  {}
-func (Reconnect) isEffect()  {}
-func (Debug) isEffect()      {}
+func (Print) isEffect()        {}
+func (RunLocal) isEffect()     {}
+func (PostResult) isEffect()   {}
+func (CancelTurn) isEffect()   {}
+func (StopLocal) isEffect()    {}
+func (AskServer) isEffect()    {}
+func (Reconnect) isEffect()    {}
+func (Debug) isEffect()        {}
+func (ProbeHistory) isEffect() {}
+func (Stalled) isEffect()      {}
 
 // Texts shown in the transcript.
 const (
 	InterruptedText = "Interrupted · What should Nullify do instead?"
-	DroppedText     = "The connection dropped during the reply, so it was stopped. Ask again to continue."
-	NoReplyText     = "No reply from Nullify after 16 minutes. /resume to reload this chat."
+	// StopUnconfirmedText follows InterruptedText when Nullify did not confirm the stop within chat.CancelWait.
+	StopUnconfirmedText = "Nullify did not confirm the stop, so this reply was stopped here; later updates of it are not shown."
+	DroppedText         = "The connection dropped during the reply, so it was stopped. Ask again to continue."
+	NoReplyText         = "No reply from Nullify after 16 minutes. /resume to reload this chat."
+	StalledText         = "Nullify did not answer within 2 minutes, so the reply was stopped. Ask again to continue."
+	FromHistoryText     = "No update came from Nullify for this reply, so it was read from the chat history."
+	// DoneVerb is the word of the line that closes a finished turn.
+	DoneVerb = "Worked"
 )
 
 // Reduce applies ev to s and returns the new state and the effects to carry out. It does not change s.
@@ -196,7 +251,7 @@ func Reduce(s State, ev Event) (State, []Effect) {
 
 	switch ev := ev.(type) {
 	case Sent:
-		s.Turn = &Turn{RequestID: ev.RequestID, Started: ev.At, LastFrame: ev.At, Guard: chat.NewCallGuard(ev.RequestID, ev.Declared)}
+		s.Turn = &Turn{RequestID: ev.RequestID, Body: ev.Body, Started: ev.At, LastFrame: ev.At, Guard: chat.NewCallGuard(ev.RequestID, ev.Declared)}
 		s.Pending = nil
 		return s, []Effect{Print{Item: UserItem{Text: ev.Text}}}
 	case SendFailed:
@@ -229,20 +284,32 @@ func Reduce(s State, ev Event) (State, []Effect) {
 			return s, nil
 		}
 		s.Turn.Cancelling = true
+		s.Turn.CancelAt = ev.At
 		s.Turn.Status = "Stopping…"
 		return s, []Effect{StopLocal{}, CancelTurn{RequestID: s.Turn.RequestID}}
 	case Tick:
 		return tick(s, ev)
+	case HistoryProbed:
+		return historyProbed(s, ev)
 	default:
 		return s, nil
 	}
 }
 
-// tick runs the reply watchdogs. A turn with no frame for chat.StallLimit makes the chat connect again, which stops
-// the turn when the connection comes back. A turn older than chat.TurnLimit ends.
+// tick runs the reply watchdogs. A stop that Nullify does not confirm within chat.CancelWait ends the turn here. A turn
+// with no frame for chat.ProbeAfter reads the chat history once. A turn with no frame for chat.StallLimit ends, and
+// the chat connects again in case the connection stopped delivering frames. A turn older than chat.TurnLimit ends.
 func tick(s State, ev Tick) (State, []Effect) {
 	if s.Turn == nil {
 		return s, nil
+	}
+	if s.Turn.Cancelling {
+		if ev.At.Sub(s.Turn.CancelAt) < chat.CancelWait {
+			return s, nil
+		}
+		s.Turn = nil
+		effects := []Effect{StopLocal{}, Print{Item: NoticeItem{Kind: NoticeDim, Text: InterruptedText + " " + StopUnconfirmedText}}}
+		return s, append(effects, pendingNotice(&s)...)
 	}
 	if ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
 		requestID := s.Turn.RequestID
@@ -258,16 +325,47 @@ func tick(s State, ev Tick) (State, []Effect) {
 		s.Turn.LastFrame = ev.At
 		return s, nil
 	}
-	if ev.At.Sub(s.Turn.LastFrame) >= chat.StallLimit {
-		s.Turn.LastFrame = ev.At
-		return s, []Effect{Reconnect{}}
+	quiet := ev.At.Sub(s.Turn.LastFrame)
+	if quiet >= chat.StallLimit {
+		requestID := s.Turn.RequestID
+		s.Turn = nil
+		effects := []Effect{StopLocal{}, CancelTurn{RequestID: requestID}, Stalled{RequestID: requestID}, Reconnect{}}
+		return s, append(effects, pendingNotice(&s)...)
+	}
+	if quiet >= chat.ProbeAfter && !s.Turn.Probed {
+		s.Turn.Probed = true
+		return s, []Effect{ProbeHistory{RequestID: s.Turn.RequestID, Body: s.Turn.Body, SentAt: s.Turn.Started}}
 	}
 	return s, nil
+}
+
+// historyProbed ends the turn with the reply that Nullify stored for it, and asks Nullify to stop the turn so that no
+// part of it runs unseen, or says that the turn still waits.
+func historyProbed(s State, ev HistoryProbed) (State, []Effect) {
+	if s.Turn == nil || s.Turn.RequestID != ev.RequestID || s.Turn.Cancelling {
+		return s, nil
+	}
+	switch {
+	case ev.Err != nil:
+		return s, []Effect{
+			Debug{Message: "chat history probe failed", Err: ev.Err},
+			Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.StillWaitingNotice}},
+		}
+	case ev.Probe.Reply != "":
+		requestID := s.Turn.RequestID
+		next, effects := endTurn(s, chat.TurnEnd{Ended: true, Status: chat.StatusFromHistory, Message: ev.Probe.Reply}, ev.At)
+		return next, append([]Effect{CancelTurn{RequestID: requestID}}, effects...)
+	case ev.Probe.Stored:
+		return s, []Effect{Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.StillWaitingNotice}}}
+	default:
+		return s, []Effect{Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.NotStoredNotice}}}
+	}
 }
 
 func receive(s State, ev Received) (State, []Effect) {
 	if s.Turn != nil {
 		s.Turn.LastFrame = ev.At
+		s.Turn.Probed = false
 	}
 
 	switch f := ev.Frame.(type) {
@@ -275,6 +373,10 @@ func receive(s State, ev Received) (State, []Effect) {
 		s.Title = chat.SafeLine(f.Title)
 		return s, nil
 	case chat.ActionResultFrame:
+		if shown, ok := s.ActionResults[f.ActionID]; ok && f.ActionID != "" && shown == f.ActionStatus {
+			return s, nil
+		}
+		s.ActionResults[f.ActionID] = f.ActionStatus
 		return s, []Effect{Print{Item: actionResultItem(s, f)}}
 	case chat.ErrorFrame:
 		if f.ActionID != "" {
@@ -290,14 +392,18 @@ func receive(s State, ev Received) (State, []Effect) {
 		return s, []Effect{Print{Item: NoticeItem{Kind: NoticeDim, Text: fmt.Sprintf("… an update (%s) was too large to show here", chat.SafeLine(f.OriginalType))}}}
 	}
 
-	if s.Turn == nil || chat.RequestIDOf(ev.Frame) != s.Turn.RequestID {
+	if s.Turn == nil {
 		return s, nil
 	}
 	if end := chat.EndOfTurn(s.Turn.RequestID, ev.Frame); end.Ended {
 		return endTurn(s, end, ev.At)
 	}
+	if chat.RequestIDOf(ev.Frame) != s.Turn.RequestID {
+		return s, nil
+	}
 
 	t := s.Turn
+	t.Heard = true
 	switch f := ev.Frame.(type) {
 	case chat.ResponseFrame:
 		t.Stream = f.Message
@@ -393,7 +499,7 @@ func endTurn(s State, end chat.TurnEnd, at time.Time) (State, []Effect) {
 	s.Turn = nil
 
 	effects := []Effect{StopLocal{}}
-	if end.Status == chat.StatusFinished && end.Message != "" {
+	if (end.Status == chat.StatusFinished || end.Status == chat.StatusFromHistory) && end.Message != "" {
 		effects = append(effects, Print{Item: AnswerItem{Markdown: end.Message}})
 	}
 	if len(t.Cards) > 0 {
@@ -405,7 +511,9 @@ func endTurn(s State, end chat.TurnEnd, at time.Time) (State, []Effect) {
 
 	switch end.Status {
 	case chat.StatusFinished:
-		effects = append(effects, Print{Item: DoneItem{Verb: doneVerb(t.RequestID), Elapsed: at.Sub(t.Started), At: at}})
+		effects = append(effects, Print{Item: DoneItem{Verb: DoneVerb, Elapsed: at.Sub(t.Started), At: at}})
+	case chat.StatusFromHistory:
+		effects = append(effects, Print{Item: NoticeItem{Kind: NoticeDim, Text: FromHistoryText}})
 	case chat.StatusCancelled:
 		effects = append(effects, Print{Item: NoticeItem{Kind: NoticeDim, Text: InterruptedText}})
 	default:
@@ -517,6 +625,11 @@ func (s State) clone() State {
 		names[k] = v
 	}
 	s.ActionNames = names
+	results := make(map[string]string, len(s.ActionResults))
+	for k, v := range s.ActionResults {
+		results[k] = v
+	}
+	s.ActionResults = results
 	s.Pending = append([]chat.PendingActionFrame(nil), s.Pending...)
 	if s.Turn != nil {
 		t := *s.Turn
@@ -528,20 +641,4 @@ func (s State) clone() State {
 		s.Turn = &t
 	}
 	return s
-}
-
-var doneVerbs = []string{"Triaged", "Hunted", "Hardened", "Patched", "Probed", "Traced", "Audited", "Fuzzed", "Scrutinised", "Defused"}
-
-// SpinnerVerbs are the words the spinner shows while a turn runs.
-var SpinnerVerbs = []string{"Triaging", "Hunting", "Hardening", "Patching", "Probing", "Tracing", "Auditing", "Fuzzing", "Scrutinising", "Defusing"}
-
-// VerbIndex picks a stable word for a turn.
-func VerbIndex(requestID string) int {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(requestID))
-	return int(h.Sum32() % uint32(len(doneVerbs)))
-}
-
-func doneVerb(requestID string) string {
-	return doneVerbs[VerbIndex(requestID)]
 }

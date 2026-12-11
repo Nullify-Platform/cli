@@ -110,14 +110,16 @@ names, or else the one the CI platform names. That is GITHUB_REPOSITORY_ID
 in GitHub Actions, CI_PROJECT_ID in GitLab CI, BITBUCKET_REPO_UUID in
 Bitbucket Pipelines, and BUILD_REPOSITORY_ID in Azure Pipelines for an
 Azure Repos repository. Elsewhere, such as Jenkins, CircleCI or a laptop,
-pass --repository-id, or pass --all-repositories to count every repository
-the token can read. With neither, the command exits 4 rather than count
-other repositories' findings. Pentest, bughunt and CSPM findings belong to
+the command uses the repository of the git remote. --repository-id also
+takes the Nullify ID that 'nullify repos' shows, or owner/name. Pass
+--all-repositories to count every repository the token can read. With no
+repository, the command exits 4 rather than count other repositories'
+findings. Pentest, bughunt and CSPM findings belong to
 applications, hosts and cloud accounts rather than repositories, so they
 are counted for the whole tenant.`
 
 func addRepositoryScopeFlags(cmd *cobra.Command) {
-	cmd.Flags().String("repository-id", "", "Repository ID at the git provider: the GitHub or GitLab numeric ID, the Bitbucket UUID or the Azure Repos GUID (detected in GitHub Actions, GitLab CI, Bitbucket Pipelines and Azure Pipelines)")
+	cmd.Flags().String("repository-id", "", "Repository: "+repositoryIDKinds+" (detected in GitHub Actions, GitLab CI, Bitbucket Pipelines, Azure Pipelines and from the git remote)")
 	cmd.Flags().Bool("all-repositories", false, "Count the findings of every repository the token can read, instead of one repository")
 }
 
@@ -139,6 +141,10 @@ func runCIGate(cmd *cobra.Command) error {
 
 	ctx := cmd.Context()
 	authCtx, err := resolveCommandAuth(ctx)
+	if err != nil {
+		return err
+	}
+	scope, err = scope.resolveLookup(ctx, authCtx.APIClient())
 	if err != nil {
 		return err
 	}
@@ -174,6 +180,10 @@ func runCIReport(cmd *cobra.Command) error {
 
 	ctx := cmd.Context()
 	authCtx, err := resolveCommandAuth(ctx)
+	if err != nil {
+		return err
+	}
+	scope, err = scope.resolveLookup(ctx, authCtx.APIClient())
 	if err != nil {
 		return err
 	}

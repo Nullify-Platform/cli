@@ -117,7 +117,7 @@ func TestExternalPentestFindingMatchesTheSpec(t *testing.T) {
 
 func loadSpecSchemas(t *testing.T) map[string]map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(specFile)
+	data, err := os.ReadFile(specFiles[0])
 	require.NoError(t, err)
 	var spec struct {
 		Components struct {

@@ -218,6 +218,9 @@ var orgUseCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if pinned := managedSettings; pinned.Present() && pinned.Org != "" && !org.Matches(pinned.Org) {
+			return usageError("%w", pinned.Locked("org"))
+		}
 		// An org on another tenant of the same router signs in through it.
 		if onRouter {
 			if err := auth.BindTenant(org.DataHost(), router); err != nil {

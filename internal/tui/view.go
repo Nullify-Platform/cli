@@ -50,14 +50,20 @@ func (m model) screen() string {
 		switch {
 		case m.approvalOpen():
 			sections = append(sections, m.approvalView())
+		case m.info != nil:
+			sections = append(sections, m.infoView())
 		case m.overlay == overlayHelp:
 			sections = append(sections, m.helpView())
 		case m.overlay == overlayPicker:
 			sections = append(sections, m.pickerView())
+		case m.search != nil:
+			sections = append(sections, m.searchView())
 		default:
 			sections = append(sections, m.inputView())
-			if extra := m.belowInputView(); extra != "" {
-				sections = append(sections, extra)
+			for _, extra := range []string{m.queueView(), m.belowInputView(), m.checklistView(), m.statusView()} {
+				if extra != "" {
+					sections = append(sections, extra)
+				}
 			}
 		}
 	}
@@ -223,7 +229,7 @@ func (m model) approvalView() string {
 // spinner.
 func (m model) liveView(withStream bool) string {
 	t := m.state.Turn
-	if t == nil && m.running == nil && m.userRun == nil {
+	if t == nil && m.running == nil && m.userRun == nil && m.external == 0 {
 		return ""
 	}
 
@@ -246,8 +252,11 @@ func (m model) liveView(withStream bool) string {
 		}
 	}
 	if m.userRun != nil {
-		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-17, "…")+
-			m.theme.Muted.Render("(esc to stop)"))
+		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-40, "…")+
+			m.theme.Muted.Render("(esc to stop · ctrl+b to background)"))
+	}
+	if m.external > 0 {
+		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("Running the slash command…"))
 	}
 	if t != nil && t.Stream != "" && withStream {
 		lines = append(lines, m.streamTail(t.Stream)...)
@@ -277,17 +286,14 @@ func prefixLines(lines []string, prefix string) []string {
 	return out
 }
 
+// spinnerLine shows what the turn does: the latest status from Nullify, or a neutral word until one comes.
 func (m model) spinnerLine(t *transcript.Turn) string {
-	verb := transcript.SpinnerVerbs[transcript.VerbIndex(t.RequestID)]
 	frame := spinnerFrames[m.spinner%len(spinnerFrames)]
 	suffix := fmt.Sprintf("(%s · esc to stop)", transcript.FormatElapsed(m.elapsed()))
 	if m.localPanel != nil || m.serverPanel != nil {
 		suffix = fmt.Sprintf("(%s · waiting for you)", transcript.FormatElapsed(m.elapsed()))
 	}
-	line := m.theme.Accent.Render(frame+" "+verb+"…") + " " + m.theme.Muted.Render(suffix)
-	if t.Status != "" {
-		line += m.theme.Muted.Render(" · " + t.Status)
-	}
+	line := m.theme.Accent.Render(frame+" "+t.Activity()) + " " + m.theme.Muted.Render(suffix)
 	return ansi.Truncate(line, m.width, "…")
 }
 
@@ -319,7 +325,7 @@ func (m model) belowInputView() string {
 		}
 		line := "  " + c
 		if strings.HasPrefix(c, "/") {
-			line = fmt.Sprintf("  %-14s %s", c, m.theme.Muted.Render(commandDescription(c)))
+			line = fmt.Sprintf("  %-17s %s", c, m.theme.Muted.Render(m.commandDescription(c)))
 		}
 		if i == 0 {
 			line = m.theme.Accent.Render(line)
@@ -329,10 +335,10 @@ func (m model) belowInputView() string {
 	return strings.Join(lines, "\n")
 }
 
-func commandDescription(name string) string {
-	for _, c := range commandTable {
+func (m model) commandDescription(name string) string {
+	for _, c := range m.cmds {
 		if "/"+c.name == name {
-			return c.description
+			return m.describe(c)
 		}
 	}
 	return ""
@@ -376,9 +382,8 @@ func (m model) footerView() string {
 	case connReconnecting:
 		right = m.theme.Muted.Render(fmt.Sprintf("◌ reconnecting (%d/%d)", m.connAttempt, m.connMax))
 	case connDisconnected:
-		right = m.theme.Error.Render("✗ disconnected") + m.theme.Muted.Render(" · ctrl+r to reconnect")
+		right = m.theme.Error.Render("✗ disconnected") + m.theme.Muted.Render(" · /reconnect")
 	}
-	right += m.theme.Muted.Render(" · " + m.opts.Org)
 
 	gap := m.width - ansi.StringWidth(left) - ansi.StringWidth(right) - 2
 	if gap < 1 {
@@ -558,30 +563,62 @@ func (m model) helpView() string {
 		}
 		tabs = append(tabs, m.theme.Muted.Render(" "+name+" "))
 	}
-	width := min(max(m.width, 40), 110)
-	inner := width - 4
+	width := m.helpWidth()
 
+	lines := m.helpLines()
+	rows := m.helpRows()
+	top := min(m.helpTop, m.helpMaxTop())
 	body := []string{strings.Join(tabs, " "), ""}
+	body = append(body, lines[top:min(top+rows, len(lines))]...)
+	help := "Tab to switch · esc to close"
+	if len(lines) > rows {
+		help = fmt.Sprintf("↑ ↓ to scroll (%d-%d of %d) · tab to switch · esc to close", top+1, min(top+rows, len(lines)), len(lines))
+	}
+	body = append(body, "", m.theme.Muted.Render(help))
+	return box(body, width, m.theme)
+}
+
+func (m model) helpWidth() int {
+	return min(max(m.width, 40), 110)
+}
+
+// helpRows returns how many lines of the open help tab show at a time.
+func (m model) helpRows() int {
+	return max(m.height-8, 5)
+}
+
+func (m model) helpMaxTop() int {
+	return max(len(m.helpLines())-m.helpRows(), 0)
+}
+
+// helpLines returns the lines of the open help tab.
+func (m model) helpLines() []string {
+	inner := m.helpWidth() - 4
+	var body []string
 	switch m.helpTab {
 	case 0:
 		for _, line := range helpGeneral {
 			body = append(body, wrapText(line, inner)...)
 		}
 	case 1:
-		for _, c := range commandTable {
+		for _, c := range m.cmds {
 			name := "/" + c.name
+			if c.usage != "" {
+				name = c.usage
+			}
 			if len(c.aliases) > 0 {
 				name += " (/" + strings.Join(c.aliases, ", /") + ")"
 			}
-			body = append(body, fmt.Sprintf("%-22s %s", name, m.theme.Muted.Render(c.description)))
+			body = append(body, fmt.Sprintf("%-28s %s", name, m.theme.Muted.Render(m.describe(c))))
 		}
+		body = append(body, "")
+		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Add your own commands as Markdown files in .nullify/commands in this project, or in ~/.nullify/commands.", inner))...)
 	default:
 		for _, row := range shortcutRows {
 			body = append(body, fmt.Sprintf("%-16s %s", row[0], m.theme.Muted.Render(row[1])))
 		}
 	}
-	body = append(body, "", m.theme.Muted.Render("Tab to switch · esc to close"))
-	return box(body, width, m.theme)
+	return body
 }
 
 func (m model) pickerView() string {
@@ -592,7 +629,11 @@ func (m model) pickerView() string {
 		if title == "" {
 			title = "(untitled)"
 		}
-		line := fmt.Sprintf("%s  %s", ansi.Truncate(title, width-30, "…"), m.theme.Muted.Render(chat.SafeLine(s.UpdatedAt)))
+		when := relativeTime(m.now(), s.UpdatedAt)
+		if m.picker.here[s.ID] {
+			when += " · this folder"
+		}
+		line := fmt.Sprintf("%s  %s", ansi.Truncate(title, width-36, "…"), m.theme.Muted.Render(when))
 		if i == m.picker.selected {
 			line = m.theme.Accent.Render("❯ ") + line
 		} else {

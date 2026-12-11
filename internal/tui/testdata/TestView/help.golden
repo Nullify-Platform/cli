@@ -11,26 +11,19 @@
 │   Press shift+tab to switch mode: ask before edits and commands, accept edits, or plan │
 │   (read only).                                                                         │
 │   Type @ to point at a file, and ! to run a command yourself and share its output.     │
+│   Type /review to check your changes for security risks, and /init to write NULLIFY.md │
+│   for this repository.                                                                 │
+│   Type /diff to see the changes, and /rewind to put files back as they were before     │
+│   Nullify changed them.                                                                │
+│   While Nullify works, press enter to queue your next message. Press ctrl+r to search  │
+│   your earlier prompts.                                                                │
 │                                                                                        │
 │ Ask about everything Nullify knows about your organisation                             │
 │   Findings and their triage, pentests, campaigns, fixes and pull requests, and your    │
 │   security posture.                                                                    │
 │   Some actions, such as opening a ticket, wait for your approval first.                │
 │                                                                                        │
-│ Examples                                                                               │
-│   what are my critical findings in this repo?                                          │
-│   fix the SQL injection in api/users.go and run the tests                              │
-│   how did the last pentest go?                                                         │
-│   which campaigns are behind schedule?                                                 │
 │                                                                                        │
-│ What leaves your computer                                                              │
-│   Your messages, and the files and command output that Nullify reads here, go to       │
-│   Nullify.                                                                             │
-│   Files that often hold secrets ask first. Nothing runs here unless you trust this     │
-│   folder.                                                                              │
-│                                                                                        │
-│ Docs: https://docs.nullify.ai                                                          │
-│                                                                                        │
-│ Tab to switch · esc to close                                                           │
+│ ↑ ↓ to scroll (1-22 of 35) · tab to switch · esc to close                              │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-  chat only · local tools off                                           ● connected · acme
+  chat only · local tools off                                                  ● connected

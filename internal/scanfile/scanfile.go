@@ -44,70 +44,22 @@ func ScanContent(content []byte, filePath string, repository string) []Normalize
 	}
 
 	text := string(content)
-	lines := strings.Split(text, "\n")
-	lineOffsets := make([]int, len(lines))
-	lowerLines := make([]string, len(lines))
-	for i, line := range lines {
-		lowerLines[i] = strings.ToLower(line)
-		if i > 0 {
-			lineOffsets[i] = lineOffsets[i-1] + len(lines[i-1]) + 1
-		}
-	}
-
-	for _, rule := range rules() {
-		segments := lines
-		lowerSegments := lowerLines
-		if rule.Multiline {
-			segments = []string{text}
-			lowerSegments = []string{strings.ToLower(text)}
-		}
-
-		ruleFindings := 0
-		for segmentIdx, segment := range segments {
-			if ruleFindings >= maxFindingsPerFileDefault {
-				break
-			}
-			if !keywordsPresent(lowerSegments[segmentIdx], rule.Keywords) {
-				continue
-			}
-
-			for _, match := range rule.Regex.FindAllStringSubmatchIndex(segment, -1) {
-				startByte, endByte := secretSpan(match)
-				secret := segment[startByte:endByte]
-				if isTestOrPlaceholder(secret) {
-					continue
-				}
-				if rule.MinEntropy > 0 && !isHighConfidenceSecret(secret) && shannonEntropy(secret) < rule.MinEntropy {
-					continue
-				}
-
-				startByte += lineOffsets[segmentIdx]
-				endByte += lineOffsets[segmentIdx]
-				startLine := sort.Search(len(lineOffsets), func(i int) bool {
-					return lineOffsets[i] > startByte
-				}) - 1
-				endLine := sort.Search(len(lineOffsets), func(i int) bool {
-					return lineOffsets[i] >= endByte
-				}) - 1
-
-				findings = append(findings, NormalizedFinding{
-					DetectorClass: detectorClassSecret,
-					Severity:      severityHigh,
-					File:          filePath,
-					StartLine:     startLine + 1,
-					EndLine:       endLine + 1,
-					StartColumn:   utf16Length(text[lineOffsets[startLine]:startByte]) + 1,
-					EndColumn:     utf16Length(text[lineOffsets[endLine]:endByte]),
-					CWE:           cweHardcodedCredentials,
-					Message:       messagePrefix + rule.Title(),
-					Fingerprint:   fingerprint(repository, filePath, startLine+1, rule.Title()),
-				})
-				ruleFindings++
-				if ruleFindings >= maxFindingsPerFileDefault {
-					break
-				}
-			}
-		}
+	lineOffsets := lineStarts(text)
+	for _, m := range find(text, lineOffsets, maxFindingsPerFileDefault) {
+		startLine := lineOf(lineOffsets, m.start)
+		endLine := lineOf(lineOffsets, m.end-1)
+		findings = append(findings, NormalizedFinding{
+			DetectorClass: detectorClassSecret,
+			Severity:      severityHigh,
+			File:          filePath,
+			StartLine:     startLine + 1,
+			EndLine:       endLine + 1,
+			StartColumn:   utf16Length(text[lineOffsets[startLine]:m.start]) + 1,
+			EndColumn:     utf16Length(text[lineOffsets[endLine]:m.end]),
+			CWE:           cweHardcodedCredentials,
+			Message:       messagePrefix + m.rule.Title(),
+			Fingerprint:   fingerprint(repository, filePath, startLine+1, m.rule.Title()),
+		})
 	}
 
 	sort.SliceStable(findings, func(i, j int) bool {

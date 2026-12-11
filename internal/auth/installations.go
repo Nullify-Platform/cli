@@ -9,6 +9,15 @@ import (
 	"strings"
 )
 
+// Errors of the organization picker.
+var (
+	errOrgNotChosen     = errors.New("multiple organizations are available")
+	errInvalidSelection = errors.New("invalid selection")
+)
+
+// maxPromptAttempts is how many answers the organization prompt reads before it stops.
+const maxPromptAttempts = 3
+
 var errNoUsableInstallation = errors.New("none of your organizations is ready for CLI access through the Nullify router - if your instance signs in itself, run 'nullify auth login --host <instance>.nullify.ai'")
 
 // InstallationPicker selects the org a router login starts with: by name or
@@ -66,7 +75,7 @@ func (p InstallationPicker) Pick(orgs []Org) (Org, error) {
 	}
 
 	if !p.Interactive {
-		return Org{}, fmt.Errorf("multiple organizations are available (%s) - pass --org <name>", installationNames(orgs))
+		return Org{}, fmt.Errorf("%w (%s) - pass --org <name> to choose one: %s", errOrgNotChosen, installationNames(orgs), orgFlags(orgs))
 	}
 	return p.prompt(orgs)
 }
@@ -89,23 +98,55 @@ func findInstallation(orgs []Org, name string) (Org, error) {
 	}
 }
 
+// prompt asks the user to choose one of orgs by number or by name. It asks again after an answer that names no
+// organization, up to maxPromptAttempts times.
 func (p InstallationPicker) prompt(orgs []Org) (Org, error) {
-	fmt.Fprintln(p.Out, "Select an organization:")
+	fmt.Fprintln(p.Out, "Your login covers several organizations. Select one:")
 	for i, o := range orgs {
 		fmt.Fprintf(p.Out, "  %d) %s on %s\n", i+1, o, o.DataHost())
 	}
-	fmt.Fprintf(p.Out, "Enter a number [1-%d]: ", len(orgs))
 
-	line, err := bufio.NewReader(p.In).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return Org{}, fmt.Errorf("read selection: %w", err)
-	}
+	in := bufio.NewReader(p.In)
+	for attempt := 1; ; attempt++ {
+		fmt.Fprintf(p.Out, "Enter a number [1-%d] or a name: ", len(orgs))
+		line, err := in.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return Org{}, fmt.Errorf("read selection: %w", err)
+		}
+		answer := strings.TrimSpace(line)
 
-	choice, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || choice < 1 || choice > len(orgs) {
-		return Org{}, fmt.Errorf("invalid selection %q - enter a number from 1 to %d", strings.TrimSpace(line), len(orgs))
+		org, choiceErr := choose(orgs, answer)
+		switch {
+		case choiceErr == nil:
+			return org, nil
+		case errors.Is(err, io.EOF) || attempt == maxPromptAttempts:
+			return Org{}, fmt.Errorf("%w %q - enter a number from 1 to %d, or pass --org <name>: %s", errInvalidSelection, answer, len(orgs), orgFlags(orgs))
+		}
+		fmt.Fprintf(p.Out, "%s\n", choiceErr)
 	}
-	return orgs[choice-1], nil
+}
+
+// choose returns the org that answer names by its number in the list, its name or its id.
+func choose(orgs []Org, answer string) (Org, error) {
+	if n, err := strconv.Atoi(answer); err == nil {
+		if n < 1 || n > len(orgs) {
+			return Org{}, fmt.Errorf("%d is not in the list", n)
+		}
+		return orgs[n-1], nil
+	}
+	if answer == "" {
+		return Org{}, errors.New("enter a number or a name")
+	}
+	return findInstallation(orgs, answer)
+}
+
+// orgFlags lists the --org values that choose each of orgs.
+func orgFlags(orgs []Org) string {
+	flags := make([]string, 0, len(orgs))
+	for _, o := range orgs {
+		flags = append(flags, "--org "+o.Name)
+	}
+	return strings.Join(flags, ", ")
 }
 
 func installationNames(orgs []Org) string {

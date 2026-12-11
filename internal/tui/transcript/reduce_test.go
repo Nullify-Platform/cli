@@ -16,7 +16,7 @@ var (
 )
 
 func sent(declared ...string) Sent {
-	return Sent{RequestID: "r1", Text: "fix main.go", Declared: declared, At: t0}
+	return Sent{RequestID: "r1", Text: "fix main.go", Body: "fix main.go", Declared: declared, At: t0}
 }
 
 func recv(f chat.Frame) Received {
@@ -28,8 +28,9 @@ var (
 	readCall  = chat.LocalToolCallFrame{RequestID: "r1", CallID: "c1", ToolName: "read", Input: json.RawMessage(`{"path":"main.go"}`)}
 	readOK    = chat.LocalToolResult{RequestID: "r1", Outcome: chat.OutcomeOK, Output: "package main"}
 	userPrint = Print{Item: UserItem{Text: "fix main.go"}}
-	done      = Print{Item: DoneItem{Verb: doneVerb("r1"), Elapsed: 12 * time.Second, At: t1}}
+	done      = Print{Item: DoneItem{Verb: DoneVerb, Elapsed: 12 * time.Second, At: t1}}
 	answer    = Print{Item: AnswerItem{Markdown: "Fixed."}}
+	probe     = ProbeHistory{RequestID: "r1", Body: "fix main.go", SentAt: t0}
 
 	notStartedResult = chat.LocalToolResult{RequestID: "r1", Outcome: chat.OutcomeError,
 		Output: "The action did not run on the user's computer: too little time was left before its deadline."}
@@ -141,7 +142,7 @@ func TestReduce(t *testing.T) {
 			name: "interrupt stops the turn and refuses later calls",
 			events: []Event{
 				sent("read"),
-				Interrupt{},
+				Interrupt{At: t0},
 				recv(readCall),
 				recv(chat.ResponseFrame{RequestID: "r1", Status: chat.StatusCancelled}),
 			},
@@ -240,6 +241,20 @@ func TestReduce(t *testing.T) {
 			},
 		},
 		{
+			name: "a repeated action result prints once and a new status prints again",
+			events: []Event{
+				recv(chat.ActionResultFrame{ActionID: "a1", ActionStatus: "failed", Result: "Ticket creation could not be confirmed."}),
+				recv(chat.ActionResultFrame{ActionID: "a1", ActionStatus: "failed", Result: "Ticket creation could not be confirmed."}),
+				recv(chat.ActionResultFrame{ActionID: "a2", ActionStatus: "failed", Result: "Ticket creation could not be confirmed."}),
+				recv(chat.ActionResultFrame{ActionID: "a2", ActionStatus: "executed", Result: "SEC-12"}),
+			},
+			want: []Effect{
+				Print{Item: NoticeItem{Kind: NoticeError, Text: "Failed · the action: Ticket creation could not be confirmed."}},
+				Print{Item: NoticeItem{Kind: NoticeError, Text: "Failed · the action: Ticket creation could not be confirmed."}},
+				Print{Item: NoticeItem{Kind: NoticeSuccess, Text: "Approved · the action: SEC-12"}},
+			},
+		},
+		{
 			name: "cards print after the answer",
 			events: []Event{
 				sent(),
@@ -299,25 +314,41 @@ func TestReduce(t *testing.T) {
 			want:   []Effect{Print{Item: NoticeItem{Kind: NoticeError, Text: "Could not send the result to Nullify"}}},
 		},
 		{
-			name:         "no frame for two minutes connects again",
-			events:       []Event{sent(), Tick{At: t0.Add(119 * time.Second)}, Tick{At: t0.Add(120 * time.Second)}},
-			want:         []Effect{userPrint, Reconnect{}},
-			wantInFlight: true,
+			name:   "no frame for two minutes ends the turn as stalled and connects again",
+			events: []Event{sent(), Tick{At: t0.Add(119 * time.Second)}, Tick{At: t0.Add(120 * time.Second)}},
+			want: []Effect{
+				userPrint,
+				probe,
+				StopLocal{},
+				CancelTurn{RequestID: "r1"},
+				Stalled{RequestID: "r1"},
+				Reconnect{},
+			},
 		},
 		{
-			name: "a stalled turn connects again once and stops when the connection comes back",
+			name: "a stalled turn ends once and the reconnect after it prints nothing",
 			events: []Event{
 				sent(),
 				Tick{At: t0.Add(120 * time.Second)},
 				Tick{At: t0.Add(121 * time.Second)},
 				Dropped{},
 			},
+			want: []Effect{userPrint, StopLocal{}, CancelTurn{RequestID: "r1"}, Stalled{RequestID: "r1"}, Reconnect{}},
+		},
+		{
+			name: "a stalled turn points to its server approval",
+			events: []Event{
+				sent(),
+				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Create ticket"}),
+				Tick{At: t1.Add(120 * time.Second)},
+			},
 			want: []Effect{
 				userPrint,
-				Reconnect{},
 				StopLocal{},
 				CancelTurn{RequestID: "r1"},
-				Print{Item: NoticeItem{Kind: NoticeError, Text: DroppedText}},
+				Stalled{RequestID: "r1"},
+				Reconnect{},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: "1 action waits for your approval. Type /approvals to decide."}},
 			},
 		},
 		{
@@ -327,7 +358,7 @@ func TestReduce(t *testing.T) {
 				recv(chat.TitleFrame{Title: "SQL injection"}),
 				Tick{At: t1.Add(119 * time.Second)},
 			},
-			want:         []Effect{userPrint},
+			want:         []Effect{userPrint, probe},
 			wantInFlight: true,
 		},
 		{
@@ -337,8 +368,115 @@ func TestReduce(t *testing.T) {
 				Tick{At: t0.Add(10 * time.Minute), LocalBusy: true},
 				Tick{At: t0.Add(10*time.Minute + 119*time.Second)},
 			},
+			want:         []Effect{userPrint, probe},
+			wantInFlight: true,
+		},
+		{
+			name:         "an error frame with no request id ends the turn as a server failure",
+			events:       []Event{sent(), recv(chat.ErrorFrame{Status: chat.StatusErrored, Message: "Nullify could not answer this message."})},
+			want:         []Effect{userPrint, StopLocal{}, Print{Item: NoticeItem{Kind: NoticeError, Text: "Nullify could not answer this message."}}},
+			wantInFlight: false,
+		},
+		{
+			name:         "an error frame of another turn is ignored",
+			events:       []Event{sent(), recv(chat.ErrorFrame{RequestID: "r2", Status: chat.StatusErrored, Message: "other"})},
 			want:         []Effect{userPrint},
 			wantInFlight: true,
+		},
+		{
+			name:   "an error frame with no request id and no turn is ignored",
+			events: []Event{recv(chat.ErrorFrame{Status: chat.StatusErrored, Message: "other"})},
+		},
+		{
+			name:         "no frame for 30 seconds reads the history once",
+			events:       []Event{sent(), Tick{At: t0.Add(29 * time.Second)}, Tick{At: t0.Add(30 * time.Second)}, Tick{At: t0.Add(31 * time.Second)}},
+			want:         []Effect{userPrint, probe},
+			wantInFlight: true,
+		},
+		{
+			name: "a frame after the history probe allows another probe",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(30 * time.Second)},
+				Received{Frame: chat.StatusMessageFrame{RequestID: "r1", Status: chat.StatusInProgress, Message: "Searching"}, At: t0.Add(40 * time.Second)},
+				Tick{At: t0.Add(70 * time.Second)},
+			},
+			want:         []Effect{userPrint, probe, probe},
+			wantInFlight: true,
+		},
+		{
+			name: "a reply in the history ends the turn and stops it on Nullify",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(30 * time.Second)},
+				HistoryProbed{RequestID: "r1", Probe: chat.HistoryProbe{Stored: true, Reply: "Nullify could not finish this reply."}, At: t1},
+			},
+			want: []Effect{
+				userPrint,
+				probe,
+				CancelTurn{RequestID: "r1"},
+				StopLocal{},
+				Print{Item: AnswerItem{Markdown: "Nullify could not finish this reply."}},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: FromHistoryText}},
+			},
+		},
+		{
+			name: "a history with the message and no reply keeps waiting",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(30 * time.Second)},
+				HistoryProbed{RequestID: "r1", Probe: chat.HistoryProbe{Stored: true}, At: t1},
+			},
+			want:         []Effect{userPrint, probe, Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.StillWaitingNotice}}},
+			wantInFlight: true,
+		},
+		{
+			name: "a history without the message says that Nullify has not stored it",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(30 * time.Second)},
+				HistoryProbed{RequestID: "r1", At: t1},
+			},
+			want:         []Effect{userPrint, probe, Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.NotStoredNotice}}},
+			wantInFlight: true,
+		},
+		{
+			name: "a history that cannot be read keeps waiting",
+			events: []Event{
+				sent(),
+				Tick{At: t0.Add(30 * time.Second)},
+				HistoryProbed{RequestID: "r1", Err: chat.ErrUnexpectedResponse, At: t1},
+			},
+			want: []Effect{
+				userPrint,
+				probe,
+				Debug{Message: "chat history probe failed", Err: chat.ErrUnexpectedResponse},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: chat.StillWaitingNotice}},
+			},
+			wantInFlight: true,
+		},
+		{
+			name:         "a history probe of an earlier turn is ignored",
+			events:       []Event{sent(), HistoryProbed{RequestID: "r0", Probe: chat.HistoryProbe{Stored: true, Reply: "old"}, At: t1}},
+			want:         []Effect{userPrint},
+			wantInFlight: true,
+		},
+		{
+			name: "a stop that Nullify does not confirm ends the turn after five seconds and later frames are ignored",
+			events: []Event{
+				sent(),
+				Interrupt{At: t0},
+				Tick{At: t0.Add(4 * time.Second)},
+				Tick{At: t0.Add(5 * time.Second)},
+				recv(finished),
+			},
+			want: []Effect{
+				userPrint,
+				StopLocal{},
+				CancelTurn{RequestID: "r1"},
+				StopLocal{},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: InterruptedText + " " + StopUnconfirmedText}},
+			},
 		},
 		{
 			name:   "a turn ends after sixteen minutes",
@@ -395,4 +533,22 @@ func TestReduceDoesNotChangeTheInput(t *testing.T) {
 
 	require.Equal(t, []Effect{RunLocal{Call: readCall}}, effects)
 	require.NotNil(t, after.Turn)
+}
+
+func TestTurnActivity(t *testing.T) {
+	tests := []struct {
+		name string
+		turn Turn
+		want string
+	}{
+		{name: "no frame yet", turn: Turn{}, want: "Waiting for Nullify…"},
+		{name: "a frame came", turn: Turn{Heard: true}, want: "Working…"},
+		{name: "a status from Nullify", turn: Turn{Heard: true, Status: "Searching findings"}, want: "Searching findings"},
+		{name: "stopping", turn: Turn{Heard: true, Cancelling: true, Status: "Stopping…"}, want: "Stopping…"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.turn.Activity())
+		})
+	}
 }

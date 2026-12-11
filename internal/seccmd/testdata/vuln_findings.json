@@ -1,0 +1,24 @@
+{
+ "dependencyFindings": [
+  {
+   "id": "01KNJGND1ZYF3C481AE7EPQ32C",
+   "package": "follow-redirects",
+   "version": "1.14.1",
+   "repository": "data-pipeline-1775516335",
+   "priorityLabel": "IMPORTANT",
+   "priorityOverride": "",
+   "suggestedVersion": "v1.15.6",
+   "isResolved": false
+  },
+  {
+   "id": "01KNK7VP68NKVXBJCB29W52CJD",
+   "package": "follow-redirects",
+   "version": "1.14.1",
+   "repository": "data-pipeline-1775540563",
+   "priorityLabel": "IMPORTANT",
+   "priorityOverride": "",
+   "suggestedVersion": "v1.15.6",
+   "isResolved": false
+  }
+ ]
+}

@@ -35,6 +35,18 @@ func TestChildEnvSecrets(t *testing.T) {
 		{name: "a region", kv: "AWS_REGION=us-east-1", kept: true},
 		{name: "a value with an at sign that is not a URL", kv: "MAILTO=dev@example.com", kept: true},
 		{name: "a name that only contains key", kv: "KEYBOARD=us", kept: true},
+		{name: "a generic key", kv: "STRIPE_KEY=s"},
+		{name: "a password ending in pass", kv: "SMTP_PASS=s"},
+		{name: "a password ending in pwd", kv: "MYSQL_PWD=s"},
+		{name: "an npm auth value", kv: "NPM_CONFIG__AUTH=s"},
+		{name: "a cookie", kv: "APP_COOKIE=s"},
+		{name: "a session", kv: "GRAFANA_SESSION=s"},
+		{name: "a webhook", kv: "SLACK_WEBHOOK=https://hooks.slack.com/services/x"},
+		{name: "a webhook URL", kv: "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/x"},
+		{name: "the working directory", kv: "PWD=/work", kept: true},
+		{name: "the previous working directory", kv: "OLDPWD=/work", kept: true},
+		{name: "the askpass program", kv: "GIT_ASKPASS=/usr/bin/ask", kept: true},
+		{name: "the ssh agent socket", kv: "SSH_AUTH_SOCK=/tmp/agent", kept: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

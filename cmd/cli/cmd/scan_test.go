@@ -51,3 +51,44 @@ func TestListScanRunsRejectsAnUnknownType(t *testing.T) {
 	require.ErrorContains(t, err, `invalid --type "dast"`)
 	require.ErrorContains(t, err, "sca_containers")
 }
+
+func TestScanStatusChecksTheScanID(t *testing.T) {
+	tests := []struct {
+		name         string
+		scanID       string
+		wantErr      error
+		wantExit     int
+		wantRequests []string
+		wantNote     string
+	}{
+		{name: "a word is not a scan ID", scanID: "nope", wantErr: errInvalidScanID, wantExit: ExitUsageError},
+		{name: "a short ID is not a scan ID", scanID: "01J9Z8", wantErr: errInvalidScanID, wantExit: ExitUsageError},
+		{
+			name:         "a scan ID with no provider report says so",
+			scanID:       "01J9Z8X7W6V5T4S3R2Q1P0N9M8",
+			wantExit:     ExitSuccess,
+			wantRequests: []string{"/context/cloud-scan/01J9Z8X7W6V5T4S3R2Q1P0N9M8/status"},
+			wantNote:     "No cloud provider has reported on scan 01J9Z8X7W6V5T4S3R2Q1P0N9M8 yet. A scan ID that does not exist gives the same answer.\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useCIEnv(t)
+			api := serveScannerAPI(t, func(*http.Request) (int, string) {
+				return http.StatusOK, `{"overallStatus":"in_progress","scanId":"x"}`
+			})
+			scanStatusCmd.SetContext(context.Background())
+
+			var err error
+			stderr := captureStderr(t, func() {
+				captureStdout(t, func() { err = scanStatusCmd.RunE(scanStatusCmd, []string{tt.scanID}) })
+			})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantExit, ExitCodeForError(err))
+			require.Equal(t, tt.wantRequests, nilIfEmpty(api.requests()))
+			require.Contains(t, stderr, tt.wantNote)
+		})
+	}
+}

@@ -68,7 +68,13 @@ type choicePanel struct {
 	action   *chat.PendingActionFrame
 }
 
-func newTrustPanel(root string) *choicePanel {
+// newTrustPanel returns the folder trust question. In a git repository, "Yes" is selected, so enter trusts the
+// folder; elsewhere "No" is selected. Typing while the panel is open still selects "No", see panelKey.
+func newTrustPanel(root string, repository bool) *choicePanel {
+	selected := 1
+	if repository {
+		selected = 0
+	}
 	return &choicePanel{
 		title: "Do you trust the files in this folder?",
 		body: []string{
@@ -78,7 +84,7 @@ func newTrustPanel(root string) *choicePanel {
 				"commands, including git, which follows this repository's git settings. Trust only folders you know.",
 		},
 		options:  []string{"Yes, I trust this folder", "No, chat without local tools"},
-		selected: 1,
+		selected: selected,
 		safe:     1,
 	}
 }
@@ -147,11 +153,16 @@ type localApproval struct {
 	amending bool
 	amend    string
 	head     panelHead
+	// reviewing is set while the editor shows the change; cancelReview closes the editor diff.
+	reviewing    bool
+	cancelReview context.CancelFunc
 }
 
 type approvalOption struct {
 	label  string
 	answer localtools.Answer
+	// review shows the change in the editor instead of answering.
+	review bool
 }
 
 // The first two options of every local approval panel.
@@ -164,7 +175,7 @@ const (
 // are always 1 and 2, then the options that allow more than this call. "No" is selected, so enter does not approve,
 // and the arrow keys move only between "Yes" and "No", so an arrow never selects an option that saves a rule or
 // changes the mode.
-func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *localApproval {
+func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer, ide IDEBridge) *localApproval {
 	options := []approvalOption{
 		{label: "Yes", answer: localtools.Answer{Allow: true}},
 		{label: "No", answer: localtools.Answer{Allow: false}},
@@ -177,10 +188,24 @@ func newLocalApproval(prompt localtools.Prompt, reply chan localtools.Answer) *l
 		}
 		options = append(options, approvalOption{label: label, answer: localtools.Answer{Allow: true, Suggestion: &suggestion}})
 	}
+	if c := prompt.Change; c != nil && ide != nil && ide.Connected() && ide.CanOpenDiff(max(len(c.Proposed), len(derefOr(c.Original)))) {
+		options = append(options, approvalOption{label: "Review in editor", review: true})
+	}
 	return &localApproval{prompt: prompt, reply: reply, options: options, selected: localNo}
 }
 
+// derefOr returns *s, or "" for nil.
+func derefOr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func (p *localApproval) answer(a localtools.Answer) {
+	if p.cancelReview != nil {
+		p.cancelReview()
+	}
 	select {
 	case p.reply <- a:
 	default:
@@ -242,16 +267,25 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 	if !quiet {
 		return m, nil
 	}
+	choice := -1
 	switch key {
 	case "enter":
-		p.answer(p.options[p.selected].answer)
-		m.localPanel = nil
+		choice = p.selected
 	default:
 		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= len(p.options) {
-			p.answer(p.options[n-1].answer)
-			m.localPanel = nil
+			choice = n - 1
 		}
 	}
+	switch {
+	case choice < 0:
+		return m, nil
+	case p.options[choice].review && !p.reviewing:
+		return m.reviewInEditor()
+	case p.options[choice].review:
+		return m, nil
+	}
+	p.answer(p.options[choice].answer)
+	m.localPanel = nil
 	return m, nil
 }
 

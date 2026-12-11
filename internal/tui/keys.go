@@ -32,6 +32,10 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case m.trust != nil || m.localPanel != nil || m.serverPanel != nil:
 		return m.panelKey(k, quiet)
+	case m.info != nil:
+		return m.infoKey(k, quiet)
+	case m.search != nil:
+		return m.searchKey(k)
 	case m.overlay == overlayPicker:
 		return m.pickerKey(key)
 	case m.overlay == overlayHelp:
@@ -41,6 +45,8 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "esc":
 		return m.esc()
+	case "alt+esc":
+		return m.doubleEsc()
 	case "enter":
 		return m.enter()
 	case "tab":
@@ -63,7 +69,21 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+l":
 		return m, tea.ClearScreen
 	case "ctrl+r":
-		return m.reconnect()
+		return m.startSearch(), nil
+	case "ctrl+g":
+		return m.editPrompt()
+	case "ctrl+t":
+		return m.toggleChecklist(), nil
+	case "ctrl+b":
+		if next, ok := m.background(); ok {
+			return next, nil
+		}
+	case "ctrl+y":
+		next := m.yank()
+		return next, next.refreshCompletions()
+	case "ctrl+_":
+		next := m.undoEdit()
+		return next, next.refreshCompletions()
 	case "?":
 		if m.input.Value() == "" && m.overlay == overlayShortcuts {
 			m.overlay = overlayNone
@@ -74,6 +94,9 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "up", "down":
+		if key == "up" && m.input.Value() == "" && len(m.queue) > 0 {
+			return m.editQueued(), nil
+		}
 		if m.input.LineCount() <= 1 && len(m.history) > 0 {
 			return m.browseHistory(key), nil
 		}
@@ -82,8 +105,10 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == overlayShortcuts {
 		m.overlay = overlayNone
 	}
+	before := m.snapshot()
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
+	m.edited(before, k)
 	return m, tea.Batch(cmd, m.refreshCompletions())
 }
 
@@ -163,7 +188,7 @@ func (m *model) selectSafe() {
 }
 
 func (m model) ctrlC() (tea.Model, tea.Cmd) {
-	if m.input.Value() != "" && m.trust == nil && m.localPanel == nil && m.serverPanel == nil {
+	if m.input.Value() != "" && m.trust == nil && m.localPanel == nil && m.serverPanel == nil && m.info == nil && m.search == nil {
 		m.input.Reset()
 		m.completions = nil
 		return m, nil
@@ -191,11 +216,18 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		return m, nil
 	case m.serverPanel != nil:
 		return m.serverPanelKey("3", true)
+	case m.info != nil:
+		return m.closeInfo(), nil
+	case m.search != nil:
+		m.input.SetValue(m.search.original)
+		m.search = nil
+		return m, nil
 	case m.overlay != overlayNone || len(m.completions) > 0:
 		m.overlay, m.completions = overlayNone, nil
 		return m, nil
 	case m.state.Turn != nil:
-		return m.reduce(transcript.Interrupt{})
+		next, cmd := m.reduce(transcript.Interrupt{At: m.now()})
+		return next.(model).restoreQueue(), cmd
 	case m.userRun != nil:
 		m.userRun.cancel()
 		return m, nil
@@ -203,19 +235,54 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// esc stops what runs or closes what is open. A second esc soon after clears the input, also while a reply runs. On an
+// empty input with nothing running, a second esc opens /rewind.
 func (m model) esc() (tea.Model, tea.Cmd) {
+	double := !m.lastEsc.IsZero() && m.now().Sub(m.lastEsc) < doubleEscWindow
+	if double && (m.input.Value() != "" || m.idle()) {
+		m.lastEsc = time.Time{}
+		return m.clearOrRewind()
+	}
+	m.lastEsc = m.now()
 	if m.overlay != overlayNone || len(m.completions) > 0 || m.state.Turn != nil || m.userRun != nil {
 		return m.escape()
 	}
-	if m.input.Value() != "" && !m.lastEsc.IsZero() && m.now().Sub(m.lastEsc) < doubleEscWindow {
-		m.input.Reset()
-		m.lastEsc = time.Time{}
-		return m, nil
-	}
-	m.lastEsc = m.now()
 	if m.input.Value() != "" {
 		m.setHint("Press esc again to clear the input.")
 	}
+	return m, nil
+}
+
+// doubleEsc handles two presses of esc that the terminal sent together, which arrive as alt+esc: the first stops what
+// runs or closes what is open, and the second clears the input or opens /rewind.
+func (m model) doubleEsc() (tea.Model, tea.Cmd) {
+	m.lastEsc = time.Time{}
+	if m.input.Value() == "" && !m.idle() {
+		return m.escape()
+	}
+	var cmd tea.Cmd
+	if !m.idle() {
+		next, stop := m.escape()
+		m, cmd = next.(model), stop
+	}
+	next, clear := m.clearOrRewind()
+	return next, tea.Batch(cmd, clear)
+}
+
+// idle reports whether nothing runs and nothing is open over the input.
+func (m model) idle() bool {
+	return m.overlay == overlayNone && len(m.completions) == 0 && m.state.Turn == nil && m.userRun == nil
+}
+
+// clearOrRewind clears the input, or opens /rewind when the input is empty.
+func (m model) clearOrRewind() (tea.Model, tea.Cmd) {
+	if m.input.Value() == "" {
+		return runRewind(m, "")
+	}
+	m.pushUndo(m.snapshot())
+	m.input.Reset()
+	m.completions = nil
+	m.hint = ""
 	return m, nil
 }
 
@@ -225,7 +292,8 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 		m.input.SetValue(strings.TrimSuffix(value, `\`) + "\n")
 		return m, nil
 	}
-	if len(m.completions) > 0 && strings.HasPrefix(value, "/") && !strings.Contains(value, " ") {
+	// A partial command name runs the first completion, but a name that already names a command runs that command.
+	if len(m.completions) > 0 && strings.HasPrefix(value, "/") && !strings.Contains(value, " ") && !m.isCommand(value) {
 		value = m.completions[0]
 	}
 
@@ -241,7 +309,7 @@ func (m model) cycleMode() (tea.Model, tea.Cmd) {
 		m.setHint("Modes need local tools, which are off: " + m.offText())
 		return m, nil
 	}
-	m.opts.Local.Engine.SetMode(m.opts.Local.Engine.Mode().Next())
+	m.opts.Local.Engine.SetMode(m.opts.Local.Engine.NextMode())
 	return m, nil
 }
 
@@ -277,8 +345,8 @@ func (m *model) refreshCompletions() tea.Cmd {
 	value := m.input.Value()
 	m.completions = nil
 
-	if strings.HasPrefix(value, "/") && !strings.Contains(value, " ") {
-		for _, c := range commandTable {
+	if strings.HasPrefix(value, "/") && !strings.Contains(value, " ") && !strings.Contains(value, "\n") {
+		for _, c := range m.cmds {
 			if strings.HasPrefix("/"+c.name, value) {
 				m.completions = append(m.completions, "/"+c.name)
 			}
@@ -292,7 +360,7 @@ func (m *model) refreshCompletions() tea.Cmd {
 	}
 	if m.files == nil {
 		m.files = []string{}
-		return loadFiles(m.opts.Cwd)
+		return loadFiles(m.roots, m.opts.Cwd)
 	}
 	query := strings.ToLower(strings.TrimPrefix(word, "@"))
 	for _, f := range m.files {
@@ -329,31 +397,33 @@ func lastWord(s string) string {
 	return fields[len(fields)-1]
 }
 
-// loadFiles lists the files under dir for @ completion with a plain walk, so no git command runs before the user
-// trusts the folder. It skips .git and node_modules and stops after 10,000 files.
-func loadFiles(dir string) tea.Cmd {
+// loadFiles lists the files under roots for @ completion with a plain walk, so no git command runs before the user
+// trusts the folder. Paths are relative to cwd. It skips .git and node_modules and stops after 10,000 files.
+func loadFiles(roots []string, cwd string) tea.Cmd {
 	return func() tea.Msg {
 		var files []string
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
+		for _, root := range roots {
+			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+					return filepath.SkipDir
+				}
+				if d.IsDir() {
+					return nil
+				}
+				rel, err := filepath.Rel(cwd, path)
+				if err != nil {
+					return nil
+				}
+				files = append(files, filepath.ToSlash(rel))
+				if len(files) >= maxWalkFiles {
+					return fs.SkipAll
+				}
 				return nil
-			}
-			if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			if d.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(dir, path)
-			if err != nil {
-				return nil
-			}
-			files = append(files, filepath.ToSlash(rel))
-			if len(files) >= maxWalkFiles {
-				return fs.SkipAll
-			}
-			return nil
-		})
+			})
+		}
 		sort.Strings(files)
 		return filesMsg{files: files}
 	}

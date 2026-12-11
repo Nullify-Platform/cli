@@ -106,7 +106,7 @@ func TestStartCloudScanSendsItsScope(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ft := &fakeTransport{}
 			s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
-			registerScanTools(s, testClient(ft))
+			registerScanWriteTools(s, testClient(ft))
 
 			result := callFindingTool(t, s, "nullify_start_cloud_scan", tt.args)
 

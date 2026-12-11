@@ -1,0 +1,58 @@
+{
+ "entries": [
+  {
+   "entryId": "cc54269a-8d7c-4e2c-b8d7-115497d706b0",
+   "at": "2026-12-10T14:09:38.22609Z",
+   "runId": "cecd74ea-c25b-5342-9eb8-42208f3fe68e",
+   "agent": "MANAGEMENT_CHAT",
+   "class": "MANAGEMENT",
+   "branchType": "OTHER",
+   "usd": 0.0412,
+   "status": "CANCELLED",
+   "trigger": "ON_DEMAND",
+   "budgetKeys": [
+    "agent:MANAGEMENT_CHAT",
+    "branch:MANAGEMENT.OTHER",
+    "class:MANAGEMENT",
+    "global"
+   ],
+   "notes": "work did not complete"
+  },
+  {
+   "entryId": "5bc3d19c-79f8-470f-9336-1c16536f2246",
+   "at": "2026-12-10T14:09:16.3485Z",
+   "runId": "ad17296d-8fc0-535a-8e5c-44a0f41c721e",
+   "agent": "MANAGEMENT_CHAT",
+   "class": "MANAGEMENT",
+   "branchType": "OTHER",
+   "usd": 0.0103,
+   "status": "CANCELLED",
+   "trigger": "ON_DEMAND",
+   "budgetKeys": [
+    "agent:MANAGEMENT_CHAT",
+    "branch:MANAGEMENT.OTHER",
+    "class:MANAGEMENT",
+    "global"
+   ],
+   "notes": "work did not complete"
+  },
+  {
+   "entryId": "03820dda-cc91-4e36-8b8e-997fca1a6c3c",
+   "at": "2026-12-10T14:02:32.301927Z",
+   "runId": "c7f609e8-73dd-5c88-97f3-11b7be040d8c",
+   "agent": "MANAGEMENT_CHAT",
+   "class": "MANAGEMENT",
+   "branchType": "OTHER",
+   "usd": 0,
+   "status": "CANCELLED",
+   "trigger": "ON_DEMAND",
+   "budgetKeys": [
+    "agent:MANAGEMENT_CHAT",
+    "branch:MANAGEMENT.OTHER",
+    "class:MANAGEMENT",
+    "global"
+   ],
+   "notes": "work did not complete"
+  }
+ ]
+}

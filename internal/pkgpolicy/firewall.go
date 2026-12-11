@@ -1,0 +1,107 @@
+package pkgpolicy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/apierror"
+)
+
+// OpenRequest is the user's own open exception request for a package version.
+type OpenRequest struct {
+	RequestID string `json:"requestId"`
+	State     string `json:"state"`
+	URL       string `json:"url"`
+}
+
+// Explainer reads the organisation's policy decision for one package version. It returns ErrNoPolicy when the
+// organisation has no package firewall. Other errors wrap ErrFirewall, and a missing route also wraps ErrNoFirewall.
+type Explainer interface {
+	Explain(ctx context.Context, e Ecosystem, name, version string) (Decision, error)
+}
+
+// Decision is the policy decision for one package version.
+type Decision struct {
+	Ecosystem      string       `json:"ecosystem"`
+	Name           string       `json:"name"`
+	PackageVersion string       `json:"packageVersion"`
+	Action         string       `json:"action"`
+	Rule           string       `json:"rule"`
+	Reason         string       `json:"reason"`
+	RetryAfter     *time.Time   `json:"retryAfter"`
+	Requestable    bool         `json:"requestable"`
+	OpenRequest    *OpenRequest `json:"openRequest"`
+}
+
+// APIExplainer reads the policy decision for one package version from GET /pkgfirewall/exception-requests/explain.
+// Every member of the organisation can read this route (permission finding:read). The admin route GET
+// /pkgfirewall/explain needs config:read, so the CLI does not use it.
+type APIExplainer struct {
+	// Client returns the API client of the organisation. Its HTTP client adds the bearer token.
+	Client func(ctx context.Context) (*api.Client, error)
+}
+
+// Explain implements Explainer.
+func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version string) (Decision, error) {
+	if a.Client == nil {
+		return Decision{}, fmt.Errorf("%w: sign in to Nullify to check packages", ErrFirewall)
+	}
+	c, err := a.Client(ctx)
+	if err != nil {
+		return Decision{}, fmt.Errorf("%w: %w", ErrFirewall, err)
+	}
+	ecosystem := string(e)
+	out, err := c.ListPkgfirewallExceptionRequestsExplain(ctx, api.ListPkgfirewallExceptionRequestsExplainInput{
+		Ecosystem: &ecosystem, Name: &name, Version: &version,
+	})
+
+	const disabledMessage = "pkgfirewall: package firewall is not enabled for this tenant"
+	var apiErr *apierror.APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.IsRouteMissing():
+		return Decision{}, fmt.Errorf("%w: %w", ErrFirewall, ErrNoFirewall)
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound &&
+		(apiErr.Message == disabledMessage || apiErr.Message == "not found: "+disabledMessage):
+		return Decision{}, ErrNoPolicy
+	case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
+		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP %d); check that you are signed in to the right organisation",
+			ErrFirewall, ErrAccessRefused, apiErr.StatusCode)
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
+		return Decision{}, fmt.Errorf("%w: Nullify did not accept the package: %s", ErrFirewall, apiErr.Message)
+	case errors.As(err, &apiErr):
+		return Decision{}, fmt.Errorf("%w: Nullify answered HTTP %d", ErrFirewall, apiErr.StatusCode)
+	case err != nil:
+		return Decision{}, fmt.Errorf("%w: Nullify is unreachable: %w", ErrFirewall, err)
+	}
+	return decisionOf(out)
+}
+
+// decisionOf converts the answer of the policy route.
+func decisionOf(out *models.EndpointsExplainPkgFirewallRequestOutput) (Decision, error) {
+	d := Decision{Ecosystem: out.Ecosystem, Name: out.Name, PackageVersion: out.PackageVersion, Action: out.Action}
+	if out.Rule != nil {
+		d.Rule = *out.Rule
+	}
+	if out.Reason != nil {
+		d.Reason = *out.Reason
+	}
+	if out.Requestable != nil {
+		d.Requestable = *out.Requestable
+	}
+	if out.RetryAfter != nil && *out.RetryAfter != "" {
+		at, err := time.Parse(time.RFC3339, *out.RetryAfter)
+		if err != nil {
+			return Decision{}, fmt.Errorf("%w: the retry time %q is not valid: %w", ErrFirewall, *out.RetryAfter, err)
+		}
+		d.RetryAfter = &at
+	}
+	if r := out.OpenRequest; r != nil {
+		d.OpenRequest = &OpenRequest{RequestID: r.RequestID, State: r.State, URL: r.URL}
+	}
+	return d, nil
+}

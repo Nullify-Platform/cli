@@ -59,6 +59,12 @@ type engineImpl struct {
 	edits uint64
 
 	git *gitCheck
+
+	// extra holds the guards of the folders that AddDir added. The file tools treat them as the project folder.
+	extra []guards
+
+	// notices are messages for the user from the load of the settings.
+	notices []string
 }
 
 // ruleKey names one rule of one source.
@@ -68,7 +74,7 @@ type ruleKey struct {
 }
 
 // sourceOrder is the order in which rules are listed and checked.
-var sourceOrder = []Source{SourceUser, SourceProject, SourceLocal, SourceSession}
+var sourceOrder = []Source{SourceManaged, SourceUser, SourceProject, SourceLocal, SourceSession}
 
 func load(ctx context.Context, opts Options) (*Engine, error) {
 	if err := ctx.Err(); err != nil {
@@ -85,6 +91,7 @@ func load(ctx context.Context, opts Options) (*Engine, error) {
 		opts: opts,
 		fold: fold,
 		anchors: map[Source]pathAnchors{
+			SourceManaged: {base: opts.Root, cwd: opts.Cwd, home: opts.Home},
 			SourceUser:    {base: opts.Home, cwd: opts.Cwd, home: opts.Home},
 			SourceProject: {base: opts.Root, cwd: opts.Cwd, home: opts.Home},
 			SourceLocal:   {base: opts.Root, cwd: opts.Cwd, home: opts.Home},
@@ -109,23 +116,103 @@ func load(ctx context.Context, opts Options) (*Engine, error) {
 		if err != nil {
 			return nil, err
 		}
+		if opts.Managed.RulesOnly {
+			rs = managedOnly(rs)
+		}
 		e.sets[src] = rs
 	}
 
-	m := ModeDefault
-	switch {
-	case opts.Mode != "":
-		m = opts.Mode
-	case e.sets[SourceLocal].defaultMode != "":
-		m = e.sets[SourceLocal].defaultMode
-	case e.sets[SourceUser].defaultMode != "":
-		m = e.sets[SourceUser].defaultMode
+	managed, err := compileManaged(opts.Managed, e.anchors[SourceManaged], fold)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := ParseMode(string(m)); err != nil {
-		return nil, fmt.Errorf("mode %q: %w", m, err)
+	e.sets[SourceManaged] = managed
+
+	m, err := e.startMode()
+	if err != nil {
+		return nil, err
 	}
 	e.current.Store(&m)
 	return &Engine{impl: e}, nil
+}
+
+// startMode returns the mode at start: the --permission-mode flag, else the managed default mode, else the default
+// mode of the local or user settings. A settings file that asks for a mode that the organisation turned off, or that
+// differs from the managed default mode, adds a notice.
+func (e *engineImpl) startMode() (Mode, error) {
+	managed := e.opts.Managed
+	m := ModeDefault
+	switch {
+	case e.opts.Mode != "":
+		m = e.opts.Mode
+	case managed.DefaultMode != "":
+		m = managed.DefaultMode
+	}
+	for _, src := range []Source{SourceLocal, SourceUser} {
+		mode := e.sets[src].defaultMode
+		switch {
+		case mode == "":
+			continue
+		case managed.DefaultMode != "" && mode != managed.DefaultMode:
+			e.notices = append(e.notices, e.locked("permissions.defaultMode").Error())
+		case managed.NoBypass && mode == ModeAcceptEdits:
+			e.notices = append(e.notices, e.locked("permissions.disableBypassPermissionsMode").Error()+
+				" The chat starts in default mode.")
+		case e.opts.Mode == "" && managed.DefaultMode == "":
+			m = mode
+		}
+		break
+	}
+
+	if _, err := ParseMode(string(m)); err != nil {
+		return "", fmt.Errorf("mode %q: %w", m, err)
+	}
+	if managed.NoBypass && m == ModeAcceptEdits {
+		return "", e.locked("permissions.disableBypassPermissionsMode")
+	}
+	if managed.DefaultMode != "" && m != managed.DefaultMode {
+		return "", e.locked("permissions.defaultMode")
+	}
+	return m, nil
+}
+
+// locked returns the error for a change to a managed key.
+func (e *engineImpl) locked(key string) error {
+	if e.opts.Managed.Locked != nil {
+		return e.opts.Managed.Locked(key)
+	}
+	return fmt.Errorf("%w: %s", ErrManaged, key)
+}
+
+// compileManaged compiles the managed rules. Their paths are anchored at the project root, as project rules are.
+func compileManaged(m Managed, anchors pathAnchors, fold bool) (ruleSet, error) {
+	if m.DefaultMode != "" {
+		if _, err := ParseMode(string(m.DefaultMode)); err != nil {
+			return ruleSet{}, fmt.Errorf("%w: %s: defaultMode %q: %w", ErrInvalidSettings, m.File, m.DefaultMode, err)
+		}
+	}
+	s := settingsFile{Permissions: &permissionsConfig{Allow: m.Allow, Ask: m.Ask, Deny: m.Deny}}
+	rs, err := compileSettings(SourceManaged, m.File, s, anchors, fold)
+	if err != nil {
+		return ruleSet{}, err
+	}
+	rs.defaultMode = m.DefaultMode
+	return rs, nil
+}
+
+// managedOnly moves every rule of rs to the ignored list, because the organisation allows only managed rules.
+func managedOnly(rs ruleSet) ruleSet {
+	lists := []struct {
+		rules    []compiledRule
+		behavior Behavior
+	}{{rs.deny, Deny}, {rs.ask, Ask}, {rs.allow, Allow}}
+	for _, l := range lists {
+		for _, c := range l.rules {
+			rs.ignored = append(rs.ignored, ignoredRule{rule: c.rule, behavior: l.behavior})
+		}
+	}
+	rs.allow, rs.ask, rs.deny = nil, nil, nil
+	return rs
 }
 
 func (e *engineImpl) mode() Mode {
@@ -136,7 +223,35 @@ func (e *engineImpl) setMode(m Mode) {
 	if _, err := ParseMode(string(m)); err != nil {
 		return
 	}
+	if e.opts.Managed.NoBypass && m == ModeAcceptEdits {
+		return
+	}
 	e.current.Store(&m)
+}
+
+func (e *engineImpl) nextMode() Mode {
+	m := e.mode().Next()
+	if e.opts.Managed.NoBypass && m == ModeAcceptEdits {
+		m = m.Next()
+	}
+	return m
+}
+
+// allowedSuggestions removes the suggestions that the managed settings do not allow: every rule when only managed
+// rules apply, so "always allow" approves once, and a switch to acceptEdits when it is turned off.
+func (e *engineImpl) allowedSuggestions(d Decision) Decision {
+	if !e.opts.Managed.RulesOnly && !e.opts.Managed.NoBypass {
+		return d
+	}
+	var kept []Suggestion
+	for _, s := range d.Suggestions {
+		if (e.opts.Managed.RulesOnly && len(s.Rules) > 0) || (e.opts.Managed.NoBypass && s.Mode == ModeAcceptEdits) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	d.Suggestions = kept
+	return d
 }
 
 func (e *engineImpl) beginTurn() {
@@ -153,6 +268,7 @@ func (e *engineImpl) decide(ctx context.Context, callID string, req Request) (De
 
 	e.mu.Lock()
 	d, autoEdit, links := e.evaluate(req)
+	d = e.allowedSuggestions(d)
 	if d.Behavior == Allow && autoEdit {
 		e.editAutoApproved = true
 		e.lifted = nil
@@ -185,6 +301,7 @@ func (e *engineImpl) approve(callID string, req Request, d Decision, s *Suggesti
 	}
 	e.mu.Lock()
 	fresh, _, _ := e.evaluate(req)
+	fresh = e.allowedSuggestions(fresh)
 	edits := e.edits
 	e.mu.Unlock()
 	if fresh.Behavior == Deny {
@@ -239,6 +356,9 @@ func (e *engineImpl) addRule(scope Scope, b Behavior, r Rule) error {
 	}
 	if err := validateRule(r); err != nil {
 		return err
+	}
+	if e.opts.Managed.RulesOnly {
+		return e.locked("allowManagedPermissionRulesOnly")
 	}
 	switch scope {
 	case ScopeSession:
@@ -299,9 +419,12 @@ func (e *engineImpl) rules() []RuleEntry {
 		for _, c := range rs.allow {
 			out = append(out, RuleEntry{Rule: c.rule, Behavior: Allow, Source: src})
 		}
+		note := "project allow rules are ignored; add the rule to your own settings to use it"
+		if e.opts.Managed.RulesOnly {
+			note = "ignored, because your organisation allows only its managed rules"
+		}
 		for _, r := range rs.ignored {
-			out = append(out, RuleEntry{Rule: r, Behavior: Allow, Source: src, Ignored: true,
-				Note: "project allow rules are ignored; add the rule to your own settings to use it"})
+			out = append(out, RuleEntry{Rule: r.rule, Behavior: r.behavior, Source: src, Ignored: true, Note: note})
 		}
 	}
 	return out
@@ -375,7 +498,7 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		if e.guards.hardDenied(p, true) {
 			return Decision{Behavior: Deny, Reason: reasonSystem, Source: SourceNullify}, false
 		}
-		if write && e.guards.isSettingsFile(p) {
+		if write && e.isSettingsFile(p) {
 			return Decision{Behavior: Deny, Reason: reasonSettingsFile, Source: SourceNullify}, false
 		}
 	}
@@ -393,9 +516,9 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		return d, false
 	}
 
-	inside := e.guards.insideRoot(requested) && e.guards.insideRoot(resolved)
+	inside := e.inside(requested) && e.inside(resolved)
 	if write {
-		if e.guards.isProtected(requested) || e.guards.isProtected(resolved) {
+		if e.isProtected(requested) || e.isProtected(resolved) {
 			return Decision{Behavior: Ask, Reason: reasonProtected, Source: SourceNullify}, false
 		}
 		if d, ok := e.matchPathRules(both, []ToolKind{ToolEdit}, Allow, true); ok {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +18,33 @@ import (
 type preparedCall struct {
 	preview Preview
 	run     func(ctx context.Context, progress func(string)) Result
+	// change is the file content before and after a write or edit; nil for other calls.
+	change *fileChange
+}
+
+// fileChange is the content of a file before and after a change. before is nil for a new file. mode and base are
+// the permission bits and the hash of the file that the change replaces, and bom is set when the file starts with a
+// UTF-8 byte order mark; before and after have no mark.
+type fileChange struct {
+	path   string
+	before []byte
+	after  []byte
+	mode   *fs.FileMode
+	base   *[32]byte
+	bom    bool
+}
+
+// prompt returns the approval prompt of a prepared call.
+func (p preparedCall) prompt(d permissions.Decision) Prompt {
+	prompt := Prompt{Preview: p.preview, Decision: d}
+	if p.change != nil {
+		prompt.Change = &Change{Path: p.change.path, Proposed: string(p.change.after)}
+		if p.change.before != nil {
+			original := string(p.change.before)
+			prompt.Change.Original = &original
+		}
+	}
+	return prompt
 }
 
 // tool validates one kind of call. request resolves the paths without reading any file, so the engine can deny a
@@ -30,9 +58,11 @@ type executorImpl struct {
 	engine *permissions.Engine
 	env    Env
 
-	mu     sync.Mutex // calls run one at a time
-	ledger ledger
-	turn   string
+	mu      sync.Mutex // calls run one at a time
+	ledger  ledger
+	turn    string
+	guards  Guards
+	notices []string // notices of the current call
 }
 
 func newExecutor(engine *permissions.Engine, env Env) *Executor {
@@ -52,6 +82,9 @@ func (x *executorImpl) beginTurn(requestID string) {
 
 // newTool returns a fresh validator for a declared tool name.
 func (x *executorImpl) newTool(name string) (tool, bool) {
+	if x.env.ReadOnly && !ReadOnlyTool(name) {
+		return nil, false
+	}
 	switch name {
 	case toolRead:
 		return &readTool{}, true
@@ -75,12 +108,21 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	x.mu.Lock()
 	defer x.mu.Unlock()
 
+	x.notices = nil
+	r := x.handleCall(ctx, call, asker, progress)
+	r.Notices = append(r.Notices, x.notices...)
+	return r
+}
+
+func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, progress func(string)) Result {
 	// Checks before the call is looked at.
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}
-	if err := x.checkTrust(); err != nil {
-		return deniedResult("This folder is not trusted, so local tools cannot run here.", "Not trusted")
+	if !x.env.ReadOnly {
+		if err := x.checkTrust(); err != nil {
+			return deniedResult("This folder is not trusted, so local tools cannot run here.", "Not trusted")
+		}
 	}
 	if call.ID == "" || len(call.ID) > maxCallIDLen {
 		return errorResult(fmt.Errorf("%w: the call ID must have 1 to %d characters", ErrInvalidInput, maxCallIDLen))
@@ -113,10 +155,14 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 		}
 		p = x.unprepared(call.Name, req, err)
 	}
+	if r, stop := x.guard(ctx, call, req, &d, p); stop {
+		return r
+	}
 
+	var edited *string
 	if d.Behavior == permissions.Ask {
 		var r Result
-		grant, r, ok = x.askUser(ctx, call, req, d, p, asker)
+		grant, edited, r, ok = x.askUser(ctx, call, req, d, p, asker)
 		if !ok {
 			return r
 		}
@@ -124,13 +170,25 @@ func (x *executorImpl) handle(ctx context.Context, call Call, asker Asker, progr
 	if grant == nil || grant.CallID() != call.ID {
 		return errorResult(errors.New("internal error: the call has no matching approval"))
 	}
+	if edited != nil && p.change != nil {
+		if r, stop := x.guardEditorChange(ctx, call, req, p, *edited, asker); stop {
+			return r
+		}
+	}
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}
-	r := p.run(ctx, progress)
-	r.Output = boundOutput(r.Output)
+	var r Result
+	if edited != nil && p.change != nil {
+		r = x.commitEdited(*p.change, *edited)
+	} else {
+		r = p.run(ctx, progress)
+	}
 	r.Ran = !r.notStarted
 	r.notStarted = false
+	if r.Ran {
+		x.postToolUse(ctx, call, &r)
+	}
 	return r
 }
 
@@ -163,11 +221,12 @@ func (x *executorImpl) unprepared(name string, req permissions.Request, err erro
 	}
 }
 
-// askUser shows the approval panel. The panel closes approvalMargin before the server stops waiting.
+// askUser shows the approval panel. The panel closes approvalMargin before the server stops waiting. edited is the
+// content of a write or edit that the user accepted in the editor, or nil.
 func (x *executorImpl) askUser(ctx context.Context, call Call, req permissions.Request, d permissions.Decision,
-	p preparedCall, asker Asker) (*permissions.Grant, Result, bool) {
+	p preparedCall, asker Asker) (grant *permissions.Grant, edited *string, r Result, ok bool) {
 	if asker == nil {
-		return nil, deniedResult("This action needs the user's approval, and approval is not possible here.",
+		return nil, nil, deniedResult("This action needs the user's approval, and approval is not possible here.",
 			"Needs approval"), false
 	}
 	askCtx := ctx
@@ -176,26 +235,26 @@ func (x *executorImpl) askUser(ctx context.Context, call Call, req permissions.R
 		askCtx, cancel = context.WithDeadline(ctx, deadline.Add(-approvalMargin))
 		defer cancel()
 	}
-	ans, err := asker.Ask(askCtx, Prompt{Preview: p.preview, Decision: d})
+	ans, err := asker.Ask(askCtx, p.prompt(d))
 	switch {
 	case ctx.Err() != nil:
-		return nil, deniedResult("Interrupted by the user.", "Interrupted"), false
+		return nil, nil, deniedResult("Interrupted by the user.", "Interrupted"), false
 	case askCtx.Err() != nil:
-		return nil, deniedResult("The approval timed out.", "Approval timed out"), false
+		return nil, nil, deniedResult("The approval timed out.", "Approval timed out"), false
 	case err != nil:
-		return nil, deniedResult("The approval could not be shown: "+err.Error(), "Approval failed"), false
+		return nil, nil, deniedResult("The approval could not be shown: "+err.Error(), "Approval failed"), false
 	case !ans.Allow:
 		out := "The user declined this action."
 		if fb := strings.TrimSpace(ans.Feedback); fb != "" {
 			out += "\nUser's instructions: " + fb
 		}
-		return nil, deniedResult(out, "Declined"), false
+		return nil, nil, deniedResult(out, "Declined"), false
 	}
-	grant, err := x.engine.Approve(call.ID, req, d, ans.Suggestion)
+	grant, err = x.engine.Approve(call.ID, req, d, ans.Suggestion)
 	if err != nil {
-		return nil, deniedResult("Permission denied: "+err.Error(), "Denied"), false
+		return nil, nil, deniedResult("Permission denied: "+err.Error(), "Denied"), false
 	}
-	return grant, Result{}, true
+	return grant, ans.Content, Result{}, true
 }
 
 func denialText(d permissions.Decision) string {

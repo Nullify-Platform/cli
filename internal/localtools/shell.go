@@ -70,6 +70,9 @@ func (x *executorImpl) runUserCommand(ctx context.Context, command string) Resul
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}
+	if x.env.ReadOnly {
+		return deniedResult("Commands do not run in a read-only session.", "Read-only")
+	}
 	if err := x.checkTrust(); err != nil {
 		return deniedResult("This folder is not trusted, so commands cannot run here.", "Not trusted")
 	}
@@ -80,7 +83,6 @@ func (x *executorImpl) runUserCommand(ctx context.Context, command string) Resul
 		return errorResult(fmt.Errorf("%w: the command is empty", ErrInvalidInput))
 	}
 	r := x.runShell(ctx, command, shellDefaultTimeout, nil)
-	r.Output = boundOutput(r.Output)
 	r.notStarted = false
 	return r
 }
@@ -198,20 +200,30 @@ func appendNote(text, note string) string {
 }
 
 // secretEnvSuffixes are the ends of environment variable names that hold secrets, such as GITHUB_TOKEN,
-// OPENAI_API_KEY and AWS_SECRET_ACCESS_KEY.
+// OPENAI_API_KEY and AWS_SECRET_ACCESS_KEY. A name that is one of them without the leading underscore, such as
+// API_KEY, also holds a secret.
 var secretEnvSuffixes = []string{
 	"TOKEN", "_API_KEY", "_APIKEY", "SECRET", "_SECRET_KEY", "_ACCESS_KEY", "_ACCESS_KEY_ID", "_PRIVATE_KEY", "PASSWORD",
 	"_PASSWD", "_CREDENTIALS_JSON", "_DSN", "_CONNECTION_STRING", "DATABASE_URL",
 }
 
+// secretEnvNameEnds are more ends of names that hold secrets, such as STRIPE_KEY, MYSQL_PWD, NPM_CONFIG__AUTH and
+// SLACK_WEBHOOK_URL. They apply only as ends of a longer name, so PWD and KEY are kept.
+var secretEnvNameEnds = []string{"_KEY", "_PASS", "_PWD", "_AUTH", "_COOKIE", "_SESSION", "WEBHOOK", "WEBHOOK_URL"}
+
 // secretEnv reports whether the environment variable likely holds a secret: its name, in upper case, ends with one
-// of secretEnvSuffixes or is one of them without the leading underscore (API_KEY, SECRET_KEY, DSN), or its value
-// holds a URL with credentials (see urlHasCredentials). Commands send their output to Nullify, so these never reach
-// them.
+// of secretEnvSuffixes or secretEnvNameEnds, or is one of secretEnvSuffixes without the leading underscore (API_KEY,
+// SECRET_KEY, DSN), or its value holds a URL with credentials (see urlHasCredentials). Commands send their output to
+// Nullify, so these never reach them.
 func secretEnv(name, value string) bool {
 	upper := strings.ToUpper(name)
 	for _, suffix := range secretEnvSuffixes {
 		if strings.HasSuffix(upper, suffix) || upper == strings.TrimPrefix(suffix, "_") {
+			return true
+		}
+	}
+	for _, end := range secretEnvNameEnds {
+		if strings.HasSuffix(upper, end) && upper != end {
 			return true
 		}
 	}

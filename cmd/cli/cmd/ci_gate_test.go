@@ -272,6 +272,52 @@ func TestCIGateNamesAListItCouldNotFinish(t *testing.T) {
 	require.Contains(t, stderr, "Error: could not read all of secrets: the finding list did not end within 100 pages")
 }
 
+func TestCIGateNamesFindingsOfUnknownSeverity(t *testing.T) {
+	tests := []struct {
+		name     string
+		findings string
+		wantLine string
+		wantEnd  string
+	}{
+		{
+			name:     "one finding of unknown severity",
+			findings: `{"id":"c1"}`,
+			wantLine: "FAIL: sca_containers has 1 open finding(s) with unknown severity",
+			wantEnd:  "Gate failed: open findings with unknown severity",
+		},
+		{
+			name:     "two findings of unknown severity",
+			findings: `{"id":"c1"},{"id":"c2","vulnerabilitiesMaxSeverity":"UNRATED"}`,
+			wantLine: "FAIL: sca_containers has 2 open finding(s) with unknown severity",
+			wantEnd:  "Gate failed: open findings with unknown severity",
+		},
+		{
+			name:     "a high finding next to one of unknown severity",
+			findings: `{"id":"c1"},{"id":"c2","vulnerabilitiesMaxSeverity":"HIGH"}`,
+			wantLine: "FAIL: sca_containers has open findings at or above high severity",
+			wantEnd:  "Gate failed: open findings at or above high severity",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useCIEnv(t)
+			serveScannerAPI(t, func(*http.Request) (int, string) {
+				return http.StatusOK, `{"findings":[` + tt.findings + `]}`
+			})
+
+			out, err := runCI(t, ciGateCmd, map[string]string{
+				"severity-threshold": "high",
+				"type":               "sca_containers",
+				"repository-id":      "42",
+			})
+
+			require.Equal(t, ExitFindings, ExitCodeForError(err))
+			require.Contains(t, out, tt.wantLine)
+			require.Contains(t, out, tt.wantEnd)
+		})
+	}
+}
+
 func TestCIGateCountsServerFilteredFindingsOfUnknownSeverity(t *testing.T) {
 	for _, scanner := range []string{"sast", "cspm"} {
 		t.Run(scanner, func(t *testing.T) {
@@ -290,7 +336,7 @@ func TestCIGateCountsServerFilteredFindingsOfUnknownSeverity(t *testing.T) {
 			})
 
 			require.Equal(t, ExitFindings, ExitCodeForError(err))
-			require.Contains(t, out, "FAIL: "+scanner+" has open findings of unknown severity")
+			require.Contains(t, out, "FAIL: "+scanner+" has 1 open finding(s) with unknown severity")
 		})
 	}
 }

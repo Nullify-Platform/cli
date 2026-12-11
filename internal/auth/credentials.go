@@ -29,6 +29,9 @@ func credentialsPath() (string, error) {
 	return filepath.Join(dir, "credentials.json"), nil
 }
 
+// LoadCredentials reads the stored credentials. It moves logins stored under an old "api." host key to the bare
+// key in the returned map only. It does not write the file, because it does not hold the store lock; the next
+// locked update saves the moved keys.
 func LoadCredentials() (Credentials, error) {
 	path, err := credentialsPath()
 	if err != nil {
@@ -46,10 +49,6 @@ func LoadCredentials() (Credentials, error) {
 		return nil, err
 	}
 
-	// Migrate old "api." prefixed keys to bare form so credentials stored
-	// under the old host format are still found after SanitizeNullifyHost
-	// started normalizing to the bare form.
-	migrated := false
 	for k, v := range creds {
 		bare := CredentialKey(k)
 		if bare != k {
@@ -57,13 +56,8 @@ func LoadCredentials() (Credentials, error) {
 				creds[bare] = v
 			}
 			delete(creds, k)
-			migrated = true
 		}
 	}
-	if migrated {
-		_ = SaveCredentials(creds)
-	}
-
 	return creds, nil
 }
 

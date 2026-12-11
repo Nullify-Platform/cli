@@ -97,6 +97,8 @@ func TestFileDecisions(t *testing.T) {
 			tool: ToolRead, paths: []string{"dangling/x"}, want: Deny, wantReason: reasonUnresolvable},
 		{name: "project settings file cannot be written", fixture: fixture{mode: ModeAcceptEdits},
 			tool: ToolEdit, paths: []string{".nullify/settings.json"}, want: Deny, wantReason: reasonSettingsFile},
+		{name: "project local settings file cannot be written", fixture: fixture{mode: ModeAcceptEdits},
+			tool: ToolEdit, paths: []string{".nullify/settings.local.json"}, want: Deny, wantReason: reasonSettingsFile},
 
 		// Edits.
 		{name: "edit asks in default mode", tool: ToolEdit, paths: []string{"main.go"}, want: Ask, wantReason: reasonEdit,
@@ -170,6 +172,12 @@ func TestFileDecisions(t *testing.T) {
 			paths: []string{".mcp.json"}, want: Ask, wantReason: reasonProtected},
 		{name: "protected agents md", fixture: fixture{mode: ModeAcceptEdits}, tool: ToolEdit,
 			paths: []string{"AGENTS.md"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected nullify md", fixture: fixture{mode: ModeAcceptEdits}, tool: ToolEdit,
+			paths: []string{"NULLIFY.md"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected nested claude md", fixture: fixture{mode: ModeAcceptEdits}, tool: ToolEdit,
+			paths: []string{"sub/CLAUDE.md"}, want: Ask, wantReason: reasonProtected},
+		{name: "protected nested nullify md", fixture: fixture{mode: ModeAcceptEdits}, tool: ToolEdit,
+			paths: []string{"a/b/NULLIFY.md"}, want: Ask, wantReason: reasonProtected},
 		{name: "protected hooks path from git config", fixture: fixture{mode: ModeAcceptEdits,
 			files: map[string]string{".git/config": "[core]\n\thooksPath = tools/hooks\n"}}, tool: ToolEdit,
 			paths: []string{"tools/hooks/pre-commit"}, want: Ask, wantReason: reasonProtected},
