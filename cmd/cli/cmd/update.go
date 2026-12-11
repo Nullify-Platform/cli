@@ -49,25 +49,38 @@ var updateCmd = &cobra.Command{
 }
 
 func runUpdate(ctx context.Context, w io.Writer) error {
-	source := selfupdate.GitHub()
+	return runManualUpdate(ctx, w, selfupdate.GitHub(), selfupdate.Executable,
+		logger.Version, !updateCheckOnly && isReleaseBuild())
+}
+
+func runManualUpdate(ctx context.Context, w io.Writer, source selfupdate.Source,
+	executable func() (string, error), version string, canInstall bool,
+) error {
+	var exe string
+	var original os.FileInfo
+	var targetErr error
+	if canInstall {
+		exe, targetErr = executable()
+		if targetErr != nil {
+			targetErr = fmt.Errorf("find the nullify binary: %w", targetErr)
+		} else if selfupdate.NativePackage(exe) {
+			targetErr = errors.New("cannot replace this installation in place, update it through your native package manager or installer")
+		} else {
+			original, targetErr = selfupdate.InspectExecutable(exe)
+			if targetErr != nil {
+				targetErr = fmt.Errorf("inspect the nullify binary: %w", targetErr)
+			}
+		}
+	}
 	tag, err := source.LatestTag(ctx)
 	if err != nil {
 		return fmt.Errorf("checking for updates: %w", err)
 	}
-	if updateCheckOnly || !upgradeApplies(logger.Version, tag) || !isReleaseBuild() {
-		return writeUpdateAdvice(w, logger.Version, tag, runtime.GOOS, runtime.GOARCH)
+	if !canInstall || !upgradeApplies(version, tag) {
+		return writeUpdateAdvice(w, version, tag, runtime.GOOS, runtime.GOARCH)
 	}
-
-	exe, err := selfupdate.Executable()
-	if err != nil {
-		return fmt.Errorf("find the nullify binary: %w", err)
-	}
-	if selfupdate.NativePackage(exe) {
-		return errors.New("cannot replace this installation in place, update it through your native package manager or installer")
-	}
-	original, err := selfupdate.InspectExecutable(exe)
-	if err != nil {
-		return fmt.Errorf("inspect the nullify binary: %w", err)
+	if targetErr != nil {
+		return targetErr
 	}
 
 	store, err := selfupdate.DefaultStore()
@@ -93,11 +106,11 @@ func runUpdate(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("checking for updates: %w", err)
 	}
-	if !upgradeApplies(logger.Version, tag) {
-		return writeUpdateAdvice(w, logger.Version, tag, runtime.GOOS, runtime.GOARCH)
+	if !upgradeApplies(version, tag) {
+		return writeUpdateAdvice(w, version, tag, runtime.GOOS, runtime.GOARCH)
 	}
 	latest := strings.TrimPrefix(tag, "v")
-	fmt.Fprintf(w, "Updating Nullify CLI from %s to %s...\n", logger.Version, latest)
+	fmt.Fprintf(w, "Updating Nullify CLI from %s to %s...\n", version, latest)
 	if err := source.Install(ctx, tag, runtime.GOOS, runtime.GOARCH, exe, original); err != nil {
 		if errors.Is(err, selfupdate.ErrNotWritable) || errors.Is(err, selfupdate.ErrNoBuild) {
 			fmt.Fprintln(w)
