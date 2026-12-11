@@ -417,18 +417,27 @@ func runMemory(m model, _ string) (model, tea.Cmd) {
 }
 
 func runApprovals(m model, _ string) (model, tea.Cmd) {
+	return m, m.loadApprovals(false)
+}
+
+// loadApprovals reads the actions of the chat that wait for the user's approval. resumed is set when a resumed chat
+// opens them by itself, so it says nothing when none wait.
+func (m model) loadApprovals(resumed bool) tea.Cmd {
 	api, chatID := m.opts.API, m.chatID
-	return m, func() tea.Msg {
+	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
 		actions, err := api.PendingActions(ctx, chatID)
-		return approvalsMsg{actions: actions, err: err}
+		return approvalsMsg{actions: actions, err: err, resumed: resumed}
 	}
 }
 
 func (m model) approvalsLoaded(msg approvalsMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+	}
+	if len(msg.actions) == 0 && msg.resumed {
+		return m, nil
 	}
 	if len(msg.actions) == 0 {
 		m.setHint("No actions wait for your approval.")

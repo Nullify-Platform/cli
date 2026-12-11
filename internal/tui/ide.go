@@ -142,8 +142,12 @@ func editorContext(ide IDEBridge) (block, notice string) {
 	if err != nil {
 		return "", "The editor context was not sent: " + chat.SafeLine(err.Error()) + "."
 	}
-	return ideBlock(c)
+	block, notice = ideBlock(c)
+	return block, strings.TrimSpace(c.Note + " " + notice)
 }
+
+// editorWaitHint is shown while the editor shows the change of an approval panel.
+const editorWaitHint = "Waiting for your choice in the editor. Answer here to close the editor diff."
 
 // reviewInEditor shows the change of the open approval panel in the editor. The panel stays open, so the user can
 // still answer in the terminal, which closes the editor diff.
@@ -152,8 +156,9 @@ func (m model) reviewInEditor() (tea.Model, tea.Cmd) {
 	change := p.prompt.Change
 	ctx, cancel := context.WithCancel(context.Background())
 	p.reviewing, p.cancelReview = true, cancel
-	m.setHint("Waiting for your choice in the editor. Answer here to close the editor diff.")
-	ide, reply, title := m.opts.IDE, p.reply, "Nullify: "+chat.SafeLine(p.prompt.Preview.Label)
+	m.setHint(editorWaitHint)
+	// The editor puts "Nullify: <file>" before the title, so the title is the label alone.
+	ide, reply, title := m.opts.IDE, p.reply, chat.SafeLine(p.prompt.Preview.Label)
 	return m, m.rt.track(func() tea.Msg {
 		accepted, content, err := ide.OpenDiff(ctx, change.Path, change.Original, change.Proposed, title)
 		return ideDiffMsg{reply: reply, accepted: accepted, content: content, err: err}
@@ -162,6 +167,10 @@ func (m model) reviewInEditor() (tea.Model, tea.Cmd) {
 
 // ideDiffDone answers the approval panel with the choice that the user made in the editor.
 func (m model) ideDiffDone(msg ideDiffMsg) (tea.Model, tea.Cmd) {
+	// The editor diff has settled, so the hint that waits for it goes, even on a screen that does not redraw.
+	if m.hint == editorWaitHint {
+		m.hint = ""
+	}
 	p := m.localPanel
 	if p == nil || p.reply != msg.reply {
 		return m, nil

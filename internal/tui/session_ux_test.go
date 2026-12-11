@@ -26,6 +26,7 @@ type stubAPI struct {
 	general chat.General
 	newChat string
 	history []chat.HistoryMessage
+	pending []chat.ChatAction
 
 	mu      sync.Mutex
 	calls   []string
@@ -68,7 +69,7 @@ func (a *stubAPI) History(context.Context, string, int) ([]chat.HistoryMessage, 
 
 func (a *stubAPI) PendingActions(context.Context, string) ([]chat.ChatAction, error) {
 	a.record("PendingActions")
-	return nil, nil
+	return a.pending, nil
 }
 
 // applyEach updates m with each message of type T in msgs and runs the commands that the updates return.
@@ -152,6 +153,37 @@ func TestMessagesCarryTheRepositoryAndTheProjectInstructions(t *testing.T) {
 			require.Equal(t, "second", session.sent[1].Text)
 			require.NotContains(t, session.sent[0].ExtraSystemPrompt, "NULLIFY.md")
 			require.NotContains(t, session.sent[0].ExtraSystemPrompt, "repo=")
+		})
+	}
+}
+
+func TestResumedChatOpensItsPendingApprovals(t *testing.T) {
+	ticket := chat.ChatAction{ActionID: "a1", DisplayName: "Create ticket for finding F1"}
+	tests := []struct {
+		name      string
+		resumed   bool
+		pending   []chat.ChatAction
+		wantCalls []string
+		wantPanel bool
+	}{
+		{name: "a resumed chat opens the card of its pending action", resumed: true, pending: []chat.ChatAction{ticket},
+			wantCalls: []string{"PendingActions"}, wantPanel: true},
+		{name: "a resumed chat with nothing pending says nothing", resumed: true, wantCalls: []string{"PendingActions"}},
+		{name: "a new chat does not ask", pending: []chat.ChatAction{ticket}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &stubAPI{pending: tt.pending}
+			opts := chatOnly(t)
+			opts.Session, opts.API, opts.Resumed = newStubSession("c1"), api, tt.resumed
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+
+			m, cmd := m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+			m = applyEach[approvalsMsg](m, drain(cmd))
+
+			require.Equal(t, tt.wantCalls, api.calls)
+			require.Equal(t, tt.wantPanel, m.(model).serverPanel != nil)
+			require.Equal(t, "", m.(model).hint)
 		})
 	}
 }

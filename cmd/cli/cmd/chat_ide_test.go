@@ -5,12 +5,15 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -137,4 +140,58 @@ func withPaths[T any](t *testing.T, paths *strings.Replacer, v T) T {
 	var out T
 	require.NoError(t, json.Unmarshal([]byte(paths.Replace(string(data))), &out))
 	return out
+}
+
+func TestIDEHeldContext(t *testing.T) {
+	at := time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC)
+	sel := func(line int) ide.Context {
+		return ide.Context{Selection: &ide.Selection{Path: "/w/db.js", Range: ide.Range{Start: ide.Position{Line: line}, End: ide.Position{Line: line}}}}
+	}
+	type hold struct {
+		c       ide.Context
+		at      time.Time
+		initial bool
+	}
+	tests := []struct {
+		name      string
+		holds     []hold
+		err       error
+		now       time.Time
+		wantLabel string
+		want      ide.Context
+		wantNote  string
+		wantOK    bool
+	}{
+		{name: "the read at connect shows the selection at once", holds: []hold{{c: sel(5), at: at, initial: true}},
+			err: errors.New("closed"), now: at, wantLabel: "db.js:6 selected"},
+		{name: "a selection change that came first wins over the read at connect",
+			holds: []hold{{c: sel(5), at: at}, {c: sel(9), at: at.Add(time.Second), initial: true}},
+			err:   context.DeadlineExceeded, now: at.Add(2 * time.Second), wantLabel: "db.js:6 selected", want: sel(5), wantOK: true},
+		{name: "a timed out read sends the fresh held selection", holds: []hold{{c: sel(5), at: at}},
+			err: fmt.Errorf("ide/getContext: %w", context.DeadlineExceeded), now: at.Add(4 * time.Second),
+			wantLabel: "db.js:6 selected", want: sel(5), wantOK: true},
+		{name: "a timed out read sends an old held selection with a note", holds: []hold{{c: sel(5), at: at}},
+			err: context.DeadlineExceeded, now: at.Add(2 * time.Minute), wantLabel: "db.js:6 selected", want: sel(5), wantOK: true,
+			wantNote: "The editor did not answer in time, so the editor context it reported 2m0s ago was sent; it may be out of date."},
+		{name: "a timed out read with nothing held fails", err: context.DeadlineExceeded, now: at},
+		{name: "another failure does not use the held selection", holds: []hold{{c: sel(5), at: at}},
+			err: ide.ErrClosed, now: at, wantLabel: "db.js:6 selected"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := &ide.Conn{}
+			b := newIDEBridge("/w", "/home/u", nil)
+			b.conn = conn
+			for _, h := range tt.holds {
+				b.hold(conn, h.c, h.at, h.initial)
+			}
+
+			got, note, ok := b.heldContext(conn, tt.err, tt.now)
+
+			require.Equal(t, tt.wantLabel, b.Selection())
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantNote, note)
+			require.Equal(t, tt.wantOK, ok)
+		})
+	}
 }

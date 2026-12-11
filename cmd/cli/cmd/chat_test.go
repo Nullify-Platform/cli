@@ -209,7 +209,7 @@ func TestChooseChat(t *testing.T) {
 		wantRequests []string
 		wantCode     int
 	}{
-		{name: "a new run starts a new chat", general: newChats, want: openedChat{id: "01JNEW"},
+		{name: "a new run starts a new chat", general: newChats, want: openedChat{id: "01JNEW", created: true},
 			wantRequests: []string{"POST /manager/chat/sessions"}},
 		{name: "a server that cannot start a chat gives the general chat with a note", general: general,
 			want: openedChat{id: "01JGENERAL", note: "This Nullify server cannot start a separate chat, so Nullify uses your general chat."}},
@@ -217,7 +217,7 @@ func TestChooseChat(t *testing.T) {
 			recent: []string{"01JLAST", "01JOLDER"}, want: openedChat{id: "01JLAST", resumed: true}},
 		{name: "continue with no chat in this folder starts a new chat, not a chat of another folder", general: newChats,
 			opts: chatOptions{continueChat: true}, sessions: `{"sessions":[{"id":"01JRECENT"}]}`,
-			want:         openedChat{id: "01JNEW", note: "No earlier chat in this folder, so Nullify starts a new one."},
+			want:         openedChat{id: "01JNEW", note: "No earlier chat in this folder, so Nullify starts a new one.", created: true},
 			wantRequests: []string{"POST /manager/chat/sessions"}},
 		{name: "resume opens that chat", general: newChats, opts: chatOptions{resume: "01JCHAT"}, want: openedChat{id: "01JCHAT", resumed: true}},
 		{name: "a resume id that leaves its path is refused", general: newChats, opts: chatOptions{resume: "../general"}, wantCode: ExitUsageError},
@@ -281,6 +281,83 @@ func TestPrintMessage(t *testing.T) {
 			require.Equal(t, tt.wantPrompt, got.ExtraSystemPrompt)
 			require.Empty(t, got.Mode)
 			require.Nil(t, got.LocalTools)
+		})
+	}
+}
+
+func TestOnNewChatIfPruned(t *testing.T) {
+	network := errors.New("dial tcp: connection refused")
+	noChat := errors.New("start a new Nullify chat: HTTP 500")
+	tests := []struct {
+		name      string
+		opened    openedChat
+		refused   map[string]error
+		startErr  error
+		wantRuns  []string
+		wantChat  string
+		wantErr   error
+		wantStart int
+	}{
+		{name: "a new chat that is gone is replaced once", opened: openedChat{id: "c1", created: true},
+			refused: map[string]error{"c1": chat.ErrChatRefused}, wantRuns: []string{"c1", "c2"}, wantChat: "c2", wantStart: 1},
+		{name: "a replacement that is gone too is not replaced again", opened: openedChat{id: "c1", created: true},
+			refused: map[string]error{"c1": chat.ErrChatRefused, "c2": chat.ErrChatRefused}, wantRuns: []string{"c1", "c2"}, wantChat: "c2",
+			wantErr: chat.ErrChatRefused, wantStart: 1},
+		{name: "a resumed chat that is refused is not replaced", opened: openedChat{id: "c1", resumed: true},
+			refused: map[string]error{"c1": chat.ErrChatRefused}, wantRuns: []string{"c1"}, wantChat: "c1", wantErr: chat.ErrChatRefused},
+		{name: "a network failure does not start a chat", opened: openedChat{id: "c1", created: true},
+			refused: map[string]error{"c1": network}, wantRuns: []string{"c1"}, wantChat: "c1", wantErr: network},
+		{name: "a new chat that opens is used", opened: openedChat{id: "c1", created: true}, wantRuns: []string{"c1"}, wantChat: "c1"},
+		{name: "a replacement that cannot start returns why", opened: openedChat{id: "c1", created: true},
+			refused: map[string]error{"c1": chat.ErrChatRefused}, startErr: noChat, wantRuns: []string{"c1"}, wantChat: "c1",
+			wantErr: noChat, wantStart: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var runs []string
+			starts := 0
+			run := func(o openedChat) (*chat.Session, error) {
+				runs = append(runs, o.id)
+				return nil, tt.refused[o.id]
+			}
+			start := func(context.Context) (openedChat, error) {
+				starts++
+				return openedChat{id: "c2", created: true}, tt.startErr
+			}
+
+			_, got, err := onNewChatIfPruned(context.Background(), tt.opened, run, openRefused, start)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantRuns, runs)
+			require.Equal(t, tt.wantChat, got.id)
+			require.Equal(t, tt.wantStart, starts)
+		})
+	}
+}
+
+func TestChatGone(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		want   bool
+	}{
+		{name: "a deleted chat", status: http.StatusNotFound, want: true},
+		{name: "a chat that is not the user's", status: http.StatusForbidden, want: true},
+		{name: "a chat that exists", status: http.StatusOK},
+		{name: "a server failure", status: http.StatusBadGateway},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/manager/chat/sessions/c1/history", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, `{"messages":[]}`)
+			}))
+			t.Cleanup(srv.Close)
+			rest := &chat.REST{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+			require.Equal(t, tt.want, chatGone(context.Background(), rest, "c1"))
 		})
 	}
 }

@@ -16,8 +16,10 @@ var (
 	ErrHandshakeRefused = errors.New("the Nullify server refused the chat connection: your sign-in may have expired (run 'nullify auth login'), " +
 		"it may have no access to this organisation (check --org), or your network may not be on the organisation's IP allowlist")
 
-	// ErrChatRefused reports that the server refused the subscription to the chat.
-	ErrChatRefused = errors.New("the Nullify server refused to open this chat: your role cannot use the Nullify chat, or the chat is not yours")
+	// ErrChatRefused reports that the server refused the subscription to the chat. The CLI opens a chat only after
+	// Nullify gave it the general chat, which a role that cannot use the chat does not get, so the refusal is about
+	// the chat: Nullify answers the same for a chat that does not exist and for another user's chat.
+	ErrChatRefused = errors.New("the Nullify server could not open this chat: it does not exist, or it belongs to another user")
 
 	// ErrProtocolVersion reports a frame in a protocol version that this CLI does not know.
 	ErrProtocolVersion = errors.New("the Nullify server uses a newer chat protocol; update the Nullify CLI")

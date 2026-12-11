@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/commands"
@@ -101,7 +102,9 @@ func setRuntimeErrorBehavior(cmd *cobra.Command) {
 			if err == nil {
 				return nil
 			}
-			if !keepUsage {
+			// An answer from the API is not a mistake in the flags or the arguments, so the usage would only bury it.
+			var apiErr *apierror.APIError
+			if !keepUsage || errors.As(err, &apiErr) {
 				cmd.SilenceUsage = true
 			}
 			return &terminalError{err: err}

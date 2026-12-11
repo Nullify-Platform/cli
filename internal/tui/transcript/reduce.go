@@ -20,6 +20,9 @@ type State struct {
 	Pending []chat.PendingActionFrame
 	// ActionNames maps server action ids to their display names.
 	ActionNames map[string]string
+	// ActionResults maps server action ids to the status of the result last shown. Nullify may send the same result
+	// more than once, and it is shown once.
+	ActionResults map[string]string
 }
 
 // Turn is the live state of a running turn.
@@ -370,6 +373,10 @@ func receive(s State, ev Received) (State, []Effect) {
 		s.Title = chat.SafeLine(f.Title)
 		return s, nil
 	case chat.ActionResultFrame:
+		if shown, ok := s.ActionResults[f.ActionID]; ok && f.ActionID != "" && shown == f.ActionStatus {
+			return s, nil
+		}
+		s.ActionResults[f.ActionID] = f.ActionStatus
 		return s, []Effect{Print{Item: actionResultItem(s, f)}}
 	case chat.ErrorFrame:
 		if f.ActionID != "" {
@@ -618,6 +625,11 @@ func (s State) clone() State {
 		names[k] = v
 	}
 	s.ActionNames = names
+	results := make(map[string]string, len(s.ActionResults))
+	for k, v := range s.ActionResults {
+		results[k] = v
+	}
+	s.ActionResults = results
 	s.Pending = append([]chat.PendingActionFrame(nil), s.Pending...)
 	if s.Turn != nil {
 		t := *s.Turn

@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/oklog/ulid/v2"
 
 	"github.com/nullify-platform/cli/internal/chat"
@@ -296,6 +297,8 @@ type (
 	approvalsMsg struct {
 		actions []chat.ChatAction
 		err     error
+		// resumed is set when a resumed chat read the actions by itself.
+		resumed bool
 	}
 	historyProbeMsg struct {
 		requestID string
@@ -486,6 +489,9 @@ func (m model) start() (tea.Model, tea.Cmd) {
 	}
 	m.prefs.notices = nil
 	cmds = append(cmds, m.refreshStatus())
+	if m.opts.Resumed {
+		cmds = append(cmds, m.loadApprovals(true))
+	}
 	if m.opts.ConnectIDE {
 		var connect tea.Cmd
 		m, connect = runIDE(m, "")
@@ -622,7 +628,29 @@ func (m model) println(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	return tea.Println(text)
+	return tea.Println(wrapLines(text, m.width))
+}
+
+// wrapLines wraps each line of text that is wider than width at word boundaries, so the terminal does not cut a word
+// in two. A wrapped line keeps its indent on every row, unless the indent takes half the width or more. A word wider
+// than a row is cut.
+func wrapLines(text string, width int) string {
+	if width <= 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if ansi.StringWidth(line) <= width {
+			continue
+		}
+		body := strings.TrimLeft(line, " ")
+		indent := line[:len(line)-len(body)]
+		if 2*len(indent) >= width {
+			indent, body = "", line
+		}
+		lines[i] = indent + strings.ReplaceAll(ansi.Wrap(body, width-len(indent), " "), "\n", "\n"+indent)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // submit sends a user message, or runs a slash or shell command. An empty input sends the next queued prompt when no

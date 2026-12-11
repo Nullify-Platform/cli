@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/ide"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -17,6 +18,13 @@ import (
 
 // maxDiffBytes is the largest file content that the editor shows in a diff (docs/ide-protocol.md §3.5).
 const maxDiffBytes = 2 << 20
+
+// initialContextTimeout bounds the read of the editor context right after the editor connects.
+const initialContextTimeout = 10 * time.Second
+
+// heldStaleAfter is the age after which the editor context that the CLI holds may no longer match the editor. The
+// editor reports the selection only when it changes, so an older one is sent with a note.
+const heldStaleAfter = 30 * time.Second
 
 var (
 	errNoEditor       = errors.New("no editor with the Nullify extension is open")
@@ -37,6 +45,10 @@ type ideBridge struct {
 	conn    *ide.Conn
 	label   string
 	changed chan struct{} // closed and replaced at each change of the selection or the connection
+	// held is the latest editor context of conn, from the read at connect or from a selection change, and heldAt is
+	// when it came. heldAt is zero when none came yet.
+	held   ide.Context
+	heldAt time.Time
 }
 
 func newIDEBridge(cwd, home string, engine *permissions.Engine) *ideBridge {
@@ -56,13 +68,14 @@ func (b *ideBridge) Connect(ctx context.Context, target string) (string, error) 
 
 	b.mu.Lock()
 	old := b.conn
-	b.conn, b.label = conn, ""
+	b.conn, b.label, b.held, b.heldAt = conn, "", ide.Context{}, time.Time{}
 	b.signal()
 	b.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
 	}
 	go b.watch(conn)
+	go b.readInitial(conn)
 
 	info := conn.Info()
 	return fmt.Sprintf("Connected to %s %s (Nullify extension %s) on port %d.", info.IDEName, info.IDEVersion, info.ExtensionVersion, lock.Port), nil
@@ -132,15 +145,54 @@ func (b *ideBridge) List() (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
+// readInitial reads the editor context once after the editor connects, so the status line shows the selection
+// before it changes. The editor sends selection changes only.
+func (b *ideBridge) readInitial(conn *ide.Conn) {
+	if !conn.Info().Capabilities.Context {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), initialContextTimeout)
+	defer cancel()
+	if c, err := conn.Context(ctx); err == nil {
+		b.hold(conn, c, time.Now(), true)
+	}
+}
+
+// hold keeps c, the editor context of conn at at, and shows its selection on the status line. initial is set for the
+// read at connect, which a selection change that came first makes out of date.
+func (b *ideBridge) hold(conn *ide.Conn, c ide.Context, at time.Time, initial bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn != conn || initial && !b.heldAt.IsZero() {
+		return
+	}
+	b.held, b.heldAt, b.label = c, at, selectionLabel(c)
+	b.signal()
+}
+
+// heldContext returns the editor context that the bridge holds for conn when a read of the context failed with err
+// because the editor did not answer in time, and a note when it is older than heldStaleAfter at now. ok is false when
+// err is another failure or the bridge holds nothing.
+func (b *ideBridge) heldContext(conn *ide.Conn, err error, now time.Time) (c ide.Context, note string, ok bool) {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return ide.Context{}, "", false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn != conn || b.heldAt.IsZero() {
+		return ide.Context{}, "", false
+	}
+	if age := now.Sub(b.heldAt); age > heldStaleAfter {
+		note = fmt.Sprintf("The editor did not answer in time, so the editor context it reported %s ago was sent; it may be out of date.",
+			age.Round(time.Second))
+	}
+	return b.held, note, true
+}
+
 // watch keeps the selection label of conn up to date until the connection ends.
 func (b *ideBridge) watch(conn *ide.Conn) {
 	for c := range conn.Selections() {
-		b.mu.Lock()
-		if b.conn == conn {
-			b.label = selectionLabel(c)
-			b.signal()
-		}
-		b.mu.Unlock()
+		b.hold(conn, c, time.Now(), false)
 	}
 
 	b.mu.Lock()
@@ -174,7 +226,7 @@ func selectionLabel(c ide.Context) string {
 func (b *ideBridge) Close() error {
 	b.mu.Lock()
 	conn := b.conn
-	b.conn, b.label = nil, ""
+	b.conn, b.label, b.held, b.heldAt = nil, "", ide.Context{}, time.Time{}
 	b.signal()
 	b.mu.Unlock()
 	if conn == nil {
@@ -208,10 +260,16 @@ func (b *ideBridge) Context(ctx context.Context) (tui.IDEContext, error) {
 		return tui.IDEContext{}, err
 	}
 	c, err := conn.Context(ctx)
-	if err != nil {
+	if err == nil {
+		return b.editorContext(ctx, c), nil
+	}
+	held, note, ok := b.heldContext(conn, err, time.Now())
+	if !ok {
 		return tui.IDEContext{}, err
 	}
-	return b.editorContext(ctx, c), nil
+	out := b.editorContext(context.WithoutCancel(ctx), held)
+	out.Note = note
+	return out, nil
 }
 
 // editorContext returns the editor context to send with a prompt.

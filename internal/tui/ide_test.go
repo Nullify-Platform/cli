@@ -30,6 +30,7 @@ type fakeIDE struct {
 
 	connects []string
 	diffs    []string
+	titles   []string
 }
 
 func (f *fakeIDE) Connect(_ context.Context, target string) (string, error) {
@@ -48,8 +49,9 @@ func (f *fakeIDE) Context(context.Context) (IDEContext, error) {
 }
 func (f *fakeIDE) Diagnostics(context.Context, []string) ([]IDEDiagnostic, error) { return nil, nil }
 func (f *fakeIDE) CanOpenDiff(int) bool                                           { return f.canDiff }
-func (f *fakeIDE) OpenDiff(_ context.Context, path string, _ *string, proposed, _ string) (bool, string, error) {
+func (f *fakeIDE) OpenDiff(_ context.Context, path string, _ *string, proposed, title string) (bool, string, error) {
 	f.diffs = append(f.diffs, path+": "+proposed)
+	f.titles = append(f.titles, title)
 	return f.accepted, f.content, f.diffErr
 }
 func (f *fakeIDE) Selection() string                { return f.selection }
@@ -189,20 +191,24 @@ func TestReviewInEditor(t *testing.T) {
 			Decision: permissions.Decision{Behavior: permissions.Ask}, Change: c}
 	}
 	tests := []struct {
-		name      string
-		ide       *fakeIDE
-		prompt    localtools.Prompt
-		want      []localtools.Answer
-		wantDiffs []string
-		wantPanel bool
-		wantText  string
+		name       string
+		ide        *fakeIDE
+		prompt     localtools.Prompt
+		want       []localtools.Answer
+		wantDiffs  []string
+		wantPanel  bool
+		wantText   string
+		wantHint   string
+		wantTitles []string
 	}{
 		{name: "the change accepted in the editor approves with its content", ide: &fakeIDE{connected: true, canDiff: true, accepted: true, content: edited},
-			prompt: prompt(change), want: []localtools.Answer{{Allow: true, Content: &edited}}, wantDiffs: []string{"/work/payments/main.go: b\n"}},
+			prompt: prompt(change), want: []localtools.Answer{{Allow: true, Content: &edited}}, wantDiffs: []string{"/work/payments/main.go: b\n"},
+			wantTitles: []string{"Update(main.go)"}},
 		{name: "the change rejected in the editor declines", ide: &fakeIDE{connected: true, canDiff: true},
-			prompt: prompt(change), want: []localtools.Answer{{Feedback: "The user rejected the change in the editor."}}, wantDiffs: []string{"/work/payments/main.go: b\n"}},
+			prompt: prompt(change), want: []localtools.Answer{{Feedback: "The user rejected the change in the editor."}}, wantDiffs: []string{"/work/payments/main.go: b\n"},
+			wantTitles: []string{"Update(main.go)"}},
 		{name: "an editor that cannot show the diff keeps the panel open", ide: &fakeIDE{connected: true, canDiff: true, diffErr: errEditorGone},
-			prompt: prompt(change), wantDiffs: []string{"/work/payments/main.go: b\n"}, wantPanel: true,
+			prompt: prompt(change), wantDiffs: []string{"/work/payments/main.go: b\n"}, wantTitles: []string{"Update(main.go)"}, wantPanel: true,
 			wantText: "The editor could not show the change: editor connection closed. Answer here instead."},
 		{name: "no connected editor offers no review", ide: &fakeIDE{canDiff: true}, prompt: prompt(change), wantPanel: true},
 		{name: "a change too large for the editor offers no review", ide: &fakeIDE{connected: true}, prompt: prompt(change), wantPanel: true},
@@ -231,6 +237,8 @@ func TestReviewInEditor(t *testing.T) {
 			require.Equal(t, tt.wantDiffs, tt.ide.diffs)
 			require.Equal(t, tt.wantPanel, m.(model).localPanel != nil)
 			require.Contains(t, printed, tt.wantText)
+			require.Equal(t, tt.wantHint, m.(model).hint)
+			require.Equal(t, tt.wantTitles, tt.ide.titles)
 		})
 	}
 }

@@ -56,7 +56,9 @@ With --managed --print it prints the payloads that an administrator deploys with
 operating system (--os, default this one), and their paths. It never writes a system path. 'all' prints every
 target. Every hook and MCP command uses the absolute path of the CLI: --cli-path, else the standard install path
 (/opt/nullify/bin/nullify, or C:\Program Files\Nullify\bin\nullify.exe on Windows). --mcp-url names the hosted
-MCP server; without it the payloads use the local server. --restrict-mcp adds MCP allowlists that block every other
+MCP server; without it the hosted server is the one of the Nullify router you signed in through (nullify.ai when
+you did not sign in through one). The output prints a hosted and a local variant and says which one to deploy, from
+a check of the hosted server. --restrict-mcp adds MCP allowlists that block every other
 MCP server.`,
 	Example: `  nullify integrate claude-code
   nullify integrate codex --dry-run
@@ -74,11 +76,11 @@ MCP server.`,
 			}
 			hostedURL := integrateFlags.mcpURL
 			if hostedURL == "" {
-				router, ok := auth.RouterFor(auth.RouterHost)
-				if !ok {
-					return fmt.Errorf("nullify has no router for its default host %q, so it cannot name the hosted MCP server: give --mcp-url", auth.RouterHost)
+				url, err := managedMCPURL(signedInAuthHost(cmd.Context()))
+				if err != nil {
+					return err
 				}
-				hostedURL = integrate.HostedMCPURL(router.AuthHost)
+				hostedURL = url
 			}
 			options := integrate.ManagedOptions{
 				Target:      target,
@@ -213,6 +215,32 @@ func managedVariants(hostedURL string, probeErr error, hosted, local string) str
 	b.WriteString("\n##### Variant B: local MCP server #####\n\n")
 	b.WriteString(local)
 	return b.String()
+}
+
+// signedInAuthHost returns the host that this computer signs in to, or "" when it has no sign-in.
+func signedInAuthHost(ctx context.Context) string {
+	host, err := resolveHostE(ctx)
+	if err != nil {
+		return ""
+	}
+	authHost, err := auth.AuthHostFor(host)
+	if err != nil {
+		return ""
+	}
+	return authHost
+}
+
+// managedMCPURL returns the hosted MCP server for managed payloads: the one of the Nullify router that authHost
+// belongs to, else the one of the default router.
+func managedMCPURL(authHost string) (string, error) {
+	router, ok := auth.RouterFor(authHost)
+	if !ok {
+		router, ok = auth.RouterFor(auth.RouterHost)
+	}
+	if !ok {
+		return "", fmt.Errorf("nullify has no router for its default host %q, so it cannot name the hosted MCP server: give --mcp-url", auth.RouterHost)
+	}
+	return integrate.HostedMCPURL(router.AuthHost), nil
 }
 
 // hostedMCP returns the hosted MCP server of the router that the user signed in through, when it answers. Else it

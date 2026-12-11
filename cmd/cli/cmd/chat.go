@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -146,6 +147,8 @@ type openedChat struct {
 	resumed bool
 	// note tells the user how the chat was chosen, or is empty.
 	note string
+	// created is set for a chat that this run started and has not used yet, which onNewChatIfPruned may replace once.
+	created bool
 }
 
 // chooseChat returns the chat to open. --resume opens that chat. --continue opens the last chat used in folder, or
@@ -185,7 +188,49 @@ func newChat(ctx context.Context, rest *chat.REST, general chat.General) (opened
 	if err != nil {
 		return openedChat{}, chatExitError(err)
 	}
-	return openedChat{id: id}, nil
+	return openedChat{id: id, created: true}, nil
+}
+
+// onNewChatIfPruned runs run on opened. Nullify deletes a user's empty chats beyond the newest 25, so a chat that this
+// run started and has not used can be gone, or refused, by the time it is opened or first sent to. When run fails
+// that way on such a chat, as pruned says, onNewChatIfPruned starts one new chat with start and runs run on it once
+// more. It never starts a second one. It returns the chat that run last ran on.
+func onNewChatIfPruned[T any](ctx context.Context, opened openedChat, run func(openedChat) (T, error),
+	pruned func(context.Context, openedChat, T, error) bool, start func(context.Context) (openedChat, error)) (T, openedChat, error) {
+	out, err := run(opened)
+	if !opened.created || !pruned(ctx, opened, out, err) {
+		return out, opened, err
+	}
+	logger.L(ctx).Info("the new chat was gone before its first message; starting another", logger.String("chatId", opened.id))
+	next, startErr := start(ctx)
+	if startErr != nil {
+		return out, opened, startErr
+	}
+	// The replacement is not replaced again, by this run or by a later step of it.
+	next.note, next.created = opened.note, false
+	out, err = run(next)
+	return out, next, err
+}
+
+// openRefused reports that the chat could not be opened because Nullify refused it, as it refuses a deleted chat.
+func openRefused(_ context.Context, _ openedChat, _ *chat.Session, err error) bool {
+	return errors.Is(err, chat.ErrChatRefused)
+}
+
+// openChosenChat opens opened, or one new chat in its place when opened was started by this run and is gone.
+func openChosenChat(ctx context.Context, setup chatSetup, opened openedChat) (*chat.Session, openedChat, error) {
+	return onNewChatIfPruned(ctx, opened, func(o openedChat) (*chat.Session, error) {
+		return chat.Open(ctx, setup.sessionConfig(o.id))
+	}, openRefused, func(ctx context.Context) (openedChat, error) {
+		return newChat(ctx, setup.rest, setup.general)
+	})
+}
+
+// chatGone reports whether Nullify no longer has the chat for this user: its history answers HTTP 404 or 403.
+func chatGone(ctx context.Context, rest *chat.REST, chatID string) bool {
+	_, err := rest.History(ctx, chatID, 1)
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusForbidden)
 }
 
 // chatFolder returns the folder that recent chats are recorded for: the repository root, or cwd outside a repository.
@@ -454,11 +499,11 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
-	chatID := opened.id
-	session, err := chat.Open(ctx, setup.sessionConfig(chatID))
+	session, opened, err := openChosenChat(ctx, setup, opened)
 	if err != nil {
 		return chatExitError(err)
 	}
+	chatID := opened.id
 	logger.L(ctx).Info("chat connected", logger.String("chatId", chatID), logger.String("tenantId", setup.tenant.ID),
 		logger.Any("localTools", setup.general.LocalTools), logger.Any("newChats", setup.general.NewChats),
 		logger.Any("reviewMode", setup.general.ReviewMode))
@@ -589,12 +634,11 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
-	chatID := opened.id
-	session, err := chat.Open(ctx, setup.sessionConfig(chatID))
+	session, opened, err := openChosenChat(ctx, setup, opened)
 	if err != nil {
 		return chatExitError(err)
 	}
-	defer session.Close()
+	defer func() { session.Close() }()
 
 	notice := func(line string) {
 		if !quiet {
@@ -625,22 +669,39 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		memory = loaded.Block()
 	}
 
-	turn := chat.Turn{
-		ChatID:     chatID,
-		Message:    printMessage(setup.general, local, repo, cwd, prompt, memory),
-		Progress:   progress,
-		Now:        time.Now,
-		CancelWait: chat.CancelWait,
-		ProbeAfter: chat.ProbeAfter,
-		StallLimit: chat.StallLimit,
-		TurnLimit:  chat.TurnLimit,
+	sendTurn := func(o openedChat) (chat.TurnResult, error) {
+		if o.id != session.ChatID() {
+			next, err := chat.Open(ctx, setup.sessionConfig(o.id))
+			if err != nil {
+				return chat.TurnResult{}, err
+			}
+			session.Close()
+			session = next
+		}
+		turn := chat.Turn{
+			ChatID:     o.id,
+			Message:    printMessage(setup.general, local, repo, cwd, prompt, memory),
+			Progress:   progress,
+			Now:        time.Now,
+			CancelWait: chat.CancelWait,
+			ProbeAfter: chat.ProbeAfter,
+			StallLimit: chat.StallLimit,
+			TurnLimit:  chat.TurnLimit,
+		}
+		if local.executor != nil {
+			local.executor.BeginTurn(turn.Message.RequestID)
+		}
+		turn.Handle = local.printHandler(notice)
+		return chat.RunTurn(ctx, session, setup.rest, turn)
 	}
-	if local.executor != nil {
-		local.executor.BeginTurn(turn.Message.RequestID)
+	// A first message to a chat that Nullify deleted fails, so the history of the chat tells whether it is gone.
+	sendPruned := func(ctx context.Context, o openedChat, result chat.TurnResult, err error) bool {
+		return err == nil && result.Status == chat.StatusErrored && chatGone(ctx, setup.rest, o.id)
 	}
-	turn.Handle = local.printHandler(notice)
-
-	result, runErr := chat.RunTurn(ctx, session, setup.rest, turn)
+	result, opened, runErr := onNewChatIfPruned(ctx, opened, sendTurn, sendPruned, func(ctx context.Context) (openedChat, error) {
+		return newChat(ctx, setup.rest, setup.general)
+	})
+	chatID := opened.id
 	if result.Sent {
 		recordChat(ctx, recent, folder, chatID)
 	}

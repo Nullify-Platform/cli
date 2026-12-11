@@ -572,3 +572,21 @@ func TestClockSkewIsReportedOnce(t *testing.T) {
 		[]Event{<-sess.Events(), stripErr(<-sess.Events()), <-sess.Events()})
 	require.Equal(t, time.Duration(0), sess.ClockOffset())
 }
+
+func TestSubscribeError(t *testing.T) {
+	tests := []struct {
+		name  string
+		frame SubscriptionErrorFrame
+		want  string
+	}{
+		{name: "a chat that is missing or another user's", frame: SubscriptionErrorFrame{Code: "not_found", Message: "run not found"},
+			want: "the Nullify server could not open this chat: it does not exist, or it belongs to another user"},
+		{name: "another refusal", frame: SubscriptionErrorFrame{Code: "limit_exceeded", Message: "subscription limit reached"},
+			want: "subscribe failed: limit_exceeded: subscription limit reached"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, subscribeError(tt.frame).Error())
+		})
+	}
+}

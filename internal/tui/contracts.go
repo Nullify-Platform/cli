@@ -126,6 +126,8 @@ type IDEContext struct {
 	Truncated bool
 	// Withheld says why the selection text is not sent, or is "".
 	Withheld string
+	// Note says that the context is one the editor reported earlier and may be out of date, or is "".
+	Note string
 }
 
 // IDEDiagnostic is one problem that the editor shows.

@@ -241,6 +241,20 @@ func TestReduce(t *testing.T) {
 			},
 		},
 		{
+			name: "a repeated action result prints once and a new status prints again",
+			events: []Event{
+				recv(chat.ActionResultFrame{ActionID: "a1", ActionStatus: "failed", Result: "Ticket creation could not be confirmed."}),
+				recv(chat.ActionResultFrame{ActionID: "a1", ActionStatus: "failed", Result: "Ticket creation could not be confirmed."}),
+				recv(chat.ActionResultFrame{ActionID: "a2", ActionStatus: "failed", Result: "Ticket creation could not be confirmed."}),
+				recv(chat.ActionResultFrame{ActionID: "a2", ActionStatus: "executed", Result: "SEC-12"}),
+			},
+			want: []Effect{
+				Print{Item: NoticeItem{Kind: NoticeError, Text: "Failed · the action: Ticket creation could not be confirmed."}},
+				Print{Item: NoticeItem{Kind: NoticeError, Text: "Failed · the action: Ticket creation could not be confirmed."}},
+				Print{Item: NoticeItem{Kind: NoticeSuccess, Text: "Approved · the action: SEC-12"}},
+			},
+		},
+		{
 			name: "cards print after the answer",
 			events: []Event{
 				sent(),

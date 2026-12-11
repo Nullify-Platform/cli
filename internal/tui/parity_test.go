@@ -926,7 +926,7 @@ func TestTerminalSetup(t *testing.T) {
 			wantFile: `"command": "workbench.action.terminal.sendSequence"`, wantPrinted: "Added the key binding"},
 		{name: "vs code keeps its file on no", program: "vscode", existing: "[]", answer: tea.KeyPressMsg{Code: '2', Text: "2"}, wantFile: "[]"},
 		{name: "a file with comments is not changed", program: "vscode", existing: "// mine\n[]",
-			wantFile: "// mine\n[]", wantPrinted: "because the file is not plain JSON"},
+			wantFile: "// mine\n[]", wantPrinted: "plain JSON, for example it has comments"},
 		{name: "iTerm2 gets instructions", program: "iTerm.app", wantPrinted: "Send Hex Codes"},
 	}
 	for _, tt := range tests {
