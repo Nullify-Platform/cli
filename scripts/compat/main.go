@@ -1,12 +1,17 @@
 // compat checks a CLI binary against a live Nullify instance. It runs every
 // read-only API command and calls every read-only MCP tool, and writes a JSON
-// report. It never sends a write: commands that are not GET requests and MCP
-// tools that are not read-only are recorded as skipped.
+// report. It never sends a write to the instance: commands that are not GET
+// requests and MCP tools that are not read-only are recorded as skipped.
+//
+// With --spec, each API command that changes state runs against a local
+// capture server instead, with a dummy token, and the requests it sends are
+// checked against the OpenAPI bundle: the method and path must exist, and
+// every top-level JSON body field must be a property of the request schema.
 //
 // Usage:
 //
 //	NULLIFY_HOST=<instance>.nullify.ai NULLIFY_TOKEN=<token> \
-//	  go run ./scripts/compat [--bin bin/cli] [--out report.json]
+//	  go run ./scripts/compat [--bin bin/cli] [--spec bundle.yaml] [--out report.json]
 //
 // The binary reads the host and token from the environment. The token is
 // never passed as an argument and never written to the report.
@@ -37,6 +42,7 @@ type config struct {
 	bin      string
 	surface  string
 	tools    string
+	spec     string
 	out      string
 	timeout  time.Duration
 	parallel int
@@ -49,6 +55,7 @@ func main() {
 	flag.StringVar(&cfg.bin, "bin", "bin/cli", "CLI binary to check")
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
+	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check write requests against; without it, write commands are skipped")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -95,7 +102,26 @@ func run(ctx context.Context, cfg config) (Report, error) {
 		return Report{}, err
 	}
 
-	results := checkCommands(ctx, surface, execRunner(cfg.bin), cfg.token, cfg.timeout, cfg.parallel)
+	var shape *shapeChecker
+	if cfg.spec != "" {
+		spec, err := loadSpec(cfg.spec)
+		if err != nil {
+			return Report{}, err
+		}
+		dir, err := os.MkdirTemp("", "nullify-compat-")
+		if err != nil {
+			return Report{}, err
+		}
+		defer os.RemoveAll(dir)
+		capture, err := newCaptureServer(dir)
+		if err != nil {
+			return Report{}, err
+		}
+		defer capture.Close()
+		shape = &shapeChecker{spec: spec, capture: capture, run: shapeRunner(cfg.bin, dir, capture.caFile)}
+	}
+
+	results := checkCommands(ctx, surface, execRunner(cfg.bin), shape, cfg.token, cfg.timeout, cfg.parallel)
 
 	toolResults, err := checkMCPBinary(ctx, cfg.bin, tools, cfg.token, cfg.timeout)
 	if err != nil {

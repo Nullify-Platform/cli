@@ -26,8 +26,11 @@ const testToken = "compat-test-token-0123456789"
 
 // TestMain lets the test binary act as a fake CLI for the exec runner test.
 func TestMain(m *testing.M) {
-	if os.Getenv("COMPAT_FAKE_CLI") == "1" {
+	switch os.Getenv("COMPAT_FAKE_CLI") {
+	case "1":
 		os.Exit(fakeCLI())
+	case "shape":
+		os.Exit(fakeWriteCLI())
 	}
 	os.Exit(m.Run())
 }
@@ -100,7 +103,7 @@ func TestCheckCommands(t *testing.T) {
 		return "", nil
 	}
 
-	results := checkCommands(context.Background(), surface, run, testToken, 50*time.Millisecond, 2)
+	results := checkCommands(context.Background(), surface, run, nil, testToken, 50*time.Millisecond, 2)
 
 	want := []struct {
 		name, status string

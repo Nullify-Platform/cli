@@ -13,7 +13,7 @@ import (
 const maxRepositoryPages = 20
 
 // monitoredRepository returns the enrolled repository of the organisation that has the owner/name repo, and false
-// when the organisation does not monitor it. A bare name matches only when one enrolled repository has it.
+// when the completed search has no unique match.
 func monitoredRepository(ctx context.Context, c *api.Client, repo string) (models.ModelsRepositoryPublic, bool, error) {
 	owner, name := "", repo
 	if i := strings.LastIndex(repo, "/"); i >= 0 {
@@ -32,16 +32,16 @@ func monitoredRepository(ctx context.Context, c *api.Client, repo string) (model
 				matches = append(matches, r)
 			}
 		}
-		if page.NextToken == "" || len(page.Repositories) == 0 {
-			break
+		if page.NextToken == "" {
+			if len(matches) != 1 {
+				return models.ModelsRepositoryPublic{}, false, nil
+			}
+			return matches[0], true, nil
 		}
 		in.NextToken = &page.NextToken
 	}
 
-	if len(matches) != 1 {
-		return models.ModelsRepositoryPublic{}, false, nil
-	}
-	return matches[0], true, nil
+	return models.ModelsRepositoryPublic{}, false, fmt.Errorf("repository lookup is incomplete: more results are available after %d pages", maxRepositoryPages)
 }
 
 // notMonitored is the message for a repository from the git remote that the organisation does not monitor.

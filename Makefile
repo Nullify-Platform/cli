@@ -72,7 +72,8 @@ command-surface:
 
 # compat runs every read-only command and MCP tool of bin/cli against the
 # instance in NULLIFY_HOST, as NULLIFY_TOKEN, and prints a JSON report. It never
-# sends a write. Pass COMPAT_FLAGS, for example --bin <release binary>.
+# sends a write to the instance. Pass COMPAT_FLAGS, for example --bin <release
+# binary>, or --spec <bundle> to check write requests on a local server.
 compat: build
 	go run ./scripts/compat $(COMPAT_FLAGS)
 

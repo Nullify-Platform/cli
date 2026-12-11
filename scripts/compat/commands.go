@@ -21,13 +21,20 @@ type runFunc func(ctx context.Context, args []string) (stderr string, err error)
 // environment, so the host and token never appear in its arguments.
 func execRunner(bin string) runFunc {
 	return func(ctx context.Context, args []string) (string, error) {
-		var stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Stdout = io.Discard
-		cmd.Stderr = &stderr
-		err := cmd.Run()
-		return stderr.String(), err
+		return runProcess(ctx, bin, args, nil)
 	}
+}
+
+// runProcess runs bin with args and env, or this process's environment when
+// env is nil, and returns what it wrote to stderr.
+func runProcess(ctx context.Context, bin string, args, env []string) (string, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = env
+	cmd.Stdout = io.Discard
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stderr.String(), err
 }
 
 // stateChangingGETs lists GET routes that change stored state. They are never
@@ -42,24 +49,36 @@ var stateChangingGETs = map[string]string{
 	"/dast/bughunt/config":               "creates a default config when none exists",
 }
 
-// commandSkipReason returns why an API command is not run, "" when it is run.
-func commandSkipReason(e commands.SurfaceEntry) string {
+// writeReason returns why an API command changes state, "" when it only reads.
+func writeReason(e commands.SurfaceEntry) string {
 	method, path, _ := strings.Cut(e.Route, " ")
-	writes, changesState := stateChangingGETs[path]
-	switch {
-	case method != http.MethodGet:
-		return "not a GET request: never sent"
-	case changesState:
-		return "GET that " + writes + ": never sent"
-	case e.Args != "" || strings.Contains(path, "{"):
+	if method != http.MethodGet {
+		return "not a GET request"
+	}
+	if writes, ok := stateChangingGETs[path]; ok {
+		return "GET that " + writes
+	}
+	return ""
+}
+
+// commandSkipReason returns why an API command is not run against the
+// instance, "" when it is run.
+func commandSkipReason(e commands.SurfaceEntry) string {
+	if reason := writeReason(e); reason != "" {
+		return reason + ": never sent"
+	}
+	_, path, _ := strings.Cut(e.Route, " ")
+	if e.Args != "" || strings.Contains(path, "{") {
 		return "needs a path parameter"
 	}
 	return ""
 }
 
 // checkCommands runs every API command in surface that commandSkipReason
-// allows. Commands with no route are not API commands and are left out.
-func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run runFunc, token string, timeout time.Duration, parallel int) []Result {
+// allows. With a shape checker, each command that changes state is checked
+// against the capture server instead of being skipped. Commands with no
+// route are not API commands and are left out.
+func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run runFunc, shape *shapeChecker, token string, timeout time.Duration, parallel int) []Result {
 	var entries []commands.SurfaceEntry
 	for _, e := range surface {
 		if e.Route != "" {
@@ -71,9 +90,15 @@ func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run run
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, e := range entries {
-		if reason := commandSkipReason(e); reason != "" {
+		var check func() Result
+		switch reason := commandSkipReason(e); {
+		case shape != nil && writeReason(e) != "":
+			check = func() Result { return shape.check(ctx, e, timeout) }
+		case reason != "":
 			results[i] = Result{Name: e.Command, Kind: kindCommand, Status: statusSkip, Error: reason}
 			continue
+		default:
+			check = func() Result { return checkCommand(ctx, e.Command, run, token, timeout) }
 		}
 
 		wg.Add(1)
@@ -81,7 +106,7 @@ func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run run
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = checkCommand(ctx, e.Command, run, token, timeout)
+			results[i] = check()
 		}()
 	}
 	wg.Wait()
