@@ -71,7 +71,7 @@ func Build(ctx context.Context, s Scope, src ContextSource, serverMode bool) (Me
 func scanAddedLines(ctx context.Context, s Scope) ([]SecretHit, error) {
 	var hits []SecretHit
 	for _, f := range s.Files {
-		if f.Status == "D" || f.Withheld == WithheldBinary || f.Withheld == WithheldTooLarge || f.Withheld == WithheldUnreadable {
+		if f.Status == "D" || f.Withheld == WithheldBinary || f.Withheld == WithheldUnreadable {
 			continue
 		}
 		data, err := s.readHead(ctx, f.Path)
@@ -81,13 +81,38 @@ func scanAddedLines(ctx context.Context, s Scope) ([]SecretHit, error) {
 		case err != nil:
 			return nil, fmt.Errorf("scan %s for secrets: %w", f.Path, err)
 		}
-		for _, match := range scanfile.Find(string(data)) {
-			if s.changed[f.Path][match.Line] {
+		matches := scanfile.Find(string(data))
+		lines := s.changed[f.Path]
+		if len(matches) > 0 && f.Status != "A" && lines == nil && f.Withheld != "" {
+			lines, err = s.withheldChangedLines(ctx, f)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, match := range matches {
+			if f.Status == "A" || lines[match.Line] {
 				hits = append(hits, SecretHit{RuleID: match.RuleID, File: f.Path, Line: match.Line})
 			}
 		}
 	}
 	return hits, nil
+}
+
+func (s Scope) withheldChangedLines(ctx context.Context, f ChangedFile) (map[int]bool, error) {
+	args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-U0",
+		"--src-prefix=a/", "--dst-prefix=b/"}, s.diffTarget()...)
+	args = append(args, "--", ":(literal)"+f.Path)
+	if f.From != "" {
+		args = append(args, ":(literal)"+f.From)
+	}
+	out, err := runGitLimited(ctx, s.Dir, maxFileBytes, args...)
+	if errors.Is(err, errFileTooLarge) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return changedLines(splitPatch(string(out))[f.Path]), nil
 }
 
 func writeIdentity(b *strings.Builder, s Scope) {
@@ -119,7 +144,10 @@ func writeFiles(b *strings.Builder, s Scope) {
 		if f.From != "" {
 			name = cutUTF8(chat.SafeLine(f.From), maxListedPath) + " -> " + name
 		}
-		fmt.Fprintf(b, "- %s %s (+%d -%d)", f.Status, name, f.Added, f.Removed)
+		fmt.Fprintf(b, "- %s %s", f.Status, name)
+		if f.Added != 0 || f.Removed != 0 || f.Withheld == "" {
+			fmt.Fprintf(b, " (+%d -%d)", f.Added, f.Removed)
+		}
 		switch f.Withheld {
 		case "":
 		case WithheldLockfile:

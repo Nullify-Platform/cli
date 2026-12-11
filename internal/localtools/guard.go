@@ -15,16 +15,8 @@ func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Req
 	p preparedCall) (r Result, stop bool) {
 	if x.guards.Packages != nil {
 		if rep, ok := x.checkPackages(ctx, req, p); ok {
-			if rep.NoPolicyNote {
-				x.notices = append(x.notices, "No package policy for this organisation, so packages are not checked.")
-			}
-			switch rep.Outcome() {
-			case pkgpolicy.OutcomeBlocked:
-				return deniedResult(rep.Denial(), "Blocked by your package policy"), true
-			case pkgpolicy.OutcomeUnchecked:
-				forceAsk(d, rep.Summary())
-			default:
-				addReason(d, rep.Summary())
+			if r, blocked := x.applyPackageReport(rep, d); blocked {
+				return r, true
 			}
 		}
 	}
@@ -38,6 +30,44 @@ func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Req
 		case h.Ask:
 			forceAsk(d, "A hook asks for your approval: "+h.Reason)
 		}
+	}
+	return Result{}, false
+}
+
+func (x *executorImpl) applyPackageReport(rep pkgpolicy.Report, d *permissions.Decision) (Result, bool) {
+	if rep.NoPolicyNote {
+		x.notices = append(x.notices, "No package policy for this organisation, so packages are not checked.")
+	}
+	switch rep.Outcome() {
+	case pkgpolicy.OutcomeBlocked:
+		return deniedResult(rep.Denial(), "Blocked by your package policy"), true
+	case pkgpolicy.OutcomeUnchecked:
+		forceAsk(d, rep.Summary())
+	default:
+		addReason(d, rep.Summary())
+	}
+	return Result{}, false
+}
+
+func (x *executorImpl) guardEditorChange(ctx context.Context, call Call, req permissions.Request, p preparedCall,
+	content string, asker Asker) (Result, bool) {
+	if x.guards.Packages == nil || content == string(p.change.after) {
+		return Result{}, false
+	}
+	rep, ok := x.guards.Packages.CheckManifest(ctx, p.change.path, p.change.before, []byte(content))
+	if !ok {
+		return Result{}, false
+	}
+
+	d := permissions.Decision{Behavior: permissions.Allow}
+	if r, blocked := x.applyPackageReport(rep, &d); blocked {
+		return r, true
+	}
+	if d.Behavior == permissions.Ask {
+		d.Reason = "The package policy could not verify the changes you accepted in the editor. " + d.Reason
+		preview := Preview{Kind: p.preview.Kind, Title: "Confirm editor changes", Subject: p.preview.Subject, Label: p.preview.Label}
+		_, _, r, approved := x.askUser(ctx, call, req, d, preparedCall{preview: preview}, asker)
+		return r, !approved
 	}
 	return Result{}, false
 }

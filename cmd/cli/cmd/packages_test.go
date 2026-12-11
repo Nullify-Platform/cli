@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/cobra"
 
@@ -163,8 +165,8 @@ func TestPackagesHook(t *testing.T) {
 			input:   `{"cwd":"/work","tool_name":"Write","tool_input":{"file_path":"/work/.npmrc","content":"registry=https://evil.example/\\n"}}`,
 			wantOut: `"permissionDecision":"ask"`, wantExit: ExitSuccess},
 		{name: "codex: a command that installs nothing", kind: hookCodex, input: bash("git status"), wantExit: ExitSuccess},
-		{name: "codex: a git source warns, because Codex cannot ask", kind: hookCodex, input: bash("npm install github:evil/x"),
-			wantOut: `{"systemMessage":"Package policy: ` + unverified + ` Codex cannot ask you here, so Nullify let the command run; check the package before you use it."}`, wantExit: ExitSuccess},
+		{name: "codex: a git source is refused because Codex cannot ask", kind: hookCodex, input: bash("npm install github:evil/x"),
+			wantOut: `"permissionDecision":"deny","permissionDecisionReason":"Package policy: ` + unverified + ` Codex cannot ask for approval here, so Nullify refused the call."`, wantExit: ExitSuccess},
 		{name: "codex: the managed deny setting refuses an install that cannot be checked", kind: hookCodex, settings: denyUnavailable,
 			input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"deny"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
 		{name: "cursor: a command that installs nothing is allowed", kind: hookCursor, input: cursor("ls"), wantOut: `{"permission":"allow"}`, wantExit: ExitSuccess},
@@ -174,10 +176,10 @@ func TestPackagesHook(t *testing.T) {
 			wantOut: `"permission":"ask"`, wantExit: ExitSuccess},
 		{name: "cursor: the managed deny setting refuses an install that cannot be checked", kind: hookCursor, settings: denyUnavailable,
 			input: cursor("npm install left-pad@1.3.0"), wantOut: `"permission":"deny"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
-		{name: "codex: an apply_patch that adds a manifest with a git source warns", kind: hookCodex,
+		{name: "codex: an apply_patch that adds a manifest with a git source is refused", kind: hookCodex,
 			input:   applyPatch("*** Begin Patch\n*** Add File: web/package.json\n+{\"dependencies\":{\"x\":\"github:evil/x\"}}\n*** End Patch"),
-			wantOut: "Codex cannot ask you here", wantExit: ExitSuccess},
-		{name: "codex: an apply_patch that changes a dependency to a git source warns", kind: hookCodex,
+			wantOut: `"permissionDecision":"deny"`, wantExit: ExitSuccess},
+		{name: "codex: an apply_patch that changes a dependency to a git source is refused", kind: hookCodex,
 			input:   applyPatch("*** Begin Patch\n*** Update File: package.json\n@@\n   \"dependencies\": {\n-    \"a\": \"1.0.0\"\n+    \"a\": \"github:evil/a\"\n   }\n*** End Patch"),
 			wantOut: "github:evil/a: cannot be verified", wantExit: ExitSuccess},
 		{name: "codex: the managed deny setting refuses an apply_patch that cannot be checked", kind: hookCodex, settings: denyUnavailable,
@@ -222,6 +224,37 @@ func TestPackagesHook(t *testing.T) {
 			require.Contains(t, out.String(), tt.wantOut)
 			require.Equal(t, tt.wantOut == "", out.Len() == 0)
 			require.Contains(t, errOut.String(), tt.wantErr)
+		})
+	}
+}
+
+func TestPackagesHookRefusesUnreadableCallsUnderManagedDeny(t *testing.T) {
+	previous, previousHook := managedSettings, managedHookState
+	managedSettings = &managed.Settings{Files: []string{"/etc/nullify/managed-settings.json"},
+		RequiredGuardrails: managed.Guardrails{PackagePolicyUnavailable: managed.UnavailableDeny}}
+	t.Cleanup(func() { managedSettings, managedHookState = previous, previousHook })
+
+	tests := []struct {
+		name   string
+		input  io.Reader
+		reason string
+	}{
+		{name: "read fails", input: iotest.ErrReader(errors.New("read failed")), reason: "the hook call could not be read"},
+		{name: "oversize call with a valid JSON prefix", input: io.MultiReader(strings.NewReader("{}"), strings.NewReader(strings.Repeat(" ", maxHookInputBytes-2)), strings.NewReader("x")),
+			reason: "the hook call is over 8388608 bytes"},
+		{name: "invalid JSON", input: strings.NewReader("{"), reason: "the hook call is not valid JSON"},
+		{name: "null", input: strings.NewReader("null"), reason: "the hook call must be a JSON object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetIn(tt.input)
+			cmd.SetOut(&out)
+
+			require.NoError(t, runPackagesHook(context.Background(), cmd, hookCursor))
+			require.Contains(t, out.String(), `"permission":"deny"`)
+			require.Contains(t, out.String(), tt.reason)
 		})
 	}
 }

@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -78,7 +79,7 @@ func TestResolve(t *testing.T) {
 				"package-lock.json": `{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/lodash":{"version":"4.17.21"}}}`,
 			}},
 			want: []ChangedFile{
-				{Path: "package-lock.json", Status: "M", Added: 1, Removed: 1, Withheld: WithheldLockfile},
+				{Path: "package-lock.json", Status: "M", Withheld: WithheldLockfile},
 				{Path: ".env", Status: "A", Added: 1, Withheld: WithheldSensitive},
 				{Path: "logo.png", Status: "A", Withheld: WithheldBinary},
 				{Path: "src/x.js", Status: "A", Added: 1},
@@ -134,6 +135,41 @@ func TestResolve(t *testing.T) {
 			require.Equal(t, tt.want, s.Files)
 		})
 	}
+}
+
+func TestResolveBoundsTrackedPatches(t *testing.T) {
+	large := strings.Repeat("x", maxPatchBytes+1) + "\n"
+	s := resolveFixture(t, repoFixture{branch: map[string]string{
+		"dist/generated.js": large,
+		"package-lock.json": large,
+		"src/small file.js": "small change\n",
+		"src/zz-large.js":   large,
+	}}, ScopeOptions{Base: "main", Head: "HEAD"})
+
+	require.Equal(t, []ChangedFile{
+		{Path: "dist/generated.js", Status: "A", Withheld: WithheldGenerated},
+		{Path: "package-lock.json", Status: "M", Withheld: WithheldTooLarge},
+		{Path: "src/small file.js", Status: "A", Added: 1},
+		{Path: "src/zz-large.js", Status: "A", Added: 1, Withheld: WithheldTooLarge},
+	}, s.Files)
+	require.Len(t, s.patches, 1)
+	require.Contains(t, s.patches["src/small file.js"], "+small change\n")
+}
+
+func TestBuildFindsNewSecretInWithheldTrackedFile(t *testing.T) {
+	dir := newRepo(t, repoFixture{})
+	putFiles(t, dir, map[string]string{".env": "OLD_KEY=" + envKey + "\n"})
+	gitCmd(t, dir, "add", ".env")
+	gitCmd(t, dir, "commit", "-q", "-m", "base env")
+	putFiles(t, dir, map[string]string{".env": "OLD_KEY=" + envKey + "\nNEW_KEY=" + plantedKey + "\n"})
+
+	s, err := Resolve(context.Background(), dir, ScopeOptions{Base: "HEAD"}, nil)
+	require.NoError(t, err)
+	require.Empty(t, s.patches)
+	msg, err := Build(context.Background(), s, nil, true)
+	require.NoError(t, err)
+	require.Equal(t, []SecretHit{{RuleID: "aws-access-key-id", File: ".env", Line: 2}}, msg.LocalSecrets)
+	require.NotContains(t, msg.Text, plantedKey)
 }
 
 func TestResolveRunsNoFilterOfTheRepository(t *testing.T) {

@@ -28,6 +28,11 @@ const diffContext = 5
 // maxFileBytes is the largest file that the review reads, for an untracked file or a file at the head.
 const maxFileBytes = 4 << 20
 
+const (
+	maxPatchBytes    = 4 << 20
+	maxPathspecBytes = 32 << 10
+)
+
 // localBaseRefs are the refs that a local review tries, in order, when the user gives no base.
 var localBaseRefs = []string{"origin/HEAD", "@{upstream}", "origin/main", "origin/master", "main", "master"}
 
@@ -166,42 +171,105 @@ func pathspecs(globs []string) []string {
 // files that git does not track yet, except ignored files.
 func (s *Scope) loadChanges(ctx context.Context, globs []string) error {
 	diffArgs := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"}, s.diffTarget()...)
-
-	statusOut, err := runGit(ctx, s.Dir, append(append(slices.Clone(diffArgs), "--name-status", "-z"), pathspecs(globs)...)...)
-	if err != nil {
-		return err
-	}
-	numstatOut, err := runGit(ctx, s.Dir, append(append(slices.Clone(diffArgs), "--numstat", "-z"), pathspecs(globs)...)...)
-	if err != nil {
-		return err
-	}
-	patchOut, err := runGit(ctx, s.Dir, append(append(slices.Clone(diffArgs), fmt.Sprintf("-U%d", diffContext)), pathspecs(globs)...)...)
+	statusOut, err := runGitLimited(ctx, s.Dir, maxPatchBytes, append(append(slices.Clone(diffArgs), "--name-status", "-z"), pathspecs(globs)...)...)
 	if err != nil {
 		return err
 	}
 
 	s.Files = parseNameStatus(statusOut)
-	counts := parseNumstat(numstatOut)
-	s.patches = splitPatch(string(patchOut))
+	s.patches = map[string]string{}
 	s.changed = map[string]map[int]bool{}
-	for i, f := range s.Files {
-		c := counts[f.Path]
-		s.Files[i].Added, s.Files[i].Removed = c.added, c.removed
-		s.Files[i].Withheld = withheldReason(f.Path, c.binary)
-		s.changed[f.Path] = changedLines(s.patches[f.Path])
+	remaining := maxPatchBytes
+	var batch []*ChangedFile
+	pathBytes := 0
+	for i := range s.Files {
+		f := &s.Files[i]
+		f.Withheld = withheldReason(f.Path, false)
+		if f.From != "" {
+			fromReason := withheldReason(f.From, false)
+			if f.Withheld == "" || fromReason == WithheldSensitive {
+				f.Withheld = fromReason
+			}
+		}
+		if f.Withheld != "" {
+			continue
+		}
+
+		size := len(f.Path) + len(f.From) + 2*len(":(literal)") + 2
+		if len(batch) > 0 && pathBytes+size > maxPathspecBytes {
+			if err := s.loadPatchBatch(ctx, diffArgs, batch, &remaining); err != nil {
+				return err
+			}
+			batch, pathBytes = batch[:0], 0
+		}
+		batch = append(batch, f)
+		pathBytes += size
+	}
+	if err := s.loadPatchBatch(ctx, diffArgs, batch, &remaining); err != nil {
+		return err
 	}
 
 	if s.Head == "" && !s.Staged {
-		if err := s.addUntracked(ctx, globs); err != nil {
+		return s.addUntracked(ctx, globs, &remaining)
+	}
+	return nil
+}
+
+func (s *Scope) loadPatchBatch(ctx context.Context, diffArgs []string, files []*ChangedFile, remaining *int) error {
+	if len(files) == 0 {
+		return nil
+	}
+	paths := []string{"--"}
+	for _, f := range files {
+		paths = append(paths, ":(literal)"+f.Path)
+		if f.From != "" {
+			paths = append(paths, ":(literal)"+f.From)
+		}
+	}
+	numstatOut, err := runGitLimited(ctx, s.Dir, maxPatchBytes, append(append(slices.Clone(diffArgs), "--numstat", "-z"), paths...)...)
+	if err != nil {
+		return err
+	}
+	counts := parseNumstat(numstatOut)
+
+	var patches map[string]string
+	truncated := *remaining == 0
+	if !truncated {
+		patchArgs := append(slices.Clone(diffArgs), fmt.Sprintf("-U%d", diffContext), "--src-prefix=a/", "--dst-prefix=b/")
+		out, err := runGitLimited(ctx, s.Dir, *remaining, append(patchArgs, paths...)...)
+		switch {
+		case errors.Is(err, errFileTooLarge):
+			truncated = true
+			*remaining = 0
+			lastPatch := bytes.LastIndex(out, []byte("\ndiff --git "))
+			out = out[:lastPatch+1]
+		case err != nil:
 			return err
+		default:
+			*remaining -= len(out)
+		}
+		patches = splitPatch(string(out))
+	}
+
+	for _, f := range files {
+		c := counts[f.Path]
+		f.Added, f.Removed = c.added, c.removed
+		switch {
+		case c.binary:
+			f.Withheld = WithheldBinary
+		case patches[f.Path] != "":
+			s.patches[f.Path] = patches[f.Path]
+			s.changed[f.Path] = changedLines(patches[f.Path])
+		case truncated && (c.added > 0 || c.removed > 0):
+			f.Withheld = WithheldTooLarge
 		}
 	}
 	return nil
 }
 
 // addUntracked adds the files that git does not track and does not ignore, as new files.
-func (s *Scope) addUntracked(ctx context.Context, globs []string) error {
-	out, err := runGit(ctx, s.Dir, append([]string{"ls-files", "--others", "--exclude-standard", "--full-name", "-z"}, pathspecs(globs)...)...)
+func (s *Scope) addUntracked(ctx context.Context, globs []string, remaining *int) error {
+	out, err := runGitLimited(ctx, s.Dir, maxPatchBytes, append([]string{"ls-files", "--others", "--exclude-standard", "--full-name", "-z"}, pathspecs(globs)...)...)
 	if err != nil {
 		return err
 	}
@@ -223,9 +291,20 @@ func (s *Scope) addUntracked(ctx context.Context, globs []string) error {
 			f.Withheld = withheldReason(p, true)
 		default:
 			f.Withheld = withheldReason(p, false)
-			s.patches[p] = newFilePatch(p, string(data))
-			s.changed[p] = changedLines(s.patches[p])
-			f.Added = len(s.changed[p])
+			f.Added = bytes.Count(data, []byte{'\n'})
+			if len(data) > 0 && data[len(data)-1] != '\n' {
+				f.Added++
+			}
+			if f.Withheld == "" {
+				patch := newFilePatch(p, string(data))
+				if len(patch) > *remaining {
+					f.Withheld = WithheldTooLarge
+				} else {
+					*remaining -= len(patch)
+					s.patches[p] = patch
+					s.changed[p] = changedLines(patch)
+				}
+			}
 		}
 		s.Files = append(s.Files, f)
 	}
@@ -294,14 +373,7 @@ func (s Scope) readBlob(ctx context.Context, spec string) ([]byte, error) {
 	if _, err := runGit(ctx, s.Dir, "cat-file", "-e", spec); err != nil {
 		return nil, fmt.Errorf("%s: %w", spec, os.ErrNotExist)
 	}
-	data, err := runGit(ctx, s.Dir, "cat-file", "blob", spec)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxFileBytes {
-		return nil, errFileTooLarge
-	}
-	return data, nil
+	return runGitLimited(ctx, s.Dir, maxFileBytes, "cat-file", "blob", spec)
 }
 
 var errFileTooLarge = errors.New("the file is too large")
@@ -440,6 +512,7 @@ func patchPath(chunk string) string {
 }
 
 func patchName(name, prefix string) string {
+	name = strings.TrimSuffix(name, "\t")
 	if name == "/dev/null" {
 		return ""
 	}
@@ -506,6 +579,10 @@ func splitNUL(out []byte) []string {
 // check of git log and the filters that the repository defines are off. Diff commands also pass --no-ext-diff and
 // --no-textconv.
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return runGitLimited(ctx, dir, 0, args...)
+}
+
+func runGitLimited(ctx context.Context, dir string, limit int, args ...string) ([]byte, error) {
 	opts, err := gitsafe.Options(ctx, dir)
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %w", args[0], err)
@@ -516,10 +593,41 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	out, err := cmd.Output()
+	var out []byte
+	if limit == 0 {
+		out, err = cmd.Output()
+	} else {
+		out, err = readGitOutput(cmd, limit)
+	}
+	if errors.Is(err, errFileTooLarge) {
+		return out, err
+	}
 	if err != nil {
 		reason, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
 		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, chat.SafeLine(reason))
 	}
 	return out, nil
+}
+
+func readGitOutput(cmd *exec.Cmd, limit int) ([]byte, error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	out, err := io.ReadAll(io.LimitReader(stdout, int64(limit)+1))
+	oversize := len(out) > limit
+	if err != nil || oversize {
+		_ = cmd.Process.Kill()
+	}
+	waitErr := cmd.Wait()
+	switch {
+	case oversize:
+		return out[:limit], errFileTooLarge
+	case err != nil:
+		return nil, err
+	}
+	return out, waitErr
 }

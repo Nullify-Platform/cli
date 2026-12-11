@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Output is a table in a terminal and JSON when piped, unless `-o` is set; `-o json`, `-o yaml` and `-o sarif` are unchanged. `nullify findings`, `findings get`, `repos`, `threat list` and `status` print readable tables with names, and any response with one list prints one row per item instead of `[N items]`.
+- **Breaking for scripts that allocate a pseudo-terminal.** Output defaults to a table on a terminal and JSON when piped. Pass `-o json` to request JSON in either environment. `nullify findings`, `findings get`, `repos`, `threat list` and `status` print readable tables with names, and any response with one list prints one row per item instead of `[N items]`.
 - Table and error output is safe for the terminal. Control characters, escape sequences, bidi controls and invisible characters (zero-width characters, U+2028 and U+2029, the tag block) are removed from cells and error messages, tabs and newlines no longer break a table, and long cells are cut. An API error body is cut at 2 KiB and printed once.
 - A link in a chat reply is clickable only when its text is its address. A link whose text shows another address, for example `[https://app.nullify.ai](https://evil.example)`, keeps its text and loses the link.
 - Signed S3 and GCS addresses lose their signed query in table output, so `findings get` no longer prints a session token. `-o json` and `-o yaml` keep the full address.

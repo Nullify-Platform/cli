@@ -1,10 +1,10 @@
 {
- "tenantId": "GitHub-195387892",
+ "tenantId": "GitHub-100000001",
  "repositories": [
   {
    "latestCommit": "5284a20bbadf78ca7cee21151146d328faab1247",
    "latestStoredAt": "2026-11-27T06:38:32Z",
-   "repositoryId": "955197071",
+   "repositoryId": "200000001",
    "repositoryName": "go-webapp-sample",
    "projects": [
     {

@@ -162,7 +162,7 @@ verify_signature() {
       echo "Error: --require-signature needs cosign (https://docs.sigstore.dev/cosign/system_config/installation/)" >&2
       exit 1
     fi
-    echo "cosign not found: skipping the checksums signature check. Install cosign to check it."
+    echo "WARNING: cosign is missing. This install checks SHA-256 only. Install cosign and use --require-signature to verify the release signature." >&2
     return 0
   fi
   if ! bundle_flag=$(cosign_bundle_flag); then

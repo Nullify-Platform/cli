@@ -83,7 +83,7 @@ this device (<path>). You cannot change it here."
 | `hooks` | object | Same shape as the `hooks` key of user settings (PreToolUse, PostToolUse, UserPromptSubmit, Stop). Managed hooks run first and need no per-hook approval. |
 | `allowManagedHooksOnly` | bool | User, project and local hooks do not run. |
 | `requiredGuardrails.packagePolicy` | bool | The package policy check before an install command or a dependency edit cannot be turned off. |
-| `requiredGuardrails.packagePolicyUnavailable` | `"warn"` (default), `"ask"` or `"deny"` | What happens when the policy cannot be checked (Nullify unreachable, a server error, no sign-in, a version that cannot be resolved). `warn`: agent hooks allow the command with a visible warning, and the Nullify chat asks the user. `ask`: agent hooks return the agent's "ask" decision, and the chat asks. `deny`: fail closed everywhere. A real policy verdict (`block` or `hide`) always denies. A command that is not an install is never checked, so it is never blocked. |
+| `requiredGuardrails.packagePolicyUnavailable` | `"warn"` (default), `"ask"` or `"deny"` | What happens when the policy cannot be checked (Nullify unreachable, a server error, no sign-in, a version that cannot be resolved). `warn`: agent hooks allow the command with a visible warning, and Nullify chat asks the user. `ask`: the hook or chat asks for approval. Codex refuses calls that require approval. `deny`: calls that cannot be decoded or checked are refused. A policy verdict of `block` or `hide` always denies. Decoded calls with no detected install or dependency change proceed without a package check. |
 | `requiredGuardrails.secretsWithholding` | bool | Withholding of secrets from local tool output and editor context cannot be turned off. |
 | `requiredGuardrails.gitHooks` | list of `pre-commit`, `pre-push` | In a git repository, the CLI installs the Nullify git hooks when they are missing (it says so), and `doctor --managed` reports a repository without them. A foreign hook is chained, never replaced. |
 | `requiredIntegrations` | list of `claude-code`, `codex`, `cursor`, `vscode`, `windsurf`, `jetbrains` | `doctor --managed` checks that each is configured on the device (section 5). |
@@ -152,6 +152,10 @@ Windows); the tests compare the printed payloads with those files.
   with a warning that it blocks every server it does not list.
 - `nullify integrate claude-code` (managed or not) runs `claude --version` when `claude` is on PATH and says when it is
   older than 2.1.295, or that the version could not be checked. It never fails the command.
+
+Shell command package detection is advisory. It checks the package operations it can identify from the command text.
+Enforce package source restrictions at the registry or network layer for commands that install through scripts or
+other indirect inputs.
 
 ### Claude Code (`claude-code`)
 

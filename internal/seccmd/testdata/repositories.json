@@ -1,10 +1,10 @@
 {
  "repositories": [
   {
-   "id": "955197071",
-   "owner": "nul-uat",
+   "id": "200000001",
+   "owner": "acme",
    "repository": "go-webapp-sample",
-   "repositoryId": "955197071",
+   "repositoryId": "200000001",
    "platform": "GitHub",
    "isEnrolled": true,
    "isArchived": false,

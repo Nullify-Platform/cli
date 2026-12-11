@@ -108,7 +108,7 @@ func TestFixApply(t *testing.T) {
 				ok("POST", "/admin/findings", cryptoPinRow),
 				ok("GET", "/sca/dependencies/findings/"+cryptoPinID+"/autofix/cache/diff", fixture(t, "diff_sca.json")),
 			}}
-			result, err := f.service("nul-uat/go-webapp-sample", dir).Fix(context.Background(), cryptoPinID)
+			result, err := f.service("acme/go-webapp-sample", dir).Fix(context.Background(), cryptoPinID)
 			require.NoError(t, err)
 
 			text, err := result.Proposal.Apply(context.Background())
@@ -156,7 +156,7 @@ func TestRequestFixStartsOnlyOnApprove(t *testing.T) {
 		ok("GET", "/sast/findings/"+sessionKeyID+"/autofix/cache/diff", `{"diffs":[]}`),
 		ok("POST", "/sast/findings/"+sessionKeyID+"/autofix/fix", `{"autoFixState":"in_progress_requested","runId":"run-1"}`),
 	}}
-	result, err := f.service("nul-uat/go-webapp-sample", "").Fix(context.Background(), sessionKeyID)
+	result, err := f.service("acme/go-webapp-sample", "").Fix(context.Background(), sessionKeyID)
 	require.NoError(t, err)
 	require.Equal(t, []string{"POST /admin/findings", "GET /sast/findings/" + sessionKeyID + "/autofix/cache/diff"}, f.calls)
 

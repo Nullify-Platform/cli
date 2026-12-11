@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -11,11 +12,15 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
 
 // errManifest is returned when a manifest cannot be read after a change.
-var errManifest = errors.New("the manifest cannot be read")
+var (
+	errManifest       = errors.New("the manifest cannot be read")
+	errManifestObject = errors.New("expected a JSON object")
+)
 
 // manifestKind is a dependency manifest format.
 type manifestKind int
@@ -289,7 +294,7 @@ func findDep(deps []Package, key string) (Package, bool) {
 }
 
 func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
-	if len(data) == 0 {
+	if data == nil {
 		return nil, nil
 	}
 	switch kind {
@@ -297,7 +302,9 @@ func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
 		return packageJSONDeps(data)
 	case manifestRequirements:
 		return requirementsDeps(string(data)), nil
-	case manifestPyproject, manifestPipfile, manifestCargo:
+	case manifestPyproject:
+		return pyprojectDeps(data)
+	case manifestPipfile, manifestCargo:
 		return tomlDeps(kind, string(data)), nil
 	case manifestEnvironment:
 		return environmentDeps(data)
@@ -313,6 +320,9 @@ func packageJSONDeps(data []byte) ([]Package, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
+	}
+	if doc == nil {
+		return nil, errManifestObject
 	}
 	var out []Package
 	for _, field := range []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
@@ -377,36 +387,90 @@ var (
 	cargoTable = regexp.MustCompile(`^(?:target\..+\.)?(?:workspace\.)?(?:dev-|build-)?dependencies\.(.+)$`)
 )
 
-// tomlDeps reads the dependencies of pyproject.toml, Pipfile or Cargo.toml line by line. It reads the forms that
-// these files use for dependencies; it is not a full TOML parser.
+func pyprojectDeps(data []byte) ([]Package, error) {
+	type poetryDependencies struct {
+		Dependencies map[string]any
+	}
+	var doc struct {
+		Project struct {
+			Dependencies         []string
+			OptionalDependencies map[string][]string `toml:"optional-dependencies"`
+		}
+		DependencyGroups map[string][]any `toml:"dependency-groups"`
+		Tool             struct {
+			Poetry struct {
+				Dependencies    map[string]any
+				DevDependencies map[string]any `toml:"dev-dependencies"`
+				Group           map[string]poetryDependencies
+			}
+		}
+	}
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+
+	var out []Package
+	addRequirements := func(requirements []string) {
+		for _, requirement := range requirements {
+			out = append(out, parsePEP508Arg(requirement))
+		}
+	}
+	addRequirements(doc.Project.Dependencies)
+	for _, group := range slices.Sorted(maps.Keys(doc.Project.OptionalDependencies)) {
+		addRequirements(doc.Project.OptionalDependencies[group])
+	}
+	for _, group := range slices.Sorted(maps.Keys(doc.DependencyGroups)) {
+		for _, item := range doc.DependencyGroups[group] {
+			if requirement, ok := item.(string); ok {
+				out = append(out, parsePEP508Arg(requirement))
+			}
+		}
+	}
+
+	addPoetry := func(deps map[string]any) {
+		for _, name := range slices.Sorted(maps.Keys(deps)) {
+			if strings.EqualFold(name, "python") {
+				continue
+			}
+			var spec string
+			switch dep := deps[name].(type) {
+			case string:
+				spec = dep
+			case map[string]any:
+				if slices.ContainsFunc([]string{"git", "path", "url", "file", "source"}, func(key string) bool {
+					_, ok := dep[key]
+					return ok
+				}) {
+					out = append(out, Package{Ecosystem: EcosystemPyPI, Name: name, Problem: problemNotRegistry})
+					continue
+				}
+				spec, _ = dep["version"].(string)
+			default:
+				out = append(out, Package{Ecosystem: EcosystemPyPI, Name: name, Problem: "unsupported Poetry dependency specification"})
+				continue
+			}
+			out = append(out, tomlVersion(Package{Ecosystem: EcosystemPyPI, Name: name, Spec: spec}))
+		}
+	}
+	poetry := doc.Tool.Poetry
+	addPoetry(poetry.Dependencies)
+	addPoetry(poetry.DevDependencies)
+	for _, group := range slices.Sorted(maps.Keys(poetry.Group)) {
+		addPoetry(poetry.Group[group].Dependencies)
+	}
+	return out, nil
+}
+
 func tomlDeps(kind manifestKind, text string) []Package {
 	var out []Package
-	section, inArray := "", false
+	section := ""
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(stripComment(raw))
 		if line == "" {
 			continue
 		}
-		if m := tomlHeader.FindStringSubmatch(line); m != nil && !inArray {
+		if m := tomlHeader.FindStringSubmatch(line); m != nil {
 			section = strings.Trim(m[1], `"`)
-			continue
-		}
-
-		arrays := kind == manifestPyproject && (section == "project" || section == "project.optional-dependencies" || section == "dependency-groups")
-		if arrays {
-			if !inArray {
-				m := tomlKV.FindStringSubmatch(line)
-				if m == nil || !strings.HasPrefix(strings.TrimSpace(m[2]), "[") || (section == "project" && m[1] != "dependencies") {
-					continue
-				}
-				line, inArray = m[2], true
-			}
-			for _, s := range tomlString.FindAllStringSubmatch(line, -1) {
-				out = append(out, parsePEP508Arg(s[1]+s[2]))
-			}
-			if strings.Contains(line, "]") {
-				inArray = false
-			}
 			continue
 		}
 
@@ -433,11 +497,6 @@ func tomlDeps(kind manifestKind, text string) []Package {
 // table of one dependency, such as [dependencies.serde].
 func tomlKVSection(kind manifestKind, section string) (eco Ecosystem, name string, ok bool) {
 	switch kind {
-	case manifestPyproject:
-		if section == "tool.poetry.dependencies" || section == "tool.poetry.dev-dependencies" ||
-			(strings.HasPrefix(section, "tool.poetry.group.") && strings.HasSuffix(section, ".dependencies")) {
-			return EcosystemPyPI, "", true
-		}
 	case manifestPipfile:
 		if section == "packages" || section == "dev-packages" {
 			return EcosystemPyPI, "", true
@@ -467,13 +526,17 @@ func tomlDep(eco Ecosystem, name, value string) Package {
 	default:
 		p.Spec = unquote(value)
 	}
+	return tomlVersion(p)
+}
+
+func tomlVersion(p Package) Package {
 	if p.Spec == "*" {
 		p.Spec = ""
 	}
-	if v, ok := exactVersion(eco, p.Spec); ok {
+	if v, ok := exactVersion(p.Ecosystem, p.Spec); ok {
 		p.Version = v
 	}
-	if eco == EcosystemPyPI && p.Spec != "" && p.Spec[0] >= '0' && p.Spec[0] <= '9' {
+	if p.Ecosystem == EcosystemPyPI && p.Spec != "" && p.Spec[0] >= '0' && p.Spec[0] <= '9' {
 		p.Version = p.Spec
 	}
 	return p

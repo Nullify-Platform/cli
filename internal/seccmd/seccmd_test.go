@@ -57,7 +57,7 @@ func (f *fakeAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (f *fakeAPI) client() *api.Client {
-	return api.NewClient("acme.nullify.ai", "tok", map[string]string{"githubOwnerId": "195387892"}, api.WithHTTPClient(&http.Client{Transport: f}))
+	return api.NewClient("acme.nullify.ai", "tok", map[string]string{"githubOwnerId": "100000001"}, api.WithHTTPClient(&http.Client{Transport: f}))
 }
 
 func (f *fakeAPI) service(repo, dir string) *Service {
@@ -104,9 +104,9 @@ func TestFindings(t *testing.T) {
 	}{
 		{
 			name:   "findings of the repository of the git remote",
-			repo:   "nul-uat/go-webapp-sample",
+			repo:   "acme/go-webapp-sample",
 			routes: []route{ok("POST", "/admin/findings", fixture(t, "findings.json"))},
-			want: "3 open findings for nul-uat/go-webapp-sample (1 to 3):\n" +
+			want: "3 open findings for acme/go-webapp-sample (1 to 3):\n" +
 				"01M8WXGS82B2EJ1585M6DY9Y76  IMPORTANT     HIGH      Hardcoded session key lets anyone forge an admin cookie and take over the API  session/session.go:43\n" +
 				"01M8WXGS82B2EJ1585MDVEEHME  NEGLIGIBLE    LOW       Role-based access control is a no-op, giving every signed-in user full admin AP…  middleware/middleware.go:143\n" +
 				"01M8DTXVR8XJFBG3EFP2QCJ92Q  IMPORTANT     HIGH      Web app's crypto dependency pins vulnerable SSH code it never imports  go.mod\n" +
@@ -115,42 +115,42 @@ func TestFindings(t *testing.T) {
 		},
 		{
 			name:   "findings of one file",
-			repo:   "nul-uat/go-webapp-sample",
+			repo:   "acme/go-webapp-sample",
 			dir:    t.TempDir(),
 			args:   "./session/session.go",
 			routes: []route{ok("POST", "/admin/findings", fixture(t, "findings.json"))},
-			want: "1 open findings for nul-uat/go-webapp-sample in session/session.go (1 to 1):\n" +
+			want: "1 open findings for acme/go-webapp-sample in session/session.go (1 to 1):\n" +
 				"01M8WXGS82B2EJ1585M6DY9Y76  IMPORTANT     HIGH      Hardcoded session key lets anyone forge an admin cookie and take over the API  session/session.go:43\n" +
 				"Run /triage <id> for the report of a finding.",
 			wantCalls: []string{"POST /admin/findings"},
 		},
 		{
 			name:   "file named from a folder of the repository",
-			repo:   "nul-uat/go-webapp-sample",
+			repo:   "acme/go-webapp-sample",
 			dir:    subdir,
 			args:   "session.go",
 			routes: []route{ok("POST", "/admin/findings", fixture(t, "findings.json"))},
-			want: "1 open findings for nul-uat/go-webapp-sample in session/session.go (1 to 1):\n" +
+			want: "1 open findings for acme/go-webapp-sample in session/session.go (1 to 1):\n" +
 				"01M8WXGS82B2EJ1585M6DY9Y76  IMPORTANT     HIGH      Hardcoded session key lets anyone forge an admin cookie and take over the API  session/session.go:43\n" +
 				"Run /triage <id> for the report of a finding.",
 			wantCalls: []string{"POST /admin/findings"},
 		},
 		{
 			name: "repository that is not monitored",
-			repo: "nul-uat/orders-api",
+			repo: "acme/orders-api",
 			routes: []route{
 				ok("POST", "/admin/findings", noFindings),
 				ok("GET", "/admin/repositories", fixture(t, "repositories.json")),
 			},
-			want:      "nul-uat/orders-api (from the git remote) is not a monitored repository in this organisation, so Nullify has no findings for it. Run /findings --all to list the findings of the whole organisation.",
+			want:      "acme/orders-api (from the git remote) is not a monitored repository in this organisation, so Nullify has no findings for it. Run /findings --all to list the findings of the whole organisation.",
 			wantCalls: []string{"POST /admin/findings", "GET /admin/repositories"},
 		},
 		{
 			name:      "monitored repository with no open findings",
-			repo:      "nul-uat/go-webapp-sample",
+			repo:      "acme/go-webapp-sample",
 			args:      "--severity critical",
 			routes:    []route{ok("POST", "/admin/findings", noFindings), ok("GET", "/admin/repositories", fixture(t, "repositories.json"))},
-			want:      "No open findings for nul-uat/go-webapp-sample.",
+			want:      "No open findings for acme/go-webapp-sample.",
 			wantCalls: []string{"POST /admin/findings", "GET /admin/repositories"},
 		},
 		{
@@ -212,7 +212,7 @@ func TestTriage(t *testing.T) {
 				"- Checked entrypoint, exposure and organisational context\n" +
 				"- Memory evidence provenance\n\n" +
 				"What was not checked\n" +
-				"- Internet exposure of the :8080 listener is unobserved: no infrastructure graph was supplied and cloud inputs 978004620717, c98b7bf9-9e8e-459d-9ee2-126978e81089 and nullify-gcp-connector were not read…\n" +
+				"- Internet exposure of the :8080 listener is unobserved: no infrastructure graph was supplied and cloud inputs 000000000456, 00000000-0000-4000-8000-000000000001 and nullify-gcp-connector were not read…\n" +
 				"- The forgery was not executed at runtime (no shell in this run); the exploit chain is static code and library-source evidence only.",
 		},
 		{
@@ -278,7 +278,7 @@ func TestFixProposal(t *testing.T) {
 	}{
 		{
 			name: "ready fix becomes a patch to approve",
-			repo: "nul-uat/ticket-api-create",
+			repo: "acme/ticket-api-create",
 			id:   searchFixID,
 			routes: []route{
 				ok("POST", "/admin/findings", searchFixRow),
@@ -295,7 +295,7 @@ func TestFixProposal(t *testing.T) {
 		},
 		{
 			name: "no fix yet becomes a request to approve, and nothing starts",
-			repo: "nul-uat/go-webapp-sample",
+			repo: "acme/go-webapp-sample",
 			id:   sessionKeyID,
 			routes: []route{
 				ok("POST", "/admin/findings", sessionKeyRow),
@@ -313,7 +313,7 @@ func TestFixProposal(t *testing.T) {
 		},
 		{
 			name: "fix for another repository",
-			repo: "nul-uat/ticket-api-create",
+			repo: "acme/ticket-api-create",
 			id:   cryptoPinID,
 			routes: []route{
 				ok("POST", "/admin/findings", cryptoPinRow),

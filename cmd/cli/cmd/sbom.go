@@ -24,7 +24,7 @@ var sbomGetCmd = &cobra.Command{
 	Long: "Get the latest SBOM of each project in a repository, or of one project with --project-id.\n\n" +
 		"Each document is downloaded through a short-lived link, so a large SBOM is not limited by the API's response size.",
 	Example: "  nullify sbom get\n" +
-		"  nullify sbom get --repository-id 955197071\n" +
+		"  nullify sbom get --repository-id 200000001\n" +
 		"  nullify sbom get --repository-id acme/payments-api --project-id proj-456",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()

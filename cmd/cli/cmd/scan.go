@@ -95,7 +95,7 @@ var scanRunsCmd = &cobra.Command{
 	Long: "List historical scan runs for a repository. Use --type to select the scanner: " +
 		"sast, sca (dependencies, the same as sca_dependencies), sca_containers or secrets.",
 	Example: "  nullify scan runs --type sast\n" +
-		"  nullify scan runs --type sca --repository-id 955197071 --limit 10\n" +
+		"  nullify scan runs --type sca --repository-id 200000001 --limit 10\n" +
 		"  nullify scan runs --type sca_containers --repository-id acme/payments-api",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()

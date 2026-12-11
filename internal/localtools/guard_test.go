@@ -141,6 +141,61 @@ func TestPackagePolicyGuard(t *testing.T) {
 	}
 }
 
+func TestPackagePolicyRefusesUncheckedManifestUnderManagedDeny(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "invalid syntax", content: "{"},
+		{name: "empty"},
+		{name: "null", content: "null"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, env := newTestExecutor(t, fixture{})
+			x.SetGuards(Guards{Packages: newPolicy(t, true)})
+			asker := &scriptedAsker{answer: Answer{Allow: true}}
+			input, err := json.Marshal(map[string]string{"file_path": "package.json", "content": tt.content})
+			require.NoError(t, err)
+
+			res := x.Handle(context.Background(), Call{ID: "c1", Name: "write", Input: input}, asker, nil)
+			require.Equal(t, OutcomeDenied, res.Outcome)
+			require.Contains(t, res.Output, "Your organisation does not allow a package that cannot be checked.")
+			require.Empty(t, asker.prompts)
+			require.NoFileExists(t, env.path("package.json"))
+		})
+	}
+}
+
+func TestPackagePolicyChecksEditorChangesBeforeWriting(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{})
+	x.SetGuards(Guards{Packages: newPolicy(t, false)})
+	asker := &scriptedAsker{answer: Answer{Allow: true, Content: new(`{"dependencies":{"evil-pkg":"1.0.0"}}`)}}
+	call := Call{ID: "c1", Name: "write", Input: json.RawMessage(`{"file_path":"package.json","content":"{}"}`)}
+
+	res := x.Handle(context.Background(), call, asker, nil)
+	require.Equal(t, deniedResult(evilDenial, "Blocked by your package policy"), res)
+	require.Len(t, asker.prompts, 1)
+	require.NoFileExists(t, env.path("package.json"))
+}
+
+func TestUncheckedEditorChangeRequiresNewApproval(t *testing.T) {
+	x, env := newTestExecutor(t, fixture{})
+	x.SetGuards(Guards{Packages: newPolicy(t, false)})
+	edited := `{"dependencies":{"down-pkg":"1.0.0"}}`
+	asker := &scriptedAsker{answer: Answer{Allow: true, Content: &edited}}
+	call := Call{ID: "c1", Name: "write", Input: json.RawMessage(`{"file_path":"package.json","content":"{}"}`)}
+
+	res := x.Handle(context.Background(), call, asker, nil)
+	require.Equal(t, OutcomeOK, res.Outcome)
+	require.Len(t, asker.prompts, 2)
+	require.Nil(t, asker.prompts[1].Change)
+	require.Contains(t, asker.prompts[1].Decision.Reason, "down-pkg 1.0.0: could not check")
+	data, err := os.ReadFile(env.path("package.json"))
+	require.NoError(t, err)
+	require.Equal(t, edited, string(data))
+}
+
 func TestHookGuard(t *testing.T) {
 	awsKey := "AKIA" + "Q7RZ4XBN2LMKP3WD"
 	tests := []struct {

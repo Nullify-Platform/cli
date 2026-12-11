@@ -178,7 +178,7 @@ func (c *Checker) CheckManifest(ctx context.Context, path string, before, after 
 	}
 	pkgs, err := ManifestChanges(path, before, after)
 	if err != nil {
-		return Report{Verdicts: []Verdict{{Package: Package{Name: path}, Status: StatusUnchecked,
+		return Report{DenyUnchecked: c.denyUnchecked, Verdicts: []Verdict{{Package: Package{Name: path}, Status: StatusUnchecked,
 			Problem: err.Error()}}}, true
 	}
 	if len(pkgs) == 0 {

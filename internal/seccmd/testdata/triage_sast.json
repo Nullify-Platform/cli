@@ -23,7 +23,7 @@
     "description": "The entire code chain is read and unobstructed: the signing key is hardcoded at session/session.go:43, the cookie value flows to GetAccount (session/session.go:124-131) and the Admin check trusts it (middleware/middleware.go:139) with admin_path /api/.* in the docker profile. No authentication, validation or network control blocks the forgery itself. The open prerequisite is deployment reachability: the listener binds :8080 (main.go:61) but no infrastructure graph was supplied and three cloud inputs are unread, so whether an attacker can reach the service is unobserved \u2014 hence NEUTRAL rather than LIKELY.",
     "label": "NEUTRAL",
     "unknowns": [
-     "Internet exposure of the :8080 listener is unobserved (no infra graph supplied; cloud inputs 978004620717, c98b7bf9-9e8e-459d-9ee2-126978e81089, nullify-gcp-connector unread). An observed public route would raise this to LIKELY at HIGH confidence.",
+     "Internet exposure of the :8080 listener is unobserved (no infra graph supplied; cloud inputs 000000000456, 00000000-0000-4000-8000-000000000001, nullify-gcp-connector unread). An observed public route would raise this to LIKELY at HIGH confidence.",
      "Whether a front proxy or network policy restricts who can reach the port; such a control would narrow the attacker population but would not remediate the hardcoded key."
     ]
    },
@@ -37,7 +37,7 @@
    },
    "investigationConfidence": "LOW",
    "investigationUnknowns": [
-    "Internet exposure of the :8080 listener is unobserved: no infrastructure graph was supplied and cloud inputs 978004620717, c98b7bf9-9e8e-459d-9ee2-126978e81089 and nullify-gcp-connector were not readable this run.",
+    "Internet exposure of the :8080 listener is unobserved: no infrastructure graph was supplied and cloud inputs 000000000456, 00000000-0000-4000-8000-000000000001 and nullify-gcp-connector were not readable this run.",
     "The forgery was not executed at runtime (no shell in this run); the exploit chain is static code and library-source evidence only."
    ]
   },

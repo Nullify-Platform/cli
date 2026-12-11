@@ -275,12 +275,8 @@ type hookEdit struct {
 	ReplaceAll bool   `json:"replace_all"`
 }
 
-// runPackagesHook answers an agent hook call within hookDeadline. Only a policy verdict, or the organisation's managed
-// setting requiredGuardrails.packagePolicyUnavailable "deny", refuses a call. Every failure on Nullify's side, such as
-// a hook call that cannot be read or a policy that cannot be reached, lets the call run with a visible warning, so
-// that the agent's shell keeps working. Managed settings that cannot be read may have asked for "deny", so then an
-// install asks the user, or is refused where the agent cannot ask. A command that installs nothing is answered at
-// once, with no network call.
+// runPackagesHook answers an agent hook call within hookDeadline. It applies the managed unavailable policy to a
+// call it cannot read or check. A command that installs nothing is answered without a network call.
 func runPackagesHook(ctx context.Context, cmd *cobra.Command, kind string) error {
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
@@ -293,28 +289,37 @@ func runPackagesHook(ctx context.Context, cmd *cobra.Command, kind string) error
 		return answer.write(pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check packages: --hook %q is not claude-code, codex or cursor.", kind))
 	}
 
-	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes))
+	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes+1))
 	if err != nil {
-		return answer.write(pkgpolicy.GateWarn, "Nullify did not check packages: the hook call could not be read: "+chat.SafeLine(err.Error()))
+		return answer.unreadable("the hook call could not be read: " + chat.SafeLine(err.Error()))
 	}
-	var in hookInput
+	if len(data) > maxHookInputBytes {
+		return answer.unreadable(fmt.Sprintf("the hook call is over %d bytes", maxHookInputBytes))
+	}
+	var in *hookInput
 	if err := json.Unmarshal(data, &in); err != nil {
-		return answer.write(pkgpolicy.GateWarn, "Nullify did not check packages: the hook call is not valid JSON: "+chat.SafeLine(err.Error()))
+		return answer.unreadable("the hook call is not valid JSON: " + chat.SafeLine(err.Error()))
+	}
+	if in == nil {
+		return answer.unreadable("the hook call must be a JSON object")
 	}
 
-	rep, ok := hookReport(ctx, cmd, kind, in, runtime.GOOS)
+	rep, ok := hookReport(ctx, cmd, kind, *in, runtime.GOOS)
 	if !ok {
 		return answer.write(pkgpolicy.GateAllow, "")
 	}
-	gate := rep.HookGate(managedUnavailable(managedSettings))
+	unavailable := managedUnavailable(managedSettings)
+	rep.DenyUnchecked = unavailable == pkgpolicy.UnavailableDeny
+	gate := rep.HookGate(unavailable)
 	text := rep.Summary()
-	switch gate {
-	case pkgpolicy.GateDeny:
+	if gate == pkgpolicy.GateDeny {
 		text = rep.Denial()
-	case pkgpolicy.GateWarn:
-		text += " Nullify let the command run."
 	}
-	return answer.write(managedHookGate(gate, text, kind))
+	finalGate, finalText := managedHookGate(gate, text, kind)
+	if gate == pkgpolicy.GateWarn && finalGate == pkgpolicy.GateWarn {
+		finalText += " Nullify let the command run."
+	}
+	return answer.write(finalGate, finalText)
 }
 
 // managedHookGate adds the problems of managedHookState to the answer of an install. When the managed settings could
@@ -347,11 +352,25 @@ type hookAnswer struct {
 	out, errOut io.Writer
 }
 
-// write answers with gate and text. Claude Code: exit 2 with the reason on stderr refuses, a permissionDecision "ask"
-// asks, and a systemMessage warns. Codex: a permissionDecision "deny" refuses, and a systemMessage warns; Codex hooks
-// cannot ask, so an ask warns. Cursor: every answer is a permission, because a hook with failClosed refuses a call
-// that gets no answer.
+func (a hookAnswer) unreadable(reason string) error {
+	unavailable := managedUnavailable(managedSettings)
+	text := "Nullify did not check packages: " + reason
+	rep := pkgpolicy.Report{Verdicts: []pkgpolicy.Verdict{{Status: pkgpolicy.StatusUnchecked}}}
+	gate := rep.HookGate(unavailable)
+	if gate == pkgpolicy.GateDeny {
+		text += ". Your organisation denies calls that cannot be checked."
+	}
+	return a.write(managedHookGate(gate, text, a.kind))
+}
+
+// write translates the gate into the agent's hook protocol. Codex refuses a call when a gate requires approval,
+// because it cannot ask. Cursor needs an explicit answer for every gate.
 func (a hookAnswer) write(gate pkgpolicy.Gate, text string) error {
+	if a.kind == hookCodex && gate == pkgpolicy.GateAsk {
+		gate = pkgpolicy.GateDeny
+		text += " Codex cannot ask for approval here, so Nullify refused the call."
+	}
+
 	var answer map[string]any
 	switch {
 	case a.kind == hookCursor:
@@ -374,8 +393,6 @@ func (a hookAnswer) write(gate pkgpolicy.Gate, text string) error {
 			"permissionDecision":       string(gate),
 			"permissionDecisionReason": text,
 		}}
-	case gate == pkgpolicy.GateAsk:
-		answer = map[string]any{"systemMessage": text + " Codex cannot ask you here, so Nullify let the command run; check the package before you use it."}
 	default:
 		answer = map[string]any{"systemMessage": text}
 	}

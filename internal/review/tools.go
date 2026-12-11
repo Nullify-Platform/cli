@@ -197,7 +197,7 @@ func (c *Collector) handleDiff(raw json.RawMessage) chat.LocalToolOutcome {
 	switch {
 	case !ok:
 		return refused(fmt.Errorf("%w: %s. Use a path from the list of changed files", ErrNotInChange, chat.SafeLine(in.Path)))
-	case file.Withheld == WithheldSensitive || file.Withheld == WithheldBinary || file.Withheld == WithheldTooLarge || file.Withheld == WithheldUnreadable:
+	case file.Withheld != "":
 		return chat.LocalToolOutcome{Outcome: chat.OutcomeOK, Output: fmt.Sprintf("The diff of %s is not sent: %s.", chat.SafeLine(in.Path), file.Withheld),
 			Summary: "Diff(" + chat.SafeLine(in.Path) + "): not sent", Ran: true}
 	case in.Page < 1:

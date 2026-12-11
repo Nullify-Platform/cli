@@ -19,10 +19,11 @@ type dependencyKey struct {
 }
 
 // dependencyChanges compares each changed lockfile at the merge base with the head side of the change.
-func (s Scope) dependencyChanges(ctx context.Context) ([]DependencyChange, error) {
+func (s *Scope) dependencyChanges(ctx context.Context) ([]DependencyChange, error) {
 	parsers := manifest.DefaultParsers()
 	var baseFiles, headFiles []manifest.File
-	for _, f := range s.Files {
+	for i := range s.Files {
+		f := &s.Files[i]
 		if f.Withheld != WithheldLockfile {
 			continue
 		}
@@ -32,15 +33,23 @@ func (s Scope) dependencyChanges(ctx context.Context) ([]DependencyChange, error
 			from = f.From
 		}
 		base, err := s.readBlob(ctx, s.MergeBase+":"+from)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, errFileTooLarge):
+			f.Withheld = WithheldTooLarge
+			continue
+		case err != nil && !errors.Is(err, os.ErrNotExist):
 			return nil, fmt.Errorf("read %s at the merge base: %w", from, err)
 		}
-		baseFiles = append(baseFiles, manifest.File{Path: f.Path, Data: base})
 
 		head, err := s.readHead(ctx, f.Path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, errFileTooLarge):
+			f.Withheld = WithheldTooLarge
+			continue
+		case err != nil && !errors.Is(err, os.ErrNotExist):
 			return nil, fmt.Errorf("read %s: %w", f.Path, err)
 		}
+		baseFiles = append(baseFiles, manifest.File{Path: f.Path, Data: base})
 		headFiles = append(headFiles, manifest.File{Path: f.Path, Data: head})
 	}
 	if len(headFiles) == 0 {

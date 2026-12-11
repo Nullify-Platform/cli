@@ -186,9 +186,9 @@ var hooksStatusCmd = &cobra.Command{
 
 var hooksApproveCmd = &cobra.Command{
 	Use:   "approve",
-	Short: "Review and approve the hooks in this project's .nullify/settings.json",
-	Long: `Hooks in the project's .nullify/settings.json can come from a cloned repository, so the chat does not run
-them until you approve each exact command. This shows each hook that is not approved and asks for each one.`,
+	Short: "Review and approve hooks from this project's settings files",
+	Long: `Hooks in .nullify/settings.json and .nullify/settings.local.json require approval.
+Review each command and the list of project files included in its approval.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		runner, err := loadProjectHooks()
@@ -218,6 +218,7 @@ them until you approve each exact command. This shows each hook that is not appr
 				fmt.Fprintf(out, "The approval covers the content of %s. If it changes, the hook does not run until you approve it again.\n",
 					strings.Join(quoteAll(h.Pinned), ", "))
 			}
+			fmt.Fprintln(out, "Files the command runs can change without a new approval unless they are listed above.")
 			ok, err := confirm(in, out, "Approve this command to run in this project? [y/N] ")
 			if err != nil {
 				return err

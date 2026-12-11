@@ -63,7 +63,7 @@
     "disconnect": true
    },
    "status": "connected",
-   "externalId": "arn:aws:iam::521464361009:role/nullify-uat-awsintegration-readonly",
+   "externalId": "arn:aws:iam::000000000123:role/example-integration-readonly",
    "lastVerifiedAt": "2026-06-28T21:42:24Z"
   },
   {
@@ -81,7 +81,7 @@
     "disconnect": true
    },
    "status": "connected",
-   "externalId": "projects/580334452085/locations/global/workloadIdentityPools/nullify-cloud-connector/providers/nullify-oidc",
+   "externalId": "projects/123456789012/locations/global/workloadIdentityPools/example-integration/providers/example-oidc",
    "lastVerifiedAt": "2026-04-22T02:10:07Z"
   }
  ]

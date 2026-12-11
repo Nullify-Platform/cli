@@ -86,10 +86,10 @@ func TestListAllRepositoriesReturnsAPageError(t *testing.T) {
 }
 
 func TestResolveRepositoryID(t *testing.T) {
-	listing := `{"repositories":[{"id":"01HK153X00YBBXKH0A9551AJWF","name":"go-webapp-sample"}],"repositoryIds":{"01HK153X00YBBXKH0A9551AJWF":"955197071"},"nextToken":""}`
+	listing := `{"repositories":[{"id":"01HK153X00YBBXKH0A9551AJWF","name":"go-webapp-sample"}],"repositoryIds":{"01HK153X00YBBXKH0A9551AJWF":"200000001"},"nextToken":""}`
 	monitored := `{"repositories":[` +
-		`{"owner":"nul-uat","repository":"go-webapp-sample","repositoryId":"955197071","isEnrolled":true},` +
-		`{"owner":"nul-uat","repository":"orders-api","repositoryId":"77","isEnrolled":false},` +
+		`{"owner":"acme","repository":"go-webapp-sample","repositoryId":"200000001","isEnrolled":true},` +
+		`{"owner":"acme","repository":"orders-api","repositoryId":"77","isEnrolled":false},` +
 		`{"owner":"other","repository":"go-webapp-sample","repositoryId":"88","isEnrolled":true}],"nextToken":""}`
 	tests := []struct {
 		name    string
@@ -97,12 +97,13 @@ func TestResolveRepositoryID(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		{name: "a provider id is used as it is", ref: repositoryRef{value: "955197071", source: "--repository-id"}, want: "955197071"},
-		{name: "a nullify id is looked up", ref: repositoryRef{value: "01HK153X00YBBXKH0A9551AJWF", source: "--repository-id"}, want: "955197071"},
+		{name: "a provider id is used as it is", ref: repositoryRef{value: "200000001", source: "--repository-id"}, want: "200000001"},
+		{name: "an explicit opaque ID is used as it is", ref: repositoryRef{value: "repo-123", source: "--repository-id"}, want: "repo-123"},
+		{name: "a nullify id is looked up", ref: repositoryRef{value: "01HK153X00YBBXKH0A9551AJWF", source: "--repository-id"}, want: "200000001"},
 		{name: "an unknown nullify id never gives an empty scope", ref: repositoryRef{value: "01HK153X00ZZZZZZZZZZZZZZZZ", source: "--repository-id"}, wantErr: errUnknownRepositoryID},
-		{name: "owner and name pick one repository", ref: repositoryRef{value: "nul-uat/go-webapp-sample", source: "git remote"}, want: "955197071"},
-		{name: "a bare name that two owners use is not guessed", ref: repositoryRef{value: "go-webapp-sample", source: "--repository-id"}, wantErr: errRepositoryNotMonitored},
-		{name: "a repository that is not enrolled", ref: repositoryRef{value: "nul-uat/orders-api", source: "git remote"}, wantErr: errRepositoryNotMonitored},
+		{name: "owner and name pick one repository", ref: repositoryRef{value: "acme/go-webapp-sample", source: "git remote"}, want: "200000001"},
+		{name: "a detected bare name that two owners use is not guessed", ref: repositoryRef{value: "go-webapp-sample", source: "git remote"}, wantErr: errRepositoryNotMonitored},
+		{name: "a repository that is not enrolled", ref: repositoryRef{value: "acme/orders-api", source: "git remote"}, wantErr: errRepositoryNotMonitored},
 	}
 
 	for _, tt := range tests {
@@ -127,7 +128,8 @@ func TestRepositoryRefFromFlag(t *testing.T) {
 		want     repositoryRef
 		wantErr  error
 	}{
-		{name: "a provider id", flag: "955197071", want: repositoryRef{value: "955197071", source: "--repository-id"}},
+		{name: "a provider id", flag: "200000001", want: repositoryRef{value: "200000001", source: "--repository-id"}},
+		{name: "an opaque ID", flag: "repo-123", want: repositoryRef{value: "repo-123", source: "--repository-id"}},
 		{name: "a nullify id", flag: "01HK153X00YBBXKH0A9551AJWF", want: repositoryRef{value: "01HK153X00YBBXKH0A9551AJWF", source: "--repository-id"}},
 		{name: "owner and name", flag: "acme/app", want: repositoryRef{value: "acme/app", source: "--repository-id"}},
 		{name: "the git remote when the flag is not set", detected: "acme/app", want: repositoryRef{value: "acme/app", source: "git remote"}},

@@ -2,7 +2,7 @@
 // PreToolUse, PostToolUse, UserPromptSubmit and Stop. Hooks come from the "hooks" key of ~/.nullify/settings.json,
 // <project>/.nullify/settings.json and <project>/.nullify/settings.local.json. The project settings files load only
 // in a folder that the user trusts. A hook in the project settings file can come from a cloned repository, so it runs
-// only after the user approved that exact command and the content of the project files that the command runs.
+// after the user approves the exact command and any project files listed in the approval prompt.
 package hooks
 
 import (
@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -189,25 +188,18 @@ func (r *Runner) TrustProject() {
 	r.hooks, r.approvals = append(append(r.hooks, user...), project...), approved
 }
 
-// projectHooks reads the hooks of the project and local settings files. A project hook runs only after the user
-// approved it. A hook in the local settings file needs approval too, unless git confirms that it does not track the
-// file.
+// projectHooks reads the hooks of the project and local settings files. Both files require explicit approval.
 func (r *Runner) projectHooks() ([]Hook, approvals, error) {
 	approved, err := readApprovals(r.cfg.Home)
 	if err != nil {
 		return nil, approvals{}, err
-	}
-	local := filepath.Join(r.cfg.Root, ".nullify", "settings.local.json")
-	localSource := SourceProject
-	if untracked(r.cfg.Root, local) {
-		localSource = SourceLocal
 	}
 	files := []struct {
 		path   string
 		source Source
 	}{
 		{filepath.Join(r.cfg.Root, ".nullify", "settings.json"), SourceProject},
-		{local, localSource},
+		{filepath.Join(r.cfg.Root, ".nullify", "settings.local.json"), SourceLocal},
 	}
 
 	var out []Hook
@@ -217,12 +209,7 @@ func (r *Runner) projectHooks() ([]Hook, approvals, error) {
 			return nil, approvals{}, err
 		}
 		for _, h := range hooks {
-			if h.Source == SourceProject {
-				h = r.current(h, approved)
-			} else {
-				h.Approved = true
-			}
-			out = append(out, h)
+			out = append(out, r.current(h, approved))
 		}
 	}
 	return out, approved, nil
@@ -241,19 +228,8 @@ func (r *Runner) current(h Hook, approved approvals) Hook {
 	return h
 }
 
-// untracked reports whether git confirms that it does not track file. A local settings file that is committed can
-// come from a cloned repository, so its hooks need approval as project hooks do. When git cannot tell, for example
-// in a folder that is not a git repository, the file counts as tracked.
-func untracked(root, file string) bool {
-	if _, err := os.Lstat(file); err != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-C", root, "ls-files", "--error-unmatch", "--", file)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
-	var exitErr *exec.ExitError
-	return errors.As(cmd.Run(), &exitErr) && exitErr.ExitCode() == 1
+func (h Hook) needsApproval() bool {
+	return h.Source == SourceProject || h.Source == SourceLocal
 }
 
 func readHooks(path string, source Source) ([]Hook, error) {
@@ -364,7 +340,7 @@ func (r *Runner) Pending() []Hook {
 // content of the pinned files of h. Before each run, the pinned files are read again, and a hook whose files changed
 // does not run. It refuses a command for which CheckCommand fails.
 func (r *Runner) Approve(h Hook) error {
-	if h.Source != SourceProject {
+	if !h.needsApproval() {
 		return ErrNotProjectHook
 	}
 	if err := CheckCommand(h.Command); err != nil {
@@ -450,7 +426,7 @@ func (r *Runner) run(ctx context.Context, ev Event, tool string, fields map[stri
 		if h.Event != ev || ((ev == PreToolUse || ev == PostToolUse) && !h.matches(tool)) {
 			continue
 		}
-		if h.Source == SourceProject {
+		if h.needsApproval() {
 			h = r.current(h, approved)
 			r.mu.Lock()
 			r.hooks[i] = h

@@ -170,6 +170,11 @@ func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, p
 	if grant == nil || grant.CallID() != call.ID {
 		return errorResult(errors.New("internal error: the call has no matching approval"))
 	}
+	if edited != nil && p.change != nil {
+		if r, stop := x.guardEditorChange(ctx, call, req, p, *edited, asker); stop {
+			return r
+		}
+	}
 	if r, ok := checkTimeLeft(ctx); !ok {
 		return r
 	}

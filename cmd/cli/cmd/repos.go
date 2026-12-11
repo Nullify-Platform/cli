@@ -170,7 +170,7 @@ var (
 )
 
 // repositoryIDKinds names the values that --repository-id accepts.
-const repositoryIDKinds = "the git provider's repository ID (GitHub or GitLab numeric ID, Bitbucket or Azure UUID), " +
+const repositoryIDKinds = "the git provider's repository ID (such as a numeric ID or UUID), " +
 	"the Nullify repository ID that 'nullify repos' shows (26 characters), or owner/name"
 
 // repositoryRef is a --repository-id value or a repository detected from the git remote, before it is resolved to
@@ -198,8 +198,8 @@ func repositoryRefFromFlag(cmd *cobra.Command, detect func() string) (repository
 	return repositoryRef{}, usageError("%w", errNoRepository)
 }
 
-// resolveRepositoryID returns the git provider's ID of the repository that ref names. A provider ID is returned as
-// it is. A Nullify ID is looked up in the repository listing, and a name in the monitored repositories.
+// resolveRepositoryID returns the ID used by the scan and SBOM APIs. An explicit bare ID goes to the server as given.
+// A Nullify ID is looked up in the repository listing, and an owner/name in the monitored repositories.
 func resolveRepositoryID(ctx context.Context, c *api.Client, ref repositoryRef) (string, error) {
 	switch {
 	case isProviderRepositoryID(ref.value):
@@ -213,6 +213,8 @@ func resolveRepositoryID(ctx context.Context, c *api.Client, ref repositoryRef) 
 			return id, nil
 		}
 		return "", withExitCode(1, fmt.Errorf("%w: %s (from %s), expected %s", errUnknownRepositoryID, ref.value, ref.source, repositoryIDKinds))
+	case ref.source == "--repository-id" && !strings.Contains(ref.value, "/"):
+		return ref.value, nil
 	default:
 		repos, err := listAdminRepositories(ctx, c, ref.value[strings.LastIndex(ref.value, "/")+1:])
 		if err != nil {

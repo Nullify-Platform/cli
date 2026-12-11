@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -186,9 +185,9 @@ func TestProjectHooksNeedTrust(t *testing.T) {
 	}{
 		{name: "an untrusted folder runs no hook of the user or the project", wantOrderErr: fs.ErrNotExist},
 		{name: "a trusted folder loads the project hooks, and a local settings file without git needs approval",
-			trusted: true, wantSources: []Source{SourceUser, SourceProject}, wantOrder: "user\n", wantPrompted: 1},
+			trusted: true, wantSources: []Source{SourceUser, SourceLocal}, wantOrder: "user\n", wantPrompted: 1},
 		{name: "trust given later loads the project hooks once",
-			trustLater: 2, wantSources: []Source{SourceUser, SourceProject}, wantOrder: "user\n", wantPrompted: 1},
+			trustLater: 2, wantSources: []Source{SourceUser, SourceLocal}, wantOrder: "user\n", wantPrompted: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -217,37 +216,25 @@ func TestProjectHooksNeedTrust(t *testing.T) {
 	}
 }
 
-func TestLocalSettingsNeedApprovalUnlessGitSaysUntracked(t *testing.T) {
-	tests := []struct {
-		name       string
-		setup      string
-		wantSource Source
-		wantRan    bool
-	}{
-		{name: "untracked in a git repository", setup: "git init -q", wantSource: SourceLocal, wantRan: true},
-		{name: "no git repository", setup: "true", wantSource: SourceProject},
-		{name: "tracked in git", setup: "git init -q && git add .nullify/settings.local.json", wantSource: SourceProject},
-		{name: "git fails", setup: "git init -q && echo '[core' >> .git/config", wantSource: SourceProject},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			home, root := t.TempDir(), t.TempDir()
-			writeSettings(t, filepath.Join(root, ".nullify", "settings.local.json"), UserPromptSubmit, "", "touch ran", 0)
-			cmd := exec.Command("/bin/sh", "-c", tt.setup)
-			cmd.Dir = root
-			out, err := cmd.CombinedOutput()
-			require.ErrorIs(t, err, nil, string(out))
+func TestLocalSettingsRequireApproval(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	cmd := exec.Command("git", "init", "-q", root)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	writeSettings(t, filepath.Join(root, ".nullify", "settings.local.json"), UserPromptSubmit, "", "touch ran", 0)
 
-			r, err := Load(Config{Home: home, Root: root, Trusted: true})
-			require.ErrorIs(t, err, nil)
-			_, err = r.UserPromptSubmit(context.Background(), "hello")
+	r, err := Load(Config{Home: home, Root: root, Trusted: true})
+	require.NoError(t, err)
+	require.Len(t, r.Pending(), 1)
+	require.Equal(t, SourceLocal, r.Pending()[0].Source)
+	_, err = r.UserPromptSubmit(context.Background(), "hello")
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(root, "ran"))
 
-			require.ErrorIs(t, err, nil)
-			require.Equal(t, tt.wantSource, r.Hooks()[0].Source)
-			_, err = os.Stat(filepath.Join(root, "ran"))
-			require.Equal(t, tt.wantRan, err == nil)
-		})
-	}
+	require.NoError(t, r.Approve(r.Pending()[0]))
+	_, err = r.UserPromptSubmit(context.Background(), "hello")
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(root, "ran"))
 }
 
 // pinState is what a pending hook says about its pinned files.
@@ -382,29 +369,6 @@ func TestApprovedHookDoesNotRunAfterItsScriptChanges(t *testing.T) {
 			require.Equal(t, tt.wantPending, pending)
 		})
 	}
-}
-
-func TestTrustProjectDoesNotBlockHooksWhileGitRuns(t *testing.T) {
-	home, root, bin := t.TempDir(), t.TempDir(), t.TempDir()
-	writeSettings(t, filepath.Join(home, ".nullify", "settings.json"), UserPromptSubmit, "", "true", 0)
-	writeSettings(t, filepath.Join(root, ".nullify", "settings.local.json"), UserPromptSubmit, "", "true", 0)
-	writeFiles(t, bin, map[string]string{"git": "#!/bin/sh\ntouch \"" + root + "/git-started\"\nsleep 3\ntouch \"" + root +
-		"/git-done\"\nexit 1\n"})
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	r, err := Load(Config{Home: home, Root: root})
-	require.ErrorIs(t, err, nil)
-
-	go r.TrustProject()
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(filepath.Join(root, "git-started"))
-		return err == nil
-	}, 5*time.Second, 10*time.Millisecond)
-	_, err = r.UserPromptSubmit(context.Background(), "hello")
-
-	require.ErrorIs(t, err, nil)
-	_, err = os.Stat(filepath.Join(root, "git-done"))
-	require.ErrorIs(t, err, fs.ErrNotExist)
-	require.Eventually(t, func() bool { return len(r.Hooks()) == 2 }, 10*time.Second, 10*time.Millisecond)
 }
 
 func writeFiles(t *testing.T, root string, files map[string]string) {

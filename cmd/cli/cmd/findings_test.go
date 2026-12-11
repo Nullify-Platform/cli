@@ -78,9 +78,9 @@ func TestNoteUnmonitoredRepository(t *testing.T) {
 		answer   string
 		wantNote string
 	}{
-		{name: "a monitored repository gets no note", repo: "nul-uat/go-webapp-sample", answer: `{"repositories":[{"owner":"nul-uat","repository":"go-webapp-sample","repositoryId":"1","isEnrolled":true}],"nextToken":""}`},
-		{name: "an unknown repository is named", repo: "nul-uat/cli", answer: `{"repositories":[],"nextToken":""}`, wantNote: "nul-uat/cli (from the git remote) is not a monitored repository in this organization"},
-		{name: "a repository that is not enrolled is named", repo: "nul-uat/cli", answer: `{"repositories":[{"owner":"nul-uat","repository":"cli","repositoryId":"2","isEnrolled":false}],"nextToken":""}`, wantNote: "nul-uat/cli (from the git remote) is not a monitored repository"},
+		{name: "a monitored repository gets no note", repo: "acme/go-webapp-sample", answer: `{"repositories":[{"owner":"acme","repository":"go-webapp-sample","repositoryId":"1","isEnrolled":true}],"nextToken":""}`},
+		{name: "an unknown repository is named", repo: "acme/cli", answer: `{"repositories":[],"nextToken":""}`, wantNote: "acme/cli (from the git remote) is not a monitored repository in this organization"},
+		{name: "a repository that is not enrolled is named", repo: "acme/cli", answer: `{"repositories":[{"owner":"acme","repository":"cli","repositoryId":"2","isEnrolled":false}],"nextToken":""}`, wantNote: "acme/cli (from the git remote) is not a monitored repository"},
 	}
 
 	for _, tt := range tests {

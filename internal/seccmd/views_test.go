@@ -75,13 +75,13 @@ func TestReadViews(t *testing.T) {
 		},
 		{
 			name: "SBOM of the repository",
-			repo: "nul-uat/go-webapp-sample",
+			repo: "acme/go-webapp-sample",
 			run:  func(s *Service) (Result, error) { return s.SBOM(context.Background(), "") },
 			routes: []route{
 				ok("GET", "/admin/repositories", fixture(t, "repositories.json")),
 				ok("GET", "/context/sboms/tree", fixture(t, "sbom_tree.json")),
 			},
-			want: "SBOM of nul-uat/go-webapp-sample: 1 project, latest at commit 5284a20bbadf on 2026-11-27.\n" +
+			want: "SBOM of acme/go-webapp-sample: 1 project, latest at commit 5284a20bbadf on 2026-11-27.\n" +
 				"- 01HK153X0090TF6K40F3F3ZBPF (3 commits with an SBOM)\n" +
 				"nullify sbom get downloads the documents.",
 		},
@@ -177,14 +177,14 @@ func TestStatusLine(t *testing.T) {
 	}{
 		{
 			name:      "open urgent and important findings",
-			repo:      "nul-uat/go-webapp-sample",
+			repo:      "acme/go-webapp-sample",
 			routes:    []route{count("URGENT", 2), count("IMPORTANT", 5)},
 			want:      "go-webapp-sample: 2 urgent, 5 important open",
 			wantCalls: 2,
 		},
 		{
 			name:      "repository that is not monitored",
-			repo:      "nul-uat/orders-api",
+			repo:      "acme/orders-api",
 			routes:    []route{count("URGENT", 0), count("IMPORTANT", 0), ok("GET", "/admin/repositories", fixture(t, "repositories.json"))},
 			want:      "orders-api: not monitored",
 			wantCalls: 3,
@@ -229,7 +229,7 @@ func TestDoctor(t *testing.T) {
 		Token:           func(context.Context) (string, error) { return expired, nil },
 		Capabilities:    func(context.Context) (chat.General, error) { return chat.General{ChatID: "c1", ReviewMode: true}, nil },
 		Client:          func(context.Context) (*api.Client, error) { return f.client(), nil },
-		Repo:            func() string { return "nul-uat/go-webapp-sample" },
+		Repo:            func() string { return "acme/go-webapp-sample" },
 		PackageFirewall: func(context.Context) error { return errors.New("dial tcp: lookup firewall: no such host") },
 		LookPath:        func(string) (string, error) { return "/usr/local/bin/nullify", nil },
 		Home:            home,
@@ -242,7 +242,7 @@ func TestDoctor(t *testing.T) {
 		{Name: "MCP", OK: true, Detail: "nullify mcp serve can start from /usr/local/bin/nullify. Used by: Cursor."},
 		{Name: "Hooks", Detail: "Not checked: this build of the CLI cannot run this check."},
 		{Name: "Package firewall", Detail: "Cannot reach the package firewall: dial tcp: lookup firewall: no such host. Check your network and proxy."},
-		{Name: "Repository", OK: true, Detail: "nul-uat/go-webapp-sample is monitored."},
+		{Name: "Repository", OK: true, Detail: "acme/go-webapp-sample is monitored."},
 	}, got)
 }
 
