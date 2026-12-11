@@ -14,6 +14,7 @@ const (
 	kindCommand    = "command"
 	kindMCPTool    = "mcp_tool"
 	kindMCPSurface = "mcp_surface"
+	kindWriteShape = "write_shape"
 
 	maxErrorLen = 300
 )
