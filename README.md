@@ -371,6 +371,10 @@ nullify auth switch
 | `nullify threat list` / `get` / `create` | List, read or create threat investigations (`--severity` takes `critical`, `high`, `medium`, `low` or `informational`) |
 | `nullify open` | Open the Nullify dashboard in your browser |
 
+### Package Firewall
+
+`nullify api pkgfirewall` commands require a server that provides the package firewall API. If the server does not support a requested route, the command exits with an error saying that the package firewall operation is unavailable on that server. A missing record or an access denial remains a separate error; changing credentials does not add a missing route.
+
 ### Authentication
 
 | Command | Description |
