@@ -168,11 +168,14 @@ func Audit(ctx context.Context, cfg AuditConfig) Report {
 	if len(s.RequiredGuardrails.GitHooks) > 0 {
 		r.Checks = append(r.Checks, auditGitHooks(ctx, cfg))
 	}
+	var hostedUnavailable bool
 	if cfg.HostedMCP != nil && len(s.RequiredIntegrations) > 0 {
-		r.Checks = append(r.Checks, auditHostedMCP(ctx, cfg))
+		hosted := auditHostedMCP(ctx, cfg)
+		hostedUnavailable = hosted.Status == StatusWarning
+		r.Checks = append(r.Checks, hosted)
 	}
 	for _, target := range s.RequiredIntegrations {
-		r.Checks = append(r.Checks, auditIntegration(ctx, cfg, target))
+		r.Checks = append(r.Checks, auditIntegration(ctx, cfg, target, hostedUnavailable))
 	}
 	return r
 }
@@ -334,11 +337,11 @@ func auditGitHooks(ctx context.Context, cfg AuditConfig) Check {
 }
 
 // auditIntegration checks that target is configured on the device.
-func auditIntegration(ctx context.Context, cfg AuditConfig, target string) Check {
+func auditIntegration(ctx context.Context, cfg AuditConfig, target string, hostedUnavailable bool) Check {
 	p := cfg.Integrations
 	switch target {
 	case "claude-code":
-		return auditClaudeCode(ctx, p)
+		return auditClaudeCode(ctx, p, hostedUnavailable)
 	case "codex":
 		return auditCodex(ctx, p)
 	case "cursor":
@@ -364,7 +367,7 @@ type claudeSettings struct {
 	ManagedMcpServers json.RawMessage            `json:"managedMcpServers"`
 }
 
-func auditClaudeCode(ctx context.Context, p IntegrationPaths) Check {
+func auditClaudeCode(ctx context.Context, p IntegrationPaths, hostedUnavailable bool) Check {
 	check := Check{Name: "Integration claude-code"}
 	files := []string{filepath.Join(p.ClaudeDir, "managed-settings.json")}
 	if entries, err := os.ReadDir(filepath.Join(p.ClaudeDir, "managed-settings.d")); err == nil {
@@ -419,13 +422,18 @@ func auditClaudeCode(ctx context.Context, p IntegrationPaths) Check {
 		}
 	}
 
-	if !mcp {
-		problems = append(problems, "no managed file names the Nullify MCP server")
-	}
 	for _, want := range []string{"packages check", "secrets scan-file"} {
 		if !slices.ContainsFunc(commands, func(c string) bool { return runsHook(c, want, "claude-code") }) {
 			problems = append(problems, fmt.Sprintf("no managed hook runs 'nullify %s --hook claude-code'", want))
 		}
+	}
+	if !mcp {
+		if hostedUnavailable && len(problems) == 0 {
+			check.Status = StatusWarning
+			check.Detail = "Claude Code's managed Nullify hooks are installed. The hosted MCP server did not answer and no managed file names the Nullify MCP server, which can occur with the default installer fallback."
+			return check
+		}
+		problems = append(problems, "no managed file names the Nullify MCP server")
 	}
 	return integrationResult(check, problems, "Claude Code's managed settings start the Nullify MCP server and run the Nullify hooks.",
 		"nullify integrate claude-code --managed --print")
@@ -613,8 +621,9 @@ var ReportedIntegrations = []string{"claude-code", "codex", "cursor", "vscode"}
 // AuditIntegrations checks every integration in ReportedIntegrations, also the ones that the settings do not require.
 func AuditIntegrations(ctx context.Context, cfg AuditConfig) map[string]Check {
 	out := map[string]Check{}
+	hostedUnavailable := cfg.HostedMCP != nil && auditHostedMCP(ctx, cfg).Status == StatusWarning
 	for _, target := range ReportedIntegrations {
-		out[target] = auditIntegration(ctx, cfg, target)
+		out[target] = auditIntegration(ctx, cfg, target, hostedUnavailable)
 	}
 	return out
 }

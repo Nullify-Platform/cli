@@ -237,16 +237,25 @@ func TestEffectiveCondaChannels(t *testing.T) {
 
 func TestAuditIntegrations(t *testing.T) {
 	tests := []struct {
-		name       string
-		target     string
-		files      map[string]string
-		wantStatus Status
-		wantItems  []string
+		name              string
+		target            string
+		files             map[string]string
+		wantStatus        Status
+		wantItems         []string
+		hostedUnavailable bool
 	}{
 		{name: "claude code with the kit's drop-in and MCP file", target: "claude-code",
 			files: map[string]string{"claude/managed-settings.d/50-nullify.json": readKit("claude-code-50-nullify.json"),
 				"claude/managed-mcp.json": readKit("claude-code-managed-mcp.json")},
 			wantStatus: StatusOK},
+		{name: "claude code default fallback", target: "claude-code",
+			files:             map[string]string{"claude/managed-settings.d/50-nullify.json": readKit("claude-code-50-nullify.json")},
+			hostedUnavailable: true, wantStatus: StatusWarning},
+		{name: "claude code missing MCP with hosted service available", target: "claude-code",
+			files:      map[string]string{"claude/managed-settings.d/50-nullify.json": readKit("claude-code-50-nullify.json")},
+			wantStatus: StatusDrift},
+		{name: "claude code missing hooks during hosted outage", target: "claude-code",
+			hostedUnavailable: true, wantStatus: StatusDrift},
 		{name: "claude code without the package check hook", target: "claude-code",
 			files:      map[string]string{"claude/managed-mcp.json": readKit("claude-code-managed-mcp.json")},
 			wantStatus: StatusDrift},
@@ -278,7 +287,7 @@ func TestAuditIntegrations(t *testing.T) {
 				CursorPermissions: filepath.Join(root, "home", ".cursor", "permissions.json"),
 			}
 
-			got := auditIntegration(context.Background(), AuditConfig{Integrations: paths}, tt.target)
+			got := auditIntegration(context.Background(), AuditConfig{Integrations: paths}, tt.target, tt.hostedUnavailable)
 
 			require.Equal(t, tt.wantStatus, got.Status, got.Detail)
 			require.Subset(t, got.Items, tt.wantItems)

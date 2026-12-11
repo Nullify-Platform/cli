@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -89,6 +90,7 @@ func runDoctorManaged(cmd *cobra.Command) error {
 	if err != nil {
 		return fmt.Errorf("find the system folders of the integrations: %w", err)
 	}
+	probeHostedMCP := sync.OnceValues(func() (string, string) { return hostedMCP(ctx) })
 	cfg := managed.AuditConfig{
 		Settings:     settings,
 		LoadErr:      loadErr,
@@ -99,7 +101,7 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		GatewayHost:  gatewayHost,
 		LookPath:     exec.LookPath,
 		GitHooks:     gitHookStates,
-		HostedMCP:    hostedMCP,
+		HostedMCP:    func(context.Context) (string, string) { return probeHostedMCP() },
 	}
 	report := managed.Audit(ctx, cfg)
 
