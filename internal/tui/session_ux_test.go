@@ -688,7 +688,10 @@ func TestInitWritesNullifyMd(t *testing.T) {
 			opts := chatOnly(t)
 			opts.Folder = dir
 
-			_, cmd := runInit(newModel(context.Background(), opts, &backgroundWork{}), tt.args)
+			m := newModel(context.Background(), opts, &backgroundWork{})
+			m.width = 0
+
+			_, cmd := runInit(m, tt.args)
 
 			require.Contains(t, fmt.Sprint(cmd()), tt.want)
 			data, err := os.ReadFile(filepath.Join(dir, "NULLIFY.md"))
