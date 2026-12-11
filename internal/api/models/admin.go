@@ -54,6 +54,7 @@ const (
 	DatabaseFindingTypeCspm DatabaseFindingType = "cspm"
 	DatabaseFindingTypeDastBughunt DatabaseFindingType = "dast_bughunt"
 	DatabaseFindingTypeDastPentest DatabaseFindingType = "dast_pentest"
+	DatabaseFindingTypeDastPentestGroup DatabaseFindingType = "dast_pentest_group"
 	DatabaseFindingTypeScaExternalSbom DatabaseFindingType = "sca_external_sbom"
 )
 
@@ -247,6 +248,29 @@ type EndpointsAdminAzureProjectHooksHealth struct {
 	Trigger string `json:"trigger"`
 }
 
+type EndpointsAdminAzureServerConnectInput struct {
+	CollectionURL string `json:"collectionUrl"`
+	Projects []string `json:"projects,omitempty"`
+	Token string `json:"token"`
+	WebhookMode *string `json:"webhookMode,omitempty"`
+}
+
+type EndpointsAdminAzureServerConnectOutput struct {
+	Connection EndpointsAdminAzureServerConnection `json:"connection"`
+}
+
+type EndpointsAdminAzureServerConnection struct {
+	BaseURL string `json:"baseUrl"`
+	Flavour string `json:"flavour"`
+	ID string `json:"id"`
+	LastError *string `json:"lastError,omitempty"`
+	LastVerifiedAt *string `json:"lastVerifiedAt,omitempty"`
+	OwnerName string `json:"ownerName"`
+	Provider string `json:"provider"`
+	Status string `json:"status"`
+	WebhookMode string `json:"webhookMode"`
+}
+
 type EndpointsAdminAzureSubscriptionHealth struct {
 	Action string `json:"action"`
 	Detail *string `json:"detail,omitempty"`
@@ -265,6 +289,18 @@ type EndpointsAdminBatchSetUserRolesInput struct {
 type EndpointsAdminBatchSetUserRolesOutput struct {
 	Users []EndpointsAdminUserRole `json:"users,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsAdminBitbucketDataCenterConnectInput struct {
+	BaseURL string `json:"baseUrl"`
+	ProjectKeys []string `json:"projectKeys,omitempty"`
+	Token string `json:"token"`
+	Username *string `json:"username,omitempty"`
+	WebhookMode string `json:"webhookMode"`
+}
+
+type EndpointsAdminBitbucketDataCenterConnectOutput struct {
+	Connection EndpointsAdminScmConnection `json:"connection"`
 }
 
 type EndpointsAdminBotInteraction struct {
@@ -326,6 +362,18 @@ type EndpointsAdminCreateIntegrationConnectionInput struct {
 
 type EndpointsAdminCreateIntegrationConnectionOutput struct {
 	Connection *EndpointsIntegrationConnectionInstanceView `json:"connection,omitempty"`
+}
+
+type EndpointsAdminCreateK8SCollectorUploadInput struct {
+	ClusterName string `json:"clusterName"`
+}
+
+type EndpointsAdminCreateK8SCollectorUploadOutput struct {
+	ContentType string `json:"contentType"`
+	ExpiresAt string `json:"expiresAt"`
+	Key string `json:"key"`
+	Method string `json:"method"`
+	URL string `json:"url"`
 }
 
 type EndpointsAdminDeactivateUserInput struct {
@@ -743,8 +791,29 @@ type EndpointsAdminGetUsersOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsAdminGitHubAppManifestInput struct {
+	Organization *string `json:"organization,omitempty"`
+}
+
+type EndpointsAdminGitHubAppManifestOutput struct {
+	ExpiresAt string `json:"expiresAt"`
+	LaunchURL string `json:"launchUrl"`
+}
+
+type EndpointsAdminGitHubAppManifestStatusOutput struct {
+	AppID *int64 `json:"appId,omitempty"`
+	AppSlug *string `json:"appSlug,omitempty"`
+	Configured bool `json:"configured"`
+	OwnerLogin *string `json:"ownerLogin,omitempty"`
+	ReloadedAt *string `json:"reloadedAt,omitempty"`
+}
+
 type EndpointsAdminGitLabConnectConfirmInput struct {
 	Handle string `json:"handle"`
+}
+
+type EndpointsAdminGitLabConnectInput struct {
+	WebhookMode *string `json:"webhookMode,omitempty"`
 }
 
 type EndpointsAdminGitLabConnectOutput struct {
@@ -882,6 +951,7 @@ type EndpointsAdminListUnifiedEventsOutput struct {
 }
 
 type EndpointsAdminListUserRolesOutput struct {
+	LicenceSeatRefusal *EndpointsLicenceSeatRefusal `json:"licenceSeatRefusal,omitempty"`
 	NextKey *string `json:"nextKey,omitempty"`
 	Total *int `json:"total,omitempty"`
 	Users []EndpointsAdminUserRole `json:"users,omitempty"`
@@ -1265,6 +1335,22 @@ type EndpointsAdminRoutingFallback struct {
 	UserID string `json:"userId"`
 }
 
+type EndpointsAdminScmConnection struct {
+	BaseURL string `json:"baseUrl"`
+	Flavour string `json:"flavour"`
+	ID string `json:"id"`
+	LastError *string `json:"lastError,omitempty"`
+	LastVerifiedAt *string `json:"lastVerifiedAt,omitempty"`
+	OwnerName string `json:"ownerName"`
+	Provider string `json:"provider"`
+	Status string `json:"status"`
+	WebhookMode string `json:"webhookMode"`
+}
+
+type EndpointsAdminScmConnectionsOutput struct {
+	Connections []EndpointsAdminScmConnection `json:"connections,omitempty"`
+}
+
 type EndpointsAdminSecurityOwnerContact struct {
 	InteractionCount int64 `json:"interactionCount"`
 	Name string `json:"name"`
@@ -1312,6 +1398,46 @@ type EndpointsAdminSuspendAzureInstallationOutput struct {
 type EndpointsAdminTenantAdmin struct {
 	Email *string `json:"email,omitempty"`
 	Name string `json:"name"`
+}
+
+type EndpointsAdminTenantPurgeCount struct {
+	Blocked *bool `json:"blocked,omitempty"`
+	Error *string `json:"error,omitempty"`
+	Rows *int64 `json:"rows,omitempty"`
+	Store *string `json:"store,omitempty"`
+}
+
+type EndpointsAdminTenantPurgeOutput struct {
+	Counts []EndpointsAdminTenantPurgeCount `json:"counts,omitempty"`
+	DryRun *bool `json:"dryRun,omitempty"`
+	PurgeID *string `json:"purgeId,omitempty"`
+	Remaining []EndpointsAdminTenantPurgeCount `json:"remaining,omitempty"`
+	Status *string `json:"status,omitempty"`
+	TenantID *string `json:"tenantId,omitempty"`
+	UncoveredStores []string `json:"uncoveredStores,omitempty"`
+	UnscopedTables []string `json:"unscopedTables,omitempty"`
+}
+
+type EndpointsAdminTenantPurgeRequestInput struct {
+	ConfirmTenantID string `json:"confirmTenantId"`
+	DryRun *bool `json:"dryRun,omitempty"`
+	Reason string `json:"reason"`
+}
+
+type EndpointsAdminTenantRetentionListOutput struct {
+	Policies []EndpointsAdminTenantRetentionPolicy `json:"policies,omitempty"`
+}
+
+type EndpointsAdminTenantRetentionPolicy struct {
+	DataClass *string `json:"dataClass,omitempty"`
+	RetainDays *int `json:"retainDays,omitempty"`
+	UpdatedAt *string `json:"updatedAt,omitempty"`
+	UpdatedBy *string `json:"updatedBy,omitempty"`
+}
+
+type EndpointsAdminTenantRetentionSetInput struct {
+	DataClass string `json:"dataClass"`
+	RetainDays *int `json:"retainDays,omitempty"`
 }
 
 type EndpointsAdminTestAzureInstallationInput struct {
@@ -1576,6 +1702,7 @@ type EndpointsAdminUserWithRole struct {
 type EndpointsAdminValidateAWSRoleInput struct {
 	AccountIds []string `json:"accountIds,omitempty"`
 	Onboarding *bool `json:"onboarding,omitempty"`
+	RequireCollectorPermissions *bool `json:"requireCollectorPermissions,omitempty"`
 	RoleNameToAssume *string `json:"roleNameToAssume,omitempty"`
 }
 
@@ -1610,6 +1737,25 @@ type EndpointsAdminValidateGCPOutput struct {
 	LastValidationStatus *EndpointsCloudValidationStatus `json:"lastValidationStatus,omitempty"`
 	OverallStatus *EndpointsCloudValidationStatus `json:"overallStatus,omitempty"`
 	Results map[string]EndpointsGCPProjectValidationResult `json:"results,omitempty"`
+}
+
+type EndpointsAdminWebhookRelay struct {
+	ConsecutiveFailures int `json:"consecutiveFailures"`
+	ExhaustedEvents int `json:"exhaustedEvents"`
+	FailedEvents int `json:"failedEvents"`
+	Healthy bool `json:"healthy"`
+	LastDeliveredAt *string `json:"lastDeliveredAt,omitempty"`
+	LastError *string `json:"lastError,omitempty"`
+	LastEventError *string `json:"lastEventError,omitempty"`
+	LastEventFailedAt *string `json:"lastEventFailedAt,omitempty"`
+	LastPolledAt *string `json:"lastPolledAt,omitempty"`
+	OwnerName string `json:"ownerName"`
+	Provider string `json:"provider"`
+	SourceKey string `json:"sourceKey"`
+}
+
+type EndpointsAdminWebhookRelayStatusOutput struct {
+	Relays []EndpointsAdminWebhookRelay `json:"relays,omitempty"`
 }
 
 type EndpointsAzureCodeownersPolicyPlan struct {
@@ -2483,6 +2629,20 @@ type EndpointsIntegrationConnectionView struct {
 	Status *string `json:"status,omitempty"`
 }
 
+type EndpointsLicenceRepositoryRefusal struct {
+	Message string `json:"message"`
+	RefusedAt string `json:"refusedAt"`
+	RefusedCount int `json:"refusedCount"`
+	RepositoryLimit int `json:"repositoryLimit"`
+}
+
+type EndpointsLicenceSeatRefusal struct {
+	Message string `json:"message"`
+	RefusedAt string `json:"refusedAt"`
+	RefusedCount int `json:"refusedCount"`
+	SeatLimit int `json:"seatLimit"`
+}
+
 type EndpointsListMergedScansOutput struct {
 	Scans []EndpointsMergedScanSummary `json:"scans,omitempty"`
 	TotalCount *int `json:"totalCount,omitempty"`
@@ -3239,6 +3399,7 @@ type EndpointsPutScanScopeOutput struct {
 
 type EndpointsPutServiceAccountTokenPolicyInput struct {
 	MaxTokenLifetimeDays *int `json:"maxTokenLifetimeDays,omitempty"`
+	PersonalTokensEnabled *bool `json:"personalTokensEnabled,omitempty"`
 }
 
 type EndpointsPutServiceAccountTokenPolicyOutput struct {
@@ -3490,6 +3651,7 @@ type EndpointsScanScopeBackfill struct {
 
 type EndpointsScanScopeOutput struct {
 	Entitlement EndpointsScanEntitlementView `json:"entitlement"`
+	LicenceRefusal *EndpointsLicenceRepositoryRefusal `json:"licenceRefusal,omitempty"`
 	UnavailableFromGitHub *EndpointsUnavailableFromGitHub `json:"unavailableFromGitHub,omitempty"`
 	UnavailableFromGitHubKnown bool `json:"unavailableFromGitHubKnown"`
 }
@@ -3566,6 +3728,7 @@ type EndpointsServiceAccountToken struct {
 type EndpointsServiceAccountTokenPolicy struct {
 	DefaultTokenLifetimeDays int `json:"defaultTokenLifetimeDays"`
 	MaxTokenLifetimeDays *int `json:"maxTokenLifetimeDays,omitempty"`
+	PersonalTokensEnabled bool `json:"personalTokensEnabled"`
 }
 
 type EndpointsSkippedUserMapping struct {
@@ -4110,6 +4273,7 @@ type ModelsBitbucketGitPullRequest struct {
 }
 
 type ModelsBitbucketGitRepositoryProvider struct {
+	DataCenter *bool `json:"dataCenter,omitempty"`
 	ProjectKey string `json:"projectKey"`
 	ProjectName string `json:"projectName"`
 	RepositoryID string `json:"repositoryId"`
@@ -4120,6 +4284,7 @@ type ModelsBitbucketOwnerProvider struct {
 	AppKey string `json:"appKey"`
 	BaseURL string `json:"baseUrl"`
 	ClientKey string `json:"clientKey"`
+	Flavour *string `json:"flavour,omitempty"`
 	Forge *bool `json:"forge,omitempty"`
 	OwnerID string `json:"ownerId"`
 	OwnerName string `json:"ownerName"`
@@ -4215,6 +4380,24 @@ const (
 type ModelsExternalOwnerProvider struct {
 	InstallationID string `json:"installationId"`
 }
+
+type ModelsExternalSBOMFindingDetail struct {
+	AdvisoryAliases []string `json:"advisoryAliases,omitempty"`
+	AdvisoryID *string `json:"advisoryId,omitempty"`
+	CisaKev bool `json:"cisaKev"`
+	Epss *float64 `json:"epss,omitempty"`
+	FixedVersion *string `json:"fixedVersion,omitempty"`
+	Kind ModelsExternalSBOMFindingKind `json:"kind"`
+	LicenseID *string `json:"licenseId,omitempty"`
+	ProductID string `json:"productId"`
+}
+
+type ModelsExternalSBOMFindingKind string
+
+const (
+	ModelsExternalSBOMFindingKindVulnerability ModelsExternalSBOMFindingKind = "vulnerability"
+	ModelsExternalSBOMFindingKindLicense ModelsExternalSBOMFindingKind = "license"
+)
 
 type ModelsFileOwners struct {
 	ID string `json:"id"`
@@ -5519,6 +5702,7 @@ type ModelsUnifiedFindingPreview struct {
 	ExploitState *ModelsExploitState `json:"exploitState,omitempty"`
 	ExploitValidated *bool `json:"exploitValidated,omitempty"`
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
+	ExternalSbom *ModelsExternalSBOMFindingDetail `json:"externalSbom,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
 	FalsePositiveReason *string `json:"falsePositiveReason,omitempty"`
 	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`

@@ -1069,6 +1069,7 @@ type CreateOrchestratorRepositoriesRepositoryIdScansInput struct {
 	Branch *string `json:"branch,omitempty"`
 	CommitSha *string `json:"commitSha,omitempty"`
 	FullHistory *bool `json:"fullHistory,omitempty"`
+	OutageRescanActionID *string `json:"outageRescanActionId,omitempty"`
 	RegenerateContext *bool `json:"regenerateContext,omitempty"`
 	ScopeBackfill *bool `json:"scopeBackfill,omitempty"`
 	Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
@@ -1100,6 +1101,7 @@ func (c *Client) CreateOrchestratorRepositoriesRepositoryIdScans(ctx context.Con
 		Branch *string `json:"branch,omitempty"`
 		CommitSha *string `json:"commitSha,omitempty"`
 		FullHistory *bool `json:"fullHistory,omitempty"`
+		OutageRescanActionID *string `json:"outageRescanActionId,omitempty"`
 		RegenerateContext *bool `json:"regenerateContext,omitempty"`
 		ScopeBackfill *bool `json:"scopeBackfill,omitempty"`
 		Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
@@ -1108,6 +1110,7 @@ func (c *Client) CreateOrchestratorRepositoriesRepositoryIdScans(ctx context.Con
 		Branch: in.Branch,
 		CommitSha: in.CommitSha,
 		FullHistory: in.FullHistory,
+		OutageRescanActionID: in.OutageRescanActionID,
 		RegenerateContext: in.RegenerateContext,
 		ScopeBackfill: in.ScopeBackfill,
 		Services: in.Services,

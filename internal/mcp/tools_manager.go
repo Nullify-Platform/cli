@@ -12,13 +12,15 @@ import (
 func registerManagerTools(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("list_campaigns",
-			mcp.WithDescription("List remediation campaigns — coordinated efforts to fix groups of related findings."),
-			mcp.WithNumber("limit", mcp.Description("Max results")),
+			mcp.WithDescription("List remediation campaigns — coordinated efforts to fix groups of related findings. Pass page to read the pages after the first."),
+			mcp.WithNumber("limit", mcp.Description("Max results per page")),
+			mcp.WithNumber("page", mcp.Description("Page number, starting at 1")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			in := api.ListManagerCampaignsInput{}
-			if n := getIntArg(req.GetArguments(), "limit", 0); n > 0 {
-				in.PageSize = &n
+			args := req.GetArguments()
+			in := api.ListManagerCampaignsInput{
+				PageSize: optionalPositive(getIntArg(args, "limit", 0)),
+				Page:     optionalPositive(getIntArg(args, "page", 0)),
 			}
 			return wrapTyped(c.ListManagerCampaigns(ctx, in))
 		},
@@ -38,13 +40,15 @@ func registerManagerTools(s *server.MCPServer, c *api.Client) {
 
 	s.AddTool(
 		readOnlyTool("list_action_items",
-			mcp.WithDescription("List action items: decisions and questions that need a person, ordered by priority."),
-			mcp.WithNumber("limit", mcp.Description("Max results")),
+			mcp.WithDescription("List action items: decisions and questions that need a person, ordered by priority. Pass page to read the pages after the first."),
+			mcp.WithNumber("limit", mcp.Description("Max results per page")),
+			mcp.WithNumber("page", mcp.Description("Page number, starting at 1")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			in := api.ListManagerActionItemsInput{}
-			if n := getIntArg(req.GetArguments(), "limit", 0); n > 0 {
-				in.PageSize = &n
+			args := req.GetArguments()
+			in := api.ListManagerActionItemsInput{
+				PageSize: optionalPositive(getIntArg(args, "limit", 0)),
+				Page:     optionalPositive(getIntArg(args, "page", 0)),
 			}
 			return wrapTyped(c.ListManagerActionItems(ctx, in))
 		},

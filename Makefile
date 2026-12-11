@@ -38,7 +38,7 @@ lint-docker:
 # reproducible and offline. To update: bump SPEC_REF, run `make fetch-spec`,
 # `make generate-api` and `make command-surface`, and commit spec/ and the
 # regenerated code. The spec-drift workflow does this on a schedule.
-SPEC_REF ?= fbed0797e859ca2dec4d6ab8ce893bea0911d4b2
+SPEC_REF ?= fa7143d195403c792d98278095e1b29dcee0d471
 SPEC_REPO ?= nullify-platform/nullify
 SPEC_PATH_IN_REPO ?= public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
 SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml

@@ -37,6 +37,7 @@ type EndpointsGetSASTFindingFixOutput struct {
 	Explanation string `json:"explanation"`
 	PullRequestBody string `json:"pullRequestBody"`
 	PullRequestTitle string `json:"pullRequestTitle"`
+	Validated *bool `json:"validated,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 

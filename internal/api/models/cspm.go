@@ -1340,6 +1340,7 @@ type ModelsTriagePentestTestedEndpointsElem struct {
 type ModelsTriagePentestValidatedBy struct {
 	Engine *ModelsTriagePentestValidatedByEngine `json:"engine,omitempty"`
 	RecordedAt *string `json:"recordedAt,omitempty"`
+	Replay *ModelsTriagePentestValidatedByReplay `json:"replay,omitempty"`
 	RunID *string `json:"runId,omitempty"`
 }
 
@@ -1348,6 +1349,20 @@ type ModelsTriagePentestValidatedByEngine string
 const (
 	ModelsTriagePentestValidatedByEngineFindingExploitValidation ModelsTriagePentestValidatedByEngine = "FINDING_EXPLOIT_VALIDATION"
 	ModelsTriagePentestValidatedByEnginePentestExploitAnalysis ModelsTriagePentestValidatedByEngine = "PENTEST_EXPLOIT_ANALYSIS"
+)
+
+type ModelsTriagePentestValidatedByReplay struct {
+	Detail *string `json:"detail,omitempty"`
+	Outcome *ModelsTriagePentestValidatedByReplayOutcome `json:"outcome,omitempty"`
+	ValidatorStatus *string `json:"validatorStatus,omitempty"`
+}
+
+type ModelsTriagePentestValidatedByReplayOutcome string
+
+const (
+	ModelsTriagePentestValidatedByReplayOutcomeNotReproduced ModelsTriagePentestValidatedByReplayOutcome = "NOT_REPRODUCED"
+	ModelsTriagePentestValidatedByReplayOutcomeNotRun ModelsTriagePentestValidatedByReplayOutcome = "NOT_RUN"
+	ModelsTriagePentestValidatedByReplayOutcomeReproduced ModelsTriagePentestValidatedByReplayOutcome = "REPRODUCED"
 )
 
 type ModelsTriageReference struct {

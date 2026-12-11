@@ -151,16 +151,17 @@ var excludePrefixes = []string{
 // or its handler refuses anyone who is not Nullify staff) or a deprecated
 // alias of another route the CLI already has.
 var excludeOperations = map[string]string{
-	"POST /context/azure-connector-pr/runs/{runId}/recover":       "staff only: OperatorAuth",
-	"POST /context/cloud-connector-pr/runs/{runId}/recover":       "staff only: OperatorAuth",
-	"POST /context/gcp-connector-pr/runs/{runId}/recover":         "staff only: OperatorAuth",
-	"POST /context/waf-allowlist-pr/runs/{runId}/recover":         "staff only: OperatorAuth",
-	"POST /dast/credentials/migration/census":                     "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/migration/{operation}": "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/login-reset":           "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/recorded-login":        "staff only: the handler admits only staff",
-	"POST /secrets/findings/allowlist":                            "deprecated alias of POST /secrets/credentials/findings/allowlist",
-	"POST /secrets/findings/unallowlist":                          "deprecated alias of POST /secrets/credentials/findings/unallowlist",
+	"POST /context/azure-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
+	"POST /context/cloud-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
+	"POST /context/gcp-connector-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
+	"POST /context/waf-allowlist-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
+	"POST /dast/credentials/migration/census":                         "staff only: the handler admits only staff",
+	"POST /dast/credentials/{credentialId}/migration/{operation}":     "staff only: the handler admits only staff",
+	"POST /dast/credentials/{credentialId}/login-reset":               "staff only: the handler admits only staff",
+	"POST /dast/credentials/{credentialId}/recorded-login":            "staff only: the handler admits only staff",
+	"GET /dast/credentials/{credentialId}/recorded-logins/{uploadId}": "staff only: the handler admits only staff",
+	"POST /secrets/findings/allowlist":                                "deprecated alias of POST /secrets/credentials/findings/allowlist",
+	"POST /secrets/findings/unallowlist":                              "deprecated alias of POST /secrets/credentials/findings/unallowlist",
 }
 
 // excludedOperation reports whether method and path name an operation in
