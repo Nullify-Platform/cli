@@ -29,6 +29,10 @@ type APIError struct {
 // Error returns the status, the route and the message of the API. For a permission denial it first says which
 // permission the caller needs.
 func (e *APIError) Error() string {
+	if e.IsRouteMissing() && (strings.HasPrefix(e.Path, "/pkgfirewall/") || strings.Contains(e.Path, "/api/pkgfirewall/")) {
+		return fmt.Sprintf("package firewall operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
+	}
+
 	if e.IsPermissionDenied() {
 		return fmt.Sprintf("%s (API error %d on %s %s: %s)", e.permissionHint(), e.StatusCode, e.Method, e.Path, e.Message)
 	}
