@@ -1,0 +1,44 @@
+name: CLI 187 native updater validation
+on:
+  push:
+    branches: [codex-validation/cli-187-40558f4]
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Native updater on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    env:
+      GOWORK: 'off'
+      NULLIFY_DISABLE_AUTOUPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Copy fixture and pin exact source
+        shell: bash
+        run: |
+          cp .github/cli-187-terminal-fixture.py "$RUNNER_TEMP/cli-187-terminal-fixture.py"
+          git switch --detach 40558f4d3d82e45e2ba17e74b4b6ce8600c62683
+          test "$(git rev-parse HEAD)" = 40558f4d3d82e45e2ba17e74b4b6ce8600c62683
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          cache: false
+          go-version-file: go.mod
+      - name: Run native self-update tests
+        shell: bash
+        run: go test -count=1 -v ./internal/selfupdate ./cmd/cli/cmd
+      - name: Verify macOS terminal lifecycle against a loopback fixture
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/nullify-platform/cli/internal/logger.Version=1.2.3 -X github.com/nullify-platform/cli/cmd/cli/cmd.buildCommit=$(git rev-parse HEAD)" -o bin/cli ./cmd/cli
+          python3 "$RUNNER_TEMP/cli-187-terminal-fixture.py" "$PWD/bin/cli"
