@@ -225,11 +225,11 @@ func checksumFor(sums []byte, asset string) (string, error) {
 	var want string
 	for _, line := range strings.Split(string(sums), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 2 || fields[1] != asset {
+		if len(fields) < 2 || fields[1] != asset {
 			continue
 		}
 		digest, err := hex.DecodeString(fields[0])
-		if want != "" || err != nil || len(digest) != sha256.Size {
+		if len(fields) != 2 || want != "" || err != nil || len(digest) != sha256.Size {
 			return "", fmt.Errorf("%w: invalid or ambiguous SHA-256 for %s", ErrChecksum, asset)
 		}
 		want = strings.ToLower(fields[0])

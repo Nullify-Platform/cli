@@ -168,14 +168,16 @@ func NativePackage(exe string) bool {
 	return false
 }
 
-// StartBackground starts the running executable with the extra environment as a
-// detached process with no standard input or output, in the temporary
-// directory so that it holds no directory of the user's open. It does not
-// wait for the process to end.
-func StartBackground(env []string) error {
+// StartBackground skips managed installations. Otherwise it starts the
+// resolved executable as a detached process in the temporary directory with
+// the extra environment and no standard input or output.
+func StartBackground(version string, env []string) error {
 	exe, err := Executable()
 	if err != nil {
 		return err
+	}
+	if Managed(exe, version, os.Args[0]) {
+		return nil
 	}
 	cmd := exec.Command(exe, "update", "--background")
 	cmd.Dir = os.TempDir()

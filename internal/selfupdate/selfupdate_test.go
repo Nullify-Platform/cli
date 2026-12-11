@@ -136,6 +136,16 @@ func TestInstall(t *testing.T) {
 			wantErr: ErrChecksum, wantAfter: oldBinary,
 		},
 		{
+			name: "malformed duplicate checksum for the selected archive", tag: "v1.3.0", goos: "linux", goarch: "amd64",
+			assets: map[string][]byte{
+				"checksums.txt.release.sigstore.json": []byte("signed"),
+				"checksums.txt": []byte(sha(linuxArchive) + "  nullify_linux_amd64.tar.gz\n" +
+					sha(linuxArchive) + "  nullify_linux_amd64.tar.gz extra\n"),
+				"nullify_linux_amd64.tar.gz": linuxArchive,
+			},
+			wantErr: ErrChecksum, wantAfter: oldBinary,
+		},
+		{
 			name: "archive missing from checksums.txt", tag: "v1.3.0", goos: "linux", goarch: "amd64",
 			assets: map[string][]byte{
 				"checksums.txt.release.sigstore.json": []byte("signed"),

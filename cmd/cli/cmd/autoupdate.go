@@ -108,22 +108,12 @@ func planAutoUpdate(state selfupdate.State, now time.Time, quiet bool) (string, 
 }
 
 func startBackgroundUpdate(ctx context.Context) {
-	exe, err := selfupdate.Executable()
-	if err != nil {
-		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
-		return
-	}
-	if selfupdate.Managed(exe, logger.Version, os.Args[0]) {
-		logger.L(ctx).Debug("automatic update not started: a package or version manager owns the binary", logger.String("binary", exe))
-		return
-	}
-
 	env, err := backgroundEnv(caBundle, os.Getenv("NULLIFY_CA_BUNDLE"))
 	if err != nil {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 		return
 	}
-	if err := selfupdate.StartBackground(env); err != nil {
+	if err := selfupdate.StartBackground(logger.Version, env); err != nil {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 	}
 }
