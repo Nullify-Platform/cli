@@ -20,7 +20,7 @@ type OpenRequest struct {
 }
 
 // Explainer reads the organisation's policy decision for one package version. It returns ErrNoPolicy when the
-// organisation has no package firewall, and an error that wraps ErrFirewall for every other failure.
+// organisation has no package firewall. Other errors wrap ErrFirewall, and a missing route also wraps ErrNoFirewall.
 type Explainer interface {
 	Explain(ctx context.Context, e Ecosystem, name, version string) (Decision, error)
 }
@@ -60,9 +60,13 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 		Ecosystem: &ecosystem, Name: &name, Version: &version,
 	})
 
+	const disabledMessage = "pkgfirewall: package firewall is not enabled for this tenant"
 	var apiErr *apierror.APIError
 	switch {
-	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
+	case errors.As(err, &apiErr) && apiErr.IsRouteMissing():
+		return Decision{}, fmt.Errorf("%w: %w", ErrFirewall, ErrNoFirewall)
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound &&
+		(apiErr.Message == disabledMessage || apiErr.Message == "not found: "+disabledMessage):
 		return Decision{}, ErrNoPolicy
 	case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
 		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP %d); check that you are signed in to the right organisation",

@@ -11,6 +11,8 @@ var (
 	ErrNotInstall = errors.New("the command installs no named package")
 	// ErrNoPolicy is returned when the organisation has no package policy.
 	ErrNoPolicy = errors.New("no package policy for this organisation")
+	// ErrNoFirewall is returned when this Nullify server does not have the package policy route.
+	ErrNoFirewall = errors.New("this Nullify server does not offer the package firewall yet")
 	// ErrAccessRefused is returned with ErrFirewall when Nullify refused access to the package policy (HTTP 401 or
 	// 403): the user is signed out, or signed in to another organisation.
 	ErrAccessRefused = errors.New("refused access")

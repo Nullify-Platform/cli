@@ -38,7 +38,9 @@ func newPolicy(t *testing.T, denyUnchecked bool) *pkgpolicy.Checker {
 		case "down-pkg@1.0.0":
 			w.WriteHeader(http.StatusBadGateway)
 		default:
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"NOT_FOUND","error":"not found: pkgfirewall: package firewall is not enabled for this tenant"}`))
 		}
 	}))
 	t.Cleanup(srv.Close)

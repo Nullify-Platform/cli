@@ -31,7 +31,13 @@ func newFirewall(t *testing.T, decisions map[string]string, statuses map[string]
 		if !ok {
 			code = http.StatusNotFound
 		}
+		if code == http.StatusNotFound {
+			w.Header().Set("Content-Type", "application/json")
+		}
 		w.WriteHeader(code)
+		if code == http.StatusNotFound {
+			_, _ = w.Write([]byte(`{"status":"NOT_FOUND","error":"not found: pkgfirewall: package firewall is not enabled for this tenant"}`))
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -221,6 +227,44 @@ func TestProbe(t *testing.T) {
 			err := NewChecker(Config{Explainer: explainerFor(fw)}).Probe(context.Background())
 
 			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestMissingPolicyRoute(t *testing.T) {
+	tests := []struct {
+		name            string
+		body            string
+		unavailable     Unavailable
+		wantOutcome     Outcome
+		wantGate        Gate
+		wantProbeDetail error
+	}{
+		{name: "missing route warns an unmanaged hook", body: `{"message":"Not Found"}`,
+			unavailable: UnavailableWarn, wantOutcome: OutcomeUnchecked, wantGate: GateWarn, wantProbeDetail: ErrNoFirewall},
+		{name: "missing route blocks a managed hook", body: `{"message":"Not Found"}`,
+			unavailable: UnavailableDeny, wantOutcome: OutcomeBlocked, wantGate: GateDeny, wantProbeDetail: ErrNoFirewall},
+		{name: "other 404 blocks a managed hook", body: `{"error":"package not found"}`,
+			unavailable: UnavailableDeny, wantOutcome: OutcomeBlocked, wantGate: GateDeny, wantProbeDetail: ErrFirewall},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			firewall := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(firewall.Close)
+			checker := NewChecker(Config{Explainer: explainerFor(firewall), DenyUnchecked: tt.unavailable == UnavailableDeny})
+
+			report, ok := checker.CheckCommand(t.Context(), "npm install lodash@4.17.21", "")
+			probeErr := checker.Probe(t.Context())
+
+			require.True(t, ok)
+			require.Equal(t, RulingUnknown, report.Ruling())
+			require.Equal(t, tt.wantOutcome, report.Outcome())
+			require.Equal(t, tt.wantGate, report.HookGate(tt.unavailable))
+			require.ErrorIs(t, probeErr, tt.wantProbeDetail)
 		})
 	}
 }

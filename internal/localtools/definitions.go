@@ -20,7 +20,7 @@ const (
 
 const readDescription = `Reads a text file on the user's computer and returns its contents with line numbers.
 
-- file_path is an absolute path, or a path relative to the working directory ({cwd}).
+- file_path is an absolute path, or a path relative to the working directory (cwd).
 - By default it returns up to {readLines} lines from the start of the file. For a large file, read a range with offset (first line, 1-based) and limit (number of lines, 1 to {readLines}). Read the whole file unless it is large; a file over {readWhole} must be read in ranges, and a file over {readRange} cannot be read.
 - Output is in cat -n format: line number, a tab, then the line. The number and the tab are not part of the file. Never put them in local_edit's old_string.
 - Lines longer than {lineRunes} characters are cut. When output is cut short, a note at the end gives the offset to continue from.
@@ -30,7 +30,7 @@ const readDescription = `Reads a text file on the user's computer and returns it
 
 const writeDescription = `Writes a file on the user's computer.
 
-- file_path is an absolute path, or a path relative to the working directory ({cwd}). Missing parent folders are created.
+- file_path is an absolute path, or a path relative to the working directory (cwd). Missing parent folders are created.
 - content must be at most {writeSize}. For a larger file, write the first part, then add the rest in parts of at most {writeSize} with append set to true.
 - append false (the default) creates the file or replaces all of its contents. append true adds content to the end of a file that you read or wrote since the user's last message.
 - Before you replace or append to an existing file, read all of it with local_read since the user's last message. The reads must show every line in full; a line cut at {lineRunes} characters does not count. The write fails if the file changed after you read it.
@@ -41,7 +41,7 @@ const writeDescription = `Writes a file on the user's computer.
 
 const editDescription = `Replaces exact text in a file on the user's computer.
 
-- file_path is an absolute path, or a path relative to the working directory ({cwd}).
+- file_path is an absolute path, or a path relative to the working directory (cwd).
 - Read the file with local_read since the user's last message before you edit it. A range of the file is enough. The edit fails if you did not, or if the file changed after you read it.
 - old_string must match the file exactly, including whitespace and indentation. Copy it from the local_read output after the line-number tab. Never include the line-number prefix.
 - The edit fails if old_string appears more than once. Add surrounding lines to make it unique, or set replace_all to true to change every occurrence, for example to rename a variable.
@@ -54,7 +54,7 @@ const editDescription = `Replaces exact text in a file on the user's computer.
 const globDescription = `Finds files by name pattern on the user's computer. Returns matching paths relative to the search folder, most recently modified first.
 
 - Patterns support ** (any depth), *, ?, [abc] and {a,b}. Examples: **/*.go, src/**/*.{ts,tsx}, cmd/*/main.go.
-- path is the folder to search. Leave it out to search the working directory ({cwd}).
+- path is the folder to search. Leave it out to search the working directory (cwd).
 - .git and files ignored by .gitignore are skipped. To look inside an ignored folder, pass that folder as path.
 - Files that the user's settings do not let you read, such as credential stores, are left out and counted in a note.
 - At most {globPaths} paths are returned. When more files match, a note says so; narrow the pattern.
@@ -63,7 +63,7 @@ const globDescription = `Finds files by name pattern on the user's computer. Ret
 const grepDescription = `Searches file contents on the user's computer with a regular expression.
 
 - Patterns use RE2 syntax (Go regexp), close to ripgrep. Lookaround and backreferences are not supported. Escape literal braces and dots: interface\{\}, foo\.bar.
-- path is a file or folder to search. Leave it out to search the working directory ({cwd}).
+- path is a file or folder to search. Leave it out to search the working directory (cwd).
 - output_mode "files_with_matches" (the default) lists paths. "content" shows matching lines as path:line:text. "count" gives the number of matching lines in each file, then a total.
 - Filter files with glob (for example *.go or **/*.{ts,tsx}) or with type (for example go, py, js, ts, rust, java).
 - -i makes the search case-insensitive. multiline true lets . match newlines, so a pattern can span lines.
@@ -74,7 +74,7 @@ const grepDescription = `Searches file contents on the user's computer with a re
 
 const shellDescription = `Runs a command with {shell} on the user's computer ({os}/{arch}) and returns its combined stdout and stderr.
 
-- Every command starts in the working directory {cwd}. A cd lasts only for that command, so chain commands with && (for example: cd web && npm test). Environment changes do not persist either.
+- Every command starts in the working directory (cwd). A cd lasts only for that command, so chain commands with && (for example: cd web && npm test). Environment changes do not persist either.
 - command must be at most {shellLines} lines and {shellBytes} bytes, so that the user can see all of it before approving. Split longer work into several commands. Quote paths that contain spaces.
 - Use the dedicated tools rather than shell equivalents: local_read, not cat, head or tail; local_edit or local_write, not sed or echo >; local_glob, not find or ls -R; local_grep, not grep or rg.
 - Environment variables that likely hold secrets are removed: names that end in TOKEN, SECRET, PASSWORD, _KEY, _PASS, _PWD, _AUTH, _COOKIE, _SESSION or WEBHOOK, such as GITHUB_TOKEN and STRIPE_KEY. If a command fails because it needs one, tell the user to run it in their own terminal.
@@ -224,7 +224,7 @@ func hasShell(goos string) bool {
 }
 
 func definitions(env Env) []Definition {
-	r := strings.NewReplacer("{cwd}", env.Cwd, "{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel())
+	r := strings.NewReplacer("{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel())
 	var out []Definition
 	for _, s := range toolSpecs() {
 		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !ReadOnlyTool(s.name) {

@@ -353,9 +353,8 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 }
 
 // Probe asks the policy route about a package that does not exist, to learn whether the package firewall answers.
-// It returns nil when the route answers with a decision, ErrNoPolicy when the organisation has no package policy or
-// the server has no policy route, and an error that wraps ErrFirewall otherwise (and ErrAccessRefused for HTTP 401 or
-// 403).
+// It returns nil when the route answers with a decision and ErrNoPolicy when the organisation has no package policy.
+// Other errors wrap ErrFirewall, with ErrNoFirewall for a missing route and ErrAccessRefused for HTTP 401 or 403.
 func (c *Checker) Probe(ctx context.Context) error {
 	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")
 	return err
