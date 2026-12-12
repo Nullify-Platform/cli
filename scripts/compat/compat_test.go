@@ -26,6 +26,9 @@ const testToken = "compat-test-token-0123456789"
 
 // TestMain lets the test binary act as a fake CLI for the exec runner test.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(fakeMCPWriteCLI())
+	}
 	switch os.Getenv("COMPAT_FAKE_CLI") {
 	case "1":
 		os.Exit(fakeCLI())

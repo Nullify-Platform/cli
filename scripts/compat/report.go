@@ -11,10 +11,11 @@ const (
 	statusFail = "fail"
 	statusSkip = "skip"
 
-	kindCommand    = "command"
-	kindMCPTool    = "mcp_tool"
-	kindMCPSurface = "mcp_surface"
-	kindWriteShape = "write_shape"
+	kindCommand       = "command"
+	kindMCPTool       = "mcp_tool"
+	kindMCPSurface    = "mcp_surface"
+	kindWriteShape    = "write_shape"
+	kindMCPWriteShape = "mcp_write_shape"
 
 	maxErrorLen = 300
 )

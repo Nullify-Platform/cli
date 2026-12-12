@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `make compat` with `--spec` checks destructive MCP tools against a local capture server with synthetic credentials, including each supported finding type. The report names missing fixtures and request shapes absent from the bundle.
+
 ### Changed
 
 - The CLI updates itself in the background. At most every 6 hours a command run in a terminal checks GitHub for a newer release and installs it when its `checksums.txt` carries a Sigstore signature of the release workflow on `main`, the archive matches its checksum and the new binary runs. The next command in a terminal says what changed, or why the update failed, once. `nullify update` now installs the latest release with the same checks; `nullify update --check` keeps the old report. Set `NULLIFY_DISABLE_AUTOUPDATE=1` to turn automatic updates off. They are also off without a terminal, in CI, for `go install` and development builds, and for installs a package or version manager owns. The updater verifies the exact release tag and checksum manifest using `checksums.txt.release.sigstore.json`.
