@@ -3,7 +3,7 @@
 // report. It never sends a write to the instance: commands that are not GET
 // requests and MCP tools that are not read-only are recorded as skipped.
 //
-// With --spec, each API command that changes state runs against a local
+// With --spec, each API command or MCP tool that changes state runs against a local
 // capture server instead, with a dummy token, and the requests it sends are
 // checked against the OpenAPI bundle: the method and path must exist, and
 // every top-level JSON body field must be a property of the request schema.
@@ -55,7 +55,7 @@ func main() {
 	flag.StringVar(&cfg.bin, "bin", "bin/cli", "CLI binary to check")
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
-	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check write requests against; without it, write commands are skipped")
+	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check write requests against; without it, write commands and tools are skipped")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -103,6 +103,7 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	}
 
 	var shape *shapeChecker
+	var shapeHome string
 	if cfg.spec != "" {
 		spec, err := loadSpec(cfg.spec)
 		if err != nil {
@@ -113,6 +114,7 @@ func run(ctx context.Context, cfg config) (Report, error) {
 			return Report{}, err
 		}
 		defer os.RemoveAll(dir)
+		shapeHome = dir
 		capture, err := newCaptureServer(dir)
 		if err != nil {
 			return Report{}, err
@@ -129,6 +131,13 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	}
 	results = append(results, toolResults...)
 
+	if shape != nil {
+		writeResults, err := checkMCPWriteBinary(ctx, cfg.bin, tools, shape, shapeHome, cfg.timeout)
+		if err != nil {
+			results = append(results, Result{Name: "nullify mcp serve", Kind: kindMCPWriteShape, Status: statusFail, Error: sanitize(err.Error(), cfg.token)})
+		}
+		results = append(results, writeResults...)
+	}
 	return newReport(cfg.bin, results), nil
 }
 
