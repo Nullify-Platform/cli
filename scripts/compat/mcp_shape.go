@@ -91,6 +91,10 @@ func checkMCPWriteBinary(ctx context.Context, bin string, snapshot []climcp.Tool
 		return nil, err
 	}
 	defer os.RemoveAll(home)
+	bin, err = exec.LookPath(bin)
+	if err != nil {
+		return nil, err
+	}
 	bin, err = filepath.Abs(bin)
 	if err != nil {
 		return nil, err

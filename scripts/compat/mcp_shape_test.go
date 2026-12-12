@@ -168,6 +168,24 @@ func TestMCPWriteBinaryIsolation(t *testing.T) {
 	require.NotContains(t, fmt.Sprint(results), testToken)
 }
 
+func TestMCPWriteBinaryFromPATH(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "compat-fixture-cli.exe")
+	data, err := os.ReadFile(os.Args[0])
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(binary, data, 0o700))
+	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	home := t.TempDir()
+	capture, err := newCaptureServer(home)
+	require.NoError(t, err)
+	defer capture.Close()
+	spec, err := loadSpec(writeTestSpec(t))
+	require.NoError(t, err)
+	results, err := checkMCPWriteBinary(context.Background(), filepath.Base(binary), []climcp.ToolEntry{{Name: "start_pentest", Annotation: "destructive"}}, &shapeChecker{spec: spec, capture: capture}, home, time.Second)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, statusPass, results[0].Status, "%+v", results)
+}
+
 func fakeMCPWriteCLI() int {
 	if os.Getenv("COMPAT_PARENT_SECRET") != "" || os.Getenv("NULLIFY_TOKEN") != shapeToken {
 		return 3
