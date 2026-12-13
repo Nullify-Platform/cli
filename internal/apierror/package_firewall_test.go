@@ -40,7 +40,7 @@ func TestPackageFirewallUnavailableMessage(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(tt.body)),
 				Request:    &http.Request{Method: http.MethodGet, URL: &url.URL{Path: tt.path}},
 			}
-			err := HandleError(resp)
+			err := HandleErrorForRoute(resp, strings.TrimPrefix(tt.path, "/proxy/api"))
 			require.EqualError(t, err, tt.want)
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr)
