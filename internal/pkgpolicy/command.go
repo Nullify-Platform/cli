@@ -64,7 +64,10 @@ func ParseCommandIn(command, dir string) (pkgs []Package, ok bool) {
 
 // scan collects what the commands of one script install and change.
 type scan struct {
-	pkgs []Package
+	readInputs bool
+	root       string
+	inputBytes int
+	pkgs       []Package
 	// fromManifest holds the installs that read their packages from a manifest or a lock file.
 	fromManifest []install
 	// changesManifest is set when a command writes a manifest or a lock file.
@@ -464,6 +467,7 @@ func (s *scan) command(words []string, spread bool) {
 			}
 			s.pkgs = append(s.pkgs, in.pkgs...)
 			if in.fromManifest {
+				in.dir = s.dir
 				s.fromManifest = append(s.fromManifest, in)
 			}
 		}
@@ -576,6 +580,8 @@ func (s *scan) result(script string) ([]Package, bool) {
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemOtherSource})
 		case s.changesManifest:
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemManifestChanged})
+		case s.readInputs && len(pkgs) <= maxPackages:
+			pkgs = append(pkgs, s.installInputs(in)...)
 		}
 	}
 	return pkgs, len(pkgs) > 0
@@ -961,8 +967,11 @@ func editsManifest(words []string) bool {
 
 // install is one install command.
 type install struct {
-	eco  Ecosystem
-	pkgs []Package
+	dir          string
+	requirements []string
+	lockRequired bool
+	eco          Ecosystem
+	pkgs         []Package
 	// fromManifest is set when the command installs the packages of a manifest or a lock file, as npm ci does.
 	fromManifest bool
 	// otherSource is set when a flag points the command at a registry, index or channel that is not the public one.
@@ -1341,7 +1350,7 @@ func parseInstall(words []string) (install, bool) {
 	if !ok {
 		return install{}, false
 	}
-	out := install{eco: in.eco, runs: in.runner || in.noArgs}
+	out := install{lockRequired: in.eco == EcosystemNPM && in.manifest, eco: in.eco, runs: in.runner || in.noArgs}
 	if in.dynamicVerb {
 		out.pkgs = []Package{{Ecosystem: in.eco, Name: dynamicName, Problem: problemDynamic}}
 		out.dynamicVerb = true
@@ -1383,7 +1392,7 @@ func parseInstall(words []string) (install, bool) {
 		}
 		if !endFlags && strings.HasPrefix(a, "-") && a != "-" {
 			name, value, hasValue := strings.Cut(a, "=")
-			if !hasValue && len(name) > 2 && name[1] != '-' && contains(in.sources, name[:2]) {
+			if !hasValue && len(name) > 2 && name[1] != '-' && (contains(in.sources, name[:2]) || in.eco == EcosystemPyPI && name[:2] == "-r") {
 				name, value, hasValue = name[:2], name[2:], true
 			}
 			if last := "-" + name[len(name)-1:]; !hasValue && len(name) > 2 && name[1] != '-' && contains(in.valued, last) {
@@ -1395,6 +1404,9 @@ func parseInstall(words []string) (install, bool) {
 				i++
 			}
 			switch {
+			case in.eco == EcosystemPyPI && (name == "-r" || name == "--requirement"):
+				out.fromManifest = true
+				out.requirements = append(out.requirements, value)
 			case contains(in.pkgFlags, name) && hasValue:
 				pkgFlagSeen = true
 				add(value)

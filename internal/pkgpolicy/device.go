@@ -1,0 +1,119 @@
+package pkgpolicy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/managed"
+)
+
+type devicePackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type deviceReply struct {
+	Ecosystem   string       `json:"ecosystem"`
+	Name        string       `json:"name"`
+	Version     string       `json:"version"`
+	Action      string       `json:"action"`
+	Rule        string       `json:"rule"`
+	Reason      string       `json:"reason"`
+	RetryAfter  *time.Time   `json:"retry_after"`
+	Requestable bool         `json:"requestable"`
+	OpenRequest *OpenRequest `json:"open_request"`
+}
+
+func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package) []Verdict {
+	verdicts := make([]Verdict, len(pkgs))
+	byEco := map[Ecosystem][]int{}
+	for i, p := range pkgs {
+		if p.Problem != "" || !p.Ecosystem.Covered() {
+			verdicts[i] = c.checkOne(ctx, p)
+			continue
+		}
+		byEco[p.Ecosystem] = append(byEco[p.Ecosystem], i)
+	}
+	for eco, indexes := range byEco {
+		input := make([]devicePackage, len(indexes))
+		for j, i := range indexes {
+			input[j] = devicePackage{pkgs[i].Name, pkgs[i].Version}
+		}
+		replies, err := deviceDecisions(ctx, c.gateway, eco, input)
+		for j, i := range indexes {
+			v := Verdict{Package: pkgs[i]}
+			if err != nil {
+				v.Status, v.Problem = StatusUnchecked, "cannot verify the managed gateway. Ask IT to check nullify-pkg status, enrollment and outbound network rules"
+				verdicts[i] = v
+				continue
+			}
+			d := replies[j]
+			if v.Package.Version == "" {
+				v.Resolved = "the gateway checks the selected version at download"
+			}
+			verdicts[i] = decisionVerdict(v, Decision{Action: d.Action, Rule: d.Rule, Reason: d.Reason, RetryAfter: d.RetryAfter, Requestable: d.Requestable, OpenRequest: d.OpenRequest})
+		}
+	}
+	return verdicts
+}
+
+func deviceDecisions(ctx context.Context, host string, eco Ecosystem, input []devicePackage) ([]deviceReply, error) {
+	path, err := managed.PackageHelper()
+	if err != nil {
+		return nil, err
+	}
+	if input == nil {
+		input = []devicePackage{}
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, path, "gate", "--gateway", host, "--ecosystem", string(eco))
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Env = []string{}
+	for _, entry := range os.Environ() {
+		k, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(k) {
+		case "HOME", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "ZDOTDIR":
+		default:
+			if !slices.ContainsFunc([]string{"PIP_", "UV_", "NPM_CONFIG_", "PNPM_CONFIG_", "YARN_", "CONDA", "BUN_"}, func(prefix string) bool { return strings.HasPrefix(strings.ToUpper(k), prefix) }) {
+				continue
+			}
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: machine gate unavailable", ErrFirewall)
+	}
+	return parseDeviceReply(eco, input, out)
+}
+
+func parseDeviceReply(eco Ecosystem, input []devicePackage, out []byte) ([]deviceReply, error) {
+	var replies []deviceReply
+	if json.Unmarshal(out, &replies) != nil || replies == nil || len(replies) != len(input) {
+		return nil, ErrFirewall
+	}
+	for i, d := range replies {
+		if d.Ecosystem != string(eco) || d.Name != input[i].Name || d.Version != input[i].Version || (d.Action != "block" && d.Action != "hide" && d.Action != "allow") {
+			return nil, ErrFirewall
+		}
+	}
+	return replies, nil
+}
+
+// CheckGateway verifies the device before a native command with no named package.
+func CheckGateway(ctx context.Context, host string, eco Ecosystem) error {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	_, err := deviceDecisions(ctx, host, eco, nil)
+	return err
+}

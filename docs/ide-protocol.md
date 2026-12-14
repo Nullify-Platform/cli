@@ -342,5 +342,5 @@ guardrail, the agent hooks and the extension all take their verdict from this co
 | `packages[].source` | `policy`, `no-policy`, `not-covered`, `unverified` (git or URL source), `unavailable`. |
 | `exceptionUrl`, `requestable` | Where to ask for an exception, and whether one can be asked for. |
 
-Exit codes: 0 `allow` or `warn`, 1 `deny`, 3 `unknown`, 4 usage error. Managed settings can make `unknown` deny
+Exit codes: 0 `allow` or `warn`, 1 `deny`, 3 `unknown`, 4 usage error. The managed deny setting makes both `unknown` and `warn` deny at the top level
 (`requiredGuardrails.packagePolicyUnavailable: "deny"`, see `docs/managed-settings.md`).

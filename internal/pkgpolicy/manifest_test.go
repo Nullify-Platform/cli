@@ -31,7 +31,7 @@ func TestManifestChanges(t *testing.T) {
 			after:  `{"scripts":{"a":"y"},"dependencies":{"zod":"3.22.4"}}`},
 		{name: "new requirements file", path: "requirements-dev.txt",
 			after: "# tools\nrequests==2.31.0  # http\n-r base.txt\nflask>=3\n./local\n",
-			want: []Package{{Ecosystem: EcosystemPyPI, Name: "flask", Spec: ">=3"},
+			want: []Package{{Ecosystem: EcosystemPyPI, Name: manifestName, Problem: problemLocal}, {Ecosystem: EcosystemPyPI, Name: "flask", Spec: ">=3"},
 				{Ecosystem: EcosystemPyPI, Name: "requests", Spec: "==2.31.0", Version: "2.31.0"}}},
 		{name: "pyproject PEP 621 and poetry", path: "pyproject.toml",
 			before: "[project]\nname = \"app\"\ndependencies = [\"httpx>=0.27\"]\n",

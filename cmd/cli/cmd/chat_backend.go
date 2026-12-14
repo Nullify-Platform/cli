@@ -35,6 +35,9 @@ func backendCommand(active string) tui.ExternalCommand {
 }
 
 func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, opts chatOptions, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+	if managedSettings.Present() && managedSettings.RequiredGuardrails.PackagePolicy {
+		return tui.Options{}, usageError("your organization requires local package checks. Select the websocket backend")
+	}
 	if opts.resume != "" || opts.continueChat || opts.modelID != "auto" && opts.modelID != "" || opts.permissionMode != "" || opts.ide {
 		return tui.Options{}, usageError("external backends do not support --resume, --continue, --model, --permission-mode or --ide; select websocket to use these options")
 	}

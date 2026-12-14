@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -32,13 +33,15 @@ const maxPackages = 50
 
 // Config configures a Checker.
 type Config struct {
+	// Gateway pins package checks to the system enrollment.
+	Gateway string
 	// Explainer reads the organisation's policy. nil: every covered package is "could not check".
 	Explainer Explainer
 	// UserAgent is the User-Agent header of the registry requests.
 	UserAgent string
 	// RegistryClient reads the public registries. nil: a client with a 10 second timeout.
 	RegistryClient *http.Client
-	// NPMRegistry, PyPI and Conda are the public registries. Empty: the defaults.
+	// NPMRegistry, PyPI and Conda opt into version resolution for the specified registries.
 	NPMRegistry, PyPI, Conda string
 	// DenyUnchecked refuses a package that could not be checked, as the organisation's managed settings
 	// requiredGuardrails.packagePolicyUnavailable "deny" ask. False lets the user decide.
@@ -47,17 +50,17 @@ type Config struct {
 
 // Checker checks packages against the organisation's package policy. It is safe for concurrent use.
 type Checker struct {
-	explainer Explainer
-	userAgent string
-	registry  *http.Client
-	npmURL    string
-	pypiURL   string
-	condaURL  string
+	gateway          string
+	explicitRegistry map[Ecosystem]bool
+	explainer        Explainer
+	userAgent        string
+	registry         *http.Client
+	npmURL           string
+	pypiURL          string
+	condaURL         string
 	// denyUnchecked refuses a package that could not be checked.
 	denyUnchecked bool
 
-	// noPolicy is set after the policy route says that the organisation has no package firewall.
-	noPolicy atomic.Bool
 	// noted is set after a report told the user that the organisation has no package policy.
 	noted atomic.Bool
 }
@@ -65,9 +68,15 @@ type Checker struct {
 // NewChecker returns a Checker.
 func NewChecker(cfg Config) *Checker {
 	c := &Checker{
+		gateway: cfg.Gateway,
+		explicitRegistry: map[Ecosystem]bool{
+			EcosystemNPM:   cfg.NPMRegistry != "",
+			EcosystemPyPI:  cfg.PyPI != "",
+			EcosystemConda: cfg.Conda != "",
+		},
 		explainer: cfg.Explainer, userAgent: cfg.UserAgent,
 		registry: cfg.RegistryClient, npmURL: cfg.NPMRegistry, pypiURL: cfg.PyPI, condaURL: cfg.Conda,
-		denyUnchecked: cfg.DenyUnchecked,
+		denyUnchecked: cfg.DenyUnchecked || cfg.Gateway != "",
 	}
 	if c.registry == nil {
 		c.registry = &http.Client{Timeout: 10 * time.Second}
@@ -149,6 +158,10 @@ func (r Report) Outcome() Outcome {
 	switch r.Ruling() {
 	case RulingDeny:
 		return OutcomeBlocked
+	case RulingWarn:
+		if r.DenyUnchecked {
+			return OutcomeBlocked
+		}
 	case RulingUnknown:
 		if r.DenyUnchecked {
 			return OutcomeBlocked
@@ -161,7 +174,7 @@ func (r Report) Outcome() Outcome {
 // CheckCommand checks the packages that a shell command installs when it runs in the folder dir, as ParseCommandIn
 // reads them. An empty dir is a folder that is not known. ok is false when the command installs no named package.
 func (c *Checker) CheckCommand(ctx context.Context, command, dir string) (Report, bool) {
-	pkgs, ok := ParseCommandIn(command, dir)
+	pkgs, ok := InstallPackages(command, dir, false)
 	if !ok {
 		return Report{}, false
 	}
@@ -187,8 +200,7 @@ func (c *Checker) CheckManifest(ctx context.Context, path string, before, after 
 	return c.Check(ctx, pkgs), true
 }
 
-// Check checks packages. A package without an exact version gets the version that its package manager would
-// install, from the public registry.
+// Check checks the packages in one command or manifest change.
 func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -200,17 +212,23 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 		pkgs = pkgs[:maxPackages]
 	}
 	verdicts := make([]Verdict, len(pkgs))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(4)
-	for i, p := range pkgs {
-		g.Go(func() error {
-			verdicts[i] = c.checkOne(gctx, p)
-			return nil
-		})
+	if c.gateway != "" {
+		verdicts = c.deviceChecks(ctx, pkgs)
+	} else {
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(4)
+		for i, p := range pkgs {
+			g.Go(func() error {
+				verdicts[i] = c.checkOne(gctx, p)
+				return nil
+			})
+		}
+		_ = g.Wait()
 	}
-	_ = g.Wait()
 	rep.Verdicts = append(verdicts, rep.Verdicts...)
-	c.markNoPolicy(ctx, rep.Verdicts)
+	if c.gateway == "" {
+		c.markNoPolicy(ctx, rep.Verdicts)
+	}
 	sort.SliceStable(rep.Verdicts, func(i, j int) bool { return rep.Verdicts[i].Status > rep.Verdicts[j].Status })
 
 	for _, v := range rep.Verdicts {
@@ -222,6 +240,9 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 }
 
 func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
+	if strings.Contains(p.Name, "://") && strings.ContainsAny(strings.SplitN(p.Name, "://", 2)[1], "@?#") {
+		p.Name, p.Spec, p.Version, p.Problem = "(private source)", "", "", problemNotRegistry
+	}
 	v := Verdict{Package: p}
 	switch {
 	case unverifiable(p.Problem):
@@ -233,12 +254,9 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 	case !p.Ecosystem.Covered():
 		v.Status = StatusNotCovered
 		return v
-	case c.noPolicy.Load():
-		v.Status = StatusNoPolicy
-		return v
 	}
 
-	if p.Version == "" {
+	if p.Version == "" && c.explicitRegistry[p.Ecosystem] {
 		version, from, err := c.resolve(ctx, p)
 		if err != nil {
 			v.Status, v.Problem = StatusUnchecked, "no exact version: "+err.Error()
@@ -250,13 +268,24 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 	d, err := c.explain(ctx, p.Ecosystem, p.Name, v.Package.Version)
 	switch {
 	case errors.Is(err, ErrNoPolicy):
-		c.noPolicy.Store(true)
 		v.Status = StatusNoPolicy
 		return v
 	case err != nil:
 		v.Status, v.Problem = StatusUnchecked, err.Error()
 		return v
 	}
+	if d.Rule == "cooldown_unknown" && d.Action == "allow" {
+		v.Status, v.Problem, v.Rule = StatusUnchecked, "release time unavailable. The gateway must check the download", d.Rule
+		return v
+	}
+	if v.Package.Version == "" && d.Action == "allow" {
+		v.Status, v.Problem = StatusUnchecked, "pin an exact version or use the managed gateway to check the download"
+		return v
+	}
+	return decisionVerdict(v, d)
+}
+
+func decisionVerdict(v Verdict, d Decision) Verdict {
 	v.Action, v.Rule, v.Reason = d.Action, chat.SafeLine(d.Rule), chat.SafeLine(d.Reason)
 	v.RetryAfter, v.Requestable, v.OpenRequest = d.RetryAfter, d.Requestable, d.OpenRequest
 	if v.OpenRequest != nil {
@@ -296,7 +325,8 @@ func (c *Checker) Slash(ctx context.Context, args string) (string, error) {
 		}
 		return rep.Text(), nil
 	}
-	rep, ok := c.CheckCommand(ctx, args, "")
+	dir, _ := os.Getwd()
+	rep, ok := c.CheckCommand(ctx, args, dir)
 	if !ok {
 		return "", ErrNotInstall
 	}
@@ -318,12 +348,10 @@ func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 	if !unchecked {
 		return
 	}
-	if !asked && !c.noPolicy.Load() {
-		if _, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0"); errors.Is(err, ErrNoPolicy) {
-			c.noPolicy.Store(true)
-		}
+	if asked {
+		return
 	}
-	if !c.noPolicy.Load() {
+	if _, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0"); !errors.Is(err, ErrNoPolicy) {
 		return
 	}
 	for i, v := range verdicts {
@@ -356,6 +384,10 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 // It returns nil when the route answers with a decision and ErrNoPolicy when the organisation has no package policy.
 // Other errors wrap ErrFirewall, with ErrNoFirewall for a missing route and ErrAccessRefused for HTTP 401 or 403.
 func (c *Checker) Probe(ctx context.Context) error {
+	if c.gateway != "" {
+		_, err := deviceDecisions(ctx, c.gateway, EcosystemNPM, nil)
+		return err
+	}
 	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")
 	return err
 }

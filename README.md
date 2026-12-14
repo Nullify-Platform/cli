@@ -247,6 +247,33 @@ The full-screen chat connects in the background. Check the folder before you tru
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+## Package firewall
+
+Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
+The coding agent checks installs before executing tools or accepting dependency
+edits. Commands typed with `!` also stop on incomplete checks. Pin exact versions
+for a version-specific decision. The CLI does not send unpinned names to public
+registries for resolution.
+
+```sh
+nullify packages run -- npm install lodash@4.17.21
+nullify packages aliases npm npx pnpm yarn bun pip pip3 uv conda
+nullify packages aliases --powershell pip uv
+```
+
+Review the printed definitions before adding them to a shell profile. Run
+`nullify packages aliases` for all supported names. Each definition calls the CLI
+by path. The wrapper invokes the native executable with the original arguments
+and streams, strips Nullify environment variables and preserves the exit code.
+Use native executables on Windows. The wrapper refuses detected installs with
+unknown decisions. Other commands such as version checks pass through.
+
+Aliases only affect commands that use them. For managed machines, deploy the
+[managed gateway policy](docs/managed-settings.md#managed-package-downloads)
+and restrict outbound network access independently. The gateway checks actual
+downloads, including versions chosen by the resolver and transitive dependencies.
+Cached packages, arbitrary scripts and unsupported managers need separate controls.
+
 ## Search across Nullify
 
 Check for support with `nullify search --help`. From the terminal, run `nullify search "payments service" -o json`. In chat, use `/search payments service`. Enter at least three characters and at most 512 bytes. Keep credentials out of queries. Asset and ticket searches send the query in the request URL.

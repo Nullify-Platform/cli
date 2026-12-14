@@ -253,3 +253,16 @@ func TestWindowsPathsIgnoreTheEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestPackageGateway(t *testing.T) {
+	s := Settings{RequiredGuardrails: Guardrails{PackageGateway: "tenant.example"}}
+	require.Error(t, s.validate())
+	s.Permissions.DisableBypassPermissionsMode = DisableBypass
+	s.RequiredGuardrails.PackagePolicy = true
+	s.RequiredGuardrails.PackagePolicyUnavailable = UnavailableDeny
+	require.NoError(t, s.validate())
+	for _, host := range []string{"https://tenant.example", "tenant.example/path", "user@tenant.example", "-option", "example..com"} {
+		s.RequiredGuardrails.PackageGateway = host
+		require.Error(t, s.validate())
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -88,6 +89,7 @@ type Command struct {
 
 // Guardrails are the guardrails that the user cannot turn off.
 type Guardrails struct {
+	PackageGateway           string   `json:"packageGateway,omitempty"`
 	PackagePolicy            bool     `json:"packagePolicy,omitempty"`
 	PackagePolicyUnavailable string   `json:"packagePolicyUnavailable,omitempty"`
 	SecretsWithholding       bool     `json:"secretsWithholding,omitempty"`
@@ -385,6 +387,14 @@ func (s *Settings) validate() error {
 	if m := s.Permissions.DisableBypassPermissionsMode; m != "" && m != DisableBypass {
 		return fmt.Errorf(`permissions.disableBypassPermissionsMode %q: use "disable"`, m)
 	}
+	if host := s.RequiredGuardrails.PackageGateway; host != "" {
+		if len(host) > 253 || !regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`).MatchString(host) {
+			return errors.New("requiredGuardrails.packageGateway requires a lower-case DNS name")
+		}
+		if !s.RequiredGuardrails.PackagePolicy || s.RequiredGuardrails.PackagePolicyUnavailable != UnavailableDeny || !s.NoBypass() {
+			return errors.New("packageGateway requires packagePolicy, packagePolicyUnavailable deny and disableBypassPermissionsMode disable")
+		}
+	}
 	if u := s.RequiredGuardrails.PackagePolicyUnavailable; u != "" && u != UnavailableWarn && u != UnavailableAsk && u != UnavailableDeny {
 		return fmt.Errorf(`requiredGuardrails.packagePolicyUnavailable %q: use "warn", "ask" or "deny"`, u)
 	}
@@ -415,7 +425,7 @@ var knownKeys = map[string]map[string]bool{
 	"host": nil, "org": nil, "minimumVersion": nil, "hooks": nil, "requiredIntegrations": nil,
 	"allowManagedPermissionRulesOnly": nil, "allowManagedHooksOnly": nil,
 	"permissions":        {"allow": true, "ask": true, "deny": true, "defaultMode": true, "disableBypassPermissionsMode": true},
-	"requiredGuardrails": {"packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},
+	"requiredGuardrails": {"packageGateway": true, "packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},
 }
 
 // merge joins the sources: a later source wins for a single value, lists are joined without duplicates, and objects
