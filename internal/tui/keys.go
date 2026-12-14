@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -324,12 +326,16 @@ func (m model) clearOrRewind() (tea.Model, tea.Cmd) {
 
 func (m model) enter() (tea.Model, tea.Cmd) {
 	value := m.input.Value()
+	if len(m.completions) > 0 {
+		choice := m.completions[m.choice]
+		exact := strings.HasPrefix(choice, "/") && choice == value && m.input.Column() == utf8.RuneCountInString(value)
+		if m.choice != 0 || !exact {
+			m.complete()
+			return m, nil
+		}
+	}
 	if strings.HasSuffix(value, `\`) {
 		m.input.SetValue(strings.TrimSuffix(value, `\`) + "\n")
-		return m, nil
-	}
-	if len(m.completions) > 0 && (m.choice > 0 || !strings.HasPrefix(value, "/") || !m.isCommand(value)) {
-		m.complete()
 		return m, nil
 	}
 	if strings.HasPrefix(value, "/") && !strings.Contains(value, "\n") && !m.isCommand(value) {
@@ -387,36 +393,54 @@ func (m model) reconnect() (tea.Model, tea.Cmd) {
 	return next, cmd
 }
 
-// refreshCompletions updates the / command list and the @ file list for the current input.
+func (s inputSnapshot) completionWord() (prefix, word, suffix string) {
+	left, right := s.splitAtCursor()
+	inWord := func(r rune) bool { return !unicode.IsSpace(r) }
+	prefix = strings.TrimRightFunc(left, inWord)
+	if prefix == left {
+		return left, "", right
+	}
+	suffix = strings.TrimLeftFunc(right, inWord)
+	return prefix, s.value[len(prefix) : len(s.value)-len(suffix)], suffix
+}
+
 func (m *model) refreshCompletions() tea.Cmd {
 	m.choice = 0
-	value := m.input.Value()
 	m.completions = nil
+	if m.input.HasSelection() || m.pointer.input {
+		return nil
+	}
 
-	if strings.HasPrefix(value, "/") && !strings.Contains(value, " ") && !strings.Contains(value, "\n") {
+	draft := m.snapshot()
+	if !strings.HasPrefix(draft.value, "/") && !strings.Contains(draft.value, "@") {
+		return nil
+	}
+	prefix, word, _ := draft.completionWord()
+	if prefix == "" && strings.HasPrefix(word, "/") && !strings.Contains(draft.value, "\n") {
+		if _, ok := m.findCommand(strings.TrimPrefix(word, "/")); ok {
+			m.completions = append(m.completions, word)
+		}
 		for _, c := range m.cmds {
-			if strings.HasPrefix("/"+c.name, value) {
-				m.completions = append(m.completions, "/"+c.name)
+			name := "/" + c.name
+			if name != word && strings.HasPrefix(name, word) {
+				m.completions = append(m.completions, name)
 			}
 		}
 		return nil
 	}
 
-	word := lastWord(value)
-	if !strings.HasPrefix(word, "@") {
+	query, ok := strings.CutPrefix(word, "@")
+	if !ok {
 		return nil
 	}
 	if m.files == nil {
 		m.files = []string{}
 		return loadFiles(m.roots, m.opts.Cwd)
 	}
-	query := strings.ToLower(strings.TrimPrefix(word, "@"))
+	query = strings.ToLower(query)
 	for _, f := range m.files {
 		if strings.Contains(strings.ToLower(f), query) {
 			m.completions = append(m.completions, "@"+f)
-			if len(m.completions) == maxCompletions {
-				break
-			}
 		}
 	}
 	return nil
@@ -426,32 +450,24 @@ func (m *model) complete() {
 	if len(m.completions) == 0 {
 		return
 	}
-	value := m.input.Value()
-	choice := m.completions[m.choice]
-	m.pushUndo(m.snapshot())
-	m.historyPos = len(m.history)
-	if strings.HasPrefix(choice, "/") {
-		m.input.SetValue(choice + " ")
-	} else {
-		m.input.SetValue(strings.TrimSuffix(value, lastWord(value)) + choice + " ")
+	draft := m.snapshot()
+	prefix, _, suffix := draft.completionWord()
+	before := prefix + m.completions[m.choice]
+	if suffix == "" || strings.HasPrefix(suffix, " ") {
+		before += " "
+		suffix = strings.TrimPrefix(suffix, " ")
 	}
-	m.input.CursorEnd()
-	m.completions = nil
-}
 
-func lastWord(s string) string {
-	fields := strings.Fields(s)
-	if len(fields) == 0 || strings.HasSuffix(s, " ") || strings.HasSuffix(s, "\n") {
-		return ""
-	}
-	return fields[len(fields)-1]
+	m.pushUndo(draft)
+	m.setDraft(before, suffix)
+	m.completions = nil
 }
 
 // loadFiles lists the files under roots for @ completion with a plain walk, so no git command runs before the user
 // trusts the folder. Paths are relative to cwd. It skips .git and node_modules and stops after 10,000 files.
 func loadFiles(roots []string, cwd string) tea.Cmd {
 	return func() tea.Msg {
-		var files []string
+		files := []string{}
 		for _, root := range roots {
 			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 				if err != nil {
@@ -465,6 +481,9 @@ func loadFiles(roots []string, cwd string) tea.Cmd {
 				}
 				rel, err := filepath.Rel(cwd, path)
 				if err != nil {
+					return nil
+				}
+				if !utf8.ValidString(rel) || strings.ContainsAny(rel, "\n\t") || strings.IndexFunc(rel, chat.IsUnsafeRune) >= 0 {
 					return nil
 				}
 				files = append(files, filepath.ToSlash(rel))
