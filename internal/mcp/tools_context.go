@@ -82,7 +82,7 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 
 	s.AddTool(
 		readOnlyTool("get_sbom",
-			mcp.WithDescription("Get the SBOM for a specific repository project."),
+			mcp.WithDescription("Get the newest SBOM revision metadata and a short-lived download URL for a repository project, without inline SBOM content. Use list_dependencies for dependency questions."),
 			mcp.WithString("repository_id", mcp.Required(), mcp.Description("Internal repository ID")),
 			mcp.WithString("project_id", mcp.Required(), mcp.Description("Project ID within the repository")),
 		),
@@ -91,6 +91,8 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 			return wrapTyped(c.GetContextSbomsRepositoryRepositoryIdProjectProjectId(ctx, api.GetContextSbomsRepositoryRepositoryIdProjectProjectIdInput{
 				RepositoryID: getStringArg(args, "repository_id"),
 				ProjectID:    getStringArg(args, "project_id"),
+				PageSize:     new(1),
+				PreferURL:    new(true),
 			}))
 		},
 	)
