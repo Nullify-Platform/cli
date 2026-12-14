@@ -9,6 +9,7 @@ import (
 
 type pointerState struct {
 	input, dragging bool
+	copyFailed      bool
 	start, end      tea.Mouse
 	rows            []string
 	text            string
@@ -75,6 +76,7 @@ func (m model) mouse(msg tea.MouseMsg) model {
 		}
 		m.pointer = pointerState{}
 		m.input.ClearSelection()
+		m.edit.typing = false
 		if y >= 0 && y < m.input.Height() {
 			m.input.BeginSelection(event.X-2, y)
 			m.pointer.input = true
@@ -106,9 +108,6 @@ func (m model) mouse(msg tea.MouseMsg) model {
 			event.X = max(0, min(event.X, m.width))
 			m.pointer.end = event
 			m.pointer.text = m.pointer.selection(nil)
-			if done && m.pointer.text != "" {
-				m.setHint("Ctrl+C to copy selection · Esc to clear")
-			}
 		}
 	}
 	return m
@@ -139,13 +138,17 @@ func (p pointerState) selection(view []string) string {
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }
 
+func (m model) hasSelection() bool {
+	return m.canPoint() && (m.input.HasSelection() || m.pointer.text != "")
+}
+
 func (m model) copySelection() model {
 	text := m.pointer.text
 	if m.input.HasSelection() {
 		text = m.input.SelectedText()
 	}
 	if err := m.writeClipboard(text); err != nil {
-		m.setHint("Clipboard unavailable · F2 for native selection")
+		m.pointer.copyFailed = true
 		return m
 	}
 	m.input.ClearSelection()

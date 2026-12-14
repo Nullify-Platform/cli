@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/chat"
@@ -145,4 +147,123 @@ func TestReviewScope(t *testing.T) {
 	require.Equal(t, []string{"src/", "pkg/"}, s.Paths)
 	_, err = reviewOptions("--staged --base main")
 	require.Error(t, err)
+}
+
+func TestUndoAfterMovingCaret(t *testing.T) {
+	for _, method := range []string{"click", "arrow"} {
+		t.Run(method, func(t *testing.T) {
+			m, _ := newTestModel(t, chatOnly(t))
+			for _, k := range typed("abcd") {
+				m, _ = m.Update(k)
+			}
+			switch method {
+			case "click":
+				m, _ = m.Update(tea.MouseClickMsg{X: 3, Y: 26, Button: tea.MouseLeft})
+				m, _ = m.Update(tea.MouseReleaseMsg{X: 3, Y: 26, Button: tea.MouseLeft})
+			case "arrow":
+				for range 3 {
+					m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+				}
+			}
+			m, _ = m.Update(typed("X")[0])
+			require.Equal(t, "aXbcd", m.(model).input.Value())
+			m, _ = m.Update(tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl})
+			require.Equal(t, inputSnapshot{value: "abcd", col: 1}, m.(model).snapshot())
+		})
+	}
+}
+
+func TestUndoAfterReflow(t *testing.T) {
+	for _, text := range []string{"", "ab", "日本語", "e\u0301", "👩‍💻"} {
+		t.Run(text, func(t *testing.T) {
+			m, _ := newTestModel(t, chatOnly(t))
+			prefix := strings.Repeat("before ", 70) + "\n\n"
+			value := prefix + text + "tail\nnext"
+			m, _ = m.Update(tea.PasteMsg{Content: value})
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+			m, _ = m.Update(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl})
+			for range 4 {
+				m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+			}
+			require.Equal(t, 2, m.(model).input.Line())
+			before := m.(model).snapshot()
+			m, _ = m.Update(typed("X")[0])
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 42, Height: 10})
+			m, _ = m.Update(tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl})
+			require.Equal(t, before, m.(model).snapshot())
+			m, _ = m.Update(typed("Y")[0])
+			require.Equal(t, prefix+text+"Ytail\nnext", m.(model).input.Value())
+			require.Contains(t, ansi.Strip(m.View().Content), "Ytail")
+		})
+	}
+}
+
+func TestSearchRetainsDraftCursor(t *testing.T) {
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyEscape}, {Code: 'g', Mod: tea.ModCtrl}, {Code: 'c', Mod: tea.ModCtrl}, {Code: tea.KeyEnter}} {
+		t.Run(key.String(), func(t *testing.T) {
+			m, _ := newTestModel(t, chatOnly(t))
+			m, _ = m.Update(tea.PasteMsg{Content: "draft"})
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+			m, _ = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+			m, _ = m.Update(key)
+			require.Nil(t, m.(model).search)
+			require.Equal(t, inputSnapshot{value: "draft", col: 4}, m.(model).snapshot())
+		})
+	}
+}
+
+func TestSelectionHintTracksSelection(t *testing.T) {
+	base, c := newTestModel(t, chatOnly(t))
+	m, _ := base.Update(base.(model).println(strings.Repeat("a row\n", 60))())
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	press := tea.MouseClickMsg{X: 0, Y: 1, Button: tea.MouseLeft}
+	m, _ = m.Update(press)
+	m, _ = m.Update(tea.MouseReleaseMsg{X: 5, Y: 1, Button: tea.MouseLeft})
+	c.now = c.now.Add(10 * time.Second)
+	require.Contains(t, m.View().Content, "Ctrl+C to copy")
+	selection := m.(model)
+	selection.writeClipboard = func(string) error { return errors.New("no clipboard") }
+	m, _ = selection.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	require.Contains(t, m.View().Content, "Clipboard unavailable")
+	require.Equal(t, "a row", m.(model).pointer.text)
+	m, _ = m.Update(press)
+	m, _ = m.Update(tea.MouseReleaseMsg(press))
+	require.Contains(t, m.View().Content, "lines above latest")
+	require.NotContains(t, m.View().Content, "Ctrl+C to copy")
+}
+
+func TestUndoStaysWithinCurrentDraft(t *testing.T) {
+	m, _ := newTestModel(t, chatOnly(t))
+	undo := tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl}
+	m, _ = m.Update(tea.PasteMsg{Content: "draft"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	before := m.(model).snapshot()
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	require.Empty(t, m.(model).input.Value())
+	m, _ = m.Update(undo)
+	require.Equal(t, before, m.(model).snapshot())
+
+	m, _ = m.Update(typed("X")[0])
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(undo)
+	require.Empty(t, m.(model).input.Value())
+	require.Equal(t, "Nothing to undo.", m.(model).hint)
+}
+
+func TestUndoHistoryReplacement(t *testing.T) {
+	base, _ := newTestModel(t, chatOnly(t))
+	initial := base.(model)
+	initial.addHistory("previous message")
+	m, _ := initial.Update(tea.PasteMsg{Content: "draft"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	before := m.(model).snapshot()
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m, _ = m.Update(tea.PasteMsg{Content: "previous"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, "previous message", m.(model).input.Value())
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl})
+	require.Equal(t, before, m.(model).snapshot())
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Equal(t, "draft", m.(model).input.Value())
 }

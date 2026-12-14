@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -43,12 +44,19 @@ func (m model) snapshot() inputSnapshot {
 
 // restore puts the text and the cursor of s back into the input.
 func (m *model) restore(s inputSnapshot) {
-	m.input.SetValue(s.value)
-	m.input.MoveToBegin()
+	after := s.value
 	for range s.line {
-		m.input.CursorDown()
+		_, after, _ = strings.Cut(after, "\n")
 	}
-	m.input.SetCursorColumn(s.col)
+	for range s.col {
+		_, size := utf8.DecodeRuneInString(after)
+		after = after[size:]
+	}
+
+	m.input.SetValue(after)
+	m.input.MoveToBegin()
+	m.input.InsertString(strings.TrimSuffix(s.value, after))
+	m.historyPos = len(m.history)
 }
 
 // edited records a change of the input from before by key k: the text that a kill key removed goes to the kill ring,
@@ -121,13 +129,12 @@ func (m model) undoEdit() model {
 type historySearch struct {
 	query string
 	// match is the index in the history of the prompt that shows, or -1.
-	match    int
-	original string
+	match int
 }
 
 // startSearch opens the reverse history search.
 func (m model) startSearch() model {
-	m.search = &historySearch{match: -1, original: m.input.Value()}
+	m.search = &historySearch{match: -1}
 	m.completions, m.overlay = nil, overlayNone
 	return m
 }
@@ -164,14 +171,13 @@ func (m model) searchKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			s.match = m.findMatch(s.query, len(m.history)-1)
 		}
 	case "esc", "ctrl+g":
-		m.input.SetValue(s.original)
 		m.search = nil
 	case "enter", "tab", "right", "left", "ctrl+a", "ctrl+e":
 		if s.match >= 0 {
+			m.pushUndo(m.snapshot())
 			m.input.SetValue(m.history[s.match])
 			m.historyPos = s.match
 		}
-		m.input.CursorEnd()
 		m.search = nil
 	default:
 		if k.Text != "" {

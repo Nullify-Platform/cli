@@ -25,9 +25,12 @@ type filesMsg struct{ files []string }
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	quiet := m.keyQuiet(k)
-	if key == "esc" && m.pointer.text != "" && m.canPoint() {
+	if k.Text == "" {
+		m.edit.typing = false
+	}
+	if key == "esc" && m.hasSelection() {
 		m.pointer = pointerState{}
-		m.hint = ""
+		m.input.ClearSelection()
 		return m, nil
 	}
 	if key == "f2" && m.canPoint() {
@@ -36,7 +39,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.pointer = pointerState{}
 		return m, nil
 	}
-	if key == "ctrl+c" && m.canPoint() && (m.input.HasSelection() || m.pointer.text != "") {
+	if key == "ctrl+c" && m.hasSelection() {
 		return m.copySelection(), nil
 	}
 	m.pointer = pointerState{}
@@ -65,10 +68,6 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "esc":
-		if m.input.HasSelection() {
-			m.input.ClearSelection()
-			return m, nil
-		}
 		return m.esc()
 	case "alt+esc":
 		return m.doubleEsc()
@@ -228,9 +227,7 @@ func (m *model) selectSafe() {
 
 func (m model) ctrlC() (tea.Model, tea.Cmd) {
 	if m.input.Value() != "" && m.trust == nil && m.localPanel == nil && m.serverPanel == nil && m.info == nil && m.search == nil {
-		m.input.Reset()
-		m.completions = nil
-		return m, nil
+		return m.clearOrRewind()
 	}
 	if !m.lastCtrlC.IsZero() && m.now().Sub(m.lastCtrlC) < exitArmWindow {
 		m.quitting = true
@@ -258,7 +255,6 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 	case m.info != nil:
 		return m.closeInfo(), nil
 	case m.search != nil:
-		m.input.SetValue(m.search.original)
 		m.search = nil
 		return m, nil
 	case m.overlay != overlayNone || len(m.completions) > 0:
@@ -346,6 +342,7 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 	}
 	m.hint = ""
 	m.historyPos = len(m.history)
+	m.edit.undo = nil
 	m.input.Reset()
 	m.completions = nil
 	m.overlay = overlayNone
