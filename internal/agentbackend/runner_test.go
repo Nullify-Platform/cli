@@ -281,6 +281,42 @@ func TestSessionHistoryAndCancellation(t *testing.T) {
 	require.Equal(t, chat.StatusCancelled, waitResponse(t, blocked).Status)
 }
 
+func TestSessionCloseUnblocksFullEventQueue(t *testing.T) {
+	s := NewSession(fixtureConfig(t, "block"))
+	for range cap(s.events) - 1 {
+		s.Reconnect()
+	}
+	require.NoError(t, s.SendMessage(t.Context(), chat.Message{RequestID: "active"}))
+
+	reconnected := make(chan struct{})
+	go func() {
+		s.Reconnect()
+		close(reconnected)
+	}()
+	closed := make(chan struct{})
+	go func() {
+		s.Close()
+		close(closed)
+	}()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-closed:
+	case <-timer.C:
+		t.Fatal("close did not release an active turn with a full event queue")
+	}
+	select {
+	case <-reconnected:
+	case <-timer.C:
+		t.Fatal("close left a reconnect blocked on the event queue")
+	}
+	for range s.Events() {
+	}
+	s.Close()
+	require.Error(t, s.SendMessage(t.Context(), chat.Message{}))
+}
+
 func waitResponse(t *testing.T, s *Session) chat.ResponseFrame {
 	t.Helper()
 	select {
