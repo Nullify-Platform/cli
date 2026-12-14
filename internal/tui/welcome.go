@@ -61,10 +61,13 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 
 	var links []welcomeLink
 	if m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
-		security := []shortcut{{"inbox", "Action items"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}}
+		security := []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}}
 		workspace := []shortcut{{"resume", "Continue a chat"}}
 		if len(m.opts.Models) > 0 {
 			workspace = append(workspace, shortcut{"model", "Choose a model"})
+		}
+		if c, ok := m.findCommand("integrations"); ok && c.source == "" {
+			workspace = append(workspace, shortcut{"integrations", "Connections"})
 		}
 		workspace = append(workspace, shortcut{"help", "All commands"})
 		if m.localOn {
@@ -89,20 +92,28 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 			available = append(available, workspace...)
 			workspace = nil
 		}
-		cell := func(s shortcut, x, size int) string {
+		cell := func(s shortcut, x, size, column int) string {
 			command := "/" + s.name
-			label := command + strings.Repeat(" ", 12-len(command))
-			description := ansi.Truncate(s.description, size-12, "…")
+			label := command + strings.Repeat(" ", column-len(command))
+			description := ansi.Truncate(s.description, size-column, "…")
 			links = append(links, welcomeLink{command, x, x + len(label) + ansi.StringWidth(description), len(lines)})
 			return m.theme.Accent.Render(label) + description
 		}
+		labelWidth := func(actions []shortcut) int {
+			width := 12
+			for _, action := range actions {
+				width = max(width, len(action.name)+3)
+			}
+			return width
+		}
+		left, right := labelWidth(available), labelWidth(workspace)
 		for i := 0; i < max(len(available), len(workspace)) && len(lines) < height; i++ {
 			line := ""
 			if i < len(available) {
-				line = cell(available[i], 0, first)
+				line = cell(available[i], 0, first, left)
 			}
 			if i < len(workspace) {
-				line += strings.Repeat(" ", second-ansi.StringWidth(line)) + cell(workspace[i], second, 30)
+				line += strings.Repeat(" ", second-ansi.StringWidth(line)) + cell(workspace[i], second, 30, right)
 			}
 			lines = append(lines, line)
 		}

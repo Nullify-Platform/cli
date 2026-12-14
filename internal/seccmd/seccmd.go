@@ -82,7 +82,8 @@ func (s *Service) Commands() []Command {
 		{Name: "inbox", Aliases: []string{"actions", "action-items"}, Usage: "/inbox [id | --state waiting|active|snoozed --team ID --page N]", Description: "Review visible open action items by priority", Run: s.Inbox},
 		{Name: "activity", Usage: "/activity [--page N]", Description: "Show recent organisation events", Run: s.Activity},
 		{Name: "campaigns", Usage: "/campaigns [id | --page N]", Description: "List remediation campaigns", Run: s.Campaigns},
-		{Name: "search", Usage: "/search <query>", Description: "Search memories, assets, findings and vault documents", Run: s.search},
+		{Name: "search", Usage: "/search [--source all|memories|assets|findings|documents|tickets] <query>", Description: "Search memories, assets, findings and documents or look up tickets", Run: s.search},
+		{Name: "integrations", Usage: "/integrations [slack|linear]", Description: "Check connections, browse Slack channels or list Linear teams", Run: s.integrations},
 		{Name: "memories", Usage: "/memories [query]", Description: "List or search your organisation's memories", Run: s.Memories},
 	}
 }

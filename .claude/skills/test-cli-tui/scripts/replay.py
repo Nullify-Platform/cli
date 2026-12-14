@@ -72,6 +72,7 @@ class Fixture:
         self.sent = []
         self.history = []
         self.work_requests = []
+        self.discovery = []
         self.fail_posture = True
 
     async def handle(self, req):
@@ -264,8 +265,162 @@ class Fixture:
                     ],
                 )
             )
+        if req.path.endswith("/context/memories/search"):
+            self.discovery.append(("memories", (await req.json())["query"]))
+            return web.json_response(
+                dict(
+                    results=[
+                        dict(
+                            memory=dict(
+                                id="M-7",
+                                memoryType="Decision",
+                                content="Payments uses a staged rollout for checkout.",
+                            )
+                        ),
+                        dict(
+                            memory=dict(
+                                id="M-8",
+                                memoryType="Ownership",
+                                content="The Payments team owns the release checklist.",
+                            )
+                        ),
+                    ]
+                )
+            )
+        if req.path.endswith("/context/asset-graph/retrieve"):
+            self.discovery.append(("assets", req.query["q"]))
+            if req.query["q"] == "restricted":
+                return web.json_response(
+                    {"error": "insufficient permissions"}, status=403
+                )
+            return web.json_response(
+                dict(
+                    results=[
+                        dict(
+                            nodeId="R-18", nodeKind="repository", name="demo/payments"
+                        ),
+                        dict(
+                            nodeId="L-31",
+                            nodeKind="code_location",
+                            text="demo/payments/src/checkout.go:18–47",
+                        ),
+                    ]
+                )
+            )
+        if req.path.endswith("/context/vault/search"):
+            self.discovery.append(("documents", (await req.json())["query"]))
+            return web.json_response(
+                dict(
+                    results=[
+                        dict(
+                            documentId="D-9",
+                            fileName="payments-runbook.pdf",
+                            startPage=7,
+                            endPage=8,
+                            text="Checkout release checklist. Verify the canary metrics and confirm the on-call rotation before the rollout.",
+                        )
+                    ]
+                )
+            )
+        if req.path.endswith("/admin/ticketing/tickets"):
+            self.discovery.append(("tickets", req.query["q"]))
+            return web.json_response(
+                dict(
+                    total=2,
+                    tickets=[
+                        dict(
+                            id="T-24",
+                            ticketIdentifier="PAY-24",
+                            ticketTitle="Update payments dependencies",
+                            ticketStatus="Open",
+                            platform="Jira",
+                            findingId="F-42",
+                        ),
+                        dict(
+                            id="T-31",
+                            ticketIdentifier="ENG-31",
+                            ticketTitle="Confirm checkout ownership",
+                            ticketStatus="Open",
+                            platform="Linear",
+                            findingId="F-86",
+                        ),
+                    ],
+                )
+            )
+        if req.path.endswith("/admin/integrations/catalog"):
+            self.discovery.append(("catalog", ""))
+            return web.json_response(
+                dict(
+                    connectors=[
+                        dict(
+                            providerId=name.lower(),
+                            displayName=name,
+                            capability=category,
+                            category=category,
+                            status=status,
+                        )
+                        for name, category, status in [
+                            ("Linear", "ticketing", "connected"),
+                            ("Slack", "notifications", "connected"),
+                            ("Jira", "ticketing", "connected"),
+                            ("GitHub", "source control", "connected"),
+                            ("Google Cloud", "cloud", "needs_attention"),
+                            ("Asana", "ticketing", "not_connected"),
+                        ]
+                    ]
+                )
+            )
+        if req.path.endswith("/admin/integrations/linear/teams"):
+            self.discovery.append(("linear", ""))
+            return web.json_response(
+                dict(
+                    teams=[
+                        dict(id="T-1", key="PAY", name="Payments"),
+                        dict(id="T-2", key="OPS", name="Operations"),
+                    ]
+                )
+            )
+        if req.path.endswith("/admin/integrations/slack/channels"):
+            cursor = req.query.get("cursor", "")
+            self.discovery.append(("slack", cursor))
+            if cursor:
+                return web.json_response(
+                    dict(connected=True, channels=[dict(id="C3", name="releases")])
+                )
+            return web.json_response(
+                dict(
+                    connected=True,
+                    nextCursor="next-page",
+                    channels=[
+                        dict(id="C1", name="payments", isMember=True),
+                        dict(
+                            id="C2",
+                            name="payments-on-call",
+                            isPrivate=True,
+                            isMember=True,
+                            description="omitted description",
+                        ),
+                    ],
+                )
+            )
         if req.path.endswith("/admin/findings"):
             body = (await req.json())["query"]
+            if body.get("search"):
+                self.discovery.append(("findings", body["search"]))
+                return web.json_response(
+                    dict(
+                        total=1,
+                        findings=[
+                            dict(
+                                id="F-42",
+                                type="Code",
+                                title="Dependency update pending",
+                                repository="demo/payments",
+                                severity="HIGH",
+                            )
+                        ],
+                    )
+                )
             filtered = body.get("priorityLabel") or body.get("pastSla")
             return web.json_response({"total": 1 if filtered else 2})
         if not req.path.endswith("/broadcast"):
@@ -649,6 +804,89 @@ async def exercise(t, fixture, project, before):
     await t.submit("/export check.md")
     await t.expect("Nothing to export")
     assert not (project / "check.md").exists()
+    await discovery(t, fixture)
+
+
+async def discovery(t, fixture):
+    sent = len(fixture.sent)
+    await t.resize(92, 22)
+    await t.submit("/search payments")
+    await t.expect("Search · All")
+    await t.expect("❯ Memories · Payments")
+    await t.shot("search")
+    await t.click(14, await t.row("Documents · Checkout"))
+    await t.expect("❯ Documents")
+    await t.key("Enter")
+    await t.expect("Pages 7–8")
+    await t.expect("before the rollout.")
+    await t.shot("document")
+    await t.key("Escape")
+    await t.expect("❯ Documents")
+    for source in ["Memories", "Assets", "Findings", "Documents", "All"]:
+        await t.key("Tab")
+        await t.expect("Search · " + source)
+    assert sorted(fixture.discovery) == [
+        (key, "payments") for key in ["assets", "documents", "findings", "memories"]
+    ]
+    await t.key("Escape")
+    await t.expect("Search · All", absent=True)
+    await t.submit("/search --source tickets checkout")
+    await t.expect("Search · Tickets")
+    await t.key("ArrowDown")
+    await t.expect("Finding F-86")
+    await t.shot("tickets")
+    await t.key("Escape")
+    await t.submit("/integrations")
+    await t.expect("❯ Connected · Linear")
+    await t.click(12, await t.row("Connected · Slack"))
+    await t.expect("❯ Connected · Slack")
+    await t.expect("Connected 4   Needs attention 1   Failing 0")
+    await t.expect("/integrations slack")
+    await t.shot("connections")
+    assert fixture.discovery[4:] == [("tickets", "checkout"), ("catalog", "")]
+    await t.key("Enter")
+    await t.resize(46, 12)
+    await t.expect("Slack channels · page 1")
+    await t.key("ArrowDown")
+    await t.expect("❯ Private · #payments-on-call")
+    assert "omitted description" not in await t.screen()
+    await t.shot("slack")
+    await t.key("ArrowRight")
+    await t.expect("❯ Public · #releases")
+    await t.key("ArrowLeft")
+    await t.expect("❯ Public · #payments")
+    await t.key("Escape")
+    await t.expect("❯ Connected · Slack")
+    await t.key("ArrowUp")
+    await t.key("Enter")
+    await t.expect("❯ PAY · Payments")
+    await t.shot("linear")
+    assert fixture.discovery[4:] == [
+        ("tickets", "checkout"),
+        ("catalog", ""),
+        ("slack", ""),
+        ("slack", "next-page"),
+        ("slack", ""),
+        ("linear", ""),
+    ]
+    await t.key("Escape")
+    await t.expect("❯ Connected · Linear")
+    await t.key("Escape")
+    await t.resize(92, 22)
+    await t.submit("/search restricted")
+    await t.expect("Assets · Permission denied")
+    await t.expect("❯ Memories")
+    await t.key("Tab")
+    await t.expect("Search · Memories")
+    await t.key("Tab")
+    await t.expect("Search · Assets")
+    await t.expect("Permission denied")
+    assert "No matches" not in await t.screen()
+    await t.shot("denied")
+    assert sorted(fixture.discovery[10:]) == [
+        (key, "restricted") for key in ["assets", "documents", "findings", "memories"]
+    ]
+    assert len(fixture.sent) == sent
 
 
 async def main():

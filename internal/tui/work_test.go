@@ -91,3 +91,31 @@ func TestWorkResultDoesNotTakeFocus(t *testing.T) {
 	v, _ = m.Update(msg)
 	require.Equal(t, infoConfirm, v.(model).info.kind)
 }
+
+func TestDirectoryBackAndCancel(t *testing.T) {
+	base, _ := newTestModel(t, chatOnly(t))
+	child := &output.WorkPage{Title: "Channels", Number: 1, Items: []output.WorkItem{{ID: "C1", Title: "Payments"}}}
+	parent := &output.WorkPage{Title: "Integrations", Number: 1, Unpaged: true, Items: []output.WorkItem{
+		{ID: "A", Title: "Linear"},
+		{ID: "B", Title: "Slack", Browse: func(ctx context.Context) (*output.WorkPage, error) {
+			return child, ctx.Err()
+		}},
+	}}
+	m, _ := base.Update(externalDoneMsg{result: CommandResult{Work: parent}})
+	target := screenPosition(t, m, "Slack")
+	m, _ = m.Update(tea.MouseClickMsg(target))
+	require.Contains(t, m.View().Content, "❯ Slack")
+	m, load := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, _ = m.Update(load())
+	require.Contains(t, m.View().Content, "❯ Slack")
+	m, load = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(load())
+	require.Contains(t, m.View().Content, "❯ Payments")
+	require.Contains(t, m.View().Content, "Esc back")
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 42, Height: 10})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	require.Nil(t, cmd)
+	require.Contains(t, m.View().Content, "❯ Slack")
+	require.Empty(t, m.(model).scrollback.lines)
+}

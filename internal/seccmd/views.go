@@ -390,6 +390,7 @@ func Integrations(ctx context.Context, c *api.Client) (View, error) {
 	}
 	order := []string{"Connected", "Needs attention", "Failing", "Being connected", "Disconnected", "Not connected", "Other status"}
 	byGroup := map[string][]string{}
+	items := map[string][]output.WorkItem{}
 	for _, cn := range rows {
 		label := fmt.Sprintf("%s (%s)", output.Cell(cn.Name, 40), strings.ReplaceAll(output.Cell(cn.Category, 30), "_", " "))
 		group, ok := groups[cn.Status]
@@ -398,14 +399,38 @@ func Integrations(ctx context.Context, c *api.Client) (View, error) {
 				strings.ReplaceAll(output.Cell(cn.Category, 30), "_", " "), output.Cell(cn.Status, 30))
 		}
 		byGroup[group] = append(byGroup[group], label)
+		info := output.Cell(cn.Category, 40) + " · " + output.Cell(cn.Capability, 60)
+		provider := strings.ToLower(cn.Provider)
+		if cn.Status == "connected" && (provider == "jira" || provider == "asana") {
+			info = "Find linked work with /search --source tickets <text>"
+		}
+		item := directoryItem(safeCell(cn.Provider, 64), safeCell(cn.Name, 80), group, info)
+		if read := directory(provider); cn.Status == "connected" && provider != "" && read != nil {
+			item.Context = "/integrations " + provider
+			item.Browse = func(ctx context.Context) (*output.WorkPage, error) {
+				v, err := read(ctx, c)
+				return v.work, err
+			}
+		}
+		items[group] = append(items[group], item)
+	}
+	scope := fmt.Sprintf("Connected %d   Needs attention %d   Failing %d", len(items["Connected"]), len(items["Needs attention"]), len(items["Failing"]))
+	page := &output.WorkPage{Title: "Integrations", Scope: scope, Number: 1, Unpaged: true, Empty: "No integrations listed."}
+	page.Load = func(ctx context.Context, _ int, _ string) (*output.WorkPage, error) {
+		v, err := Integrations(ctx, c)
+		return v.work, err
 	}
 	var lines []string
 	for _, group := range order {
+		page.Items = append(page.Items, items[group]...)
 		if len(byGroup[group]) > 0 || group == "Connected" || group == "Not connected" {
 			lines = append(lines, fmt.Sprintf("%s: %s", group, listOrNone(byGroup[group])))
 		}
 	}
-	return newView(rows, strings.Join(lines, "\n"))
+	page.Text = strings.Join(lines, "\n")
+	v, err := newView(rows, page.Text)
+	v.work = page
+	return v, err
 }
 
 // prefix returns the first n characters of s, safe for a terminal, for example the date of an RFC 3339 time.

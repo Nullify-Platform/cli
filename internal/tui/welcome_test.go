@@ -11,7 +11,7 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 )
 
-func welcomePosition(t *testing.T, m tea.Model, label string) tea.Mouse {
+func screenPosition(t *testing.T, m tea.Model, label string) tea.Mouse {
 	t.Helper()
 	for y, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
 		if before, _, ok := strings.Cut(line, label); ok {
@@ -41,7 +41,7 @@ func TestWelcomeShortcuts(t *testing.T) {
 			m, _ := newTestModel(t, opts)
 			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})
 			require.NotContains(t, m.View().Content, "/campaigns")
-			button := welcomePosition(t, m, tt.label)
+			button := screenPosition(t, m, tt.label)
 			m, cmd := m.Update(tea.MouseClickMsg(button))
 			require.Nil(t, cmd)
 			require.Empty(t, m.(model).input.Value())
@@ -58,7 +58,7 @@ func TestWelcomeShortcuts(t *testing.T) {
 
 func TestWelcomeSelectionAndDraft(t *testing.T) {
 	m, _ := newTestModel(t, chatOnly(t))
-	start := welcomePosition(t, m, "/resume")
+	start := screenPosition(t, m, "/resume")
 	end := start
 	end.X += 6
 	m, _ = m.Update(tea.MouseClickMsg(start))
@@ -87,8 +87,8 @@ func TestProgressFollowsPrompt(t *testing.T) {
 	base, _ := newTestModel(t, opts)
 	m := base.(model)
 	m.external = 1
-	prompt := welcomePosition(t, m, "First question")
-	progress := welcomePosition(t, m, "Running the slash command")
+	prompt := screenPosition(t, m, "First question")
+	progress := screenPosition(t, m, "Running the slash command")
 	require.Equal(t, prompt.Y+2, progress.Y)
 	require.Len(t, strings.Split(m.screen(), "\n"), m.height)
 }

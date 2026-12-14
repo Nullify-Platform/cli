@@ -69,6 +69,7 @@ func metricsOverTimeInput(period string, repository []string) api.CreateAdminMet
 }
 
 func registerAdminTools(s *server.MCPServer, c *api.Client, d Defaults) {
+	registerIntegrationTools(s, c)
 	s.AddTool(
 		readOnlyTool("get_metrics_overview",
 			mcp.WithDescription("Get a high-level security posture overview: counts of findings by severity and type."),

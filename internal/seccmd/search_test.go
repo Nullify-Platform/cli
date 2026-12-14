@@ -72,3 +72,69 @@ func TestSearchKeepsLongCodeLocations(t *testing.T) {
 	require.Contains(t, view.Text, location)
 	require.Contains(t, string(view.Data), location)
 }
+
+func TestSearchBrowserCachesTabs(t *testing.T) {
+	ctx := t.Context()
+	f := &fakeAPI{routes: []route{
+		ok("POST", "/context/memories/search", `{"results":[{"memory":{"id":"m1","content":"First"}},{"memory":{"id":"m2","content":"Second"}}]}`),
+		{method: "GET", path: "/context/asset-graph/retrieve", status: 403, body: `{"error":"insufficient permissions"}`},
+		ok("POST", "/admin/findings", noFindings),
+		ok("POST", "/context/vault/search", `{"results":[{"documentId":"d1","fileName":"Runbook","startPage":3,"endPage":4,"startLine":12,"text":"Owner team"}]}`),
+	}}
+	v, err := f.service("", "").search(ctx, "payments")
+	require.NoError(t, err)
+	page := v.Work
+	require.Len(t, page.Items, 3)
+	require.Equal(t, "m1", page.Items[0].ID)
+	require.Equal(t, "d1", page.Items[1].ID)
+	require.Equal(t, "m2", page.Items[2].ID)
+	require.Contains(t, page.Scope, "Permission denied")
+	for _, name := range []string{"Memories", "Assets", "Findings", "Documents", "All"} {
+		require.Equal(t, name, page.NextState)
+		page, err = page.Load(ctx, 1, name)
+		require.NoError(t, err)
+		switch name {
+		case "Assets":
+			require.Empty(t, page.Items)
+			require.Equal(t, "Permission denied", page.Empty)
+		case "Findings":
+			require.Empty(t, page.Items)
+			require.Contains(t, page.Empty, "No matches")
+		case "Documents":
+			require.Len(t, page.Items, 1)
+			text, err := page.Items[0].Open(ctx)
+			require.NoError(t, err)
+			require.Contains(t, text, "Pages 3–4 · Line 12")
+			require.Contains(t, text, "Owner team")
+		}
+	}
+	require.Len(t, f.calls, 4)
+	_, err = page.Load(ctx, 1, page.State)
+	require.NoError(t, err)
+	require.Len(t, f.calls, 8)
+}
+
+func TestSearchIsolatesSources(t *testing.T) {
+	ctx := t.Context()
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/admin/ticketing/tickets", `{"tickets":[{"id":"T1","ticketIdentifier":"PAY-40","platform":"Jira","ticketTitle":"Fix checkout","ticketStatus":"Open","findingId":"F1","assigneeEmail":"private@example.org","syncError":"sensitive"}]}`),
+		ok("POST", "/context/vault/search", `{"results":[]}`),
+	}}
+	s := f.service("", "")
+	for _, bad := range []string{"--source bogus test", "--source= test", "--source documents x", "--source tickets https://test.invalid/?sig=abc", "--unknown test"} {
+		_, err := s.search(ctx, bad)
+		require.ErrorIs(t, err, ErrUsage)
+	}
+	require.Empty(t, f.calls)
+	v, err := s.search(ctx, "--source=tickets checkout")
+	require.NoError(t, err)
+	require.Contains(t, v.Text, "PAY-40")
+	require.Contains(t, v.Text, "Finding F1")
+	require.NotContains(t, v.Text, "private")
+	require.NotContains(t, v.Text, "sensitive")
+	require.Empty(t, v.Work.NextState)
+	docs, err := s.search(ctx, "--source documents checkout")
+	require.NoError(t, err)
+	require.Equal(t, "Search · Documents", docs.Work.Title)
+	require.Equal(t, []string{"GET /admin/ticketing/tickets", "POST /context/vault/search"}, f.calls)
+}
