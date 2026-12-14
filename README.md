@@ -1,6 +1,6 @@
 # Inbox and campaign walkthrough
 
-These initial captures precede the final error message adjustment. The real CLI ran in a macOS pseudo-terminal with xterm.js and Playwright. A local HTTPS and WebSocket fixture supplied the synthetic accounts, action items, campaigns and progress. Compare [9971d3f](https://github.com/Nullify-Platform/cli/commit/9971d3f667e6443147b373e80bbb5599105a64fc) with [the candidate](https://github.com/Nullify-Platform/cli/commit/4a4493ba605dd566f0e8082924f2b714a671c888).
+The real CLI ran in a macOS pseudo-terminal with xterm.js and Playwright. A local HTTPS and WebSocket fixture supplied the synthetic accounts, action items, campaigns and progress. Compare [9971d3f](https://github.com/Nullify-Platform/cli/commit/9971d3f667e6443147b373e80bbb5599105a64fc) with [the candidate](https://github.com/Nullify-Platform/cli/commit/4a4493ba605dd566f0e8082924f2b714a671c888).
 
 ## Read an action item
 
