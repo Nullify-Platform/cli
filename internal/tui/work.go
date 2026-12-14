@@ -17,12 +17,14 @@ import (
 
 type workBrowser struct {
 	page           *output.WorkPage
+	parent         *infoPanel
 	detail, notice string
 	cancel         context.CancelFunc
 }
 
 type workDoneMsg struct {
 	browser *workBrowser
+	child   bool
 	page    *output.WorkPage
 	detail  string
 	err     error
@@ -30,7 +32,17 @@ type workDoneMsg struct {
 
 func (m model) workRows() listWindow {
 	p := m.info
-	return m.listWindow(2, m.infoWidth(), p.first, p.selected, len(p.work.page.Items))
+	padding := m.workPadding()
+	rows := m.listWindow(2+2*padding, m.infoWidth(), p.first, p.selected, len(p.work.page.Items))
+	rows.top -= padding
+	return rows
+}
+
+func (m model) workPadding() int {
+	if m.height >= 18 {
+		return 1
+	}
+	return 0
 }
 
 func (m model) workView() string {
@@ -51,11 +63,17 @@ func (m model) workView() string {
 		return box(append(body, m.theme.Muted.Render(help)), rows.width, m.theme)
 	}
 
-	title := fmt.Sprintf("%s · page %d", page.Title, page.Number)
+	title := page.Title
+	if !page.Unpaged {
+		title += fmt.Sprintf(" · page %d", page.Number)
+	}
 	if len(page.Items) > 0 {
 		title += fmt.Sprintf(" · %d/%d", p.selected+1, len(page.Items))
 	}
 	body := []string{m.theme.Bold.Render(title), m.theme.Muted.Render(page.Scope)}
+	if m.workPadding() > 0 {
+		body = append(body, "")
+	}
 	for i := rows.first; i < rows.last; i++ {
 		item := page.Items[i]
 		label := item.Title
@@ -67,20 +85,30 @@ func (m model) workView() string {
 		}
 		label = transcript.TruncateCells(label, inner-2)
 		if i == p.selected {
-			body = append(body, m.theme.Accent.Render("❯ "+label))
+			body = append(body, m.theme.Accent.Reverse(m.theme.Color).Bold(m.theme.Color).Render("❯ "+label))
 		} else {
 			body = append(body, "  "+label)
 		}
 	}
-	help := "Enter open · Esc close"
+	exit := "Esc close"
+	if w.parent != nil {
+		exit = "Esc back"
+	}
+	help := "Enter open · " + exit
 	contextLine := ""
 	if len(page.Items) == 0 {
-		body = append(body, "No items on this page.")
-		help = "Esc close"
+		empty := page.Empty
+		if empty == "" {
+			empty = "No items on this page."
+		}
+		body = append(body, empty)
+		help = exit
 	} else {
 		item := page.Items[p.selected]
 		contextLine = item.Context
-		if contextLine == "" {
+		if item.Browse != nil {
+			help = "Enter browse · " + exit
+		} else if contextLine == "" {
 			contextLine = item.ID
 		} else if transcript.Cells(contextLine+" · "+item.ID) <= inner {
 			contextLine += " · " + item.ID
@@ -100,6 +128,9 @@ func (m model) workView() string {
 		help = "Loading… · Esc cancel"
 	} else if w.notice != "" {
 		help = w.notice
+	}
+	if m.workPadding() > 0 {
+		body = append(body, "")
 	}
 	return box(append(body, m.theme.Muted.Render(contextLine), m.theme.Muted.Render(help)), rows.width, m.theme)
 }
@@ -137,7 +168,7 @@ func (m model) workKey(key string) (tea.Model, tea.Cmd) {
 	if w.cancel != nil {
 		if key == "esc" {
 			w.cancel()
-			p.work = &workBrowser{page: w.page}
+			p.work = &workBrowser{page: w.page, parent: w.parent}
 		}
 		return m, nil
 	}
@@ -157,6 +188,10 @@ func (m model) workKey(key string) (tea.Model, tea.Cmd) {
 	n := page.Number
 	switch key {
 	case "esc", "q":
+		if w.parent != nil {
+			m.info = w.parent
+			return m, nil
+		}
 		return m.closeInfo(), m.println("\n" + chat.SafeText(page.Text))
 	case "up", "k":
 		p.selected = max(0, p.selected-1)
@@ -199,7 +234,13 @@ func (m model) loadWork(number int, state string) (tea.Model, tea.Cmd) {
 		defer cancel()
 		msg := workDoneMsg{browser: w}
 		if number == 0 {
-			msg.detail, msg.err = page.Items[selected].Open(ctx)
+			item := page.Items[selected]
+			if item.Browse != nil {
+				msg.child = true
+				msg.page, msg.err = item.Browse(ctx)
+			} else {
+				msg.detail, msg.err = item.Open(ctx)
+			}
 		} else {
 			msg.page, msg.err = page.Load(ctx, number, state)
 		}
@@ -222,6 +263,8 @@ func (m model) workDone(msg workDoneMsg) (tea.Model, tea.Cmd) {
 		p.top = 0
 	case msg.page == nil:
 		w.notice = "No items on this page · Esc close"
+	case msg.child:
+		return m.openInfo(&infoPanel{kind: infoWork, work: &workBrowser{page: msg.page, parent: p}}), nil
 	default:
 		selected := 0
 		if len(w.page.Items) > 0 && msg.page.Number == w.page.Number && msg.page.State == w.page.State {

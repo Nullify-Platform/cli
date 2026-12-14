@@ -14,6 +14,7 @@ import (
 // retrieval. SBOM generate/resolve are pipeline-internal (need clone URL /
 // commit SHA) and are intentionally left to `nullify api context`.
 func registerContextTools(s *server.MCPServer, c *api.Client) {
+	registerContextSearch(s, c)
 	s.AddTool(
 		readOnlyTool("list_repositories",
 			mcp.WithDescription("List repositories Nullify monitors for the authenticated installation. A result with a nextToken has more repositories: pass it as next_token to read the next page."),

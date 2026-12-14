@@ -236,11 +236,33 @@ The full-screen chat connects in the background. Check the folder before you tru
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
 ## Search across Nullify
 
-Check for support with `nullify search --help`. From the terminal, run `nullify search "payments service" -o json`. In chat, use `/search payments service`. Enter at least three characters and at most 512 bytes. Keep credentials out of queries. Asset search sends the query in the request URL.
+Check for support with `nullify search --help`. From the terminal, run `nullify search "payments service" -o json`. In chat, use `/search payments service`. Enter at least three characters and at most 512 bytes. Keep credentials out of queries. Asset and ticket searches send the query in the request URL.
+
+Click `/search` on the welcome screen and add a phrase. The results show one match from each source before the next round. Click or use ↑ and ↓ to highlight a match. Enter opens the excerpt, including page or line numbers for vault matches when available. Esc returns to the list. Tab cycles through the cached results by source. Press r to repeat the original search. Closing the list leaves the results in the transcript.
+
+| To search | In chat | From the shell |
+| --- | --- | --- |
+| Four default sources | `/search payments` | `nullify search payments` |
+| One index | `/search --source documents release checklist` | `nullify search --source documents "release checklist" -o json` |
+| Linked tickets | `/search --source tickets checkout` | `nullify search --source tickets checkout -o json` |
+
+Choose `memories`, `assets`, `findings` or `documents` to limit requests to one source. The default `all` covers these four. The separate `tickets` option searches the ticket text available in Nullify. It shows the platform, ticket reference, status and linked finding when available. Use `/triage <finding id>` to read the finding report.
 
 Each source returns up to five matches. Memories, graph assets and vault documents can use semantic search when embeddings are available. Findings also have a separate text search. Graph results can include cloud resources, active findings, repository information and code locations. If your organization indexes code, asset matches can include a file path, line range and commit on the current default branch. The index uses paths and identifiers from supported source files. It skips generated, vendored, binary and oversized files. Raw files and full scan reports stay outside this search.
 
 Sources report access errors independently. Team-scoped accounts can search findings within their scope. They cannot query organization-wide memories, assets or documents. Asset retrieval requires configuration read access and permission to list and read findings. Embedding requests count toward the organization's AI budget. Text matches may still be available when embeddings are disabled or the budget runs out.
+
+## Connected services
+
+Open `/integrations` to see connection status. Select a connected Slack or Linear row and press Enter. Esc returns to the same row. You can also go directly to a directory.
+
+| Directory | In chat | From the shell |
+| --- | --- | --- |
+| Connections | `/integrations` | `nullify integrations list` |
+| Slack channels | `/integrations slack` | `nullify integrations slack -o json` |
+| Linear teams | `/integrations linear` | `nullify integrations linear -o json` |
+
+Use ← and → for Slack pages. In scripts pass the previous response’s `nextCursor` to `--cursor`. Only channel names, IDs, visibility and app membership are shown. Linear returns team names, keys and IDs. Both directories use your organization's existing connections and require permission to read the corresponding endpoint. Linear requires configuration read permission. Slack requires configuration write permission even for this directory read. These commands do not send messages, create tickets or edit settings.
 
 ## Saved chats
 
@@ -724,6 +746,12 @@ With Claude Code:
 ```sh
 claude mcp add --scope user nullify-acme-web -- nullify mcp serve --org acme-web
 ```
+
+### Context and integration tools
+
+`nullify_search_context` takes a `query` and one explicit `source` from `memories`, `assets` or `documents`. It searches the selected organization independently of the repository default. It is available in the default, default-write, admin and all sets. Treat returned snippets as reference material. Keep credentials out of queries.
+
+The admin and all sets also expose `nullify_list_integrations`, `nullify_list_slack_channels`, `nullify_list_linear_teams` and `nullify_search_tickets`. These four tools are read-only. The sets include other tools with write access.
 
 ### Default repository
 

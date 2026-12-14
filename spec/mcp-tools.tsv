@@ -37,10 +37,15 @@ nullify_get_finding_triage	read-only	all,default,default-write,findings,findings
 nullify_get_fix_diff	read-only	all,default,default-write,findings,findings-write
 nullify_get_fix_status	read-only	all,default,default-write,findings,findings-write
 nullify_get_threat_investigation	read-only	all,default,default-write
+nullify_list_integrations	read-only	admin,all
+nullify_list_linear_teams	read-only	admin,all
 nullify_list_scan_runs	read-only	all,default,default-write
+nullify_list_slack_channels	read-only	admin,all
 nullify_list_threat_investigations	read-only	all,default,default-write
 nullify_mark_false_positive	destructive	all,default-write,findings-write
+nullify_search_context	read-only	admin,all,default,default-write
 nullify_search_findings	read-only	all,default,default-write,findings,findings-write
+nullify_search_tickets	read-only	admin,all
 nullify_start_cloud_scan	destructive	all,default-write
 nullify_submit_finding_feedback	destructive	all,default-write,findings-write
 nullify_unallowlist_finding	destructive	all,default-write,findings-write

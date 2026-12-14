@@ -1092,7 +1092,9 @@ nullify hooks uninstall			pre-commit,pre-push	active
 nullify init				active
 nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
 nullify integrations				active
+nullify integrations linear				active
 nullify integrations list				active
+nullify integrations slack			cursor	active
 nullify k8s			kube-context,namespace,release	active
 nullify k8s doctor			in-cluster	active
 nullify k8s health				active
@@ -1204,7 +1206,7 @@ nullify scan				active
 nullify scan runs			limit,repository-id,type	active
 nullify scan start				active
 nullify scan status	<scanId>			active
-nullify search	<query>			active
+nullify search	<query>		source	active
 nullify secrets				active
 nullify secrets scan-file	[path]		hook,path,repository,stdin	active
 nullify secrets scan-staged				active
