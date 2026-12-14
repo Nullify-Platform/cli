@@ -44,9 +44,10 @@ type apiSpec struct {
 }
 
 type specRoute struct {
-	template string
-	segments []string
-	methods  map[string]*bodyFields
+	template       string
+	segments       []string
+	methods        map[string]*bodyFields
+	readParameters []readParameter
 }
 
 // bodyFields is the set of top-level properties of a JSON request body. A nil
@@ -63,7 +64,15 @@ type openAPIDoc struct {
 	} `yaml:"components"`
 }
 
+type readParameter struct {
+	Ref      string `yaml:"$ref"`
+	Name     string `yaml:"name"`
+	In       string `yaml:"in"`
+	Required bool   `yaml:"required"`
+}
+
 type openAPIOperation struct {
+	Parameters  []readParameter `yaml:"parameters"`
 	RequestBody *struct {
 		Content map[string]struct {
 			Schema openAPISchema `yaml:"schema"`
@@ -103,6 +112,14 @@ func loadSpec(path string) (*apiSpec, error) {
 				return nil, fmt.Errorf("read spec %s: %s %s: %w", path, strings.ToUpper(method), template, err)
 			}
 			route.methods[strings.ToUpper(method)] = requestFields(op, doc.Components.Schemas)
+			if method == "get" {
+				if params, ok := item["parameters"]; ok {
+					if err := params.Decode(&route.readParameters); err != nil {
+						return nil, fmt.Errorf("read path parameters: %w", err)
+					}
+				}
+				route.readParameters = append(route.readParameters, op.Parameters...)
+			}
 		}
 		spec.routes = append(spec.routes, route)
 	}

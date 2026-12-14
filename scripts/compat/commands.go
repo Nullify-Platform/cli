@@ -78,7 +78,11 @@ func commandSkipReason(e commands.SurfaceEntry) string {
 // allows. With a shape checker, each command that changes state is checked
 // against the capture server instead of being skipped. Commands with no
 // route are not API commands and are left out.
-func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run runFunc, shape *shapeChecker, token string, timeout time.Duration, parallel int) []Result {
+func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run runFunc, shape *shapeChecker, token string, timeout time.Duration, parallel int, fixtureSets ...readFixtures) []Result {
+	var fixtures readFixtures
+	if len(fixtureSets) > 0 {
+		fixtures = fixtureSets[0]
+	}
 	var entries []commands.SurfaceEntry
 	for _, e := range surface {
 		if e.Route != "" {
@@ -94,6 +98,8 @@ func checkCommands(ctx context.Context, surface []commands.SurfaceEntry, run run
 		switch reason := commandSkipReason(e); {
 		case shape != nil && writeReason(e) != "":
 			check = func() Result { return shape.check(ctx, e, timeout) }
+		case fixtures != nil && writeReason(e) == "" && hasFixture(fixtures, e.Command):
+			check = func() Result { return checkFixtureCommand(ctx, e.Command, fixtures[e.Command], run, token, timeout) }
 		case reason != "":
 			results[i] = Result{Name: e.Command, Kind: kindCommand, Status: statusSkip, Error: reason}
 			continue
