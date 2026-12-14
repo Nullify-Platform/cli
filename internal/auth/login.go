@@ -457,7 +457,12 @@ func saveOrg(org Org, switchHost bool) error {
 		creds[router.Key] = withSelection(creds[router.Key], org)
 		files := []authFile{{hostsPath, hosts}, {credentialsPath, creds}}
 		if switchHost {
-			files = append(files, authFile{configPath, &Config{Host: router.Key}})
+			cfg, err := configForUpdate()
+			if err != nil {
+				return err
+			}
+			cfg.Host = router.Key
+			files = append(files, authFile{configPath, cfg})
 		}
 		return saveAuthFiles(files...)
 	})

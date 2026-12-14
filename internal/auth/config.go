@@ -10,7 +10,10 @@ import (
 )
 
 type Config struct {
-	Host string `json:"host"`
+	Host    string `json:"host"`
+	Backend string `json:"backend,omitempty"`
+	// Adapter is an executable and literal arguments, never a shell command.
+	Adapter []string `json:"adapter,omitempty"`
 }
 
 func configDir() (string, error) {

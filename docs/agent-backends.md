@@ -1,0 +1,175 @@
+# Agent backends for interactive chat
+
+Nullify's hosted WebSocket backend remains the default. Claude Code, Codex and
+a compatible local adapter can instead run the agent loop for interactive
+customer chat. Nullify still signs in, resolves the organization and performs
+the authorized API reads. The external CLI supplies the answer.
+
+## Select a backend
+
+Start `nullify` or `nullify chat`, then enter:
+
+```text
+/backend
+/backend claude-code
+/exit
+```
+
+Start a new interactive chat to activate the saved choice. The current session
+keeps its backend, even if a reply is running when you select another. `/backend`
+shows both the active and saved values. It appears in slash completion, the
+command help and the welcome shortcuts. Valid names are `websocket`,
+`claude-code`, `codex` and `adapter`. Unknown names and an unconfigured adapter
+are rejected without changing the saved selection.
+
+The existing `~/.nullify/config.json` holds the selection. A missing `backend`
+means `websocket`. Login and organization changes preserve backend settings.
+To recover from an unavailable provider without opening a chat, edit `backend`
+to `websocket` in that file. Malformed configuration is reported, not replaced.
+
+`nullify -p`, including piped prompts and JSON output, always uses the hosted
+backend. Selecting an external backend does not change scripts or CI behavior.
+
+## Provider setup and behavior
+
+Install the provider CLI yourself and sign in using that provider's instructions.
+`claude` or `codex` must be on `PATH`. Provider authentication and charges are
+separate from your Nullify login. The CLI does not install a provider, copy
+Nullify credentials into its config, or fall back to another provider on failure.
+
+Each turn launches a noninteractive process in a fresh temporary directory,
+passes the prompt through stdin, and reads its final answer. Earlier successful
+turns are supplied as conversation context. Replies appear at completion;
+token-by-token streaming is not implemented. Conversation context stays in
+memory and is cleared when you exit. Normal local prompt recall and explicit
+`/export` still apply. Provider-side retention follows your provider agreement.
+
+External sessions have no hosted history, `/resume`, `/clear`, `/model`, local
+tools, IDE bridge, hosted approvals or hosted security action commands. Exit
+and restart to clear the context. `--resume`, `--continue`, `--model` (except
+`auto`), `--permission-mode` and `--ide` are rejected for external sessions.
+The provider chooses its default model. Native execution tools are disabled;
+this mode is for defensive questions about existing data.
+
+Esc cancels the current turn. Exit cancels outstanding work and revokes its
+bridge. On Unix, cancellation kills the process group; on Windows, it kills
+the direct process only. Each turn has a five-minute deadline, a 1 MiB combined
+prompt/context limit and a 4 MiB limit per output stream. Errors never silently
+switch backends. Raw provider diagnostics are withheld because they can echo
+credentials or private prompts; check the provider login directly when an
+invocation fails.
+
+## Defensive tool boundary
+
+External agents receive exactly these tools:
+
+| Tool | Read |
+| --- | --- |
+| `nullify_search_findings` | Existing triaged findings |
+| `nullify_get_finding` | One finding |
+| `nullify_get_finding_triage` | Existing triage analysis |
+| `nullify_get_fix_status` | Status of an existing remediation |
+| `get_security_posture_summary` | Existing finding counts by severity |
+| `get_pentest_report` | An existing completed assessment report |
+
+The bridge has a separate explicit allowlist. It never registers the general
+MCP tool sets, resources, prompts, organization selector or any write tool.
+Read-only annotations on another tool do not admit it to this bridge. It cannot
+start or configure a scan, run an assessment, reproduce a vulnerability or
+dispatch work. Report retrieval only reads previously generated data.
+
+The API client uses the same resolved tenant and refreshing authentication as
+the chat. Tool arguments cannot switch organization, tenant or host. Existing
+API-token restrictions (including GitHub organization scope) apply. The parent
+process retains the tenant access token. Children inherit only basic process
+settings and a random, per-turn local bridge capability. Built-in backends also
+receive their own provider authentication variables. Other `NULLIFY_*`, cloud and GitHub credentials are omitted.
+
+The bridge binds to `127.0.0.1` on a random port, requires its separate bearer
+capability, rejects browser origins and unexpected Host headers, and closes
+after the turn. Claude receives a private temporary MCP config; Codex reads
+the bridge capability from an environment variable. Neither receives a
+Nullify tenant token in argv, environment or MCP config.
+
+The installed executable is trusted software running as your user. Environment
+filtering and provider tool settings are not an operating-system boundary
+against a malicious adapter: it can access files available to that user.
+Review a custom adapter before configuring it. The dedicated bridge's scope
+remains enforced even if the provider requests an unknown tool.
+
+## Compatible adapter contract
+
+Configure an executable and literal arguments in the existing config, preserving
+your `host` and other fields:
+
+```json
+{
+  "host": "your-existing-nullify-host",
+  "backend": "adapter",
+  "adapter": ["/absolute/path/to/defensive-adapter", "--noninteractive"]
+}
+```
+
+Use an absolute executable path for local adapters because execution happens in
+a temporary directory. Arguments are passed directly; there is no shell
+interpolation. The adapter must:
+
+1. Read the UTF-8 prompt and conversation context from stdin to EOF.
+2. Use `NULLIFY_AGENT_MCP_URL` as a Streamable HTTP MCP endpoint, with
+   `Authorization: Bearer $NULLIFY_AGENT_MCP_TOKEN` on requests. This capability
+   authorizes only the listed defensive reads for this turn.
+3. Write only the final UTF-8 answer to stdout and exit zero. Write diagnostics
+   to stderr and exit nonzero on failure. Do not persist the bridge capability.
+4. Stop when its process is terminated; avoid detached child processes. Respect
+   the defensive scope and do not load other tool registries or project hooks.
+
+This contract is not a claim that arbitrary coding products implement it.
+Devin compatibility has not been exercised and is not claimed.
+
+## Interfaces and validation
+
+The installed interfaces inspected on 2026-12-14 were Claude Code **2.1.330**
+(`claude --help`) and Codex **0.177.3** (`codex exec --help`). Claude uses print
+mode, JSON results, restricted mode, no built-in tools, explicit allowed MCP
+tools and strict MCP configuration. Codex uses `exec --json`, an ephemeral
+session, ignored user config/rules, a read-only sandbox and disabled shell,
+shell snapshot and multi-agent features. No permission-bypass flag is used.
+Older versions may reject these options; an invocation error is surfaced.
+
+Authoritative references:
+
+- [Claude Code programmatic execution](https://code.claude.com/docs/en/headless)
+- [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
+- [Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
+- [Codex configuration reference](https://developers.openai.com/codex/config-reference/)
+
+Deterministic tests exercise the actual subprocess runner and HTTP MCP entry
+point against an inert local API fixture: one successful finding read, an
+unknown tool denial, a tenant override denial, credential filtering, exact
+catalog membership, cancellation, malformed output and process failures.
+Config and command tests cover host-only fallback, persistence across reloads,
+login preservation and invalid selections.
+
+After `make build`, run `uv run --script scripts/backend-replay.py` using the
+xterm and Chromium setup in `.agents/skills/test-cli-tui/SKILL.md`. It drives
+the real CLI in a PTY, selects backends, restarts, calls the bridge through an
+inert adapter and checks that `-p` still reaches the hosted fixture. Captures
+stay under ignored `bin/tui/`. The replay never contacts a live tenant.
+
+To exercise each installed provider separately against the same inert fixture:
+
+```sh
+NULLIFY_TEST_HARNESSES=1 go test ./internal/agentbackend -run 'TestInstalledHarnessesInert/claude-code' -v -count=1
+NULLIFY_TEST_HARNESSES=1 go test ./internal/agentbackend -run 'TestInstalledHarnessesInert/codex' -v -count=1
+```
+
+These opt-in checks use provider credentials and may incur provider charges.
+They contact only the inert fixture for Nullify data. Ordinary `make unit`
+does not invoke an LLM. On shared office hosts, run all checks through the
+resource admission helper with the default Go cache and one heavy job at a time.
+
+Implementation-time runtime evidence and remaining gaps are recorded in the
+draft PR. Inspecting help or passing the adapter fixture does not by itself
+establish live Claude Code or Codex compatibility. Live customer tenant reads,
+cross-platform process cleanup and provider version drift require separate
+validation.

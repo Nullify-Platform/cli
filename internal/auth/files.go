@@ -68,10 +68,15 @@ func saveLogin(host string, update func(Credentials, Hosts)) error {
 			return err
 		}
 		update(creds, hosts)
+		cfg, err := configForUpdate()
+		if err != nil {
+			return err
+		}
+		cfg.Host = host
 		return saveAuthFiles(
 			authFile{credentialsPath, creds},
 			authFile{hostsPath, hosts},
-			authFile{configPath, &Config{Host: host}},
+			authFile{configPath, cfg},
 		)
 	})
 }

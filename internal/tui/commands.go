@@ -618,6 +618,9 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 		"Folder          " + homeRelative(m.opts.Cwd),
 		"Log file        " + homeRelative(m.opts.LogPath),
 	}
+	if m.opts.Backend != "" {
+		lines = append(lines, "Backend         "+m.opts.Backend+" (provider default model)")
+	}
 	return m, m.println(strings.Join(lines, "\n"))
 }
 
