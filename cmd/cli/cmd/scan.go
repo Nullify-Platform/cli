@@ -18,8 +18,16 @@ var scanCmd = &cobra.Command{
 	Long:  "Start a cloud scan, check the status of a running scan, and list historical scan runs per scanner type.",
 }
 
+func noScanArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return usageError("%s takes no arguments. Use scan start for a cloud scan or scan runs --type <scanner> for history", cmd.CommandPath())
+	}
+	return nil
+}
+
 var scanStartCmd = &cobra.Command{
 	Use:     "start",
+	Args:    noScanArgs,
 	Short:   "Start a cloud scan",
 	Example: "  nullify scan start",
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -40,10 +48,7 @@ var scanStartCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := output.Print(cmd, data); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), string(data))
-		}
-		return nil
+		return output.Print(cmd, data)
 	},
 }
 
@@ -82,15 +87,13 @@ var scanStatusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := output.Print(cmd, data); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), string(data))
-		}
-		return nil
+		return output.Print(cmd, data)
 	},
 }
 
 var scanRunsCmd = &cobra.Command{
 	Use:   "runs",
+	Args:  noScanArgs,
 	Short: "List scan runs for a scanner type",
 	Long: "List historical scan runs for a repository. Use --type to select the scanner: " +
 		"sast, sca (dependencies, the same as sca_dependencies), sca_containers or secrets.",
@@ -128,10 +131,7 @@ var scanRunsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := output.Print(cmd, data); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), string(data))
-		}
-		return nil
+		return output.Print(cmd, data)
 	},
 }
 

@@ -32,11 +32,12 @@ type AnswerItem struct {
 
 // ToolItem is a finished tool call, sub-task or local tool call.
 type ToolItem struct {
-	Name    string
-	Summary string
-	Failed  bool
-	Nested  bool
-	Detail  []DetailLine
+	Activity bool
+	Name     string
+	Summary  string
+	Failed   bool
+	Nested   bool
+	Detail   []DetailLine
 }
 
 // DetailKind is the kind of one detail line.
@@ -120,7 +121,7 @@ func NewTheme(color bool) Theme {
 	return Theme{
 		Color:   true,
 		Accent:  lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(3)),
-		Muted:   lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(8)),
+		Muted:   lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(246)),
 		Error:   lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(1)),
 		Success: lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(2)),
 		Bold:    lipgloss.NewStyle().Bold(true),
@@ -133,6 +134,7 @@ func NewTheme(color bool) Theme {
 func NewLightTheme() Theme {
 	t := NewTheme(true)
 	t.Light = true
+	t.Muted = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(240))
 	t.Accent = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(4))
 	return t
 }
@@ -158,12 +160,15 @@ func (r *Renderer) Render(item Item, width int) string {
 
 	switch it := item.(type) {
 	case UserItem:
-		return r.Theme.Accent.Render("❯ ") + indentRest(ansi.Wrap(chat.SafeText(it.Text), width-2, " "), "  ")
+		return "\n" + r.Theme.Accent.Render("❯ ") + indentRest(ansi.Wrap(chat.SafeText(it.Text), min(width-2, 96), " "), "  ")
 	case AnswerItem:
 		if message := chatErrorText(it.Markdown, time.Local); message != it.Markdown {
 			return r.notice(NoticeItem{Kind: NoticeError, Text: message}, width)
 		}
-		return r.Theme.Accent.Render("● ") + indentRest(r.markdownText(it.Markdown, width-2), "  ")
+		if !strings.Contains(it.Markdown, "|") && !strings.Contains(it.Markdown, "\x60\x60\x60") {
+			width = min(width, 98)
+		}
+		return "\n" + r.Theme.Accent.Render("● ") + indentRest(r.markdownText(it.Markdown, width-2), "  ")
 	case ToolItem:
 		return r.tool(it, width)
 	case CardsItem:
@@ -193,6 +198,16 @@ func FormatElapsed(d time.Duration) string {
 }
 
 func (r *Renderer) tool(it ToolItem, width int) string {
+	if it.Activity {
+		line := "  ↳ " + chat.SafeLine(it.Name)
+		if it.Summary != "" {
+			line += " · " + chat.SafeLine(it.Summary)
+		}
+		if it.Failed {
+			return r.Theme.Error.Render(line)
+		}
+		return r.Theme.Muted.Render(ansi.Truncate(line, width, "…"))
+	}
 	prefix := ""
 	if it.Nested {
 		prefix = "  "
@@ -223,7 +238,7 @@ func (r *Renderer) tool(it ToolItem, width int) string {
 		b.WriteString("\n" + prefix + "    " + r.DetailLine(line, width-len(prefix)-4))
 	}
 	if hidden > 0 {
-		b.WriteString("\n" + prefix + r.Theme.Muted.Render(fmt.Sprintf("    … %d more lines (ctrl+o to show all for later items)", hidden)))
+		b.WriteString("\n" + prefix + r.Theme.Muted.Render(fmt.Sprintf("    … %d more lines (ctrl+o to show all)", hidden)))
 	}
 	return b.String()
 }
@@ -293,7 +308,8 @@ func (r *Renderer) cards(cards []chat.AnswerCard, width int) string {
 		b.WriteString(r.Theme.Accent.Render("▌ ") + r.Theme.Bold.Render(headline))
 
 		for i, fact := range card.Facts {
-			if i == maxCardFacts {
+			if !r.Verbose && i == maxCardFacts {
+				b.WriteString("\n  " + r.Theme.Muted.Render("… Ctrl+O for all facts"))
 				break
 			}
 			b.WriteString("\n  " + r.Theme.Muted.Render(chat.SafeLine(fact.Label)+": ") + ansi.Truncate(chat.SafeLine(fact.Value), width-4, "…"))
@@ -301,7 +317,11 @@ func (r *Renderer) cards(cards []chat.AnswerCard, width int) string {
 		for _, text := range []string{card.Callout, card.Body} {
 			body := strings.Split(ansi.Wrap(chat.SafeText(text), width-2, " "), "\n")
 			for i, row := range body {
-				if row == "" || i == maxCardBodyRows {
+				if !r.Verbose && i == maxCardBodyRows {
+					b.WriteString("\n  " + r.Theme.Muted.Render("… Ctrl+O for more"))
+					break
+				}
+				if row == "" {
 					continue
 				}
 				b.WriteString("\n  " + row)
@@ -344,7 +364,11 @@ func (r *Renderer) resultCards(cards []chat.ResultCard, width int) string {
 		if link, ok := data["url"].(string); ok && link != "" {
 			parts = append(parts, safeURL(link))
 		}
-		lines = append(lines, r.Theme.Success.Render("✓ ")+ansi.Truncate(strings.Join(parts, " · "), width-2, "…"))
+		marker := r.Theme.Success.Render("✓ ")
+		if strings.HasSuffix(card.Type, "Reference") {
+			marker = r.Theme.Accent.Render("› ")
+		}
+		lines = append(lines, marker+indentRest(ansi.Wrap(strings.Join(parts, " · "), width-2, " "), "  "))
 	}
 	return strings.Join(lines, "\n")
 }

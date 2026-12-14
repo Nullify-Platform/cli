@@ -253,6 +253,24 @@ Use browser login with the same organization and account in the CLI and Operator
 - Local prompt recall keeps up to 500 prompts per project. Prompts above 16 KiB and prompts with detected credentials are excluded. Treat local history as sensitive.
 
 
+### Edit and navigate
+
+Type `/` or `@`, move with the arrow keys and press Tab to fill the highlighted command or file. Enter on a partial command fills it. Check the full command and press Enter again to run it. Escape closes the list. Click in a wrapped prompt to place the caret. Drag over a prompt or reply and press Ctrl+C to copy the selection. Press F2 for your terminal’s own selection controls and F2 again to restore mouse input.
+
+Use `/find <text>` to find lines in the current transcript. Ctrl+R searches prompt history. Use `/resume [title or ID]` to filter earlier chats and Page Down to fetch more when available. `/copy` copies the latest loaded reply. `/export` saves the loaded conversation, which can be shorter than the full server history.
+
+### Choose a chat model
+
+Run `/model` to list the models advertised by your server. Select one with the arrow keys and Enter, or use `/model <id>`. The choice applies to subsequent messages in this CLI session. It does not change a running turn. `/model auto` restores the server default. For scripts, pass `--model <id>` to `nullify chat -p`. Older servers support Auto only. The selection controls the main chat agent. Delegated tasks can use other models.
+
+### Check your work queue
+
+Use `/inbox` or `nullify actions list` to see open items waiting for attention, ordered by priority. Results cover teams you can see and can include items assigned to other people. Use `--team <id>` to narrow the scope or `--state snoozed` to check deferred work. Read the question and your decision permission with `/inbox <id>` or `nullify actions get <id>`.
+
+Use `/activity` for recent organization events and `/campaigns <id>` for one remediation campaign. `nullify campaigns list --page 2 --limit 10` reads the next ten campaigns. JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every page.
+
+For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
+
 ## Security review of a change
 
 ```bash

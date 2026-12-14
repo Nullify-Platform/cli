@@ -1,0 +1,46 @@
+---
+name: test-cli-tui
+description: Test the Nullify CLI full-screen chat with real keyboard and mouse input, inspect terminal layout, reproduce interaction bugs, and capture before and after screenshots. Use for changes to ./bin/cli and internal/tui.
+---
+
+# Test the Nullify CLI TUI
+
+Run from the CLI repository root. The replay connects the real executable to a pseudo-terminal (PTY). Playwright drives xterm.js in Chromium. A loopback HTTPS and WebSocket fixture supplies synthetic credentials, model choices, chats and action items in a temporary home and Git project. Keep the fixture host, temporary credentials and chat-only trust choice when adding scenarios.
+
+## Run the replay
+
+Use macOS or Linux with Git, npm, uv and OpenSSL supporting `req -addext`. Use a binary built from the revision under test. The repository build command is `make build`. If a parent workspace supplies build or resource instructions, follow those when preparing the executable.
+
+Install the terminal library once per checkout. On macOS the script uses Google Chrome when installed. Otherwise install the matching Playwright browser with `uvx --from playwright==1.66.0 playwright install chromium`.
+
+```sh
+npm install --prefix bin/tui --no-save --no-package-lock --ignore-scripts --no-audit --no-fund @xterm/xterm@6.0.0
+PYTHONDONTWRITEBYTECODE=1 uv run --script .agents/skills/test-cli-tui/scripts/replay.py
+```
+
+The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
+
+Read the printed `bin/tui/run-*/` path. A successful candidate produces eight PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+
+## Add a scenario
+
+Adapt `exercise` in [scripts/replay.py](scripts/replay.py). Add any synthetic routes or WebSocket frames to `Fixture`. [scripts/terminal.py](scripts/terminal.py) exposes the terminal controls. Coordinates start at column 1, row 1. Locate rows by visible text after each reflow.
+
+For example, insert this check with an empty prompt and no menu open.
+
+```python
+await t.paste("abc")
+await t.click(4, await t.row("❯ abc"))
+await t.keys.type("d")
+await t.expect("adbc")
+await t.shot("caret")
+await t.key("Control+c")
+```
+
+- Use `t.key("ArrowDown")` for a key, `t.keys.type("/")` for typing, `t.paste(text)` for bracketed paste and `t.submit("/inbox")` to submit. Await each operation.
+- Use `await t.drag((1, row), (42, row))` and check the copy hint. After F2, inspect `await t.page.evaluate("t.getSelection()")` for native selection. Toggle F2 again to return mouse input to the CLI.
+- Use `await t.resize(56, 10)` to resize both the PTY and emulator. Wait for the intended content with `await t.expect(text)` before capturing. Check the effect of an action, such as the outgoing `modelId` or the edited draft, in addition to the highlight.
+
+## Review evidence
+
+Inspect the PNGs for clipping, focus, spacing and selection contrast. Compare text for expected content, allowing for time and rotating hints. Report the tested revision, operating system, terminal dimensions and observed assertions. Identify the synthetic backend and any gaps such as live provider access or OS clipboard behavior. Keep captures under the ignored `bin/` directory and share only reviewed evidence when requested.

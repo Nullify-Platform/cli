@@ -275,7 +275,7 @@ func TestReduce(t *testing.T) {
 			name: "server tool inside a sub-task",
 			events: []Event{
 				sent(),
-				recv(chat.SubtaskStartFrame{RequestID: "r1", TaskID: "t1", Description: "Investigating auth findings"}),
+				recv(chat.SubtaskStartFrame{RequestID: "r1", TaskID: "t1", TaskName: "Investigating auth findings", Description: "internal prompt"}),
 				recv(chat.ToolStartFrame{RequestID: "r1", TaskID: "t1", ToolName: "search", DisplayName: "Search findings"}),
 				recv(chat.ToolResultFrame{RequestID: "r1", TaskID: "t1", ToolName: "search", DisplayName: "Search findings", Success: true, Summary: "3 found"}),
 				recv(chat.SubtaskEndFrame{RequestID: "r1", TaskID: "t1", Summary: "Two are exposed", DurationMs: 12400}),
@@ -283,7 +283,7 @@ func TestReduce(t *testing.T) {
 			want: []Effect{
 				userPrint,
 				Print{Item: ToolItem{Name: "Search findings", Summary: "3 found", Nested: true}},
-				Print{Item: ToolItem{Name: "Investigating auth findings", Summary: "Two are exposed (12s)"}},
+				Print{Item: ToolItem{Activity: true, Name: "Investigating auth findings", Summary: "12s"}},
 			},
 			wantInFlight: true,
 		},

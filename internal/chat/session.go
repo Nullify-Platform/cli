@@ -234,6 +234,7 @@ func (s *Session) SendMessage(ctx context.Context, m Message) error {
 		LocalTools:        m.LocalTools,
 		LocalRepository:   m.LocalRepository,
 		Mode:              m.Mode,
+		ModelID:           m.ModelID,
 	})
 }
 

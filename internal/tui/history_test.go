@@ -90,24 +90,24 @@ func TestPromptRecallExcludesCredentials(t *testing.T) {
 func TestScrollbackBounds(t *testing.T) {
 	var b transcriptBuffer
 	for i := range 10010 {
-		b.append(fmt.Sprint(i), 90)
+		b.append(outputMsg{text: fmt.Sprint(i)}, nil, 90)
 	}
-	require.Len(t, b.raw, 10000)
-	require.Equal(t, "10", b.raw[0])
-	b.resize(80)
+	require.Len(t, b.entries, 10000)
+	require.Equal(t, "10", b.entries[0].text)
+	b.resize(nil, 80)
 	require.Equal(t, "10009", b.lines[len(b.lines)-1])
-	b.append(strings.Repeat("x", maxScrollBytes+1), 80)
-	require.Contains(t, b.raw[len(b.raw)-1], "scrollback limit")
+	b.append(outputMsg{text: strings.Repeat("x", maxScrollBytes+1)}, nil, 80)
+	require.Contains(t, b.entries[len(b.entries)-1].text, "scrollback limit")
 }
 
 func BenchmarkFullScrollbackAppend(b *testing.B) {
 	var buf transcriptBuffer
 	for range 10000 {
-		buf.append("previous row", 90)
+		buf.append(outputMsg{text: "previous row"}, nil, 90)
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		buf.append("incoming row", 90)
+		buf.append(outputMsg{text: "incoming row"}, nil, 90)
 	}
 }
 

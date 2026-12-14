@@ -33,7 +33,7 @@ func (m model) updateOpening(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		ready := newModel(m.ctx, msg.opts, m.rt)
 		ready.width, ready.height = m.width, m.height
-		ready.input.SetWidth(max(m.width-4, 10))
+		ready.resizeInput()
 		events := ready.waitEvent()
 		if ready.trust != nil {
 			if msg.opts.Local.TrustRoot != m.opts.Local.TrustRoot {

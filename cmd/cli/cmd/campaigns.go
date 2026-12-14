@@ -19,7 +19,10 @@ var campaignsListCmd = &cobra.Command{
 	Example: "  nullify campaigns list\n  nullify campaigns list -o json",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runView(cmd, seccmd.ListCampaigns)
+		all, _ := cmd.Flags().GetBool("all")
+		return runPage(cmd, func(ctx context.Context, c *api.Client, p seccmd.Page) (seccmd.View, error) {
+			return seccmd.CampaignPage(ctx, c, p, all)
+		})
 	},
 }
 
@@ -36,6 +39,9 @@ var campaignsGetCmd = &cobra.Command{
 }
 
 func init() {
+	pageFlags(campaignsListCmd)
+	campaignsListCmd.Flags().Bool("all", false, "Read all campaign pages")
+	campaignsListCmd.MarkFlagsMutuallyExclusive("all", "page")
 	rootCmd.AddCommand(campaignsCmd)
 	campaignsCmd.AddCommand(campaignsListCmd, campaignsGetCmd)
 }

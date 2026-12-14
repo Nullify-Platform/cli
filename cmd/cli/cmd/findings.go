@@ -17,6 +17,7 @@ import (
 const findingsListLong = `Query and display security findings from all Nullify scanners.
 Supports SAST, SCA (dependencies and containers), Secrets, Pentest, BugHunt, CSPM and SCPM.
 Auto-detects the current repository from git if --repo is not specified, except for --type cspm and --type bughunt, because these findings have no repository.
+Use --all to include every visible repository and organisation-wide findings.
 With no --type inside a repository, the repository filter therefore excludes cloud and bug hunt findings.
 Results are paginated automatically up to --limit total findings.
 
@@ -90,7 +91,9 @@ func runFindingsList(cmd *cobra.Command, _ []string) error {
 		}
 		opts.APITypes = apiTypes
 	}
-	opts.Repository = findingsRepository(repo, opts.APITypes, lib.DetectRepoFullNameFromGit)
+	if all, _ := cmd.Flags().GetBool("all"); !all {
+		opts.Repository = findingsRepository(repo, opts.APITypes, lib.DetectRepoFullNameFromGit)
+	}
 	if debug {
 		opts.Debug = os.Stderr
 	}
@@ -205,6 +208,8 @@ func addFindingsListFlags(cmd *cobra.Command) {
 	cmd.Flags().String("status", "", "Filter by status ("+strings.Join(findings.Statuses, ", ")+")")
 	cmd.Flags().String("type", "", "Filter by type ("+strings.Join(findings.Names(), ", ")+")")
 	cmd.Flags().String("repo", "", "Exact repository name, owner/name preferred (auto-detected from git if not set, except for cspm and bughunt)")
+	cmd.Flags().Bool("all", false, "Search the organisation without the git repository filter")
+	cmd.MarkFlagsMutuallyExclusive("repo", "all")
 	cmd.Flags().String("from", "", "Only findings at or after this RFC 3339 time, such as 2026-11-01T00:00:00Z")
 	cmd.Flags().String("to", "", "Only findings at or before this RFC 3339 time, such as 2026-11-01T00:00:00Z")
 	cmd.Flags().Int("limit", 100, "Maximum total findings to return (fetches multiple pages as needed)")

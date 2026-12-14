@@ -4,12 +4,14 @@
 │                                                                                        │
 │ /help                        Show what Nullify can do, the commands and the shortcuts  │
 │ /clear (/new)                Clear the screen (Nullify keeps this chat's context)      │
-│ /resume                      Continue an earlier chat                                  │
 │ /history [page]              Read saved messages, newest page first                    │
-│ /review                      Review the security of your changes since the base branch │
+│ /resume [title or ID]        Continue an earlier chat                                  │
+│ /find <text>                 Find text in the current transcript                       │
+│ /review [--staged | --base ref] [-- paths...] Review the security of your changes sin… │
 │ /security-review             Review the security of your changes, the same as /review  │
-│ /init                        Create NULLIFY.md, the project instructions for Nullify   │
+│ /init [force]                Create NULLIFY.md, the project instructions for Nullify   │
 │ /memory                      Show the project instructions and edit NULLIFY.md         │
+│ /model [auto|id]             Choose the model for subsequent messages in this session  │
 │ /status                      Show the connection, organisation, folder and settings    │
 │ /statusline [cmd|off]        Show or set the status line under the input               │
 │ /permissions                 List the rules that allow, ask about or deny local actio… │
@@ -17,14 +19,12 @@
 │ /add-dir <path>              Let Nullify work in one more folder                       │
 │ /diff                        Show the uncommitted changes and the files Nullify chang… │
 │ /rewind (/checkpoint)        Restore files to a checkpoint before Nullify changed them │
-│ /tasks (/bashes)             List the commands that run in the background              │
+│ /tasks (/bashes)             List local background shell commands                      │
 │ /btw <question>              Ask a side question that does not join this chat          │
-│ /compact                     Make room in the chat context                             │
+│ /compact                     Explain automatic context compaction                      │
 │ /context                     Show what this chat sent to Nullify                       │
 │ /export [file]               Save the loaded messages as a Markdown file               │
-│ /copy                        Copy the last reply to the clipboard                      │
-│ /doctor                      Check the CLI setup                                       │
 │                                                                                        │
-│ ↑ ↓ to scroll (1-22 of 32) · tab to switch · esc to close                              │
+│ ↑ ↓ to scroll (1-22 of 34) · tab to switch · esc to close                              │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
   Chat only · local tools off · /help commands                                 ● connected

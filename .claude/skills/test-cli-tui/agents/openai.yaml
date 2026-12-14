@@ -1,0 +1,4 @@
+interface:
+  display_name: "Test the Nullify CLI TUI"
+  short_description: "Drive the real CLI and capture terminal screenshots"
+  default_prompt: "Use $test-cli-tui to check editing, selection and keyboard navigation in the CLI and capture screenshots."

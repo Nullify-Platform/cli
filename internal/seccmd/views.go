@@ -242,41 +242,6 @@ func pentestReadiness(ctx context.Context, c *api.Client, appID string) (string,
 	return b.String(), nil
 }
 
-// Campaigns lists the remediation campaigns.
-func (s *Service) Campaigns(ctx context.Context, line string) (Result, error) {
-	return s.noArgs(ctx, line, "/campaigns", ListCampaigns)
-}
-
-// ListCampaigns reads the first remediation campaigns of the organisation. The server gives no total, only the
-// campaigns of the page (numItems is the length of the page), so it asks for one more campaign than it lists to learn
-// whether there are more.
-func ListCampaigns(ctx context.Context, c *api.Client) (View, error) {
-	out, err := c.ListManagerCampaigns(ctx, api.ListManagerCampaignsInput{Page: new(1), PageSize: new(maxListRows + 1)})
-	if err != nil {
-		return View{}, fmt.Errorf("list campaigns: %w", err)
-	}
-	if len(out.Campaigns) == 0 {
-		return newView(out, "No campaigns.")
-	}
-
-	var b strings.Builder
-	rows := out.Campaigns[:min(len(out.Campaigns), maxListRows)]
-	header := plural(len(rows), "campaign") + ":"
-	if len(out.Campaigns) > len(rows) {
-		header = fmt.Sprintf("The first %d campaigns:", len(rows))
-	}
-	b.WriteString(header + "\n")
-	for _, cp := range rows {
-		fmt.Fprintf(&b, "%s  %-10s %s  %s\n", output.Cell(deref(cp.ID), 26), output.Cell(deref(cp.Status), 10), output.Cell(deref(cp.Title), 80), campaignDates(cp))
-	}
-	if len(out.Campaigns) > len(rows) {
-		b.WriteString("More campaigns are not listed. The Nullify dashboard lists them all.\n")
-	}
-	b.WriteString("nullify campaigns get <id> shows one campaign.")
-	out.Campaigns, out.NumItems = rows, len(rows)
-	return newView(out, b.String())
-}
-
 // GetCampaign reads one campaign.
 func GetCampaign(ctx context.Context, c *api.Client, id string) (View, error) {
 	out, err := c.GetManagerCampaignsCampaignId(ctx, api.GetManagerCampaignsCampaignIdInput{CampaignID: id})
