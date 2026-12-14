@@ -131,7 +131,7 @@ func requestFields(op openAPIOperation, schemas map[string]openAPISchema) *bodyF
 			return nil
 		}
 	}
-	if schema.Ref != "" || len(schema.Properties) == 0 {
+	if schema.Ref != "" || (len(schema.Properties) == 0 && schema.AdditionalProperties == nil) {
 		return nil
 	}
 	if open, isBool := schema.AdditionalProperties.(bool); schema.AdditionalProperties != nil && (!isBool || open) {
