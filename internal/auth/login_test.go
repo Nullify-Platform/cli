@@ -317,8 +317,10 @@ func TestSelfHostedDiscoveryRefreshAndOrganizationScope(t *testing.T) {
 func TestSignInHelpMatchesLoginHost(t *testing.T) {
 	cloud := signInHelp("api.nullify.ai")
 	require.Contains(t, cloud, "app.nullify.ai")
-	require.Contains(t, cloud, "Choose GitHub (skip GitHubNullify)")
-	require.Contains(t, cloud, "Choose AzureEntra")
+	require.Contains(t, cloud, "return to this terminal")
+	require.NotContains(t, cloud, "GitHubNullify")
+	require.NotContains(t, cloud, "AzureEntra")
+	require.Contains(t, signInHelp("api.router.dev.nullify.ai"), "https://app.router.dev.nullify.ai")
 	require.Equal(t, "Sign in with your organization's identity provider for https://cluster.example.com/api.", signInHelp("cluster.example.com/api"))
 	require.NotContains(t, signInHelp("api.acme.nullify.ai"), "GitHubNullify")
 }

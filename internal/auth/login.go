@@ -264,12 +264,8 @@ waitLoop:
 }
 
 func signInHelp(host string) string {
-	if router, ok := RouterFor(host); ok && router.Key == RouterHost {
-		return `Sign in with the account you use at app.nullify.ai.
-On the "corporate ID" page, choose your usual provider.
-  GitHub              Choose GitHub (skip GitHubNullify)
-  Microsoft Entra ID  Choose AzureEntra
-  GitLab or Okta      Choose the matching button`
+	if router, ok := RouterFor(host); ok {
+		return fmt.Sprintf("Choose the same sign-in method you use at %s. Then return to this terminal.", router.AppURL)
 	}
 	return fmt.Sprintf("Sign in with your organization's identity provider for %s.", instance.BaseURL(host))
 }

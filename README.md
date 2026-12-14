@@ -256,7 +256,9 @@ A finding blocks when its severity is at or above `--fail-on` (default `high`) a
 nullify auth login
 ```
 
-The CLI opens a browser. If you usually sign in at app.nullify.ai, use the same account on the **Sign in with your corporate ID** page. For GitHub, select **GitHub** (skip **GitHubNullify**). For Microsoft Entra ID, select **AzureEntra**. For GitLab, choose **GitLab**. For Okta, choose **Okta** and enter your company’s Okta org URL if requested (for example, `https://acme.okta.com`).
+The CLI opens a browser. Choose the same sign-in method you use in the Nullify dashboard. If Okta asks for your organization URL, enter your company’s Okta address, such as `https://acme.okta.com`. Return to the terminal to finish signing in.
+
+If you see the older **Sign in with your corporate ID** screen, choose **GitHub** for GitHub or **AzureEntra** for Microsoft Entra ID.
 
 Over SSH, or with `nullify auth login --no-browser`, open the printed link in a browser. If the final page fails to load, paste the entire `http://127.0.0.1:…/callback?…` address into the waiting terminal and press Enter. Keep both links private. The terminal confirms success after it saves the login.
 
