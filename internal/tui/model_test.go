@@ -283,7 +283,7 @@ func TestOffReasonIsSafeToPrint(t *testing.T) {
 			_, status := runStatus(m, "")
 			_, perms := runPermissions(m, "")
 
-			require.NotContains(t, m.welcome(), "52;c;")
+			require.NotContains(t, m.screen(), "52;c;")
 			require.NotContains(t, fmt.Sprint(status()), "52;c;")
 			require.NotContains(t, fmt.Sprint(perms()), "52;c;")
 		})

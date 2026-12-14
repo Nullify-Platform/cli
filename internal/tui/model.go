@@ -40,16 +40,6 @@ const (
 	reopeningHint = "Wait for the chat to open."
 )
 
-// placeholders are example prompts. One is picked per chat.
-var placeholders = []string{
-	"what are my critical findings in this repo?",
-	"fix the SQL injection in api/users.go",
-	"how did the last pentest go?",
-	"explain this repo's attack surface",
-	"what tests cover this project?",
-	"triage the newest secret finding",
-}
-
 // connState is the state of the chat connection, shown in the footer.
 type connState int
 
@@ -80,7 +70,6 @@ type model struct {
 	width, height int
 	welcomed      bool
 	input         textarea.Model
-	placeholder   string
 
 	conn        connState
 	connAttempt int
@@ -214,27 +203,26 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	styles.Cursor.Blink = false
 	ta.SetStyles(styles)
 	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
-	placeholder := placeholders[opts.Now().UnixNano()%int64(len(placeholders))]
-	ta.Placeholder = `Try "` + placeholder + `"`
+	ta.Placeholder = "Ask Nullify or type / for commands"
 	ta.Focus()
 
 	m := model{
-		ctx:         ctx,
-		opts:        opts,
-		log:         logger.L(ctx),
-		rt:          rt,
-		theme:       theme,
-		render:      &transcript.Renderer{Theme: theme},
-		now:         opts.Now,
-		session:     opts.Session,
-		state:       transcript.State{ActionNames: map[string]string{}},
-		input:       ta,
-		placeholder: placeholder,
-		previews:    map[string]localtools.Preview{},
-		offReason:   opts.Local.OffReason,
-		localOn:     opts.Local.Runner != nil && opts.Local.TrustRoot == "" && opts.Local.OffReason == "",
-		width:       80,
-		height:      24,
+		ctx:     ctx,
+		opts:    opts,
+		log:     logger.L(ctx),
+		rt:      rt,
+		theme:   theme,
+		render:  &transcript.Renderer{Theme: theme},
+		now:     opts.Now,
+		session: opts.Session,
+		state:   transcript.State{ActionNames: map[string]string{}},
+		input:   ta,
+
+		previews:  map[string]localtools.Preview{},
+		offReason: opts.Local.OffReason,
+		localOn:   opts.Local.Runner != nil && opts.Local.TrustRoot == "" && opts.Local.OffReason == "",
+		width:     80,
+		height:    24,
 	}
 	if opts.Session != nil {
 		m.chatID = opts.Session.ChatID()

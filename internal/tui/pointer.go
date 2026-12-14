@@ -115,6 +115,9 @@ func (m model) mouse(msg tea.MouseMsg) model {
 			event.X = max(0, min(event.X, m.width))
 			m.pointer.end = event
 			m.pointer.text = m.pointer.selection(nil)
+			if done && event.Button == tea.MouseLeft && event.X == m.pointer.start.X && event.Y == m.pointer.start.Y {
+				m.fillWelcome(event.X, event.Y, top)
+			}
 		}
 	}
 	return m

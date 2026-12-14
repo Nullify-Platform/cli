@@ -18,6 +18,8 @@ npm install --prefix bin/tui --no-save --no-package-lock --ignore-scripts --no-a
 PYTHONDONTWRITEBYTECODE=1 uv run --script .agents/skills/test-cli-tui/scripts/replay.py
 ```
 
+The replay captures the welcome screen at 110×30 and 52×16. It drags across an action label, fills a command by clicking each column and checks that no action item request or chat message was sent. It also verifies undo and clearing a draft. At 52×18, it checks that the question and the end of the reply stay visible together.
+
 The replay pages through twelve synthetic file matches and inserts a path halfway through a draft. It checks that Enter fills the path before a slash command can run.
 
 For `/model`, the replay cancels a click and confirms another choice with Enter. It verifies the next message’s model ID. For `/resume`, it clicks and scrolls at 42×10, filters across two pages and checks the exact chat history request after Enter. Esc and typing must leave the history request count unchanged.
@@ -26,7 +28,7 @@ For `/inbox` and `/campaigns`, the replay checks each Manager read and verifies 
 
 The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
 
-Read the printed `bin/tui/run-*/` path. A successful candidate produces sixteen PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+Read the printed `bin/tui/run-*/` path. A successful candidate produces twenty PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
 
 ## Add a scenario
 

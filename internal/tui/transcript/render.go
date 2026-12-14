@@ -9,6 +9,7 @@ import (
 
 	"charm.land/glamour/v2"
 	glamouransi "charm.land/glamour/v2/ansi"
+	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
@@ -160,7 +161,8 @@ func (r *Renderer) Render(item Item, width int) string {
 
 	switch it := item.(type) {
 	case UserItem:
-		return "\n" + r.Theme.Accent.Render("❯ ") + indentRest(ansi.Wrap(chat.SafeText(it.Text), min(width-2, 96), " "), "  ")
+		prompt := ansi.Wrap(chat.SafeText(it.Text), min(width-2, 96), " ")
+		return "\n" + r.Theme.Accent.Render("❯ ") + indentRest(r.Theme.Bold.Render(prompt), "  ")
 	case AnswerItem:
 		if message := chatErrorText(it.Markdown, time.Local); message != it.Markdown {
 			return r.notice(NoticeItem{Kind: NoticeError, Text: message}, width)
@@ -168,7 +170,14 @@ func (r *Renderer) Render(item Item, width int) string {
 		if !strings.Contains(it.Markdown, "|") && !strings.Contains(it.Markdown, "\x60\x60\x60") {
 			width = min(width, 98)
 		}
-		return "\n" + r.Theme.Accent.Render("● ") + indentRest(r.markdownText(it.Markdown, width-2), "  ")
+		lines := strings.Split(r.markdownText(it.Markdown, width-2), "\n")
+		for i, line := range lines {
+			lines[i] = strings.TrimRight(line, " ")
+			if i > 0 && lines[i] != "" {
+				lines[i] = "  " + lines[i]
+			}
+		}
+		return "\n" + r.Theme.Accent.Render("▚ ") + strings.Join(lines, "\n")
 	case ToolItem:
 		return r.tool(it, width)
 	case CardsItem:
@@ -178,7 +187,11 @@ func (r *Renderer) Render(item Item, width int) string {
 	case NoticeItem:
 		return r.notice(it, width)
 	case DoneItem:
-		return r.Theme.Muted.Render(fmt.Sprintf("✻ %s for %s · done %s", it.Verb, FormatElapsed(it.Elapsed), it.At.Format("15:04")))
+		line := fmt.Sprintf("  ─ %s for %s · done %s", it.Verb, FormatElapsed(it.Elapsed), it.At.Format("15:04"))
+		if width < 64 {
+			return r.Theme.Muted.Render(line)
+		}
+		return "\n" + r.Theme.Muted.Render(line)
 	default:
 		return ""
 	}
@@ -438,15 +451,17 @@ func (r *Renderer) markdownRenderer(width int) (*glamour.TermRenderer, error) {
 	if tr, ok := r.markdown[width]; ok {
 		return tr, nil
 	}
-	style := "notty"
+	style := styles.NoTTYStyleConfig
 	switch {
 	case r.Theme.Light:
-		style = "light"
+		style = styles.LightStyleConfig
+		style.Code.Color = new("24")
 	case r.Theme.Color:
-		style = "dark"
+		style = styles.DarkStyleConfig
+		style.Code.Color = new("117")
 	}
 	tr, err := glamour.NewTermRenderer(
-		glamour.WithStandardStyle(style),
+		glamour.WithStyles(style),
 		glamour.WithWordWrap(width),
 		glamour.WithHyperlinkMode(glamouransi.HyperlinkModeAuto),
 	)

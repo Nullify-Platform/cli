@@ -290,16 +290,18 @@ func (m model) spinnerLine(t *transcript.Turn) string {
 }
 
 func (m model) inputView() string {
-	rule := m.theme.Muted.Render(strings.Repeat("─", max(m.width, 10)))
+	rule := strings.Repeat("─", max(m.width-2, 0))
+	muted := m.theme.Muted.Render
 	lines := strings.Split(m.input.View(), "\n")
-	for i := range lines {
-		prefix := "  "
+	for i, line := range lines {
+		prefix := muted("│ ")
 		if i == 0 {
 			prefix = m.theme.Accent.Render("❯ ")
 		}
-		lines[i] = prefix + lines[i]
+		space := strings.Repeat(" ", max(0, m.width-3-ansi.StringWidth(line)))
+		lines[i] = prefix + line + space + muted("│")
 	}
-	return rule + "\n" + strings.Join(lines, "\n") + "\n" + rule
+	return muted("╭"+rule+"╮") + "\n" + strings.Join(lines, "\n") + "\n" + muted("╰"+rule+"╯")
 }
 
 func (m model) belowInputView() string {
@@ -312,24 +314,43 @@ func (m model) belowInputView() string {
 
 	var lines []string
 	start, end := m.choiceWindow()
+	column := 0
+	for _, name := range m.completions[start:end] {
+		if strings.HasPrefix(name, "/") {
+			column = max(column, min(24, ansi.StringWidth(name)))
+		}
+	}
 	for i := start; i < end; i++ {
 		c := m.completions[i]
-		line := "  " + c
+		label, detail := c, ""
 		if strings.HasPrefix(c, "/") {
-			line = fmt.Sprintf("  %-17s %s", c, m.theme.Muted.Render(m.commandDescription(c)))
-		} else if path, ok := strings.CutPrefix(c, "@"); ok {
-			tail := transcript.TailCells(path, m.width-3)
-			if tail != path && strings.Count(tail, "/") >= 2 {
-				tail = "…" + tail[strings.IndexByte(tail, '/'):]
+			padding := strings.Repeat(" ", max(2, column-ansi.StringWidth(c)+2))
+			if room := m.width - 2 - ansi.StringWidth(c) - len(padding); room >= 10 {
+				detail = padding + ansi.Truncate(m.commandDescription(c), room, "…")
 			}
-			line = "  @" + tail
+		} else if path, ok := strings.CutPrefix(c, "@"); ok {
+			label = "@" + pathTail(path, m.width-3)
 		}
+		line := "  " + label + m.theme.Muted.Render(detail)
 		if i == m.choice {
-			line = m.theme.Accent.Render("❯ " + strings.TrimPrefix(line, "  "))
+			focus := m.theme.Accent.Reverse(m.theme.Color).Bold(m.theme.Color)
+			if detail != "" {
+				label += " "
+				detail = strings.TrimPrefix(detail, " ")
+			}
+			line = focus.Render("❯ "+label) + detail
 		}
 		lines = append(lines, ansi.Truncate(line, m.width, "…"))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func pathTail(path string, width int) string {
+	tail := transcript.TailCells(path, width)
+	if tail != path && strings.Count(tail, "/") >= 2 {
+		return "…" + tail[strings.IndexByte(tail, '/'):]
+	}
+	return tail
 }
 
 func (m model) commandDescription(name string) string {
@@ -355,11 +376,20 @@ func (m model) shortcutsView() string {
 
 func (m model) footerView() string {
 	left := "? shortcuts · /help commands · /exit quit"
+	if m.width < 56 {
+		left = "? shortcuts · /help"
+	}
 	switch {
 	case m.trust != nil:
 		left = "↑ ↓ select · Enter confirm · esc exit"
 	case !m.localOn:
-		left = "Chat only · local tools off · /help commands"
+		left = "Chat only · local tools off" + m.theme.Muted.Render(" · /help commands")
+		if m.width < 59 {
+			left = "Chat only · local tools off"
+		}
+		if m.width < 42 {
+			left = "Chat only"
+		}
 	case m.mode() == permissions.ModeAcceptEdits:
 		left = m.theme.Accent.Render("⏵⏵ accept edits on") + m.theme.Muted.Render(" (shift+tab to cycle) · commands ask again after auto-approved edits")
 	case m.mode() == permissions.ModePlan:
@@ -413,7 +443,7 @@ func (m model) footerView() string {
 	if m.opts.Connect != nil {
 		return ansi.Truncate("  "+m.theme.Accent.Render("◌ Connecting…")+"   esc to cancel", m.width, "…")
 	}
-	right := m.theme.Success.Render("● ") + "connected"
+	right := m.theme.Success.Render("● ") + m.theme.Muted.Render("connected")
 	switch m.conn {
 	case connReconnecting:
 		right = m.theme.Muted.Render(fmt.Sprintf("◌ reconnecting (%d/%d)", m.connAttempt, m.connMax))
