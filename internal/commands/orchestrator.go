@@ -614,7 +614,7 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 		cmd := &cobra.Command{
 			Use:   "create-retriage",
 			Short: "Retriage Findings",
-			Long: "Request body (JSON) fields: continueOnError (boolean), debounceBypass (boolean), filters (object), findingType (string, required), message (object), platformProvider (string), retryOfActivityId (string), triggerSource (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: answerId (string), continueOnError (boolean), debounceBypass (boolean), filters (object), findingType (string, required), message (object), platformProvider (string), retryOfActivityId (string), triggerSource (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

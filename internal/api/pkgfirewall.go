@@ -225,6 +225,102 @@ func (c *Client) ListPkgfirewallCoverage(ctx context.Context, in ListPkgfirewall
 	return &out, nil
 }
 
+// ListPkgfirewallCoverageHistoryInput is the input for ListPkgfirewallCoverageHistory — List device state changes.
+type ListPkgfirewallCoverageHistoryInput struct {
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	DeviceID *string `url:"deviceId,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	ReportID *string `url:"reportId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListPkgfirewallCoverageHistory - List device state changes
+// GET /pkgfirewall/coverage/history
+func (c *Client) ListPkgfirewallCoverageHistory(ctx context.Context, in ListPkgfirewallCoverageHistoryInput) (*models.EndpointsListPkgFirewallCoverageHistoryOutput, error) {
+	path := "/pkgfirewall/coverage/history"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.DeviceID != nil {
+		query.Set("deviceId", string(*in.DeviceID))
+	}
+	if in.ReportID != nil {
+		query.Set("reportId", string(*in.ReportID))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListPkgFirewallCoverageHistoryOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListPkgfirewallCoverageIntegrationsInput is the input for ListPkgfirewallCoverageIntegrations — List device integrations reports.
+type ListPkgfirewallCoverageIntegrationsInput struct {
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListPkgfirewallCoverageIntegrations - List device integrations reports
+// GET /pkgfirewall/coverage/integrations
+func (c *Client) ListPkgfirewallCoverageIntegrations(ctx context.Context, in ListPkgfirewallCoverageIntegrationsInput) (*models.EndpointsListPkgFirewallIntegrationReportsOutput, error) {
+	path := "/pkgfirewall/coverage/integrations"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListPkgFirewallIntegrationReportsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreatePkgfirewallCoverageInventoryImportInput is the input for CreatePkgfirewallCoverageInventoryImport — Import package firewall device inventory.
 type CreatePkgfirewallCoverageInventoryImportInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -371,6 +467,66 @@ func (c *Client) CreatePkgfirewallDevicesBulkApprove(ctx context.Context, in Cre
 		return nil, err
 	}
 	var out models.EndpointsBulkApprovePkgFirewallDevicesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreatePkgfirewallDevicesChecksInput is the input for CreatePkgfirewallDevicesChecks — Report a device integrations check.
+type CreatePkgfirewallDevicesChecksInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	CliDeviceID string `json:"cliDeviceId"`
+	FirewallDevice *models.EndpointsPkgFirewallDeviceTokenProof `json:"firewallDevice,omitempty"`
+	Hostname string `json:"hostname"`
+	Integrations models.EndpointsPkgFirewallDeviceIntegrations `json:"integrations"`
+	Platform string `json:"platform"`
+	ReportedAt *string `json:"reportedAt,omitempty"`
+	models.RequestScope
+}
+
+// CreatePkgfirewallDevicesChecks - Report a device integrations check
+// POST /pkgfirewall/devices/checks
+func (c *Client) CreatePkgfirewallDevicesChecks(ctx context.Context, in CreatePkgfirewallDevicesChecksInput) (*models.EndpointsReportPkgFirewallDeviceCheckOutput, error) {
+	path := "/pkgfirewall/devices/checks"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		CliDeviceID string `json:"cliDeviceId"`
+		FirewallDevice *models.EndpointsPkgFirewallDeviceTokenProof `json:"firewallDevice,omitempty"`
+		Hostname string `json:"hostname"`
+		Integrations models.EndpointsPkgFirewallDeviceIntegrations `json:"integrations"`
+		Platform string `json:"platform"`
+		ReportedAt *string `json:"reportedAt,omitempty"`
+	}{
+		CliDeviceID: in.CliDeviceID,
+		FirewallDevice: in.FirewallDevice,
+		Hostname: in.Hostname,
+		Integrations: in.Integrations,
+		Platform: in.Platform,
+		ReportedAt: in.ReportedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsReportPkgFirewallDeviceCheckOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

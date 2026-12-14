@@ -142,6 +142,7 @@ type EndpointsActionItemExpiryEdit struct {
 type EndpointsActionItemFinding struct {
 	FindingID string `json:"findingId"`
 	FindingType ModelsActionItemLinkType `json:"findingType"`
+	Retriage *EndpointsActionItemFindingRetriage `json:"retriage,omitempty"`
 	Title *string `json:"title,omitempty"`
 }
 
@@ -149,6 +150,20 @@ type EndpointsActionItemFindingRef struct {
 	FindingID string `json:"findingId"`
 	FindingType ModelsActionItemLinkType `json:"findingType"`
 }
+
+type EndpointsActionItemFindingRetriage struct {
+	ActivityID *string `json:"activityId,omitempty"`
+	RequestedAt string `json:"requestedAt"`
+	State EndpointsActionItemFindingRetriageState `json:"state"`
+}
+
+type EndpointsActionItemFindingRetriageState string
+
+const (
+	EndpointsActionItemFindingRetriageStateWaitingToSend EndpointsActionItemFindingRetriageState = "waiting_to_send"
+	EndpointsActionItemFindingRetriageStateSent EndpointsActionItemFindingRetriageState = "sent"
+	EndpointsActionItemFindingRetriageStateSendFailed EndpointsActionItemFindingRetriageState = "send_failed"
+)
 
 type EndpointsActionItemGitUser struct {
 	AvatarURL *string `json:"avatarUrl,omitempty"`
@@ -386,6 +401,15 @@ type EndpointsGetActionItemsSummaryOutput struct {
 
 type EndpointsGetAllCampaignsFindingsOutput struct {
 	Findings []ModelsFindingProgress `json:"findings,omitempty"`
+	NumItems int `json:"numItems"`
+	Version string `json:"version"`
+}
+
+type EndpointsGetCampaignCompletedWorkOutput struct {
+	ByDisposition []ModelsCampaignCompletedWorkCount `json:"byDisposition,omitempty"`
+	ByRepository []ModelsCampaignCompletedWorkCount `json:"byRepository,omitempty"`
+	CampaignID string `json:"campaignId"`
+	Findings []ModelsCampaignCompletedFinding `json:"findings,omitempty"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
 }
@@ -870,6 +894,10 @@ type EndpointsPostCampaignOutput struct {
 	Version string `json:"version"`
 }
 
+type EndpointsPostChatSessionOutput struct {
+	ChatID *string `json:"chatId,omitempty"`
+}
+
 type EndpointsPostDeduplicateEventsInput struct {
 	DryRun *bool `json:"dryRun,omitempty"`
 	From *string `json:"from,omitempty"`
@@ -983,6 +1011,8 @@ type EndpointsPutActionItemChatOutput struct {
 type EndpointsPutGeneralChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 	LocalTools *bool `json:"localTools,omitempty"`
+	NewChats *bool `json:"newChats,omitempty"`
+	ReviewMode *bool `json:"reviewMode,omitempty"`
 }
 
 type EndpointsPutManagerEscalationConfigInput struct {
@@ -1258,6 +1288,24 @@ type ModelsCampaign struct {
 	UpdatedAt *string `json:"updatedAt,omitempty"`
 }
 
+type ModelsCampaignCompletedFinding struct {
+	ClosedAt string `json:"closedAt"`
+	ClosedBy string `json:"closedBy"`
+	Disposition ModelsCampaignDisposition `json:"disposition"`
+	FindingID string `json:"findingId"`
+	FindingType string `json:"findingType"`
+	InCampaign bool `json:"inCampaign"`
+	LeftReason string `json:"leftReason"`
+	Reason string `json:"reason"`
+	Repository string `json:"repository"`
+	RepositoryID string `json:"repositoryId"`
+}
+
+type ModelsCampaignCompletedWorkCount struct {
+	Count int `json:"count"`
+	Key string `json:"key"`
+}
+
 type ModelsCampaignCounts struct {
 	Accepted int64 `json:"accepted"`
 	Backlog int64 `json:"backlog"`
@@ -1276,6 +1324,16 @@ type ModelsCampaignCounts struct {
 	Scope int64 `json:"scope"`
 	TimeToFix ModelsDurationStats `json:"timeToFix"`
 }
+
+type ModelsCampaignDisposition string
+
+const (
+	ModelsCampaignDispositionFixed ModelsCampaignDisposition = "fixed"
+	ModelsCampaignDispositionFixedByUser ModelsCampaignDisposition = "fixed_by_user"
+	ModelsCampaignDispositionAccepted ModelsCampaignDisposition = "accepted"
+	ModelsCampaignDispositionDuplicate ModelsCampaignDisposition = "duplicate"
+	ModelsCampaignDispositionNoLongerDetected ModelsCampaignDisposition = "no_longer_detected"
+)
 
 type ModelsCampaignGrounding struct {
 	EvaluatedAt *string `json:"evaluatedAt,omitempty"`

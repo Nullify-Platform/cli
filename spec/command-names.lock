@@ -477,6 +477,7 @@ GET /manager/campaigns/metrics/refresh	manager	list-refresh
 GET /manager/campaigns/previews	manager	list-previews
 GET /manager/campaigns/summaries	manager	list-summaries
 GET /manager/campaigns/{}	manager	get-campaigns
+GET /manager/campaigns/{}/completed-work	manager	get-completed-work
 GET /manager/campaigns/{}/events	manager	get-campaigns-events
 GET /manager/campaigns/{}/findings	manager	get-findings
 GET /manager/campaigns/{}/preview	manager	get-preview
@@ -532,6 +533,8 @@ GET /orchestrator/repositories/{}/scans/{}	orchestrator	get-scans
 GET /orchestrator/runs/{}/{}/control/capabilities	orchestrator	get-capabilities
 GET /pkgfirewall/ci-tokens	pkgfirewall	list-ci-tokens
 GET /pkgfirewall/coverage	pkgfirewall	list-coverage
+GET /pkgfirewall/coverage/history	pkgfirewall	list-history
+GET /pkgfirewall/coverage/integrations	pkgfirewall	list-integrations
 GET /pkgfirewall/devices	pkgfirewall	list-devices
 GET /pkgfirewall/devices/{}	pkgfirewall	get-devices
 GET /pkgfirewall/downloads	pkgfirewall	list-downloads
@@ -709,6 +712,7 @@ POST /admin/integrations/cloud/k8s/clusters	admin	create-clusters
 POST /admin/integrations/cloud/k8s/collector/upload	admin	create-upload
 POST /admin/integrations/cloud/k8s/settings	admin	create-settings
 POST /admin/integrations/cloud/k8s/whitelist	admin	create-whitelist
+POST /admin/integrations/connections/{}/observability/search	admin	create-search-by-id
 POST /admin/integrations/connections/{}/test	admin	create-integrations-connections-test-by-id
 POST /admin/integrations/github-packages/discover	admin	create-discover
 POST /admin/integrations/github/app-manifest	admin	create-app-manifest
@@ -717,6 +721,7 @@ POST /admin/integrations/gitlab/connect/confirm	admin	create-confirm
 POST /admin/integrations/jenkins/token	admin	create-integrations-jenkins-token
 POST /admin/integrations/jira	admin	create-jira
 POST /admin/integrations/linear/ticket-config	admin	create-integrations-linear-ticket-config
+POST /admin/integrations/observability/evidence	admin	create-evidence
 POST /admin/integrations/slack/key	admin	create-key
 POST /admin/integrations/{}/{}/connect	admin	create-connect-by-id
 POST /admin/integrations/{}/{}/connections	admin	create-connections-by-id
@@ -906,6 +911,7 @@ POST /manager/action-items/{}/reopen	manager	create-reopen-by-id
 POST /manager/action-items/{}/snooze	manager	create-snooze-by-id
 POST /manager/campaigns	manager	create-campaigns
 POST /manager/campaigns/default/generate	manager	create-generate
+POST /manager/chat/sessions	manager	create-sessions
 POST /manager/config	manager	create-config
 POST /manager/credits	manager	create-credits
 POST /manager/daily-summary/trigger	manager	create-daily-summary-trigger
@@ -942,6 +948,7 @@ POST /pkgfirewall/ci-tokens	pkgfirewall	create-ci-tokens
 POST /pkgfirewall/ci-tokens/{}/rotate	pkgfirewall	create-ci-tokens-rotate-by-id
 POST /pkgfirewall/coverage/inventory-import	pkgfirewall	create-inventory-import
 POST /pkgfirewall/devices/bulk-approve	pkgfirewall	create-bulk-approve
+POST /pkgfirewall/devices/checks	pkgfirewall	create-checks
 POST /pkgfirewall/devices/self-enroll	pkgfirewall	create-self-enroll
 POST /pkgfirewall/devices/{}/approve	pkgfirewall	create-devices-approve-by-id
 POST /pkgfirewall/devices/{}/revoke	pkgfirewall	create-revoke-by-id

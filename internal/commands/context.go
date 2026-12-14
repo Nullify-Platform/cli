@@ -10974,6 +10974,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
+				if v, _ := cmd.Flags().GetString("prefer-url"); v != "" {
+					b := v == "true"
+					in.PreferURL = &b
+				}
 				out, err := client.ListContextSbomsRepositoryRepositoryIdLatest(cmd.Context(), in)
 				if err != nil {
 					return err
@@ -10988,6 +10992,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/sboms/repository/{repositoryId}/latest")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("prefer-url", "", "Return a presigned URL for the newest SBOM of each project instead of the documents inline")
 		serviceCmd.AddCommand(cmd)
 	}
 

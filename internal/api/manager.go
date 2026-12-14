@@ -1484,6 +1484,44 @@ func (c *Client) PatchManagerCampaignsCampaignId(ctx context.Context, in PatchMa
 	return &out, nil
 }
 
+// ListManagerCampaignsCampaignIdCompletedWorkInput is the input for ListManagerCampaignsCampaignIdCompletedWork — Get the Work a Campaign Completed.
+type ListManagerCampaignsCampaignIdCompletedWorkInput struct {
+	CampaignID string `path:"campaignId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerCampaignsCampaignIdCompletedWork - Get the Work a Campaign Completed
+// GET /manager/campaigns/{campaignId}/completed-work
+func (c *Client) ListManagerCampaignsCampaignIdCompletedWork(ctx context.Context, in ListManagerCampaignsCampaignIdCompletedWorkInput) (*models.EndpointsGetCampaignCompletedWorkOutput, error) {
+	path := "/manager/campaigns/{campaignId}/completed-work"
+	path = strings.Replace(path, "{campaignId}", url.PathEscape(in.CampaignID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetCampaignCompletedWorkOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerCampaignsCampaignIdEventsInput is the input for ListManagerCampaignsCampaignIdEvents — Get Campaign Events.
 type ListManagerCampaignsCampaignIdEventsInput struct {
 	CampaignID string `path:"campaignId" json:"-"`
@@ -1778,6 +1816,42 @@ func (c *Client) ListManagerChatSessions(ctx context.Context, in ListManagerChat
 		return nil, err
 	}
 	var out models.EndpointsListChatSessionsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerChatSessionsInput is the input for CreateManagerChatSessions — Start a new Operator General chat.
+type CreateManagerChatSessionsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateManagerChatSessions - Start a new Operator General chat
+// POST /manager/chat/sessions
+func (c *Client) CreateManagerChatSessions(ctx context.Context, in CreateManagerChatSessionsInput) (*models.EndpointsPostChatSessionOutput, error) {
+	path := "/manager/chat/sessions"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostChatSessionOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

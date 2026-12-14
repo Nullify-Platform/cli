@@ -505,6 +505,7 @@ func (c *Client) CreateOrchestratorCodereviewsIdOverride(ctx context.Context, in
 // CreateOrchestratorFindingsRetriageInput is the input for CreateOrchestratorFindingsRetriage — Retriage Findings.
 type CreateOrchestratorFindingsRetriageInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AnswerID *string `json:"answerId,omitempty"`
 	ContinueOnError *bool `json:"continueOnError,omitempty"`
 	DebounceBypass *bool `json:"debounceBypass,omitempty"`
 	Filters *models.ModelsRetriageFilters `json:"filters,omitempty"`
@@ -536,6 +537,7 @@ func (c *Client) CreateOrchestratorFindingsRetriage(ctx context.Context, in Crea
 	}
 
 	bodyBytes, err := json.Marshal(struct {
+		AnswerID *string `json:"answerId,omitempty"`
 		ContinueOnError *bool `json:"continueOnError,omitempty"`
 		DebounceBypass *bool `json:"debounceBypass,omitempty"`
 		Filters *models.ModelsRetriageFilters `json:"filters,omitempty"`
@@ -545,6 +547,7 @@ func (c *Client) CreateOrchestratorFindingsRetriage(ctx context.Context, in Crea
 		RetryOfActivityID *string `json:"retryOfActivityId,omitempty"`
 		TriggerSource *models.ModelsRetriageTriggerSource `json:"triggerSource,omitempty"`
 	}{
+		AnswerID: in.AnswerID,
 		ContinueOnError: in.ContinueOnError,
 		DebounceBypass: in.DebounceBypass,
 		Filters: in.Filters,
