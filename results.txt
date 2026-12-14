@@ -1,0 +1,10 @@
+scan start sast 4 []
+scan start --output sarif 4 []
+scan start -o typo 4 []
+scan start 0 ['/api/admin/installations', '/api/context/cloud-scan/start']
+campaigns list 0 ['/api/admin/installations', '/api/manager/campaigns', '/api/manager/campaigns']
+campaigns list --page 2 0 ['/api/admin/installations', '/api/manager/campaigns']
+campaigns list --all 0 ['/api/admin/installations', '/api/manager/campaigns', '/api/manager/campaigns']
+actions list 0 ['/api/admin/installations', '/api/manager/action-items']
+actions get A-102 0 ['/api/admin/installations', '/api/manager/action-items/A-102']
+PASS terminal and CLI fixture
