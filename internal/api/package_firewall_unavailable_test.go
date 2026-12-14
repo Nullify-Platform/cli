@@ -25,7 +25,7 @@ func TestPackageFirewallRoutesUnavailable(t *testing.T) {
 			routes = append(routes, fields[2])
 		}
 	}
-	require.Len(t, routes, 39)
+	require.Len(t, routes, 42)
 
 	for _, tt := range routes {
 		t.Run(tt, func(t *testing.T) {
