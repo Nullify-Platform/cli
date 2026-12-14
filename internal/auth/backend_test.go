@@ -57,3 +57,28 @@ func TestBackendInvalidSelectionDoesNotPersist(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "broken config", string(data))
 }
+
+func TestConcurrentBackendSelectionAndLoginPreserveBothChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	adapter := []string{"/fixture/adapter", "--fixture"}
+	require.NoError(t, SaveConfig(&Config{Host: "fixture.nullify.ai", Adapter: adapter}))
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-start
+		results <- saveLogin("other.nullify.ai", func(Credentials, Hosts) {})
+	}()
+	go func() {
+		<-start
+		results <- SelectBackend("adapter")
+	}()
+	close(start)
+	first, second := <-results, <-results
+	require.NoError(t, first)
+	require.NoError(t, second)
+
+	cfg, err := BackendConfig()
+	require.NoError(t, err)
+	require.Equal(t, &Config{Host: "other.nullify.ai", Backend: "adapter", Adapter: adapter}, cfg)
+}

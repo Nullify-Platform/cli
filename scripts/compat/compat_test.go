@@ -29,6 +29,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		os.Exit(fakeMCPWriteCLI())
 	}
+	if os.Getenv("COMPAT_RUN_HARNESS") == "1" {
+		main()
+		os.Exit(0)
+	}
 	switch os.Getenv("COMPAT_FAKE_CLI") {
 	case "1":
 		os.Exit(fakeCLI())

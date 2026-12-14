@@ -75,6 +75,7 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 	case ToolSetAdmin:
 		registerAdminTools(s, c, d)
 		registerContextTools(s, c)
+		registerRepositoryInsights(s, c, d)
 		registerManagerTools(s, c)
 		registerCompositeTools(s, c, d)
 
@@ -104,6 +105,7 @@ func registerDefaultTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerUnifiedTools(s, c, d)
 	registerCompositeTools(s, c, d)
 	registerContextTools(s, c)
+	registerRepositoryInsights(s, c, d)
 	registerScanTools(s, c)
 	registerThreatTools(s, c)
 }

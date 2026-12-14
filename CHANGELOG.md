@@ -8,6 +8,8 @@
 
 ### Added
 
+- `make compat COMPAT_FLAGS="--spec <bundle>"` reports whether every API command method and path exists in the supplied bundle, including read-only commands and commands that need arguments. Routes from supplemental specifications must also exist in that bundle.
+
 - `make compat` with `--spec` checks destructive MCP tools against a local capture server with synthetic credentials, including each supported finding type. The report names missing fixtures and request shapes absent from the bundle.
 
 ### Changed
