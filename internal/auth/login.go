@@ -292,26 +292,20 @@ func checkAuthURL(raw, authHost string) error {
 // returned are the server's default org, kept only for older CLI versions
 // reading this file; this version never takes them as the user's choice.
 func saveTenantLogin(host string, tokenResp *cliTokenResponse) error {
-	err := SaveHostCredentials(host, HostCredentials{
-		AccessToken:     tokenResp.AccessToken,
-		RefreshToken:    tokenResp.RefreshToken,
-		ExpiresAt:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
-		QueryParameters: tokenResp.QueryParameters,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-
-	err = UpdateHostConfig(host, func(hc HostConfig) HostConfig {
+	err := saveLogin(host, func(creds Credentials, hosts Hosts) {
+		key := CredentialKey(host)
+		creds[key] = HostCredentials{
+			AccessToken:     tokenResp.AccessToken,
+			RefreshToken:    tokenResp.RefreshToken,
+			ExpiresAt:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
+			QueryParameters: tokenResp.QueryParameters,
+		}
+		hc := hosts[key]
 		hc.AuthHost = apiHost(host)
-		return hc
+		hosts[key] = hc
 	})
 	if err != nil {
-		return fmt.Errorf("failed to save host config: %w", err)
-	}
-
-	if err := SaveConfig(&Config{Host: host}); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
+		return fmt.Errorf("failed to save login: %w", err)
 	}
 
 	fmt.Println("\nAuthenticated successfully!")
@@ -356,38 +350,22 @@ func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenRes
 		tenants[o.DataHost()] = true
 	}
 
-	err = updateCredentials(func(creds Credentials) Credentials {
-		next := maps.Clone(creds)
+	err = saveLogin(router.Key, func(creds Credentials, hosts Hosts) {
 		for t := range tenants {
 			if t != router.Key {
-				delete(next, t)
+				delete(creds, t)
 			}
-		}
-		next[router.Key] = hostCreds
-		return next
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-
-	err = updateHosts(func(hosts Hosts) Hosts {
-		next := maps.Clone(hosts)
-		for t := range tenants {
-			hc := next[t]
+			hc := hosts[t]
 			hc.AuthHost = router.AuthHost
-			next[t] = hc
+			hosts[t] = hc
 		}
-		hc := next[org.DataHost()]
+		creds[router.Key] = hostCreds
+		hc := hosts[org.DataHost()]
 		hc.Org = pickOf(org)
-		next[org.DataHost()] = hc
-		return next
+		hosts[org.DataHost()] = hc
 	})
 	if err != nil {
-		return fmt.Errorf("failed to save host config: %w", err)
-	}
-
-	if err := SaveConfig(&Config{Host: router.Key}); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
+		return fmt.Errorf("failed to save login: %w", err)
 	}
 
 	fmt.Printf("Using %s on %s\n", org, org.DataHost())
@@ -432,28 +410,7 @@ func withSelection(hostCreds HostCredentials, org Org) HostCredentials {
 // default host: a router login's selection follows only when it is already
 // on that data host.
 func RememberOrg(org Org) error {
-	dataHost := org.DataHost()
-	err := UpdateHostConfig(dataHost, func(hc HostConfig) HostConfig {
-		hc.Org = pickOf(org)
-		return hc
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save the organization: %w", err)
-	}
-	authHost, err := AuthHostFor(dataHost)
-	if err != nil {
-		return err
-	}
-	router, onRouter := RouterFor(authHost)
-	if !onRouter {
-		return nil
-	}
-	return updateHostCredentials(router.Key, func(hostCreds HostCredentials) HostCredentials {
-		if hostCreds.DataHost != dataHost {
-			return hostCreds
-		}
-		return withSelection(hostCreds, org)
-	})
+	return saveOrg(org, false)
 }
 
 // SelectOrg makes org the default for its data host and, for a router login,
@@ -466,33 +423,44 @@ func SelectOrg(org Org) error {
 	if dataHost == "" {
 		return fmt.Errorf("%s is not served by a Nullify host yet", org.Name)
 	}
-	authHost, err := AuthHostFor(dataHost)
-	if err != nil {
-		return err
-	}
+	return saveOrg(org, true)
+}
 
-	err = UpdateHostConfig(dataHost, func(hc HostConfig) HostConfig {
+func saveOrg(org Org, switchHost bool) error {
+	return withStoreLock(func() error {
+		hosts, err := LoadHosts()
+		if err != nil {
+			return err
+		}
+		dataHost := org.DataHost()
+		key := CredentialKey(dataHost)
+		hc := hosts[key]
 		hc.Org = pickOf(org)
-		return hc
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save the organization: %w", err)
-	}
+		hosts[key] = hc
 
-	router, onRouter := RouterFor(authHost)
-	if !onRouter {
-		return nil
-	}
-	err = updateHostCredentials(router.Key, func(hostCreds HostCredentials) HostCredentials {
-		return withSelection(hostCreds, org)
+		authHost := hc.AuthHost
+		if authHost == "" {
+			authHost = dataHost
+		}
+		router, onRouter := RouterFor(authHost)
+		if !onRouter {
+			return saveHosts(hosts)
+		}
+
+		creds, err := credentialsForUpdate()
+		if err != nil {
+			return err
+		}
+		if !switchHost && creds[router.Key].DataHost != dataHost {
+			return saveHosts(hosts)
+		}
+		creds[router.Key] = withSelection(creds[router.Key], org)
+		files := []authFile{{hostsPath, hosts}, {credentialsPath, creds}}
+		if switchHost {
+			files = append(files, authFile{configPath, &Config{Host: router.Key}})
+		}
+		return saveAuthFiles(files...)
 	})
-	if err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-	if err := SaveConfig(&Config{Host: router.Key}); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
-	}
-	return nil
 }
 
 // SwitchInstallation selects the named org among the router login's and makes the router the default host.

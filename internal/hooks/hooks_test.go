@@ -5,6 +5,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -406,4 +407,21 @@ func TestApproveRefusesUnsafeCommands(t *testing.T) {
 			require.Len(t, r.Pending(), tt.wantPending)
 		})
 	}
+}
+
+func TestConcurrentApprovals(t *testing.T) {
+	home := t.TempDir()
+	const n = 12
+	results := make(chan error, n)
+	for i := range n {
+		go func() {
+			results <- saveApproval(home, home, Hook{Command: fmt.Sprintf("echo %d", i)})
+		}()
+	}
+	for range n {
+		require.NoError(t, <-results)
+	}
+	got, err := readApprovals(home)
+	require.NoError(t, err)
+	require.Len(t, got.keys, n)
 }

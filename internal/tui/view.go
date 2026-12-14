@@ -625,7 +625,11 @@ func (m model) helpLines() []string {
 func (m model) pickerView() string {
 	width := min(max(m.width, 40), 110)
 	body := []string{m.theme.Bold.Render("Continue an earlier chat"), ""}
-	for i, s := range m.picker.sessions {
+	p := m.picker
+	count := max(1, m.height-7)
+	start := max(0, p.selected-count+1)
+	for i := start; i < min(len(p.sessions), start+count); i++ {
+		s := p.sessions[i]
 		title := chat.SafeLine(s.Title)
 		if title == "" {
 			title = "(untitled)"
@@ -642,7 +646,20 @@ func (m model) pickerView() string {
 		}
 		body = append(body, line)
 	}
-	body = append(body, "", m.theme.Muted.Render("Enter to open · esc to close"))
+	help := "Enter to open · esc to close"
+	if len(p.tokens) > 1 {
+		help = "← newer · " + help
+	}
+	if p.nextToken != "" {
+		help = "→ older · " + help
+	}
+	if p.notice != "" {
+		help = p.notice
+	}
+	if m.loadingSessions {
+		help = "Loading chats…"
+	}
+	body = append(body, "", m.theme.Muted.Render(help))
 	return box(body, width, m.theme)
 }
 

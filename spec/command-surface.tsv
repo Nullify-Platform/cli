@@ -1192,6 +1192,7 @@ nullify scan				active
 nullify scan runs			limit,repository-id,type	active
 nullify scan start				active
 nullify scan status	<scanId>			active
+nullify search	<query>			active
 nullify secrets				active
 nullify secrets scan-file	[path]		hook,path,repository,stdin	active
 nullify secrets scan-staged				active

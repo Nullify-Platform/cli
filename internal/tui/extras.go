@@ -253,6 +253,9 @@ func (m model) markdown() string {
 	var b strings.Builder
 	b.WriteString("# Nullify chat\n\n")
 	fmt.Fprintf(&b, "Organisation: %s · Chat: %s · Saved: %s\n", chat.SafeLine(m.opts.Org), m.chatID, m.now().Format(time.RFC3339))
+	if m.exportTrimmed {
+		b.WriteString("\n> Some messages exceeded the local export limits. Use /history for saved messages.\n")
+	}
 	for _, item := range m.exported {
 		switch it := item.(type) {
 		case transcript.UserItem:

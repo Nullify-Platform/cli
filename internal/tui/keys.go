@@ -232,6 +232,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.search = nil
 		return m, nil
 	case m.overlay != overlayNone || len(m.completions) > 0:
+		m.picker = nil
 		m.overlay, m.completions = overlayNone, nil
 		return m, nil
 	case m.state.Turn != nil:
@@ -457,9 +458,9 @@ func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
 		return m, nil
 	}
 	m.reopening = true
-	reopen, api, old := m.opts.Reopen, m.opts.API, m.session
+	reopen, api, old, parent := m.opts.Reopen, m.opts.API, m.session, m.ctx
 	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 
 		session, err := reopen(ctx, chatID)
@@ -473,6 +474,6 @@ func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
 		if withHistory {
 			history, err = api.History(ctx, chatID, 20)
 		}
-		return reopenedMsg{session: session, history: history, err: err, clear: clear}
+		return reopenedMsg{session: session, history: history, err: err, clear: clear, resumed: withHistory, release: context.AfterFunc(parent, session.Close)}
 	}
 }

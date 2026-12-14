@@ -175,19 +175,28 @@ type HistoryMessage struct {
 
 // History returns the last messages of a chat, oldest first.
 func (r *REST) History(ctx context.Context, chatID string, pageSize int) ([]HistoryMessage, error) {
+	messages, _, err := r.HistoryPage(ctx, chatID, 1, pageSize)
+	return messages, err
+}
+
+// HistoryPage returns one chronological window and reports if there are older messages.
+func (r *REST) HistoryPage(ctx context.Context, chatID string, page, pageSize int) ([]HistoryMessage, bool, error) {
 	if err := CheckChatID(chatID); err != nil {
-		return nil, fmt.Errorf("read chat history: %w", err)
+		return nil, false, fmt.Errorf("read chat history: %w", err)
 	}
 	query := url.Values{"pageSize": {strconv.Itoa(pageSize)}}
-
+	if page > 1 {
+		query.Set("page", strconv.Itoa(page))
+	}
 	var out struct {
 		Messages []HistoryMessage `json:"messages"`
+		HasMore  bool             `json:"hasMore"`
 	}
 	path := fmt.Sprintf("/manager/chat/sessions/%s/history", url.PathEscape(chatID))
 	if err := r.do(ctx, http.MethodGet, r.url(path, query), nil, &out); err != nil {
-		return nil, fmt.Errorf("read chat history: %w", err)
+		return nil, false, fmt.Errorf("read chat history: %w", err)
 	}
-	return out.Messages, nil
+	return out.Messages, out.HasMore, nil
 }
 
 // ChatAction is one server action of a chat.
