@@ -162,9 +162,14 @@ type Options struct {
 	Output io.Writer
 }
 
-// AgentSession is a ChatSession whose agent runs its own tools and waits for each approval. The chat opens each
-// approval when it comes, not when the reply ends, and does not say that the chat is "chat only" when local tools
-// are off.
+// AgentSession is a ChatSession whose agent runs its own tools and waits for each approval. For such a session the
+// chat:
+//   - opens each approval when it comes, not when the reply ends;
+//   - lets a reply run longer than TurnLimit;
+//   - does not stop the running reply when the user exits, because the agent keeps working without the chat;
+//   - sends no project instructions, because the agent reads them itself;
+//   - refuses /btw, because a side question would start another agent;
+//   - does not say that the chat is "chat only" when local tools are off.
 type AgentSession interface {
 	ChatSession
 	RunsOwnTools()

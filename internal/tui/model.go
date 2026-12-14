@@ -783,7 +783,7 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 		m.userCommand = ""
 	}
 	var notices []tea.Cmd
-	if m.localOn && !m.memorySent {
+	if m.localOn && !m.memorySent && !isAgent(m.session) {
 		m.memorySent = true
 		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
 		if err != nil {
@@ -1099,7 +1099,7 @@ func (m model) shutdown() {
 	if m.session == nil {
 		return
 	}
-	if m.state.Turn != nil {
+	if m.state.Turn != nil && !isAgent(m.session) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = m.session.CancelTurn(ctx, m.state.Turn.RequestID)
 		cancel()

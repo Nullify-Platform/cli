@@ -494,6 +494,9 @@ func runBtw(m model, question string) (model, tea.Cmd) {
 	if !m.opts.NewChats || m.opts.Reopen == nil || m.opts.API == nil {
 		return m, m.println("Side questions are not supported by this Nullify server, because it cannot start a new chat.")
 	}
+	if isAgent(m.session) {
+		return m, m.println("Side questions are not supported in an agent chat. Ask the agent in this chat, or type /model to choose a Nullify model.")
+	}
 	api, reopen := m.opts.API, m.opts.Reopen
 	m.setHint("Asking your side question…")
 	return m, m.rt.track(func() tea.Msg {

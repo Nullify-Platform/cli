@@ -674,6 +674,12 @@ func TestInformationCommands(t *testing.T) {
 			return o
 		}, input: "/usage", want: "Usage is not available: forbidden"},
 		{name: "/btw needs new chats", opts: chatOnly, input: "/btw what is SSRF?", want: "Side questions are not supported by this Nullify server"},
+		{name: "/btw is not for an agent", opts: func(t *testing.T) Options {
+			o := chatOnly(t)
+			o.Session, o.NewChats, o.API = agentStub{newStubSession("c1")}, true, &stubAPI{newChat: "c2"}
+			o.Reopen = func(context.Context, string) (ChatSession, error) { return nil, errors.New("no reopen") }
+			return o
+		}, input: "/btw what is SSRF?", want: "Side questions are not supported in an agent chat."},
 		{name: "/ide without a bridge", opts: chatOnly, input: "/ide", want: "No editor bridge."},
 		{name: "/ide with a bridge", opts: func(t *testing.T) Options {
 			o := chatOnly(t)
