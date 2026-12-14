@@ -48,7 +48,11 @@ type localReviewer struct {
 }
 
 func (r localReviewer) Prepare(ctx context.Context, dir, base string) (ReviewTurn, error) {
-	scope, err := review.Resolve(ctx, dir, review.ScopeOptions{Base: base}, ci.NewLocal())
+	options, err := reviewOptions(base)
+	if err != nil {
+		return ReviewTurn{}, err
+	}
+	scope, err := review.Resolve(ctx, dir, options, ci.NewLocal())
 	if err != nil {
 		return ReviewTurn{}, err
 	}
@@ -57,6 +61,30 @@ func (r localReviewer) Prepare(ctx context.Context, dir, base string) (ReviewTur
 		return ReviewTurn{}, err
 	}
 	return ReviewTurn{Text: message.Text, Tools: collectorTools{review.NewCollector(scope, message)}}, nil
+}
+
+func reviewOptions(line string) (review.ScopeOptions, error) {
+	var opts review.ScopeOptions
+	fields := strings.Fields(line)
+	for len(fields) > 0 {
+		value := fields[0]
+		fields = fields[1:]
+		switch {
+		case value == "--staged" && opts.Base == "" && !opts.Staged:
+			opts.Staged = true
+		case value == "--base" && len(fields) > 0 && !strings.HasPrefix(fields[0], "-") && opts.Base == "" && !opts.Staged:
+			opts.Base = fields[0]
+			fields = fields[1:]
+		case value == "--" && len(fields) > 0:
+			opts.Paths = fields
+			return opts, nil
+		case !strings.HasPrefix(value, "-") && !opts.Staged && opts.Base == "":
+			opts.Base = value
+		default:
+			return opts, errors.New("use /review [--staged | --base ref] [-- paths...]")
+		}
+	}
+	return opts, nil
 }
 
 // collectorTools adds the text report to a review.Collector.

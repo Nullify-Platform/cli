@@ -29,7 +29,7 @@ func (m model) View() tea.View {
 
 	v := tea.NewView(m.screen())
 	v.AltScreen = true
-	if len(m.scrollback.lines) > 0 && m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil {
+	if m.canPoint() && !m.nativeSelection {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
 	v.WindowTitle = "Nullify"
@@ -229,7 +229,7 @@ func (m model) liveView(withStream bool) string {
 	if t != nil {
 		for _, sub := range t.Subtasks {
 			lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(sub.Description, m.width-2, "…"))
-			if sub.Thought != "" {
+			if m.render.Verbose && sub.Thought != "" {
 				lines = append(lines, m.theme.Muted.Render("  ⎿ "+ansi.Truncate(sub.Thought, m.width-4, "…")))
 			}
 		}
@@ -261,7 +261,7 @@ func (m model) liveView(withStream bool) string {
 
 // streamTail returns the last lines of the reply text that fit on the screen.
 func (m model) streamTail(text string) []string {
-	wrapped := strings.Split(ansi.Wrap(chat.SafeText(text), max(m.width-2, 10), " "), "\n")
+	wrapped := strings.Split(ansi.Wrap(chat.SafeText(text), min(96, max(m.width-2, 10)), " "), "\n")
 	room := max(m.height-12, 3)
 	if len(wrapped) <= room {
 		return prefixLines(wrapped, "  ")
@@ -311,16 +311,15 @@ func (m model) belowInputView() string {
 	}
 
 	var lines []string
-	for i, c := range m.completions {
-		if i == maxCompletions {
-			break
-		}
+	start, end := m.choiceWindow()
+	for i := start; i < end; i++ {
+		c := m.completions[i]
 		line := "  " + c
 		if strings.HasPrefix(c, "/") {
 			line = fmt.Sprintf("  %-17s %s", c, m.theme.Muted.Render(m.commandDescription(c)))
 		}
-		if i == 0 {
-			line = m.theme.Accent.Render(line)
+		if i == m.choice {
+			line = m.theme.Accent.Render("❯ " + strings.TrimPrefix(line, "  "))
 		}
 		lines = append(lines, ansi.Truncate(line, m.width, "…"))
 	}
@@ -362,7 +361,11 @@ func (m model) footerView() string {
 	case m.mode() == permissions.ModePlan:
 		left = m.theme.Accent.Render("⏸ plan mode on") + m.theme.Muted.Render(" (shift+tab to cycle)")
 	}
-	if m.hint != "" && m.now().Before(m.hintUntil) {
+	if m.nativeSelection && m.canPoint() {
+		left = "Terminal selection · F2 to restore mouse controls"
+	} else if len(m.completions) > 0 && m.canPoint() {
+		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab fill · Esc close", m.choice+1, len(m.completions))
+	} else if m.hint != "" && m.now().Before(m.hintUntil) {
 		left = m.theme.Accent.Render(m.hint)
 	}
 	if n := len(m.serverQueue); n > 0 {
@@ -626,6 +629,9 @@ func (m model) pickerView() string {
 	width := min(max(m.width, 40), 110)
 	body := []string{m.theme.Bold.Render("Continue an earlier chat"), ""}
 	p := m.picker
+	if len(p.sessions) == 0 {
+		body = append(body, "No matching chats on this page.")
+	}
 	count := max(1, m.height-7)
 	start := max(0, p.selected-count+1)
 	for i := start; i < min(len(p.sessions), start+count); i++ {

@@ -63,6 +63,7 @@ type model struct {
 	ctx         context.Context
 	openErr     error
 	trustChoice int
+	generation  int
 	scrollback  transcriptBuffer
 	ideWatch    int // the number of the current editor selection watch
 	opts        Options
@@ -103,6 +104,9 @@ type model struct {
 	historyRequest  int
 	startingChat    bool
 	completions     []string
+	choice          int
+	pointer         pointerState
+	nativeSelection bool
 
 	calls       []chat.LocalToolCallFrame
 	running     *runningCall
@@ -200,6 +204,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	ta.Prompt = ""
 	ta.CharLimit = 0
 	ta.MaxHeight = 10
+	ta.MaxContentHeight = chat.MaxMessageBytes
 	ta.DynamicHeight = true
 	ta.MinHeight = 1
 	styles := textarea.DefaultStyles(true)
@@ -324,6 +329,7 @@ type (
 		sessions  []chat.SessionSummary
 		here      map[string]bool
 		err       error
+		query     string
 	}
 	approvalsMsg struct {
 		chatID  string
@@ -363,24 +369,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateOpening(msg)
 	}
 	switch msg := msg.(type) {
-	case tea.MouseWheelMsg:
-		if m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil {
-			switch msg.Button {
-			case tea.MouseWheelUp:
-				return m.scroll(3), nil
-			case tea.MouseWheelDown:
-				return m.scroll(-3), nil
-			}
-		}
-		return m, nil
+	case initConfirmedMsg:
+		return runInit(m, msg.args)
+	case tea.MouseMsg:
+		return m.mouse(msg), nil
 	case outputMsg:
-		if msg.chatID == m.chatID {
-			m.scrollback.append(msg.text, m.width)
+		if msg.chatID == m.chatID && msg.generation == m.generation {
+			m.scrollback.append(msg, m.render, m.width)
 		}
 		return m, nil
 	case tea.WindowSizeMsg:
 		if m.width != msg.Width {
-			m.scrollback.resize(msg.Width)
+			m.scrollback.resize(m.render, msg.Width)
 		}
 		m.width, m.height = msg.Width, msg.Height
 		if m.localPanel != nil {
@@ -389,7 +389,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.serverPanel != nil {
 			m.serverPanel.top = 0
 		}
-		m.input.SetWidth(max(msg.Width-4, 10))
+		m.resizeInput()
 		if !m.welcomed && m.trust == nil {
 			return m.start()
 		}
@@ -397,6 +397,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
+		m.pointer = pointerState{}
+		m.hint = ""
+		if m.overlay == overlayPicker || m.overlay == overlayHelp {
+			return m, nil
+		}
 		m.lastKey = m.now()
 		switch {
 		case m.trust != nil || m.localPanel != nil || m.serverPanel != nil || m.info != nil:
@@ -410,7 +415,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.edit.typing = false
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
-		return m, cmd
+		m.historyPos = len(m.history)
+		return m, tea.Batch(cmd, m.refreshCompletions())
 	case sessionEventMsg:
 		if msg.session != m.session {
 			return m, nil
@@ -633,7 +639,8 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 	switch e := effect.(type) {
 	case transcript.Print:
 		m.keep(e.Item)
-		return m, m.println(m.render.Render(e.Item, m.width))
+		msg := outputMsg{chatID: m.chatID, generation: m.generation, item: e.Item, text: m.render.Render(e.Item, m.width)}
+		return m, func() tea.Msg { return msg }
 	case transcript.RunLocal:
 		m.calls = append(m.calls, e.Call)
 		return m.startNextCall()
@@ -693,7 +700,7 @@ func (m model) println(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	msg := outputMsg{chatID: m.chatID, text: text}
+	msg := outputMsg{chatID: m.chatID, generation: m.generation, text: text}
 	return func() tea.Msg { return msg }
 }
 
@@ -799,6 +806,7 @@ func (m model) memoryRoot() string {
 // startTurn sends message as a new turn and shows display in the transcript. When local tools are on, the turn
 // declares them and extra.
 func (m model) startTurn(display string, message chat.Message, readOnly bool, extra []chat.LocalToolDeclaration) (model, tea.Cmd) {
+	message.ModelID = m.opts.ModelID
 	declared := []string{}
 	var runner ToolRunner
 	for _, d := range m.opts.Local.Declarations {

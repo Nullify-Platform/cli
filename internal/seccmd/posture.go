@@ -132,7 +132,11 @@ func (s *Service) Posture(ctx context.Context, line string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Text: p.Text()}, nil
+	result := Result{Text: p.Text()}
+	if repo != "" {
+		result.Posture = p.status(repo)
+	}
+	return result, nil
 }
 
 // StatusLine returns a short line about the repository of the working directory for the status line, such as
@@ -156,9 +160,13 @@ func (s *Service) StatusLine(ctx context.Context) (string, error) {
 		return "", err
 	}
 
+	return p.status(repo), nil
+}
+
+func (p Posture) status(repo string) string {
 	name := output.Cell(repo[strings.LastIndex(repo, "/")+1:], 40)
 	if !p.Monitored {
-		return name + ": not monitored", nil
+		return name + ": not monitored"
 	}
-	return fmt.Sprintf("%s: %d urgent, %d important open", name, p.Urgent, p.Important), nil
+	return fmt.Sprintf("%s: %d urgent, %d important open", name, p.Urgent, p.Important)
 }

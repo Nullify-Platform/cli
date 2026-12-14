@@ -44,6 +44,7 @@ const maxPromptBytes = 64 << 10
 
 // chatOptions are the flags of the interactive chat, on the root command and on 'nullify chat'.
 type chatOptions struct {
+	modelID        string
 	print          string
 	resume         string
 	continueChat   bool
@@ -92,6 +93,7 @@ func init() {
 
 // bindChatFlags registers the chat flags on fs.
 func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
+	fs.StringVar(&opts.modelID, "model", "auto", "Chat model ID from /model or auto for the server default")
 	fs.StringVarP(&opts.print, "print", "p", "", "Print one answer to this prompt and exit, for scripts ('-' reads the prompt from standard input)")
 	fs.StringVar(&opts.resume, "resume", "", "Continue the chat with this id")
 	fs.BoolVarP(&opts.continueChat, "continue", "c", false, "Continue the last chat in this folder")
@@ -104,7 +106,7 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		return runChatPrint(cmd, chatFlags)
 	}
 	interactive := rootOpensChat(chatTerminal(), os.Getenv("CI"))
-	if !interactive && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue") || cmd.Flags().Changed("permission-mode")) {
+	if !interactive && (cmd.Flags().Changed("model") || cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue") || cmd.Flags().Changed("permission-mode")) {
 		return usageError("the chat needs a terminal; use 'nullify -p \"<prompt>\"' with --resume, --continue or --permission-mode in scripts")
 	}
 	if !interactive && cmd.Flags().Changed("ide") {
@@ -518,6 +520,10 @@ func connectChat(ctx context.Context, prompt string, opts chatOptions, mode perm
 	if err != nil {
 		return tui.Options{}, err
 	}
+	id, err := setup.general.SelectModel(opts.modelID)
+	if err != nil {
+		return tui.Options{}, usageError("%w", err)
+	}
 	local := prepareLocalTools(ctx, setup.general, cwd, mode, true)
 	folder, recent := chatFolder(repo, cwd), recentChats()
 
@@ -563,6 +569,8 @@ func connectChat(ctx context.Context, prompt string, opts chatOptions, mode perm
 			TrustRoot:    local.trustRoot,
 			Trust:        wiring.trust,
 		},
+		Models:          setup.general.Models,
+		ModelID:         id,
 		NewChats:        setup.general.NewChats,
 		ReviewMode:      setup.general.ReviewMode,
 		Reviewer:        tui.NewReviewer(review.NewAPIContextSource(setup.rest.HTTPClient, setup.rest.BaseURL, setup.rest.Query), setup.general.ReviewMode),
@@ -629,6 +637,10 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
+	id, err := setup.general.SelectModel(opts.modelID)
+	if err != nil {
+		return usageError("%w", err)
+	}
 	local := prepareLocalTools(ctx, setup.general, cwd, mode, false)
 	repo := chat.ReadRepo(cwd)
 	folder, recent := chatFolder(repo, cwd), recentChats()
@@ -681,9 +693,11 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 			session.Close()
 			session = next
 		}
+		message := printMessage(setup.general, local, repo, cwd, prompt, memory)
+		message.ModelID = id
 		turn := chat.Turn{
 			ChatID:     o.id,
-			Message:    printMessage(setup.general, local, repo, cwd, prompt, memory),
+			Message:    message,
 			Progress:   progress,
 			Now:        time.Now,
 			CancelWait: chat.CancelWait,
@@ -969,7 +983,7 @@ func externalCommand(c seccmd.Command) tui.ExternalCommand {
 	return tui.ExternalCommand{Name: c.Name, Usage: c.Usage, Description: c.Description, Aliases: c.Aliases,
 		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
 			r, err := run(ctx, args)
-			out := tui.CommandResult{Text: r.Text}
+			out := tui.CommandResult{Text: r.Text, Posture: r.Posture}
 			if p := r.Proposal; p != nil {
 				out.Proposal = &tui.Proposal{Title: p.Title, Summary: p.Summary, Diff: p.Diff, Apply: p.Apply}
 			}

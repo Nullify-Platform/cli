@@ -50,8 +50,29 @@ func CheckChatID(id string) error {
 	return nil
 }
 
+// ModelOption is an available model for an interactive chat.
+type ModelOption struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Default bool   `json:"default"`
+}
+
+// SelectModel resolves the requested model against the server catalog.
+func (g General) SelectModel(id string) (string, error) {
+	if id == "" || id == "auto" {
+		return "", nil
+	}
+	for _, opt := range g.Models {
+		if opt.ID == id {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("model %q unavailable: choose auto or use /model to see available models", SafeLine(id))
+}
+
 // General is the user's general chat.
 type General struct {
+	Models []ModelOption
 	ChatID string
 	// LocalTools is set when the server runs local tools in this chat.
 	LocalTools bool
@@ -64,10 +85,11 @@ type General struct {
 // EnsureGeneral returns the user's general chat and creates it when it does not exist.
 func (r *REST) EnsureGeneral(ctx context.Context) (General, error) {
 	var out struct {
-		ChatID     string `json:"chatId"`
-		LocalTools bool   `json:"localTools"`
-		ReviewMode bool   `json:"reviewMode"`
-		NewChats   bool   `json:"newChats"`
+		Models     []ModelOption `json:"models"`
+		ChatID     string        `json:"chatId"`
+		LocalTools bool          `json:"localTools"`
+		ReviewMode bool          `json:"reviewMode"`
+		NewChats   bool          `json:"newChats"`
 	}
 	if err := r.do(ctx, http.MethodPut, r.url("/manager/chat/general", nil), nil, &out); err != nil {
 		return General{}, fmt.Errorf("open your Nullify chat: %w", err)
@@ -75,7 +97,7 @@ func (r *REST) EnsureGeneral(ctx context.Context) (General, error) {
 	if err := CheckChatID(out.ChatID); err != nil {
 		return General{}, fmt.Errorf("open your Nullify chat: %w: %w", ErrUnexpectedResponse, err)
 	}
-	return General{ChatID: out.ChatID, LocalTools: out.LocalTools, ReviewMode: out.ReviewMode, NewChats: out.NewChats}, nil
+	return General{Models: out.Models, ChatID: out.ChatID, LocalTools: out.LocalTools, ReviewMode: out.ReviewMode, NewChats: out.NewChats}, nil
 }
 
 // NewChat starts a new chat with POST /manager/chat/sessions and returns its id. Call it only when General.NewChats

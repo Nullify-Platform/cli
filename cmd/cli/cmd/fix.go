@@ -42,6 +42,7 @@ exits 0. Check a run with nullify findings fix-status.`,
 		findingID := args[0]
 		findingType, _ := cmd.Flags().GetString("type")
 		createPR, _ := cmd.Flags().GetBool("create-pr")
+		wait, _ := cmd.Flags().GetBool("wait-for-pr")
 		noWait, _ := cmd.Flags().GetBool("no-wait")
 		timeout, _ := cmd.Flags().GetDuration("timeout")
 
@@ -57,7 +58,7 @@ exits 0. Check a run with nullify findings fix-status.`,
 		if err != nil {
 			return fmt.Errorf("failed to create client: %w", err)
 		}
-		return runFix(cmd, apiClient, findingID, findingType, noWait, findings.FixOptions{WaitForPR: createPR, Timeout: timeout})
+		return runFix(cmd, apiClient, findingID, findingType, noWait, findings.FixOptions{WaitForPR: createPR || wait, Timeout: timeout})
 	},
 }
 
@@ -120,9 +121,10 @@ func init() {
 	autofixTypes := findings.NamesWith(func(t findings.Type) bool { return t.AutofixFix != nil })
 	fixCmd.Flags().String("type", "", "Finding type (sca, "+strings.Join(autofixTypes, ", ")+")")
 	_ = fixCmd.MarkFlagRequired("type")
+	fixCmd.Flags().Bool("wait-for-pr", false, "Wait for and report a pull request that this run opens")
 	fixCmd.Flags().Bool("create-pr", false, "Wait for and report a pull request that this run opens")
 	fixCmd.Flags().Bool("no-wait", false, "Start the run, print its state and exit 0")
 	fixCmd.Flags().Duration("timeout", findings.DefaultFixTimeout, "How long to wait for the run")
-	fixCmd.MarkFlagsMutuallyExclusive("no-wait", "create-pr")
+	fixCmd.MarkFlagsMutuallyExclusive("no-wait", "create-pr", "wait-for-pr")
 	fixCmd.MarkFlagsMutuallyExclusive("no-wait", "timeout")
 }

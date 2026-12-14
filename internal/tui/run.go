@@ -90,6 +90,8 @@ type Options struct {
 	NewChats bool
 	// ReviewMode is set when the server accepts review turns, see chat.ModeReview.
 	ReviewMode bool
+	Models     []chat.ModelOption
+	ModelID    string
 	// Reviewer prepares /review. Nil turns /review off.
 	Reviewer Reviewer
 	// LocalRepository is sent with every message. It is nil when the server does not run local tools or the folder

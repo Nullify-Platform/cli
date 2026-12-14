@@ -311,7 +311,7 @@ func (m *model) trackSubtasks(frame chat.Frame) {
 	switch f := frame.(type) {
 	case chat.SubtaskStartFrame:
 		if f.RequestID == requestID {
-			m.checklist = append(m.checklist, checkItem{taskID: f.TaskID, description: chat.SafeLine(f.Description)})
+			m.checklist = append(m.checklist, checkItem{taskID: f.TaskID, description: f.Label()})
 		}
 	case chat.SubtaskEndFrame:
 		for i := range m.checklist {

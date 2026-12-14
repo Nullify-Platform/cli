@@ -163,6 +163,7 @@ func runTheme(m model, args string) (model, tea.Cmd) {
 
 // statusLine is what the status line under the input shows.
 type statusLine struct {
+	generation int
 	// posture is the security posture of the repository, or the reason it is unavailable.
 	posture     string
 	postureDone bool
@@ -173,8 +174,9 @@ type statusLine struct {
 
 type (
 	postureMsg struct {
-		text string
-		err  error
+		generation int
+		text       string
+		err        error
 	}
 	customStatusMsg struct {
 		command string
@@ -218,7 +220,7 @@ func (m model) refreshStatus() tea.Cmd {
 		ctx, cancel := context.WithTimeout(m.ctx, postureTimeout)
 		defer cancel()
 		text, err := posture(ctx)
-		return postureMsg{text: text, err: err}
+		return postureMsg{text: text, err: err, generation: m.status.generation}
 	})
 }
 
@@ -266,6 +268,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 func (m model) postureLoaded(msg postureMsg) (tea.Model, tea.Cmd) {
+	if msg.generation != m.status.generation {
+		return m, nil
+	}
 	m.status.postureDone = true
 	m.status.posture = chat.SafeLine(msg.text)
 	if msg.err != nil {
@@ -302,6 +307,9 @@ func (m model) statusView() string {
 		line = m.status.custom
 	default:
 		parts := []string{m.opts.Org}
+		if len(m.opts.Models) > 0 {
+			parts = append(parts, m.modelLabel())
+		}
 		if repo := repoName(m.opts.Repo.Remote); repo != "" {
 			parts = append(parts, repo)
 		}

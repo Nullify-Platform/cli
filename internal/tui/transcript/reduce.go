@@ -412,7 +412,7 @@ func receive(s State, ev Received) (State, []Effect) {
 	case chat.ToolCallFrame:
 		t.Status = chat.SafeLine(f.Message)
 	case chat.SubtaskStartFrame:
-		t.Subtasks = append(t.Subtasks, Subtask{TaskID: f.TaskID, Description: chat.SafeLine(f.Description)})
+		t.Subtasks = append(t.Subtasks, Subtask{TaskID: f.TaskID, Description: f.Label()})
 	case chat.SubtaskThoughtFrame:
 		for i := range t.Subtasks {
 			if t.Subtasks[i].TaskID == f.TaskID {
@@ -439,7 +439,7 @@ func receive(s State, ev Received) (State, []Effect) {
 }
 
 func subtaskEnd(t *Turn, f chat.SubtaskEndFrame) []Effect {
-	description := f.TaskID
+	description := "Background task"
 	kept := t.Subtasks[:0:0]
 	for _, sub := range t.Subtasks {
 		if sub.TaskID == f.TaskID {
@@ -450,11 +450,14 @@ func subtaskEnd(t *Turn, f chat.SubtaskEndFrame) []Effect {
 	}
 	t.Subtasks = kept
 
-	summary := chat.SafeLine(f.Summary)
-	if f.DurationMs > 0 {
-		summary = fmt.Sprintf("%s (%s)", summary, (time.Duration(f.DurationMs) * time.Millisecond).Round(time.Second))
+	summary := ""
+	failed := f.Status == "Errored" || f.Status == "Failed"
+	if failed {
+		summary = "Failed"
+	} else if f.DurationMs > 0 {
+		summary = FormatElapsed(time.Duration(f.DurationMs) * time.Millisecond)
 	}
-	return []Effect{Print{Item: ToolItem{Name: description, Summary: summary}}}
+	return []Effect{Print{Item: ToolItem{Activity: true, Failed: failed, Name: description, Summary: summary}}}
 }
 
 func toolResult(t *Turn, f chat.ToolResultFrame) []Effect {

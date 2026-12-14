@@ -343,7 +343,7 @@ func TestMultiLineInputIsNotACommand(t *testing.T) {
 		{name: "a command with more lines is refused and kept for editing", input: "/clear\nline two",
 			wantHint: "A command must be on one line. Type it on its own to run it.", wantInput: "/clear\nline two"},
 		{name: "a path with more lines is a message", input: "/etc/hosts\nwhat is in it?", wantTurn: true},
-		{name: "an unknown command shows on one line", input: "/nope", wantHint: "Unknown command /nope. Type /help for the list."},
+		{name: "an unknown command shows on one line", input: "/nope", wantInput: "/nope", wantHint: "Unknown command /nope. Type /help for the list."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -696,6 +696,7 @@ func TestInitWritesNullifyMd(t *testing.T) {
 			m := newModel(context.Background(), opts, &backgroundWork{})
 			m.width = 0
 
+			m.localOn = true
 			_, cmd := runInit(m, tt.args)
 
 			require.Contains(t, fmt.Sprint(cmd()), tt.want)

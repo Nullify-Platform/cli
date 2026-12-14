@@ -11,31 +11,18 @@ import (
 )
 
 type outputMsg struct {
-	chatID string
-	text   string
+	chatID     string
+	generation int
+	text       string
+	size       int
+	item       transcript.Item
 }
 
 type transcriptBuffer struct {
-	raw                 []string
+	rawBytes, lineBytes int
+	entries             []outputMsg
 	lines               []string
 	offset              int
-	rawBytes, lineBytes int
-}
-
-func (b *transcriptBuffer) append(text string, width int) {
-	if text == "" {
-		return
-	}
-	if len(text) > maxScrollBytes {
-		text = "[Output exceeds the scrollback limit. Use /history to read saved messages.]"
-	}
-	wrapped := wrapLines(text, width)
-	if b.offset > 0 {
-		b.offset += strings.Count(wrapped, "\n") + 1
-	}
-	b.raw, b.rawBytes = appendRows(b.raw, b.rawBytes, text)
-	b.lines, b.lineBytes = appendRows(b.lines, b.lineBytes, wrapped)
-	b.offset = min(b.offset, max(0, len(b.lines)-1))
 }
 
 const maxScrollBytes = 4 << 20
@@ -53,13 +40,43 @@ func appendRows(rows []string, size int, text string) ([]string, int) {
 	return rows, size
 }
 
-func (b *transcriptBuffer) resize(width int) {
-	if len(b.raw) == 0 {
+func (b *transcriptBuffer) append(msg outputMsg, renderer *transcript.Renderer, width int) {
+	if msg.item != nil && msg.text == "" {
+		msg.text = renderer.Render(msg.item, width)
+	}
+	if msg.text == "" {
 		return
 	}
-	raw, offset := strings.Join(b.raw, "\n"), b.offset
+	msg.size = max(len(msg.text), exportSize(msg.item))
+	if msg.size > maxScrollBytes {
+		msg.item = nil
+		msg.text = "[Output exceeds the scrollback limit. Use /history to read saved messages.]"
+		msg.size = len(msg.text)
+	}
+	wrapped := wrapLines(msg.text, width)
+	if b.offset > 0 {
+		b.offset += strings.Count(wrapped, "\n") + 1
+	}
+	b.lines, b.lineBytes = appendRows(b.lines, b.lineBytes, wrapped)
+	b.offset = min(b.offset, max(0, len(b.lines)-1))
+	if msg.item != nil {
+		msg.text = ""
+	}
+	b.entries = append(b.entries, msg)
+	b.rawBytes += msg.size
+	for len(b.entries) > 10000 || b.rawBytes > maxScrollBytes {
+		b.rawBytes -= b.entries[0].size
+		b.entries[0] = outputMsg{}
+		b.entries = b.entries[1:]
+	}
+}
+
+func (b *transcriptBuffer) resize(renderer *transcript.Renderer, width int) {
+	entries, offset := b.entries, b.offset
 	*b = transcriptBuffer{}
-	b.append(raw, width)
+	for _, msg := range entries {
+		b.append(msg, renderer, width)
+	}
 	b.offset = min(offset, max(0, len(b.lines)-1))
 }
 
@@ -70,7 +87,7 @@ func (m *model) loadHistory(history []chat.HistoryMessage) {
 			item = transcript.AnswerItem{Markdown: h.Body}
 		}
 		m.keep(item)
-		m.scrollback.append(m.render.Render(item, m.width), m.width)
+		m.scrollback.append(outputMsg{item: item}, m.render, m.width)
 	}
 }
 
@@ -109,7 +126,7 @@ func (m model) transcriptRows(height int) []string {
 	}
 	end := max(min(len(lines), height), len(lines)-m.scrollback.offset)
 	rows := make([]string, height)
-	copy(rows[max(0, height-end):], lines[max(0, end-height):end])
+	copy(rows, lines[max(0, end-height):end])
 	return rows
 }
 
@@ -146,6 +163,9 @@ func (m model) screen() string {
 		rows = append(rows, bottom...)
 	}
 	rows = append(rows, m.footerView())
+	if m.pointer.text != "" && m.canPoint() {
+		m.pointer.selection(rows)
+	}
 	for i, line := range rows {
 		rows[i] = strings.TrimRight(ansi.Truncate(line, m.width, "…"), " ")
 	}

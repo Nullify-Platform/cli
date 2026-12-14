@@ -447,7 +447,7 @@ func TestCommandTable(t *testing.T) {
 			o := chatOnly(t)
 			o.Commands = []ExternalCommand{{Name: "findings"}}
 			return o
-		}, input: "/fi", want: []string{"/findings"}},
+		}, input: "/fi", want: []string{"/find", "/findings"}},
 		{name: "a security command cannot take a built in name", opts: func(t *testing.T) Options {
 			o := chatOnly(t)
 			o.Commands = []ExternalCommand{{Name: "help"}}
@@ -621,8 +621,8 @@ func TestChecklistShowsTheSubtasksOfTheReply(t *testing.T) {
 		{name: "no subtasks", frames: func(string) []chat.Frame { return nil }, want: []string{"Subtasks of this reply", "None yet."}},
 		{name: "running and done subtasks", frames: func(requestID string) []chat.Frame {
 			return []chat.Frame{
-				chat.SubtaskStartFrame{RequestID: requestID, TaskID: "t1", Description: "Read the auth findings"},
-				chat.SubtaskStartFrame{RequestID: requestID, TaskID: "t2", Description: "Check the exposure"},
+				chat.SubtaskStartFrame{RequestID: requestID, TaskID: "t1", TaskName: "Read the auth findings", Description: "internal prompt"},
+				chat.SubtaskStartFrame{RequestID: requestID, TaskID: "t2", TaskName: "Check the exposure", Description: "internal prompt"},
 				chat.SubtaskEndFrame{RequestID: requestID, TaskID: "t1", Summary: "Two are exposed"},
 			}
 		}, want: []string{"✔ Read the auth findings", "◻ Check the exposure"}},

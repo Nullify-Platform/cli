@@ -52,6 +52,17 @@ var rootCmd = &cobra.Command{
 }
 
 func prepareCommand(cmd *cobra.Command, _ []string) error {
+	if flag := cmd.Flags().Lookup("output"); flag != nil && flag.Changed && flag == cmd.Root().PersistentFlags().Lookup("output") {
+		switch outputFmt {
+		case "table", "json", "yaml":
+		case "sarif":
+			if cmd.Parent() == scanCmd {
+				return usageError("scan commands support json, table or yaml")
+			}
+		default:
+			return usageError("unknown output format %q: choose json, table, yaml or sarif", outputFmt)
+		}
+	}
 	if noColor || os.Getenv("NO_COLOR") != "" {
 		_ = os.Setenv("NO_COLOR", "1")
 	}
@@ -156,7 +167,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
-	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "json", "Output format (json, table, yaml, sarif)")
+	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "json", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
 	rootCmd.PersistentFlags().StringVar(&nullifyToken, "nullify-token", "", "Nullify API token")
 	rootCmd.PersistentFlags().StringVar(&githubToken, "github-token", "", "GitHub actions job token to exchange for a Nullify API token")
 	rootCmd.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Suppress informational output")
