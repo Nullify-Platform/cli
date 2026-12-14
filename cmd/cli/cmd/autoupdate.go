@@ -26,11 +26,9 @@ const (
 	backgroundLockWait = 10 * time.Second
 )
 
-// commandsWithoutAutoUpdate are top-level commands that never start an
-// update: update itself, version output and shell completion, which runs on
-// every Tab press.
 var commandsWithoutAutoUpdate = map[string]bool{
 	"update":                        true,
+	"k8s":                           true,
 	"version":                       true,
 	"completion":                    true,
 	"help":                          true,

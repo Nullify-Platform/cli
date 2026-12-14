@@ -1093,6 +1093,14 @@ nullify init				active
 nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
 nullify integrations				active
 nullify integrations list				active
+nullify k8s			kube-context,namespace,release	active
+nullify k8s doctor			in-cluster	active
+nullify k8s health				active
+nullify k8s info				active
+nullify k8s status				active
+nullify k8s support-bundle				active
+nullify k8s test				active
+nullify k8s update			apply,backup-dir,backup-recipient,backup-skip-databases,chart,values	active
 nullify mcp				active
 nullify mcp serve			repo,tools	active
 nullify memories				active

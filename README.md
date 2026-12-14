@@ -379,6 +379,37 @@ nullify auth login --host https://nullify.example.com/api
 
 A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot is a `nullify.ai` customer name; for an in-cluster service, give its full name (`https://nullify-api.nullify.svc`), a port other than 443 or a path that ends in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
 
+#### Operate a Kubernetes release
+
+For an existing installation, use your saved host, `--host` or `NULLIFY_HOST`. Set `KUBECONFIG` if needed. Each command requires an explicit Kubernetes context and checks that the release advertises the configured HTTPS API address, including its port and path. The release and namespace both default to `nullify`. Set `--release` and `--namespace` for other installations. Access comes from your Kubernetes credentials. An API login is optional.
+
+Install `kubectl`, `helm` and the verified `nullify-k8s` binary from the release on your PATH. The `info` command only needs `kubectl` and read access to the release's operator ConfigMap. It prints the configured products and AI and billing modes as JSON. Other commands use the release tools and print their output. The `k8s` commands skip automatic CLI update checks.
+
+```sh
+export NULLIFY_HOST=https://nullify.example.com/api
+nullify k8s info --kube-context prod
+nullify k8s status --kube-context prod
+nullify k8s doctor --kube-context prod --in-cluster
+nullify k8s health --kube-context prod
+nullify k8s test --kube-context prod
+nullify k8s support-bundle --kube-context prod
+```
+
+`doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The support bundle includes aggregate Pod health counts only. Review the local archive before sharing it.
+
+To update a release, follow the release notes and verify the chart, images and matching `nullify-k8s` binary. Back up object storage and your own Secrets. Migrations are forward only. Schedule a maintenance window and take a database snapshot before you apply changes.
+
+```sh
+CHART=oci://registry.example.com/nullify/charts/nullify
+nullify k8s update --kube-context prod --chart "$CHART" --version 1.2.3
+nullify k8s update --kube-context prod --chart "$CHART" --version 1.2.3 \
+  --apply --backup-dir ./pre-upgrade --backup-recipient ./backup-cert.pem
+```
+
+For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the update reuses your installed values. Use `-f` for replacement values files on both commands.
+
+The first command previews the upgrade. With `--apply`, the release tool runs preflight checks and backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If either fails, the upgrade stays applied. Inspect `status` and `doctor` before taking recovery action. Use `nullify-k8s` directly for first installation, licensing or restore.
+
 ### Multiple Instances
 
 ```sh
@@ -401,6 +432,7 @@ nullify auth switch
 | `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
 | `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
 | `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
+| `nullify k8s` | [Check and update a self-hosted Kubernetes deployment](#operate-a-kubernetes-release) |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
 | `nullify findings allowlist` | Suppress a finding, with a required reason and allowlist type |
