@@ -255,7 +255,11 @@ Use browser login with the same organization and account in the CLI and Operator
 
 ### Edit and navigate
 
-Type `/` or `@`, move with the arrow keys and press Tab to fill the highlighted command or file. Enter on a partial command fills it. Check the full command and press Enter again to run it. Escape closes the list. Click in a wrapped prompt to place the caret. Drag over a prompt or reply and press Ctrl+C to copy the selection. Press F2 for your terminal’s own selection controls and F2 again to restore mouse input.
+Type `/` at the start of a prompt or `@` at the start of a word. Use the arrows or Page Up and Page Down to browse suggestions. Tab fills the highlighted entry. Escape closes the list.
+
+You can complete a word in the middle of a draft and keep the text after it. Choosing a file inserts its path without attaching the file contents. Enter on a partial command or highlighted file fills it. Check the full prompt before pressing Enter again to submit.
+
+Click in a wrapped prompt to place the caret. Drag over a prompt or reply and press Ctrl+C to copy the selection. Press F2 for your terminal’s own selection controls and F2 again to restore mouse input.
 
 Use `/find <text>` to find lines in the current transcript. Ctrl+R searches prompt history. Use `/resume [title or ID]` to filter earlier chats and Page Down to fetch more when available. `/copy` copies the latest loaded reply. `/export` saves the loaded conversation, which can be shorter than the full server history.
 

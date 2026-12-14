@@ -372,7 +372,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case initConfirmedMsg:
 		return runInit(m, msg.args)
 	case tea.MouseMsg:
-		return m.mouse(msg), nil
+		editing := m.pointer.input
+		m = m.mouse(msg)
+		if _, released := msg.(tea.MouseReleaseMsg); released && editing {
+			return m, m.refreshCompletions()
+		}
+		return m, nil
 	case outputMsg:
 		if msg.chatID == m.chatID && msg.generation == m.generation {
 			m.scrollback.append(msg, m.render, m.width)

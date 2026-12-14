@@ -340,6 +340,33 @@ async def exercise(t, fixture, project, before):
     await t.key("Control+c")
     await t.resize(110, 30)
 
+    for i in range(12):
+        (project / f"module{i:02}.go").touch()
+    (project / "guide.md").touch()
+    await t.paste("Compare @module")
+    await t.expect("@module00.go")
+    await t.key("PageDown")
+    await t.expect("❯ @module08.go")
+    await t.key("Tab")
+    await t.expect("❯ Compare @module08.go")
+    await t.key("Control+c")
+
+    await t.paste("Review  before shipping.")
+    await t.click(10, await t.row("❯ Review"))
+    await t.keys.type("@gui")
+    await t.expect("❯ @guide.md")
+    await t.shot("file")
+    await t.key("Tab")
+    await t.keys.type("carefully ")
+    await t.expect("Review @guide.md carefully before shipping.")
+    await t.key("Control+c")
+
+    await t.paste("/find @gui")
+    await t.expect("❯ @guide.md")
+    await t.key("Enter")
+    await t.expect("❯ /find @guide.md")
+    await t.key("Control+c")
+
     await t.paste(" ".join(f"word{i:02}" for i in range(49)))
     await t.expect("word48")
     row = await t.row("word00")

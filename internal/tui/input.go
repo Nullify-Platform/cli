@@ -42,9 +42,8 @@ func (m model) snapshot() inputSnapshot {
 	return inputSnapshot{value: m.input.Value(), line: m.input.Line(), col: m.input.Column()}
 }
 
-// restore puts the text and the cursor of s back into the input.
-func (m *model) restore(s inputSnapshot) {
-	after := s.value
+func (s inputSnapshot) splitAtCursor() (before, after string) {
+	after = s.value
 	for range s.line {
 		_, after, _ = strings.Cut(after, "\n")
 	}
@@ -53,9 +52,13 @@ func (m *model) restore(s inputSnapshot) {
 		after = after[size:]
 	}
 
+	return strings.TrimSuffix(s.value, after), after
+}
+
+func (m *model) setDraft(before, after string) {
 	m.input.SetValue(after)
 	m.input.MoveToBegin()
-	m.input.InsertString(strings.TrimSuffix(s.value, after))
+	m.input.InsertString(before)
 	m.historyPos = len(m.history)
 }
 
@@ -121,7 +124,7 @@ func (m model) undoEdit() model {
 	last := m.edit.undo[len(m.edit.undo)-1]
 	m.edit.undo = m.edit.undo[:len(m.edit.undo)-1]
 	m.edit.typing = false
-	m.restore(last)
+	m.setDraft(last.splitAtCursor())
 	return m
 }
 

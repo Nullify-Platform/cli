@@ -18,9 +18,11 @@ npm install --prefix bin/tui --no-save --no-package-lock --ignore-scripts --no-a
 PYTHONDONTWRITEBYTECODE=1 uv run --script .agents/skills/test-cli-tui/scripts/replay.py
 ```
 
+The replay pages through twelve synthetic file matches and inserts a path halfway through a draft. It checks that Enter fills the path before a slash command can run.
+
 The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
 
-Read the printed `bin/tui/run-*/` path. A successful candidate produces eight PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+Read the printed `bin/tui/run-*/` path. A successful candidate produces nine PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
 
 ## Add a scenario
 

@@ -317,6 +317,12 @@ func (m model) belowInputView() string {
 		line := "  " + c
 		if strings.HasPrefix(c, "/") {
 			line = fmt.Sprintf("  %-17s %s", c, m.theme.Muted.Render(m.commandDescription(c)))
+		} else if path, ok := strings.CutPrefix(c, "@"); ok {
+			tail := transcript.TailCells(path, m.width-3)
+			if tail != path && strings.Count(tail, "/") >= 2 {
+				tail = "…" + tail[strings.IndexByte(tail, '/'):]
+			}
+			line = "  @" + tail
 		}
 		if i == m.choice {
 			line = m.theme.Accent.Render("❯ " + strings.TrimPrefix(line, "  "))
@@ -327,10 +333,8 @@ func (m model) belowInputView() string {
 }
 
 func (m model) commandDescription(name string) string {
-	for _, c := range m.cmds {
-		if "/"+c.name == name {
-			return m.describe(c)
-		}
+	if c, ok := m.findCommand(strings.TrimPrefix(name, "/")); ok {
+		return m.describe(c)
 	}
 	return ""
 }
@@ -371,7 +375,18 @@ func (m model) footerView() string {
 	} else if m.hasSelection() {
 		left = m.theme.Accent.Render("Ctrl+C to copy selection · Esc to clear")
 	} else if len(m.completions) > 0 && m.canPoint() {
-		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab fill · Esc close", m.choice+1, len(m.completions))
+		file := strings.HasPrefix(m.completions[m.choice], "@")
+		action := "fill"
+		if file {
+			action = "insert path"
+		}
+		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab %s · Esc close", m.choice+1, len(m.completions), action)
+		if m.width < 64 {
+			if file {
+				action = "path"
+			}
+			left = fmt.Sprintf("%d/%d ↑↓ · Tab %s · Esc", m.choice+1, len(m.completions), action)
+		}
 	} else if m.hint != "" && m.now().Before(m.hintUntil) {
 		left = m.theme.Accent.Render(m.hint)
 	}
@@ -575,14 +590,23 @@ func (m model) helpView() string {
 
 	lines := m.helpLines()
 	rows := m.helpRows()
-	top := min(m.helpTop, m.helpMaxTop())
-	body := []string{strings.Join(tabs, " "), ""}
+	top := min(m.helpTop, max(0, len(lines)-rows))
+	body := []string{strings.Join(tabs, " ")}
+	if m.height >= 13 {
+		body = append(body, "")
+	}
 	body = append(body, lines[top:min(top+rows, len(lines))]...)
 	help := "Tab to switch · esc to close"
 	if len(lines) > rows {
 		help = fmt.Sprintf("↑ ↓ to scroll (%d-%d of %d) · tab to switch · esc to close", top+1, min(top+rows, len(lines)), len(lines))
 	}
-	body = append(body, "", m.theme.Muted.Render(help))
+	if ansi.StringWidth(help) > width-4 {
+		help = "↑↓ scroll · Tab switch · Esc close"
+	}
+	if m.height >= 13 {
+		body = append(body, "")
+	}
+	body = append(body, m.theme.Muted.Render(help))
 	return box(body, width, m.theme)
 }
 
@@ -592,7 +616,10 @@ func (m model) helpWidth() int {
 
 // helpRows returns how many lines of the open help tab show at a time.
 func (m model) helpRows() int {
-	return max(m.height-8, 5)
+	if m.height < 13 {
+		return max(m.height-5, 1)
+	}
+	return m.height - 8
 }
 
 func (m model) helpMaxTop() int {
@@ -617,7 +644,12 @@ func (m model) helpLines() []string {
 			if len(c.aliases) > 0 {
 				name += " (/" + strings.Join(c.aliases, ", /") + ")"
 			}
-			body = append(body, fmt.Sprintf("%-28s %s", name, m.theme.Muted.Render(m.describe(c))))
+			if inner < 64 {
+				body = append(body, wrapText(name, inner)...)
+				body = append(body, styleLines(m.theme.Muted.Render, wrapText("  "+m.describe(c), inner))...)
+			} else {
+				body = append(body, fmt.Sprintf("%-28s %s", name, m.theme.Muted.Render(m.describe(c))))
+			}
 		}
 		body = append(body, "")
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Add your own commands as Markdown files in .nullify/commands in this project, or in ~/.nullify/commands.", inner))...)
@@ -645,10 +677,19 @@ func (m model) pickerView() string {
 			title = "(untitled)"
 		}
 		when := relativeTime(m.now(), s.UpdatedAt)
-		if m.picker.here[s.ID] {
-			when += " · this folder"
+		if p.here[s.ID] {
+			if when != "" {
+				when += " · "
+			}
+			when += "this folder"
 		}
-		line := fmt.Sprintf("%s  %s", ansi.Truncate(title, width-36, "…"), m.theme.Muted.Render(when))
+		room := width - 6
+		metadata := ""
+		if remaining := room - 2 - transcript.Cells(when); when != "" && remaining >= min(18, transcript.Cells(title)) {
+			room = remaining
+			metadata = "  " + m.theme.Muted.Render(when)
+		}
+		line := transcript.FitCells(title, room) + metadata
 		if i == m.picker.selected {
 			line = m.theme.Accent.Render("❯ ") + line
 		} else {
