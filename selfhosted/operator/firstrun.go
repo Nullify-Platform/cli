@@ -1,0 +1,206 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// githubAppKeys are the keys of the github.existingSecret Secret.
+var githubAppKeys = []string{"private-key", "webhook-secret", "client-secret"}
+
+const ownerQuery = "SELECT count(*) FROM admin_owner_providers WHERE tenant_id = :'tenant';\n"
+
+// bootstrap checks the first-run path of a real install and prints what is
+// missing: the release is ready, sign-in is configured, the GitHub App is
+// configured and its installation webhook has registered the tenant owner.
+func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Duration) error {
+	r := &report{out: k.stdout}
+	if !checkRelease(ctx, k, r) {
+		return r.result()
+	}
+	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
+	checkIdentity(values, r)
+	checkGitHubApp(ctx, k, values, r)
+
+	box, err := startOperatorToolbox(ctx, k, values)
+	if err != nil {
+		r.fail("toolbox Pod", err.Error())
+		return r.result()
+	}
+	defer box.stop(ctx)
+	if _, err := box.output(ctx, "wget", "-q", "-T", "10", "-O", "/dev/null", "http://"+name(k.release, "api")+":8080/readyz"); err != nil {
+		r.fail("api ready", "GET /readyz failed: "+err.Error())
+	} else {
+		r.pass("api ready", "")
+	}
+	if values.GitHub.Enabled && values.GitHub.OwnerID != "" {
+		checkOwner(ctx, box, values.tenantID(), wait, r)
+	}
+
+	printNextSteps(k, values)
+	return r.result()
+}
+
+func checkGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
+	if !values.GitHub.Enabled {
+		return
+	}
+	if values.GitHub.AppID == "" {
+		r.fail("github.appId", "empty: create the GitHub App and set its id")
+	}
+	secret := values.GitHub.ExistingSecret
+	if secret == "" {
+		r.fail("github.existingSecret", "empty: create a Secret with "+strings.Join(githubAppKeys, ", "))
+		return
+	}
+	var object struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := k.getJSON(ctx, &object, "secret", secret); err != nil {
+		r.fail("github.existingSecret", err.Error())
+		return
+	}
+	var missing []string
+	for _, key := range githubAppKeys {
+		if object.Data[key] == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		r.fail("github.existingSecret", fmt.Sprintf("Secret %s has no %s", secret, strings.Join(missing, ", ")))
+		return
+	}
+	r.pass("github app", "app "+string(values.GitHub.AppID)+", Secret "+secret)
+}
+
+// checkOwner checks that the GitHub App installation webhook has stored the
+// tenant owner. With a wait it polls until the row exists.
+func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Duration, r *report) {
+	deadline := time.Now().Add(wait)
+	for {
+		var out bytes.Buffer
+		err := box.psql(ctx, strings.NewReader(ownerQuery), &out, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "tenant="+tenant)
+		if err != nil {
+			r.fail("tenant owner", "read admin_owner_providers: "+err.Error())
+			return
+		}
+		count, err := strconv.Atoi(strings.TrimSpace(out.String()))
+		if err != nil {
+			r.fail("tenant owner", "unexpected count "+strings.TrimSpace(out.String()))
+			return
+		}
+		if count > 0 {
+			r.pass("tenant owner", tenant+" is registered")
+			return
+		}
+		if !time.Now().Before(deadline) {
+			r.fail("tenant owner", tenant+" is not registered: install the GitHub App on the owner and check its webhook deliveries")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			r.fail("tenant owner", ctx.Err().Error())
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+func printNextSteps(k *kube, values *chartValues) {
+	app := values.appURL()
+	api := firstNonEmpty(values.facts.PublicURL["api"], app+"/api")
+	lines := []string{
+		"",
+		"First run:",
+		"  1. Identity provider: register the redirect URIs " + api + "/auth/oidc/callback and " + api + "/auth/cli/callback.",
+	}
+	webhook := "  2. GitHub App: set the webhook URL to " + app + "/webhooks/github/webhook with the webhook-secret of " + values.GitHub.ExistingSecret + ","
+	if values.Webhooks == "relay" {
+		webhook = "  2. GitHub App: webhooks relay reads its deliveries from the GitHub API, so GitHub needs no route to the install;"
+	}
+	if values.GitHub.Enabled {
+		lines = append(lines,
+			webhook,
+			"     then install the App on the owner "+string(values.GitHub.OwnerID)+" (installation "+string(values.GitHub.InstallationID)+").")
+	}
+	if values.Advanced.SCM.GitLab.Enabled {
+		step := "  2. GitLab: authorize the connector as a group owner and enroll a repository for code scanning."
+		if values.Webhooks == "direct" && values.Advanced.SCM.GitLab.ExistingSecret != "" {
+			step = "  2. GitLab: for the token path, add a project or group webhook at " + api + "/core/gitlab/webhook and test a delivery. Enroll a repository for code scanning."
+		}
+		if values.Webhooks == "relay" {
+			step = "  2. GitLab: authorize the connector as a group owner for relay polling and enroll a repository for code scanning."
+		}
+		lines = append(lines, step)
+	}
+	lines = append(lines,
+		"  3. Sign in at "+app+" as "+firstNonEmpty(values.Admin.Email, "a user of an admin role mapping")+" and finish onboarding.",
+		"  4. Run nullify selfhosted test, then open a pull request on a connected repository to see the first scan and review.",
+	)
+	_, _ = fmt.Fprintln(k.stdout, strings.Join(lines, "\n"))
+}
+
+// smokeTest checks a real install from inside the cluster: the release and
+// its workloads are ready, the migrations of the installed chart are done,
+// and the chart's health test passes.
+func smokeTest(ctx context.Context, k *kube, timeout string) error {
+	r := &report{out: k.stdout}
+	if checkRelease(ctx, k, r) {
+		checkWorkloads(ctx, k, "", r)
+		values, err := installedRelease(ctx, k)
+		if err != nil {
+			return err
+		}
+		checkMigrations(ctx, k, values.facts.MigrationKey, r)
+	}
+	if err := r.result(); err != nil {
+		return err
+	}
+	if err := runHelmTest(ctx, k, timeout); err != nil {
+		return fmt.Errorf("%w: helm test: %w", ErrChecksFailed, err)
+	}
+	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// isTestInstall reports whether the installed release is the chart's test
+// profile, which runs with the mocks of the chart.
+func isTestInstall(ctx context.Context, k *kube) (bool, error) {
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return false, err
+	}
+	return values.Advanced.Install.TestInstall && values.Advanced.Mocks.Enabled, nil
+}
+
+func runHelmTest(ctx context.Context, k *kube, timeout string) error {
+	err := k.helmStream(ctx, "test", k.release, "--timeout", timeout)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+
+	logCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	selector := ownedSelector(k.release) + ",app.kubernetes.io/component=test"
+	logs, logErr := k.kubectlIn(logCtx, "logs", "--selector", selector, "--all-containers", "--prefix", "--tail=100", "--limit-bytes=65536", "--ignore-errors")
+	if len(logs) > 0 {
+		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: retained Helm test Pod logs")
+		_, _ = k.stderr.Write(redactBundleOutput(logs))
+	}
+	if logErr != nil || len(logs) == 0 {
+		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: could not read all Helm test logs. Check for retained test Pods and permission to read their logs.")
+	}
+	return err
+}

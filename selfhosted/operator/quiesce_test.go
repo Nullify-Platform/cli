@@ -1,0 +1,272 @@
+package operator
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	kctl        = "kubectl --namespace nullify "
+	jobsKctl    = "kubectl --namespace scan-jobs "
+	cronJobs    = `{"items":[{"metadata":{"name":"nullify-backup"},"spec":{"suspend":true}},{"metadata":{"name":"nullify-vulndb-osv"},"spec":{}}]}`
+	stoppedCron = `{"items":[{"metadata":{"name":"nullify-backup","annotations":{"nullify.io/suspend-before-restore":"true"}},"spec":{"suspend":true}},{"metadata":{"name":"nullify-vulndb-osv","annotations":{"nullify.io/suspend-before-restore":"false"}},"spec":{"suspend":true}}]}`
+	apiDeploy   = `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}},{"metadata":{"name":"nullify-grafana"},"spec":{"replicas":1}}]}`
+	stoppedAPI  = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"nullify.io/replicas-before-restore":"2"}},"spec":{"replicas":0,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	someJobs    = `{"items":[{"metadata":{"name":"nullify-vulndb-osv-1","ownerReferences":[{"kind":"CronJob","name":"nullify-vulndb-osv"}]},"status":{"active":1}},{"metadata":{"name":"other-1","ownerReferences":[{"kind":"CronJob","name":"nullify-2-backup"}]},"status":{"active":1}},{"metadata":{"name":"nullify-migrate","labels":{"app.kubernetes.io/instance":"nullify","app.kubernetes.io/name":"nullify"}},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}},{"metadata":{"name":"redis-seed","labels":{"app.kubernetes.io/instance":"nullify","app.kubernetes.io/name":"redis"}},"status":{"active":1}}]}`
+	taskJobs    = `{"items":[{"metadata":{"name":"sast-1","labels":{"nullify.io/job-class":"task","nullify.io/job-owner":"nullify"}},"status":{"active":0}},{"metadata":{"name":"other-sast-1","labels":{"nullify.io/job-class":"task","nullify.io/job-owner":"nullify-2"}},"status":{"active":1}}]}`
+	noItems     = `{"items":[]}`
+	runningPods = `{"items":[{"metadata":{"name":"nullify-api-0"}}]}`
+
+	owned           = selector + ",app.kubernetes.io/name=nullify"
+	listCronJobs    = kctl + "get cronjobs " + owned + " -o json"
+	listDeployments = kctl + "get deployments " + owned + " -o json"
+	podFilter       = " --field-selector status.phase!=Succeeded,status.phase!=Failed -o json"
+	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name" + podFilter
+	listPods        = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox" + podFilter
+)
+
+var errLoad = errors.New("load failed")
+
+var stopCalls = []string{
+	listCronJobs,
+	kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":"true"}},"spec":{"suspend":true}}`,
+	kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":"false"}},"spec":{"suspend":true}}`,
+	listDeployments,
+	kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":"2"}},"spec":{"replicas":0}}`,
+	listDeployPods,
+}
+
+var jobCalls = []string{
+	kctl + "get jobs -o json",
+	kctl + "delete job nullify-vulndb-osv-1 --ignore-not-found --wait=false",
+	jobsKctl + "get jobs -o json",
+	jobsKctl + "delete job sast-1 --ignore-not-found --wait=false",
+	listPods,
+	jobsKctl + "get pods --selector nullify.io/job-owner=nullify" + podFilter,
+	kctl + "get jobs -o json",
+	jobsKctl + "get jobs -o json",
+}
+
+func calls(groups ...[]string) []string {
+	var all []string
+	for _, group := range groups {
+		all = append(all, group...)
+	}
+	return all
+}
+
+func TestReplaceData(t *testing.T) {
+	stopped := []response{
+		{match: jobsKctl + "get jobs*", out: taskJobs, next: noItems},
+		{match: kctl + "get jobs*", out: someJobs, next: noItems},
+	}
+	restarted := []response{{match: "kubectl*get pods*", out: noItems}, {match: jobsKctl + "get jobs*", out: taskJobs}, {match: kctl + "get jobs*", out: someJobs, next: noItems}}
+	original := append([]response{{match: kctl + "get cronjobs*", out: cronJobs}, {match: kctl + "get deployments*", out: apiDeploy}}, stopped...)
+	retried := append([]response{{match: kctl + "get cronjobs*", out: stoppedCron}, {match: kctl + "get deployments*", out: stoppedAPI}}, stopped...)
+	tests := []struct {
+		name      string
+		responses []response
+		timeout   string
+		load      error
+		wantCalls []string
+		wantErr   error
+	}{
+		{name: "a writer that does not stop fails before the data changes", timeout: "0s",
+			responses: append([]response{{match: kctl + "get pods*", out: runningPods}}, original...),
+			wantCalls: stopCalls, wantErr: ErrWritersRunning},
+		{name: "a failed load leaves the writers stopped", timeout: "0s", load: errLoad,
+			responses: append([]response{{match: "kubectl*get pods*", out: noItems}}, original...),
+			wantCalls: calls(stopCalls, jobCalls), wantErr: errLoad},
+		{name: "a Job that starts during the stop fails before the data changes", timeout: "0s",
+			responses: append(restarted, original...), wantCalls: calls(stopCalls, jobCalls), wantErr: ErrWritersRunning},
+		{name: "a second run keeps the first state, migrates again and puts the state back", timeout: "10m",
+			responses: append([]response{{match: "kubectl*get pods*", out: noItems}}, retried...),
+			wantCalls: calls([]string{
+				listCronJobs,
+				kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{}},"spec":{"suspend":true}}`,
+				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{}},"spec":{"suspend":true}}`,
+				listDeployments,
+				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{}},"spec":{"replicas":0}}`,
+				listDeployPods,
+			}, jobCalls, []string{
+				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
+				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --wait --wait-for-jobs --timeout 10m",
+				listDeployments,
+				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":null}},"spec":{"replicas":2}}`,
+				kctl + "rollout status deployment/nullify-api --timeout=10m",
+				listCronJobs,
+				kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":true}}`,
+				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":false}}`,
+			})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, tt.responses)
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			values := &chartValues{facts: chartFacts{Databases: []string{"nullify"}}}
+			values.Advanced.Jobs.Namespace = "scan-jobs"
+
+			err := replaceData(t.Context(), k, values, restoreOptions{chart: chartSource{ref: "/chart"}, timeout: tt.timeout}, func() error { return tt.load })
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCalls, loggedCalls(t, log))
+		})
+	}
+}
+
+var toolboxPod = regexp.MustCompile("nullify-toolbox-[0-9a-f]{6}")
+
+func TestCheckTemporalStopped(t *testing.T) {
+	const apiTemplate = `{"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/instance":"nullify"}},"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	toolboxCalls := []string{
+		kctl + "get deployment nullify-api -o json",
+		kctl + "apply -f -",
+		kctl + "wait --for=condition=Ready pod/nullify-toolbox --timeout=300s",
+		kctl + "exec -i nullify-toolbox -c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v database=temporal --dbname=temporal",
+		kctl + "delete pod nullify-toolbox --ignore-not-found --wait=false",
+	}
+	tests := []struct {
+		name      string
+		mode      string
+		databases []string
+		sessions  string
+		wantCalls []string
+		wantText  string
+		wantErr   error
+	}{
+		{name: "an open session refuses and names its client", mode: "external", databases: []string{"nullify", "temporal"},
+			sessions: "temporal-history (pid 812, user temporal)\npostgres_exporter (pid 90, user exporter)\n", wantCalls: toolboxCalls,
+			wantText: "database temporal has open sessions: temporal-history (pid 812, user temporal), postgres_exporter (pid 90, user exporter). nullify selfhosted restore does not stop the Temporal server at temporal-frontend.temporal.svc:7233", wantErr: ErrWritersRunning},
+		{name: "a Temporal that is stopped passes", mode: "external", databases: []string{"nullify", "temporal"}, wantCalls: toolboxCalls},
+		{name: "a Temporal with its own databases is not checked", mode: "external", databases: []string{"nullify"}},
+		{name: "the bundled Temporal keeps its data in PostgreSQL too", mode: "bundled", databases: []string{"nullify", "temporal"}, wantCalls: toolboxCalls},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, []response{{match: kctl + "get deployment *", out: apiTemplate}, {match: kctl + "exec *", out: tt.sessions}})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			values := &chartValues{facts: chartFacts{TemporalAddress: "temporal-frontend.temporal.svc:7233", Databases: tt.databases}}
+			values.Advanced.Temporal.Mode = tt.mode
+			values.Advanced.PostgreSQL.Databases.Temporal = "temporal"
+
+			err := checkTemporalStopped(t.Context(), k, values)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+
+			calls := slices.Clone(loggedCalls(t, log))
+			for i := range calls {
+				calls[i] = toolboxPod.ReplaceAllString(calls[i], "nullify-toolbox")
+			}
+			require.Equal(t, tt.wantCalls, calls)
+		})
+	}
+}
+
+func TestBundledTemporal(t *testing.T) {
+	tests := []struct {
+		mode string
+		want []string
+	}{
+		{mode: "bundled", want: []string{"acme-temporal-frontend", "acme-temporal-history", "acme-temporal-matching", "acme-temporal-worker"}},
+		{mode: "external"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			values := &chartValues{}
+			values.Advanced.Temporal.Mode = tt.mode
+
+			require.Equal(t, tt.want, bundledTemporal(values, "acme"))
+		})
+	}
+}
+
+func TestReadBackup(t *testing.T) {
+	complete := []string{"values.yaml", secretsFile, "databases/nullify.dump"}
+	tests := []struct {
+		name        string
+		manifest    string
+		files       []string
+		secretsOnly bool
+		wantErr     error
+	}{
+		{name: "a complete backup", manifest: `{"databases":["nullify"]}`, files: complete},
+		{name: "secrets-only accepts metadata without dumps", manifest: `{"databases":[]}`, files: []string{"values.yaml", secretsFile}, secretsOnly: true},
+		{name: "no databases", manifest: `{"databases":[]}`, files: complete, wantErr: ErrInvalidBackup},
+		{name: "a database with no dump", manifest: `{"databases":["nullify","billing"]}`, files: complete, wantErr: ErrInvalidBackup},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "release.json"), []byte(tt.manifest), 0o600))
+			for _, file := range tt.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, file), nil, 0o600))
+			}
+			_, err := readBackup(dir, tt.secretsOnly)
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestPlanRestore(t *testing.T) {
+	getSecret := []string{kctl + "get secret nullify-generated --ignore-not-found --output=json"}
+	tests := []struct {
+		name      string
+		options   restoreOptions
+		databases []string
+		responses []response
+		wantCalls []string
+		wantErr   error
+		tokenAuth bool
+	}{
+		{name: "a database that the release does not have", databases: []string{"nullify", "billing"}, wantErr: ErrInvalidBackup},
+		{name: "cloud token auth needs a provider restore", databases: []string{"nullify"}, tokenAuth: true, wantErr: ErrInvalidOption},
+		{name: "stamped restore with cloud token auth needs a provider restore", options: restoreOptions{stamp: "20261130T023000Z"}, tokenAuth: true, wantErr: ErrInvalidOption},
+		{name: "a Secret with other data", databases: []string{"nullify"}, responses: []response{{match: "kubectl*get secret*", out: `{"data":{"k":"b3RoZXI="}}`}}, wantCalls: getSecret, wantErr: ErrSecretConflict},
+		{name: "a backup from before the worker keys", databases: []string{"nullify"},
+			responses: []response{{match: "kubectl*get secret*", out: `{"data":{"k":"dg==","sandbox-guest-key":"Zw==","task-token-key":"dA=="}}`}}, wantCalls: getSecret},
+		{name: "a chart that renders no restore Job", options: restoreOptions{stamp: "20261130T023000Z", chart: chartSource{ref: "/chart"}}, responses: []response{{match: "helm*", out: `{"manifest":""}`}},
+			wantCalls: []string{"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set advanced.backup.restore.stamp=20261130T023000Z --dry-run=client --output json"}, wantErr: ErrInvalidOption},
+		{name: "a backup of this release", databases: []string{"nullify"}, wantCalls: getSecret},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, tt.responses)
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			values := &chartValues{facts: chartFacts{Databases: []string{"nullify"}}}
+			values.facts.ReadonlyPostgres.TokenAuth = tt.tokenAuth
+			saved := savedSecret{Data: map[string]string{"k": "dg=="}}
+			saved.Metadata.Name = "nullify-generated"
+
+			_, _, err := planRestore(t.Context(), k, values, tt.options, tt.databases, []savedSecret{saved})
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCalls, loggedCalls(t, log))
+		})
+	}
+}
+
+func TestWaitJob(t *testing.T) {
+	tests := []struct {
+		name    string
+		job     string
+		wantErr error
+	}{
+		{name: "complete", job: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
+		{name: "failed", job: `{"status":{"conditions":[{"type":"Failed","status":"True"}]}}`, wantErr: ErrCommand},
+		{name: "a Pod that cannot start", job: `{"status":{"active":1}}`, wantErr: ErrTimeout},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: kctl + "get job *", out: tt.job}})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			require.ErrorIs(t, waitJob(t.Context(), k, "nullify-restore", 0), tt.wantErr)
+		})
+	}
+}

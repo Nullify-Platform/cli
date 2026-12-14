@@ -1,0 +1,425 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+	"gopkg.in/yaml.v3"
+)
+
+type restoreOptions struct {
+	from        string
+	secretsKey  string
+	stamp       string
+	chart       chartSource
+	timeout     string
+	force       bool
+	yes         bool
+	secretsOnly bool
+}
+
+type savedSecret struct {
+	APIVersion string `json:"apiVersion" yaml:"apiVersion"`
+	Kind       string `json:"kind" yaml:"kind"`
+	Metadata   struct {
+		Name        string            `json:"name" yaml:"name"`
+		Labels      map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
+		Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
+	} `json:"metadata" yaml:"metadata"`
+	Type string            `json:"type,omitempty" yaml:"type,omitempty"`
+	Data map[string]string `json:"data" yaml:"data"`
+}
+
+// restore brings a release back from a backup directory or from an in-cluster
+// backup: for a directory, the Secrets first, so the chart reuses the saved
+// keys, and the release when it is absent, after secrets init makes the
+// Secrets that the backup does not hold. Then both take the same path:
+// everything that writes to the databases stops, the data is replaced, and an
+// upgrade whose migrations run again brings the schema forward and starts the
+// workloads.
+func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error {
+	var manifest backupManifest
+	var secrets []savedSecret
+	question := fmt.Sprintf("Restore replaces the databases of release %s in namespace %s with backup %s. Restore the key Secrets first.", k.release, k.namespace, o.stamp)
+	if o.stamp == "" {
+		var err error
+		if manifest, err = readBackup(o.from, o.secretsOnly); err != nil {
+			return err
+		}
+		if secrets, err = decryptSecrets(ctx, filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
+			return err
+		}
+		if o.secretsOnly {
+			if manifest.Release != "" && manifest.Release != k.release {
+				return fmt.Errorf("%w: the backup holds the key Secrets of release %s, not %s; choose its release name with --release", ErrInvalidBackup, manifest.Release, k.release)
+			}
+			question = fmt.Sprintf("Restore the key Secrets of release %s in namespace %s from revision %d. When replacing keys, the backup must match the data the release uses.",
+				k.release, k.namespace, manifest.Revision)
+		} else {
+			question = fmt.Sprintf("Restore replaces the databases %s of release %s in namespace %s with the backup of %s (revision %d). Restore the object store buckets of buckets.json first.",
+				strings.Join(manifest.Databases, ", "), k.release, k.namespace, manifest.CreatedAt.Format("2006-01-02 15:04 MST"), manifest.Revision)
+		}
+	}
+	if !o.yes || (o.secretsOnly && o.force) {
+		_, _ = fmt.Fprintf(k.stdout, "%s Type the release name (%s) to continue: ", question, k.release)
+		if err := confirm(in, k.release); err != nil {
+			return err
+		}
+	}
+
+	if o.secretsOnly {
+		return restoreKeySecrets(ctx, k, secrets, o.force)
+	}
+
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	if !installed && o.stamp != "" {
+		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	if o.chart, err = restoreChart(ctx, k, o.chart, manifest.ChartVersion, installed); err != nil {
+		return err
+	}
+	installArgs := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
+	installArgs = append(installArgs, "--values", filepath.Join(o.from, "values.yaml"))
+	values, err := restoreTarget(ctx, k, installed, installArgs)
+	if err != nil {
+		return err
+	}
+	present, load, err := planRestore(ctx, k, values, o, manifest.Databases, secrets)
+	if err != nil {
+		return err
+	}
+	if installed && !values.temporalBundled() {
+		if err := checkTemporalStopped(ctx, k, values); err != nil {
+			return err
+		}
+	}
+
+	if o.stamp == "" {
+		if err := ensureNamespace(ctx, k); err != nil {
+			return err
+		}
+		if err := restoreSecrets(ctx, k, secrets, present); err != nil {
+			return err
+		}
+	}
+	if installed {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s is installed; it keeps its current values, not those of the backup\n", k.release)
+	} else {
+		if err := initSecrets(ctx, k, values); err != nil {
+			return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s with the saved values\n", k.release)
+		if err := k.helmStream(ctx, append(installArgs, "--wait", "--wait-for-jobs", "--timeout", o.timeout)...); err != nil {
+			return fmt.Errorf("install release %s: %w", k.release, err)
+		}
+		if !values.temporalBundled() {
+			if err := checkTemporalStopped(ctx, k, values); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := replaceData(ctx, k, values, o, load); err != nil {
+		return err
+	}
+	warnMissingLicense(ctx, k, values)
+	return status(ctx, k)
+}
+
+func restoreKeySecrets(ctx context.Context, k *kube, secrets []savedSecret, force bool) error {
+	exists, err := namespaceExists(ctx, k, k.namespace)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := ensureNamespace(ctx, k); err != nil {
+			return err
+		}
+	}
+	present, err := presentSecrets(ctx, k, secrets, force)
+	if err != nil {
+		return err
+	}
+	if err := restoreSecrets(ctx, k, secrets, present); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(k.stdout, "%d key Secrets of release %s restored in namespace %s; continue with the provider restore and install the licence separately if needed\n", len(secrets), k.release, k.namespace)
+	return nil
+}
+
+// warnMissingLicense tells the operator that a restored release has no
+// licence Secret: a backup holds the install id but never the licence file.
+func warnMissingLicense(ctx context.Context, k *kube, values *chartValues) {
+	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
+	out, err := k.kubectlIn(ctx, "get", "secret", secret, "--ignore-not-found", "--output=name")
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s (the licence) does not exist: no agent run starts until you run nullify selfhosted license install <license.json>; the backup holds the install id, not the licence file\n", secret)
+}
+
+// restoreTarget returns the values and facts of the release that the restore
+// writes to: the installed release, or the one that an install with the saved
+// values makes.
+func restoreTarget(ctx context.Context, k *kube, installed bool, installArgs []string) (*chartValues, error) {
+	if installed {
+		return installedRelease(ctx, k)
+	}
+	plan, err := dryRun(ctx, k, installArgs...)
+	if err != nil {
+		return nil, err
+	}
+	return plan.values(k.release)
+}
+
+// planRestore makes the checks that can refuse the restore and changes
+// nothing. It returns the saved Secrets that exist and the step that loads the
+// data.
+func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOptions, databases []string, secrets []savedSecret) (map[string]bool, func() error, error) {
+	if values.facts.ReadonlyPostgres.TokenAuth {
+		return nil, nil, fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; use the provider's snapshot restore with cloud token authentication", ErrInvalidOption)
+	}
+	if o.stamp != "" {
+		job, manifest, err := planStamp(ctx, k, o)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, func() error { return restoreStamp(ctx, k, job, manifest, o.timeout) }, nil
+	}
+	if err := checkDatabaseLayout(values); err != nil {
+		return nil, nil, err
+	}
+	for _, database := range databases {
+		if !slices.Contains(values.facts.Databases, database) {
+			return nil, nil, fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
+		}
+	}
+	present, err := presentSecrets(ctx, k, secrets, o.force)
+	if err != nil {
+		return nil, nil, err
+	}
+	return present, func() error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
+}
+
+// restoreChart pins the chart of the upgrade that follows the restore. It
+// never goes below the installed chart or the chart of the backup, whose
+// images know the restored schema.
+func restoreChart(ctx context.Context, k *kube, chart chartSource, backupVersion string, installed bool) (chartSource, error) {
+	floor := backupVersion
+	if installed {
+		manifest, err := releaseManifest(ctx, k)
+		if err != nil {
+			return chart, err
+		}
+		if floor == "" || semver.Compare("v"+manifest.ChartVersion, "v"+floor) > 0 {
+			floor = manifest.ChartVersion
+		}
+	}
+	if chart.version == "" && strings.HasPrefix(chart.ref, "oci://") {
+		chart.version = floor
+		return chart, nil
+	}
+	out, err := k.helm(ctx, append([]string{"show", "chart", chart.ref}, chart.versionArgs()...)...)
+	if err != nil {
+		return chart, fmt.Errorf("read chart %s: %w", chart.ref, err)
+	}
+	var metadata struct {
+		Version string `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(out, &metadata); err != nil {
+		return chart, fmt.Errorf("decode chart %s: %w", chart.ref, err)
+	}
+	if semver.Compare("v"+metadata.Version, "v"+floor) < 0 {
+		return chart, fmt.Errorf("%w: chart %s is older than %s, the newest of the installed chart and the backup", ErrInvalidOption, metadata.Version, floor)
+	}
+	return chart, nil
+}
+
+// planStamp renders the chart's restore Job for the in-cluster backup of one
+// CronJob run (a folder of <backup.bucket>/snapshots/).
+func planStamp(ctx context.Context, k *kube, o restoreOptions) (string, []byte, error) {
+	args := append([]string{"upgrade", k.release, o.chart.ref}, o.chart.versionArgs()...)
+	plan, err := dryRun(ctx, k, append(args, "--reset-then-reuse-values", "--set", "advanced.backup.restore.stamp="+o.stamp)...)
+	if err != nil {
+		return "", nil, err
+	}
+	job := name(k.release, "restore-"+strings.ToLower(o.stamp))
+	manifest, err := plan.document("Job", job)
+	return job, manifest, err
+}
+
+// restoreJobLimit is above the activeDeadlineSeconds of the restore Job
+// (templates/restore.yaml).
+const restoreJobLimit = 4*time.Hour + 15*time.Minute
+
+// restoreStamp runs the restore Job.
+func restoreStamp(ctx context.Context, k *kube, job string, manifest []byte, timeout string) error {
+	if _, err := k.kubectlIn(ctx, "delete", "job", job, "--ignore-not-found", "--cascade=foreground", "--timeout="+timeout); err != nil {
+		return fmt.Errorf("delete the restore Job of an earlier run: %w", err)
+	}
+	if err := k.apply(ctx, manifest); err != nil {
+		return fmt.Errorf("start restore Job %s: %w", job, err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for restore Job %s\n", job)
+	err := waitJob(ctx, k, job, restoreJobLimit)
+	logsErr := k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
+	if err != nil {
+		return errors.Join(err, logsErr)
+	}
+	return nil
+}
+
+func readBackup(dir string, secretsOnly bool) (backupManifest, error) {
+	var manifest backupManifest
+	data, err := os.ReadFile(filepath.Join(dir, "release.json"))
+	if err != nil {
+		return manifest, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return manifest, fmt.Errorf("%w: release.json: %w", ErrInvalidBackup, err)
+	}
+	for _, file := range []string{"values.yaml", secretsFile} {
+		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
+			return manifest, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+		}
+	}
+	if secretsOnly {
+		return manifest, nil
+	}
+	if len(manifest.Databases) == 0 {
+		return manifest, fmt.Errorf("%w: release.json names no database; use --secrets-only to recover the key Secrets", ErrInvalidBackup)
+	}
+	for _, database := range manifest.Databases {
+		if _, err := os.Stat(filepath.Join(dir, "databases", database+".dump")); err != nil {
+			return manifest, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+		}
+	}
+	return manifest, nil
+}
+
+// decryptSecrets decrypts the export-secrets.sh file with the operator's
+// private key and returns its Secrets without their cluster-assigned fields.
+func decryptSecrets(ctx context.Context, path, key string) ([]savedSecret, error) {
+	if key == "" {
+		return nil, fmt.Errorf("%w: --secrets-key (the private key of the backup's --recipient) is required", ErrInvalidOption)
+	}
+	plain, err := capture(ctx, nil, "openssl cms -decrypt", "openssl", "cms", "-decrypt", "-binary", "-inform", "DER", "-inkey", key, "-in", path)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt %s: %w", path, err)
+	}
+	var list struct {
+		Kind  string        `yaml:"kind"`
+		Items []savedSecret `yaml:"items"`
+	}
+	if err := yaml.Unmarshal(plain, &list); err != nil {
+		return nil, fmt.Errorf("%w: decode %s: %w", ErrInvalidBackup, path, err)
+	}
+	if list.Kind == "Secret" {
+		var secret savedSecret
+		if err := yaml.Unmarshal(plain, &secret); err != nil {
+			return nil, fmt.Errorf("%w: decode %s: %w", ErrInvalidBackup, path, err)
+		}
+		list.Items = []savedSecret{secret}
+	}
+	if len(list.Items) == 0 {
+		return nil, fmt.Errorf("%w: %s holds no Secrets", ErrInvalidBackup, path)
+	}
+	for i := range list.Items {
+		secret := &list.Items[i]
+		if secret.Kind != "Secret" || secret.APIVersion != "v1" || secret.Metadata.Name == "" || secret.Data == nil {
+			return nil, fmt.Errorf("%w: item %d in %s is not a v1 Secret with a name and data", ErrInvalidBackup, i+1, path)
+		}
+		delete(secret.Metadata.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+	}
+	return list.Items, nil
+}
+
+// presentSecrets returns the saved Secrets that the cluster has. One with
+// other data is a conflict, unless force is set. A backup from before one of
+// the workerKeys keeps the one of the cluster.
+func presentSecrets(ctx context.Context, k *kube, secrets []savedSecret, force bool) (map[string]bool, error) {
+	present := map[string]bool{}
+	var conflicts []string
+	for _, secret := range secrets {
+		out, err := k.kubectlIn(ctx, "get", "secret", secret.Metadata.Name, "--ignore-not-found", "--output=json")
+		if err != nil {
+			return nil, fmt.Errorf("read Secret %s: %w", secret.Metadata.Name, err)
+		}
+		if len(strings.TrimSpace(string(out))) == 0 {
+			continue
+		}
+		present[secret.Metadata.Name] = true
+		var current savedSecret
+		if err := json.Unmarshal(out, &current); err != nil {
+			return nil, fmt.Errorf("decode Secret %s: %w", secret.Metadata.Name, err)
+		}
+		for _, name := range workerKeys {
+			if key := current.Data[name]; key != "" && secret.Data[name] == "" {
+				secret.Data[name] = key
+			}
+		}
+		if !maps.Equal(current.Data, secret.Data) {
+			conflicts = append(conflicts, secret.Metadata.Name)
+		}
+	}
+	if len(conflicts) > 0 && !force {
+		return nil, fmt.Errorf("%w: %s (--force replaces them; data encrypted under the current keys is then lost)", ErrSecretConflict, strings.Join(conflicts, ", "))
+	}
+	return present, nil
+}
+
+// restoreSecrets creates the saved Secrets and replaces the present ones. The
+// labels and annotations stay, so helm adopts them.
+func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present map[string]bool) error {
+	for _, secret := range secrets {
+		verb := "create"
+		if present[secret.Metadata.Name] {
+			verb = "replace"
+		}
+		manifest, err := json.Marshal(secret)
+		if err != nil {
+			return fmt.Errorf("encode Secret %s: %w", secret.Metadata.Name, err)
+		}
+		if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl "+verb, "kubectl", k.kubectlArgs([]string{"--namespace", k.namespace, verb, "--filename", "-"})...); err != nil {
+			return fmt.Errorf("restore Secret %s: %w", secret.Metadata.Name, err)
+		}
+	}
+	return nil
+}
+
+// restoreDatabases restores each dump in one transaction from a toolbox Pod.
+func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir string, databases []string) error {
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	defer box.stop(ctx)
+
+	for _, database := range databases {
+		file, err := os.Open(filepath.Join(dir, "databases", database+".dump"))
+		if err != nil {
+			return fmt.Errorf("open dump of %s: %w", database, err)
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
+		command := append([]string{"pg_restore", "--clean", "--if-exists", "--single-transaction"}, databaseArgs(values, database)...)
+		restoreErr := box.exec(ctx, file, k.stdout, command...)
+		if err := errors.Join(restoreErr, file.Close()); err != nil {
+			return fmt.Errorf("restore database %s: %w", database, err)
+		}
+	}
+	return nil
+}

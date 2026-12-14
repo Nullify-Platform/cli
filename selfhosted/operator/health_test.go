@@ -1,0 +1,465 @@
+package operator
+
+import (
+	"bytes"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func decodeJSON[T any](t *testing.T, data string) T {
+	t.Helper()
+	var value T
+	require.NoError(t, json.Unmarshal([]byte(data), &value))
+	return value
+}
+
+func TestRolloutProblems(t *testing.T) {
+	tests := []struct {
+		name string
+		list string
+		want []string
+	}{
+		{name: "rolled out",
+			list: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":3},"spec":{"replicas":2},"status":{"observedGeneration":3,"replicas":2,"readyReplicas":2,"updatedReplicas":2}},
+				{"kind":"StatefulSet","metadata":{"name":"nullify-postgresql","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"currentRevision":"a","updateRevision":"a"}},
+				{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":1},"status":{"observedGeneration":1,"desiredNumberScheduled":2,"numberReady":2,"numberAvailable":2,"updatedNumberScheduled":2}}]}`},
+		{name: "a new spec not yet observed",
+			list: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":4},"spec":{"replicas":2},"status":{"observedGeneration":3,"replicas":2,"readyReplicas":2,"updatedReplicas":2}}]}`,
+			want: []string{"deployment/nullify-api 2/2 ready, 2 updated"}},
+		{name: "old Pods still serve",
+			list: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":3},"spec":{"replicas":2},"status":{"observedGeneration":3,"replicas":3,"readyReplicas":2,"updatedReplicas":1}}]}`,
+			want: []string{"deployment/nullify-api 2/2 ready, 1 updated"}},
+		{name: "a StatefulSet on an old revision",
+			list: `{"items":[{"kind":"StatefulSet","metadata":{"name":"nullify-minio","generation":2},"spec":{"replicas":1},"status":{"observedGeneration":2,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"currentRevision":"a","updateRevision":"b"}}]}`,
+			want: []string{"statefulset/nullify-minio 1/1 ready, 1 updated"}},
+		{name: "an Alloy collector is unavailable on a node",
+			list: `{"items":[{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":1},"status":{"observedGeneration":1,"desiredNumberScheduled":2,"numberReady":1,"numberAvailable":1,"updatedNumberScheduled":2}}]}`,
+			want: []string{"daemonset/nullify-alloy 1/2 ready, 1 available, 2 updated"}},
+		{name: "an Alloy collector still uses the previous spec",
+			list: `{"items":[{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":2},"status":{"observedGeneration":2,"desiredNumberScheduled":2,"numberReady":2,"numberAvailable":2,"updatedNumberScheduled":1}}]}`,
+			want: []string{"daemonset/nullify-alloy 2/2 ready, 2 available, 1 updated"}},
+		{name: "an observed Alloy spec can have no eligible nodes",
+			list: `{"items":[{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":1},"status":{"observedGeneration":1,"desiredNumberScheduled":0}}]}`},
+		{name: "a newer Alloy spec with zero nodes is not yet observed",
+			list: `{"items":[{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":2},"status":{"observedGeneration":1}}]}`,
+			want: []string{"daemonset/nullify-alloy 0/0 ready, 0 available, 0 updated"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, rolloutProblems(decodeJSON[rolloutList](t, tt.list)))
+		})
+	}
+}
+
+func TestCheckRolloutWarnsWhenAlloyHasNoEligibleNodes(t *testing.T) {
+	fakeTools(t, []response{{
+		match: "kubectl * get deployment,statefulset,daemonset *",
+		out:   `{"items":[{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":1},"status":{"observedGeneration":1}}]}`,
+	}})
+	k := &kube{namespace: "nullify", release: "nullify"}
+	r := &report{table: true}
+
+	checkRollout(t.Context(), k, r)
+
+	require.Equal(t, []checkResult{
+		{check: "rollout", status: statusPass, detail: "1 Deployments, StatefulSets and DaemonSets rolled out"},
+		{check: "alloy", status: statusWarn, detail: "no eligible nodes for log and telemetry collection"},
+	}, r.results)
+}
+
+func TestCheckPullCredentials(t *testing.T) {
+	now := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	const success = "kubernetes.io/dockerconfigjson|2026-12-09T06:45:00Z"
+	const fix = "run nullify selfhosted license pull-secret with the release's registry settings"
+	const inRelease = "image pull credentials (nullify)"
+	const inJobs = "image pull credentials (nullify-jobs)"
+	tests := []struct {
+		name, values string
+		responses    []response
+		want         []checkResult
+	}{
+		{name: "unmanaged credentials are unchecked", values: `{}`},
+		{
+			name:   "the release and distinct default job namespace are checked",
+			values: `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`,
+			responses: []response{
+				{match: "kubectl --namespace nullify get secret nullify-registry *", out: success},
+				{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2026-12-09T06:00:00Z"},
+			},
+			want: []checkResult{
+				{check: inRelease, status: statusPass, detail: "Secret nullify/nullify-registry expires at 2026-12-09T06:45:00Z"},
+				{check: inJobs, status: statusFail, detail: "Secret nullify-jobs/nullify-registry expired at 2026-12-09T06:00:00Z", fix: fix},
+			},
+		},
+		{
+			name:      "a shared job namespace and custom Secret are checked once",
+			values:    `{"advanced":{"images":{"pullCredentials":{"enabled":true,"secretName":"pull"}},"jobs":{"namespace":"nullify"}}}`,
+			responses: []response{{match: "kubectl --namespace nullify get secret pull *", out: success}},
+			want:      []checkResult{{check: inRelease, status: statusPass, detail: "Secret nullify/pull expires at 2026-12-09T06:45:00Z"}},
+		},
+		{
+			name:   "missing Secret and wrong type",
+			values: `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`,
+			responses: []response{
+				{match: "kubectl --namespace nullify get secret nullify-registry *"},
+				{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", out: "Opaque|2026-12-09T06:45:00Z"},
+			},
+			want: []checkResult{
+				{check: inRelease, status: statusFail, detail: "Secret nullify/nullify-registry is missing", fix: fix},
+				{check: inJobs, status: statusFail, detail: "Secret nullify-jobs/nullify-registry must be a kubernetes.io/dockerconfigjson Secret", fix: fix},
+			},
+		},
+		{
+			name:   "invalid annotation and read errors do not reveal output",
+			values: `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`,
+			responses: []response{
+				{match: "kubectl --namespace nullify get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|invalid-annotation"},
+				{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", exit: 1, stderr: "private fixture error value"},
+			},
+			want: []checkResult{
+				{check: inRelease, status: statusFail, detail: "Secret nullify/nullify-registry needs a valid nullify.io/registry-credential-expires-at annotation", fix: fix},
+				{check: inJobs, status: statusFail, detail: "could not read Secret nullify-jobs/nullify-registry metadata"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, tt.responses)
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+			k := &kube{namespace: "nullify", release: "nullify"}
+			r := &report{table: true}
+
+			checkPullCredentials(t.Context(), k, values, now, r)
+
+			require.Equal(t, tt.want, r.results)
+			calls := loggedCalls(t, log)
+			require.Len(t, calls, len(tt.responses))
+			for _, call := range calls {
+				require.Contains(t, call, `--output=jsonpath={.type}{"|"}{.metadata.annotations.nullify\.io/registry-credential-expires-at}`)
+			}
+		})
+	}
+}
+
+func TestCrashLoopResult(t *testing.T) {
+	tests := []struct {
+		name string
+		pods string
+		want checkResult
+	}{
+		{name: "running",
+			pods: `{"items":[{"metadata":{"name":"nullify-api-1"},"status":{"containerStatuses":[{"name":"api","state":{"running":{}}}]}}]}`,
+			want: checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}},
+		{name: "a crash loop",
+			pods: `{"items":[{"metadata":{"name":"nullify-api-1"},"status":{"containerStatuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+				{"metadata":{"name":"nullify-dex-1"},"status":{"containerStatuses":[{"name":"dex","state":{"waiting":{"reason":"ContainerCreating"}}}]}}]}`,
+			want: checkResult{check: "crash loops", status: statusFail, detail: "nullify-api-1/api in CrashLoopBackOff", fix: "nullify selfhosted logs <component> -- --previous shows the last crash"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, crashLoopResult(decodeJSON[podList](t, tt.pods)))
+		})
+	}
+}
+
+func TestPreflightResults(t *testing.T) {
+	missing := checkResult{check: "k8s-preflight", status: statusFail,
+		fix: "check the toolbox Pod events and verify the schema-runner image includes k8s-preflight"}
+	tests := []struct {
+		name   string
+		out    string
+		runErr error
+		want   []checkResult
+	}{
+		{name: "every status",
+			out: `{"check":"postgres.version","status":"pass","detail":"17.4"}
+{"check":"postgres.extensions","status":"fail","detail":"vector is not installed in nullify","fix":"CREATE EXTENSION vector"}
+{"check":"postgres.connections","status":"warn","detail":"380 of 400 in use"}
+{"check":"objectstore.acme-sast","status":"skip","detail":"not checked"}
+`,
+			runErr: ErrCommand,
+			want: []checkResult{
+				{check: "postgres.version", status: statusPass, detail: "17.4"},
+				{check: "postgres.extensions", status: statusFail, detail: "vector is not installed in nullify", fix: "CREATE EXTENSION vector"},
+				{check: "postgres.connections", status: statusWarn, detail: "380 of 400 in use"},
+				{check: "objectstore.acme-sast", status: statusSkip, detail: "not checked"},
+			}},
+		{name: "an unknown status fails",
+			out:  `{"check":"migrations","status":"maybe","detail":"x"}`,
+			want: []checkResult{{check: "migrations", status: statusFail, detail: `unknown status "maybe": x`}}},
+		{name: "a failed command after a passing check",
+			out:    `{"check":"postgres.connect","status":"pass","detail":"connected"}`,
+			runErr: errors.New("unexpected EOF"),
+			want: []checkResult{
+				{check: "postgres.connect", status: statusPass, detail: "connected"},
+				{check: "k8s-preflight", status: statusFail, detail: "probe did not complete: unexpected EOF",
+					fix: "check the toolbox Pod events, then rerun nullify selfhosted health"},
+			}},
+		{name: "an unreadable stream after a passing check",
+			out: `{"check":"postgres.connect","status":"pass","detail":"connected"}` + "\n" + strings.Repeat("x", 65<<10),
+			want: []checkResult{
+				{check: "postgres.connect", status: statusPass, detail: "connected"},
+				{check: "k8s-preflight", status: statusFail, detail: "read check output: bufio.Scanner: token too long",
+					fix: "check the toolbox Pod events, then rerun nullify selfhosted health"},
+			}},
+		{name: "no binary", runErr: errors.New("exec: k8s-preflight: not found"),
+			want: []checkResult{{check: missing.check, status: missing.status, detail: "exec: k8s-preflight: not found", fix: missing.fix}}},
+		{name: "no output", want: []checkResult{{check: missing.check, status: missing.status, detail: "printed no check", fix: missing.fix}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, preflightResults([]byte(tt.out), tt.runErr))
+		})
+	}
+}
+
+func TestLLMPreflightResult(t *testing.T) {
+	const skipped = "provider nullify: not checked: no free connectivity check is available"
+	tests := []struct {
+		name   string
+		out    string
+		runErr error
+		want   checkResult
+	}{
+		{name: "provider check passes",
+			out:  "provider anthropic: ok\nmodel sonnet-5.5 (large tier): ok\n",
+			want: checkResult{check: "ai providers", status: statusPass, detail: "model sonnet-5.5 (large tier): ok"}},
+		{name: "a skip stays visible before model output",
+			out:  skipped + "\nmodel sonnet-5.5 (role standard): not checked: no model lookup\n",
+			want: checkResult{check: "ai providers", status: statusSkip, detail: skipped}},
+		{name: "a real failure takes precedence over skips",
+			out:    skipped + "\nprovider openai-compatible: failed: credential rejected\n",
+			runErr: errors.New("exit status 1"),
+			want: checkResult{check: "ai providers", status: statusFail,
+				detail: skipped + " provider openai-compatible: failed: credential rejected exit status 1",
+				fix:    "check the API key Secrets and the egress to the provider; nullify selfhosted doctor --in-cluster"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, llmPreflightResult([]byte(tt.out), tt.runErr))
+		})
+	}
+}
+
+func TestCheckAIGatewayWithoutBroker(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl * get configmap nullify-config -o json", out: `{"data":{}}`}})
+	k := &kube{namespace: "nullify", release: "nullify"}
+	r := &report{table: true}
+
+	checkAIGateway(t.Context(), k, r)
+
+	require.Equal(t, []checkResult{{check: "ai gateway", status: statusSkip,
+		detail: "the chart does not configure a broker token vendor"}}, r.results)
+}
+
+func TestCertificateResult(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		notAfter time.Time
+		want     checkResult
+	}{
+		{name: "valid", notAfter: now.AddDate(0, 0, 90),
+			want: checkResult{check: "cert", status: statusPass, detail: "nullify.acme.example expires 2027-02-28"}},
+		{name: "expires in ten days", notAfter: now.AddDate(0, 0, 10),
+			want: checkResult{check: "cert", status: statusWarn, detail: "nullify.acme.example expires 2026-12-10 (10 days left)", fix: "renew the certificate"}},
+		{name: "expired", notAfter: now.AddDate(0, 0, -1),
+			want: checkResult{check: "cert", status: statusFail, detail: "nullify.acme.example expires 2026-11-29 (expired)", fix: "renew the certificate"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cert := &x509.Certificate{Subject: pkix.Name{CommonName: "nullify.acme.example"}, NotAfter: tt.notAfter}
+			require.Equal(t, tt.want, certificateResult("cert", cert, now))
+		})
+	}
+}
+
+func TestPendingJobs(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	pods := `{"items":[
+		{"metadata":{"name":"sast-1-abc","labels":{"job-name":"sast-1"},"creationTimestamp":"2026-11-30T11:30:00Z"},"status":{"phase":"Pending"}},
+		{"metadata":{"name":"sca-2-abc","labels":{"job-name":"sca-2"},"creationTimestamp":"2026-11-30T11:55:00Z"},"status":{"phase":"Pending"}},
+		{"metadata":{"name":"dast-3-abc","creationTimestamp":"2026-11-30T10:00:00Z"},"status":{"phase":"Running"}}]}`
+	require.Equal(t, []string{"sast-1 (30m0s)"}, pendingJobs(decodeJSON[podList](t, pods), now))
+}
+
+func TestVolumeResult(t *testing.T) {
+	const gi = 1 << 30
+	fix := "expand the PVC (a StorageClass with allowVolumeExpansion) or free space"
+	tests := []struct {
+		name           string
+		used, capacity uint64
+		want           checkResult
+	}{
+		{name: "half", used: 10 * gi, capacity: 20 * gi, want: checkResult{check: "v", status: statusPass, detail: "50% used (10.0Gi of 20.0Gi)"}},
+		{name: "over 80%", used: 17 * gi, capacity: 20 * gi, want: checkResult{check: "v", status: statusWarn, detail: "85% used (17.0Gi of 20.0Gi)", fix: fix}},
+		{name: "over 90%", used: 19 * gi, capacity: 20 * gi, want: checkResult{check: "v", status: statusFail, detail: "95% used (19.0Gi of 20.0Gi)", fix: fix}},
+		{name: "no capacity", want: checkResult{check: "v", status: statusWarn, detail: "capacity unknown"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, volumeResult("v", tt.used, tt.capacity))
+		})
+	}
+}
+
+func TestVulnDatabaseResult(t *testing.T) {
+	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
+	tests := []struct {
+		name string
+		body string
+		want checkResult
+	}{
+		{name: "fresh", body: `{"status":"ok","syncers":[{"name":"osv","healthy":true,"data_age":"3h0m0s"},{"name":"grype","healthy":true,"data_age":"5h0m0s"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: osv 3h0m0s, grype 5h0m0s"}},
+		{name: "stale enrichment", body: `{"status":"degraded","syncers":[{"name":"osv","healthy":true}],"enrichment_sources":[{"name":"kev","healthy":false,"error":"stale ingestion or upstream data"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: kev: stale ingestion or upstream data", fix: fix}},
+		{name: "stale matcher data", body: `{"status":"unhealthy","syncers":[{"name":"grype","healthy":false,"error":"stale data"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusFail, detail: "unhealthy: grype: stale data", fix: fix}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, vulnDatabaseResult([]byte(tt.body)))
+		})
+	}
+}
+
+func TestReportTable(t *testing.T) {
+	tests := []struct {
+		name    string
+		results []checkResult
+		want    string
+		wantErr error
+	}{
+		{name: "warnings and skips pass",
+			results: []checkResult{
+				{check: "rollout", status: statusPass, detail: "12 rolled out"},
+				{check: "gitmirror", status: statusSkip, detail: "not installed"},
+				{check: "volume data-nullify-minio-0", status: statusWarn, detail: "85% used", fix: "expand the PVC"},
+			},
+			want: "CHECK                        STATUS  DETAIL         FIX\n" +
+				"rollout                      PASS    12 rolled out  \n" +
+				"gitmirror                    SKIP    not installed  \n" +
+				"volume data-nullify-minio-0  WARN    85% used       expand the PVC\n"},
+		{name: "a failure fails the command",
+			results: []checkResult{{check: "postgres.extensions", status: statusFail, detail: "vector\nmissing", fix: "CREATE EXTENSION vector"}},
+			want: "CHECK                STATUS  DETAIL          FIX\n" +
+				"postgres.extensions  FAIL    vector missing  CREATE EXTENSION vector\n",
+			wantErr: ErrChecksFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			r := &report{out: &out, table: true}
+			for _, result := range tt.results {
+				r.add(result)
+			}
+			r.flush()
+			require.Equal(t, tt.want, out.String())
+			require.ErrorIs(t, r.result(), tt.wantErr)
+		})
+	}
+}
+
+func TestExpectedWorkloads(t *testing.T) {
+	base := []expectedWorkload{{"deployment", "acme-api"}, {"deployment", "acme-scanworker"}, {"cronjob", "acme-tenant-retention"}}
+	tests := []struct {
+		name   string
+		values string
+		want   []expectedWorkload
+	}{
+		{name: "direct webhooks", values: `{"webhooks":"direct","github":{"enabled":true}}`, want: base},
+		{name: "bundled observability", values: `{"observability":{"mode":"bundled"}}`,
+			want: append(slices.Clone(base), expectedWorkload{"daemonset", "acme-alloy"})},
+		{name: "external observability", values: `{"observability":{"mode":"otlp"}}`, want: base},
+		{name: "observability off", values: `{"observability":{"mode":"off"}}`, want: base},
+		{name: "relay with GitHub", values: `{"webhooks":"relay","github":{"enabled":true}}`,
+			want: append(slices.Clone(base), expectedWorkload{"deployment", "acme-scm-relay"}, expectedWorkload{"deployment", "acme-github-delivery-poller"})},
+		{name: "relay without GitHub", values: `{"webhooks":"relay","github":{"enabled":false}}`,
+			want: append(slices.Clone(base), expectedWorkload{"deployment", "acme-scm-relay"})},
+		{name: "package firewall, inbound mail and the git mirror",
+			values: `{"webhooks":"direct","features":{"packageFirewall":true,"dast":true},"advanced":{"dast":{"inboundMail":{"enabled":true}},"gitmirror":{"enabled":true}}}`,
+			want: append(slices.Clone(base),
+				expectedWorkload{"deployment", "acme-pkgfirewall"}, expectedWorkload{"cronjob", "acme-pkgfirewall-retention"}, expectedWorkload{"cronjob", "acme-pkgfirewall-expiry"},
+				expectedWorkload{"deployment", "acme-inbound-mail"},
+				expectedWorkload{"deployment", "acme-gitmirror-router"}, expectedWorkload{"statefulset", "acme-gitmirror-shard"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+
+			require.Equal(t, tt.want, expectedWorkloads(values, "acme"))
+		})
+	}
+}
+
+func TestCheckExpectedWorkloadsFailsWhenScanworkerIsMissing(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "kubectl * get deployment nullify-api *", out: "deployment.apps/nullify-api"},
+		{match: "kubectl * get deployment nullify-scanworker *"},
+		{match: "kubectl * get cronjob nullify-tenant-retention *", out: "cronjob.batch/nullify-tenant-retention"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify"}
+	r := &report{table: true}
+
+	checkExpectedWorkloads(t.Context(), k, &chartValues{}, r)
+
+	require.Equal(t, []checkResult{{
+		check: "expected workloads", status: statusFail, detail: "missing: deployment/nullify-scanworker",
+		fix: "nullify selfhosted upgrade with the same values renders them again",
+	}}, r.results)
+	require.ErrorIs(t, r.result(), ErrChecksFailed)
+}
+
+func TestCronJobProblems(t *testing.T) {
+	tests := []struct {
+		name string
+		jobs string
+		want []string
+	}{
+		{name: "suspended",
+			jobs: `{"items":[{"metadata":{"name":"renew"},"spec":{"suspend":true}}]}`,
+			want: []string{"renew is suspended"}},
+		{name: "overdue active run",
+			jobs: `{"items":[{"metadata":{"name":"renew"},"spec":{"jobTemplate":{"spec":{"activeDeadlineSeconds":300}}},"status":{"lastScheduleTime":"2026-12-07T11:40:00Z","active":[{}]}}]}`,
+			want: []string{"renew has an active run past its 5m0s deadline"}},
+		{name: "active run inside grace",
+			jobs: `{"items":[{"metadata":{"name":"renew"},"spec":{"jobTemplate":{"spec":{"activeDeadlineSeconds":300}}},"status":{"lastScheduleTime":"2026-12-07T11:55:00Z","active":[{}]}}]}`},
+		{name: "active run without a preset deadline",
+			jobs: `{"items":[{"metadata":{"name":"backup"},"status":{"lastScheduleTime":"2026-12-07T11:20:00Z","active":[{}]}}]}`},
+		{name: "new CronJob", jobs: `{"items":[{"metadata":{"name":"backup"}}]}`},
+		{name: "never scheduled after first run was due",
+			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T11:02:00Z"},"spec":{"timeZone":"Etc/UTC","schedule":"15 * * * *"}}]}`,
+			want: []string{"backup missed its run at 2026-12-07T11:15:00Z"}},
+		{name: "missed run in a non-UTC time zone",
+			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T10:55:00Z"},"spec":{"timeZone":"America/New_York","schedule":"0 6 * * *"}}]}`,
+			want: []string{"backup missed its run at 2026-12-07T11:00:00Z"}},
+		{name: "time zone unavailable",
+			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T11:02:00Z"},"spec":{"timeZone":"No/Such_Zone","schedule":"15 * * * *"}}]}`,
+			want: []string{`backup cannot check its next run: read time zone "No/Such_Zone": unknown time zone No/Such_Zone`}},
+		{name: "time zone unspecified",
+			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T11:02:00Z"},"spec":{"schedule":"15 * * * *"}}]}`,
+			want: []string{"backup cannot check its next run: the CronJob has no explicit time zone"}},
+		{name: "invalid schedule",
+			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T11:02:00Z"},"spec":{"timeZone":"UTC","schedule":"invalid"}}]}`,
+			want: []string{`backup cannot check its next run: read schedule "invalid": Expected exactly 5 fields, found 1: invalid`}},
+		{name: "waiting for the first daily run",
+			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T11:02:00Z"},"spec":{"timeZone":"UTC","schedule":"0 17 * * *"}}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+			require.Equal(t, tt.want, cronJobProblems(decodeJSON[cronJobList](t, tt.jobs), now))
+		})
+	}
+}

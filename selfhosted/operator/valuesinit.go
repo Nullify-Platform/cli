@@ -1,0 +1,1257 @@
+package operator
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/mail"
+	"net/netip"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/pflag"
+	"golang.org/x/term"
+	"gopkg.in/yaml.v3"
+)
+
+var (
+	scaffoldProfiles = []string{"minimal", "production", "airgapped"}
+	ingressModes     = []string{"ingress", "gateway"}
+	webhookModes     = []string{"direct", "relay"}
+	tlsModes         = []string{"certManager", "secret", "upstream"}
+	identityModes    = []string{"dex", "oidc"}
+	ownerTypes       = []string{"Organization", "User"}
+	scmModes         = []string{"github", "gitlab"}
+	dependencyModes  = []string{"internal", "external"}
+	postgresSSLModes = []string{"verify-full", "verify-ca", "require"}
+	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure"}
+	storeProviders   = []string{"s3", "s3Compatible"}
+	booleans         = []string{"true", "false"}
+
+	// knownIngressClasses are the classes whose controller Pods the chart
+	// admits without ingress.allowFrom.
+	knownIngressClasses = []string{"nginx", "traefik", "webapprouting.kubernetes.azure.com"}
+	observeModes        = []string{"bundled", "otlp", "off"}
+
+	// platformIngressClasses is the ingress class the chart takes for each
+	// platform when ingress.className is empty.
+	platformIngressClasses = map[string]string{"eks": "alb", "gke": "gce", "aks": "webapprouting.kubernetes.azure.com", "onprem": "nginx"}
+
+	// cloudIngressClasses are the classes of cloud load balancers that send
+	// traffic straight to Pod IPs; ingress.allowFrom needs their ranges.
+	cloudIngressClasses = []string{"alb", "gce", "azure-application-gateway"}
+
+	// aiProviderTypeOf maps the --ai-providers names to the ai.providers types.
+	aiProviderTypeOf = map[string]string{"anthropic": "anthropic", "fireworks": "fireworks", "openaiCompatible": "openai-compatible"}
+
+	// knownFeatures are the keys of the chart's features value.
+	knownFeatures = []string{
+		"sast", "sca", "secrets", "containers", "cspm", "scpm", "dast", "prReview", "autofix", "repoContext",
+		"threatResearch", "managerChat", "notifications", "ticketing", "selfServePentest", "packageFirewall",
+	}
+)
+
+// Names of the Secrets and ConfigMaps the generated values refer to.
+const (
+	githubAppSecret     = "nullify-github-app"
+	gitlabSCMSecret     = "nullify-gitlab-scm"
+	gitlabOAuthSecret   = "nullify-gitlab-integration"
+	dexConnectorSecret  = "nullify-dex-connectors"
+	oidcSecret          = "nullify-oidc"
+	aiSecret            = "nullify-ai"
+	tlsSecretName       = "nullify-tls"
+	postgresSecretName  = "nullify-postgres"
+	postgresCAConfigMap = "nullify-postgres-ca"
+	objectStoreSecret   = "nullify-object-store"
+	keysSecretName      = "nullify-keys"
+)
+
+// answers are the inputs of nullify selfhosted values init and of the install
+// wizard. Both build the values file from them in one way.
+type answers struct {
+	catalog       *Catalog
+	output        string
+	force         bool
+	keysSecret    string
+	createSecrets bool
+
+	platform     string
+	webhooks     string
+	sandboxDNSIP string
+	// certManager is true when the wizard finds the cert-manager Certificate
+	// API in the cluster: then cert-manager issues the certificates of the
+	// bundled Temporal.
+	certManager          bool
+	profile              string
+	domain               string
+	ingressMode          string
+	ingressClass         string
+	gatewayParent        string
+	ingressPeerNamespace string
+	ingressPeerCIDRs     string
+	tlsMode              string
+	tlsIssuer            string
+	identityMode         string
+	scm                  string
+	gitlabBaseURL        string
+	gitlabGroupID        string
+	gitlabGroupName      string
+	gitlabOAuthClientID  string
+	gitlabSigninClientID string
+	oidcIssuer           string
+	oidcClientID         string
+	dexGitHubOrg         string
+	githubBaseURL        string
+	githubAppID          string
+	githubAppSlug        string
+	githubClientID       string
+	githubOwnerID        string
+	githubOwnerType      string
+	githubInstallationID string
+	adminEmail           string
+	postgresMode         string
+	postgresProvider     string
+	postgresHost         string
+	postgresPort         string
+	postgresSSLMode      string
+	postgresCAFile       string
+	postgresProvision    string
+	postgresOwnerUser    string
+	storeMode            string
+	storeProvider        string
+	storeRegion          string
+	storeEndpoint        string
+	storePathStyle       string
+	bucketPrefix         string
+	aiProviders          string
+	aiBaseURL            string
+	aiModelSpec          string
+	modelSmall           string
+	modelStandard        string
+	modelLarge           string
+	observabilityMode    string
+	otlpEndpoint         string
+	features             string
+	sandboxRuntimeClass  string
+	temporalAddress      string
+	kubeAPICIDRs         string
+	imageRegistry        string
+	sbomImageMirror      string
+	vulndbBundleVersion  string
+
+	// secretInputs are the customer's secret values by flag name: a literal,
+	// file:<path> or env:<variable>.
+	secretInputs map[string]*string
+
+	aiModel map[string]any
+}
+
+type question struct {
+	field    *string
+	flag     string
+	prompt   string
+	choices  []string
+	fallback string
+	optional bool
+	secret   bool
+	usage    string
+}
+
+func (a *answers) external(mode string) bool { return mode == "external" }
+
+func (a *answers) aiProviderList() []string {
+	if a.aiProviders == "" || a.aiProviders == "off" {
+		return nil
+	}
+	return strings.Split(a.aiProviders, ",")
+}
+
+func (a *answers) gateway() bool { return a.aiProviders == "openaiCompatible" }
+
+// questions lists the answers in the order they are asked. Later questions
+// depend on earlier answers, so the list is built again after each answer.
+func (a *answers) questions() []question {
+	profileDefault := func(minimal, other string) string {
+		if a.profile == "minimal" {
+			return minimal
+		}
+		return other
+	}
+	aiDefault := "anthropic,fireworks"
+	if a.profile == "airgapped" {
+		aiDefault = "openaiCompatible"
+	}
+
+	qs := []question{
+		{field: &a.platform, flag: "platform", prompt: "Platform of the cluster", choices: platforms,
+			usage: "eks, gke, aks or onprem: the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
+		{field: &a.scm, flag: "scm", prompt: "Source control system", choices: scmModes, fallback: "github",
+			usage: "github (a GitHub App, GitHub.com or GitHub Enterprise Server) or gitlab (a self-managed GitLab or GitLab.com; the tenant is one top-level group)"},
+		{field: &a.sandboxDNSIP, flag: "sandbox-dns-ip", prompt: "Fixed ClusterIP of the sandbox DNS resolver (empty: the cluster assigns one)", optional: true,
+			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes"},
+		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
+			usage: "minimal (internal PostgreSQL and object store), production (your PostgreSQL and object store) or airgapped"},
+		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
+		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: "direct",
+			usage: "direct (the git servers reach https://<domain>/webhooks/...) or relay (they cannot: the install reads the GitHub deliveries and the changes of each relay connection itself)"},
+		{field: &a.ingressMode, flag: "ingress-mode", prompt: "Routing", choices: ingressModes, fallback: "ingress", usage: "ingress (an Ingress) or gateway (Gateway API HTTPRoutes)"},
+	}
+	tlsDefault := "certManager"
+	if a.ingressMode == "gateway" {
+		gatewayNamespace, _, _ := strings.Cut(a.gatewayParent, "/")
+		tlsDefault = "upstream"
+		qs = append(qs,
+			question{field: &a.gatewayParent, flag: "gateway-parent", prompt: "Gateway as namespace/name[/section]"},
+			question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
+				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
+	} else {
+		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: platformIngressClasses[a.platform]})
+		switch {
+		case slices.Contains(knownIngressClasses, a.ingressClass):
+		case slices.Contains(cloudIngressClasses, a.ingressClass):
+			qs = append(qs, question{field: &a.ingressPeerCIDRs, flag: "ingress-peer-cidrs",
+				prompt: "Address ranges of the cloud load balancers that send traffic to the Pods, comma-separated, which the NetworkPolicy admits"})
+		default:
+			qs = append(qs, question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the ingress controller Pods, which the NetworkPolicy admits",
+				usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
+		}
+	}
+	qs = append(qs, question{field: &a.tlsMode, flag: "tls-mode", prompt: "TLS", choices: tlsModes, fallback: tlsDefault,
+		usage: "certManager (a ClusterIssuer issues the certificate; ingress mode only), secret (the Secret nullify-tls) or upstream (a load balancer or the Gateway listener ends TLS)"})
+	if a.tlsMode == "certManager" {
+		qs = append(qs, question{field: &a.tlsIssuer, flag: "tls-issuer", prompt: "cert-manager ClusterIssuer"})
+	}
+
+	qs = append(qs, question{field: &a.identityMode, flag: "identity-mode", prompt: "Sign-in", choices: identityModes, fallback: "dex",
+		usage: "dex (people sign in with GitHub or GitLab through Dex) or oidc (your OIDC issuer)"})
+	if a.identityMode == "oidc" {
+		qs = append(qs,
+			question{field: &a.oidcIssuer, flag: "oidc-issuer", prompt: "OIDC issuer URL"},
+			question{field: &a.oidcClientID, flag: "oidc-client-id", prompt: "OIDC client id", fallback: "nullify"})
+	} else if a.scm == "gitlab" {
+		qs = append(qs, question{field: &a.gitlabSigninClientID, flag: "gitlab-signin-client-id", prompt: "Client id of the GitLab OAuth application for sign-in (Dex)"})
+	} else {
+		qs = append(qs, question{field: &a.dexGitHubOrg, flag: "dex-github-org", prompt: "GitHub organization whose members may sign in"})
+	}
+
+	if a.scm == "gitlab" {
+		qs = append(qs,
+			question{field: &a.gitlabBaseURL, flag: "gitlab-base-url", prompt: "GitLab URL (https; the external_url of GitLab)"},
+			question{field: &a.gitlabGroupID, flag: "gitlab-group-id", prompt: "Numeric id of the top-level GitLab group (the tenant)"},
+			question{field: &a.gitlabGroupName, flag: "gitlab-group-name", prompt: "Path of the top-level GitLab group"},
+			question{field: &a.gitlabOAuthClientID, flag: "gitlab-oauth-client-id", prompt: "Client id of the GitLab OAuth application of the connect flow (empty: the token path only)", optional: true},
+		)
+	} else {
+		qs = append(qs,
+			question{field: &a.githubBaseURL, flag: "github-base-url", prompt: "GitHub URL", fallback: "https://github.com", usage: "GitHub URL; set for GitHub Enterprise Server"},
+			question{field: &a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
+			question{field: &a.githubAppSlug, flag: "github-app-slug", prompt: "GitHub App slug (the name in its URL)", optional: true},
+			question{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id"},
+			question{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
+			question{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
+			question{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (empty until the App is installed)", optional: true},
+		)
+	}
+	qs = append(qs,
+		question{field: &a.adminEmail, flag: "admin-email", prompt: "Email of the first administrator"},
+		question{field: &a.postgresMode, flag: "postgres-mode", prompt: "PostgreSQL", choices: dependencyModes, fallback: profileDefault("internal", "external"),
+			usage: "internal (a PostgreSQL StatefulSet in the release) or external (your server)"},
+	)
+	if a.external(a.postgresMode) {
+		qs = append(qs,
+			question{field: &a.postgresProvider, flag: "postgres-provider", prompt: "PostgreSQL provider", choices: postgresVendors, fallback: "generic"},
+			question{field: &a.postgresHost, flag: "postgres-host", prompt: "PostgreSQL host"},
+			question{field: &a.postgresPort, flag: "postgres-port", prompt: "PostgreSQL port", fallback: "5432"},
+			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: postgresSSLModes, fallback: "verify-full"},
+			question{field: &a.postgresCAFile, flag: "postgres-ca-file", prompt: "PEM file of the PostgreSQL server CA (cloudsql and alloydb: the instance server CA; empty uses the bundled CA of rds, aurora and azure)",
+				optional: a.postgresProvider != "cloudsql" && a.postgresProvider != "alloydb"},
+			question{field: &a.postgresOwnerUser, flag: "postgres-owner-user", prompt: "PostgreSQL owner role", fallback: "postgres"},
+			question{field: &a.postgresProvision, flag: "postgres-provision", prompt: "Owner role creates the databases, roles and extensions", choices: booleans, fallback: "true"},
+		)
+	}
+
+	qs = append(qs, question{field: &a.storeMode, flag: "object-store-mode", prompt: "Object store", choices: dependencyModes, fallback: profileDefault("internal", "external"),
+		usage: "internal (MinIO in the release) or external (Amazon S3 or an S3-compatible store)"})
+	if a.external(a.storeMode) {
+		qs = append(qs,
+			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: "s3"},
+			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region", fallback: "us-east-1"})
+		if a.storeProvider == "s3Compatible" {
+			qs = append(qs,
+				question{field: &a.storeEndpoint, flag: "object-store-endpoint", prompt: "Object store endpoint URL"},
+				question{field: &a.storePathStyle, flag: "object-store-path-style", prompt: "Path-style addressing", choices: booleans, fallback: "true"})
+		}
+		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix (bucket names are global on S3: use your own)"})
+	} else {
+		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix", fallback: "nullify"})
+	}
+
+	qs = append(qs,
+		question{field: &a.aiProviders, flag: "ai-providers", prompt: "AI providers: anthropic, fireworks or both comma-separated, openaiCompatible, or off", fallback: aiDefault})
+	if a.gateway() {
+		qs = append(qs,
+			question{field: &a.aiBaseURL, flag: "ai-base-url", prompt: "OpenAI-compatible gateway base URL"},
+			question{field: &a.aiModelSpec, flag: "ai-model", prompt: "Gateway model as id:inputUSD:outputUSD per million tokens; the id is a Nullify model id, e.g. sonnet-5.5:3:15"})
+	}
+	if a.aiProviderList() != nil {
+		modelPrompt := "Model of the %s tier (empty keeps each agent's model; e.g. glm-5.3-flash, sonnet-5.5, opus-5.5)"
+		qs = append(qs,
+			question{field: &a.modelSmall, flag: "model-small", prompt: fmt.Sprintf(modelPrompt, "small"), optional: true},
+			question{field: &a.modelStandard, flag: "model-standard", prompt: fmt.Sprintf(modelPrompt, "standard"), optional: true},
+			question{field: &a.modelLarge, flag: "model-large", prompt: fmt.Sprintf(modelPrompt, "large"), optional: true})
+	}
+
+	observeDefault := "bundled"
+	qs = append(qs, question{field: &a.observabilityMode, flag: "observability-mode", prompt: "Observability", choices: observeModes, fallback: observeDefault,
+		usage: "bundled (Grafana, Loki, Tempo, Prometheus in the release), otlp (your OTLP endpoint) or off"})
+	if a.observabilityMode == "otlp" {
+		qs = append(qs, question{field: &a.otlpEndpoint, flag: "otlp-endpoint", prompt: "OTLP/HTTP endpoint URL"})
+	}
+	qs = append(qs,
+		question{field: &a.kubeAPICIDRs, flag: "kube-api-cidrs", prompt: "CIDRs of the Kubernetes API server, comma-separated (the kubernetes Service IP and its endpoints)"},
+		question{field: &a.features, flag: "features", prompt: "Feature changes as name=true|false, comma-separated (empty keeps the defaults)", optional: true},
+		question{field: &a.sandboxRuntimeClass, flag: "sandbox-runtime-class", prompt: "RuntimeClass of the sandbox Jobs (empty: the class of the platform)", optional: true},
+		question{field: &a.imageRegistry, flag: "image-registry", prompt: "Registry that mirrors the Nullify images (empty: the published registry)", optional: true},
+	)
+	if a.profile != "minimal" {
+		qs = append(qs, question{field: &a.temporalAddress, flag: "temporal-address", prompt: "Temporal frontend host:port (empty: Temporal in the release)", optional: true})
+	}
+	if a.profile == "airgapped" {
+		qs = append(qs,
+			question{field: &a.vulndbBundleVersion, flag: "vulndb-bundle-version", prompt: "Version of the offline vulnerability data bundle"},
+			question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", prompt: "Registry mirror host[:port] for container image SBOMs (empty turns container scanning off)", optional: true})
+	}
+	if a.createSecrets {
+		qs = append(qs, a.secretQuestions()...)
+	}
+	return qs
+}
+
+// secretItem is one key of a Secret or ConfigMap that the values name.
+type secretItem struct {
+	key string
+	// flag names the customer's secret input; empty with generate.
+	flag     string
+	prompt   string
+	file     bool
+	generate bool
+	// env names the variable that the printed kubectl command reads.
+	env string
+}
+
+// secretSpec is a Secret (or the ConfigMap of a CA) that the values file
+// names and the install needs.
+type secretSpec struct {
+	name      string
+	configMap bool
+	tls       bool
+	keys      []secretItem
+}
+
+// secretFlags are the secret inputs, by flag name, with their usage.
+var secretFlags = []struct{ flag, usage string }{
+	{"github-private-key", "GitHub App private key PEM file"},
+	{"github-webhook-secret", "GitHub App webhook secret"},
+	{"github-client-secret", "GitHub App client secret"},
+	{"gitlab-token", "GitLab group or personal access token with the api scope"},
+	{"gitlab-client-secret", "secret of the GitLab OAuth application of the connect flow"},
+	{"gitlab-signin-client-secret", "secret of the GitLab OAuth application for sign-in through Dex"},
+	{"oidc-client-secret", "OIDC client secret"},
+	{"anthropic-api-key", "Anthropic API key"},
+	{"fireworks-api-key", "Fireworks API key"},
+	{"ai-gateway-api-key", "API key of the OpenAI-compatible gateway"},
+	{"tls-cert", "certificate PEM file for every host (tls-mode secret)"},
+	{"tls-key", "private key PEM file of the certificate (tls-mode secret)"},
+	{"postgres-owner-password", "password of the PostgreSQL owner role"},
+	{"postgres-app-password", "password of the app role (postgres-provision false)"},
+	{"postgres-readonly-password", "password of the readonly role (postgres-provision false)"},
+	{"postgres-vulndb-app-password", "password of the vulnerability database app role (postgres-provision false)"},
+	{"postgres-vulndb-readonly-password", "password of the vulnerability database readonly role (postgres-provision false)"},
+	{"object-store-access-key-id", "object store access key id"},
+	{"object-store-secret-access-key", "object store secret access key"},
+}
+
+// secrets lists the Secrets and ConfigMaps that the values file names, with
+// the source of each key. Nullify generates the values it owns.
+func (a *answers) secrets() []secretSpec {
+	var specs []secretSpec
+	if a.scm == "gitlab" {
+		specs = append(specs, secretSpec{name: gitlabSCMSecret, keys: []secretItem{
+			{key: "token", flag: "gitlab-token", prompt: "GitLab access token", env: "GITLAB_TOKEN"},
+			{key: "webhook-secret", generate: true},
+		}})
+		if a.gitlabOAuthClientID != "" {
+			specs = append(specs, secretSpec{name: gitlabOAuthSecret, keys: []secretItem{
+				{key: "client-secret", flag: "gitlab-client-secret", prompt: "secret of the GitLab OAuth application of the connect flow", env: "GITLAB_CLIENT_SECRET"},
+			}})
+		}
+	} else {
+		specs = append(specs, secretSpec{name: githubAppSecret, keys: []secretItem{
+			{key: "private-key", flag: "github-private-key", prompt: "GitHub App private key PEM file", file: true},
+			{key: "webhook-secret", flag: "github-webhook-secret", prompt: "GitHub App webhook secret"},
+			{key: "client-secret", flag: "github-client-secret", prompt: "GitHub App client secret"},
+		}})
+	}
+	switch {
+	case a.identityMode == "oidc":
+		specs = append(specs, secretSpec{name: oidcSecret, keys: []secretItem{{key: "client-secret", flag: "oidc-client-secret", prompt: "OIDC client secret"}}})
+	case a.scm == "gitlab":
+		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{
+			{key: "GITLAB_CLIENT_SECRET", flag: "gitlab-signin-client-secret", prompt: "secret of the GitLab OAuth application for sign-in", env: "GITLAB_SIGNIN_CLIENT_SECRET"},
+		}})
+	default:
+		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{{key: "GITHUB_CLIENT_SECRET", flag: "github-client-secret", prompt: "GitHub App client secret"}}})
+	}
+	var aiKeys []secretItem
+	for _, provider := range a.aiProviderList() {
+		switch provider {
+		case "anthropic":
+			aiKeys = append(aiKeys, secretItem{key: "anthropic-api-key", flag: "anthropic-api-key", prompt: "Anthropic API key"})
+		case "fireworks":
+			aiKeys = append(aiKeys, secretItem{key: "fireworks-api-key", flag: "fireworks-api-key", prompt: "Fireworks API key"})
+		case "openaiCompatible":
+			aiKeys = append(aiKeys, secretItem{key: "gateway-api-key", flag: "ai-gateway-api-key", prompt: "API key of the gateway"})
+		}
+	}
+	if len(aiKeys) > 0 {
+		specs = append(specs, secretSpec{name: aiSecret, keys: aiKeys})
+	}
+	if a.tlsMode == "secret" {
+		specs = append(specs, secretSpec{name: tlsSecretName, tls: true, keys: []secretItem{
+			{key: "tls.crt", flag: "tls-cert", prompt: "certificate PEM file for every host", file: true},
+			{key: "tls.key", flag: "tls-key", prompt: "private key PEM file of the certificate", file: true},
+		}})
+	}
+	if a.external(a.postgresMode) {
+		owned := a.postgresProvision != "false"
+		role := func(key, flag, prompt string) secretItem {
+			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned}
+		}
+		specs = append(specs, secretSpec{name: postgresSecretName, keys: []secretItem{
+			{key: "owner-password", flag: "postgres-owner-password", prompt: "password of the PostgreSQL owner role"},
+			role("app-password", "postgres-app-password", "password of the app role"),
+			role("readonly-password", "postgres-readonly-password", "password of the readonly role"),
+			role("vulndb-app-password", "postgres-vulndb-app-password", "password of the vulnerability database app role"),
+			role("vulndb-readonly-password", "postgres-vulndb-readonly-password", "password of the vulnerability database readonly role"),
+		}})
+		if a.postgresCAFile != "" {
+			specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true}}})
+		}
+	}
+	if a.external(a.storeMode) {
+		specs = append(specs, secretSpec{name: objectStoreSecret, keys: []secretItem{
+			{key: "access-key-id", flag: "object-store-access-key-id", prompt: "object store access key id"},
+			{key: "secret-access-key", flag: "object-store-secret-access-key", prompt: "object store secret access key"},
+		}})
+	}
+	return specs
+}
+
+// secretQuestions asks for each secret input the Secrets need once.
+func (a *answers) secretQuestions() []question {
+	var qs []question
+	asked := map[string]bool{}
+	for _, spec := range a.secrets() {
+		for _, key := range spec.keys {
+			if key.flag == "" || key.generate || asked[key.flag] {
+				continue
+			}
+			asked[key.flag] = true
+			qs = append(qs, question{field: a.secretInput(key.flag), flag: key.flag, prompt: key.prompt, secret: !key.file})
+		}
+	}
+	return qs
+}
+
+func (a *answers) secretInput(flag string) *string {
+	if a.secretInputs == nil {
+		a.secretInputs = map[string]*string{}
+	}
+	if a.secretInputs[flag] == nil {
+		a.secretInputs[flag] = new(string)
+	}
+	return a.secretInputs[flag]
+}
+
+// prompter asks questions on a terminal. A nil prompter asks nothing.
+type prompter struct {
+	reader *bufio.Reader
+	out    io.Writer
+	fd     int
+}
+
+func newPrompter(in io.Reader, out io.Writer) *prompter {
+	file, isFile := in.(*os.File)
+	if !isFile || !term.IsTerminal(int(file.Fd())) {
+		return nil
+	}
+	return &prompter{reader: bufio.NewReader(in), out: out, fd: int(file.Fd())}
+}
+
+func (p *prompter) ask(q question) (string, error) {
+	prompt := q.prompt
+	if q.choices != nil {
+		prompt += " [" + strings.Join(q.choices, "|") + "]"
+	}
+	if q.fallback != "" {
+		prompt += " (" + q.fallback + ")"
+	}
+	_, _ = fmt.Fprintf(p.out, "%s: ", prompt)
+	if q.secret {
+		line, err := term.ReadPassword(p.fd)
+		_, _ = fmt.Fprintln(p.out)
+		if err != nil {
+			return "", fmt.Errorf("read answer: %w", err)
+		}
+		return strings.TrimSpace(string(line)), nil
+	}
+	line, err := p.reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read answer: %w", err)
+	}
+	return strings.TrimSpace(line), nil
+}
+
+// collect asks for every answer that no flag gave when p is a terminal,
+// fills defaults and checks the answers.
+func (a *answers) collect(p *prompter) error {
+	if err := a.refuseMixedSourceControl(); err != nil {
+		return err
+	}
+	var missing []string
+	for i := 0; i < len(a.questions()); i++ {
+		q := a.questions()[i]
+		if *q.field == "" && p != nil {
+			answer, err := p.ask(q)
+			if err != nil {
+				return err
+			}
+			*q.field = answer
+		}
+		if *q.field == "" {
+			*q.field = q.fallback
+		}
+		if *q.field == "" && !q.optional {
+			missing = append(missing, "--"+q.flag)
+		}
+		if *q.field != "" && q.choices != nil && !slices.Contains(q.choices, *q.field) {
+			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, q.flag, *q.field, strings.Join(q.choices, ", "))
+		}
+	}
+	if len(missing) > 0 {
+		hint := ""
+		if slices.ContainsFunc(missing, func(flag string) bool { return strings.HasPrefix(flag, "--github-") || flag == "--dex-github-org" }) {
+			hint = ". The questions write a GitHub install by default. For GitLab, pass --scm gitlab. For Bitbucket or Azure DevOps, write the values by hand " +
+				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f"
+		}
+		return fmt.Errorf("%w: set %s%s", ErrInvalidOption, strings.Join(missing, ", "), hint)
+	}
+	return a.validate()
+}
+
+// refuseMixedSourceControl refuses the flags of the other source control
+// system than --scm names.
+func (a *answers) refuseMixedSourceControl() error {
+	github := map[string]string{
+		"github-base-url": a.githubBaseURL, "github-app-id": a.githubAppID, "github-app-slug": a.githubAppSlug, "github-client-id": a.githubClientID,
+		"github-owner-id": a.githubOwnerID, "github-owner-type": a.githubOwnerType, "github-installation-id": a.githubInstallationID, "dex-github-org": a.dexGitHubOrg,
+	}
+	for _, flag := range []string{"github-private-key", "github-webhook-secret", "github-client-secret"} {
+		github[flag] = *a.secretInput(flag)
+	}
+	gitlab := map[string]string{
+		"gitlab-base-url": a.gitlabBaseURL, "gitlab-group-id": a.gitlabGroupID, "gitlab-group-name": a.gitlabGroupName,
+		"gitlab-oauth-client-id": a.gitlabOAuthClientID, "gitlab-signin-client-id": a.gitlabSigninClientID,
+	}
+	for _, flag := range []string{"gitlab-token", "gitlab-client-secret", "gitlab-signin-client-secret"} {
+		gitlab[flag] = *a.secretInput(flag)
+	}
+	other, flags := "GitLab", gitlab
+	if a.scm == "gitlab" {
+		other, flags = "GitHub", github
+	}
+	var set []string
+	for flag, value := range flags {
+		if value != "" {
+			set = append(set, "--"+flag)
+		}
+	}
+	if len(set) > 0 {
+		slices.Sort(set)
+		return fmt.Errorf("%w: %s set %s flags, but --scm is %s: one install uses one source control system. Remove the flags, or change --scm",
+			ErrInvalidOption, strings.Join(set, ", "), other, firstNonEmpty(a.scm, "github"))
+	}
+	return nil
+}
+
+// validateGitLab checks the GitLab answers.
+func (a *answers) validateGitLab() error {
+	parsed, err := url.Parse(a.gitlabBaseURL)
+	switch {
+	case err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "":
+		return fmt.Errorf("%w: --gitlab-base-url %q is not a URL (want https://gitlab.example.com, the external_url of GitLab)", ErrInvalidOption, a.gitlabBaseURL)
+	case parsed.Scheme != "https":
+		return fmt.Errorf("%w: --gitlab-base-url %q must be https: Nullify sends the access token and the webhook secret to it. Put TLS on GitLab "+
+			"(its CA goes in advanced.trust.caConfigMap)", ErrInvalidOption, a.gitlabBaseURL)
+	}
+	if id, err := strconv.ParseUint(a.gitlabGroupID, 10, 64); err != nil || id == 0 {
+		return fmt.Errorf("%w: --gitlab-group-id %q is not the numeric id of a top-level group (GitLab, the group page, Settings, General, Group ID)", ErrInvalidOption, a.gitlabGroupID)
+	}
+	if strings.Contains(a.gitlabGroupName, "/") {
+		return fmt.Errorf("%w: --gitlab-group-name %q is a top-level group: it has no /", ErrInvalidOption, a.gitlabGroupName)
+	}
+	return nil
+}
+
+// validate checks the answers that a choice list cannot.
+func (a *answers) validate() error {
+	invalid := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{ErrInvalidOption}, args...)...)
+	}
+	if a.scm == "gitlab" {
+		if err := a.validateGitLab(); err != nil {
+			return err
+		}
+	}
+	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
+		return invalid("--domain %q is a DNS name, not a URL", a.domain)
+	}
+	if _, err := mail.ParseAddress(a.adminEmail); err != nil {
+		return invalid("--admin-email %q is not an email address", a.adminEmail)
+	}
+	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "github-installation-id": a.githubInstallationID, "postgres-port": a.postgresPort} {
+		if _, err := strconv.ParseUint(number, 10, 64); number != "" && err != nil {
+			return invalid("--%s %q is not a number", flag, number)
+		}
+	}
+	if a.ingressMode == "gateway" {
+		if parts := strings.Split(a.gatewayParent, "/"); len(parts) < 2 || len(parts) > 3 || parts[0] == "" || parts[1] == "" {
+			return invalid("--gateway-parent %q (want namespace/name or namespace/name/section)", a.gatewayParent)
+		}
+		if a.tlsMode == "certManager" {
+			return invalid("--tls-mode certManager works with --ingress-mode ingress only: the Gateway listener holds the certificate, so use upstream")
+		}
+	}
+	if ip := net.ParseIP(a.sandboxDNSIP); a.sandboxDNSIP != "" && ip == nil {
+		return invalid("--sandbox-dns-ip %q is not an IP address", a.sandboxDNSIP)
+	}
+	cidrs := strings.Split(a.kubeAPICIDRs, ",")
+	for i, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+		if err != nil || prefix.Addr().Is4In6() {
+			return invalid("--kube-api-cidrs contains an invalid CIDR %q", cidr)
+		}
+		if prefix.Bits() == 0 {
+			return invalid("--kube-api-cidrs requires a nonzero prefix for %q", cidr)
+		}
+		cidrs[i] = prefix.Masked().String()
+	}
+	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+
+	for _, cidr := range strings.Split(a.ingressPeerCIDRs, ",") {
+		if _, _, err := net.ParseCIDR(strings.TrimSpace(cidr)); a.ingressPeerCIDRs != "" && err != nil {
+			return invalid("--ingress-peer-cidrs %q (want CIDRs such as 10.0.0.0/16, comma-separated)", a.ingressPeerCIDRs)
+		}
+	}
+	if err := a.validateAI(); err != nil {
+		return err
+	}
+	if _, err := a.featureValues(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (a *answers) validateAI() error {
+	providers := a.aiProviderList()
+	for _, provider := range providers {
+		if !slices.Contains([]string{"anthropic", "fireworks", "openaiCompatible"}, provider) || (provider == "openaiCompatible" && len(providers) > 1) {
+			return fmt.Errorf("%w: --ai-providers %q (anthropic, fireworks or both, openaiCompatible alone, or off)", ErrInvalidOption, a.aiProviders)
+		}
+	}
+	if a.profile == "airgapped" && providers != nil && !a.gateway() {
+		return fmt.Errorf("%w: the airgapped profile reaches only an in-network gateway: --ai-providers openaiCompatible or off", ErrInvalidOption)
+	}
+
+	catalog := a.catalog
+	if catalog == nil {
+		catalog = DefaultCatalog()
+	}
+	allowed := catalog.BYOKModelIDs
+	if a.gateway() {
+		model, err := parseModel(a.aiModelSpec)
+		if err != nil {
+			return err
+		}
+		id := model["id"].(string)
+		if !slices.Contains(allowed, id) {
+			return fmt.Errorf("%w: --ai-model %q (the id is one of %s)", ErrInvalidOption, id, strings.Join(allowed, ", "))
+		}
+		a.aiModel = model
+		allowed = []string{id}
+	}
+	for flag, model := range map[string]string{"model-small": a.modelSmall, "model-standard": a.modelStandard, "model-large": a.modelLarge} {
+		if model != "" && !slices.Contains(allowed, model) {
+			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, flag, model, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
+}
+
+// featureValues reads --features: name=true|false pairs.
+func (a *answers) featureValues() (map[string]any, error) {
+	features := map[string]any{}
+	if a.features == "" {
+		return features, nil
+	}
+	for _, pair := range strings.Split(a.features, ",") {
+		feature, state, _ := strings.Cut(strings.TrimSpace(pair), "=")
+		on, err := strconv.ParseBool(state)
+		if err != nil || !slices.Contains(knownFeatures, feature) {
+			return nil, fmt.Errorf("%w: --features %q (name=true|false with names %s)", ErrInvalidOption, pair, strings.Join(knownFeatures, ", "))
+		}
+		features[feature] = on
+	}
+	return features, nil
+}
+
+// values renders the answers as chart values.
+func (a *answers) values() map[string]any {
+	advanced := map[string]any{"jobs": map[string]any{}}
+	if a.sandboxRuntimeClass != "" {
+		advanced["jobs"] = map[string]any{"sandbox": map[string]any{"runtimeClassName": a.sandboxRuntimeClass}}
+	}
+	if a.sandboxDNSIP != "" {
+		advanced["sandbox"] = map[string]any{"dns": map[string]any{"clusterIP": a.sandboxDNSIP}}
+	}
+	values := map[string]any{
+		"platform": a.platform,
+		"domain":   a.domain,
+		"webhooks": a.webhooks,
+		"tls":      a.tlsValues(),
+		"ingress":  a.ingressValues(),
+		"identity": a.identityValues(),
+		"github":   a.githubValues(),
+		"admin":    map[string]any{"email": a.adminEmail},
+		"postgresql": map[string]any{
+			"mode": a.postgresMode,
+		},
+		"objectStore":   a.objectStoreValues(),
+		"ai":            a.aiValues(),
+		"observability": map[string]any{"mode": a.observabilityMode},
+		"advanced":      advanced,
+	}
+	if a.external(a.postgresMode) {
+		external := map[string]any{
+			"provider":       a.postgresProvider,
+			"host":           a.postgresHost,
+			"port":           mustAtoi(a.postgresPort),
+			"sslMode":        a.postgresSSLMode,
+			"existingSecret": postgresSecretName,
+			"ownerUser":      a.postgresOwnerUser,
+			"provision":      a.postgresProvision == "true",
+		}
+		if a.postgresCAFile != "" {
+			external["caConfigMap"] = postgresCAConfigMap
+		}
+		values["postgresql"].(map[string]any)["external"] = external
+	}
+	if a.observabilityMode == "otlp" {
+		values["observability"].(map[string]any)["otlp"] = map[string]any{"endpoint": a.otlpEndpoint}
+	}
+	features, _ := a.featureValues()
+	if a.profile == "airgapped" && a.sbomImageMirror == "" {
+		features["containers"] = false
+	}
+	if len(features) > 0 {
+		values["features"] = features
+	}
+
+	if a.imageRegistry != "" {
+		advanced["images"] = map[string]any{"registry": a.imageRegistry}
+	}
+	if a.keysSecret != "" {
+		advanced["keys"] = map[string]any{"existingSecret": keysSecretName}
+	}
+	switch {
+	case a.temporalAddress != "":
+		advanced["temporal"] = map[string]any{"mode": "external", "external": map[string]any{"address": a.temporalAddress}}
+	case a.certManager:
+		advanced["temporal"] = map[string]any{"bundled": map[string]any{"tls": map[string]any{"certificates": "certManager"}}}
+	}
+	if a.scm == "gitlab" {
+		a.gitlabAdvanced(advanced)
+	}
+	if a.profile != "minimal" {
+		advanced["backup"] = map[string]any{"enabled": true}
+	}
+	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
+	advanced["networkPolicy"] = networkPolicy
+	if a.profile == "airgapped" {
+		values["billing"] = map[string]any{"mode": "offline"}
+		advanced["airGapped"] = true
+		networkPolicy["allowExternalEgress"] = false
+		advanced["jobs"].(map[string]any)["allowExternalEgress"] = false
+		advanced["vulnDatabase"] = map[string]any{"toolData": map[string]any{
+			"source": "bundle", "bundleBucket": a.bucketPrefix + "-vulndb-tooldata", "bundleVersion": a.vulndbBundleVersion,
+		}}
+		if a.sbomImageMirror != "" {
+			advanced["sbom"] = map[string]any{"imageMirror": map[string]any{"host": a.sbomImageMirror}}
+		}
+	}
+	return values
+}
+
+// gitlabAdvanced adds the tenant, the token path and the connect flow of
+// GitLab to advanced.
+func (a *answers) gitlabAdvanced(advanced map[string]any) {
+	advanced["tenant"] = map[string]any{
+		"provider": "GitLab",
+		"gitlab":   map[string]any{"groupId": a.gitlabGroupID, "groupName": a.gitlabGroupName},
+	}
+	advanced["scm"] = map[string]any{"gitlab": map[string]any{"enabled": true, "baseURL": a.gitlabBaseURL, "existingSecret": gitlabSCMSecret}}
+	if a.gitlabOAuthClientID != "" {
+		advanced["integrations"] = map[string]any{"gitlab": map[string]any{"clientId": a.gitlabOAuthClientID, "existingSecret": gitlabOAuthSecret}}
+	}
+}
+
+func mustAtoi(number string) int {
+	value, _ := strconv.Atoi(number)
+	return value
+}
+
+func (a *answers) tlsValues() map[string]any {
+	tls := map[string]any{"mode": a.tlsMode}
+	switch a.tlsMode {
+	case "certManager":
+		tls["certManagerIssuer"] = a.tlsIssuer
+	case "secret":
+		tls["secretName"] = tlsSecretName
+	}
+	return tls
+}
+
+func (a *answers) ingressValues() map[string]any {
+	ingress := map[string]any{"mode": a.ingressMode}
+	if a.ingressPeerNamespace != "" {
+		ingress["allowFrom"] = []any{map[string]any{"namespaceSelector": map[string]any{
+			"matchLabels": map[string]any{"kubernetes.io/metadata.name": a.ingressPeerNamespace},
+		}}}
+	}
+	if a.ingressPeerCIDRs != "" {
+		var peers []any
+		for _, cidr := range strings.Split(a.ingressPeerCIDRs, ",") {
+			peers = append(peers, map[string]any{"ipBlock": map[string]any{"cidr": strings.TrimSpace(cidr)}})
+		}
+		ingress["allowFrom"] = peers
+	}
+	if a.ingressMode == "gateway" {
+		parts := strings.Split(a.gatewayParent, "/")
+		parent := map[string]any{"namespace": parts[0], "name": parts[1]}
+		if len(parts) == 3 {
+			parent["sectionName"] = parts[2]
+		}
+		ingress["gateway"] = map[string]any{"parentRefs": []any{parent}}
+		return ingress
+	}
+	if a.ingressClass != platformIngressClasses[a.platform] {
+		ingress["className"] = a.ingressClass
+	}
+	return ingress
+}
+
+func (a *answers) identityValues() map[string]any {
+	if a.identityMode == "oidc" {
+		return map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
+	}
+	if a.scm == "gitlab" {
+		return map[string]any{"mode": "dex", "dex": map[string]any{
+			"connectorSecret": dexConnectorSecret,
+			"connectors": []any{map[string]any{"type": "gitlab", "id": "gitlab", "name": "GitLab", "config": map[string]any{
+				"baseURL":      a.gitlabBaseURL,
+				"clientID":     a.gitlabSigninClientID,
+				"clientSecret": "$GITLAB_CLIENT_SECRET",
+				"groups":       []any{a.gitlabGroupName},
+			}}},
+		}}
+	}
+	config := map[string]any{
+		"clientID":     a.githubClientID,
+		"clientSecret": "$GITHUB_CLIENT_SECRET",
+		"orgs":         []any{map[string]any{"name": a.dexGitHubOrg}},
+	}
+	if a.githubBaseURL != "https://github.com" {
+		config["hostName"] = strings.TrimPrefix(strings.TrimPrefix(a.githubBaseURL, "https://"), "http://")
+	}
+	return map[string]any{"mode": "dex", "dex": map[string]any{
+		"connectorSecret": dexConnectorSecret,
+		"connectors":      []any{map[string]any{"type": "github", "id": "github", "name": "GitHub", "config": config}},
+	}}
+}
+
+func (a *answers) githubValues() map[string]any {
+	if a.scm == "gitlab" {
+		return map[string]any{"enabled": false}
+	}
+	github := map[string]any{
+		"appId":          a.githubAppID,
+		"clientId":       a.githubClientID,
+		"existingSecret": githubAppSecret,
+		"ownerId":        a.githubOwnerID,
+		"ownerType":      a.githubOwnerType,
+	}
+	if a.githubBaseURL != "https://github.com" {
+		github["baseURL"] = a.githubBaseURL
+	}
+	if a.githubAppSlug != "" {
+		github["appSlug"] = a.githubAppSlug
+	}
+	if a.githubInstallationID != "" {
+		github["installationId"] = a.githubInstallationID
+	}
+	return github
+}
+
+func (a *answers) objectStoreValues() map[string]any {
+	store := map[string]any{"mode": a.storeMode, "bucketPrefix": a.bucketPrefix}
+	if !a.external(a.storeMode) {
+		return store
+	}
+	external := map[string]any{
+		"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey",
+		"accessKey": map[string]any{"existingSecret": objectStoreSecret},
+	}
+	if a.storeProvider == "s3Compatible" {
+		external["endpoint"] = a.storeEndpoint
+		external["pathStyle"] = a.storePathStyle == "true"
+	}
+	store["external"] = external
+	return store
+}
+
+// aiValues writes ai.providers in the order of --ai-providers, the primary
+// first, each with its key in the Secret nullify-ai, and the model of each
+// role that an answer sets.
+func (a *answers) aiValues() map[string]any {
+	providers := a.aiProviderList()
+	if providers == nil {
+		return map[string]any{"enabled": false}
+	}
+	list := make([]any, 0, len(providers))
+	for _, provider := range providers {
+		entry := map[string]any{"type": aiProviderTypeOf[provider]}
+		switch provider {
+		case "anthropic":
+			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "anthropic-api-key"}}
+		case "fireworks":
+			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "fireworks-api-key"}}
+		case "openaiCompatible":
+			entry["baseURL"] = a.aiBaseURL
+			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "gateway-api-key"}}
+			entry["models"] = []any{a.aiModel}
+		}
+		list = append(list, entry)
+	}
+	ai := map[string]any{"enabled": true, "providers": list}
+
+	roles := map[string]any{}
+	for role, model := range map[string]string{"small": a.modelSmall, "standard": a.modelStandard, "large": a.modelLarge} {
+		if model != "" {
+			roles[role] = map[string]any{"model": model}
+		}
+	}
+	if len(roles) > 0 {
+		ai["roles"] = roles
+	}
+	return ai
+}
+
+// writeValues writes the values file of the answers.
+func (a *answers) writeValues() error {
+	if !a.force {
+		if _, err := os.Stat(a.output); err == nil {
+			return fmt.Errorf("%w: %s (--force overwrites it)", ErrOutputExists, a.output)
+		}
+	}
+	data, err := yaml.Marshal(a.values())
+	if err != nil {
+		return fmt.Errorf("encode values: %w", err)
+	}
+	header := fmt.Sprintf("# Nullify values (%s profile), written by nullify selfhosted.\n"+
+		"# Every option: the chart README and values.yaml. Check with nullify selfhosted doctor -f %s.\n", a.profile, a.output)
+	if err := os.WriteFile(a.output, append([]byte(header), data...), 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", a.output, err)
+	}
+	return nil
+}
+
+// valuesInit asks for the answers that no flag gave when p is a terminal,
+// then writes the values file and prints the Secrets to create.
+func valuesInit(p *prompter, out io.Writer, a *answers) error {
+	if !a.force {
+		if _, err := os.Stat(a.output); err == nil {
+			return fmt.Errorf("%w: %s (--force overwrites it)", ErrOutputExists, a.output)
+		}
+	}
+	if err := a.collect(p); err != nil {
+		return err
+	}
+	if a.keysSecret != "" {
+		if err := writeKeysSecret(a.keysSecret); err != nil {
+			return err
+		}
+	}
+	if err := a.writeValues(); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "wrote %s\n\n%s", a.output, a.nextSteps())
+	return nil
+}
+
+// nextSteps prints the commands that create the namespace and the Secrets of
+// the values file; nullify selfhosted install --create-secrets runs the same steps.
+func (a *answers) nextSteps() string {
+	lines := []string{
+		"Create the namespace and these Secrets (or run nullify selfhosted install --create-secrets), then nullify selfhosted secrets init -f " + a.output +
+			" (the install keys; nullify selfhosted install runs it too) and nullify selfhosted doctor -f " + a.output + ":",
+		"  kubectl create namespace nullify",
+		"  kubectl label namespace nullify pod-security.kubernetes.io/enforce=restricted",
+	}
+	for _, spec := range a.secrets() {
+		var sources []string
+		for _, key := range spec.keys {
+			switch {
+			case spec.tls:
+				sources = append(sources, "--"+strings.TrimPrefix(key.key, "tls.")+"=<"+key.prompt+">")
+			case key.file && key.flag == "":
+				sources = append(sources, "--from-file="+key.key+"="+a.postgresCAFile)
+			case key.file:
+				sources = append(sources, "--from-file="+key.key+"=<"+key.prompt+">")
+			case key.generate:
+				sources = append(sources, "--from-file="+key.key+"=<(openssl rand -hex 32 | tr -d '\\n')")
+			case key.env != "":
+				sources = append(sources, "--from-file="+key.key+`=<(printf %s "$`+key.env+`")`)
+			default:
+				sources = append(sources, "--from-literal="+key.key+"=<"+key.prompt+">")
+			}
+		}
+		kind := "secret generic"
+		switch {
+		case spec.configMap:
+			kind = "configmap"
+		case spec.tls:
+			kind = "secret tls"
+		}
+		lines = append(lines, "  kubectl -n nullify create "+kind+" "+spec.name+" "+strings.Join(sources, " "))
+	}
+	if a.keysSecret != "" {
+		lines = append(lines, "  kubectl -n nullify apply -f "+a.keysSecret+"   # the wrapping key; keep a copy offline")
+	}
+	app := "https://" + a.domain
+	if a.scm == "gitlab" {
+		return strings.Join(append(lines, a.gitlabSteps(app)...), "\n") + "\n"
+	}
+	webhook := "webhook URL " + app + "/webhooks/github/webhook"
+	if a.webhooks == "relay" {
+		webhook = "no webhook URL (webhooks relay reads the deliveries from the GitHub API)"
+	}
+	lines = append(lines,
+		"GitHub App: "+webhook+", callback URLs "+app+"/api/auth/oidc/callback"+a.dexCallback()+".")
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// gitlabSteps are the steps in GitLab and the notes on trust and egress that
+// follow the Secrets of a GitLab install.
+func (a *answers) gitlabSteps(app string) []string {
+	steps := []string{
+		"The commands read the values from the shell variables GITLAB_TOKEN and the other names shown, not from the command line; run them in bash.",
+	}
+	if a.identityMode == "dex" {
+		steps = append(steps, "GitLab sign-in application (Admin area, Applications, or the Applications of the group): redirect URI https://dex."+a.domain+
+			"/dex/callback, scopes read_user and openid, confidential. Its id is --gitlab-signin-client-id; its secret goes in Secret "+dexConnectorSecret+".")
+	}
+	if a.gitlabOAuthClientID != "" {
+		steps = append(steps, "GitLab connect-flow application: redirect URI "+app+"/api/admin/integrations/gitlab/connect/callback, scopes api, read_repository and "+
+			"write_repository, confidential. Its id is --gitlab-oauth-client-id; its secret goes in Secret "+gitlabOAuthSecret+". "+
+			"After the install, an Owner of group "+a.gitlabGroupName+" opens Settings, Connectors, GitLab in the web app and authorizes it.")
+	}
+	hook := "GitLab webhook (token path) on each project of group " + a.gitlabGroupName + ", or on the group with GitLab Premium or Ultimate: URL " + app + "/api/core/gitlab/webhook, secret token = the value of key webhook-secret: " +
+		"kubectl -n nullify get secret " + gitlabSCMSecret + " -o jsonpath='{.data.webhook-secret}' | base64 -d"
+	if a.webhooks == "relay" {
+		hook = "Webhooks relay reads only the connections of the connect flow: the token path gets no webhook in relay mode."
+	}
+	steps = append(steps, hook)
+	steps = append(steps, "Onboarding: the install requires a source control connection and one active administrator (advanced.onboarding.requirements: scm, team_access); "+
+		"sign in as "+a.adminEmail+" and finish onboarding.")
+	if host := a.gitlabHost(); host != "gitlab.com" {
+		steps = append(steps, "GitLab at "+host+": if its certificate comes from a private CA, put the CA in a ConfigMap with the key ca.crt "+
+			"(kubectl -n nullify create configmap gitlab-ca --from-file=ca.crt=<ca.pem>) and set advanced.trust.caConfigMap: gitlab-ca. "+
+			"If it is on a private address, list it in advanced.networkPolicy.allowedEgressCIDRs and advanced.jobs.sandboxAllowedEgressCIDRs. "+
+			"GitLab must trust the CA of "+app+" to deliver webhooks. Source control guide: Trust, in both directions.")
+	}
+	return steps
+}
+
+func (a *answers) gitlabHost() string {
+	parsed, err := url.Parse(a.gitlabBaseURL)
+	if err != nil {
+		return a.gitlabBaseURL
+	}
+	return parsed.Hostname()
+}
+
+func (a *answers) dexCallback() string {
+	if a.identityMode != "dex" {
+		return ""
+	}
+	return " and https://dex." + a.domain + "/dex/callback"
+}
+
+// writeKeysSecret writes a Secret manifest with a new random 32-byte
+// wrapping key as version 1 of key id k1.
+func writeKeysSecret(path string) error {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return fmt.Errorf("generate wrapping key: %w", err)
+	}
+	manifest := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": keysSecretName},
+		"type":       "Opaque",
+		"stringData": map[string]any{"k1-1": base64.StdEncoding.EncodeToString(key)},
+	}
+	data, err := yaml.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("encode keys Secret: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// parseModel reads id:inputUSD:outputUSD, the priced model of an
+// OpenAI-compatible gateway. Budget admission prices every call with it.
+func parseModel(spec string) (map[string]any, error) {
+	parts := strings.Split(spec, ":")
+	if len(parts) != 3 || parts[0] == "" {
+		return nil, fmt.Errorf("%w: --ai-model %q (want id:inputUSD:outputUSD)", ErrInvalidOption, spec)
+	}
+	in, inErr := strconv.ParseFloat(parts[1], 64)
+	out, outErr := strconv.ParseFloat(parts[2], 64)
+	if inErr != nil || outErr != nil || in <= 0 || out <= 0 {
+		return nil, fmt.Errorf("%w: --ai-model %q needs positive prices", ErrInvalidOption, spec)
+	}
+	return map[string]any{"id": parts[0], "pricing": map[string]any{"input": in, "output": out}}, nil
+}
+
+// secretData resolves the data of a Secret: generated values for the keys
+// Nullify owns, else the customer's input (a literal, file:<path> or
+// env:<variable>; a path for a file key).
+func (a *answers) secretData(spec secretSpec) (map[string]string, error) {
+	data := map[string]string{}
+	for _, key := range spec.keys {
+		if key.generate {
+			random := make([]byte, 32)
+			if _, err := rand.Read(random); err != nil {
+				return nil, fmt.Errorf("generate %s of %s: %w", key.key, spec.name, err)
+			}
+			data[key.key] = hex.EncodeToString(random)
+			continue
+		}
+		input := a.postgresCAFile
+		if key.flag != "" {
+			input = *a.secretInput(key.flag)
+		}
+		value, err := resolveSecret(input, key.file)
+		if err != nil {
+			return nil, fmt.Errorf("%s of %s (--%s): %w", key.key, spec.name, key.flag, err)
+		}
+		data[key.key] = value
+	}
+	return data, nil
+}
+
+func secretFromEnv(variable string) (string, error) {
+	value := os.Getenv(variable)
+	if value == "" {
+		return "", fmt.Errorf("%w: environment variable %s is empty", ErrInvalidOption, variable)
+	}
+	return value, nil
+}
+
+func resolveSecret(input string, file bool) (string, error) {
+	if variable, ok := strings.CutPrefix(input, "env:"); ok {
+		return secretFromEnv(variable)
+	}
+	path, isFile := strings.CutPrefix(input, "file:")
+	if isFile || file {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", path, err)
+		}
+		if file {
+			return string(data), nil
+		}
+		return strings.TrimSpace(string(data)), nil
+	}
+	if input == "" {
+		return "", fmt.Errorf("%w: empty", ErrInvalidOption)
+	}
+	return input, nil
+}
+
+// answerFlags adds a flag for every answer that values init and the install
+// wizard share.
+func answerFlags(f *pflag.FlagSet, a *answers) {
+	for _, q := range a.allQuestions() {
+		if f.Lookup(q.flag) != nil {
+			continue
+		}
+		usage := firstNonEmpty(q.usage, q.prompt)
+		if q.choices != nil && q.usage == "" {
+			usage += ": " + strings.Join(q.choices, ", ")
+		}
+		f.StringVar(q.field, q.flag, "", usage)
+	}
+}
+
+// allQuestions is the questions of every branch, with fields that point into
+// a. It leaves the answers as they were.
+func (a *answers) allQuestions() []question {
+	saved := *a
+	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode = "eks", "airgapped", "gateway", "certManager", "oidc"
+	a.postgresMode, a.storeMode, a.storeProvider = "external", "external", "s3Compatible"
+	a.aiProviders, a.observabilityMode, a.createSecrets = "openaiCompatible", "otlp", false
+	all := a.questions()
+	a.ingressMode, a.identityMode, a.postgresMode, a.storeMode = "ingress", "dex", "internal", "internal"
+	a.ingressClass = "alb"
+	all = append(all, a.questions()...)
+	a.ingressClass = "haproxy"
+	all = append(all, a.questions()...)
+	a.scm = "gitlab"
+	all = append(all, a.questions()...)
+	*a = saved
+	return all
+}
+
+// secretInputFlags adds a flag for every secret input of the install wizard.
+func secretInputFlags(f *pflag.FlagSet, a *answers) {
+	for _, input := range secretFlags {
+		f.StringVar(a.secretInput(input.flag), input.flag, "", input.usage+" (a value, file:<path> or env:<variable>)")
+	}
+}

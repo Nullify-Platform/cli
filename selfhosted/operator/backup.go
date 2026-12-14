@@ -1,0 +1,384 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+type backupOptions struct {
+	chart         chartSource
+	recipient     string
+	output        string
+	skipDatabases bool
+	inCluster     bool
+	timeout       string
+}
+
+// backupManifest is release.json of a backup directory.
+type backupManifest struct {
+	Release      string    `json:"release"`
+	Namespace    string    `json:"namespace"`
+	Context      string    `json:"context"`
+	Revision     int       `json:"revision"`
+	Chart        string    `json:"chart"`
+	ChartVersion string    `json:"chartVersion"`
+	AppVersion   string    `json:"appVersion"`
+	CreatedAt    time.Time `json:"createdAt"`
+	Databases    []string  `json:"databases"`
+}
+
+// secretsFile is the key Secrets of the release in a backup directory,
+// encrypted by the chart's export-secrets.sh to the operator's certificate.
+const secretsFile = "secrets.cms"
+
+// backupBuckets is buckets.json: the object store content the operator backs
+// up with the store's own tooling.
+type backupBuckets struct {
+	Endpoint     string            `json:"endpoint"`
+	Region       string            `json:"region"`
+	Buckets      map[string]string `json:"buckets"`
+	BackupBucket string            `json:"backupBucket,omitempty"`
+}
+
+// backup writes a local backup directory of the release, or runs the chart's
+// backup CronJob once.
+func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return err
+	}
+	if err := checkBackupMode(values, o, "--skip-databases"); err != nil {
+		return err
+	}
+	if o.inCluster {
+		return runBackupCronJob(ctx, k, values, o.timeout)
+	}
+	if err := checkBackupTarget(ctx, o); err != nil {
+		return err
+	}
+	staging, createdOutput, err := stageBackup(o.output)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(staging); cleanupErr != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: remove backup staging directory %s: %v\n", staging, cleanupErr)
+		}
+		if err != nil && createdOutput {
+			if cleanupErr := removeEmptyBackupOutput(filepath.Dir(staging)); cleanupErr != nil {
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %v\n", cleanupErr)
+			}
+		}
+	}()
+	databases := filepath.Join(staging, "databases")
+	if err := os.Mkdir(databases, 0o700); err != nil {
+		return fmt.Errorf("create database dump directory: %w", err)
+	}
+
+	manifest, err := releaseManifest(ctx, k)
+	if err != nil {
+		return err
+	}
+	userValues, err := k.helm(ctx, "get", "values", k.release, "--output", "yaml")
+	if err != nil {
+		return fmt.Errorf("read values of release %s: %w", k.release, err)
+	}
+	if err := writePrivate(filepath.Join(staging, "values.yaml"), userValues); err != nil {
+		return err
+	}
+
+	dir, cleanup, err := chartScripts(ctx, k, o.chart)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if err := runChartScript(ctx, k, dir, "export-secrets.sh", k.release, k.namespace, o.recipient, filepath.Join(staging, secretsFile)); err != nil {
+		return fmt.Errorf("export the key Secrets: %w", err)
+	}
+	buckets := backupBuckets{Endpoint: values.facts.Blob.Endpoint, Region: values.facts.Blob.Region, Buckets: values.facts.Blob.Buckets}
+	if values.Advanced.Backup.Enabled {
+		buckets.BackupBucket = values.Advanced.Backup.Bucket
+	}
+	if err := writeJSON(filepath.Join(staging, "buckets.json"), buckets); err != nil {
+		return err
+	}
+	if !o.skipDatabases {
+		manifest.Databases, err = dumpDatabases(ctx, k, values, databases)
+		if err != nil {
+			return err
+		}
+	}
+	if err := writeJSON(filepath.Join(staging, "release.json"), manifest); err != nil {
+		return err
+	}
+
+	if err := publishBackup(o.output, staging); err != nil {
+		return err
+	}
+
+	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases\n",
+		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases))
+	_, _ = fmt.Fprintln(k.stdout, "The database dumps are not encrypted: store the directory encrypted. Back up the buckets in "+
+		"buckets.json with the object store's own tooling, and keep the Secrets you supplied (AI key, SCM, OIDC) yourself.")
+	return nil
+}
+
+func checkBackupMode(values *chartValues, options backupOptions, skipFlag string) error {
+	if values.facts.ReadonlyPostgres.TokenAuth && (options.inCluster || !options.skipDatabases) {
+		return fmt.Errorf("%w: PostgreSQL cloud token authentication requires provider database snapshots; use a local backup with %s to save only the release values and key Secrets", ErrInvalidOption, skipFlag)
+	}
+	if !options.inCluster && !options.skipDatabases {
+		return checkDatabaseLayout(values)
+	}
+	return nil
+}
+
+func checkDatabaseLayout(values *chartValues) error {
+	hosts := values.PostgreSQL.External.Hosts
+	split := values.PostgreSQL.Mode == "external" && (hosts.VulnDatabase != "" || hosts.Temporal != "")
+	db := values.Advanced.PostgreSQL.Databases
+	names := values.facts.Databases
+	if split && (db.App == "" || db.VulnDatabase == "" || !slices.Contains(names, db.App) || !slices.Contains(names, db.VulnDatabase)) {
+		return fmt.Errorf("%w: the release database list does not match the split PostgreSQL configuration. Use provider snapshots", ErrInvalidOption)
+	}
+	for i, name := range names {
+		if slices.Contains(names[:i], name) {
+			return fmt.Errorf("%w: more than one database uses dump name %q. Use provider snapshots", ErrInvalidOption, name)
+		}
+		if split && name != db.App && name != db.VulnDatabase && name != db.Temporal && name != db.TemporalVisibility {
+			return fmt.Errorf("%w: no PostgreSQL server mapping for database %q. Use provider snapshots", ErrInvalidOption, name)
+		}
+	}
+	return nil
+}
+
+func databaseArgs(values *chartValues, database string) []string {
+	args := []string{"--dbname=" + database}
+	if values.PostgreSQL.Mode != "external" {
+		return args
+	}
+
+	hosts := values.PostgreSQL.External.Hosts
+	db := values.Advanced.PostgreSQL.Databases
+	var host string
+	switch database {
+	case db.App:
+		return args
+	case db.VulnDatabase:
+		host = hosts.VulnDatabase
+	case db.Temporal, db.TemporalVisibility:
+		host = hosts.Temporal
+	}
+	if host != "" {
+		args = append(args, "--host="+host)
+	}
+	return args
+}
+
+// checkBackupTarget refuses a backup directory or recipient that cannot take
+// a backup. It writes nothing, so a command can call it before its first
+// change.
+func checkBackupTarget(ctx context.Context, o backupOptions) error {
+	if o.output == "" || o.recipient == "" {
+		return fmt.Errorf("%w: --output and --recipient are required (or --in-cluster)", ErrInvalidOption)
+	}
+	if entries, err := os.ReadDir(o.output); err == nil && len(entries) > 0 {
+		return fmt.Errorf("%w: %s is not empty", ErrOutputExists, o.output)
+	}
+	if _, err := capture(ctx, nil, "openssl x509", "openssl", "x509", "-in", o.recipient, "-noout"); err != nil {
+		return fmt.Errorf("%w: --recipient %s is not a readable certificate (PEM): %w", ErrInvalidOption, o.recipient, err)
+	}
+	return nil
+}
+
+func stageBackup(output string) (string, bool, error) {
+	output = filepath.Clean(output)
+	if err := os.MkdirAll(filepath.Dir(output), 0o700); err != nil {
+		return "", false, fmt.Errorf("create parent of backup directory: %w", err)
+	}
+	err := os.Mkdir(output, 0o700)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", false, fmt.Errorf("create backup directory: %w", err)
+	}
+	createdOutput := err == nil
+
+	staging := filepath.Join(output, ".nullify-backup")
+	if err := os.Mkdir(staging, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return "", false, fmt.Errorf("%w: a backup already holds %s", ErrOutputExists, output)
+		}
+		if createdOutput {
+			err = errors.Join(err, removeEmptyBackupOutput(output))
+		}
+		return "", false, fmt.Errorf("create backup staging directory: %w", err)
+	}
+	return staging, createdOutput, nil
+}
+
+func removeEmptyBackupOutput(output string) error {
+	err := syscall.Rmdir(output)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	entries, readErr := os.ReadDir(output)
+	if readErr == nil && len(entries) > 0 {
+		return nil
+	}
+	return fmt.Errorf("remove empty backup directory %s: %w", output, err)
+}
+
+func publishBackup(output, staging string) error {
+	entries, err := os.ReadDir(output)
+	if err != nil {
+		return fmt.Errorf("read backup directory: %w", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(staging) {
+		return fmt.Errorf("%w: %s changed during backup", ErrOutputExists, output)
+	}
+
+	planned := []string{"values.yaml", secretsFile, "buckets.json"}
+	dumps, err := os.ReadDir(filepath.Join(staging, "databases"))
+	if err != nil {
+		return fmt.Errorf("read staged database dumps: %w", err)
+	}
+	for _, dump := range dumps {
+		planned = append(planned, filepath.Join("databases", dump.Name()))
+	}
+	planned = append(planned, "release.json")
+
+	databases := filepath.Join(output, "databases")
+	if err := os.Mkdir(databases, 0o700); err != nil {
+		return fmt.Errorf("create backup database directory: %w", err)
+	}
+	for i, name := range planned {
+		if err := publishBackupFile(staging, output, name); err != nil {
+			for _, published := range planned[:i] {
+				if moveErr := os.Rename(filepath.Join(output, published), filepath.Join(staging, published)); moveErr != nil {
+					err = errors.Join(err, fmt.Errorf("withdraw backup %s: %w", published, moveErr))
+				}
+			}
+			if removeErr := os.Remove(databases); removeErr != nil {
+				err = errors.Join(err, fmt.Errorf("remove backup database directory: %w", removeErr))
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func publishBackupFile(staging, output, name string) error {
+	target := filepath.Join(output, name)
+	placeholder, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%w: %s appeared during backup", ErrOutputExists, target)
+		}
+		return fmt.Errorf("reserve backup file %s: %w", name, err)
+	}
+
+	if err := placeholder.Close(); err != nil {
+		return fmt.Errorf("close backup file %s: %w", name, errors.Join(err, os.Remove(target)))
+	}
+	if err := os.Rename(filepath.Join(staging, name), target); err != nil {
+		return fmt.Errorf("publish backup %s: %w", name, errors.Join(err, os.Remove(target)))
+	}
+	return nil
+}
+
+func releaseManifest(ctx context.Context, k *kube) (backupManifest, error) {
+	metadata, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return backupManifest{}, fmt.Errorf("read release %s: %w", k.release, err)
+	}
+	kubeContext, err := k.contextName(ctx)
+	if err != nil {
+		return backupManifest{}, err
+	}
+	return backupManifest{
+		Release:      k.release,
+		Namespace:    k.namespace,
+		Context:      kubeContext,
+		Revision:     metadata.Revision,
+		Chart:        metadata.Chart,
+		ChartVersion: metadata.Version,
+		AppVersion:   metadata.AppVersion,
+		CreatedAt:    time.Now().UTC(),
+	}, nil
+}
+
+// dumpDatabases streams pg_dump of each database from a toolbox Pod into
+// local files.
+func dumpDatabases(ctx context.Context, k *kube, values *chartValues, dir string) ([]string, error) {
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return nil, err
+	}
+	defer box.stop(ctx)
+
+	databases := values.facts.Databases
+	for _, database := range databases {
+		path := filepath.Join(dir, database+".dump")
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("create %s: %w", path, err)
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: dumping database %s\n", database)
+		command := append([]string{"pg_dump", "--format=custom"}, databaseArgs(values, database)...)
+		dumpErr := box.exec(ctx, nil, file, command...)
+		closeErr := file.Close()
+		if err := errors.Join(dumpErr, closeErr); err != nil {
+			return nil, fmt.Errorf("dump database %s: %w", database, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("check dump %s: %w", path, err)
+		}
+		if info.Size() == 0 {
+			return nil, fmt.Errorf("%w: dump of %s is empty", ErrCommand, database)
+		}
+	}
+	return databases, nil
+}
+
+// runBackupCronJob starts a Job from the chart's backup CronJob and waits for
+// it.
+func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, timeout string) error {
+	if !values.Advanced.Backup.Enabled {
+		return fmt.Errorf("%w: --in-cluster needs advanced.backup.enabled in the release values", ErrInvalidOption)
+	}
+	job := name(k.release, "backup-manual-"+strconv.FormatInt(time.Now().Unix(), 10))
+	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
+		return fmt.Errorf("start backup Job: %w", err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for backup Job %s\n", job)
+	if _, err := k.kubectlIn(ctx, "wait", "--for=condition=complete", "job/"+job, "--timeout="+timeout); err != nil {
+		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
+		return fmt.Errorf("backup Job %s: %w", job, err)
+	}
+	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the dumps are in bucket %s under postgres/\n", job, values.Advanced.Backup.Bucket)
+	return nil
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	return writePrivate(path, append(data, '\n'))
+}
+
+func writePrivate(path string, data []byte) error {
+	if err := os.WriteFile(path, data, fs.FileMode(0o600)); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}

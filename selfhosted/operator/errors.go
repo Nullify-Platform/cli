@@ -1,0 +1,66 @@
+package operator
+
+import "errors"
+
+// ErrNoChart is returned when a command cannot determine which chart to use.
+var ErrNoChart = errors.New("no chart: pass --chart with the chart directory, archive or OCI source of the release")
+
+// ErrToolMissing is returned when helm or kubectl is not on PATH.
+var ErrToolMissing = errors.New("required tool is not installed")
+
+// ErrCommand is returned when a helm or kubectl call fails.
+var ErrCommand = errors.New("command failed")
+
+// ErrReleaseExists is returned by install when the release is already
+// installed; upgrade changes an installed release.
+var ErrReleaseExists = errors.New("release is already installed; use nullify selfhosted upgrade")
+
+// ErrClusterUnreachable is returned when helm or kubectl cannot reach the
+// cluster of the selected context.
+var ErrClusterUnreachable = errors.New("cluster is unreachable: kubectl config get-contexts lists the contexts; pass --kube-context or --kubeconfig, and check the VPN and the credentials")
+
+// ErrDowngrade is returned by upgrade when the chart is older than the
+// installed chart.
+var ErrDowngrade = errors.New("chart is older than the installed chart")
+
+// ErrReleaseMissing is returned when a command needs an installed release.
+var ErrReleaseMissing = errors.New("release is not installed")
+
+// ErrChecksFailed is returned when doctor, bootstrap or test finds a failed
+// check. The checks themselves are printed.
+var ErrChecksFailed = errors.New("checks failed")
+
+// ErrNotConfirmed is returned when the operator does not confirm a
+// destructive command.
+var ErrNotConfirmed = errors.New("not confirmed")
+
+// ErrOutputExists is returned when a command would overwrite an existing file
+// or directory.
+var ErrOutputExists = errors.New("output already exists")
+
+// ErrSecretConflict is returned by restore when a Secret in the cluster has
+// other data than the saved one.
+var ErrSecretConflict = errors.New("secret in the cluster differs from the backup")
+
+// ErrInvalidBackup is returned by restore when the backup directory is not
+// complete.
+var ErrInvalidBackup = errors.New("backup directory is not a nullify selfhosted backup")
+
+// ErrInvalidOption is returned for a flag value the command does not accept.
+var ErrInvalidOption = errors.New("invalid option")
+
+// ErrWritersRunning is returned by restore when something that writes to the
+// databases does not stop.
+var ErrWritersRunning = errors.New("the databases are in use")
+
+// ErrTimeout is returned when a wait ends before its condition is true.
+var ErrTimeout = errors.New("timed out")
+
+// ErrSecretIncomplete is returned when a Secret that the release reads lacks
+// keys that nullify selfhosted secrets init cannot add without a change to a key
+// that exists, or when a Secret that the values name lacks a key.
+var ErrSecretIncomplete = errors.New("secret is incomplete")
+
+// ErrTestInstall is returned by bootstrap and test on a test-profile release
+// when the build has no TestInstallRunner.
+var ErrTestInstall = errors.New("this release is a test install (install.testInstall): use the developer tooling that installed it")

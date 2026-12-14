@@ -1,0 +1,697 @@
+package operator
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeTool stands in for helm and kubectl: it logs each call and answers
+// with the output and exit code of the first response whose glob matches.
+const fakeTool = `#!/usr/bin/env bash
+call="$(basename "$0") $*"
+printf '%s\n' "$call" >>"$FAKE_DIR/calls.log"
+input="$(cat)"
+if [[ -n "$input" ]]; then printf '%s' "$input" >"$FAKE_DIR/stdin.last"; fi
+i=0
+while IFS=$'\t' read -r pattern code; do
+  if [[ "$call" == $pattern ]]; then
+    cat "$FAKE_DIR/out.$i"
+    if [[ -s "$FAKE_DIR/err.$i" ]]; then cat "$FAKE_DIR/err.$i" >&2; fi
+    if [[ -s "$FAKE_DIR/next.$i" ]]; then mv "$FAKE_DIR/next.$i" "$FAKE_DIR/out.$i"; fi
+    exit "$code"
+  fi
+  i=$((i + 1))
+done <"$FAKE_DIR/responses"
+`
+
+type response struct {
+	match  string
+	exit   int
+	out    string
+	stderr string
+	next   string
+}
+
+func fakeTools(t *testing.T, responses []response) string {
+	t.Helper()
+	dir := t.TempDir()
+	var table strings.Builder
+	for i, r := range responses {
+		_, _ = fmt.Fprintf(&table, "%s\t%d\n", r.match, r.exit)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("out.%d", i)), []byte(r.out), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("next.%d", i)), []byte(r.next), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("err.%d", i)), []byte(r.stderr), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "responses"), []byte(table.String()), 0o600))
+	for _, tool := range []string{"helm", "kubectl"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, tool), []byte(fakeTool), 0o700))
+	}
+	t.Setenv("FAKE_DIR", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return filepath.Join(dir, "calls.log")
+}
+
+func TestRunHelmTestFailure(t *testing.T) {
+	const helm = "helm --kube-context west --kubeconfig test.config --namespace team test acme --timeout 3m"
+	const logs = "kubectl --context west --kubeconfig test.config --namespace team logs --selector app.kubernetes.io/instance=acme,app.kubernetes.io/name=nullify,app.kubernetes.io/component=test --all-containers --prefix --tail=100 --limit-bytes=65536 --ignore-errors"
+	for _, tt := range []struct {
+		name    string
+		output  string
+		logExit int
+		want    string
+	}{
+		{"retained AI Pod", "[pod/acme-test-ai/ai] {\"msg\":\"model unavailable\",\"password\":\"example-password\"}\n", 0, `"msg":"model unavailable","password":"[REDACTED]"`},
+		{"partial logs", "[pod/acme-test-health/health] FAILED http://acme-api:8080/readyz\n", 1, "FAILED http://acme-api:8080/readyz"},
+		{"no retained Pods", "", 0, "Check for retained test Pods"},
+		{"logs denied", "", 1, "Check for retained test Pods"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: helm, exit: 9, stderr: "test failed\n"},
+				{match: logs, out: tt.output, exit: tt.logExit, stderr: "example-password"},
+			})
+			var stderr bytes.Buffer
+			k := &kube{context: "west", kubeconfig: "test.config", namespace: "team", release: "acme", stdout: new(bytes.Buffer), stderr: &stderr}
+
+			err := runHelmTest(t.Context(), k, "3m")
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, "helm test acme: exit 9")
+			require.Contains(t, stderr.String(), "test failed")
+			require.Contains(t, stderr.String(), tt.want)
+			require.NotContains(t, stderr.String(), "example-password")
+			require.Equal(t, []string{helm, logs}, loggedCalls(t, calls))
+		})
+	}
+}
+
+func TestToolboxPSQLSelectsAuthentication(t *testing.T) {
+	calls := fakeTools(t, nil)
+	k := &kube{namespace: "nullify", stderr: &bytes.Buffer{}}
+	password := &toolbox{k: k, pod: "password"}
+	token := &toolbox{k: k, pod: "token", tokenAuth: true}
+	out := &bytes.Buffer{}
+
+	require.NoError(t, password.psql(t.Context(), nil, out, "-XAtqc", "SELECT 1"))
+	require.NoError(t, token.psql(t.Context(), strings.NewReader("SELECT 1"), out, "-XAtq"))
+	require.Equal(t, []string{
+		"kubectl --namespace nullify exec password -c toolbox -- psql -XAtqc SELECT 1",
+		"kubectl --namespace nullify exec -i token -c toolbox -- /usr/local/bin/schema-runner --psql -XAtq",
+	}, loggedCalls(t, calls))
+}
+
+// echoTestInstall is a TestInstallRunner that prints its arguments.
+type echoTestInstall struct{}
+
+func (echoTestInstall) Bootstrap(cmd *cobra.Command, kubeContext string, args []string) error {
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "bootstrap|%s|%s\n", kubeContext, strings.Join(args, " "))
+	return err
+}
+
+func (echoTestInstall) Test(cmd *cobra.Command, kubeContext string, args []string) error {
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "test|%s|%s\n", kubeContext, strings.Join(args, " "))
+	return err
+}
+
+// purgeScript stands in for the chart's scripts/uninstall-purge.sh and shows
+// the context and kubeconfig it runs with.
+const purgeScript = "#!/usr/bin/env bash\nprintf '%s %s context %s config %s\\n' \"$(basename \"$0\")\" \"$*\" \"$HELM_KUBECONTEXT\" \"$(cat \"$KUBECONFIG\")\"\n"
+
+func chartFixture(t *testing.T) string {
+	t.Helper()
+	chart := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(chart, "scripts"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "scripts", "uninstall-purge.sh"), []byte(purgeScript), 0o700))
+	return chart
+}
+
+func noCheckout(t *testing.T) string { return t.TempDir() }
+
+// loggedCalls returns the helm and kubectl calls, one per line, or nil.
+func loggedCalls(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// plannedExternal is the dry run of a release with an external PostgreSQL and
+// object store and no observability, which reads only the install keys.
+const plannedExternal = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n",` +
+	`"chart":{"values":{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"off"}}}}`
+
+// generatedSecret is a complete install keys Secret with the keep annotation
+// and labels.
+func generatedSecret(t *testing.T, labels map[string]string) string {
+	data := map[string]string{}
+	for _, key := range secretPlans(&chartValues{}, "nullify", "nullify")[0].keys() {
+		data[key] = "eA=="
+	}
+	data[guestKey] = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 48)))
+	out, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": labels, "annotations": map[string]string{keepAnnotation: "keep"}}, "data": data})
+	require.NoError(t, err)
+	return string(out)
+}
+
+// backupFixture writes a backup directory of release nullify with one
+// database and the install keys Secret, encrypted to a new certificate. It
+// returns the directory and the private key of the certificate.
+func backupFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	manifest := `{"release":"nullify","namespace":"nullify","chartVersion":"1.2.0","createdAt":"2026-12-01T00:00:00Z","databases":["nullify"]}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "release.json"), []byte(manifest), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("{}\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "databases"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", "nullify.dump"), []byte("dump"), 0o600))
+
+	key, certificate := filepath.Join(dir, "key.pem"), filepath.Join(dir, "cert.pem")
+	output, err := exec.CommandContext(t.Context(), "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate, "-subj", "/CN=backup", "-days", "1").CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	encrypt := exec.CommandContext(t.Context(), "openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc", "-outform", "DER", "-out", filepath.Join(dir, secretsFile), certificate)
+	encrypt.Stdin = strings.NewReader(`{"items":[{"apiVersion":"v1","kind":"Secret","metadata":{"name":"nullify-generated"},"data":{"k":"eA=="}}]}`)
+	output, err = encrypt.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	return dir, key
+}
+
+// plannedRestore is the dry run of the release that a restore of
+// backupFixture installs: an external PostgreSQL and object store, no
+// observability, and the database of the backup.
+const plannedRestore = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{\"databases\":[\"nullify\"]}'}\n",` +
+	`"chart":{"values":{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"off"}}}}`
+
+// plannedReadonly is plannedExternal with the read-only database role of an
+// external PostgreSQL. passwordFact is the fact of the password: token auth,
+// or the Secret and key of the password.
+func plannedReadonly(passwordFact string) string {
+	facts := `{\"readonlyPostgres\":{\"url\":\"postgres://nullify_readonly@db.example.internal:5432/nullify\",` + passwordFact + `}}`
+	return strings.Replace(plannedExternal, `facts.json: '{}'`, `facts.json: '`+facts+`'`, 1)
+}
+
+const (
+	deployed  = `{"chart":"nullify","version":"1.2.0","appVersion":"1.2.0","revision":3,"status":"deployed"}`
+	installed = `[{"name":"nullify"}]`
+	migrated  = `{"items":[{"metadata":{"name":"nullify-migrate-0123456789abcdef","labels":{"nullify.io/migration-key":"0123456789abcdef"}},"status":{"succeeded":1}}]}`
+	operator  = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"migrationKey\":\"0123456789abcdef\"}"}}`
+	selector  = "--selector app.kubernetes.io/instance=nullify"
+)
+
+func TestCommand(t *testing.T) {
+	statusCalls := func(global string) []string {
+		return []string{
+			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --all --filter ^nullify$ --output json",
+			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get metadata nullify --output json",
+			"kubectl " + global + " --namespace nullify get deployment,statefulset,daemonset,job,cronjob " + selector + " --output=wide",
+			"kubectl " + global + " get pods --all-namespaces " + selector + " --output=custom-columns=" + podColumns,
+		}
+	}
+	backup, backupKey := backupFixture(t)
+	tests := []struct {
+		name      string
+		dir       func(*testing.T) string
+		args      []string
+		stdin     string
+		responses []response
+		want      string
+		wantCalls []string
+		wantErr   error
+		// wantOutput lists substrings of the output, instead of want.
+		wantOutput []string
+		wantStderr string
+	}{
+		{name: "status uses the named context", dir: noCheckout,
+			args:      []string{"status", "--kube-context", "prod"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}},
+			want:      "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
+			wantCalls: statusCalls("--context prod")},
+		{name: "without a flag the current context", dir: noCheckout,
+			args:      []string{"status"},
+			responses: []response{{match: "kubectl config current-context", out: "ctx-a\n"}, {match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}},
+			want:      "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
+			wantCalls: append([]string{"kubectl config current-context"}, statusCalls("--context ctx-a")...)},
+		{name: "status of an unreachable cluster names the way out", dir: noCheckout,
+			args:      []string{"status", "--kube-context", "gone"},
+			responses: []response{{match: "helm*list*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: context \"gone\" does not exist"}},
+			wantCalls: []string{"helm --kube-context gone --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantErr:   ErrClusterUnreachable},
+		{name: "status of an absent release says it is not installed", dir: noCheckout,
+			args:      []string{"status", "--kube-context", "prod"},
+			responses: []response{{match: "helm*list*", out: "[]"}},
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantErr:   ErrReleaseMissing},
+		{name: "status of a failed release identifies the recovery target and fails", dir: noCheckout,
+			args:      []string{"status", "--kube-context", "prod"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: strings.Replace(deployed, "deployed", "failed", 1)}},
+			want: "FAIL  release: revision 3, chart 1.2.0, app 1.2.0, failed (fix: Review the Helm history and migration Job logs for " +
+				"release \"nullify\" in namespace \"nullify\" on context \"prod\". Migrations are forward only. Roll back only to a chart that supports the current database schema.)\n\n\n",
+			wantCalls: append(statusCalls("--context prod")[:2:2],
+				"kubectl --context prod --namespace nullify get deployment,statefulset,daemonset,job,cronjob "+selector+" --output=wide",
+				"kubectl --context prod get pods --all-namespaces "+selector+" --output=custom-columns="+podColumns),
+			wantErr: ErrChecksFailed},
+		{name: "doctor of an unreachable cluster fails the cluster check with its fix", dir: noCheckout,
+			args: []string{"doctor", "--kube-context", "gone", "--chart", "/chart"},
+			responses: []response{
+				{match: "helm*list*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: context \"gone\" does not exist"},
+				{match: "kubectl*version --output=json*", exit: 1, stderr: "error: context \"gone\" does not exist"},
+			},
+			want: "PASS  helm\nPASS  kubectl\nFAIL  cluster reachable: kubectl cannot reach the cluster: command failed: kubectl version: exit 1: error: context \"gone\" does not exist " +
+				"(fix: kubectl config get-contexts lists the contexts; pass --kube-context or --kubeconfig, and check the VPN and the credentials)\n",
+			wantCalls: []string{
+				"helm --kube-context gone --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm version --short",
+				"kubectl version --client --output=yaml",
+				"kubectl --context gone version --output=json",
+			},
+			wantErr: ErrChecksFailed},
+		{name: "upgrade refuses a chart older than the installed one", dir: noCheckout,
+			args: []string{"upgrade", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.1.9"},`, 1)}},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+			},
+			wantErr: ErrDowngrade},
+		{name: "upgrade dry run prints the chart versions and changes nothing", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--skip-preflight", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)}},
+			want: "dry run: release nullify would upgrade from chart 1.2.0 to chart 1.3.0 (/chart); the chart renders\n" +
+				"dry run: secrets init would create Secret nullify-generated with 25 generated keys\n" +
+				"dry run: the preflight was skipped (--skip-preflight)\n",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+			}},
+		{name: "upgrade dry run reports missing release labels without patching the Secret", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--skip-preflight", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedExternal},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, nil)}},
+			wantOutput: []string{"dry run: secrets init would update the keep annotation and release labels on Secret nullify-generated"},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+			}},
+		{name: "upgrade refuses a backup without a recipient before it writes a Secret", dir: noCheckout,
+			args: []string{"upgrade", "--backup-dir", "/tmp/nullify-backup-test-unused", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*get values*", out: "{}"}, {match: "kubectl*get configmap*", out: operator},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)}},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+			},
+			wantErr: ErrInvalidOption},
+		{name: "upgrade dry run refuses an older chart", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.1.9"},`, 1)}},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+			},
+			wantErr: ErrDowngrade},
+		{name: "upgrade dry run fails when the preflight refuses", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--kube-context", "gone", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)},
+				{match: "kubectl*version --output=json*", exit: 1, stderr: "error: context \"gone\" does not exist"}},
+			wantOutput: []string{"dry run: release nullify would upgrade from chart 1.2.0 to chart 1.3.0 (/chart); the chart renders\n", "FAIL  cluster", "dry run: the upgrade would stop here; nothing changed\n"},
+			wantErr:    ErrChecksFailed},
+		{name: "upgrade dry run fails when secrets init would refuse a Secret", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--skip-preflight", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)},
+				{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"annotations":{"` + keepAnnotation + `":"keep"}},"data":{"ai-gateway-public.pem":"cA=="}}`}},
+			wantOutput: []string{"dry run: secrets init refuses: secret nullify-generated: secret is incomplete: ai-gateway-public.pem exists without ai-gateway-private.pem", "dry run: secrets init refuses this upgrade; nothing changed\n"},
+			wantErr:    ErrSecretIncomplete},
+		{name: "upgrade dry run reports the read-only database URL Secret", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--skip-preflight", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedReadonly(`\"tokenAuth\":true`)},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}},
+			wantOutput: []string{"dry run: secrets init would create Secret nullify-postgres-readonly with the read-only database URL\n"}},
+		{name: "upgrade dry run fails when the read-only database password is missing", dir: noCheckout,
+			args: []string{"upgrade", "--dry-run", "--skip-preflight", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedReadonly(`\"secret\":\"external-postgres\",\"passwordKey\":\"readonly-password\"`)},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}},
+			wantOutput: []string{"dry run: secrets init refuses: secret is incomplete: Secret external-postgres has no key readonly-password\n", "dry run: secrets init refuses this upgrade; nothing changed\n"},
+			wantErr:    ErrSecretIncomplete},
+		{name: "install refuses an installed release", dir: noCheckout,
+			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "--skip-preflight"},
+			responses: []response{{match: "helm*list*", out: installed}},
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantErr:   ErrReleaseExists},
+		{name: "the install wizard names every missing answer", dir: noCheckout,
+			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "--domain", "acme.example", "--tls-issuer", "letsencrypt", "--dex-github-org", "acme"},
+			responses: []response{{match: "helm*list*", out: "[]"}},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"kubectl --context prod get crd certificates.cert-manager.io -o name",
+			},
+			wantErr: ErrInvalidOption},
+		{name: "install refuses --create-secrets with values files", dir: noCheckout,
+			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/values.yaml", "--create-secrets"},
+			responses: []response{{match: "helm*list*", out: "[]"}},
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantErr:   ErrInvalidOption},
+		{name: "install with values files stops when the chart does not render", dir: noCheckout,
+			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/values.yaml"},
+			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*install*", exit: 1}},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify install nullify /chart --values /tmp/values.yaml --dry-run=client --output json",
+			},
+			wantErr: ErrCommand},
+		{name: "purge needs the release name", dir: noCheckout,
+			args: []string{"uninstall", "--purge", "--kube-context", "prod", "--chart", "{chart}"}, stdin: "other\n",
+			responses: []response{{match: "helm*list*", out: "[]"}},
+			want:      "Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and vulnerability data volumes and the namespaces of its Jobs and nullify-recipe-sandbox. Data encrypted under the deleted keys cannot be read again. Type the release name (nullify) to continue: ",
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantErr:   ErrNotConfirmed},
+		{name: "purge runs the chart's purge script on the selected context", dir: noCheckout,
+			args:      []string{"uninstall", "--purge", "--yes", "--kube-context", "prod", "--chart", "{chart}"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"}},
+			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
+				"kubectl --context prod config view --minify --flatten --context prod",
+			}},
+		{name: "purge of an absent release passes the Job namespace", dir: noCheckout,
+			args:      []string{"uninstall", "--purge", "--yes", "--jobs-namespace", "scan-jobs", "--kube-context", "prod", "--chart", "{chart}"},
+			responses: []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*config view*", out: "kind: Config\n"}},
+			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data scan-jobs context prod config kind: Config\n",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
+				"kubectl --context prod config view --minify --flatten --context prod",
+			}},
+		{name: "failed upgrade reports the target and reads its history", dir: noCheckout,
+			args: []string{"upgrade", "--apply", "--no-backup", "--skip-verify", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml", "--skip-preflight"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*--dry-run=client*", out: plannedExternal},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "helm*upgrade*--wait*", exit: 1}},
+			wantStderr: "the upgrade did not finish. Review the Helm history and migration Job logs for release \"nullify\" in namespace \"nullify\" on context \"prod\". Migrations are forward only.",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --wait --wait-for-jobs --timeout 45m",
+				"helm --kube-context prod --namespace nullify history nullify --max 5",
+			},
+			wantErr: ErrCommand},
+		{name: "upgrade with values files resets the rest to the chart defaults", dir: noCheckout,
+			args: []string{"upgrade", "--apply", "--no-backup", "--skip-verify", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml", "--skip-preflight"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedExternal}, {match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}},
+			want: "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
+			wantCalls: append([]string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --wait --wait-for-jobs --timeout 45m",
+			}, statusCalls("--context prod")...)},
+		{name: "upgrade with --set keeps the values of the release", dir: noCheckout,
+			args: []string{"upgrade", "--apply", "--no-backup", "--skip-verify", "--kube-context", "prod", "--chart", "/chart", "--set", "domain=a.example", "--skip-preflight"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedExternal}, {match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}},
+			want: "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
+			wantCalls: append([]string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set domain=a.example --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set domain=a.example --wait --wait-for-jobs --timeout 45m",
+			}, statusCalls("--context prod")...)},
+
+		{name: "secrets-only restore reads no Helm state and applies only the key Secret", dir: noCheckout,
+			args: []string{"restore", "--from", backup, "--secrets-key", backupKey, "--secrets-only", "--yes", "--kube-context", "prod"},
+			responses: []response{
+				{match: "kubectl * get namespace nullify --ignore-not-found -o name", out: "namespace/nullify"},
+				{match: "kubectl * get secret nullify-generated *"},
+				{match: "kubectl * create --filename -"},
+			},
+			wantOutput: []string{"1 key Secrets of release nullify restored in namespace nullify"},
+			wantCalls: []string{
+				"kubectl --context prod get namespace nullify --ignore-not-found -o name",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
+				"kubectl --context prod --namespace nullify create --filename -",
+			}},
+		{name: "forced secrets-only restore requires confirmation even with yes", dir: noCheckout,
+			args:       []string{"restore", "--from", backup, "--secrets-key", backupKey, "--secrets-only", "--force", "--yes", "--kube-context", "prod"},
+			wantOutput: []string{"Type the release name (nullify) to continue:"},
+			wantErr:    ErrNotConfirmed},
+		{name: "a restore refuses a chart older than the installed one", dir: noCheckout,
+			args:      []string{"restore", "--stamp", "20261130T023000Z", "--yes", "--kube-context", "prod", "--chart", "/chart"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.1.9\n"}},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"helm --kube-context prod --namespace nullify show chart /chart",
+			},
+			wantErr: ErrInvalidOption},
+		{name: "a restore checks Temporal before it stops or changes anything of the release", dir: noCheckout,
+			args: []string{"restore", "--stamp", "20261130T023000Z", "--yes", "--kube-context", "prod", "--chart", "/chart"},
+			responses: []response{
+				{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*get values*", out: `{"advanced":{"temporal":{"mode":"external"},"postgresql":{"databases":{"temporal":"temporal"}}}}`},
+				{match: "kubectl*get configmap*", out: `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"databases\":[\"nullify\",\"temporal\"]}"}}`},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"kind: Job\nmetadata: {name: nullify-restore-20261130t023000z}\n"}`},
+				{match: "kubectl*get deployment*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema"}]}}}}`},
+				{match: "kubectl*apply*", exit: 1},
+			},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"helm --kube-context prod --namespace nullify show chart /chart",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
+				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set advanced.backup.restore.stamp=20261130T023000Z --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get deployment nullify-api -o json",
+				"kubectl --context prod --namespace nullify apply -f -",
+			},
+			wantErr: ErrCommand},
+		{name: "a restore of an absent release makes the Secrets that the backup lacks before the install", dir: noCheckout,
+			args: []string{"restore", "--from", backup, "--secrets-key", backupKey, "--yes", "--kube-context", "prod", "--chart", "/chart"},
+			responses: []response{
+				{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*--dry-run=client*", out: plannedRestore},
+				{match: "kubectl*get secret nullify-generated --ignore-not-found -o json", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "helm*--wait*", exit: 1},
+			},
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify show chart /chart",
+				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values " + filepath.Join(backup, "values.yaml") + " --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
+				"kubectl --context prod --namespace nullify apply -f -",
+				"kubectl --context prod --namespace nullify create --filename -",
+				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values " + filepath.Join(backup, "values.yaml") + " --wait --wait-for-jobs --timeout 45m",
+			},
+			wantErr: ErrCommand},
+		{name: "uninstall without purge keeps the data and needs no chart", dir: noCheckout,
+			args:      []string{"uninstall", "--kube-context", "prod"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`}},
+			want:      "release nullify removed; the generated Secrets, PVCs and the Job namespace are kept (--purge deletes them)\n",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"helm --kube-context prod --namespace nullify uninstall nullify --wait --timeout 30m",
+			}},
+		{name: "bootstrap of a test install runs the test install bootstrap on the selected context", dir: noCheckout,
+			args:      []string{"bootstrap", "--kube-context", "kind-x", "--", "--owner-login", "o"},
+			responses: []response{{match: "helm*get values*", out: `{"advanced":{"install":{"testInstall":true},"mocks":{"enabled":true}}}`}},
+			want:      "bootstrap|kind-x|--owner-login o\n",
+			wantCalls: []string{"helm --kube-context kind-x --namespace nullify get values nullify --all --output json"}},
+		{name: "test of a real install runs the smoke test", dir: noCheckout,
+			args: []string{"test", "--kube-context", "prod"},
+			responses: []response{
+				{match: "helm*get values*", out: `{}`},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "kubectl*get deployment,statefulset*", out: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api"},"spec":{"replicas":2},"status":{"readyReplicas":2}}]}`},
+				{match: "kubectl*get configmap*", out: operator},
+				{match: "kubectl*get jobs*", out: migrated},
+			},
+			want: "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\nPASS  workloads: 1 ready\nPASS  migrations: Job nullify-migrate-0123456789abcdef complete\n",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"kubectl --context prod --namespace nullify get deployment,statefulset " + selector + " -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
+				"kubectl --context prod --namespace nullify get jobs " + selector + ",nullify.io/migration-key=0123456789abcdef -o json",
+				"helm --kube-context prod --namespace nullify test nullify --timeout 10m",
+			}},
+		{name: "the smoke test stops at a workload that is not ready", dir: noCheckout,
+			args: []string{"test", "--kube-context", "prod", "--smoke"},
+			responses: []response{
+				{match: "helm*get values*", out: `{"advanced":{"install":{"testInstall":true},"mocks":{"enabled":true}}}`},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "kubectl*get deployment,statefulset*", out: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api"},"spec":{"replicas":2},"status":{"readyReplicas":1}}]}`},
+				{match: "kubectl*get configmap*", out: operator},
+				{match: "kubectl*get jobs*", out: migrated},
+			},
+			want: "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\nFAIL  workloads: not ready: deployment/nullify-api 1/2 (fix: nullify selfhosted health says why; nullify selfhosted status shows each Pod)\nPASS  migrations: Job nullify-migrate-0123456789abcdef complete\n",
+			wantCalls: []string{
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"kubectl --context prod --namespace nullify get deployment,statefulset " + selector + " -o json",
+				"kubectl --context prod --namespace nullify get pods " + selector + " -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
+				"kubectl --context prod --namespace nullify get jobs " + selector + ",nullify.io/migration-key=0123456789abcdef -o json",
+			},
+			wantErr: ErrChecksFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, tt.responses)
+			t.Chdir(tt.dir(t))
+			for _, key := range []string{"K8S_CONTEXT", "K8S_NAMESPACE", "K8S_RELEASE", "K8S_TIMEOUT"} {
+				t.Setenv(key, "")
+			}
+
+			var out, stderr bytes.Buffer
+			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+			root.AddCommand(New(Options{TestInstall: echoTestInstall{}}))
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			root.SetIn(strings.NewReader(tt.stdin))
+			chart := chartFixture(t)
+			args := make([]string, 0, len(tt.args)+1)
+			for _, arg := range append([]string{"selfhosted"}, tt.args...) {
+				args = append(args, strings.ReplaceAll(arg, "{chart}", chart))
+			}
+			root.SetArgs(args)
+
+			err := root.Execute()
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantStderr != "" {
+				require.Contains(t, stderr.String(), tt.wantStderr)
+				require.NotContains(t, stderr.String(), "helm rollback")
+			}
+			if tt.wantOutput != nil {
+				for _, want := range tt.wantOutput {
+					require.Contains(t, out.String(), want)
+				}
+			} else {
+				require.Equal(t, tt.want, out.String())
+			}
+			if tt.wantCalls != nil || tt.wantOutput == nil {
+				require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
+			}
+			if slices.Contains(tt.args, "--dry-run") {
+				for _, call := range loggedCalls(t, calls) {
+					require.NotContains(t, call, "--wait")
+					require.NotRegexp(t, ` (apply|create|patch|delete) `, call)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryHints(t *testing.T) {
+	k := &kube{context: "production EU", namespace: "security", release: "scanner", kubeconfig: "/config/prod EU"}
+	target := "release \"scanner\" in namespace \"security\" on context \"production EU\" with kubeconfig \"/config/prod EU\""
+	for _, status := range []string{"pending-install", "pending-upgrade", "pending-rollback"} {
+		t.Run(status, func(t *testing.T) {
+			hint := releaseFix(status, k)
+			require.Contains(t, hint, "Wait for any active Helm operation")
+			require.Contains(t, hint, target)
+			require.Contains(t, hint, "supports the current database schema")
+			require.NotContains(t, hint, "helm rollback")
+		})
+	}
+	t.Run("refused downgrade", func(t *testing.T) {
+		fakeTools(t, []response{{match: "helm*get metadata*", out: deployed}})
+		err := refuseDowngrade(t.Context(), k, "1.1.9", false)
+		require.ErrorIs(t, err, ErrDowngrade)
+		require.ErrorContains(t, err, target)
+		require.ErrorContains(t, err, "Migrations are forward only")
+		require.NotContains(t, err.Error(), "helm rollback")
+		require.NotContains(t, err.Error(), "--allow-downgrade")
+	})
+}
+
+func TestLogsComponents(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		responses []response
+		wantErr   string
+		wantCall  string
+	}{
+		{name: "container flag drops all-containers",
+			args:      []string{"migrate", "-c", "vuln-database"},
+			responses: []response{{match: "kubectl get pods *--output=name", out: "pod/nullify-migrate-x\n"}},
+			wantCall:  "logs --namespace nullify --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --prefix --max-log-requests=20 -c vuln-database",
+		},
+		{name: "no flag reads every container",
+			args:      []string{"api"},
+			responses: []response{{match: "kubectl get pods *--output=name", out: "pod/nullify-api-x\n"}},
+			wantCall:  "--prefix --max-log-requests=20 --all-containers --tail=200",
+		},
+		{name: "unknown component names the components that have pods",
+			args: []string{"vulndb"},
+			responses: []response{
+				{match: "kubectl get pods *--output=name", out: ""},
+				{match: "kubectl get pods *jsonpath*", out: "api\npipelineworker\n"},
+			},
+			wantErr: `no pods of component "vulndb"`,
+		},
+		{name: "task Jobs read the Job namespace by owner",
+			args: []string{"jobs"},
+			responses: []response{
+				{match: "helm * get values *", out: "{}"},
+				{match: "kubectl get pods *--output=name", out: "pod/nullify-task\n"},
+			},
+			wantCall: "logs --namespace nullify-jobs --selector nullify.io/job-owner=nullify",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, tt.responses)
+			var stdout, stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &stdout, stderr: &stderr}
+
+			err := logs(t.Context(), k, tt.args[0], tt.args[1:])
+
+			if tt.wantErr != "" {
+				require.ErrorIs(t, err, ErrInvalidOption)
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "api, jobs, pipelineworker")
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), tt.wantCall)
+		})
+	}
+}

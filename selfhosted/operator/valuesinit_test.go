@@ -1,0 +1,527 @@
+package operator
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// profileAnswers are the flags of a non-interactive run for each profile.
+var profileAnswers = map[string]answers{
+	"minimal": {
+		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
+		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.example",
+	},
+	"production": {
+		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
+		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.example",
+		postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
+	},
+	"gitlab": {
+		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", scm: "gitlab",
+		gitlabBaseURL: "https://gitlab.acme.example", gitlabGroupID: "9", gitlabGroupName: "acme", gitlabOAuthClientID: "connect-app", gitlabSigninClientID: "signin-app",
+		adminEmail: "admin@acme.example",
+	},
+	"airgapped": {
+		platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "airgapped", domain: "nullify.acme.internal", tlsMode: "upstream", identityMode: "oidc", oidcIssuer: "https://sso.acme.internal",
+		githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.internal",
+		postgresHost: "db.acme.internal", postgresCAFile: "/etc/acme/db-ca.pem", storeProvider: "s3Compatible", storeEndpoint: "https://ceph.acme.internal",
+		bucketPrefix: "acme", aiBaseURL: "https://llm.acme.internal/v1", aiModelSpec: "sonnet-5.5:3:15", modelStandard: "sonnet-5.5",
+		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", vulndbBundleVersion: "2026-11-30", temporalAddress: "temporal-frontend.temporal.svc:7233",
+	},
+}
+
+func writeProfile(t *testing.T, profile string) string {
+	t.Helper()
+	a := profileAnswers[profile]
+	a.output = filepath.Join(t.TempDir(), profile+".yaml")
+	require.NoError(t, valuesInit(nil, &bytes.Buffer{}, &a))
+	return a.output
+}
+
+func TestValuesInitProfiles(t *testing.T) {
+	type essentials struct {
+		Platform, AdminEmail, Tenant, SandboxRuntimeClass, PostgresMode, StoreMode string
+		AISecrets                                                                  map[string]string
+		ReferencedSecrets                                                          map[string]string
+	}
+	tests := []struct {
+		profile string
+		want    essentials
+	}{
+		{profile: "minimal", want: essentials{
+			Platform: "onprem", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "internal", StoreMode: "internal",
+			AISecrets: map[string]string{"anthropic": "nullify-ai/anthropic-api-key", "fireworks": "nullify-ai/fireworks-api-key"},
+			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "ai.providers[1].auth.apiKeySecret": "nullify-ai",
+				"github.existingSecret": "nullify-github-app", "identity.dex.connectorSecret": "nullify-dex-connectors"},
+		}},
+		{profile: "production", want: essentials{
+			Platform: "aks", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external",
+			AISecrets: map[string]string{"anthropic": "nullify-ai/anthropic-api-key", "fireworks": "nullify-ai/fireworks-api-key"},
+			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "ai.providers[1].auth.apiKeySecret": "nullify-ai",
+				"github.existingSecret": "nullify-github-app", "identity.clientSecretSecret": "nullify-oidc",
+				"objectStore.external.accessKey.existingSecret": "nullify-object-store",
+				"postgresql.external.existingSecret":            "nullify-postgres", "tls.secretName": "nullify-tls"},
+		}},
+		{profile: "airgapped", want: essentials{
+			Platform: "onprem", AdminEmail: "admin@acme.internal", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external",
+			AISecrets: map[string]string{"openai-compatible": "nullify-ai/gateway-api-key"},
+			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "github.existingSecret": "nullify-github-app",
+				"identity.clientSecretSecret": "nullify-oidc", "objectStore.external.accessKey.existingSecret": "nullify-object-store",
+				"postgresql.external.existingSecret": "nullify-postgres"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.profile, func(t *testing.T) {
+			data, err := os.ReadFile(writeProfile(t, tt.profile))
+			require.NoError(t, err)
+			defaults, err := os.ReadFile(filepath.Join(chartDir(t), "values.yaml"))
+			require.NoError(t, err)
+			merged, overlay := map[string]any{}, map[string]any{}
+			require.NoError(t, yaml.Unmarshal(defaults, &merged))
+			require.NoError(t, yaml.Unmarshal(data, &overlay))
+			mergeValues(merged, overlay)
+			values, err := decodeValues(merged)
+			require.NoError(t, err)
+
+			require.Equal(t, []string{"10.96.0.1/32", "10.0.0.10/32"}, values.Advanced.NetworkPolicy.KubeAPICIDRs)
+			aiSecrets := map[string]string{}
+			for _, provider := range values.AI.Providers {
+				aiSecrets[provider.Type] = provider.Auth.APIKeySecret.Name + "/" + provider.Auth.APIKeySecret.Key
+			}
+			got := essentials{
+				Platform: values.Platform, AdminEmail: values.Admin.Email, Tenant: values.tenantID(), SandboxRuntimeClass: values.Advanced.Jobs.Sandbox.RuntimeClassName,
+				PostgresMode: values.PostgreSQL.Mode, StoreMode: values.ObjectStore.Mode,
+				AISecrets: aiSecrets, ReferencedSecrets: nonEmpty(values.referencedSecrets()),
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// nonEmpty drops the options that name no Secret.
+func nonEmpty(refs map[string]string) map[string]string {
+	kept := map[string]string{}
+	for option, secret := range refs {
+		if secret != "" {
+			kept[option] = secret
+		}
+	}
+	return kept
+}
+
+// TestValuesInitRender renders the values file of each profile, and of each
+// main answer on a profile, with the chart and the image pins of a release.
+// Any render that fails fails the test.
+func TestValuesInitRender(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not on PATH")
+	}
+	chart := chartDir(t)
+	overlay := os.Getenv("NULLIFY_CHART_RELEASE_OVERLAY")
+	if overlay == "" {
+		t.Skip("NULLIFY_CHART_RELEASE_OVERLAY names no release overlay of the chart")
+	}
+
+	tests := []struct {
+		name    string
+		profile string
+		change  func(*answers)
+	}{
+		{name: "minimal", profile: "minimal", change: func(*answers) {}},
+		{name: "production", profile: "production", change: func(*answers) {}},
+		{name: "airgapped", profile: "airgapped", change: func(*answers) {}},
+		{name: "gitlab", profile: "gitlab", change: func(*answers) {}},
+		{name: "gitlab token path only", profile: "gitlab", change: func(a *answers) { a.gitlabOAuthClientID = "" }},
+		{name: "gitlab with oidc sign-in", profile: "gitlab", change: func(a *answers) {
+			a.identityMode, a.oidcIssuer, a.gitlabSigninClientID = "oidc", "https://sso.acme.example", ""
+		}},
+		{name: "gitlab with relay webhooks", profile: "gitlab", change: func(a *answers) { a.webhooks = "relay" }},
+		{name: "gateway routes", profile: "minimal", change: func(a *answers) { a.ingressMode, a.gatewayParent = "gateway", "gateways/public/https" }},
+		{name: "gateway routes with upstream tls", profile: "production", change: func(a *answers) {
+			a.ingressMode, a.gatewayParent, a.tlsMode = "gateway", "gateways/public", "upstream"
+		}},
+		{name: "tls from a secret", profile: "minimal", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "secret", "" }},
+		{name: "tls upstream", profile: "minimal", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "upstream", "" }},
+		{name: "an ingress class the chart does not know", profile: "minimal", change: func(a *answers) {
+			a.ingressClass, a.ingressPeerNamespace = "haproxy", "haproxy-controller"
+		}},
+		{name: "eks with the ranges of its load balancers", profile: "production", change: func(a *answers) {
+			a.platform, a.ingressPeerCIDRs = "eks", "10.0.0.0/16"
+		}},
+		{name: "gke", profile: "minimal", change: func(a *answers) { a.platform, a.ingressPeerCIDRs = "gke", "35.191.0.0/16,130.211.0.0/22" }},
+		{name: "tls from cert-manager", profile: "production", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "certManager", "letsencrypt" }},
+		{name: "oidc sign-in", profile: "minimal", change: func(a *answers) {
+			a.identityMode, a.oidcIssuer, a.dexGitHubOrg = "oidc", "https://sso.acme.example", ""
+		}},
+		{name: "dex sign-in", profile: "production", change: func(a *answers) { a.identityMode, a.oidcIssuer, a.dexGitHubOrg = "dex", "", "acme" }},
+		{name: "internal postgresql", profile: "production", change: func(a *answers) { a.postgresMode, a.postgresProvider, a.postgresHost = "internal", "", "" }},
+		{name: "external generic postgresql", profile: "minimal", change: func(a *answers) {
+			a.postgresMode, a.postgresHost, a.postgresSSLMode, a.postgresCAFile = "external", "db.acme.example", "require", ""
+		}},
+		{name: "external postgresql with a ca", profile: "production", change: func(a *answers) {
+			a.postgresProvider, a.postgresCAFile = "generic", "/etc/acme/db-ca.pem"
+		}},
+		{name: "rds postgresql", profile: "minimal", change: func(a *answers) {
+			a.postgresMode, a.postgresProvider, a.postgresHost, a.postgresCAFile = "external", "rds", "db.acme.example", "/etc/acme/rds-ca.pem"
+		}},
+		{name: "rds postgresql without provisioning", profile: "production", change: func(a *answers) { a.postgresProvision = "false" }},
+		{name: "internal object store", profile: "production", change: func(a *answers) { a.storeMode = "internal" }},
+		{name: "external s3", profile: "minimal", change: func(a *answers) { a.storeMode, a.bucketPrefix = "external", "acme-nullify" }},
+		{name: "external s3 compatible store", profile: "production", change: func(a *answers) {
+			a.storeProvider, a.storeEndpoint, a.storePathStyle = "s3Compatible", "https://ceph.acme.example", "true"
+		}},
+		{name: "byok anthropic and fireworks", profile: "production", change: func(a *answers) { a.aiProviders = "anthropic,fireworks" }},
+		{name: "byok anthropic", profile: "minimal", change: func(a *answers) { a.aiProviders, a.modelStandard = "anthropic", "sonnet-5.5" }},
+		{name: "byok fireworks", profile: "minimal", change: func(a *answers) { a.aiProviders, a.modelSmall = "fireworks", "glm-5.3-flash" }},
+		{name: "byok openai compatible gateway", profile: "production", change: func(a *answers) {
+			a.aiProviders, a.aiBaseURL, a.aiModelSpec = "openaiCompatible", "https://llm.acme.example/v1", "sonnet-5.5:3:15"
+			a.modelSmall, a.modelStandard, a.modelLarge = "", "sonnet-5.5", "sonnet-5.5"
+		}},
+		{name: "ai off", profile: "minimal", change: func(a *answers) { a.aiProviders = "off" }},
+		{name: "otlp observability", profile: "production", change: func(a *answers) {
+			a.observabilityMode, a.otlpEndpoint = "otlp", "https://otlp.acme.example"
+		}},
+		{name: "observability off", profile: "minimal", change: func(a *answers) { a.observabilityMode = "off" }},
+		{name: "relay webhooks", profile: "production", change: func(a *answers) { a.webhooks = "relay" }},
+		{name: "airgapped with a container mirror", profile: "airgapped", change: func(a *answers) { a.sbomImageMirror = "mirror.acme.internal:5000" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			a.output = filepath.Join(t.TempDir(), "values.yaml")
+			tt.change(&a)
+			require.NoError(t, valuesInit(nil, &bytes.Buffer{}, &a))
+
+			out, err := exec.CommandContext(t.Context(), helm, "template", "nullify", chart, "--namespace", "nullify",
+				"--values", overlay, "--values", a.output).CombinedOutput()
+			require.NoError(t, err, "%s", lastLines(out, 5))
+
+			if tt.profile == "gitlab" {
+				lint, err := exec.CommandContext(t.Context(), helm, "lint", "--strict", chart, "--namespace", "nullify", "--values", overlay, "--values", a.output).CombinedOutput()
+				require.NoError(t, err, "%s", lastLines(lint, 8))
+				require.Contains(t, string(lint), "0 chart(s) failed")
+			}
+		})
+	}
+}
+
+func TestValuesInitRefuses(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		change  func(*answers)
+		wantErr error
+	}{
+		{name: "complete answers", profile: "minimal", change: func(*answers) {}},
+		{name: "production needs its database host", profile: "production", change: func(a *answers) { a.postgresHost = "" }, wantErr: ErrInvalidOption},
+		{name: "rds takes the bundled CA", profile: "production", change: func(a *answers) { a.postgresCAFile = "" }},
+		{name: "cloudsql needs its server CA", profile: "production", change: func(a *answers) { a.postgresProvider, a.postgresCAFile = "cloudsql", "" }, wantErr: ErrInvalidOption},
+		{name: "production needs API addresses", profile: "production", change: func(a *answers) { a.kubeAPICIDRs = "" }, wantErr: ErrInvalidOption},
+		{name: "refuse any IPv4 peer", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "0.0.0.0/0" }, wantErr: ErrInvalidOption},
+		{name: "refuse any IPv6 peer", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "::/0" }, wantErr: ErrInvalidOption},
+		{name: "dual stack API peers", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "10.96.0.1/32,2001:db8::1/128" }},
+		{name: "invalid IPv4 octet", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "10.96.0.256/32" }, wantErr: ErrInvalidOption},
+		{name: "invalid IPv4 prefix", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "10.96.0.1/33" }, wantErr: ErrInvalidOption},
+		{name: "invalid IPv6 prefix", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "fd00::1/129" }, wantErr: ErrInvalidOption},
+		{name: "mapped IPv4 default route", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "::ffff:192.0.2.1/96" }, wantErr: ErrInvalidOption},
+		{name: "mapped IPv4 in hex", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "0:0:0:0:0:ffff:c000:201/128" }, wantErr: ErrInvalidOption},
+		{name: "invalid API CIDR", profile: "production", change: func(a *answers) { a.kubeAPICIDRs = "10.96.0.1/32,bad" }, wantErr: ErrInvalidOption},
+		{name: "airgapped needs the API server addresses", profile: "airgapped", change: func(a *answers) { a.kubeAPICIDRs = "" }, wantErr: ErrInvalidOption},
+		{name: "a model outside the catalog", profile: "minimal", change: func(a *answers) { a.modelLarge = "kimi-k3" }, wantErr: ErrInvalidOption},
+		{name: "a gateway model needs prices", profile: "airgapped", change: func(a *answers) { a.aiModelSpec = "sonnet-5.5" }, wantErr: ErrInvalidOption},
+		{name: "a gateway model that is not claude or glm", profile: "airgapped", change: func(a *answers) {
+			a.aiModelSpec, a.modelStandard = "corp-large:3:15", "corp-large"
+		}, wantErr: ErrInvalidOption},
+		{name: "a tier model the gateway does not serve", profile: "airgapped", change: func(a *answers) { a.modelStandard = "opus-5.5" }, wantErr: ErrInvalidOption},
+		{name: "airgapped reaches only a gateway", profile: "airgapped", change: func(a *answers) { a.aiProviders = "anthropic" }, wantErr: ErrInvalidOption},
+		{name: "openaiCompatible stands alone", profile: "minimal", change: func(a *answers) { a.aiProviders = "anthropic,openaiCompatible" }, wantErr: ErrInvalidOption},
+		{name: "the platform is required", profile: "minimal", change: func(a *answers) { a.platform = "" }, wantErr: ErrInvalidOption},
+		{name: "the sandbox resolver address is optional", profile: "minimal", change: func(a *answers) { a.sandboxDNSIP = "" }},
+		{name: "the sandbox resolver address is an IP address", profile: "minimal", change: func(a *answers) { a.sandboxDNSIP = "10.96.0" }, wantErr: ErrInvalidOption},
+		{name: "webhooks are direct or relay", profile: "minimal", change: func(a *answers) { a.webhooks = "poll" }, wantErr: ErrInvalidOption},
+		{name: "an unknown platform", profile: "minimal", change: func(a *answers) { a.platform = "openshift" }, wantErr: ErrInvalidOption},
+		{name: "a cloud load balancer needs its ranges", profile: "minimal", change: func(a *answers) { a.platform = "eks" }, wantErr: ErrInvalidOption},
+		{name: "load balancer ranges are CIDRs", profile: "minimal", change: func(a *answers) {
+			a.platform, a.ingressPeerCIDRs = "eks", "10.0.0.0"
+		}, wantErr: ErrInvalidOption},
+		{name: "unknown feature", profile: "minimal", change: func(a *answers) { a.features = "bogus=true" }, wantErr: ErrInvalidOption},
+		{name: "cert-manager with gateway routes", profile: "minimal", change: func(a *answers) {
+			a.ingressMode, a.gatewayParent, a.tlsMode = "gateway", "gateways/public", "certManager"
+		}, wantErr: ErrInvalidOption},
+		{name: "domain is not a URL", profile: "minimal", change: func(a *answers) { a.domain = "https://acme.example" }, wantErr: ErrInvalidOption},
+		{name: "gitlab complete answers", profile: "gitlab", change: func(*answers) {}},
+		{name: "gitlab refuses an http base URL", profile: "gitlab", change: func(a *answers) { a.gitlabBaseURL = "http://gitlab.acme.example" }, wantErr: ErrInvalidOption},
+		{name: "gitlab refuses a base URL without a host", profile: "gitlab", change: func(a *answers) { a.gitlabBaseURL = "gitlab.acme.example" }, wantErr: ErrInvalidOption},
+		{name: "gitlab needs its base URL", profile: "gitlab", change: func(a *answers) { a.gitlabBaseURL = "" }, wantErr: ErrInvalidOption},
+		{name: "gitlab needs its group id", profile: "gitlab", change: func(a *answers) { a.gitlabGroupID = "" }, wantErr: ErrInvalidOption},
+		{name: "gitlab group id is a number", profile: "gitlab", change: func(a *answers) { a.gitlabGroupID = "acme" }, wantErr: ErrInvalidOption},
+		{name: "gitlab group id is not zero", profile: "gitlab", change: func(a *answers) { a.gitlabGroupID = "0" }, wantErr: ErrInvalidOption},
+		{name: "gitlab needs its group name", profile: "gitlab", change: func(a *answers) { a.gitlabGroupName = "" }, wantErr: ErrInvalidOption},
+		{name: "gitlab group is top level", profile: "gitlab", change: func(a *answers) { a.gitlabGroupName = "acme/team" }, wantErr: ErrInvalidOption},
+		{name: "gitlab dex sign-in needs its application", profile: "gitlab", change: func(a *answers) { a.gitlabSigninClientID = "" }, wantErr: ErrInvalidOption},
+		{name: "github and gitlab flags together", profile: "gitlab", change: func(a *answers) { a.githubAppID = "42" }, wantErr: ErrInvalidOption},
+		{name: "gitlab flags with github", profile: "minimal", change: func(a *answers) { a.gitlabGroupID = "9" }, wantErr: ErrInvalidOption},
+		{name: "unknown source control", profile: "gitlab", change: func(a *answers) { a.scm = "bitbucket" }, wantErr: ErrInvalidOption},
+		{name: "unknown choice", profile: "minimal", change: func(a *answers) { a.tlsMode = "acme" }, wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			a.output = filepath.Join(t.TempDir(), "values.yaml")
+			tt.change(&a)
+
+			require.ErrorIs(t, valuesInit(nil, &bytes.Buffer{}, &a), tt.wantErr)
+		})
+	}
+}
+
+func TestSecretsOfAnswers(t *testing.T) {
+	type key struct {
+		Secret, Key, Flag string
+		Generate          bool
+	}
+	tests := []struct {
+		profile string
+		change  func(*answers)
+		want    []key
+	}{
+		{profile: "minimal", change: func(*answers) {}, want: []key{
+			{"nullify-github-app", "private-key", "github-private-key", false},
+			{"nullify-github-app", "webhook-secret", "github-webhook-secret", false},
+			{"nullify-github-app", "client-secret", "github-client-secret", false},
+			{"nullify-dex-connectors", "GITHUB_CLIENT_SECRET", "github-client-secret", false},
+			{"nullify-ai", "anthropic-api-key", "anthropic-api-key", false},
+			{"nullify-ai", "fireworks-api-key", "fireworks-api-key", false},
+		}},
+		{profile: "production", change: func(a *answers) { a.postgresProvision = "true" }, want: []key{
+			{"nullify-github-app", "private-key", "github-private-key", false},
+			{"nullify-github-app", "webhook-secret", "github-webhook-secret", false},
+			{"nullify-github-app", "client-secret", "github-client-secret", false},
+			{"nullify-oidc", "client-secret", "oidc-client-secret", false},
+			{"nullify-ai", "anthropic-api-key", "anthropic-api-key", false},
+			{"nullify-ai", "fireworks-api-key", "fireworks-api-key", false},
+			{"nullify-tls", "tls.crt", "tls-cert", false},
+			{"nullify-tls", "tls.key", "tls-key", false},
+			{"nullify-postgres", "owner-password", "postgres-owner-password", false},
+			{"nullify-postgres", "app-password", "postgres-app-password", true},
+			{"nullify-postgres", "readonly-password", "postgres-readonly-password", true},
+			{"nullify-postgres", "vulndb-app-password", "postgres-vulndb-app-password", true},
+			{"nullify-postgres", "vulndb-readonly-password", "postgres-vulndb-readonly-password", true},
+			{"nullify-postgres-ca", "ca.crt", "", false},
+			{"nullify-object-store", "access-key-id", "object-store-access-key-id", false},
+			{"nullify-object-store", "secret-access-key", "object-store-secret-access-key", false},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.profile, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			tt.change(&a)
+			require.NoError(t, a.collect(nil))
+
+			var got []key
+			for _, spec := range a.secrets() {
+				for _, k := range spec.keys {
+					got = append(got, key{spec.name, k.key, k.flag, k.generate})
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSecretsOfGitLabAnswers(t *testing.T) {
+	type key struct {
+		Secret, Key, Flag string
+		Generate          bool
+	}
+	tests := []struct {
+		name   string
+		change func(*answers)
+		want   []key
+	}{
+		{name: "connect flow and dex", change: func(*answers) {}, want: []key{
+			{"nullify-gitlab-scm", "token", "gitlab-token", false},
+			{"nullify-gitlab-scm", "webhook-secret", "", true},
+			{"nullify-gitlab-integration", "client-secret", "gitlab-client-secret", false},
+			{"nullify-dex-connectors", "GITLAB_CLIENT_SECRET", "gitlab-signin-client-secret", false},
+			{"nullify-ai", "anthropic-api-key", "anthropic-api-key", false},
+			{"nullify-ai", "fireworks-api-key", "fireworks-api-key", false},
+		}},
+		{name: "token path and oidc", change: func(a *answers) {
+			a.gitlabOAuthClientID, a.identityMode, a.oidcIssuer, a.gitlabSigninClientID = "", "oidc", "https://sso.acme.example", ""
+		}, want: []key{
+			{"nullify-gitlab-scm", "token", "gitlab-token", false},
+			{"nullify-gitlab-scm", "webhook-secret", "", true},
+			{"nullify-oidc", "client-secret", "oidc-client-secret", false},
+			{"nullify-ai", "anthropic-api-key", "anthropic-api-key", false},
+			{"nullify-ai", "fireworks-api-key", "fireworks-api-key", false},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers["gitlab"]
+			tt.change(&a)
+			require.NoError(t, a.collect(nil))
+
+			var got []key
+			for _, spec := range a.secrets() {
+				for _, k := range spec.keys {
+					got = append(got, key{spec.name, k.key, k.flag, k.generate})
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestResolveSecret(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(path, []byte("PEM\n"), 0o600))
+	t.Setenv("NULLIFY_TEST_SECRET", "from-env")
+	tests := []struct {
+		name    string
+		input   string
+		file    bool
+		want    string
+		wantErr error
+	}{
+		{name: "literal", input: "s3cret", want: "s3cret"},
+		{name: "environment", input: "env:NULLIFY_TEST_SECRET", want: "from-env"},
+		{name: "file of a value is trimmed", input: "file:" + path, want: "PEM"},
+		{name: "a file key reads the path as it is", input: path, file: true, want: "PEM\n"},
+		{name: "empty environment", input: "env:NULLIFY_TEST_UNSET", wantErr: ErrInvalidOption},
+		{name: "empty", input: "", wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := resolveSecret(tt.input, tt.file)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestValuesInitWithoutGitHubPointsToTheSourceControlExamples(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.output = filepath.Join(t.TempDir(), "values.yaml")
+	a.githubAppID, a.githubClientID, a.githubOwnerID, a.dexGitHubOrg = "", "", "", ""
+
+	err := valuesInit(nil, &bytes.Buffer{}, &a)
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--dex-github-org, --github-app-id, --github-client-id, --github-owner-id")
+	require.ErrorContains(t, err, "pass --scm gitlab")
+	require.NoFileExists(t, a.output)
+}
+
+func TestGitLabValuesCommand(t *testing.T) {
+	flags := func(extra ...string) []string {
+		return append([]string{"--kube-api-cidrs", "10.96.0.1/32,10.0.0.10/32", "--platform", "onprem", "--profile", "minimal", "--domain", "nullify.acme.example", "--tls-issuer", "letsencrypt",
+			"--admin-email", "admin@acme.example", "--scm", "gitlab", "--gitlab-base-url", "https://gitlab.acme.example", "--gitlab-group-id", "9",
+			"--gitlab-group-name", "acme", "--gitlab-signin-client-id", "signin-app"}, extra...)
+	}
+	tests := []struct {
+		name       string
+		args       []string
+		wantErr    string
+		wantOut    []string
+		notWantOut []string
+		wantFile   []string
+	}{
+		{name: "connect flow", args: flags("--gitlab-oauth-client-id", "connect-app"),
+			wantOut: []string{
+				"kubectl -n nullify create secret generic nullify-gitlab-scm --from-file=token=<(printf %s \"$GITLAB_TOKEN\") --from-file=webhook-secret=<(openssl rand -hex 32 | tr -d '\\n')",
+				"kubectl -n nullify create secret generic nullify-gitlab-integration --from-file=client-secret=<(printf %s \"$GITLAB_CLIENT_SECRET\")",
+				"kubectl -n nullify create secret generic nullify-dex-connectors --from-file=GITLAB_CLIENT_SECRET=<(printf %s \"$GITLAB_SIGNIN_CLIENT_SECRET\")",
+				"redirect URI https://nullify.acme.example/api/admin/integrations/gitlab/connect/callback, scopes api, read_repository and write_repository, confidential",
+				"redirect URI https://dex.nullify.acme.example/dex/callback, scopes read_user and openid, confidential",
+				"URL https://nullify.acme.example/api/core/gitlab/webhook, secret token = the value of key webhook-secret",
+				"advanced.onboarding.requirements: scm, team_access",
+				"GitLab at gitlab.acme.example: if its certificate comes from a private CA",
+				"advanced.trust.caConfigMap: gitlab-ca",
+			},
+			notWantOut: []string{"GitHub App", "from-literal=token", "from-literal=webhook-secret", "from-literal=client-secret"},
+			wantFile:   []string{"enabled: false", "provider: GitLab", "groupId: \"9\"", "baseURL: https://gitlab.acme.example", "existingSecret: nullify-gitlab-scm", "clientId: connect-app", "type: gitlab"}},
+		{name: "token path only", args: flags(),
+			wantOut:    []string{"nullify-gitlab-scm", "nullify-dex-connectors"},
+			notWantOut: []string{"nullify-gitlab-integration", "connect-flow application"},
+			wantFile:   []string{"provider: GitLab"}},
+		{name: "relay webhooks have no token path hook", args: flags("--webhooks", "relay"),
+			wantOut:    []string{"the token path gets no webhook in relay mode"},
+			notWantOut: []string{"/api/core/gitlab/webhook"}},
+		{name: "gitlab.com needs no trust note", args: flags("--gitlab-base-url", "https://gitlab.com"),
+			notWantOut: []string{"private CA"}},
+		{name: "http base URL", args: flags("--gitlab-base-url", "http://gitlab.acme.example"), wantErr: "must be https"},
+		{name: "empty group id", args: flags("--gitlab-group-id", ""), wantErr: "--gitlab-group-id"},
+		{name: "missing group id", args: []string{"--kube-api-cidrs", "10.96.0.1/32,10.0.0.10/32", "--platform", "onprem", "--domain", "nullify.acme.example", "--tls-issuer", "letsencrypt", "--admin-email", "admin@acme.example",
+			"--scm", "gitlab", "--gitlab-base-url", "https://gitlab.acme.example", "--gitlab-group-name", "acme", "--gitlab-signin-client-id", "signin-app"}, wantErr: "--gitlab-group-id"},
+		{name: "github and gitlab flags", args: flags("--github-app-id", "42"), wantErr: "--github-app-id set GitHub flags, but --scm is gitlab"},
+		{name: "gitlab flags without --scm gitlab", args: []string{"--kube-api-cidrs", "10.96.0.1/32,10.0.0.10/32", "--platform", "onprem", "--domain", "nullify.acme.example", "--tls-issuer", "letsencrypt",
+			"--admin-email", "admin@acme.example", "--gitlab-group-id", "9"}, wantErr: "--gitlab-group-id set GitLab flags, but --scm is github"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "values.yaml")
+			var out bytes.Buffer
+			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+			root.AddCommand(New(Options{}))
+			root.SetOut(&out)
+			root.SetErr(&bytes.Buffer{})
+			root.SetArgs(append([]string{"selfhosted", "values", "init", "--output", output}, tt.args...))
+
+			err := root.Execute()
+
+			if tt.wantErr != "" {
+				require.ErrorIs(t, err, ErrInvalidOption)
+				require.ErrorContains(t, err, tt.wantErr)
+				require.NoFileExists(t, output)
+				return
+			}
+			require.NoError(t, err)
+			for _, want := range tt.wantOut {
+				require.Contains(t, out.String(), want)
+			}
+			for _, notWant := range tt.notWantOut {
+				require.NotContains(t, out.String(), notWant)
+			}
+			written, err := os.ReadFile(output)
+			require.NoError(t, err)
+			for _, want := range tt.wantFile {
+				require.Contains(t, string(written), want)
+			}
+		})
+	}
+}
+
+func TestGitLabSecretData(t *testing.T) {
+	t.Setenv("GITLAB_TOKEN_TEST", "glpat-example")
+	a := profileAnswers["gitlab"]
+	require.NoError(t, a.collect(nil))
+	*a.secretInput("gitlab-token") = "env:GITLAB_TOKEN_TEST"
+
+	data, err := a.secretData(a.secrets()[0])
+
+	require.NoError(t, err)
+	require.Equal(t, "glpat-example", data["token"])
+	require.Regexp(t, "^[0-9a-f]{64}$", data["webhook-secret"])
+}
+
+// chartDir returns the chart directory in NULLIFY_CHART_DIR. A test that reads
+// the chart skips without it, because the chart is not in this repository.
+func chartDir(t *testing.T) string {
+	t.Helper()
+	dir := os.Getenv("NULLIFY_CHART_DIR")
+	if dir == "" {
+		t.Skip("NULLIFY_CHART_DIR names no chart directory")
+	}
+	return dir
+}

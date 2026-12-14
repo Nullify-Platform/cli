@@ -1,0 +1,179 @@
+package operator
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+func TestParseLicenseBundle(t *testing.T) {
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1", Customer: "acme", Region: "eu", Connectivity: "connected"})
+	bundle, err := json.Marshal(map[string]any{"license": json.RawMessage(doc), "credential": "secret-token"})
+	require.NoError(t, err)
+
+	got, err := parseLicenseBundle(bundle)
+	require.NoError(t, err)
+	require.Equal(t, "secret-token", got.Credential)
+	require.JSONEq(t, string(doc), string(got.License))
+	claims, err := got.claims()
+	require.NoError(t, err)
+	require.Equal(t, "lic-1", claims.ID)
+	require.Equal(t, "eu", claims.Region)
+
+	bare, err := parseLicenseBundle(doc)
+	require.NoError(t, err)
+	require.Empty(t, bare.Credential)
+	require.JSONEq(t, string(doc), string(bare.License))
+
+	signed, err := signedLicenseOf(bundle)
+	require.NoError(t, err)
+	require.JSONEq(t, string(doc), string(signed))
+
+	for _, bad := range []string{`not json`, `{"license":{"format":"f"}}`, `{"license":` + string(doc) + `,"credential":" padded "}`} {
+		_, err := parseLicenseBundle([]byte(bad))
+		require.ErrorIs(t, err, ErrLicenseInvalid, bad)
+	}
+}
+
+func TestLicenseSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		claims LicenseClaims
+		want   map[string]any
+	}{
+		{name: "air-gapped", claims: LicenseClaims{Connectivity: "airgapped", BillingModes: []string{"local", "offline"}},
+			want: map[string]any{"billing": map[string]any{"mode": "offline"}}},
+		{name: "connected with the gateway", claims: LicenseClaims{Connectivity: "connected", BillingModes: []string{"remote"}, CloudURL: "https://billing.example.com", AISource: aiSourceGateway},
+			want: map[string]any{"billing": map[string]any{"mode": "remote", "cloud": map[string]any{"url": "https://billing.example.com"}}, "ai": map[string]any{"mode": "nullifyGateway"}}},
+		{name: "own keys leave the AI mode to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},
+			want: map[string]any{}},
+		{name: "one AI mode", claims: LicenseClaims{AIModes: []string{"customerGateway"}},
+			want: map[string]any{"ai": map[string]any{"mode": "customerGateway"}}},
+		{name: "several billing modes leave the choice to the install", claims: LicenseClaims{BillingModes: []string{"local", "remote"}},
+			want: map[string]any{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, licenseValues(licenseSettings(tt.claims)))
+		})
+	}
+}
+
+func TestCheckLicenseSettings(t *testing.T) {
+	settings := licenseSettings(LicenseClaims{BillingModes: []string{"remote"}, AISource: aiSourceGateway})
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	same := write("same.yaml", "billing:\n  mode: remote\nai:\n  mode: nullifyGateway\n")
+	other := write("other.yaml", "billing:\n  mode: offline\ndomain: nullify.example.com\n")
+	unrelated := write("unrelated.yaml", "domain: nullify.example.com\nai:\n  enabled: true\n")
+
+	require.NoError(t, checkLicenseSettings(settings, []string{same, unrelated}, []string{"domain=x"}))
+	err := checkLicenseSettings(settings, []string{other}, []string{"ai.mode=byo"})
+	require.ErrorIs(t, err, ErrLicenseConflict)
+	require.ErrorContains(t, err, `--set sets ai.mode to "byo"`)
+	require.ErrorContains(t, err, other+` sets billing.mode to "offline"`)
+}
+
+func TestPrepareInstallLicense(t *testing.T) {
+	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1", Customer: "acme", Connectivity: "airgapped"}, "token")
+	lic, err := readInstallLicense(file)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	values := filepath.Join(dir, "values.yaml")
+	require.NoError(t, os.WriteFile(values, []byte("domain: nullify.example.com\n"), 0o600))
+	var stderr bytes.Buffer
+	k := &kube{namespace: "nullify", release: "acme", stdout: &bytes.Buffer{}, stderr: &stderr}
+
+	o := releaseOptions{values: []string{values}, license: lic}
+	cleanup, err := prepareInstallLicense(k, &o)
+	require.NoError(t, err)
+	require.Len(t, o.values, 2)
+	raw, err := os.ReadFile(o.values[1])
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal(raw, &got))
+	require.Equal(t, map[string]any{"billing": map[string]any{"mode": "offline"}, "license": map[string]any{"existingSecret": "acme-license"}}, got)
+	require.Equal(t, "acme-license", lic.secret)
+	require.Contains(t, stderr.String(), "licence lic-1 (customer acme, not verified yet) sets billing.mode=offline, license.existingSecret=acme-license")
+	cleanup()
+	_, err = os.Stat(o.values[1])
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	custom := filepath.Join(dir, "custom.yaml")
+	require.NoError(t, os.WriteFile(custom, []byte("license:\n  existingSecret: my-licence\n"), 0o600))
+	o = releaseOptions{values: []string{custom}, license: lic}
+	cleanup, err = prepareInstallLicense(k, &o)
+	require.NoError(t, err)
+	defer cleanup()
+	require.Equal(t, "my-licence", lic.secret)
+
+	conflict := filepath.Join(dir, "conflict.yaml")
+	require.NoError(t, os.WriteFile(conflict, []byte("billing:\n  mode: local\n"), 0o600))
+	o = releaseOptions{values: []string{conflict}, license: lic}
+	_, err = prepareInstallLicense(k, &o)
+	require.ErrorIs(t, err, ErrLicenseConflict)
+	require.Equal(t, []string{conflict}, o.values)
+}
+
+func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1"})
+	bundle, err := LicenseBundle{License: doc, Credential: "token"}.encode()
+	require.NoError(t, err)
+	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: bundle})})
+	require.NoError(t, err)
+	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a")})})
+	require.NoError(t, err)
+	fakeTools(t, []response{
+		{match: "kubectl * get secret nullify-license *", out: string(secret)},
+		{match: "kubectl * get secret nullify-generated *", out: string(generated)},
+	})
+	authority := &fakeAuthority{summary: LicenseSummary{ID: "lic-1", InstallID: "install-a", ExpiresAt: farFuture, GraceEndsAt: farFuture, Products: []string{"sast"}}}
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, opts: Options{License: authority}}
+	values := &chartValues{facts: chartFacts{Products: []string{"sast"}, BillingMode: "offline", AIMode: "byo"}}
+	r := &report{table: true}
+
+	checkLicense(t.Context(), k, values, r)
+
+	require.Equal(t, []checkResult{{check: "license", status: statusPass, detail: "licence lic-1 names install install-a and expires on 2999-01-01"}}, r.results)
+	require.Equal(t, []LicenseRequest{{License: doc, Secret: "nullify-license", InstallID: "install-a",
+		Deployment: Deployment{BillingMode: "offline", AIMode: "byo", Products: []string{"sast"}}}}, authority.requests)
+}
+
+func TestCheckLicenseWaitsForTheRelease(t *testing.T) {
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1"})
+	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: doc})})
+	require.NoError(t, err)
+	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a")})})
+	require.NoError(t, err)
+	fakeTools(t, []response{
+		{match: "kubectl * get secret nullify-license *", out: string(secret)},
+		{match: "kubectl * get secret nullify-generated *", out: string(generated)},
+		{match: "helm * list *", out: "[]"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+
+	checkLicense(t.Context(), k, &chartValues{}, r)
+
+	require.Equal(t, []checkResult{{check: "license", status: statusSkip, detail: "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then"}}, r.results)
+}
+
+func TestParseCatalog(t *testing.T) {
+	catalog := DefaultCatalog()
+	require.Contains(t, catalog.BYOKModelIDs, "sonnet-4.5")
+	require.Equal(t, "https://api.anthropic.com", catalog.ProviderBaseURLs["anthropic"])
+
+	_, err := ParseCatalog([]byte(`{"byokModelIds":[]}`))
+	require.ErrorIs(t, err, ErrInvalidOption)
+}
+
+var farFuture = time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)
