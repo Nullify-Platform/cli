@@ -23,13 +23,19 @@ import (
 
 type runner func(ctx context.Context, stdout, stderr io.Writer, program string, args ...string) error
 
+func toolEnvironment(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		name = strings.ToUpper(name)
+		return name == "NULLIFY_TOKEN" || name == "GITHUB_TOKEN" ||
+			name == "HELM_NAMESPACE" || strings.HasPrefix(name, "HELM_KUBE")
+	})
+}
+
 func execute(ctx context.Context, stdout, stderr io.Writer, program string, args ...string) error {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(name, "NULLIFY_TOKEN") || strings.EqualFold(name, "GITHUB_TOKEN")
-	})
+	cmd.Env = toolEnvironment(os.Environ())
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return fmt.Errorf("install %s on PATH (use the verified nullify-k8s binary from your release)", program)
@@ -54,10 +60,31 @@ type facts struct {
 	AI       string   `json:"aiMode"`
 }
 
-func (t target) verify(cmd *cobra.Command, host string, run runner) (facts, error) {
-	if !instance.IsSelfHosted(host) {
-		return facts{}, errors.New("k8s requires a self-hosted API address such as --host https://nullify.example.com/api")
+const kindTestURL = "http://localhost:18080/api"
+
+func releaseURL(cmd *cobra.Command, resolveHost func(context.Context) (string, error)) (string, error) {
+	if flag := cmd.Flags().Lookup("host"); flag != nil && flag.Changed && flag.Value.String() == kindTestURL {
+		return kindTestURL, nil
 	}
+	host, err := resolveHost(cmd.Context())
+	if err != nil {
+		return "", err
+	}
+	if !instance.IsSelfHosted(host) {
+		return "", errors.New("k8s requires a self-hosted API address such as --host https://nullify.example.com/api")
+	}
+	return instance.BaseURL(host), nil
+}
+
+func matchesReleaseURL(advertised, expected string) bool {
+	if expected == kindTestURL {
+		return advertised == kindTestURL
+	}
+	api, err := lib.SanitizeNullifyHost(advertised)
+	return err == nil && strings.HasPrefix(advertised, "https://") && instance.BaseURL(api) == expected
+}
+
+func (t target) verify(cmd *cobra.Command, expected string, run runner) (facts, error) {
 	if strings.TrimSpace(t.context) == "" {
 		return facts{}, errors.New("choose --kube-context from kubectl config get-contexts")
 	}
@@ -76,9 +103,8 @@ func (t target) verify(cmd *cobra.Command, host string, run runner) (facts, erro
 	if err := json.Unmarshal(buf.Bytes(), &f); err != nil {
 		return facts{}, fmt.Errorf("read facts.json in the operator ConfigMap: %w", err)
 	}
-	api, err := lib.SanitizeNullifyHost(f.PublicURL.API)
-	if err != nil || !strings.HasPrefix(f.PublicURL.API, "https://") || api != host {
-		return facts{}, fmt.Errorf("release %q in context %q does not advertise %s, check --host, --namespace and --release", t.release, t.context, instance.BaseURL(host))
+	if !matchesReleaseURL(f.PublicURL.API, expected) {
+		return facts{}, fmt.Errorf("release %q in context %q does not advertise %s, check --host, --namespace and --release", t.release, t.context, expected)
 	}
 	return f, nil
 }
@@ -117,11 +143,11 @@ func newCommand(resolveHost func(context.Context) (string, error), run runner) *
 	} {
 		child := &cobra.Command{Use: name, Short: description, Args: cobra.NoArgs}
 		child.RunE = func(cmd *cobra.Command, _ []string) error {
-			host, err := resolveHost(cmd.Context())
+			expected, err := releaseURL(cmd, resolveHost)
 			if err != nil {
 				return err
 			}
-			installed, err := t.verify(cmd, host, run)
+			installed, err := t.verify(cmd, expected, run)
 			if err != nil {
 				return err
 			}
@@ -142,7 +168,10 @@ func newCommand(resolveHost func(context.Context) (string, error), run runner) *
 			case "support-bundle":
 				return call("support-bundle", "--summary-only")
 			case "update":
-				return update.run(cmd.ErrOrStderr(), call)
+				return update.run(cmd.ErrOrStderr(), call, func() error {
+					_, err := t.verify(cmd, expected, run)
+					return err
+				})
 			}
 			return call(name)
 		}
@@ -203,10 +232,21 @@ func (o updateOptions) arguments() ([]string, error) {
 		args = append(args, "--chart="+path)
 	}
 	for _, file := range o.values {
-		if strings.TrimSpace(file) == "" || strings.Contains(file, "://") {
+		if strings.TrimSpace(file) == "" || file == "-" || strings.Contains(file, "://") {
 			return nil, errors.New("--values requires a local file")
 		}
-		args = append(args, "--values="+file)
+		path, err := filepath.Abs(file)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("read the values file: %w", err)
+		}
+		if !info.Mode().IsRegular() || strings.ContainsAny(path, ",\"\r\n") {
+			return nil, errors.New("--values requires a regular file with no commas, quotes or newlines in its path")
+		}
+		args = append(args, "--values="+path)
 	}
 	if o.apply || o.backupDir != "" || o.recipient != "" || o.skipDatabases {
 		if strings.TrimSpace(o.backupDir) == "" || strings.TrimSpace(o.recipient) == "" {
@@ -223,7 +263,7 @@ func (o updateOptions) arguments() ([]string, error) {
 	return args, nil
 }
 
-func (o updateOptions) run(stderr io.Writer, call func(...string) error) error {
+func (o updateOptions) run(stderr io.Writer, call func(...string) error, verify func() error) error {
 	args, err := o.arguments()
 	if err != nil {
 		return err
@@ -234,6 +274,9 @@ func (o updateOptions) run(stderr io.Writer, call func(...string) error) error {
 	if !o.apply {
 		fmt.Fprintln(stderr, "Preview complete. To update, add --apply, --backup-dir and --backup-recipient.")
 		return nil
+	}
+	if err := verify(); err != nil {
+		return fmt.Errorf("release updated but verification failed before health checks: %w", err)
 	}
 	if err := call("health"); err != nil {
 		return fmt.Errorf("release updated but health checks failed: %w", err)
