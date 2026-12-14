@@ -361,8 +361,15 @@ func (m model) footerView() string {
 	case m.mode() == permissions.ModePlan:
 		left = m.theme.Accent.Render("⏸ plan mode on") + m.theme.Muted.Render(" (shift+tab to cycle)")
 	}
+	if m.scrollback.offset > 0 {
+		left = m.theme.Accent.Render(m.scrollHint())
+	}
 	if m.nativeSelection && m.canPoint() {
 		left = "Terminal selection · F2 to restore mouse controls"
+	} else if m.pointer.copyFailed && m.hasSelection() {
+		left = m.theme.Accent.Render("Clipboard unavailable · F2 for native selection")
+	} else if m.hasSelection() {
+		left = m.theme.Accent.Render("Ctrl+C to copy selection · Esc to clear")
 	} else if len(m.completions) > 0 && m.canPoint() {
 		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab fill · Esc close", m.choice+1, len(m.completions))
 	} else if m.hint != "" && m.now().Before(m.hintUntil) {
@@ -372,9 +379,6 @@ func (m model) footerView() string {
 		left += m.theme.Muted.Render(fmt.Sprintf(" · %d more %s waiting for approval", n, plural(n, "action")))
 	}
 
-	if m.scrollback.offset > 0 {
-		left = m.theme.Accent.Render(m.scrollHint())
-	}
 	if m.opts.Connect != nil {
 		return ansi.Truncate("  "+m.theme.Accent.Render("◌ Connecting…")+"   esc to cancel", m.width, "…")
 	}
