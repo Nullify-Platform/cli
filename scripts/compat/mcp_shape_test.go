@@ -168,22 +168,54 @@ func TestMCPWriteBinaryIsolation(t *testing.T) {
 	require.NotContains(t, fmt.Sprint(results), testToken)
 }
 
-func TestMCPWriteBinaryFromPATH(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "compat-fixture-cli.exe")
+func TestRunExecutableAndTempPaths(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "compat-fixture-cli.exe")
 	data, err := os.ReadFile(os.Args[0])
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(binary, data, 0o700))
-	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	home := t.TempDir()
-	capture, err := newCaptureServer(home)
-	require.NoError(t, err)
-	defer capture.Close()
-	spec, err := loadSpec(writeTestSpec(t))
-	require.NoError(t, err)
-	results, err := checkMCPWriteBinary(context.Background(), filepath.Base(binary), []climcp.ToolEntry{{Name: "start_pentest", Annotation: "destructive"}}, &shapeChecker{spec: spec, capture: capture}, home, time.Second)
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	require.Equal(t, statusPass, results[0].Status, "%+v", results)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "target", "child"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "target", "symlink-cli.exe"), data, 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(root, "target", "child"), filepath.Join(root, "link")))
+	t.Chdir(root)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("NULLIFY_TOKEN", shapeToken)
+	t.Setenv("COMPAT_PARENT_SECRET", "")
+	t.Setenv("HOME", t.TempDir())
+	var hits atomic.Int32
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer live.Close()
+	t.Setenv("NULLIFY_HOST", live.URL)
+	surface := filepath.Join(root, "surface.tsv")
+	tools := filepath.Join(root, "tools.tsv")
+	require.NoError(t, os.WriteFile(surface, []byte("nullify api x create-ok\t\tPOST /things\t\tactive\n"), 0o600))
+	require.NoError(t, os.WriteFile(tools, []byte("start_pentest\tdestructive\tall\n"), 0o600))
+	spec := writeTestSpec(t)
+	tests := []struct{ name, bin, tmp, wantBinary string }{
+		{"absolute", binary, root, binary},
+		{"relative", "./" + filepath.Base(binary), root, binary},
+		{"PATH", filepath.Base(binary), root, binary},
+		{"symlink parent", root + "/link/../symlink-cli.exe", root, filepath.Join(root, "target", "symlink-cli.exe")},
+		{"relative symlink parent", "./link/../symlink-cli.exe", root, filepath.Join(root, "target", "symlink-cli.exe")},
+		{"relative TMPDIR", binary, ".", binary},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", tt.tmp)
+			report, err := run(context.Background(), config{bin: tt.bin, surface: surface, tools: tools, spec: spec, timeout: time.Second, parallel: 1, host: live.URL, token: shapeToken})
+			require.NoError(t, err)
+			require.Equal(t, map[string]int{statusPass: 2, statusFail: 0, statusSkip: 1}, report.Totals, "%+v", report.Results)
+			require.Equal(t, tt.wantBinary, report.Binary)
+			require.Len(t, report.Results, 3)
+			require.Equal(t, kindWriteShape, report.Results[0].Kind)
+			require.Equal(t, kindMCPTool, report.Results[1].Kind)
+			require.Equal(t, kindMCPWriteShape, report.Results[2].Kind)
+			require.Zero(t, hits.Load())
+		})
+	}
 }
 
 func fakeMCPWriteCLI() int {
@@ -254,6 +286,27 @@ func TestMCPWriteBuiltBinary(t *testing.T) {
 	}
 	require.Zero(t, hits.Load())
 	t.Logf("%d cases passed over stdio with no requests to the configured host", len(results))
+
+	tests := []struct{ name, schema, wantStatus, wantError string }{
+		{"closed inline", "{type: object, properties: {}, additionalProperties: false}", statusFail, `POST /findings/{findingId}/feedback: body field "commentText" not in the spec; POST /findings/{findingId}/feedback: body field "verdict" not in the spec`},
+		{"closed reference", "{$ref: '#/components/schemas/Empty'}", statusFail, `POST /findings/{findingId}/feedback: body field "commentText" not in the spec; POST /findings/{findingId}/feedback: body field "verdict" not in the spec`},
+		{"open inline", "{type: object, properties: {}, additionalProperties: true}", statusPass, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "feedback.yaml")
+			text := "paths:\n  /findings/{findingId}/feedback:\n    post:\n      requestBody:\n        content:\n          application/json:\n            schema: " + tt.schema + "\ncomponents:\n  schemas:\n    Empty: {type: object, properties: {}, additionalProperties: false}\n"
+			require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+			spec, err := loadSpec(path)
+			require.NoError(t, err)
+			results, err := checkMCPWriteBinary(context.Background(), bin, []climcp.ToolEntry{{Name: "nullify_submit_finding_feedback", Annotation: "destructive"}}, &shapeChecker{spec: spec, capture: capture}, home, 5*time.Second)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.Equal(t, tt.wantStatus, results[0].Status)
+			require.Equal(t, tt.wantError, results[0].Error)
+			require.Zero(t, hits.Load())
+		})
+	}
 }
 
 func TestRunMCPWriteShapeReports(t *testing.T) {
@@ -271,15 +324,24 @@ func TestRunMCPWriteShapeReports(t *testing.T) {
 	surface := filepath.Join(dir, "surface.tsv")
 	tools := filepath.Join(dir, "tools.tsv")
 	incompatible := filepath.Join(dir, "bad.yaml")
+	closedInline := filepath.Join(dir, "closed-inline.yaml")
+	closedRef := filepath.Join(dir, "closed-ref.yaml")
+	open := filepath.Join(dir, "open.yaml")
 	require.NoError(t, os.WriteFile(surface, []byte("nullify api\t\t\t\t\n"), 0o600))
 	require.NoError(t, os.WriteFile(tools, []byte("start_pentest\tdestructive\tall\n"), 0o600))
 	require.NoError(t, os.WriteFile(incompatible, []byte(strings.ReplaceAll(testSpec, "name: {type: string}", "other: {type: string}")), 0o600))
+	require.NoError(t, os.WriteFile(closedInline, []byte("paths:\n  /things:\n    get: {}\n    post:\n      requestBody:\n        content:\n          application/json:\n            schema: {type: object, properties: {}, additionalProperties: false}\n"), 0o600))
+	require.NoError(t, os.WriteFile(closedRef, []byte(strings.ReplaceAll(testSpec, "name: {type: string}\n        tags: {type: array}", "{}\n      additionalProperties: false")), 0o600))
+	require.NoError(t, os.WriteFile(open, []byte(strings.ReplaceAll(testSpec, "name: {type: string}\n        tags: {type: array}", "{}\n      additionalProperties: true")), 0o600))
 	tests := []struct {
 		name, spec               string
 		wantShapes, wantFailures int
 	}{
 		{name: "without spec"},
 		{name: "matching spec", spec: writeTestSpec(t), wantShapes: 1},
+		{name: "closed inline", spec: closedInline, wantShapes: 1, wantFailures: 1},
+		{name: "closed reference", spec: closedRef, wantShapes: 1, wantFailures: 1},
+		{name: "open empty", spec: open, wantShapes: 1},
 		{name: "incompatible spec", spec: incompatible, wantShapes: 1, wantFailures: 1},
 	}
 	for _, tt := range tests {

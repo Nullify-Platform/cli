@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/commands"
@@ -102,6 +104,19 @@ func run(ctx context.Context, cfg config) (Report, error) {
 		return Report{}, err
 	}
 
+	cfg.bin, err = exec.LookPath(cfg.bin)
+	if err != nil {
+		return Report{}, err
+	}
+	cfg.bin, err = filepath.EvalSymlinks(cfg.bin)
+	if err != nil {
+		return Report{}, err
+	}
+	cfg.bin, err = filepath.Abs(cfg.bin)
+	if err != nil {
+		return Report{}, err
+	}
+
 	var shape *shapeChecker
 	var shapeHome string
 	if cfg.spec != "" {
@@ -114,6 +129,10 @@ func run(ctx context.Context, cfg config) (Report, error) {
 			return Report{}, err
 		}
 		defer os.RemoveAll(dir)
+		dir, err = filepath.Abs(dir)
+		if err != nil {
+			return Report{}, err
+		}
 		shapeHome = dir
 		capture, err := newCaptureServer(dir)
 		if err != nil {

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -91,14 +90,6 @@ func checkMCPWriteBinary(ctx context.Context, bin string, snapshot []climcp.Tool
 		return nil, err
 	}
 	defer os.RemoveAll(home)
-	bin, err = exec.LookPath(bin)
-	if err != nil {
-		return nil, err
-	}
-	bin, err = filepath.Abs(bin)
-	if err != nil {
-		return nil, err
-	}
 	c, err := client.NewStdioMCPClientWithOptions(bin, nil, []string{"mcp", "serve", "--tools", string(climcp.ToolSetAll)}, transport.WithCommandFunc(func(ctx context.Context, command string, _ []string, args []string) (*exec.Cmd, error) {
 		cmd := exec.CommandContext(ctx, command, args...)
 		cmd.Dir = home

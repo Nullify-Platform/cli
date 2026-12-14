@@ -35,6 +35,9 @@ func TestMain(m *testing.M) {
 	case "shape":
 		os.Exit(fakeWriteCLI())
 	}
+	if len(os.Args) > 1 && os.Args[1] == "api" {
+		os.Exit(fakeWriteCLI())
+	}
 	os.Exit(m.Run())
 }
 

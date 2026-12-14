@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Compatibility checks reject body fields in closed empty object schemas, use the same executable across phases when its path contains symlinks, and support a relative temporary directory.
+
 ### Added
 
 - `make compat` with `--spec` checks destructive MCP tools against a local capture server with synthetic credentials, including each supported finding type. The report names missing fixtures and request shapes absent from the bundle.
