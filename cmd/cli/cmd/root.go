@@ -12,6 +12,7 @@ import (
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/commands"
+	"github.com/nullify-platform/cli/internal/deployment"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/spf13/cobra"
@@ -189,6 +190,7 @@ func init() {
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
 	commands.RegisterScanFileCommand(secretsCmd)
+	rootCmd.AddCommand(deployment.NewCommand(resolveHostE))
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
 }
 
