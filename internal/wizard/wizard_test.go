@@ -2,6 +2,8 @@ package wizard
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/auth"
@@ -86,7 +88,12 @@ func TestDomainFromInput(t *testing.T) {
 	}{
 		{"", "nullify.ai"},
 		{"  \n", "nullify.ai"},
-		{"acme\n", "api.acme.nullify.ai"},
+		{"acme\n", "acme.nullify.ai"},
+		{"https://app.acme.nullify.ai/findings", "acme.nullify.ai"},
+		{"https://app.router.dev.nullify.ai", "router.dev.nullify.ai"},
+		{"https://nullify.example.com/api", "nullify.example.com/api"},
+		{"https://api.example.com", "api.example.com/"},
+		{"https://example.com:8443/tools/api/", "example.com:8443/tools/api"},
 		{"app.nullify.ai", "nullify.ai"},
 		{"https://api.nullify.ai", "nullify.ai"},
 	}
@@ -136,7 +143,36 @@ func TestAuthStepCheckRequiresUsableSession(t *testing.T) {
 				require.NoError(t, auth.SaveHostCredentials(h, c))
 			}
 
-			require.Equal(t, tt.want, AuthStep().Check(context.Background()))
+			target, err := domainFromInput(tt.configHost)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, AuthStep(&target, auth.InstallationPicker{}, auth.LoginOptions{}).Check(context.Background()))
 		})
 	}
+}
+
+func TestSetupReusesOneInputStream(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	input := auth.NewLoginInput(strings.NewReader("https://cluster.example.com/api\ny\nn\n"))
+	var target string
+	require.NoError(t, DomainStep(&target, input).Execute(t.Context()))
+	require.Equal(t, "cluster.example.com/api", target)
+	_, err := auth.LoadConfig()
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Same(t, input, auth.NewLoginInput(input))
+	require.True(t, confirmOnTerminal(input, "First"))
+	require.False(t, confirmOnTerminal(input, "Second"))
+	require.False(t, confirmOnTerminal(nil, "No terminal"))
+}
+
+func TestSetupHonorsExplicitTarget(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	require.NoError(t, auth.SaveConfig(&auth.Config{Host: "acme.nullify.ai"}))
+	require.NoError(t, auth.SaveHostCredentials("acme.nullify.ai", auth.HostCredentials{AccessToken: "t"}))
+	target := "cluster.example.com/api"
+	require.NoError(t, DomainStep(&target, nil).Execute(t.Context()))
+	require.Equal(t, "cluster.example.com/api", target)
+	require.False(t, AuthStep(&target, auth.InstallationPicker{}, auth.LoginOptions{}).Check(t.Context()))
+	cfg, err := auth.LoadConfig()
+	require.NoError(t, err)
+	require.Equal(t, "acme.nullify.ai", cfg.Host)
 }

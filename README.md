@@ -188,16 +188,14 @@ cosign verify-blob \
 
 ## Quick Start
 
+Run `nullify` in a terminal. On a fresh install, press **Enter** if you use [app.nullify.ai](https://app.nullify.ai). Otherwise, enter your dedicated dashboard address or your [self-hosted API URL](#self-hosted-installs).
+
+Use your usual work account in the browser. Return to the terminal and choose an organization if asked. Run `nullify` again to open chat. Run `nullify init` if you also want to connect AI tools in this repository.
+
 ```sh
-# Set up your instance, authenticate, and configure MCP — all in one step
-nullify init
-
-# Check your security posture
+nullify auth status
 nullify status
-
-# View findings across all scanner types
 nullify findings
-
 ```
 
 ## Interactive chat
@@ -254,7 +252,9 @@ A finding blocks when its severity is at or above `--fail-on` (default `high`) a
 nullify auth login
 ```
 
-Opens your browser to sign in with your identity provider (for example Microsoft Entra ID or GitLab). Tokens are stored locally and refreshed automatically.
+The CLI opens a browser. If you usually sign in at app.nullify.ai, use the same account on the **Sign in with your corporate ID** page. For GitHub, select **GitHub** (skip **GitHubNullify**). For Microsoft Entra ID, select **AzureEntra**. For GitLab, choose **GitLab**. For Okta, choose **Okta** and enter your company’s Okta org URL if requested (for example, `https://acme.okta.com`).
+
+Over SSH, or with `nullify auth login --no-browser`, open the printed link in a browser. If the final page fails to load, paste the entire `http://127.0.0.1:…/callback?…` address into the waiting terminal and press Enter. Keep both links private. The terminal confirms success after it saves the login.
 
 With no host saved, the CLI signs in through nullify.ai, the Nullify router. With a host saved or passed, it first asks that instance where its login runs (`GET /auth/cli/config`): an instance on the router hands the login to the router, and an instance that signs in itself keeps its own login. The CLI only follows an answer naming your instance or a Nullify router, and fails otherwise.
 
@@ -318,17 +318,21 @@ export NULLIFY_CA_BUNDLE=/etc/ssl/corp-ca.pem  # optional: extra certificate aut
 
 ### Self-hosted installs
 
-Pass the HTTPS address of your install's API as the host. The CLI signs in through your install's own identity provider and never contacts `nullify.ai`.
+Pass the HTTPS address of your install's API as the host. The CLI signs in through your installation’s own identity provider. If `nullify auth status` reports an expired login without a refresh token, run `nullify auth login` again.
 
 ```sh
-# The API at the root of its own host, as the Helm chart serves it
+# Default Kubernetes ingress, with the API and dashboard on one host
+nullify auth login --host https://nullify.example.com/api
+
+# Dedicated API host
 nullify auth login --host https://api.nullify.example.com
 
 # The API base URL in full, for example behind a proxy prefix or on another port
 nullify auth login --host https://tools.example.com:8443/nullify/api
 
 # Your install uses a certificate from a private certificate authority
-nullify auth login --host https://api.nullify.example.com --ca-bundle /etc/ssl/corp-ca.pem
+export NULLIFY_CA_BUNDLE=/etc/ssl/corp-ca.pem
+nullify auth login --host https://nullify.example.com/api
 ```
 
 A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot is a `nullify.ai` customer name; for an in-cluster service, give its full name (`https://nullify-api.nullify.svc`), a port other than 443 or a path that ends in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.

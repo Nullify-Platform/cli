@@ -63,7 +63,7 @@ var chatCmd = &cobra.Command{
 	Long: "Open an interactive chat with Nullify in this terminal. Nullify can read, search and edit files and run " +
 		"commands in this folder, and asks before it changes anything. It also knows your organisation's findings, " +
 		"triage, pentests, campaigns, fixes and security posture.\n\n" +
-		"Running 'nullify' with no arguments in a terminal opens the same chat. Use -p to print one answer for scripts.\n\n" +
+		"After setup, running 'nullify' in a terminal opens the same chat. Use -p to print one answer for scripts.\n\n" +
 		"Each run starts a new chat. Use --continue to continue the last chat in this folder, or --resume with a chat id.",
 	Example: "  nullify chat\n" +
 		"  nullify chat \"what are my critical findings in this repo?\"\n" +
@@ -101,9 +101,6 @@ func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
 	fs.BoolVar(&opts.ide, "ide", false, "Connect to your editor (VS Code or Cursor with the Nullify extension) when the chat starts")
 }
 
-// runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise. A CI job counts
-// as no terminal, because a CI runner can give the job a terminal that nobody reads. A chat flag without a terminal
-// is a usage error, because the chat cannot open.
 func runRoot(cmd *cobra.Command, _ []string) error {
 	if cmd.Flags().Changed("print") {
 		return runChatPrint(cmd, chatFlags)
@@ -118,6 +115,16 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	if !interactive {
 		return cmd.Help()
 	}
+	if cmd.Flags().NFlag() == 0 && !usesMachineToken() {
+		target, err := firstLoginHost(cmd)
+		if err != nil {
+			return err
+		}
+		if target != "" {
+			return signIn(cmd, target, orgFlag)
+		}
+	}
+
 	return runChatTUI(cmd, "", chatFlags)
 }
 

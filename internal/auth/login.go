@@ -109,9 +109,9 @@ func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts
 		}
 	}
 
-	var feed *lineFeed
+	var feed *LoginInput
 	if opts.In != nil {
-		feed = newLineFeed(opts.In)
+		feed = NewLoginInput(opts.In)
 		picker.In = feed
 	}
 	tokenResp, err := browserLogin(ctx, authHost, opts.NoBrowser, feed)
@@ -159,7 +159,7 @@ func pickTenantOrg(ctx context.Context, host, token string, picker InstallationP
 
 // browserLogin runs the browser sign-in at authHost. With noBrowser set it only prints the sign-in address. feed,
 // when set, takes a pasted callback address when the browser cannot reach this computer.
-func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *lineFeed) (*cliTokenResponse, error) {
+func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *LoginInput) (*cliTokenResponse, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("failed to start local server: %w", err)
@@ -189,12 +189,13 @@ func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *li
 		return nil, err
 	}
 
+	fmt.Println(signInHelp(authHost))
 	pasteHelp := noBrowser
 	if noBrowser {
-		fmt.Printf("\nOpen this address in a browser on any computer to sign in:\n  %s\n\n", sessionResp.AuthURL)
+		fmt.Printf("\nOpen this private link in your browser to sign in:\n  %s\n\n", sessionResp.AuthURL)
 	} else {
 		fmt.Printf("\nOpening browser to authenticate...\n")
-		fmt.Printf("If the browser doesn't open, visit:\n  %s\n\n", sessionResp.AuthURL)
+		fmt.Printf("If the browser doesn't open, use this private link:\n  %s\n\n", sessionResp.AuthURL)
 		if err := openBrowser(sessionResp.AuthURL); err != nil {
 			logger.L(ctx).Debug("could not open browser automatically", logger.Err(err))
 			fmt.Printf("Could not open a browser on this computer (%s). Open the address above in a browser.\n", err)
@@ -206,12 +207,15 @@ func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *li
 	if feed != nil {
 		pasted = feed.lines
 	}
+	if pasted == nil && noBrowser {
+		fmt.Println("Without an interactive terminal, open the link on this computer so the browser can reach the CLI.")
+	}
 	if pasted != nil && pasteHelp {
-		fmt.Println("After you sign in, the browser goes to a 127.0.0.1 address. If that page does not load, for example because")
-		fmt.Println("the browser is on another computer, copy the full address from the browser's address bar and paste it here.")
+		fmt.Println("If the last page fails to load, paste its full 127.0.0.1 URL here and press Enter.")
+		fmt.Println("Keep that URL private. It completes your sign-in.")
 	}
 
-	fmt.Println("Waiting for authentication... (press Ctrl+C to cancel)")
+	fmt.Println("Return here after sign-in to choose an organization if prompted. Ctrl+C cancels sign-in.")
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -257,6 +261,17 @@ waitLoop:
 		return nil, errors.New("authentication failed: the server returned no usable token")
 	}
 	return tokenResp, nil
+}
+
+func signInHelp(host string) string {
+	if router, ok := RouterFor(host); ok && router.Key == RouterHost {
+		return `Sign in with the account you use at app.nullify.ai.
+On the "corporate ID" page, choose your usual provider.
+  GitHub              Choose GitHub (skip GitHubNullify)
+  Microsoft Entra ID  Choose AzureEntra
+  GitLab or Okta      Choose the matching button`
+	}
+	return fmt.Sprintf("Sign in with your organization's identity provider for %s.", instance.BaseURL(host))
 }
 
 // verifyAuthURL is checkAuthURL, a var so tests can open a local callback.
@@ -769,7 +784,7 @@ func DiscoverAuthHost(ctx context.Context, host string) (string, error) {
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&config); err != nil {
 		if instance.IsSelfHosted(host) {
-			return "", fmt.Errorf("%s did not answer as a Nullify API; give the address of your install's API, for example https://api.nullify.example.com: %w", instance.BaseURL(host), err)
+			return "", fmt.Errorf("%s did not answer as a Nullify API. For the default Kubernetes ingress, include /api (https://nullify.example.com/api). For a dedicated API host, use its root (https://api.nullify.example.com): %w", instance.BaseURL(host), err)
 		}
 		return "", fmt.Errorf("decode auth config: %w", err)
 	}

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
+	"github.com/nullify-platform/cli/internal/wizard"
 	"github.com/spf13/cobra"
 )
 
@@ -25,18 +29,23 @@ var authCmd = &cobra.Command{
 var loginCmd = &cobra.Command{
 	Use:   "login",
 	Short: "Log in to Nullify",
-	Long: "Authenticate with Nullify. Opens your browser to log in with your identity provider. An instance that " +
-		"signs in through the Nullify router hands the login to the router, and one router login then covers every " +
-		"instance the router lists for you. A self-hosted install signs in through its own identity provider: pass " +
-		"--host https://<your-install's API>. Without --host, logs in where your configured instance says, or through " +
-		"nullify.ai. --org chooses the organization to start with; without it, a login that covers several " +
-		"organizations asks which one. Over SSH, or with --no-browser, the CLI prints the sign-in address: open it in " +
-		"any browser and, if the page it ends on does not load, paste that page's address here.",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := cmd.Context()
-		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
+	Long: `Sign in with the same account you use in the Nullify web app.
+For app.nullify.ai, run nullify auth login. If you already have a saved host,
+use --host nullify.ai to switch back to the shared sign-in page.
 
+For a dedicated instance, use its dashboard address. For self-hosted
+Kubernetes, use the HTTPS API URL from your administrator, including /api
+for the default Helm ingress. Set NULLIFY_CA_BUNDLE for a private CA.
+
+Return to this terminal after sign-in and choose an organization if asked.
+Over SSH, open the printed link. If the final page fails to load, paste the
+full 127.0.0.1 URL into the waiting terminal. Keep both links private.`,
+	Example: `  nullify auth login
+  nullify auth login --host app.acme.nullify.ai
+  nullify auth login --host https://nullify.example.com/api
+  nullify auth login --no-browser --org acme`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
 		sanitizedHost, err := resolveLoginHost()
 		if err != nil {
 			return err
@@ -47,11 +56,58 @@ var loginCmd = &cobra.Command{
 			name = installation
 		}
 
-		if err := auth.LoginWith(ctx, sanitizedHost, installationPicker(name), loginOptions(cmd)); err != nil {
-			return fmt.Errorf("login failed: %w", err)
-		}
-		return nil
+		return signIn(cmd, sanitizedHost, name)
 	},
+}
+
+func firstLoginHost(cmd *cobra.Command) (string, error) {
+	target, err := resolveHostE(cmd.Context())
+	if errors.Is(err, errNoHost) {
+		fmt.Fprintln(cmd.OutOrStdout(), "Welcome to Nullify! Sign in to start using the CLI.")
+		return wizard.PromptHost(cmd.InOrStdin(), cmd.OutOrStdout())
+	}
+	if err != nil {
+		return "", err
+	}
+
+	creds, err := auth.LoadCredentials()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read stored credentials: %w", err)
+	}
+	if len(creds) != 0 {
+		return "", nil
+	}
+
+	fmt.Fprintf(cmd.OutOrStdout(), "Press Enter to sign in to %s (Ctrl+C to cancel): ", loginAddress(target))
+	answer, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("confirm sign-in: %w", err)
+	}
+	if strings.TrimSpace(answer) != "" {
+		return "", fmt.Errorf("sign-in cancelled. Use 'nullify auth login --host <address>' to choose another host")
+	}
+	return target, nil
+}
+
+func loginAddress(target string) string {
+	if instance.IsSelfHosted(target) {
+		return instance.BaseURL(target)
+	}
+	return instance.DashboardURL(target)
+}
+
+func signIn(cmd *cobra.Command, target, name string) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := auth.LoginWith(ctx, target, installationPicker(name), loginOptions(cmd)); err != nil {
+		return fmt.Errorf("login failed: %w", err)
+	}
+	if usesMachineToken() {
+		fmt.Println("A token overrides this login. Unset NULLIFY_TOKEN and omit token flags to use your browser login.")
+	}
+	fmt.Println("Run 'nullify auth status' to check your organization or 'nullify' to open chat.")
+	return nil
 }
 
 // loginOptions returns how the login reaches the browser. Without --no-browser, a session over SSH or on Linux with
@@ -64,7 +120,7 @@ func loginOptions(cmd *cobra.Command) auth.LoginOptions {
 	opts.NoBrowser, _ = cmd.Flags().GetBool("no-browser")
 	if !cmd.Flags().Changed("no-browser") && auth.RemoteSession(os.Getenv, runtime.GOOS) {
 		opts.NoBrowser = true
-		fmt.Println("This looks like a remote session, so no browser opens here. Pass --no-browser=false to open one.")
+		fmt.Println("This looks like a remote session, so no browser opens here. Use 'nullify auth login --no-browser=false' to open one locally.")
 	}
 	return opts
 }
@@ -72,31 +128,11 @@ func loginOptions(cmd *cobra.Command) auth.LoginOptions {
 // resolveLoginHost returns the --host flag, else NULLIFY_HOST, else the
 // configured host, else the router host: the order every other command uses.
 func resolveLoginHost() (string, error) {
-	loginHost := host
-	if loginHost == "" {
-		if envHost := os.Getenv("NULLIFY_HOST"); envHost != "" {
-			sanitized, err := lib.SanitizeNullifyHost(envHost)
-			if err != nil {
-				return "", fmt.Errorf("invalid NULLIFY_HOST %q, %s: %w", envHost, hostFormats, err)
-			}
-			return sanitized, nil
-		}
+	target, err := resolveHostE(context.Background())
+	if errors.Is(err, errNoHost) {
+		return auth.RouterHost, nil
 	}
-	if loginHost == "" {
-		cfg, err := auth.LoadConfig()
-		if err == nil && cfg.Host != "" {
-			loginHost = cfg.Host
-		}
-	}
-	if loginHost == "" {
-		loginHost = auth.RouterHost
-	}
-
-	sanitizedHost, err := lib.SanitizeNullifyHost(loginHost)
-	if err != nil {
-		return "", fmt.Errorf("invalid host %q, %s: %w", loginHost, hostFormats, err)
-	}
-	return sanitizedHost, nil
+	return target, err
 }
 
 func installationPicker(name string) auth.InstallationPicker {
@@ -180,8 +216,12 @@ var statusCmd = &cobra.Command{
 		if authHost != "" {
 			fmt.Printf("Auth host: %s\n", authHost)
 		}
-		if err != nil || !ok {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read stored login: %w", err)
+		}
+		if !ok || hostCreds.AccessToken == "" {
 			fmt.Println("Status: not authenticated")
+			fmt.Printf("Run 'nullify auth login --host %s' to sign in.\n", loginAddress(statusHost))
 			return nil
 		}
 
@@ -192,7 +232,11 @@ var statusCmd = &cobra.Command{
 		if hostCreds.ExpiresAt > 0 {
 			expiresAt := time.Unix(hostCreds.ExpiresAt, 0)
 			if time.Now().After(expiresAt) {
-				fmt.Println("Status: token expired (will auto-refresh on next command)")
+				if hostCreds.RefreshToken == "" {
+					fmt.Printf("Status: token expired. Run 'nullify auth login --host %s' to sign in again.\n", loginAddress(statusHost))
+					return nil
+				}
+				fmt.Println("Status: token expired (refresh available)")
 			} else {
 				fmt.Printf("Status: authenticated (expires %s)\n", expiresAt.Format(time.RFC3339))
 			}

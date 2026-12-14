@@ -28,7 +28,7 @@ type mcpEnv struct {
 
 // systemMCPEnv is the working directory, the home directory, and the PATH of
 // this process, and the MCP server that hosted picks.
-func systemMCPEnv(ctx context.Context, hosted HostedMCP) (mcpEnv, error) {
+func systemMCPEnv(ctx context.Context, hosted HostedMCP, input io.Reader) (mcpEnv, error) {
 	projectRoot, err := os.Getwd()
 	if err != nil {
 		return mcpEnv{}, fmt.Errorf("failed to get working directory: %w", err)
@@ -42,7 +42,7 @@ func systemMCPEnv(ctx context.Context, hosted HostedMCP) (mcpEnv, error) {
 		projectRoot: projectRoot,
 		home:        home,
 		lookPath:    exec.LookPath,
-		confirm:     confirmOnTerminal,
+		confirm:     func(question string) bool { return confirmOnTerminal(input, question) },
 		mcpURL:      mcpURL,
 		mcpNote:     mcpNote,
 	}, nil
@@ -54,12 +54,12 @@ type HostedMCP func(ctx context.Context) (mcpURL, note string)
 
 // confirmOnTerminal asks question on stdout and reads the answer from stdin. Only "y" or "yes" is a yes. With no
 // terminal on stdin, it asks nothing and reports no.
-func confirmOnTerminal(question string) bool {
-	if !stdinIsTTY() {
+func confirmOnTerminal(input io.Reader, question string) bool {
+	if input == nil {
 		return false
 	}
 	fmt.Printf("  %s [y/N]: ", question)
-	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	answer, err := bufio.NewReader(input).ReadString('\n')
 	if err != nil {
 		return false
 	}

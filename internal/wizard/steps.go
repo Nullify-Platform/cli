@@ -4,83 +4,82 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/lib"
-	"github.com/nullify-platform/cli/internal/terminal"
 )
 
-func stdinIsTTY() bool {
-	return terminal.IsInteractive(os.Stdin)
+// PromptHost asks for the sign-in address without changing the saved host.
+func PromptHost(in io.Reader, out io.Writer) (string, error) {
+	fmt.Fprintln(out, `
+Where do you sign in?
+  Nullify Cloud     Press Enter for app.nullify.ai
+  Dedicated         Enter your dashboard address, e.g. app.acme.nullify.ai
+  Self-hosted       Enter the HTTPS API URL from your administrator.
+                    Kubernetes example: https://nullify.example.com/api`)
+
+	reader := bufio.NewReader(in)
+	for {
+		fmt.Fprint(out, "Address [app.nullify.ai] (Ctrl+C to cancel): ")
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return "", fmt.Errorf("read sign-in address: %w", err)
+		}
+
+		target, err := domainFromInput(line)
+		if err == nil {
+			return target, nil
+		}
+		fmt.Fprintf(out, "Invalid address. %s. Try again.\n", chat.SafeLine(err.Error()))
+	}
 }
 
-// DomainStep checks if a valid host is configured and prompts the user if not.
-func DomainStep() Step {
+func domainFromInput(input string) (string, error) {
+	if strings.TrimSpace(input) == "" {
+		return auth.RouterHost, nil
+	}
+	return lib.SanitizeNullifyHost(input)
+}
+
+// DomainStep uses the selected host or asks for one in a terminal.
+func DomainStep(target *string, input io.Reader) Step {
 	return Step{
-		Name: "Configure Nullify domain",
-		Check: func(ctx context.Context) bool {
-			cfg, err := auth.LoadConfig()
-			return err == nil && cfg.Host != ""
-		},
+		Name: "Choose where to sign in",
 		Execute: func(ctx context.Context) error {
-			if !stdinIsTTY() {
-				return fmt.Errorf("not a terminal; configure a host non-interactively with 'nullify auth login'")
+			if *target == "" {
+				if input == nil {
+					return fmt.Errorf("run 'nullify init' in a terminal or use 'nullify auth login' for app.nullify.ai")
+				}
+				choice, err := PromptHost(input, os.Stdout)
+				if err != nil {
+					return err
+				}
+				*target = choice
 			}
-			reader := bufio.NewReader(os.Stdin)
-			fmt.Print("  Enter your Nullify customer name (e.g., 'acme') or the https address of your self-hosted install's API, or press Enter to sign in through nullify.ai: ")
-			input, err := reader.ReadString('\n')
-			if err != nil {
-				return fmt.Errorf("failed to read input: %w", err)
-			}
-
-			host, err := domainFromInput(input)
-			if err != nil {
-				return fmt.Errorf("invalid domain: %w", err)
-			}
-
-			err = auth.SaveConfig(&auth.Config{Host: host})
-			if err != nil {
-				return fmt.Errorf("failed to save config: %w", err)
-			}
-
-			fmt.Printf("  Configured host: %s\n", host)
+			fmt.Printf("  Using %s\n", *target)
 			return nil
 		},
 	}
 }
 
-func domainFromInput(input string) (string, error) {
-	input = strings.TrimSpace(input)
-	if input == "" || auth.IsRouterHost(input) {
-		return auth.RouterHost, nil
-	}
-	return lib.ParseCustomerDomain(input)
-}
-
-// AuthStep checks if a usable session exists and runs login if not.
-func AuthStep() Step {
+// AuthStep saves the selected host after successful sign-in.
+func AuthStep(target *string, picker auth.InstallationPicker, opts auth.LoginOptions) Step {
 	return Step{
-		Name: "Authenticate with Nullify",
+		Name: "Sign in to Nullify",
 		Check: func(ctx context.Context) bool {
 			cfg, err := auth.LoadConfig()
-			if err != nil || cfg.Host == "" {
+			if err != nil || picker.Name != "" {
 				return false
 			}
-			return auth.CheckSession(ctx, cfg.Host) == nil
+			saved, err := lib.SanitizeNullifyHost(cfg.Host)
+			return err == nil && saved == *target && auth.CheckSession(ctx, saved) == nil
 		},
 		Execute: func(ctx context.Context) error {
-			cfg, err := auth.LoadConfig()
-			if err != nil || cfg.Host == "" {
-				return fmt.Errorf("no host configured - complete the domain step first")
-			}
-
-			return auth.Login(ctx, cfg.Host, auth.InstallationPicker{
-				Interactive: stdinIsTTY(),
-				In:          os.Stdin,
-				Out:         os.Stdout,
-			})
+			return auth.LoginWith(ctx, *target, picker, opts)
 		},
 	}
 }
@@ -108,14 +107,14 @@ func RepoStep() Step {
 // MCPConfigStep detects AI tools and adds the nullify MCP server to the config
 // that each one reads: the hosted server when hosted finds it, else the local
 // server.
-func MCPConfigStep(hosted HostedMCP) Step {
+func MCPConfigStep(hosted HostedMCP, input io.Reader) Step {
 	return Step{
 		Name: "Configure MCP for AI tools",
 		Check: func(ctx context.Context) bool {
 			return false // always offer to configure
 		},
 		Execute: func(ctx context.Context) error {
-			env, err := systemMCPEnv(ctx, hosted)
+			env, err := systemMCPEnv(ctx, hosted, input)
 			if err != nil {
 				return err
 			}
@@ -128,23 +127,24 @@ func MCPConfigStep(hosted HostedMCP) Step {
 // SummaryStep reads host/token from config at execution time and displays next steps.
 func SummaryStep() Step {
 	return Step{
-		Name: "Security posture summary",
+		Name: "Check sign-in",
 		Check: func(ctx context.Context) bool {
 			return false
 		},
 		Execute: func(ctx context.Context) error {
 			cfg, err := auth.LoadConfig()
-			if err != nil || cfg.Host == "" {
-				fmt.Println("  Skipped - no host configured.")
-				return nil
+			if err != nil {
+				return fmt.Errorf("read the saved host: %w", err)
+			}
+			target, err := lib.SanitizeNullifyHost(cfg.Host)
+			if err != nil {
+				return err
+			}
+			if err := auth.CheckSession(ctx, target); err != nil {
+				return fmt.Errorf("check the saved login: %w", err)
 			}
 
-			if err := auth.CheckSession(ctx, cfg.Host); err != nil {
-				fmt.Println("  Skipped - authentication required to fetch security posture.")
-				return nil
-			}
-
-			fmt.Println("  Setup complete! Run 'nullify status' to view your security posture.")
+			fmt.Println("  Run 'nullify auth status' to check your organization, 'nullify status' for security posture or 'nullify' for chat.")
 			return nil
 		},
 	}
