@@ -274,6 +274,8 @@ func (m model) loadSessions(tokens []string, query string) (model, tea.Cmd) {
 }
 
 type sessionPicker struct {
+	page      []chat.SessionSummary
+	first     int
 	query     string
 	sessions  []chat.SessionSummary
 	here      map[string]bool
@@ -286,6 +288,9 @@ type sessionPicker struct {
 func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
 	m.loadingSessions = false
 	if msg.chatID != "" && (msg.chatID != m.chatID || m.picker != msg.previous || m.reopening || m.startingChat || m.state.Turn != nil || m.hookPending || m.info != nil || m.approvalOpen() || m.search != nil) {
+		return m, nil
+	}
+	if msg.previous == nil && (m.overlay != overlayNone || m.input.Value() != "") {
 		return m, nil
 	}
 	if msg.err != nil || len(msg.sessions) == 0 {
@@ -301,17 +306,13 @@ func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	sessions := append([]chat.SessionSummary(nil), msg.sessions...)
-	if msg.query != "" {
-		matches := sessions[:0]
-		for _, s := range sessions {
-			if strings.Contains(strings.ToLower(s.Title+" "+s.ID), strings.ToLower(msg.query)) {
-				matches = append(matches, s)
-			}
-		}
-		sessions = matches
-	}
 	sort.SliceStable(sessions, func(i, j int) bool { return msg.here[sessions[i].ID] && !msg.here[sessions[j].ID] })
-	m.picker = &sessionPicker{query: msg.query, sessions: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken}
+	query := chat.SafeLine(msg.query)
+	if msg.previous != nil {
+		query = msg.previous.query
+	}
+	m.picker = &sessionPicker{page: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken}
+	m.picker.filter(query)
 	m.overlay = overlayPicker
 	return m, nil
 }
@@ -342,8 +343,20 @@ func countAgo(n int, unit string) string {
 	return fmt.Sprintf("%d %s ago", n, plural(n, unit))
 }
 
+func (p *sessionPicker) filter(query string) {
+	p.query, p.first, p.selected, p.notice = query, 0, 0, ""
+	p.sessions = p.sessions[:0]
+	needle := strings.ToLower(query)
+	for _, s := range p.page {
+		if needle == "" || strings.Contains(strings.ToLower(chat.SafeLine(s.Title)+" "+s.ID), needle) {
+			p.sessions = append(p.sessions, s)
+		}
+	}
+}
+
 func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	p := m.picker
+	p.first = m.sessionRows().first
 	switch key {
 	case "esc":
 		m.overlay, m.picker = overlayNone, nil
@@ -355,12 +368,23 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 		if len(p.tokens) > 1 {
 			return m.loadSessions(p.tokens[:len(p.tokens)-1], p.query)
 		}
-	case "up", "k":
+	case "ctrl+u":
+		p.filter("")
+	case "backspace":
+		if p.query != "" {
+			runes := []rune(p.query)
+			p.filter(string(runes[:len(runes)-1]))
+		}
+	case "home":
+		p.selected = 0
+	case "end":
+		p.selected = max(0, len(p.sessions)-1)
+	case "up":
 		p.selected = max(p.selected-1, 0)
-	case "down", "j":
+	case "down":
 		p.selected = max(0, min(p.selected+1, len(p.sessions)-1))
 	case "enter":
-		if len(p.sessions) == 0 {
+		if len(p.sessions) == 0 || m.loadingSessions {
 			return m, nil
 		}
 		chatID := p.sessions[p.selected].ID

@@ -31,7 +31,7 @@ func runModel(m model, args string) (model, tea.Cmd) {
 	if len(m.opts.Models) == 0 {
 		return m, m.println("Auto · This server does not offer a model list.")
 	}
-	p := &infoPanel{kind: infoList, instant: true, title: "Choose a model for the next messages", items: []string{"Auto · server default"}, help: "↑ ↓ move · Enter select · Esc cancel"}
+	p := &infoPanel{kind: infoModel, title: "Choose a model for the next messages", items: []string{"Auto · server default"}, help: "Enter select · Esc cancel"}
 	for _, opt := range m.opts.Models {
 		label := chat.SafeLine(opt.Name + " · " + opt.ID)
 		if opt.Default {

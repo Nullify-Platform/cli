@@ -247,7 +247,8 @@ Sources report access errors independently. Team-scoped accounts can search find
 Use browser login with the same organization and account in the CLI and Operator to see your saved sessions in both places. A service token can use a different identity. Nullify stores chat messages in Postgres. Local prompt recall and recent chat IDs are separate from saved messages.
 
 - Run `nullify chat --continue` to continue the last chat for this folder, or `nullify chat --resume <chat-id>` to select a chat directly.
-- In chat, use `/resume` and press the right arrow for older sessions or the left arrow for newer ones.
+- In chat, open `/resume` and type or paste part of a title or ID. The filter applies to the current page. Right loads older chats and Left loads newer ones, keeping the filter. Backspace removes a character and Ctrl+U clears the filter.
+- Click a row, scroll over the list or use ↑ and ↓ to highlight a chat. All letters, including j and k, go into the filter. Enter opens the highlighted chat. Esc returns to the prompt.
 - Use `/history` for the latest 20 saved messages and `/history 2` for the previous 20. Each page reads from oldest to newest. New replies can shift page boundaries. The sessions and history APIs accept at most 500 entries per request. Replay can have a lower limit.
 - `/export` saves the recent transcript loaded in this session, up to 5,000 items or 16 MiB of content. Opening a history page does not append it to the export.
 - Local prompt recall keeps up to 500 prompts per project. Prompts above 16 KiB and prompts with detected credentials are excluded. Treat local history as sensitive.
@@ -265,7 +266,7 @@ Use `/find <text>` to find lines in the current transcript. Ctrl+R searches prom
 
 ### Choose a chat model
 
-Run `/model` to list the models advertised by your server. Select one with the arrow keys and Enter, or use `/model <id>`. The choice applies to subsequent messages in this CLI session. It does not change a running turn. `/model auto` restores the server default. For scripts, pass `--model <id>` to `nullify chat -p`. Older servers support Auto only. The selection controls the main chat agent. Delegated tasks can use other models.
+Run `/model` to list the models advertised by your server. Click a row, scroll over the list or use ↑ and ↓ to highlight a model. Press Enter to select it or Esc to keep the current choice. You can also use `/model <id>`. The choice applies to subsequent messages in this CLI session. It does not change a running turn. `/model auto` restores the server default. For scripts, pass `--model <id>` to `nullify chat -p`. Older servers support Auto only. The selection controls the main chat agent. Delegated tasks can use other models.
 
 ### Check your work queue
 

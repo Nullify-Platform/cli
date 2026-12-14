@@ -19,6 +19,7 @@ const (
 	infoPager infoKind = iota
 	// infoList shows items to pick from.
 	infoList
+	infoModel
 	// infoConfirm shows text and asks Yes or No. No is selected first.
 	infoConfirm
 )
@@ -30,7 +31,7 @@ type infoPanel struct {
 	lines []string
 	top   int
 
-	instant  bool
+	first    int
 	items    []string
 	selected int
 	// onPick runs when the user picks item i of a list.
@@ -103,7 +104,7 @@ func (m model) infoWindow() (window, maxTop int) {
 	switch p.kind {
 	case infoConfirm:
 		fixed += 3
-	case infoList:
+	case infoList, infoModel:
 		fixed += len(p.items) + 1
 	}
 	window = max(m.height-1-fixed, 3)
@@ -132,12 +133,14 @@ func (m model) infoView() string {
 	}
 
 	switch p.kind {
-	case infoList:
+	case infoList, infoModel:
 		body = append(body, "")
-		count := max(1, m.height-len(body)-5)
-		first := max(0, p.selected-count+1)
-		for i := first; i < min(first+count, len(p.items)); i++ {
+		rows := m.listWindow(len(body), width, p.first, p.selected, len(p.items))
+		for i := rows.first; i < rows.last; i++ {
 			item := p.items[i]
+			if p.kind == infoModel {
+				item = transcript.TailCells(item, inner-2)
+			}
 			line := "  " + item
 			if i == p.selected {
 				line = m.theme.Accent.Render("❯ " + item)
@@ -164,6 +167,20 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	key := k.String()
 	window, maxTop := m.infoWindow()
 	p.top = min(p.top, maxTop)
+	if p.kind == infoModel {
+		rows := m.modelRows()
+		p.first = rows.first
+		switch key {
+		case "home":
+			p.selected = 0
+		case "end":
+			p.selected = len(p.items) - 1
+		case "pgup":
+			p.selected = max(0, p.selected-(rows.last-rows.first))
+		case "pgdown":
+			p.selected = min(len(p.items)-1, p.selected+(rows.last-rows.first))
+		}
+	}
 
 	switch key {
 	case "esc":
@@ -193,7 +210,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 			m = m.closeInfo()
 		}
 		return m, nil
-	case infoList:
+	case infoList, infoModel:
 		switch key {
 		case "up", "k":
 			p.selected = max(p.selected-1, 0)
@@ -202,7 +219,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 		case "q":
 			m = m.closeInfo()
 		case "enter":
-			if (p.instant || quiet) && p.onPick != nil {
+			if (p.kind == infoModel || quiet) && p.onPick != nil {
 				return p.onPick(m, p.selected)
 			}
 		default:
