@@ -451,36 +451,34 @@ A host outside `nullify.ai` must use `https`. Without a path, or with the path `
 
 #### Operate a Kubernetes release
 
-For an existing installation, use your saved host, `--host` or `NULLIFY_HOST`. Set `KUBECONFIG` if needed. Each command requires an explicit Kubernetes context and checks that the release advertises the configured HTTPS API address, including its port and path. The release and namespace both default to `nullify`. Set `--release` and `--namespace` for other installations. Access comes from your Kubernetes credentials. To use the same context and identity for both tools, the CLI ignores Helm’s `HELM_KUBE*` and `HELM_NAMESPACE` overrides. An API login is optional.
-
-Install `kubectl`, `helm` and the verified `nullify-k8s` binary from the release on your PATH. The `info` command only needs `kubectl` and read access to the release's operator ConfigMap. It prints the configured products and AI and billing modes as JSON. Other commands use the release tools and print their output. The `k8s` commands skip automatic CLI update checks.
+`nullify selfhosted` installs and operates a self-hosted release on Kubernetes. `nullify k8s` and `nullify self-hosted` are the same command. Install `kubectl` and `helm` on your PATH. Access comes from your Kubernetes credentials; an API login is not necessary. Set `--kube-context` (or `K8S_CONTEXT`) to select the cluster. The release and namespace both default to `nullify`; set `--release` and `--namespace` for other installations. To use the same context and identity for both tools, the CLI ignores Helm's `HELM_KUBE*` and `HELM_NAMESPACE` overrides, and it does not give Nullify or GitHub tokens to `helm` or `kubectl`.
 
 ```sh
-export NULLIFY_HOST=https://nullify.example.com/api
-nullify k8s info --kube-context prod
-nullify k8s status --kube-context prod
-nullify k8s doctor --kube-context prod --in-cluster
-nullify k8s health --kube-context prod
-nullify k8s test --kube-context prod
-nullify k8s support-bundle --kube-context prod
+nullify selfhosted install --kube-context prod --license nullify-license.json
+nullify selfhosted info --kube-context prod
+nullify selfhosted status --kube-context prod
+nullify selfhosted doctor --kube-context prod --in-cluster
+nullify selfhosted health --kube-context prod
+nullify selfhosted test --kube-context prod
+nullify selfhosted support-bundle --kube-context prod --summary-only
 ```
 
-`doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The support bundle includes aggregate Pod health counts only. Review the local archive before sharing it.
+`install --license` reads `nullify-license.json`, the licence file from Nullify. The licence sets the connectivity, billing and AI settings of the release. If a values file or `--set` gives one of these settings a different value, the install stops and names the conflict. The install writes the file to the Secret `<release>-license` and checks the licence in the cluster after the release starts. To renew, run `nullify selfhosted license install <file>`.
 
-For the local Kind test profile, run `nullify k8s info --kube-context "kind-nullify-$USER" --host=http://localhost:18080/api`. Only the `k8s` commands accept this exact HTTP address as an explicit flag. They compare it with the release ConfigMap and use Kubernetes credentials. API requests still require HTTPS.
+`info` prints the configured products, API address and AI and billing modes as JSON. `doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The licence check and the usage export (`license usage-export`) run as Jobs with the api image of the release. A support bundle contains release state and recent logs, with Secret values removed; `--summary-only` writes aggregate Pod health counts only. Review the local archive before you share it.
 
-To update a release, install Bash and OpenSSL with CMS support. Follow the release notes and verify the chart, images and matching `nullify-k8s` binary. Back up object storage and your own Secrets. Migrations are forward only. Schedule a maintenance window and take a database snapshot before you apply changes.
+To upgrade a release, follow the release notes and verify the chart and images. Back up object storage and your own Secrets. Migrations are forward only. Schedule a maintenance window and take a database snapshot before you apply changes.
 
 ```sh
 CHART=oci://registry.example.com/nullify/charts/nullify
-nullify k8s update --kube-context prod --chart "$CHART" --version 1.2.3
-nullify k8s update --kube-context prod --chart "$CHART" --version 1.2.3 \
+nullify selfhosted upgrade --kube-context prod --chart "$CHART" --version 1.2.3
+nullify selfhosted upgrade --kube-context prod --chart "$CHART" --version 1.2.3 \
   --apply --backup-dir ./pre-upgrade --backup-recipient ./backup-cert.pem
 ```
 
-For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the update reuses your installed values. Use `-f` once per local replacement values file on both commands. Avoid commas and quotes in file paths.
+For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the upgrade reuses your installed values. Use `-f` once per local replacement values file.
 
-The first command previews the upgrade. With `--apply`, the release tool runs preflight checks and backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI verifies the release still advertises the configured API address, then runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before taking recovery action. Use `nullify-k8s` directly for first installation, licensing or restore.
+The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before you take recovery action. `update` is the same command as `upgrade`.
 
 ### Multiple Instances
 
@@ -504,7 +502,7 @@ nullify auth switch
 | `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
 | `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
 | `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
-| `nullify k8s` | [Check and update a self-hosted Kubernetes deployment](#operate-a-kubernetes-release) |
+| `nullify selfhosted` (`k8s`) | [Install, check and upgrade a self-hosted Kubernetes release](#operate-a-kubernetes-release) |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
 | `nullify findings allowlist` | Suppress a finding, with a required reason and allowlist type |

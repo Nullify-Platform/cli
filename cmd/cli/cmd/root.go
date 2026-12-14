@@ -205,7 +205,7 @@ func init() {
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
 	commands.RegisterScanFileCommand(secretsCmd)
-	rootCmd.AddCommand(deployment.NewCommand(resolveHostE))
+	rootCmd.AddCommand(deployment.NewCommand())
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
 }
 

@@ -47,6 +47,39 @@ func Surface(root *cobra.Command) []SurfaceEntry {
 	return entries
 }
 
+// CallableSurface returns every path that calls a command, with every flag
+// that the command accepts. It adds the paths through an alias and the flags
+// that a command gets from a parent, because a script that uses them still
+// runs. The surface check compares the snapshot with this surface.
+func CallableSurface(root *cobra.Command) []SurfaceEntry {
+	var entries []SurfaceEntry
+	var walk func(cmd *cobra.Command, path string)
+	walk = func(cmd *cobra.Command, path string) {
+		entry := surfaceEntry(cmd)
+		entry.Command = path
+		cmd.InheritedFlags().VisitAll(func(f *pflag.Flag) {
+			if f.Name != "help" && f.Name != "version" && !slices.Contains(entry.Flags, f.Name) {
+				entry.Flags = append(entry.Flags, f.Name)
+			}
+		})
+		sort.Strings(entry.Flags)
+		entries = append(entries, entry)
+
+		for _, child := range cmd.Commands() {
+			if child.Name() == "help" {
+				continue
+			}
+			for _, name := range append([]string{child.Name()}, child.Aliases...) {
+				walk(child, path+" "+name)
+			}
+		}
+	}
+	walk(root, root.Name())
+
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Command < entries[j].Command })
+	return entries
+}
+
 func surfaceEntry(cmd *cobra.Command) SurfaceEntry {
 	var flags []string
 	collect := func(f *pflag.Flag) {

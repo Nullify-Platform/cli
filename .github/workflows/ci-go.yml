@@ -5,6 +5,7 @@ on:
       - .github/workflows/ci-go.yml
       - '**.go'
       - go.*
+      - selfhosted/**
       - Makefile
       - spec/**
 run-name: CI Go by @${{ github.actor }} ${{ github.sha }}
@@ -26,6 +27,7 @@ jobs:
       - name: tidy
         run: |
           go mod tidy
+          go -C selfhosted mod tidy
           git diff --exit-code
       - name: Extract golangci-lint version
         id: extract_version
@@ -37,6 +39,11 @@ jobs:
         with:
           version: ${{ steps.extract_version.outputs.golangci_lint_version }}
           args: ./cmd/... ./internal/...
+      - name: golangci-lint selfhosted
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ steps.extract_version.outputs.golangci_lint_version }}
+          working-directory: selfhosted
       - name: generated code matches the spec
         run: |
           make generate-api
@@ -53,3 +60,7 @@ jobs:
           fi
       - name: test
         run: make unit
+      - name: test selfhosted
+        run: |
+          go -C selfhosted vet ./...
+          go -C selfhosted test -skip TestIntegration ./...

@@ -31,7 +31,7 @@ func TestCommandSurfaceMatchesSnapshot(t *testing.T) {
 
 	live := commands.Surface(rootCmd)
 
-	require.ErrorIs(t, commands.CheckSurface(snapshot, live, commands.Decisions), nil)
+	require.ErrorIs(t, commands.CheckSurface(snapshot, commands.CallableSurface(rootCmd), commands.Decisions), nil)
 	require.ErrorIs(t, commands.CheckSnapshotComplete(snapshot, live), nil)
 	require.Equal(t, string(content), commands.FormatSurface(live), "run make command-surface")
 }

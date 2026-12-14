@@ -42,7 +42,7 @@ func run(base, baseTools string, write bool) error {
 	}
 
 	live := commands.Surface(cmd.Root())
-	if err := commands.CheckSurface(snapshot, live, commands.Decisions); err != nil {
+	if err := commands.CheckSurface(snapshot, commands.CallableSurface(cmd.Root()), commands.Decisions); err != nil {
 		return err
 	}
 
