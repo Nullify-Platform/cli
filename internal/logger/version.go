@@ -41,6 +41,10 @@ func resolveVersion(
 		for _, dep := range info.Deps {
 			if dep.Path == modulePath {
 				module = *dep
+				if dep.Replace != nil {
+					module = *dep.Replace
+				}
+				break
 			}
 		}
 	}
