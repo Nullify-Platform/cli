@@ -240,6 +240,14 @@ func chatGone(ctx context.Context, rest *chat.REST, chatID string) bool {
 	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusForbidden)
 }
 
+func chatWorkingDir() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(cwd)
+}
+
 // chatFolder returns the folder that recent chats are recorded for: the repository root, or cwd outside a repository.
 func chatFolder(repo chat.Repo, cwd string) string {
 	if repo.Root != "" {
@@ -494,7 +502,7 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
-	cwd, err := os.Getwd()
+	cwd, err := chatWorkingDir()
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
@@ -629,7 +637,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
-	cwd, err := os.Getwd()
+	cwd, err := chatWorkingDir()
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}

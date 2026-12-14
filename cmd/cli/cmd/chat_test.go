@@ -361,3 +361,36 @@ func TestChatGone(t *testing.T) {
 		})
 	}
 }
+
+func TestChatContinuesThroughFolderAlias(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows can require elevated privileges to create symlinks")
+	}
+	for _, tt := range []struct {
+		name, folder string
+	}{
+		{"standalone folder", "scratch"},
+		{"subdirectory of a repository", "project/src"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			dir := filepath.Join(base, tt.folder)
+			require.NoError(t, os.MkdirAll(dir, 0700))
+			require.NoError(t, os.MkdirAll(filepath.Join(base, "project", ".git"), 0700))
+			alias := filepath.Join(base, "link")
+			require.NoError(t, os.Symlink(dir, alias))
+			recent := chat.NewRecentChats(base, time.Now)
+			require.NoError(t, recent.Record(chatFolder(chat.ReadRepo(dir), dir), "previous"))
+			t.Chdir(alias)
+			t.Setenv("PWD", alias)
+
+			cwd, err := chatWorkingDir()
+			require.NoError(t, err)
+			require.Equal(t, dir, cwd)
+			chosen, err := chooseChat(t.Context(), nil, chat.General{ChatID: "other"}, recent, chatFolder(chat.ReadRepo(cwd), cwd), chatOptions{continueChat: true})
+			require.NoError(t, err)
+			require.Equal(t, openedChat{id: "previous", resumed: true}, chosen)
+		})
+	}
+}

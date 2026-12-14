@@ -211,6 +211,8 @@ nullify -p "summarise the open pentest findings" -o json   # one answer, for scr
 git diff | nullify -p -                         # read the prompt from standard input
 ```
 
+When you use `--continue`, the CLI follows symbolic links to find the folder. If an older CLI recorded a chat only under a link, use `--resume <chat-id>` once and send a message to associate it with the resolved folder.
+
 **Work on this repository.** The first time you chat in a folder, Nullify asks whether you trust it. In a trusted folder, Nullify can read and search files, edit files and run commands such as your tests. It asks before it changes a file or runs a command. Each question shows the change or the command, and you can allow it once, allow it for the session or the folder, refuse it, or press Tab to say what to do instead. Reading files that often hold secrets, such as `.env`, asks first.
 
 **Ask about your organisation.** Nullify knows your findings and their triage, pentests, campaigns, fixes and pull requests, and your security posture. Actions on Nullify's side, such as opening a ticket, wait for your approval.
