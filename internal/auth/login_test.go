@@ -313,3 +313,12 @@ func TestSelfHostedDiscoveryRefreshAndOrganizationScope(t *testing.T) {
 	require.Equal(t, base, list.Orgs[0].DataHost())
 	require.Equal(t, map[string]string{"gitlabGroupId": "42"}, list.Orgs[0].Query())
 }
+
+func TestSignInHelpMatchesLoginHost(t *testing.T) {
+	cloud := signInHelp("api.nullify.ai")
+	require.Contains(t, cloud, "app.nullify.ai")
+	require.Contains(t, cloud, "Choose GitHub (skip GitHubNullify)")
+	require.Contains(t, cloud, "Choose AzureEntra")
+	require.Equal(t, "Sign in with your organization's identity provider for https://cluster.example.com/api.", signInHelp("cluster.example.com/api"))
+	require.NotContains(t, signInHelp("api.acme.nullify.ai"), "GitHubNullify")
+}

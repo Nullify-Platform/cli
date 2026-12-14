@@ -78,10 +78,10 @@ func newTrustPanel(root string, repository bool) *choicePanel {
 	return &choicePanel{
 		title: "Do you trust the files in this folder?",
 		body: []string{
-			root,
+			chat.SafeLine(root),
 			"",
-			"Trusting this folder lets Nullify read files here and, after you approve each one, edit files and run " +
-				"commands, including git, which follows this repository's git settings. Trust only folders you know.",
+			"Nullify can read files here. By default, it asks before editing files or running commands.",
+			"Git commands use this repository’s settings. Only trust projects you know.",
 		},
 		options:  []string{"Yes, I trust this folder", "No, chat without local tools"},
 		selected: selected,
@@ -294,12 +294,23 @@ func (m model) trustKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	}
+	if !m.trustFits() {
+		return m, nil
+	}
 	choice := m.trust.choose(key, quiet)
 	if choice < 0 {
 		return m, nil
 	}
 	m.trust = nil
+	if m.opts.Connect != nil {
+		m.trustChoice = choice
+		return m, nil
+	}
+	return m.finishTrust(choice)
+}
 
+func (m model) finishTrust(choice int) (tea.Model, tea.Cmd) {
+	m.trust = nil
 	if choice == 0 {
 		if err := m.opts.Local.Trust(); err != nil {
 			m.offReason = "could not save your trust in this folder: " + err.Error()

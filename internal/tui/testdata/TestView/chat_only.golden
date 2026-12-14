@@ -1,5 +1,30 @@
+
+
+
+
+
+
+
+
+
+         ▚ Nullify  1.2.3
+         acme · acme.nullify.ai
+         /work/payments
+
+         Local tools are off: an API token is in use, so only chat is available.
+
+         Ask about findings or type /help for commands.
+
+
+
+
+
+
+
+
+
 ──────────────────────────────────────────────────────────────────────────────────────────
-❯ [37m[m[7;37mT[mry "which campaigns are behind schedule?"                                            
+❯ [37m[m[7;37mT[mry "what tests cover this project?"
 ──────────────────────────────────────────────────────────────────────────────────────────
   acme
-  chat only · local tools off                                                  ● connected
+  Chat only · local tools off · /help commands                                 ● connected

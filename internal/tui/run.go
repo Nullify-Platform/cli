@@ -1,5 +1,4 @@
-// Package tui is the interactive Nullify chat in the terminal: an inline screen with the transcript in the
-// terminal's own scrollback, an input box, approval panels and slash commands.
+// Package tui implements the full-screen terminal chat.
 package tui
 
 import (
@@ -78,6 +77,9 @@ type LocalTools struct {
 
 // Options configures Run.
 type Options struct {
+	// Connect opens the chat while the terminal displays the folder trust question.
+	Connect func(context.Context) (Options, error)
+	History []chat.HistoryMessage
 	Session ChatSession
 	// Reopen opens a session on another chat, for /clear and /resume.
 	Reopen func(ctx context.Context, chatID string) (ChatSession, error)
@@ -148,6 +150,9 @@ type Options struct {
 
 // Run runs the chat until the user exits. It closes the session.
 func Run(ctx context.Context, opts Options) error {
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	shared := &backgroundWork{}
 	m := newModel(ctx, opts, shared)
 
@@ -167,10 +172,14 @@ func Run(ctx context.Context, opts Options) error {
 	final, err := program.Run()
 	if fm, ok := final.(model); ok {
 		fm.shutdown()
+		if fm.openErr != nil {
+			return fm.openErr
+		}
 	}
+	cancel()
 	shared.wait(5 * time.Second)
 
-	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
+	if errors.Is(err, tea.ErrProgramKilled) && parent.Err() != nil {
 		return nil
 	}
 	if err != nil {

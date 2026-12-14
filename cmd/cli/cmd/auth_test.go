@@ -2,10 +2,15 @@ package cmd
 
 import (
 	"cmp"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -161,4 +166,66 @@ func TestLoginOptionsNoBrowser(t *testing.T) {
 			require.Equal(t, tt.want, loginOptions(loginCmd).NoBrowser)
 		})
 	}
+}
+
+func TestFirstLoginHost(t *testing.T) {
+	for _, tt := range []struct {
+		name, env, input, want, prompt string
+		wantErr                        error
+	}{
+		{name: "press Enter", input: "\n", want: "nullify.ai", prompt: "app.nullify.ai"},
+		{name: "dedicated", input: "app.acme.nullify.ai\n", want: "acme.nullify.ai", prompt: "Dedicated"},
+		{name: "retry invalid Kubernetes URL", input: "http://acme.example.com/api\nhttps://acme.example.com/api\n", want: "acme.example.com/api", prompt: "must use https"},
+		{name: "configured API", env: "https://api.acme.example.com", input: "\n", want: "api.acme.example.com/", prompt: "sign in to https://api.acme.example.com"},
+		{name: "cancel without saving", prompt: "Ctrl+C", wantErr: io.EOF},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetCommandFlags(t)
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("NULLIFY_HOST", tt.env)
+			cmd := &cobra.Command{}
+			var out strings.Builder
+			cmd.SetIn(strings.NewReader(tt.input))
+			cmd.SetOut(&out)
+			got, err := firstLoginHost(cmd)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+			require.Contains(t, out.String(), tt.prompt)
+			_, err = auth.LoadConfig()
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+func TestFirstLoginHostPreservesChat(t *testing.T) {
+	loginEnv(t)
+	cmd := &cobra.Command{}
+	cmd.SetIn(strings.NewReader(""))
+	got, err := firstLoginHost(cmd)
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
+func TestUnreadableConfigDoesNotSelectCloud(t *testing.T) {
+	resetCommandFlags(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("NULLIFY_HOST", "")
+	require.NoError(t, auth.SaveConfig(&auth.Config{Host: "acme.nullify.ai"}))
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".nullify", "config.json"), []byte("{"), 0600))
+	target, err := resolveLoginHost()
+	require.ErrorContains(t, err, "config.json")
+	require.Empty(t, target)
+}
+
+func TestExpiredSelfHostedLoginNeedsSignIn(t *testing.T) {
+	resetCommandFlags(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("NULLIFY_HOST", "https://cluster.example.com/api")
+	t.Setenv("NULLIFY_TOKEN", "")
+	require.NoError(t, auth.SaveHostCredentials("cluster.example.com/api", auth.HostCredentials{
+		AccessToken: "expired", ExpiresAt: time.Now().Add(-time.Hour).Unix(),
+	}))
+	out := captureStdout(t, func() { require.NoError(t, statusCmd.RunE(statusCmd, nil)) })
+	require.Contains(t, out, "token expired. Run 'nullify auth login --host https://cluster.example.com/api'")
+	require.NotContains(t, out, "refresh available")
 }

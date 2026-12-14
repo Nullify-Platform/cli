@@ -1,3 +1,13 @@
+
+
+
+
+
+
+
+
+
+
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ Update(api/users.go)                                                                   │
 │ api/users.go                                                                           │
@@ -17,4 +27,4 @@
 │ Tell Nullify what to do instead: ▏                                                     │
 │ Enter to send · esc to go back                                                         │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-  ? for shortcuts                                                              ● connected
+  ? shortcuts · /help commands · /exit quit                                    ● connected

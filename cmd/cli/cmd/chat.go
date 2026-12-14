@@ -19,7 +19,6 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"golang.org/x/term"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
@@ -38,7 +37,6 @@ import (
 	"github.com/nullify-platform/cli/internal/seccmd"
 	"github.com/nullify-platform/cli/internal/terminal"
 	"github.com/nullify-platform/cli/internal/tui"
-	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
 // maxPromptBytes is the largest prompt that -p reads from standard input: the largest message that Nullify accepts.
@@ -63,7 +61,7 @@ var chatCmd = &cobra.Command{
 	Long: "Open an interactive chat with Nullify in this terminal. Nullify can read, search and edit files and run " +
 		"commands in this folder, and asks before it changes anything. It also knows your organisation's findings, " +
 		"triage, pentests, campaigns, fixes and security posture.\n\n" +
-		"Running 'nullify' with no arguments in a terminal opens the same chat. Use -p to print one answer for scripts.\n\n" +
+		"After setup, running 'nullify' in a terminal opens the same chat. Use -p to print one answer for scripts.\n\n" +
 		"Each run starts a new chat. Use --continue to continue the last chat in this folder, or --resume with a chat id.",
 	Example: "  nullify chat\n" +
 		"  nullify chat \"what are my critical findings in this repo?\"\n" +
@@ -101,9 +99,6 @@ func bindChatFlags(fs *pflag.FlagSet, opts *chatOptions) {
 	fs.BoolVar(&opts.ide, "ide", false, "Connect to your editor (VS Code or Cursor with the Nullify extension) when the chat starts")
 }
 
-// runRoot opens the chat when nullify runs with no arguments in a terminal, and prints help otherwise. A CI job counts
-// as no terminal, because a CI runner can give the job a terminal that nobody reads. A chat flag without a terminal
-// is a usage error, because the chat cannot open.
 func runRoot(cmd *cobra.Command, _ []string) error {
 	if cmd.Flags().Changed("print") {
 		return runChatPrint(cmd, chatFlags)
@@ -118,6 +113,16 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 	if !interactive {
 		return cmd.Help()
 	}
+	if cmd.Flags().NFlag() == 0 && !usesMachineToken() {
+		target, err := firstLoginHost(cmd)
+		if err != nil {
+			return err
+		}
+		if target != "" {
+			return signIn(cmd, target, orgFlag)
+		}
+	}
+
 	return runChatTUI(cmd, "", chatFlags)
 }
 
@@ -231,6 +236,14 @@ func chatGone(ctx context.Context, rest *chat.REST, chatID string) bool {
 	_, err := rest.History(ctx, chatID, 1)
 	var apiErr *client.APIError
 	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusForbidden)
+}
+
+func chatWorkingDir() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(cwd)
 }
 
 // chatFolder returns the folder that recent chats are recorded for: the repository root, or cwd outside a repository.
@@ -483,37 +496,44 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	}
 	cmd.SetContext(ctx)
 
-	setup, err := prepareChat(ctx)
-	if err != nil {
-		return err
-	}
-	cwd, err := os.Getwd()
+	cwd, err := chatWorkingDir()
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
-	local := prepareLocalTools(ctx, setup.general, cwd, mode, true)
 	repo := chat.ReadRepo(cwd)
+	initial := tui.Options{Cwd: cwd, Repo: repo, Color: !noColor}
+	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() {
+		if st, err := permissions.CheckTrust(home, cwd); err == nil && !st.Trusted && st.Refused == "" {
+			initial.Local.TrustRoot = st.Root
+		}
+	}
+	initial.Connect = func(ctx context.Context) (tui.Options, error) {
+		return connectChat(ctx, prompt, opts, mode, cwd, repo, logPath)
+	}
+	return tui.Run(ctx, initial)
+}
+
+func connectChat(ctx context.Context, prompt string, opts chatOptions, mode permissions.Mode, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+	setup, err := prepareChat(ctx)
+	if err != nil {
+		return tui.Options{}, err
+	}
+	local := prepareLocalTools(ctx, setup.general, cwd, mode, true)
 	folder, recent := chatFolder(repo, cwd), recentChats()
 
 	opened, err := chooseChat(ctx, setup.rest, setup.general, recent, folder, opts)
 	if err != nil {
-		return err
+		return tui.Options{}, err
 	}
 	session, opened, err := openChosenChat(ctx, setup, opened)
 	if err != nil {
-		return chatExitError(err)
+		return tui.Options{}, chatExitError(err)
 	}
 	chatID := opened.id
 	logger.L(ctx).Info("chat connected", logger.String("chatId", chatID), logger.String("tenantId", setup.tenant.ID),
 		logger.Any("localTools", setup.general.LocalTools), logger.Any("newChats", setup.general.NewChats),
 		logger.Any("reviewMode", setup.general.ReviewMode))
 
-	if opened.note != "" && !quiet {
-		fmt.Fprintln(os.Stderr, opened.note)
-	}
-	if opened.resumed {
-		printHistory(ctx, setup.rest, chatID, !noColor)
-	}
 	wiring := wireChat(ctx, setup, local, cwd, ulid.Make().String())
 
 	tuiOpts := tui.Options{
@@ -567,35 +587,18 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		tuiOpts.Local.Engine = local.engine
 		tuiOpts.AddDir = local.engine.AddDir
 	}
-	return tui.Run(ctx, tuiOpts)
-}
-
-func printHistory(ctx context.Context, rest *chat.REST, chatID string, color bool) {
-	history, err := rest.History(ctx, chatID, 20)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, chat.Sentence(err.Error()))
-		return
+	if opened.note != "" && !quiet {
+		tuiOpts.Info = append(tuiOpts.Info, opened.note)
 	}
-	renderer := &transcript.Renderer{Theme: transcript.NewTheme(color)}
-	width := terminalWidth()
-	for _, h := range history {
-		item := transcript.Item(transcript.UserItem{Text: h.Body})
-		if h.IsNullify {
-			item = transcript.AnswerItem{Markdown: h.Body}
+	if opened.resumed {
+		tuiOpts.History, err = setup.rest.History(ctx, chatID, 20)
+		if err != nil {
+			tuiOpts.Notices = append(tuiOpts.Notices, chat.Sentence(err.Error()))
 		}
-		fmt.Println(renderer.Render(item, width))
 	}
+	return tuiOpts, nil
 }
 
-func terminalWidth() int {
-	width, _, err := term.GetSize(int(os.Stdout.Fd()))
-	if err != nil || width <= 0 {
-		return 80
-	}
-	return width
-}
-
-// printAsker refuses every approval, because print mode cannot ask.
 type printAsker struct{}
 
 func (printAsker) Ask(context.Context, localtools.Prompt) (localtools.Answer, error) {
@@ -622,7 +625,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
-	cwd, err := os.Getwd()
+	cwd, err := chatWorkingDir()
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}

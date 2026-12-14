@@ -160,6 +160,9 @@ func (r *Renderer) Render(item Item, width int) string {
 	case UserItem:
 		return r.Theme.Accent.Render("❯ ") + indentRest(ansi.Wrap(chat.SafeText(it.Text), width-2, " "), "  ")
 	case AnswerItem:
+		if message := chatErrorText(it.Markdown, time.Local); message != it.Markdown {
+			return r.notice(NoticeItem{Kind: NoticeError, Text: message}, width)
+		}
 		return r.Theme.Accent.Render("● ") + indentRest(r.markdownText(it.Markdown, width-2), "  ")
 	case ToolItem:
 		return r.tool(it, width)
@@ -244,7 +247,30 @@ func (r *Renderer) DetailLine(line DetailLine, width int) string {
 	}
 }
 
+func chatErrorText(text string, zone *time.Location) string {
+	const suffix = " You can still use the action item's controls directly."
+	message, ok := strings.CutSuffix(text, suffix)
+	if !ok {
+		return text
+	}
+	reason, when, ok := strings.Cut(message, " Try again after ")
+	if !ok {
+		if strings.HasPrefix(message, "This workspace has reached its ") && strings.HasSuffix(message, " Ask a workspace administrator to review the budget.") {
+			return message
+		}
+		return text
+	}
+	retry, err := time.Parse("2 Jan 2006, 15:04:05 UTC.", when)
+	if err != nil {
+		return text
+	}
+	return reason + " Retry after " + retry.In(zone).Format("2 Jan 2006, 15:04:05 MST") + "."
+}
+
 func (r *Renderer) notice(it NoticeItem, width int) string {
+	if it.Kind == NoticeError {
+		it.Text = chatErrorText(it.Text, time.Local)
+	}
 	text := ansi.Wrap(chat.SafeText(it.Text), width-2, " ")
 	switch it.Kind {
 	case NoticeError:

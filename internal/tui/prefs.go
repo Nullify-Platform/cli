@@ -152,9 +152,8 @@ func runTheme(m model, args string) (model, tea.Cmd) {
 // statusLine is what the status line under the input shows.
 type statusLine struct {
 	// posture is the security posture of the repository, or the reason it is unavailable.
-	posture       string
-	postureFailed bool
-	postureDone   bool
+	posture     string
+	postureDone bool
 	// custom is the first line of the custom status line command, or the reason it failed.
 	custom       string
 	customFailed bool
@@ -204,7 +203,7 @@ func (m model) refreshStatus() tea.Cmd {
 		return nil
 	}
 	return m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), postureTimeout)
+		ctx, cancel := context.WithTimeout(m.ctx, postureTimeout)
 		defer cancel()
 		text, err := posture(ctx)
 		return postureMsg{text: text, err: err}
@@ -256,10 +255,13 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 
 func (m model) postureLoaded(msg postureMsg) (tea.Model, tea.Cmd) {
 	m.status.postureDone = true
-	m.status.posture, m.status.postureFailed = chat.SafeLine(msg.text), false
+	m.status.posture = chat.SafeLine(msg.text)
 	if msg.err != nil {
 		m.log.Warn("security posture not read", logger.Err(msg.err))
-		m.status.posture, m.status.postureFailed = "posture unavailable", true
+		m.status.posture = "posture unavailable · /posture to retry"
+		if errors.Is(msg.err, context.DeadlineExceeded) {
+			m.status.posture = "posture timed out · /posture to retry"
+		}
 	}
 	return m, nil
 }
@@ -295,21 +297,25 @@ func (m model) statusView() string {
 			parts = append(parts, "⎇ "+m.opts.Repo.Branch)
 		}
 		if m.localOn {
-			parts = append(parts, modeName(m.mode()))
+			mode := modeName(m.mode())
+			context := strings.Join(parts, " · ")
+			if ansi.StringWidth(context+" · "+mode) > m.width-2 {
+				parts = []string{mode, context}
+			} else {
+				parts = append(parts, mode)
+			}
 		}
 		if m.opts.IDE != nil {
 			if selected := m.opts.IDE.Selection(); selected != "" {
 				parts = append(parts, selected)
 			}
 		}
-		line = m.theme.Muted.Render(chat.SafeLine(strings.Join(parts, " · ")))
+		line = chat.SafeLine(strings.Join(parts, " · "))
 		switch {
 		case m.opts.StatusLine == nil:
 		case !m.status.postureDone:
 			line += m.theme.Muted.Render(" · checking posture…")
-		case m.status.postureFailed:
-			line += m.theme.Muted.Render(" · ") + m.theme.Error.Render(m.status.posture)
-		default:
+		case m.status.posture != "":
 			line += m.theme.Muted.Render(" · ") + m.status.posture
 		}
 	}
