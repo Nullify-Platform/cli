@@ -159,6 +159,7 @@ type model struct {
 	waitingInfo []*infoPanel
 	cmds        []slashCommand
 	external    int
+	submission  int
 
 	prefs  preferences
 	status statusLine
@@ -530,6 +531,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.postureLoaded(msg)
 	case customStatusMsg:
 		return m.customStatusLoaded(msg)
+	case workDoneMsg:
+		return m.workDone(msg)
 	case externalDoneMsg:
 		return m.externalDone(msg)
 	case textDoneMsg:
@@ -750,6 +753,7 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
+	m.submission++
 	save := m.addHistory(trimmed)
 
 	var next model

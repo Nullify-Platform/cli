@@ -8,11 +8,13 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/lib"
+	"github.com/nullify-platform/cli/internal/output"
 )
 
 // Result is the output of a command: text to show, a proposal that needs approval, or both. Text is safe to write
 // to a terminal.
 type Result struct {
+	Work     *output.WorkPage
 	Posture  string
 	Text     string
 	Proposal *Proposal

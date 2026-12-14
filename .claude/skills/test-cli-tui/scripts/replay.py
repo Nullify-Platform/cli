@@ -71,6 +71,7 @@ class Fixture:
         self.chats = 0
         self.sent = []
         self.history = []
+        self.work_requests = []
         self.fail_posture = True
 
     async def handle(self, req):
@@ -123,12 +124,38 @@ class Fixture:
             )
         if req.path.endswith("/actions"):
             return web.json_response(dict(actions=[]))
+        if "/manager/action-items" in req.path or "/manager/campaigns" in req.path:
+            self.work_requests.append((req.method, req.path.split("/manager/")[-1]))
+            assert req.method == "GET"
         if req.path.endswith("/manager/action-items"):
-            assert (
-                req.query["state"] == "waiting"
-                and req.query["status"] == "OPEN"
-                and req.query["sort"] == "priority"
-            )
+            assert req.query["status"] == "OPEN" and req.query["sort"] == "priority"
+            if req.query.get("teamId"):
+                assert req.query["teamId"] == "Payments"
+                assert req.query["pageSize"] == "1"
+                if req.query["state"] in ("snoozed", "waiting"):
+                    assert req.query["page"] == "1"
+                    return web.json_response(dict(actionItems=[], numItems=0))
+                assert req.query["state"] == "active"
+                n = int(req.query["page"])
+                assert n in (1, 2)
+                return web.json_response(
+                    dict(
+                        actionItems=[
+                            dict(
+                                id=f"payments-{n}",
+                                severity="High",
+                                blocked=n == 2,
+                                title="Confirm ownership"
+                                if n == 2
+                                else "Check release",
+                                callerMayDecide=False,
+                                teamId="Payments",
+                            )
+                        ],
+                        numItems=2,
+                    )
+                )
+            assert req.query["state"] == "waiting"
             return web.json_response(
                 dict(
                     actionItems=[
@@ -137,15 +164,32 @@ class Fixture:
                             title="Confirm the repository owner",
                             severity="High",
                             teamId="Payments",
+                            callerMayDecide=False,
                         ),
                         dict(
                             id="A-106",
                             title="Review the dependency update",
                             severity="Medium",
                             teamId="Core",
+                            callerMayDecide=True,
                         ),
                     ],
                     numItems=2,
+                )
+            )
+        if req.path.endswith("/manager/action-items/payments-2"):
+            return web.json_response(
+                dict(
+                    actionItem=dict(
+                        id="payments-2",
+                        status="OPEN",
+                        state="active",
+                        blocked=True,
+                        teamId="Payments",
+                        callerMayDecide=False,
+                        title="Confirm ownership",
+                        detailedQuestion="Can the team confirm ownership of the payments repository before the scheduled release window?",
+                    )
                 )
             )
         if req.path.endswith("/manager/action-items/A-102"):
@@ -159,6 +203,65 @@ class Fixture:
                         title="Confirm the repository owner",
                         detailedQuestion="Which team maintains this repository?",
                     )
+                )
+            )
+        if req.path.endswith("/manager/action-items/A-106"):
+            return web.json_response(
+                dict(
+                    actionItem=dict(
+                        id="A-106",
+                        status="OPEN",
+                        state="waiting",
+                        callerMayDecide=True,
+                        teamId="Core",
+                        title="Review the dependency update",
+                        detailedQuestion="The failing build is now green. Is the dependency update ready for the next release?",
+                        findings=[
+                            dict(
+                                findingId="F-42",
+                                findingType="Dependencies",
+                                title="Update the runtime",
+                            )
+                        ],
+                        pullRequests=[
+                            dict(
+                                status="OPEN",
+                                title="Update the runtime",
+                                url="https://example.invalid/demo/pull/74",
+                            )
+                        ],
+                    )
+                )
+            )
+        if req.path.endswith("/manager/campaigns"):
+            return web.json_response(
+                dict(
+                    campaigns=[
+                        dict(
+                            id="C-7",
+                            title="Update payments dependencies",
+                            status="ACTIVE",
+                            endDate="2027-03-12",
+                        )
+                    ],
+                    numItems=1,
+                )
+            )
+        if req.path.endswith("/manager/campaigns/C-7"):
+            return web.json_response(
+                dict(
+                    campaign=dict(
+                        id="C-7",
+                        title="Update payments dependencies",
+                        status="ACTIVE",
+                        endDate="2027-03-12",
+                        summary="Upgrade the remaining runtime packages.",
+                    ),
+                    mappedFindings=[
+                        dict(status="BACKLOG", hasOpenTicket=True),
+                        dict(status="IN_PROGRESS", hasOpenAutoFixPR=True),
+                        dict(status="RESOLVED"),
+                    ],
                 )
             )
         if req.path.endswith("/admin/findings"):
@@ -291,8 +394,20 @@ async def exercise(t, fixture, project, before):
     await t.expect("posture unavailable", absent=True)
 
     await t.submit("/inbox")
-    row = await t.row("A-106")
+    await t.expect("Inbox · page 1")
+    await t.click(15, await t.row("Medium · Review"))
+    await t.expect("❯ Medium · Review")
+    assert fixture.work_requests == [("GET", "action-items")]
     await t.shot("inbox")
+    await t.key("Enter")
+    await t.expect("for the next release?")
+    await t.expect("F-42")
+    await t.expect("demo/pull/74")
+    await t.shot("action-detail")
+    await t.key("Escape")
+    await t.expect("❯ Medium · Review")
+    await t.key("Escape")
+    row = await t.row("A-106")
     await t.drag((1, row), (42, row))
     await t.expect("Ctrl+C to copy")
     await t.shot("selection")
@@ -320,6 +435,61 @@ async def exercise(t, fixture, project, before):
     await t.key("Escape")
     await t.submit("/inbox A-102")
     await t.expect("View only")
+
+    await t.resize(42, 10)
+    await t.submit("/inbox --team Payments --state active --limit 1")
+    await t.expect("❯ High · Check release")
+    await t.key("ArrowRight")
+    await t.expect("❯ Blocked · High · Confirm ownership")
+    await t.shot("team-inbox")
+    await t.key("Enter")
+    await t.expect("Inbox · 1/1")
+    await t.key("End")
+    await t.expect("release window?")
+    await t.key("Escape")
+    await t.expect("Inbox · page 2")
+    await t.key("r")
+    await t.expect("Loading", absent=True)
+    await t.key("Tab")
+    await t.expect("snoozed · 0 visible · team Payments")
+    await t.key("Enter")
+    await t.expect("No items on this page.")
+    await t.shot("empty-inbox")
+    await t.key("Tab")
+    await t.expect("waiting · 0 visible · team Payments")
+    await t.key("Tab")
+    await t.expect("❯ High · Check release")
+    await t.key("ArrowRight")
+    await t.expect("Inbox · page 2")
+    await t.key("ArrowLeft")
+    await t.expect("❯ High · Check release")
+    await t.key("Escape")
+    await t.resize(82, 18)
+    await t.submit("/campaigns")
+    await t.expect("Campaigns · page 1")
+    await t.key("Enter")
+    await t.expect("3 mapped findings")
+    await t.expect("1 finding with an open autofix PR")
+    await t.expect("1 finding with an open ticket")
+    await t.shot("campaign")
+    await t.key("Escape")
+    await t.key("Escape")
+    assert fixture.work_requests == [
+        ("GET", path)
+        for path in [
+            "action-items",
+            "action-items/A-106",
+            "action-items/A-102",
+            "action-items",
+            "action-items",
+            "action-items/payments-2",
+            *(["action-items"] * 6),
+            "campaigns",
+            "campaigns/C-7",
+        ]
+    ]
+    assert len(fixture.sent) == 1
+    await t.resize(110, 30)
 
     await t.keys.type("/")
     await t.expect("❯ /help")

@@ -20,12 +20,14 @@ const (
 	// infoList shows items to pick from.
 	infoList
 	infoModel
+	infoWork
 	// infoConfirm shows text and asks Yes or No. No is selected first.
 	infoConfirm
 )
 
 // infoPanel is a boxed panel in place of the input: text that scrolls, a list to pick from, or a question.
 type infoPanel struct {
+	work  *workBrowser
 	kind  infoKind
 	title string
 	lines []string
@@ -83,6 +85,9 @@ func (m model) showInfo(p *infoPanel) model {
 
 // closeInfo closes the open panel and opens the next panel that waits, if any.
 func (m model) closeInfo() model {
+	if m.info != nil && m.info.work != nil && m.info.work.cancel != nil {
+		m.info.work.cancel()
+	}
 	m.info = nil
 	if len(m.waitingInfo) == 0 {
 		return m
@@ -113,6 +118,9 @@ func (m model) infoWindow() (window, maxTop int) {
 
 // infoView draws the open info panel.
 func (m model) infoView() string {
+	if m.info.kind == infoWork {
+		return m.workView()
+	}
 	p := m.info
 	width := m.infoWidth()
 	inner := width - 4
@@ -165,6 +173,9 @@ func (m model) infoView() string {
 func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	p := m.info
 	key := k.String()
+	if p.kind == infoWork {
+		return m.workKey(key)
+	}
 	window, maxTop := m.infoWindow()
 	p.top = min(p.top, maxTop)
 	if p.kind == infoModel {

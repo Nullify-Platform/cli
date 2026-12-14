@@ -63,7 +63,7 @@ func (s *Service) queueView(ctx context.Context, name, line string) (Result, err
 	default:
 		view, err = CampaignPage(ctx, c, p, false)
 	}
-	return Result{Text: view.Text}, err
+	return Result{Text: view.Text, Work: view.work}, err
 }
 
 // Inbox lists visible work or reads an item.
@@ -141,7 +141,11 @@ func ListActions(ctx context.Context, c *api.Client, p Page, team, state string)
 	if p.Number*p.Limit < out.NumItems {
 		fmt.Fprintf(&b, " Next page %d.", p.Number+1)
 	}
-	return newView(out, b.String())
+	v, err := newView(out, b.String())
+	if err == nil {
+		v.work = actionPage(c, p, team, state, v.Text, out)
+	}
+	return v, err
 }
 
 // GetAction reads the question and decision permission for one action item.
@@ -154,14 +158,7 @@ func GetAction(ctx context.Context, c *api.Client, id string) (View, error) {
 	if it.ID == "" || it.ID != id {
 		return View{}, fmt.Errorf("%w: unexpected action item ID", ErrUnreadableResponse)
 	}
-	label := "Decision permission unknown"
-	if it.CallerMayDecide != nil {
-		label = "View only"
-		if *it.CallerMayDecide {
-			label = "You may decide"
-		}
-	}
-	text := fmt.Sprintf("%s · %s · %s · %s\n%s\n%s", output.Cell(it.ID, 64), output.Cell(string(it.Status), 20), output.Cell(it.State, 20), label, output.Cell(it.Title, 160), output.Cell(it.DetailedQuestion, 0))
+	text := actionDetail(it)
 	return newView(out, text)
 }
 
@@ -222,7 +219,11 @@ func CampaignPage(ctx context.Context, c *api.Client, p Page, all bool) (View, e
 	}
 	result.NumItems = len(result.Campaigns)
 	if result.NumItems == 0 {
-		return newView(result, "No campaigns.")
+		v, err := newView(result, "No campaigns.")
+		if err == nil && !all {
+			v.work = campaignPage(c, p, v.Text, nil, false)
+		}
+		return v, err
 	}
 	var b strings.Builder
 	fmt.Fprintln(&b, plural(result.NumItems, "campaign")+":")
@@ -233,5 +234,9 @@ func CampaignPage(ctx context.Context, c *api.Client, p Page, all bool) (View, e
 		fmt.Fprintf(&b, "More campaigns: /campaigns --page %d --limit %d or nullify campaigns list --all.\n", result.NextPage, p.Limit)
 	}
 	b.WriteString("nullify campaigns get <id> shows one campaign.")
-	return newView(result, b.String())
+	v, err := newView(result, b.String())
+	if err == nil && !all {
+		v.work = campaignPage(c, p, v.Text, result.Campaigns, result.HasMore)
+	}
+	return v, err
 }

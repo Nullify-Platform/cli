@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/output"
 )
 
 // ExternalCommand is a slash command that another package provides.
@@ -16,6 +18,7 @@ type ExternalCommand struct {
 
 // CommandResult is the output of an ExternalCommand: text to print, a proposal that needs approval, or both.
 type CommandResult struct {
+	Work     *output.WorkPage
 	Posture  string
 	Text     string
 	Proposal *Proposal
