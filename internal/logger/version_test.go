@@ -12,6 +12,14 @@ func TestResolveVersion(t *testing.T) {
 		}
 	}
 	noBuildInfo := func() (*debug.BuildInfo, bool) { return nil, false }
+	embedded := func(version string) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Path: "example.com/other", Version: "v9.0.0"},
+				Deps: []*debug.Module{{Path: "github.com/nullify-platform/cli", Version: version}},
+			}, true
+		}
+	}
 
 	tests := []struct {
 		name      string
@@ -25,6 +33,8 @@ func TestResolveVersion(t *testing.T) {
 		{name: "local build without a module version", buildInfo: buildInfo("(devel)"), want: "dev"},
 		{name: "empty module version", buildInfo: buildInfo(""), want: "dev"},
 		{name: "no build info", buildInfo: noBuildInfo, want: "dev"},
+		{name: "an embedding binary reports this module's version", buildInfo: embedded("v1.3.1-0.20261119000000-abcdef123456"), want: "1.3.1-0.20261119000000-abcdef123456"},
+		{name: "an embedding binary with a local copy of this module", buildInfo: embedded("(devel)"), want: "dev"},
 	}
 
 	for _, tt := range tests {
