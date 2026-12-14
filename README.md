@@ -270,9 +270,21 @@ Run `/model` to list the models advertised by your server. Click a row, scroll o
 
 ### Check your work queue
 
-Use `/inbox` or `nullify actions list` to see open items waiting for attention, ordered by priority. Results cover teams you can see and can include items assigned to other people. Use `--team <id>` to narrow the scope or `--state snoozed` to check deferred work. Read the question and your decision permission with `/inbox <id>` or `nullify actions get <id>`.
+Use `/inbox` for open action items ordered by priority across the teams you can see. Items can belong to other people. Start with `/inbox --team <id> --state active` to focus on one team. Tab cycles through waiting, active and snoozed, keeping your team and page size. Each state starts on page one.
 
-Use `/activity` for recent organization events and `/campaigns <id>` for one remediation campaign. `nullify campaigns list --page 2 --limit 10` reads the next ten campaigns. JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every page.
+Use `/campaigns` for remediation campaigns. Open a campaign to see the progress of its mapped findings and counts of findings with open autofix PRs or tickets, when reported.
+
+| In either list | Action |
+| --- | --- |
+| Click, scroll or press ↑ or ↓ | Highlight a row |
+| ← or → | Load the previous or next page |
+| Enter | Read the highlighted item |
+| r | Refresh the page and keep the same item if it is still there |
+| Esc | Cancel a pending read, return from details or close the list |
+
+The lists are read-only. An action item shows the question, your decision permission and any linked findings and pull requests returned by the server. A blocked item can still be visible to you. Press F2 for terminal selection. Closing a list leaves the page in the transcript for copying or `/find`.
+
+Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` for recent organization events. Outside chat, use `nullify actions list`, `nullify actions get <id>` or `nullify campaigns list --page 2 --limit 10`. Campaign JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every campaign page.
 
 For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
 

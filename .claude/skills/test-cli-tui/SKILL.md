@@ -22,9 +22,11 @@ The replay pages through twelve synthetic file matches and inserts a path halfwa
 
 For `/model`, the replay cancels a click and confirms another choice with Enter. It verifies the next message’s model ID. For `/resume`, it clicks and scrolls at 42×10, filters across two pages and checks the exact chat history request after Enter. Esc and typing must leave the history request count unchanged.
 
+For `/inbox` and `/campaigns`, the replay checks each Manager read and verifies that no new prompt was sent. It opens the second action item with the mouse and Enter, verifies the end of a long question and its linked finding and PR, then returns to the same row. It also checks a filtered team across pages, empty states and refresh at 42×10. The campaign fixture includes three mapped findings. Esc closes a list and puts the page in the transcript for selection.
+
 The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
 
-Read the printed `bin/tui/run-*/` path. A successful candidate produces twelve PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+Read the printed `bin/tui/run-*/` path. A successful candidate produces sixteen PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
 
 ## Add a scenario
 

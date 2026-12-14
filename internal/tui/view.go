@@ -372,7 +372,18 @@ func (m model) footerView() string {
 		left = "Terminal selection · F2 to restore mouse controls"
 	} else if m.canPointList() {
 		left = "Click or ↑↓ to highlight"
-		if m.overlay == overlayPicker && m.picker.query != "" {
+		if m.info != nil && m.info.kind == infoWork {
+			left = "↑↓ select · r refresh"
+			if next := m.info.work.page.NextState; next != "" {
+				left = "Tab " + next + " · r refresh"
+				if m.width >= 64 {
+					left = "↑↓ select · " + left
+				}
+			}
+			if m.info.work.detail != "" {
+				left = "Read only · F2 to select"
+			}
+		} else if m.overlay == overlayPicker && m.picker.query != "" {
 			left = "Ctrl+U clear filter"
 		}
 	} else if m.pointer.copyFailed && m.hasSelection() {

@@ -30,7 +30,7 @@ func (m model) canPointList() bool {
 		return false
 	}
 	if m.info != nil {
-		return m.info.kind == infoModel
+		return m.info.kind == infoModel || m.info.kind == infoWork
 	}
 	return m.overlay == overlayPicker && m.picker != nil
 }
@@ -39,7 +39,25 @@ func (m model) pointList(msg tea.MouseMsg) {
 	var rows listWindow
 	var selected *int
 	var count int
-	if p := m.info; p != nil {
+	if p := m.info; p != nil && p.kind == infoWork {
+		if p.work.cancel != nil {
+			return
+		}
+		if p.work.detail != "" {
+			if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+				switch wheel.Button {
+				case tea.MouseWheelUp:
+					m.scrollWork("up")
+				case tea.MouseWheelDown:
+					m.scrollWork("down")
+				}
+			}
+			return
+		}
+		rows = m.workRows()
+		selected, count = &p.selected, len(p.work.page.Items)
+		p.first = rows.first
+	} else if p != nil {
 		selected, count = &p.selected, len(p.items)
 		rows = m.modelRows()
 		p.first = rows.first

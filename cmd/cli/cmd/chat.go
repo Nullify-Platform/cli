@@ -983,7 +983,7 @@ func externalCommand(c seccmd.Command) tui.ExternalCommand {
 	return tui.ExternalCommand{Name: c.Name, Usage: c.Usage, Description: c.Description, Aliases: c.Aliases,
 		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
 			r, err := run(ctx, args)
-			out := tui.CommandResult{Text: r.Text, Posture: r.Posture}
+			out := tui.CommandResult{Text: r.Text, Posture: r.Posture, Work: r.Work}
 			if p := r.Proposal; p != nil {
 				out.Proposal = &tui.Proposal{Title: p.Title, Summary: p.Summary, Diff: p.Diff, Apply: p.Apply}
 			}

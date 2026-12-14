@@ -19,6 +19,7 @@ const maxListRows = 10
 
 // View is the result of a read-only view: the server response for JSON output and the text for a person.
 type View struct {
+	work *output.WorkPage
 	Data json.RawMessage
 	Text string
 }
@@ -252,8 +253,16 @@ func GetCampaign(ctx context.Context, c *api.Client, id string) (View, error) {
 		return View{}, fmt.Errorf("%w: campaign %s has no campaign field", ErrUnreadableResponse, output.Cell(id, 40))
 	}
 	cp := *out.Campaign
+	if id == "" || deref(cp.ID) != id {
+		return View{}, fmt.Errorf("%w: unexpected campaign ID", ErrUnreadableResponse)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n%s  %s  %s\n", output.Cell(deref(cp.Title), 160), output.Cell(deref(cp.ID), 26), output.Cell(deref(cp.Status), 20), campaignDates(cp))
+	if len(out.MappedFindings) > 0 {
+		b.WriteString("\n")
+		fmt.Fprintln(&b, campaignProgress(out.MappedFindings))
+		b.WriteString("\n")
+	}
 	for _, text := range []*string{cp.Summary, cp.Description} {
 		if deref(text) != "" {
 			fmt.Fprintf(&b, "%s\n", output.Cell(*text, 600))

@@ -165,6 +165,9 @@ func runFeedback(m model, _ string) (model, tea.Cmd) {
 }
 
 func (m *model) resetTranscript() {
+	if m.info != nil && m.info.kind == infoWork {
+		*m = m.closeInfo()
+	}
 	m.generation++
 	m.scrollback = transcriptBuffer{}
 	m.historyRequest++

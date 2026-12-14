@@ -40,9 +40,10 @@ func commandClash(c slashCommand, name string) error {
 
 type (
 	externalDoneMsg struct {
-		name   string
-		result CommandResult
-		err    error
+		generation, submission int
+		name                   string
+		result                 CommandResult
+		err                    error
 	}
 	textDoneMsg struct {
 		label string
@@ -77,17 +78,27 @@ func externalCommand(c ExternalCommand) slashCommand {
 	return slashCommand{name: c.Name, aliases: c.Aliases, usage: c.Usage, description: c.Description, run: func(m model, args string) (model, tea.Cmd) {
 		m.external++
 		run, name := c.Run, c.Name
+		generation, submission := m.generation, m.submission
 		return m, m.rt.track(func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), externalTimeout)
 			defer cancel()
 			result, err := run(ctx, args)
-			return externalDoneMsg{name: name, result: result, err: err}
+			return externalDoneMsg{name: name, result: result, err: err, generation: generation, submission: submission}
 		})
 	}}
 }
 
 func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
 	m.external = max(m.external-1, 0)
+	if page := msg.result.Work; page != nil && msg.err == nil && msg.result.Proposal == nil {
+		if msg.generation != m.generation {
+			return m, nil
+		}
+		idle := m.canPoint() && m.input.Value() == "" && !m.hasSelection() && !m.pointer.dragging && !m.pointer.input
+		if idle && m.submission == msg.submission && !m.reopening && !m.startingChat {
+			return m.openInfo(&infoPanel{kind: infoWork, work: &workBrowser{page: page}}), nil
+		}
+	}
 	if msg.err != nil {
 		return m, m.notice(transcript.NoticeError, "/"+msg.name+": "+chat.Sentence(chat.SafeLine(msg.err.Error())))
 	}
