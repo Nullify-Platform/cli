@@ -45,7 +45,14 @@ func (m model) moveChoice(key string) model {
 }
 
 func (m model) mouse(msg tea.MouseMsg) model {
-	if !m.canPoint() || m.nativeSelection {
+	if m.nativeSelection {
+		return m
+	}
+	if m.canPointList() {
+		m.pointList(msg)
+		return m
+	}
+	if !m.canPoint() {
 		return m
 	}
 	event := msg.Mouse()

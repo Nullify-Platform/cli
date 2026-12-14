@@ -404,12 +404,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		m.pointer = pointerState{}
 		m.hint = ""
-		if m.overlay == overlayPicker || m.overlay == overlayHelp {
-			return m, nil
-		}
 		m.lastKey = m.now()
 		switch {
 		case m.trust != nil || m.localPanel != nil || m.serverPanel != nil || m.info != nil:
+			return m, nil
+		case m.overlay == overlayHelp:
+			return m, nil
+		case m.overlay == overlayPicker:
+			m.picker.filter(m.picker.query + chat.SafeLine(msg.Content))
 			return m, nil
 		case m.search != nil:
 			m.search.query += chat.SafeLine(msg.Content)

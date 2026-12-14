@@ -35,7 +35,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.input.ClearSelection()
 		return m, nil
 	}
-	if key == "f2" && m.canPoint() {
+	if key == "f2" && (m.canPoint() || m.canPointList()) {
 		m.nativeSelection = !m.nativeSelection
 		m.input.ClearSelection()
 		m.pointer = pointerState{}
@@ -57,6 +57,10 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case m.search != nil:
 		return m.searchKey(k)
 	case m.overlay == overlayPicker:
+		if k.Text != "" {
+			m.picker.filter(m.picker.query + k.Text)
+			return m, nil
+		}
 		return m.pickerKey(key)
 	case m.overlay == overlayHelp:
 		return m.helpKey(key)

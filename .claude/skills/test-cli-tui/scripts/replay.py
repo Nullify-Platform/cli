@@ -70,6 +70,7 @@ class Fixture:
     def __init__(self):
         self.chats = 0
         self.sent = []
+        self.history = []
         self.fail_posture = True
 
     async def handle(self, req):
@@ -114,6 +115,14 @@ class Fixture:
                 )
             self.chats += 1
             return web.json_response(dict(chatId=f"demo{self.chats}"))
+        if req.path.endswith("/history"):
+            chat = req.path.split("/")[-2]
+            self.history.append(chat)
+            return web.json_response(
+                dict(messages=[dict(body=f"Saved message from {chat}", isNullify=True)])
+            )
+        if req.path.endswith("/actions"):
+            return web.json_response(dict(actions=[]))
         if req.path.endswith("/manager/action-items"):
             assert (
                 req.query["state"] == "waiting"
@@ -257,8 +266,13 @@ async def exercise(t, fixture, project, before):
         assert not (project / "NULLIFY.md").exists()
         await t.submit("/model")
         await t.expect("Choose a model")
-        await asyncio.sleep(0.45)
-        await t.key("ArrowDown")
+        await t.click(11, await t.row("Haiku 5.5"))
+        await t.expect("❯ Haiku 5.5")
+        await t.key("Escape")
+        await t.expect("Auto (Sonnet 5.5)")
+        await t.submit("/model")
+        await t.click(11, await t.row("Sonnet 5.5 ·"))
+        await t.expect("❯ Sonnet 5.5")
         await t.key("ArrowDown")
         await t.expect("❯ Haiku 5.5")
         await t.shot("model")
@@ -393,14 +407,43 @@ async def exercise(t, fixture, project, before):
     await t.shot("resume")
     await t.key("PageDown")
     await t.expect("Demo chat 21")
+    await t.resize(42, 10)
+    await t.click(11, await t.row("Demo chat 23"))
+    await t.expect("❯ Demo chat 23")
+    await t.shot("resume-click")
+    await t.mouse.wheel(0, -60)
+    await t.expect("❯ Demo chat 22")
+    await t.keys.type("03")
+    await t.expect("No matching chats on this page")
+    await t.key("Enter")
+    await t.expect("No matching chats on this page")
+    await t.key("ArrowLeft")
+    await t.expect("❯ Demo chat 03")
+    await t.shot("resume-filter")
+    await t.key("Control+u")
+    await t.expect("❯ Demo chat 01")
+    await t.paste("chat12")
+    await t.expect("❯ Demo chat 12")
     await t.key("Escape")
+    await t.expect("Saved chats", absent=True)
+    assert not fixture.history
+
+    await t.resize(82, 22)
+    await t.submit("/resume")
+    await t.click(11, await t.row("Demo chat 03"))
+    await t.expect("❯ Demo chat 03")
+    await t.key("Enter")
+    await t.expect("Saved message from chat3")
+    assert fixture.history == ["chat3"]
+    assert len(fixture.sent) == 1
+    await t.shot("resumed")
 
     old = fixture.chats
     await t.submit("/c")
     assert fixture.chats == old
     await t.key("Control+c")
     await t.submit("/clear")
-    await t.expect("Two waiting items", absent=True)
+    await t.expect("Saved message from chat3", absent=True)
     await t.submit("/export check.md")
     await t.expect("Nothing to export")
     assert not (project / "check.md").exists()

@@ -29,7 +29,7 @@ func (m model) View() tea.View {
 
 	v := tea.NewView(m.screen())
 	v.AltScreen = true
-	if m.canPoint() && !m.nativeSelection {
+	if (m.canPoint() || m.canPointList()) && !m.nativeSelection {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
 	v.WindowTitle = "Nullify"
@@ -368,8 +368,13 @@ func (m model) footerView() string {
 	if m.scrollback.offset > 0 {
 		left = m.theme.Accent.Render(m.scrollHint())
 	}
-	if m.nativeSelection && m.canPoint() {
+	if m.nativeSelection && (m.canPoint() || m.canPointList()) {
 		left = "Terminal selection · F2 to restore mouse controls"
+	} else if m.canPointList() {
+		left = "Click or ↑↓ to highlight"
+		if m.overlay == overlayPicker && m.picker.query != "" {
+			left = "Ctrl+U clear filter"
+		}
 	} else if m.pointer.copyFailed && m.hasSelection() {
 		left = m.theme.Accent.Render("Clipboard unavailable · F2 for native selection")
 	} else if m.hasSelection() {
@@ -662,15 +667,25 @@ func (m model) helpLines() []string {
 }
 
 func (m model) pickerView() string {
-	width := min(max(m.width, 40), 110)
-	body := []string{m.theme.Bold.Render("Continue an earlier chat"), ""}
 	p := m.picker
+	rows := m.sessionRows()
+	width := rows.width
+	title := fmt.Sprintf("Saved chats · page %d", max(1, len(p.tokens)))
+	if len(p.sessions) > 0 {
+		title += fmt.Sprintf(" · %d/%d", p.selected+1, len(p.sessions))
+	}
+	filter := m.theme.Muted.Render("Type to filter this page by title or ID")
+	if width < 44 {
+		filter = m.theme.Muted.Render("Type to filter this page")
+	}
+	if p.query != "" {
+		filter = m.theme.Accent.Render("Filter  ") + transcript.TailCells(p.query, width-13) + m.theme.Accent.Render("▏")
+	}
+	body := []string{m.theme.Bold.Render(title), filter}
 	if len(p.sessions) == 0 {
 		body = append(body, "No matching chats on this page.")
 	}
-	count := max(1, m.height-7)
-	start := max(0, p.selected-count+1)
-	for i := start; i < min(len(p.sessions), start+count); i++ {
+	for i := rows.first; i < rows.last; i++ {
 		s := p.sessions[i]
 		title := chat.SafeLine(s.Title)
 		if title == "" {
@@ -690,19 +705,29 @@ func (m model) pickerView() string {
 			metadata = "  " + m.theme.Muted.Render(when)
 		}
 		line := transcript.FitCells(title, room) + metadata
-		if i == m.picker.selected {
-			line = m.theme.Accent.Render("❯ ") + line
+		if i == p.selected {
+			line = m.theme.Accent.Render("❯ " + line)
 		} else {
 			line = "  " + line
 		}
 		body = append(body, line)
 	}
-	help := "Enter to open · esc to close"
-	if len(p.tokens) > 1 {
-		help = "← newer · " + help
+	detail := ""
+	if len(p.sessions) > 0 {
+		detail = "ID  " + transcript.TailCells(chat.SafeLine(p.sessions[p.selected].ID), width-8)
+	}
+	help := "Enter open · Esc close"
+	if width < 65 {
+		help = "Enter open · Esc"
+	}
+	if len(p.sessions) == 0 {
+		help = "Esc close"
 	}
 	if p.nextToken != "" {
 		help = "→ older · " + help
+	}
+	if len(p.tokens) > 1 {
+		help = "← newer · " + help
 	}
 	if p.notice != "" {
 		help = p.notice
@@ -710,7 +735,7 @@ func (m model) pickerView() string {
 	if m.loadingSessions {
 		help = "Loading chats…"
 	}
-	body = append(body, "", m.theme.Muted.Render(help))
+	body = append(body, m.theme.Muted.Render(detail), m.theme.Muted.Render(help))
 	return box(body, width, m.theme)
 }
 
