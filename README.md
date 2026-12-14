@@ -1,6 +1,6 @@
 # Choosing a model and returning to a chat
 
-These captures show the first implementation before the final help and ID adjustments. Playwright drove the real CLI in a macOS pseudo-terminal with xterm.js. The local HTTPS and WebSocket fixture supplied synthetic models, saved chats and action items. No provider or organization was contacted. The [replay](https://github.com/Nullify-Platform/cli/blob/cfc31bb2c7c121953370659648ec7327529275e6/.claude/skills/test-cli-tui/SKILL.md) checks requests as well as the visible selection.
+The candidate [cfc31bb](https://github.com/Nullify-Platform/cli/commit/cfc31bb2c7c121953370659648ec7327529275e6) and merge [9971d3f](https://github.com/Nullify-Platform/cli/commit/9971d3f667e6443147b373e80bbb5599105a64fc) have identical Git trees. Playwright drove the real CLI in a macOS pseudo-terminal with xterm.js. The local HTTPS and WebSocket fixture supplied synthetic models, saved chats and action items. No provider or organization was contacted. The [replay](https://github.com/Nullify-Platform/cli/blob/cfc31bb2c7c121953370659648ec7327529275e6/.claude/skills/test-cli-tui/SKILL.md) checks requests as well as the visible selection.
 
 ## Compare with 459357f
 
@@ -16,11 +16,11 @@ The first three interactions use 82×18. The last two use 42×10. Each pair uses
 
 ## Lookalike rows
 
-In a synthetic catalog with long names, press End and click the middle of the last three rows. The first build of this change hid all three model IDs. The follow-up code retains the end of each ID. A capture of that change is pending. A separate check used 20 identical chat titles. Clicking the middle row highlighted chat19. Enter fetched exactly that history.
+In a synthetic catalog with long names, press End and click the middle of the last three rows. The first build of this change hid all three model IDs. The final build keeps them visible. A separate check used 20 identical chat titles. Clicking the middle row highlighted chat19. Enter fetched exactly that history.
 
-| First build | Duplicate chat titles |
-| --- | --- |
-| ![Three clipped models](iteration.png) | ![ID disambiguates the highlighted row](twins-click.png) |
+| First build | Final build | Duplicate chat titles |
+| --- | --- | --- |
+| ![Three clipped models](iteration.png) | ![IDs distinguish models](catalog.png) | ![ID disambiguates the highlighted row](twins-click.png) |
 
 ## Next experiments
 
