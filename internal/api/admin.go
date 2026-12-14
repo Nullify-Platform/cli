@@ -4841,6 +4841,62 @@ func (c *Client) DeleteAdminIntegrationsConnectionsConnectionId(ctx context.Cont
 	return &out, nil
 }
 
+// CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput is the input for CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch — Search Observability.
+type CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput struct {
+	ConnectionID string `path:"connectionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	End string `json:"end"`
+	Query string `json:"query"`
+	Signal string `json:"signal"`
+	Start string `json:"start"`
+	models.RequestScope
+}
+
+// CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch - Search Observability
+// POST /admin/integrations/connections/{connectionId}/observability/search
+func (c *Client) CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx context.Context, in CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput) (*models.EndpointsAdminSearchObservabilityOutput, error) {
+	path := "/admin/integrations/connections/{connectionId}/observability/search"
+	path = strings.Replace(path, "{connectionId}", url.PathEscape(in.ConnectionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		End string `json:"end"`
+		Query string `json:"query"`
+		Signal string `json:"signal"`
+		Start string `json:"start"`
+	}{
+		End: in.End,
+		Query: in.Query,
+		Signal: in.Signal,
+		Start: in.Start,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminSearchObservabilityOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // UpdateAdminIntegrationsConnectionsConnectionIdRotateInput is the input for UpdateAdminIntegrationsConnectionsConnectionIdRotate — Rotate Integration Connection.
 type UpdateAdminIntegrationsConnectionsConnectionIdRotateInput struct {
 	ConnectionID string `path:"connectionId" json:"-"`
@@ -5839,6 +5895,63 @@ func (c *Client) UpdateAdminIntegrationsNotifications(ctx context.Context, in Up
 		return nil, err
 	}
 	var out models.EndpointsPutAdminNotificationConfigOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminIntegrationsObservabilityEvidenceInput is the input for CreateAdminIntegrationsObservabilityEvidence — Search Telemetry Evidence.
+type CreateAdminIntegrationsObservabilityEvidenceInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	End *string `json:"end,omitempty"`
+	ID string `json:"id"`
+	Indicator *string `json:"indicator,omitempty"`
+	Kind string `json:"kind"`
+	Start *string `json:"start,omitempty"`
+	models.RequestScope
+}
+
+// CreateAdminIntegrationsObservabilityEvidence - Search Telemetry Evidence
+// POST /admin/integrations/observability/evidence
+func (c *Client) CreateAdminIntegrationsObservabilityEvidence(ctx context.Context, in CreateAdminIntegrationsObservabilityEvidenceInput) (*models.EndpointsSearchTelemetryEvidenceOutput, error) {
+	path := "/admin/integrations/observability/evidence"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		End *string `json:"end,omitempty"`
+		ID string `json:"id"`
+		Indicator *string `json:"indicator,omitempty"`
+		Kind string `json:"kind"`
+		Start *string `json:"start,omitempty"`
+	}{
+		End: in.End,
+		ID: in.ID,
+		Indicator: in.Indicator,
+		Kind: in.Kind,
+		Start: in.Start,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSearchTelemetryEvidenceOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -7607,6 +7720,7 @@ type UpdateAdminPrGateSettingsInput struct {
 	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 	Enabled bool `json:"enabled"`
 	ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
+	ExpectedMergeUnreviewedDependencyFixPullRequests *bool `json:"expectedMergeUnreviewedDependencyFixPullRequests,omitempty"`
 	ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 	ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
 	ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
@@ -7614,6 +7728,7 @@ type UpdateAdminPrGateSettingsInput struct {
 	FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+	MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 	MinPriority models.ModelsPriorityEnum `json:"minPriority"`
 	MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 	MinSeverityConfidence *models.EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -7653,6 +7768,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 		Enabled bool `json:"enabled"`
 		ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
+		ExpectedMergeUnreviewedDependencyFixPullRequests *bool `json:"expectedMergeUnreviewedDependencyFixPullRequests,omitempty"`
 		ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 		ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
 		ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
@@ -7660,6 +7776,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 		HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 		MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+		MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 		MinPriority models.ModelsPriorityEnum `json:"minPriority"`
 		MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 		MinSeverityConfidence *models.EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -7677,6 +7794,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		DependencyExclusions: in.DependencyExclusions,
 		Enabled: in.Enabled,
 		ExpectedMergeApprovedFixPullRequests: in.ExpectedMergeApprovedFixPullRequests,
+		ExpectedMergeUnreviewedDependencyFixPullRequests: in.ExpectedMergeUnreviewedDependencyFixPullRequests,
 		ExpectedPrScansEnabled: in.ExpectedPrScansEnabled,
 		ExpectedPushScansEnabled: in.ExpectedPushScansEnabled,
 		ExpectedRescanWhileChangesRequested: in.ExpectedRescanWhileChangesRequested,
@@ -7684,6 +7802,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		FindingsPolicy: in.FindingsPolicy,
 		HoldUnprovenReachability: in.HoldUnprovenReachability,
 		MergeApprovedFixPullRequests: in.MergeApprovedFixPullRequests,
+		MergeUnreviewedDependencyFixPullRequests: in.MergeUnreviewedDependencyFixPullRequests,
 		MinPriority: in.MinPriority,
 		MinSeverity: in.MinSeverity,
 		MinSeverityConfidence: in.MinSeverityConfidence,

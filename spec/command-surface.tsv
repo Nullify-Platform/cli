@@ -39,6 +39,7 @@ nullify api admin create-discover		POST /admin/integrations/github-packages/disc
 nullify api admin create-download		POST /admin/findings/download	data,data-file,github-installation-id	active
 nullify api admin create-events		POST /admin/events	data,data-file,github-installation-id	active
 nullify api admin create-events-by-id	<teamID>	POST /admin/teams/{teamID}/events	data,data-file,github-installation-id	active
+nullify api admin create-evidence		POST /admin/integrations/observability/evidence	data,data-file,github-installation-id	active
 nullify api admin create-findings		POST /admin/findings	data,data-file,github-installation-id	active
 nullify api admin create-frameworks		POST /admin/metrics/findings/frameworks	github-installation-id	active
 nullify api admin create-getFileOwners		POST /admin/getFileOwners	data,data-file,github-installation-id	active
@@ -94,6 +95,7 @@ nullify api admin create-retry-by-id	<handle>	POST /admin/integrations/azure/con
 nullify api admin create-rotate		POST /admin/service_accounts/tokens/rotate	data,data-file,github-installation-id	active
 nullify api admin create-saved-filters		POST /admin/ticketing/saved-filters	data,data-file,github-installation-id	active
 nullify api admin create-savedViews		POST /admin/ui/savedViews	data,data-file,github-installation-id	active
+nullify api admin create-search-by-id	<connectionId>	POST /admin/integrations/connections/{connectionId}/observability/search	data,data-file,github-installation-id	active
 nullify api admin create-service_accounts		POST /admin/service_accounts	data,data-file,github-installation-id	active
 nullify api admin create-settings		POST /admin/integrations/cloud/k8s/settings	data,data-file,github-installation-id	active
 nullify api admin create-settings-by-id	<findingType>	POST /admin/ticketing/settings/{findingType}	data,data-file,github-installation-id	active
@@ -431,7 +433,7 @@ nullify api context get-repositories-projects-2	<repositoryId> <projectId>	GET /
 nullify api context get-repositories-projects-execution-recipe	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/execution-recipe	allow-edits,capabilities,commit-sha,docker,github-installation-id,input-hash,recipe-capabilities	active
 nullify api context get-repositories-projects-execution-recipe-versions	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/execution-recipe/versions	github-installation-id,limit,offset	active
 nullify api context get-repositories-projects-schema	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/schema	api-name,github-installation-id,origin	active
-nullify api context get-sboms-repository-latest	<repositoryId>	GET /context/sboms/repository/{repositoryId}/latest	github-installation-id	active
+nullify api context get-sboms-repository-latest	<repositoryId>	GET /context/sboms/repository/{repositoryId}/latest	github-installation-id,prefer-url	active
 nullify api context get-scans	<scanId>	GET /context/repo-scope/scans/{scanId}	execution-arn,github-installation-id	active
 nullify api context get-schema	<webServiceId>	GET /context/web-services/{webServiceId}/schema	github-installation-id	active
 nullify api context get-security	<id>	GET /context/asset-inventory/security/{id}	github-installation-id	active
@@ -737,6 +739,7 @@ nullify api manager create-map-user-by-id	<actionItemId>	POST /manager/action-it
 nullify api manager create-proposals-decision		POST /manager/proposals/decision	data,data-file,github-installation-id	active
 nullify api manager create-reopen-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/reopen	data,data-file,github-installation-id	active
 nullify api manager create-resubmit-by-id	<requestId>	POST /manager/threat-reports/{requestId}/resubmit	github-installation-id	active
+nullify api manager create-sessions		POST /manager/chat/sessions	github-installation-id	active
 nullify api manager create-snooze-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/snooze	data,data-file,github-installation-id	active
 nullify api manager create-strategy-proposal-decision		POST /manager/strategy/proposal/decision	data,data-file,github-installation-id	active
 nullify api manager create-strategy-trigger		POST /manager/strategy/trigger	github-installation-id	active
@@ -757,6 +760,7 @@ nullify api manager get-campaigns	<campaignId>	GET /manager/campaigns/{campaignI
 nullify api manager get-campaigns-events	<campaignId>	GET /manager/campaigns/{campaignId}/events	action-types,github-installation-id,page,page-size,statuses	active
 nullify api manager get-campaigns-runs	<campaignId>	GET /manager/campaigns/{campaignId}/runs	cursor,github-installation-id,limit,offset	active
 nullify api manager get-campaigns-runs-2	<campaignId> <runId>	GET /manager/campaigns/{campaignId}/runs/{runId}	github-installation-id	active
+nullify api manager get-completed-work	<campaignId>	GET /manager/campaigns/{campaignId}/completed-work	github-installation-id	active
 nullify api manager get-findings	<campaignId>	GET /manager/campaigns/{campaignId}/findings	github-installation-id	active
 nullify api manager get-findings-events	<findingId>	GET /manager/findings/{findingId}/events	action-types,cursor,github-installation-id,limit,statuses	active
 nullify api manager get-history	<chatID>	GET /manager/chat/sessions/{chatID}/history	github-installation-id,include-replay,page,page-size	active
@@ -837,6 +841,7 @@ nullify api orchestrator list-requirements		GET /orchestrator/onboarding/require
 nullify api orchestrator list-status		GET /orchestrator/onboarding/status	github-installation-id	active
 nullify api pkgfirewall				active
 nullify api pkgfirewall create-bulk-approve		POST /pkgfirewall/devices/bulk-approve	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-checks		POST /pkgfirewall/devices/checks	data,data-file,github-installation-id	active
 nullify api pkgfirewall create-ci-tokens		POST /pkgfirewall/ci-tokens	data,data-file,github-installation-id	active
 nullify api pkgfirewall create-ci-tokens-rotate-by-id	<deviceId>	POST /pkgfirewall/ci-tokens/{deviceId}/rotate	github-installation-id	active
 nullify api pkgfirewall create-deny-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/deny	data,data-file,github-installation-id	active
@@ -871,6 +876,8 @@ nullify api pkgfirewall list-exception-requests-explain		GET /pkgfirewall/except
 nullify api pkgfirewall list-exceptions		GET /pkgfirewall/exceptions	cursor,github-installation-id,limit,state	active
 nullify api pkgfirewall list-explain		GET /pkgfirewall/explain	ecosystem,github-installation-id,name	active
 nullify api pkgfirewall list-exposure		GET /pkgfirewall/downloads/exposure	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-history		GET /pkgfirewall/coverage/history	cursor,device-id,github-installation-id,limit,report-id	active
+nullify api pkgfirewall list-integrations		GET /pkgfirewall/coverage/integrations	cursor,github-installation-id,limit	active
 nullify api pkgfirewall list-policy		GET /pkgfirewall/policy	github-installation-id	active
 nullify api pkgfirewall list-pool-tokens		GET /pkgfirewall/pool-tokens	github-installation-id	active
 nullify api pkgfirewall update-exceptions	<exceptionId>	PUT /pkgfirewall/exceptions/{exceptionId}	data,data-file,github-installation-id	active

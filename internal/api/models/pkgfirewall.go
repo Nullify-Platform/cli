@@ -108,6 +108,7 @@ type EndpointsExplainPkgFirewallRequestOutput struct {
 type EndpointsGetPkgFirewallCoverageOutput struct {
 	Counts map[string]int64 `json:"counts,omitempty"`
 	Devices []EndpointsPkgFirewallCoverageDevice `json:"devices,omitempty"`
+	IntegrationCounts map[string]int64 `json:"integrationCounts,omitempty"`
 	MinimumHelperVersion *string `json:"minimumHelperVersion,omitempty"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -151,6 +152,12 @@ type EndpointsImportPkgFirewallInventoryOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsListPkgFirewallCoverageHistoryOutput struct {
+	Changes []EndpointsPkgFirewallStateChange `json:"changes,omitempty"`
+	NextCursor *string `json:"nextCursor,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsListPkgFirewallDevicesOutput struct {
 	Devices []EndpointsPkgFirewallDevice `json:"devices,omitempty"`
 	NextCursor *string `json:"nextCursor,omitempty"`
@@ -182,6 +189,13 @@ type EndpointsListPkgFirewallExceptionsOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsListPkgFirewallIntegrationReportsOutput struct {
+	Counts map[string]int64 `json:"counts,omitempty"`
+	NextCursor *string `json:"nextCursor,omitempty"`
+	Reports []EndpointsPkgFirewallIntegrationsReport `json:"reports,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsListPkgFirewallSharedTokensOutput struct {
 	Tokens []EndpointsPkgFirewallSharedToken `json:"tokens,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -191,6 +205,7 @@ type EndpointsPkgFirewallCoverageDevice struct {
 	CanaryBlocked *bool `json:"canaryBlocked,omitempty"`
 	CoverageState string `json:"coverageState"`
 	Device EndpointsPkgFirewallDevice `json:"device"`
+	Integrations []EndpointsPkgFirewallIntegrationsReport `json:"integrations,omitempty"`
 	LastCheckAt *string `json:"lastCheckAt,omitempty"`
 	NpmDirectReachable *bool `json:"npmDirectReachable,omitempty"`
 	Overrides []string `json:"overrides,omitempty"`
@@ -224,9 +239,24 @@ type EndpointsPkgFirewallDevice struct {
 	TokenExpiresAt string `json:"tokenExpiresAt"`
 }
 
+type EndpointsPkgFirewallDeviceIntegrations struct {
+	ClaudeCode EndpointsPkgFirewallIntegrationState `json:"claudeCode"`
+	CliVersion string `json:"cliVersion"`
+	Codex EndpointsPkgFirewallIntegrationState `json:"codex"`
+	Cursor EndpointsPkgFirewallIntegrationState `json:"cursor"`
+	Failures []string `json:"failures,omitempty"`
+	ManagedSources []string `json:"managedSources,omitempty"`
+	VscodeExtension EndpointsPkgFirewallIntegrationState `json:"vscodeExtension"`
+}
+
 type EndpointsPkgFirewallDeviceOutput struct {
 	Device EndpointsPkgFirewallDevice `json:"device"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsPkgFirewallDeviceTokenProof struct {
+	DeviceID string `json:"deviceId"`
+	Token string `json:"token"`
 }
 
 type EndpointsPkgFirewallDownload struct {
@@ -342,6 +372,39 @@ type EndpointsPkgFirewallExposureDevice struct {
 	Versions []string `json:"versions,omitempty"`
 }
 
+type EndpointsPkgFirewallIntegrationState struct {
+	Detail *string `json:"detail,omitempty"`
+	Required *bool `json:"required,omitempty"`
+	State string `json:"state"`
+}
+
+type EndpointsPkgFirewallIntegrationStates struct {
+	ClaudeCode string `json:"claudeCode"`
+	Codex string `json:"codex"`
+	Cursor string `json:"cursor"`
+	VscodeExtension string `json:"vscodeExtension"`
+}
+
+type EndpointsPkgFirewallIntegrationsReport struct {
+	ClaudeCode EndpointsPkgFirewallIntegrationState `json:"claudeCode"`
+	CliDeviceID string `json:"cliDeviceId"`
+	CliVersion string `json:"cliVersion"`
+	Codex EndpointsPkgFirewallIntegrationState `json:"codex"`
+	ComplianceState string `json:"complianceState"`
+	Cursor EndpointsPkgFirewallIntegrationState `json:"cursor"`
+	DeviceID *string `json:"deviceId,omitempty"`
+	Failures []string `json:"failures,omitempty"`
+	FirstReportedAt string `json:"firstReportedAt"`
+	Hostname string `json:"hostname"`
+	ManagedSources []string `json:"managedSources,omitempty"`
+	Platform string `json:"platform"`
+	ReportID string `json:"reportId"`
+	ReportedAt string `json:"reportedAt"`
+	SelfAttested bool `json:"selfAttested"`
+	User string `json:"user"`
+	VscodeExtension EndpointsPkgFirewallIntegrationState `json:"vscodeExtension"`
+}
+
 type EndpointsPkgFirewallInventoryDevice struct {
 	DeviceID *string `json:"deviceId,omitempty"`
 	Hostname string `json:"hostname"`
@@ -386,9 +449,33 @@ type EndpointsPkgFirewallSimulationGroup struct {
 	Versions []string `json:"versions,omitempty"`
 }
 
+type EndpointsPkgFirewallStateChange struct {
+	ChangedAt string `json:"changedAt"`
+	Integrations *EndpointsPkgFirewallIntegrationStates `json:"integrations,omitempty"`
+	State string `json:"state"`
+}
+
 type EndpointsPutPkgFirewallPolicyInput struct {
 	ExpectedRevision int64 `json:"expectedRevision"`
 	Policy PkgverdictPolicy `json:"policy"`
+}
+
+type EndpointsReportPkgFirewallDeviceCheckInput struct {
+	CliDeviceID string `json:"cliDeviceId"`
+	FirewallDevice *EndpointsPkgFirewallDeviceTokenProof `json:"firewallDevice,omitempty"`
+	Hostname string `json:"hostname"`
+	Integrations EndpointsPkgFirewallDeviceIntegrations `json:"integrations"`
+	Platform string `json:"platform"`
+	ReportedAt *string `json:"reportedAt,omitempty"`
+}
+
+type EndpointsReportPkgFirewallDeviceCheckOutput struct {
+	Changed *bool `json:"changed,omitempty"`
+	ComplianceState string `json:"complianceState"`
+	DeviceID *string `json:"deviceId,omitempty"`
+	ReportID string `json:"reportId"`
+	Stored *bool `json:"stored,omitempty"`
+	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsSelfEnrollPkgFirewallDeviceInput struct {

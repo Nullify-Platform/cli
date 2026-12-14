@@ -3305,6 +3305,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
       summary: Get PR State
   /admin/identity/entra:
     delete:
@@ -13966,6 +13972,145 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
       summary: Disconnect Integration Connection
+  /admin/integrations/connections/{connectionId}/observability/search:
+    post:
+      description: Search one connected telemetry source for logs or trace summaries in a window of up to one hour.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: connectionId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsAdminSearchObservabilityInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAdminSearchObservabilityOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Gateway Timeout
+      summary: Search Observability
   /admin/integrations/connections/{connectionId}/rotate:
     put:
       description: >-
@@ -16702,6 +16847,128 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
       summary: Put Notification Config
+  /admin/integrations/observability/evidence:
+    post:
+      description: Read configured telemetry for a threat investigation or a released, completed pentest run.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsSearchTelemetryEvidenceInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsSearchTelemetryEvidenceOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Search Telemetry Evidence
   /admin/integrations/scm/connections:
     get:
       description: List every source control connection of the tenant
@@ -20860,8 +21127,9 @@ paths:
         reachability are held out of the check and the default Findings view (holdUnprovenReachability), the severity,
         confidence and exploitability limits a blocking finding must also meet (minSeverity, minSeverityConfidence,
         skipUnlikelyExploitability), and whether Nullify merges a pull request it opened once a person approves it and
-        every check passes (mergeApprovedFixPullRequests). With no control on, the check is information only and always
-        passes.
+        every check passes (mergeApprovedFixPullRequests), and whether it merges a dependency fix pull request it opened
+        with no approval (mergeUnreviewedDependencyFixPullRequests). With no control on, the check is information only
+        and always passes.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -20975,8 +21243,10 @@ paths:
         hold on findings with unproven reachability on or off; omitting it keeps the stored value. minSeverity,
         minSeverityConfidence and skipUnlikelyExploitability set the limits a confirmed finding must also meet to fail a
         pull request; omitting one keeps the stored value. mergeApprovedFixPullRequests lets Nullify merge a pull
-        request it opened once a person approves it and every check passes; omitting it keeps the stored value. Every
-        change is audited.
+        request it opened once a person approves it and every check passes; omitting it keeps the stored value.
+        mergeUnreviewedDependencyFixPullRequests lets Nullify merge a pull request it opened for dependency findings
+        only, with no approval, when Nullify wrote every commit and every check passes; omitting it keeps the stored
+        value. Every change is audited.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -60631,6 +60901,12 @@ paths:
             items:
               type: string
             type: array
+        - description: Return a presigned URL for the newest SBOM of each project instead of the documents inline
+          in: query
+          name: preferUrl
+          schema:
+            description: Return a presigned URL for the newest SBOM of each project instead of the documents inline
+            type: boolean
         - in: path
           name: repositoryId
           required: true
@@ -60667,6 +60943,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Gateway Timeout
       summary: Get Latest SBOMs for Repository
   /context/sboms/repository/{repositoryId}/project/{projectId}:
     get:
@@ -87790,6 +88078,133 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Gateway Timeout
       summary: Patch Campaign
+  /manager/campaigns/{campaignId}/completed-work:
+    get:
+      description: >-
+        Returns each finding that closed after the campaign started and after it could first have joined, including
+        findings that left the campaign later, with totals by repository and by disposition. A finding counts from the
+        later of when the campaign and the finding were created, or from when it returned after leaving, so a finding
+        that a criteria change brings in can count a closure from before the change. Exits are recorded from when this
+        endpoint was released.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: campaignId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetCampaignCompletedWorkOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Gateway Timeout
+      summary: Get the Work a Campaign Completed
   /manager/campaigns/{campaignId}/events:
     get:
       description: >-
@@ -87945,7 +88360,9 @@ paths:
       summary: Get Campaign Events
   /manager/campaigns/{campaignId}/findings:
     get:
-      description: Returns a list of findingIDs for current and historical findings within the campaign scope.
+      description: >-
+        Returns the IDs of the findings currently in the campaign. Findings that left the campaign are not included;
+        GetCampaignCompletedWork lists the ones it counts as completed work.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -89228,7 +89645,9 @@ paths:
       summary: Get Campaign Summaries
   /manager/chat/general:
     put:
-      description: Returns the authenticated user's single owner-scoped Operator General chat, creating it when absent.
+      description: >-
+        Returns the authenticated user's current owner-scoped Operator General chat that has no messages yet, creating
+        it when absent. POST /manager/chat/sessions starts a new chat on each call.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -89444,6 +89863,112 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
       summary: List Chat Sessions
+    post:
+      description: >-
+        Creates a new private Operator General chat for the authenticated user and returns its id. Each call starts a
+        separate chat. The chat shows in the session list after its first message.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsPostChatSessionOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Start a new Operator General chat
   /manager/chat/sessions/{chatID}:
     delete:
       description: Delete a chat session and its associated chat history.
@@ -120289,6 +120814,13 @@ components:
             reviewer requests changes, every check passes and GitHub allows the merge. Branch protection still applies.
             Off by default.
           type: boolean
+        mergeUnreviewedDependencyFixPullRequests:
+          description: >-
+            Merge dependency fixes without approval: Nullify merges a pull request it opened for dependency (SCA)
+            findings only, with no approval, when GitHub verified every commit as the Nullify app's, no person commented
+            or requested changes, every check ran and passed and GitHub allows the merge. Branch protection and required
+            reviews still apply. Off by default.
+          type: boolean
         minPriority:
           $ref: '#/components/schemas/ModelsPriorityEnum'
         minSeverity:
@@ -121253,6 +121785,9 @@ components:
         expectedMergeApprovedFixPullRequests:
           nullable: true
           type: boolean
+        expectedMergeUnreviewedDependencyFixPullRequests:
+          nullable: true
+          type: boolean
         expectedPrScansEnabled:
           nullable: true
           type: boolean
@@ -121275,6 +121810,12 @@ components:
           type: boolean
         mergeApprovedFixPullRequests:
           description: Turns merging of approved Nullify pull requests on or off when sent; omitted keeps the stored value.
+          nullable: true
+          type: boolean
+        mergeUnreviewedDependencyFixPullRequests:
+          description: >-
+            Turns merging of unreviewed Nullify dependency fix pull requests on or off when sent; omitted keeps the
+            stored value.
           nullable: true
           type: boolean
         minPriority:
@@ -121356,6 +121897,8 @@ components:
         holdUnprovenReachability:
           type: boolean
         mergeApprovedFixPullRequests:
+          type: boolean
+        mergeUnreviewedDependencyFixPullRequests:
           type: boolean
         minPriority:
           $ref: '#/components/schemas/ModelsPriorityEnum'
@@ -121903,6 +122446,40 @@ components:
           type: array
       required:
         - connections
+      type: object
+    EndpointsAdminSearchObservabilityInput:
+      properties:
+        end:
+          format: date-time
+          type: string
+        query:
+          type: string
+        signal:
+          enum:
+            - logs
+            - traces
+          type: string
+        start:
+          format: date-time
+          type: string
+      required:
+        - signal
+        - query
+        - start
+        - end
+      type: object
+    EndpointsAdminSearchObservabilityOutput:
+      properties:
+        limited:
+          type: boolean
+        rows:
+          items:
+            $ref: '#/components/schemas/EndpointsObservabilitySearchRow'
+          nullable: true
+          type: array
+      required:
+        - rows
+        - limited
       type: object
     EndpointsAdminSecurityOwnerContact:
       properties:
@@ -125061,6 +125638,22 @@ components:
         - entries
         - callerIp
       type: object
+    EndpointsObservabilitySearchRow:
+      properties:
+        durationMs:
+          nullable: true
+          type: integer
+        excerpt:
+          type: string
+        service:
+          type: string
+        timestamp:
+          format: date-time
+          nullable: true
+          type: string
+        traceId:
+          type: string
+      type: object
     EndpointsOverviewType:
       properties:
         api:
@@ -127455,6 +128048,51 @@ components:
         - id
         - createdAt
       type: object
+    EndpointsSearchTelemetryEvidenceInput:
+      properties:
+        end:
+          format: date-time
+          type: string
+        id:
+          type: string
+        indicator:
+          type: string
+        kind:
+          enum:
+            - threat
+            - pentest
+          type: string
+        start:
+          format: date-time
+          type: string
+      required:
+        - kind
+        - id
+      type: object
+    EndpointsSearchTelemetryEvidenceOutput:
+      properties:
+        end:
+          format: date-time
+          type: string
+        partial:
+          type: boolean
+        sources:
+          items:
+            $ref: '#/components/schemas/EndpointsTelemetryEvidenceSource'
+          nullable: true
+          type: array
+        start:
+          format: date-time
+          type: string
+        windowCapped:
+          type: boolean
+      required:
+        - start
+        - end
+        - partial
+        - windowCapped
+        - sources
+      type: object
     EndpointsServiceAccount:
       properties:
         createdAt:
@@ -127764,6 +128402,40 @@ components:
         - status
         - startedAt
         - triggeredBy
+      type: object
+    EndpointsTelemetryEvidenceSource:
+      properties:
+        connectionId:
+          type: string
+        excerpts:
+          items:
+            $ref: '#/components/schemas/EndpointsObservabilitySearchRow'
+          nullable: true
+          type: array
+        provider:
+          type: string
+        results:
+          type: integer
+        signal:
+          enum:
+            - logs
+            - traces
+          type: string
+        status:
+          enum:
+            - observed
+            - activity_in_window
+            - no_matches
+            - partial
+            - unavailable
+          type: string
+      required:
+        - connectionId
+        - provider
+        - signal
+        - status
+        - results
+        - excerpts
       type: object
     EndpointsTenantCapabilitiesOutput:
       properties:
@@ -131085,6 +131757,10 @@ components:
           type: array
         targets:
           $ref: '#/components/schemas/ModelsNotificationTargets'
+        teams:
+          items:
+            type: string
+          type: array
       type: object
     ModelsNotificationEventAll:
       properties:
@@ -131218,6 +131894,8 @@ components:
           items:
             type: string
           type: array
+        owningTeamChannel:
+          type: boolean
       type: object
     ModelsNotificationTargetWebhook:
       properties:
@@ -132051,6 +132729,10 @@ components:
         draft:
           format: int64
           type: integer
+        fixOpenedByMonth:
+          items:
+            $ref: '#/components/schemas/ModelsPullRequestMonthCount'
+          type: array
         mergeReady:
           $ref: '#/components/schemas/MetricdefsRatio'
         merged:
@@ -132128,6 +132810,17 @@ components:
         toDate:
           nullable: true
           type: string
+      type: object
+    ModelsPullRequestMonthCount:
+      properties:
+        count:
+          format: int64
+          type: integer
+        month:
+          type: string
+      required:
+        - month
+        - count
       type: object
     ModelsPullRequestRecoveryObservation:
       properties:
@@ -134504,6 +135197,10 @@ components:
           type: array
         baseImage:
           type: string
+        codeOriginRepositories:
+          items:
+            type: string
+          type: array
         currentRepository:
           type: string
         cves:
@@ -134933,6 +135630,8 @@ components:
         command:
           type: string
         configuration:
+          type: string
+        configurationHash:
           type: string
         configurationInputs:
           items:
@@ -139718,6 +140417,10 @@ components:
             $ref: '#/components/schemas/ModelsCDXGenAtCommit'
           nullable: true
           type: array
+        urls:
+          items:
+            $ref: '#/components/schemas/EndpointsLatestSBOMDocumentURL'
+          type: array
         version:
           type: string
       type: object
@@ -141143,6 +141846,19 @@ components:
           type: string
       type: object
     EndpointsK8SStatefulSetDetailsView:
+      type: object
+    EndpointsLatestSBOMDocumentURL:
+      properties:
+        commitSha:
+          type: string
+        projectId:
+          type: string
+        url:
+          type: string
+      required:
+        - projectId
+        - commitSha
+        - url
       type: object
     EndpointsListAiMlAssetsOutput:
       properties:
@@ -145029,6 +145745,9 @@ components:
           nullable: true
           type: string
         storageVersion:
+          nullable: true
+          type: string
+        unclaimedOverClaimLimit:
           nullable: true
           type: string
       type: object
@@ -155401,6 +156120,8 @@ components:
       properties:
         scan:
           $ref: '#/components/schemas/ModelsPentestScan'
+        telemetryReviewReady:
+          type: boolean
         version:
           type: string
       required:
@@ -162127,6 +162848,8 @@ components:
           $ref: '#/components/schemas/ModelsAssessmentPeriod'
         authMatrixResult:
           $ref: '#/components/schemas/ModelsPentestAuthMatrixResult'
+        cold:
+          type: boolean
         deliveredReportStale:
           type: boolean
         disprovenCandidates:
@@ -162425,6 +163148,8 @@ components:
           type: string
         scannerVersion:
           type: string
+        signUp:
+          $ref: '#/components/schemas/ModelsPentestSignUpProfile'
         targetUrl:
           type: string
         threadCount:
@@ -162631,6 +163356,8 @@ components:
           items:
             type: string
           type: array
+        signUp:
+          $ref: '#/components/schemas/ModelsPentestSignUpProfile'
         specProjectId:
           type: string
         specRepoPath:
@@ -162663,6 +163390,31 @@ components:
             type: string
           type: array
         hash:
+          type: string
+      type: object
+    ModelsPentestSignUpProfile:
+      properties:
+        country:
+          type: string
+        generators:
+          additionalProperties:
+            type: string
+          type: object
+        mailbox:
+          nullable: true
+          type: boolean
+        signUpUrl:
+          type: string
+        values:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelsPentestSignUpValue'
+          type: object
+      type: object
+    ModelsPentestSignUpValue:
+      properties:
+        secret:
+          type: boolean
+        value:
           type: string
       type: object
     ModelsPentestSourceGap:
@@ -163987,6 +164739,8 @@ components:
           type: string
         findingType:
           $ref: '#/components/schemas/ModelsActionItemLinkType'
+        retriage:
+          $ref: '#/components/schemas/EndpointsActionItemFindingRetriage'
         title:
           type: string
       required:
@@ -164004,6 +164758,25 @@ components:
         - findingId
         - findingType
       type: object
+    EndpointsActionItemFindingRetriage:
+      properties:
+        activityId:
+          type: string
+        requestedAt:
+          format: date-time
+          type: string
+        state:
+          $ref: '#/components/schemas/EndpointsActionItemFindingRetriageState'
+      required:
+        - state
+        - requestedAt
+      type: object
+    EndpointsActionItemFindingRetriageState:
+      enum:
+        - waiting_to_send
+        - sent
+        - send_failed
+      type: string
     EndpointsActionItemGitUser:
       properties:
         avatarUrl:
@@ -164643,6 +165416,37 @@ components:
       required:
         - version
         - findings
+        - numItems
+      type: object
+    EndpointsGetCampaignCompletedWorkOutput:
+      properties:
+        byDisposition:
+          items:
+            $ref: '#/components/schemas/ModelsCampaignCompletedWorkCount'
+          nullable: true
+          type: array
+        byRepository:
+          items:
+            $ref: '#/components/schemas/ModelsCampaignCompletedWorkCount'
+          nullable: true
+          type: array
+        campaignId:
+          type: string
+        findings:
+          items:
+            $ref: '#/components/schemas/ModelsCampaignCompletedFinding'
+          nullable: true
+          type: array
+        numItems:
+          type: integer
+        version:
+          type: string
+      required:
+        - version
+        - campaignId
+        - findings
+        - byRepository
+        - byDisposition
         - numItems
       type: object
     EndpointsGetCampaignEventsOutput:
@@ -165867,6 +166671,11 @@ components:
         - campaignId
         - mappedFindingCount
       type: object
+    EndpointsPostChatSessionOutput:
+      properties:
+        chatId:
+          type: string
+      type: object
     EndpointsPostDeduplicateEventsInput:
       properties:
         dryRun:
@@ -166144,6 +166953,10 @@ components:
         chatId:
           type: string
         localTools:
+          type: boolean
+        newChats:
+          type: boolean
+        reviewMode:
           type: boolean
       type: object
     EndpointsPutManagerEscalationConfigInput:
@@ -166755,6 +167568,51 @@ components:
           format: date-time
           type: string
       type: object
+    ModelsCampaignCompletedFinding:
+      properties:
+        closedAt:
+          format: date-time
+          type: string
+        closedBy:
+          type: string
+        disposition:
+          $ref: '#/components/schemas/ModelsCampaignDisposition'
+        findingId:
+          type: string
+        findingType:
+          type: string
+        inCampaign:
+          type: boolean
+        leftReason:
+          type: string
+        reason:
+          type: string
+        repository:
+          type: string
+        repositoryId:
+          type: string
+      required:
+        - findingId
+        - findingType
+        - repositoryId
+        - repository
+        - disposition
+        - reason
+        - closedAt
+        - closedBy
+        - inCampaign
+        - leftReason
+      type: object
+    ModelsCampaignCompletedWorkCount:
+      properties:
+        count:
+          type: integer
+        key:
+          type: string
+      required:
+        - key
+        - count
+      type: object
     ModelsCampaignCounts:
       properties:
         accepted:
@@ -166818,6 +167676,14 @@ components:
         - pullRequests
         - computedAt
       type: object
+    ModelsCampaignDisposition:
+      enum:
+        - fixed
+        - fixed_by_user
+        - accepted
+        - duplicate
+        - no_longer_detected
+      type: string
     ModelsCampaignGrounding:
       properties:
         evaluatedAt:
@@ -169086,11 +169952,17 @@ components:
           type: string
         location:
           type: string
+        note:
+          type: string
         ruleUrl:
           type: string
         scanner:
           type: string
+        severity:
+          type: string
         title:
+          type: string
+        url:
           type: string
         verdict:
           type: string
@@ -169184,6 +170056,7 @@ components:
             - sca_findings_kept
             - sast_deterministic_gaps
             - sast_code_review_not_run
+            - secrets_scan_partial
           type: string
         moreItems:
           type: integer
@@ -170209,6 +171082,8 @@ components:
       type: object
     EndpointsPostRetriageFindingsInput:
       properties:
+        answerId:
+          type: string
         continueOnError:
           type: boolean
         debounceBypass:
@@ -170236,6 +171111,10 @@ components:
           items:
             type: string
           type: array
+        findingActivityIds:
+          additionalProperties:
+            type: string
+          type: object
         message:
           type: string
         messageId:
@@ -177086,6 +177965,10 @@ components:
           type: array
         filePath:
           type: string
+        headPresence:
+          type: string
+        headStartLine:
+          type: integer
         id:
           type: string
         impactConfidence:

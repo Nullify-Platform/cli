@@ -6,6 +6,7 @@ import "encoding/json"
 type DotnetsetupSelection struct {
 	Command *string `json:"command,omitempty"`
 	Configuration *string `json:"configuration,omitempty"`
+	ConfigurationHash *string `json:"configurationHash,omitempty"`
 	ConfigurationInputs []string `json:"configurationInputs,omitempty"`
 	Framework *string `json:"framework,omitempty"`
 	Invocation *string `json:"invocation,omitempty"`
@@ -2593,6 +2594,7 @@ type EndpointsGetLatestCloudReconScanOutput struct {
 
 type EndpointsGetLatestSBOMsOutput struct {
 	Sboms []ModelsCDXGenAtCommit `json:"sboms,omitempty"`
+	Urls []EndpointsLatestSBOMDocumentURL `json:"urls,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -3207,6 +3209,12 @@ type EndpointsK8SServicePortDetailsView struct {
 }
 
 type EndpointsK8SStatefulSetDetailsView struct {
+}
+
+type EndpointsLatestSBOMDocumentURL struct {
+	CommitSha string `json:"commitSha"`
+	ProjectID string `json:"projectId"`
+	URL string `json:"url"`
 }
 
 type EndpointsListAiMlAssetsOutput struct {

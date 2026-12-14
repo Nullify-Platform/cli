@@ -256,6 +256,8 @@ type ModelsSecretsCredentialsFinding struct {
 	FalsePositiveReason string `json:"falsePositiveReason"`
 	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
 	FilePath string `json:"filePath"`
+	HeadPresence *string `json:"headPresence,omitempty"`
+	HeadStartLine *int `json:"headStartLine,omitempty"`
 	ID string `json:"id"`
 	ImpactConfidence *string `json:"impactConfidence,omitempty"`
 	ImpactLabel *ModelsSeverity `json:"impactLabel,omitempty"`

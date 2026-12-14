@@ -635,6 +635,7 @@ type EndpointsGetPentestScanNetworkTransactionsOutput struct {
 
 type EndpointsGetPentestScanOutput struct {
 	Scan ModelsPentestScan `json:"scan"`
+	TelemetryReviewReady *bool `json:"telemetryReviewReady,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -3853,6 +3854,7 @@ type ModelsPentestReport struct {
 	Appendices *ModelsAppendices `json:"appendices,omitempty"`
 	AssessmentPeriod *ModelsAssessmentPeriod `json:"assessmentPeriod,omitempty"`
 	AuthMatrixResult *ModelsPentestAuthMatrixResult `json:"authMatrixResult,omitempty"`
+	Cold *bool `json:"cold,omitempty"`
 	DeliveredReportStale *bool `json:"deliveredReportStale,omitempty"`
 	DisprovenCandidates []ModelsDisprovenCandidate `json:"disprovenCandidates,omitempty"`
 	ExecutiveSummary *ModelsExecutiveSummary `json:"executiveSummary,omitempty"`
@@ -3964,6 +3966,7 @@ type ModelsPentestScanConfig struct {
 	RequestTimeoutSeconds *int `json:"requestTimeoutSeconds,omitempty"`
 	ScannerType *string `json:"scannerType,omitempty"`
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
+	SignUp *ModelsPentestSignUpProfile `json:"signUp,omitempty"`
 	TargetURL string `json:"targetUrl"`
 	ThreadCount *int `json:"threadCount,omitempty"`
 	UserAgents []string `json:"userAgents,omitempty"`
@@ -4057,6 +4060,7 @@ type ModelsPentestScopeMember struct {
 	Primary *bool `json:"primary,omitempty"`
 	SchemaDigest *string `json:"schemaDigest,omitempty"`
 	SiblingPaths []string `json:"siblingPaths,omitempty"`
+	SignUp *ModelsPentestSignUpProfile `json:"signUp,omitempty"`
 	SpecProjectID *string `json:"specProjectId,omitempty"`
 	SpecRepoPath *string `json:"specRepoPath,omitempty"`
 	SpecRepositoryID *string `json:"specRepositoryId,omitempty"`
@@ -4077,6 +4081,19 @@ type ModelsPentestScopePolicy struct {
 	BasePath *string `json:"basePath,omitempty"`
 	ExcludePatterns []string `json:"excludePatterns,omitempty"`
 	Hash *string `json:"hash,omitempty"`
+}
+
+type ModelsPentestSignUpProfile struct {
+	Country *string `json:"country,omitempty"`
+	Generators map[string]string `json:"generators,omitempty"`
+	Mailbox *bool `json:"mailbox,omitempty"`
+	SignUpURL *string `json:"signUpUrl,omitempty"`
+	Values map[string]ModelsPentestSignUpValue `json:"values,omitempty"`
+}
+
+type ModelsPentestSignUpValue struct {
+	Secret *bool `json:"secret,omitempty"`
+	Value *string `json:"value,omitempty"`
 }
 
 type ModelsPentestSourceGap struct {

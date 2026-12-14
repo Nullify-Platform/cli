@@ -81,9 +81,12 @@ type EndpointsCodeReviewCheckBlockingFinding struct {
 	FindingType string `json:"findingType"`
 	ID *string `json:"id,omitempty"`
 	Location *string `json:"location,omitempty"`
+	Note *string `json:"note,omitempty"`
 	RuleURL *string `json:"ruleUrl,omitempty"`
 	Scanner string `json:"scanner"`
+	Severity *string `json:"severity,omitempty"`
 	Title *string `json:"title,omitempty"`
+	URL *string `json:"url,omitempty"`
 	Verdict string `json:"verdict"`
 }
 
@@ -483,6 +486,7 @@ type EndpointsPostIterateAutofixPROutput struct {
 }
 
 type EndpointsPostRetriageFindingsInput struct {
+	AnswerID *string `json:"answerId,omitempty"`
 	ContinueOnError *bool `json:"continueOnError,omitempty"`
 	DebounceBypass *bool `json:"debounceBypass,omitempty"`
 	Filters *ModelsRetriageFilters `json:"filters,omitempty"`
@@ -496,6 +500,7 @@ type EndpointsPostRetriageFindingsInput struct {
 type EndpointsPostRetriageFindingsOutput struct {
 	ActivityID *string `json:"activityId,omitempty"`
 	FailedFindingIds []string `json:"failedFindingIds,omitempty"`
+	FindingActivityIds map[string]string `json:"findingActivityIds,omitempty"`
 	Message string `json:"message"`
 	MessageID string `json:"messageId"`
 	Version *string `json:"version,omitempty"`

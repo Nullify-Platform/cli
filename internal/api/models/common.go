@@ -344,6 +344,7 @@ type GraphGraph struct {
 	PathAssessment *GraphPathAssessment `json:"pathAssessment,omitempty"`
 	ScreenedOnlyAdvisories *string `json:"screenedOnlyAdvisories,omitempty"`
 	StorageVersion *string `json:"storageVersion,omitempty"`
+	UnclaimedOverClaimLimit *string `json:"unclaimedOverClaimLimit,omitempty"`
 }
 
 type LanguageCodeLanguage string

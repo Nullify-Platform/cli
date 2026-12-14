@@ -9705,6 +9705,7 @@ func (c *Client) ListContextSbomsRepositoryRepositoryIdExport(ctx context.Contex
 type ListContextSbomsRepositoryRepositoryIdLatestInput struct {
 	RepositoryID string `path:"repositoryId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	PreferURL *bool `url:"preferUrl,omitempty" json:"-"`
 	models.RequestScope
 }
 
@@ -9720,6 +9721,9 @@ func (c *Client) ListContextSbomsRepositoryRepositoryIdLatest(ctx context.Contex
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.PreferURL != nil {
+		query.Set("preferUrl", strconv.FormatBool(*in.PreferURL))
 	}
 	in.RequestScope.AddTo(query)
 

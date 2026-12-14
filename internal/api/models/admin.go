@@ -723,6 +723,7 @@ type EndpointsAdminGetPRGateSettingsOutput struct {
 	FindingsPolicy EndpointsPRGateFindingsPolicy `json:"findingsPolicy"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+	MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 	MinPriority ModelsPriorityEnum `json:"minPriority"`
 	MinSeverity *EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 	MinSeverityConfidence *EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -1104,6 +1105,7 @@ type EndpointsAdminPutPRGateSettingsInput struct {
 	DependencyExclusions []DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 	Enabled bool `json:"enabled"`
 	ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
+	ExpectedMergeUnreviewedDependencyFixPullRequests *bool `json:"expectedMergeUnreviewedDependencyFixPullRequests,omitempty"`
 	ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 	ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
 	ExpectedRescanWhileChangesRequested *bool `json:"expectedRescanWhileChangesRequested,omitempty"`
@@ -1111,6 +1113,7 @@ type EndpointsAdminPutPRGateSettingsInput struct {
 	FindingsPolicy *EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+	MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 	MinPriority ModelsPriorityEnum `json:"minPriority"`
 	MinSeverity *EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 	MinSeverityConfidence *EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -1135,6 +1138,7 @@ type EndpointsAdminPutPRGateSettingsOutput struct {
 	FindingsPolicy EndpointsPRGateFindingsPolicy `json:"findingsPolicy"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+	MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 	MinPriority ModelsPriorityEnum `json:"minPriority"`
 	MinSeverity *EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
 	MinSeverityConfidence *EndpointsPRGateMinConfidence `json:"minSeverityConfidence,omitempty"`
@@ -1349,6 +1353,18 @@ type EndpointsAdminScmConnection struct {
 
 type EndpointsAdminScmConnectionsOutput struct {
 	Connections []EndpointsAdminScmConnection `json:"connections,omitempty"`
+}
+
+type EndpointsAdminSearchObservabilityInput struct {
+	End string `json:"end"`
+	Query string `json:"query"`
+	Signal string `json:"signal"`
+	Start string `json:"start"`
+}
+
+type EndpointsAdminSearchObservabilityOutput struct {
+	Limited bool `json:"limited"`
+	Rows []EndpointsObservabilitySearchRow `json:"rows,omitempty"`
 }
 
 type EndpointsAdminSecurityOwnerContact struct {
@@ -2733,6 +2749,14 @@ type EndpointsNetworkIPAllowlistOutput struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+type EndpointsObservabilitySearchRow struct {
+	DurationMs *int `json:"durationMs,omitempty"`
+	Excerpt *string `json:"excerpt,omitempty"`
+	Service *string `json:"service,omitempty"`
+	Timestamp *string `json:"timestamp,omitempty"`
+	TraceID *string `json:"traceId,omitempty"`
+}
+
 type EndpointsOverviewType struct {
 	API EndpointsMetricWithValue `json:"api"`
 	Code EndpointsMetricWithValue `json:"code"`
@@ -3695,6 +3719,22 @@ type EndpointsScimCredentialView struct {
 	LastUsedAt *string `json:"lastUsedAt,omitempty"`
 }
 
+type EndpointsSearchTelemetryEvidenceInput struct {
+	End *string `json:"end,omitempty"`
+	ID string `json:"id"`
+	Indicator *string `json:"indicator,omitempty"`
+	Kind string `json:"kind"`
+	Start *string `json:"start,omitempty"`
+}
+
+type EndpointsSearchTelemetryEvidenceOutput struct {
+	End string `json:"end"`
+	Partial bool `json:"partial"`
+	Sources []EndpointsTelemetryEvidenceSource `json:"sources,omitempty"`
+	Start string `json:"start"`
+	WindowCapped bool `json:"windowCapped"`
+}
+
 type EndpointsServiceAccount struct {
 	CreatedAt string `json:"createdAt"`
 	ExpiresAt *string `json:"expiresAt,omitempty"`
@@ -3807,6 +3847,15 @@ type EndpointsTeamSyncRun struct {
 	Status string `json:"status"`
 	TenantID string `json:"tenantId"`
 	TriggeredBy string `json:"triggeredBy"`
+}
+
+type EndpointsTelemetryEvidenceSource struct {
+	ConnectionID string `json:"connectionId"`
+	Excerpts []EndpointsObservabilitySearchRow `json:"excerpts,omitempty"`
+	Provider string `json:"provider"`
+	Results int `json:"results"`
+	Signal string `json:"signal"`
+	Status string `json:"status"`
 }
 
 type EndpointsTenantCapabilitiesOutput struct {
@@ -4912,6 +4961,7 @@ type ModelsNotification struct {
 	Events *ModelsNotificationEvents `json:"events,omitempty"`
 	Repositories []string `json:"repositories,omitempty"`
 	Targets *ModelsNotificationTargets `json:"targets,omitempty"`
+	Teams []string `json:"teams,omitempty"`
 }
 
 type ModelsNotificationEventAll struct {
@@ -4981,6 +5031,7 @@ type ModelsNotificationTargetEmail struct {
 type ModelsNotificationTargetSlack struct {
 	Channel *string `json:"channel,omitempty"`
 	Channels []string `json:"channels,omitempty"`
+	OwningTeamChannel *bool `json:"owningTeamChannel,omitempty"`
 }
 
 type ModelsNotificationTargetWebhook struct {
@@ -5189,6 +5240,7 @@ type ModelsPullRequestMetricDefinitions struct {
 	CreatedInPeriod int64 `json:"createdInPeriod"`
 	Distinct int64 `json:"distinct"`
 	Draft int64 `json:"draft"`
+	FixOpenedByMonth []ModelsPullRequestMonthCount `json:"fixOpenedByMonth,omitempty"`
 	MergeReady MetricdefsRatio `json:"mergeReady"`
 	Merged int64 `json:"merged"`
 	MergedAtWithoutMergedStatus int64 `json:"mergedAtWithoutMergedStatus"`
@@ -5211,6 +5263,11 @@ type ModelsPullRequestMetricsQuery struct {
 	RepositoryID []string `json:"repositoryId,omitempty"`
 	RepositoryOwner []string `json:"repositoryOwner,omitempty"`
 	ToDate *string `json:"toDate,omitempty"`
+}
+
+type ModelsPullRequestMonthCount struct {
+	Count int64 `json:"count"`
+	Month string `json:"month"`
 }
 
 type ModelsPullRequestRecoveryObservation struct {
@@ -6064,6 +6121,7 @@ type ScannergapFinding struct {
 	Account *string `json:"account,omitempty"`
 	Advisories []ScannergapAdvisory `json:"advisories,omitempty"`
 	BaseImage *string `json:"baseImage,omitempty"`
+	CodeOriginRepositories []string `json:"codeOriginRepositories,omitempty"`
 	CurrentRepository *string `json:"currentRepository,omitempty"`
 	Cves []string `json:"cves,omitempty"`
 	Description *string `json:"description,omitempty"`

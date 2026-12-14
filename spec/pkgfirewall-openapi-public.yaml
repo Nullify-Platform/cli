@@ -662,6 +662,289 @@ paths:
       summary: Get package firewall coverage
       tags:
       - Package firewall
+  /pkgfirewall/coverage/history:
+    get:
+      description: Return the state changes of one package firewall device or one
+        integrations report, newest first, at most 90 days back.
+      parameters:
+      - description: A firewall device; give this or reportId
+        in: query
+        name: deviceId
+        schema:
+          description: A firewall device; give this or reportId
+          type: string
+      - description: An integrations report; give this or deviceId
+        in: query
+        name: reportId
+        schema:
+          description: An integrations report; give this or deviceId
+          type: string
+      - description: Page size (default 100)
+        in: query
+        name: limit
+        schema:
+          description: Page size (default 100)
+          format: int32
+          maximum: 500
+          minimum: 1
+          type: integer
+      - description: nextCursor from the previous page
+        in: query
+        name: cursor
+        schema:
+          description: nextCursor from the previous page
+          type: string
+      - description: The Azure organization ID
+        in: query
+        name: azureOrganizationId
+        schema:
+          description: The Azure organization ID
+          type: string
+      - description: The Bitbucket workspace ID
+        in: query
+        name: bitbucketWorkspaceId
+        schema:
+          description: The Bitbucket workspace ID
+          type: string
+      - description: The Github owner ID
+        in: query
+        name: githubOwnerId
+        schema:
+          description: The Github owner ID
+          format: int64
+          type: integer
+      - description: 'Operator routes only: the GitHub App installation ID to use
+          alongside githubOwnerId when the tenant''s stored record has none. Ignored
+          on customer routes.'
+        in: query
+        name: githubInstallationId
+        schema:
+          description: 'Operator routes only: the GitHub App installation ID to use
+            alongside githubOwnerId when the tenant''s stored record has none. Ignored
+            on customer routes.'
+          format: int64
+          type: integer
+      - description: The GitLab group ID
+        in: query
+        name: gitlabGroupId
+        schema:
+          description: The GitLab group ID
+          format: int64
+          type: integer
+      - description: The Nullify installation ID
+        in: query
+        name: installationId
+        schema:
+          description: The Nullify installation ID
+          type: string
+      - description: Filter by Azure repository IDs
+        in: query
+        name: azureRepositoryId
+        schema:
+          description: Filter by Azure repository IDs
+          items:
+            type: string
+          type: array
+      - description: Filter by GitHub repository IDs
+        in: query
+        name: githubRepositoryId
+        schema:
+          description: Filter by GitHub repository IDs
+          items:
+            format: int64
+            type: integer
+          type: array
+      - description: Filter by GitHub team ID
+        in: query
+        name: githubTeamId
+        schema:
+          description: Filter by GitHub team ID
+          format: int64
+          type: integer
+      - description: Filter by Bitbucket repository IDs
+        in: query
+        name: bitbucketRepositoryId
+        schema:
+          description: Filter by Bitbucket repository IDs
+          items:
+            type: string
+          type: array
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsListPkgFirewallCoverageHistoryOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: List device state changes
+      tags:
+      - Package firewall
+  /pkgfirewall/coverage/integrations:
+    get:
+      description: Return one page of the self-attested CLI, agent and editor integrations
+        reports with their compliance state. The first page also has the counts per
+        compliance state.
+      parameters:
+      - description: Page size (default 50)
+        in: query
+        name: limit
+        schema:
+          description: Page size (default 50)
+          format: int32
+          maximum: 500
+          minimum: 1
+          type: integer
+      - description: nextCursor from the previous page
+        in: query
+        name: cursor
+        schema:
+          description: nextCursor from the previous page
+          type: string
+      - description: The Azure organization ID
+        in: query
+        name: azureOrganizationId
+        schema:
+          description: The Azure organization ID
+          type: string
+      - description: The Bitbucket workspace ID
+        in: query
+        name: bitbucketWorkspaceId
+        schema:
+          description: The Bitbucket workspace ID
+          type: string
+      - description: The Github owner ID
+        in: query
+        name: githubOwnerId
+        schema:
+          description: The Github owner ID
+          format: int64
+          type: integer
+      - description: 'Operator routes only: the GitHub App installation ID to use
+          alongside githubOwnerId when the tenant''s stored record has none. Ignored
+          on customer routes.'
+        in: query
+        name: githubInstallationId
+        schema:
+          description: 'Operator routes only: the GitHub App installation ID to use
+            alongside githubOwnerId when the tenant''s stored record has none. Ignored
+            on customer routes.'
+          format: int64
+          type: integer
+      - description: The GitLab group ID
+        in: query
+        name: gitlabGroupId
+        schema:
+          description: The GitLab group ID
+          format: int64
+          type: integer
+      - description: The Nullify installation ID
+        in: query
+        name: installationId
+        schema:
+          description: The Nullify installation ID
+          type: string
+      - description: Filter by Azure repository IDs
+        in: query
+        name: azureRepositoryId
+        schema:
+          description: Filter by Azure repository IDs
+          items:
+            type: string
+          type: array
+      - description: Filter by GitHub repository IDs
+        in: query
+        name: githubRepositoryId
+        schema:
+          description: Filter by GitHub repository IDs
+          items:
+            format: int64
+            type: integer
+          type: array
+      - description: Filter by GitHub team ID
+        in: query
+        name: githubTeamId
+        schema:
+          description: Filter by GitHub team ID
+          format: int64
+          type: integer
+      - description: Filter by Bitbucket repository IDs
+        in: query
+        name: bitbucketRepositoryId
+        schema:
+          description: Filter by Bitbucket repository IDs
+          items:
+            type: string
+          type: array
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsListPkgFirewallIntegrationReportsOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: List device integrations reports
+      tags:
+      - Package firewall
   /pkgfirewall/coverage/inventory-import:
     post:
       description: Compare a device inventory from an MDM or directory export with
@@ -1479,6 +1762,139 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Service Unavailable
       summary: Bulk approve package firewall devices
+      tags:
+      - Package firewall
+  /pkgfirewall/devices/checks:
+    post:
+      description: Store the caller's self-attested CLI, agent and editor integrations
+        check for one machine, keyed by the caller and the CLI device id. A check
+        with firewallDevice links the report to that package firewall device only
+        when its token is the token of a live device of the organization.
+      parameters:
+      - description: The Azure organization ID
+        in: query
+        name: azureOrganizationId
+        schema:
+          description: The Azure organization ID
+          type: string
+      - description: The Bitbucket workspace ID
+        in: query
+        name: bitbucketWorkspaceId
+        schema:
+          description: The Bitbucket workspace ID
+          type: string
+      - description: The Github owner ID
+        in: query
+        name: githubOwnerId
+        schema:
+          description: The Github owner ID
+          format: int64
+          type: integer
+      - description: 'Operator routes only: the GitHub App installation ID to use
+          alongside githubOwnerId when the tenant''s stored record has none. Ignored
+          on customer routes.'
+        in: query
+        name: githubInstallationId
+        schema:
+          description: 'Operator routes only: the GitHub App installation ID to use
+            alongside githubOwnerId when the tenant''s stored record has none. Ignored
+            on customer routes.'
+          format: int64
+          type: integer
+      - description: The GitLab group ID
+        in: query
+        name: gitlabGroupId
+        schema:
+          description: The GitLab group ID
+          format: int64
+          type: integer
+      - description: The Nullify installation ID
+        in: query
+        name: installationId
+        schema:
+          description: The Nullify installation ID
+          type: string
+      - description: Filter by Azure repository IDs
+        in: query
+        name: azureRepositoryId
+        schema:
+          description: Filter by Azure repository IDs
+          items:
+            type: string
+          type: array
+      - description: Filter by GitHub repository IDs
+        in: query
+        name: githubRepositoryId
+        schema:
+          description: Filter by GitHub repository IDs
+          items:
+            format: int64
+            type: integer
+          type: array
+      - description: Filter by GitHub team ID
+        in: query
+        name: githubTeamId
+        schema:
+          description: Filter by GitHub team ID
+          format: int64
+          type: integer
+      - description: Filter by Bitbucket repository IDs
+        in: query
+        name: bitbucketRepositoryId
+        schema:
+          description: Filter by Bitbucket repository IDs
+          items:
+            type: string
+          type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsReportPkgFirewallDeviceCheckInput'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsReportPkgFirewallDeviceCheckOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Report a device integrations check
       tags:
       - Package firewall
   /pkgfirewall/devices/self-enroll:
@@ -3590,8 +4006,7 @@ paths:
       tags:
       - Package firewall
     post:
-      description: Create an allow or deny exception. A malware override needs the
-        builtin:admin role.
+      description: Create an allow or deny exception. Known malware cannot be overridden.
       parameters:
       - description: The Azure organization ID
         in: query
@@ -5618,6 +6033,14 @@ components:
             $ref: '#/components/schemas/EndpointsPkgFirewallCoverageDevice'
           nullable: true
           type: array
+        integrationCounts:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: Self-attested integrations report count per compliance state
+            over every report; empty on a page after the first
+          nullable: true
+          type: object
         minimumHelperVersion:
           description: Helpers older than this are outdated_helper
           type: string
@@ -5629,6 +6052,7 @@ components:
       required:
       - counts
       - devices
+      - integrationCounts
       type: object
     EndpointsGetPkgFirewallExposureOutput:
       properties:
@@ -5768,6 +6192,21 @@ components:
       - ambiguous
       - hostnameOnly
       type: object
+    EndpointsListPkgFirewallCoverageHistoryOutput:
+      properties:
+        changes:
+          items:
+            $ref: '#/components/schemas/EndpointsPkgFirewallStateChange'
+          nullable: true
+          type: array
+        nextCursor:
+          description: Absent on the last page
+          type: string
+        version:
+          type: string
+      required:
+      - changes
+      type: object
     EndpointsListPkgFirewallDevicesOutput:
       properties:
         devices:
@@ -5850,6 +6289,31 @@ components:
       required:
       - exceptions
       type: object
+    EndpointsListPkgFirewallIntegrationReportsOutput:
+      properties:
+        counts:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: Report count per compliance state over every report; empty
+            on a page after the first
+          nullable: true
+          type: object
+        nextCursor:
+          description: Absent on the last page
+          type: string
+        reports:
+          description: One page of reports, newest first by first report
+          items:
+            $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationsReport'
+          nullable: true
+          type: array
+        version:
+          type: string
+      required:
+      - counts
+      - reports
+      type: object
     EndpointsListPkgFirewallSharedTokensOutput:
       properties:
         tokens:
@@ -5878,6 +6342,12 @@ components:
           type: string
         device:
           $ref: '#/components/schemas/EndpointsPkgFirewallDevice'
+        integrations:
+          description: The self-attested integrations reports linked to this device,
+            one per user
+          items:
+            $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationsReport'
+          type: array
         lastCheckAt:
           format: date-time
           nullable: true
@@ -5979,6 +6449,43 @@ components:
       - tokenExpiresAt
       - createdAt
       type: object
+    EndpointsPkgFirewallDeviceIntegrations:
+      properties:
+        claudeCode:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+        cliVersion:
+          maxLength: 64
+          type: string
+        codex:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+        cursor:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+        failures:
+          description: The findings that make the device drift, in plain words
+          items:
+            type: string
+          maxItems: 32
+          nullable: true
+          type: array
+        managedSources:
+          description: The managed settings files, fragments and MDM preferences the
+            CLI read; empty when the device has none
+          items:
+            type: string
+          maxItems: 32
+          nullable: true
+          type: array
+        vscodeExtension:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+      required:
+      - cliVersion
+      - managedSources
+      - claudeCode
+      - codex
+      - cursor
+      - vscodeExtension
+      - failures
+      type: object
     EndpointsPkgFirewallDeviceOutput:
       properties:
         device:
@@ -5987,6 +6494,20 @@ components:
           type: string
       required:
       - device
+      type: object
+    EndpointsPkgFirewallDeviceTokenProof:
+      properties:
+        deviceId:
+          description: device_id from the device helper's device.json
+          maxLength: 255
+          type: string
+        token:
+          description: token from the device helper's device.json
+          maxLength: 255
+          type: string
+      required:
+      - deviceId
+      - token
       type: object
     EndpointsPkgFirewallDownload:
       properties:
@@ -6368,6 +6889,137 @@ components:
       - firstAt
       - lastAt
       type: object
+    EndpointsPkgFirewallIntegrationState:
+      properties:
+        detail:
+          maxLength: 1024
+          type: string
+        required:
+          description: The managed settings require this integration
+          type: boolean
+        state:
+          description: 'configured: the Nullify hooks or extension are in place; missing:
+            the tool is installed without them; not_installed: the tool is not on
+            the device; error: the CLI could not check'
+          enum:
+          - configured
+          - missing
+          - not_installed
+          - error
+          type: string
+      required:
+      - state
+      type: object
+    EndpointsPkgFirewallIntegrationStates:
+      properties:
+        claudeCode:
+          enum:
+          - configured
+          - missing
+          - not_installed
+          - error
+          type: string
+        codex:
+          enum:
+          - configured
+          - missing
+          - not_installed
+          - error
+          type: string
+        cursor:
+          enum:
+          - configured
+          - missing
+          - not_installed
+          - error
+          type: string
+        vscodeExtension:
+          enum:
+          - configured
+          - missing
+          - not_installed
+          - error
+          type: string
+      required:
+      - claudeCode
+      - codex
+      - cursor
+      - vscodeExtension
+      type: object
+    EndpointsPkgFirewallIntegrationsReport:
+      properties:
+        claudeCode:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+        cliDeviceId:
+          type: string
+        cliVersion:
+          type: string
+        codex:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+        complianceState:
+          enum:
+          - compliant
+          - drift
+          - unmanaged
+          - stale
+          type: string
+        cursor:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+        deviceId:
+          description: The linked firewall device
+          type: string
+        failures:
+          items:
+            type: string
+          nullable: true
+          type: array
+        firstReportedAt:
+          format: date-time
+          type: string
+        hostname:
+          type: string
+        managedSources:
+          items:
+            type: string
+          nullable: true
+          type: array
+        platform:
+          enum:
+          - windows
+          - macos
+          - linux
+          type: string
+        reportId:
+          type: string
+        reportedAt:
+          format: date-time
+          type: string
+        selfAttested:
+          description: 'Always true: the device reported these values and Nullify
+            did not verify them'
+          type: boolean
+        user:
+          type: string
+        vscodeExtension:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationState'
+      required:
+      - reportId
+      - selfAttested
+      - user
+      - cliDeviceId
+      - hostname
+      - platform
+      - complianceState
+      - reportedAt
+      - firstReportedAt
+      - cliVersion
+      - managedSources
+      - claudeCode
+      - codex
+      - cursor
+      - vscodeExtension
+      - failures
+      type: object
     EndpointsPkgFirewallInventoryDevice:
       properties:
         deviceId:
@@ -6504,6 +7156,31 @@ components:
       - downloads
       - devices
       type: object
+    EndpointsPkgFirewallStateChange:
+      properties:
+        changedAt:
+          format: date-time
+          type: string
+        integrations:
+          $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationStates'
+        state:
+          description: A coverage state for a firewall device, a compliance state
+            for a report
+          enum:
+          - protected
+          - overridden
+          - egress_open
+          - config_missing
+          - stale
+          - outdated_helper
+          - compliant
+          - drift
+          - unmanaged
+          type: string
+      required:
+      - changedAt
+      - state
+      type: object
     EndpointsPutPkgFirewallPolicyInput:
       properties:
         expectedRevision:
@@ -6517,6 +7194,65 @@ components:
       required:
       - policy
       - expectedRevision
+      type: object
+    EndpointsReportPkgFirewallDeviceCheckInput:
+      properties:
+        cliDeviceId:
+          description: A stable id that the CLI makes once per machine
+          maxLength: 128
+          minLength: 8
+          pattern: ^[A-Za-z0-9._:-]+$
+          type: string
+        firewallDevice:
+          $ref: '#/components/schemas/EndpointsPkgFirewallDeviceTokenProof'
+        hostname:
+          maxLength: 255
+          type: string
+        integrations:
+          $ref: '#/components/schemas/EndpointsPkgFirewallDeviceIntegrations'
+        platform:
+          enum:
+          - windows
+          - macos
+          - linux
+          type: string
+        reportedAt:
+          description: When the CLI ran the check; missing, or more than 5 minutes
+            ahead, means the server time
+          format: date-time
+          nullable: true
+          type: string
+      required:
+      - cliDeviceId
+      - hostname
+      - platform
+      - integrations
+      type: object
+    EndpointsReportPkgFirewallDeviceCheckOutput:
+      properties:
+        changed:
+          description: True when the check recorded a state change in the history
+          type: boolean
+        complianceState:
+          enum:
+          - compliant
+          - drift
+          - unmanaged
+          type: string
+        deviceId:
+          description: The linked firewall device; absent when the report is not linked
+          type: string
+        reportId:
+          type: string
+        stored:
+          description: False when the check is older than the stored report, so nothing
+            changed
+          type: boolean
+        version:
+          type: string
+      required:
+      - reportId
+      - complianceState
       type: object
     EndpointsSelfEnrollPkgFirewallDeviceInput:
       properties:
