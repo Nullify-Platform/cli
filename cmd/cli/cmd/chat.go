@@ -521,10 +521,17 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		}
 	}
 	initial.Connect = func(ctx context.Context) (tui.Options, error) {
+		var connected tui.Options
+		var err error
 		if cfg.Backend != "websocket" {
-			return connectExternalChat(ctx, cfg, prompt, opts, cwd, repo, logPath)
+			connected, err = connectExternalChat(ctx, cfg, prompt, opts, cwd, repo, logPath)
+		} else {
+			connected, err = connectChat(ctx, prompt, opts, mode, cwd, repo, logPath)
 		}
-		return connectChat(ctx, prompt, opts, mode, cwd, repo, logPath)
+		if err != nil {
+			return connected, err
+		}
+		return embeddedChat(ctx, connected)
 	}
 	return tui.Run(ctx, initial)
 }

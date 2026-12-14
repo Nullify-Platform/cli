@@ -178,7 +178,7 @@ func (m *model) resetTranscript() {
 	m.checklist = nil
 	m.stats = sessionStats{started: m.now()}
 	m.serverQueue, m.serverPanel = nil, nil
-	m.state = transcript.State{ActionNames: map[string]string{}}
+	m.state = newState(m.session)
 }
 
 func runClear(m model, args string) (model, tea.Cmd) {
@@ -229,10 +229,14 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 }
 
 // newChatStarted opens the chat that /clear started.
+// newChatStarted opens the new chat of /clear or of a model, see Options.ChatForModel. An empty chat id keeps the chat.
 func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 	m.startingChat = false
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+	}
+	if msg.chatID == "" {
+		return m, nil
 	}
 	return m.reopen(msg.chatID, false, true)
 }
@@ -420,7 +424,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.session = msg.session
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected
-	m.state = transcript.State{ActionNames: map[string]string{}}
+	m.state = newState(m.session)
 	m.serverQueue, m.serverPanel = nil, nil
 
 	var cmds []tea.Cmd
@@ -761,4 +765,14 @@ func (m model) elapsed() time.Duration {
 		return 0
 	}
 	return m.now().Sub(m.state.Turn.Started)
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, sep)
 }

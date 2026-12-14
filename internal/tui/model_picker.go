@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/nullify-platform/cli/internal/chat"
 )
@@ -24,9 +26,13 @@ func runModel(m model, args string) (model, tea.Cmd) {
 			m.setHint(err.Error())
 			return m, nil
 		}
+		if m.opts.ChatForModel != nil && (m.state.Turn != nil || m.hookPending || m.reopening || m.startingChat) {
+			m.setHint("Choose the model when this reply ends and the chat is open.")
+			return m, nil
+		}
 		m.opts.ModelID = id
 		m.setHint("Next message · " + m.modelLabel())
-		return m, nil
+		return m.chatForModel(id)
 	}
 	if len(m.opts.Models) == 0 {
 		return m, m.println("Auto · This server does not offer a model list.")
@@ -51,4 +57,20 @@ func runModel(m model, args string) (model, tea.Cmd) {
 		return runModel(m.closeInfo(), id)
 	}
 	return m.showInfo(p), nil
+}
+
+// chatForModel opens a new chat when the chosen model needs one, see Options.ChatForModel. Until the hook answers, no
+// message can be sent, as after /clear. runModel calls it only when no reply runs and the chat is open.
+func (m model) chatForModel(modelID string) (model, tea.Cmd) {
+	if m.opts.ChatForModel == nil {
+		return m, nil
+	}
+	m.startingChat = true
+	choose, chatID, parent := m.opts.ChatForModel, m.chatID, m.ctx
+	return m, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
+		defer cancel()
+		next, err := choose(ctx, chatID, modelID)
+		return newChatMsg{chatID: next, err: err}
+	})
 }

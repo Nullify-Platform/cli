@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -203,7 +205,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	styles.Cursor.Blink = false
 	ta.SetStyles(styles)
 	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
-	ta.Placeholder = "Ask Nullify or type / for commands"
+	ta.Placeholder = cmp.Or(chat.SafeLine(opts.Placeholder), "Ask Nullify or type / for commands")
 	ta.Focus()
 
 	m := model{
@@ -215,7 +217,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 		render:  &transcript.Renderer{Theme: theme},
 		now:     opts.Now,
 		session: opts.Session,
-		state:   transcript.State{ActionNames: map[string]string{}},
+		state:   newState(opts.Session),
 		input:   ta,
 
 		previews:  map[string]localtools.Preview{},
@@ -481,7 +483,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.spinner++
-		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.running != nil})
+		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.running != nil || m.waitsForApproval()})
 		return next, tea.Batch(cmd, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} }))
 	case printLineMsg:
 		return m, m.println(msg.text)
@@ -656,6 +658,13 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		m.serverQueue = append(m.serverQueue, e.Action)
 		m.openNextServerPanel()
 		return m, nil
+	case transcript.Settled:
+		m.serverQueue = slices.DeleteFunc(m.serverQueue, func(a chat.PendingActionFrame) bool { return a.ActionID == e.ActionID })
+		if m.serverPanel != nil && m.serverPanel.action.ActionID == e.ActionID {
+			m.serverPanel = nil
+			m.openNextServerPanel()
+		}
+		return m, nil
 	case transcript.Reconnect:
 		m.log.Warn("no chat frame for too long; connecting again")
 		m.session.Reconnect()
@@ -774,7 +783,7 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 		m.userCommand = ""
 	}
 	var notices []tea.Cmd
-	if m.localOn && !m.memorySent {
+	if m.localOn && !m.memorySent && !isAgent(m.session) {
 		m.memorySent = true
 		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
 		if err != nil {
@@ -1090,10 +1099,20 @@ func (m model) shutdown() {
 	if m.session == nil {
 		return
 	}
-	if m.state.Turn != nil {
+	if m.state.Turn != nil && !isAgent(m.session) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = m.session.CancelTurn(ctx, m.state.Turn.RequestID)
 		cancel()
 	}
 	m.session.Close()
+}
+
+// newState returns the transcript state of a new chat on session.
+func newState(session ChatSession) transcript.State {
+	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session)}
+}
+
+// waitsForApproval reports whether an agent's turn waits for an approval that the chat shows or holds.
+func (m model) waitsForApproval() bool {
+	return m.state.Agent && (m.serverPanel != nil || len(m.serverQueue) > 0)
 }

@@ -29,9 +29,15 @@ type stubSession struct {
 	reconnects int
 	offset     time.Duration
 
-	mu   sync.Mutex
-	sent []chat.Message
+	mu      sync.Mutex
+	sent    []chat.Message
+	cancels []string
 }
+
+// agentStub is a stubSession whose agent runs its own tools.
+type agentStub struct{ *stubSession }
+
+func (agentStub) RunsOwnTools() {}
 
 func newStubSession(id string) *stubSession {
 	return &stubSession{id: id, events: make(chan chat.Event)}
@@ -45,13 +51,18 @@ func (s *stubSession) SendMessage(_ context.Context, m chat.Message) error {
 	s.sent = append(s.sent, m)
 	return nil
 }
-func (s *stubSession) CancelTurn(context.Context, string) error { return nil }
-func (s *stubSession) Approve(context.Context, string) error    { return nil }
-func (s *stubSession) Deny(context.Context, string) error       { return nil }
-func (s *stubSession) Reconnect()                               { s.reconnects++ }
-func (s *stubSession) ClockOffset() time.Duration               { return s.offset }
-func (s *stubSession) ClockMeasured() bool                      { return true }
-func (s *stubSession) Close()                                   {}
+func (s *stubSession) CancelTurn(_ context.Context, requestID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancels = append(s.cancels, requestID)
+	return nil
+}
+func (s *stubSession) Approve(context.Context, string) error { return nil }
+func (s *stubSession) Deny(context.Context, string) error    { return nil }
+func (s *stubSession) Reconnect()                            { s.reconnects++ }
+func (s *stubSession) ClockOffset() time.Duration            { return s.offset }
+func (s *stubSession) ClockMeasured() bool                   { return true }
+func (s *stubSession) Close()                                {}
 
 func TestModelWritesToTheChatLog(t *testing.T) {
 	tests := []struct {

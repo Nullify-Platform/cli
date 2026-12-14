@@ -125,28 +125,31 @@ func TestMessagesCarryTheRepositoryAndTheProjectInstructions(t *testing.T) {
 		opts       func(*testing.T) Options
 		repo       *chat.LocalRepository
 		resumed    bool
+		session    func(*stubSession) ChatSession
 		wantRepo   *chat.LocalRepository
 		wantMemory bool
 	}{
 		{name: "a server with local tools gets the repository and the project instructions once",
-			opts: trusted(permissions.ModeDefault), repo: repo, wantRepo: repo, wantMemory: true},
-		{name: "a chat without local tools gets no project instructions", opts: chatOnly},
-		{name: "a resumed chat gets no project instructions again", opts: trusted(permissions.ModeDefault), repo: repo, resumed: true, wantRepo: repo},
+			opts: trusted(permissions.ModeDefault), repo: repo, session: plainSession, wantRepo: repo, wantMemory: true},
+		{name: "a chat without local tools gets no project instructions", opts: chatOnly, session: plainSession},
+		{name: "a resumed chat gets no project instructions again", opts: trusted(permissions.ModeDefault), repo: repo, resumed: true, session: plainSession, wantRepo: repo},
+		{name: "an agent reads the project instructions itself", opts: trusted(permissions.ModeDefault), repo: repo, session: agentSession, wantRepo: repo},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "NULLIFY.md"), []byte("Run go test ./... before you finish."), 0o644))
 			session := newStubSession("c1")
+			chatSession := tt.session(session)
 			opts := tt.opts(t)
-			opts.Session, opts.Folder, opts.Cwd = session, dir, dir
+			opts.Session, opts.Folder, opts.Cwd = chatSession, dir, dir
 			opts.LocalRepository, opts.Resumed = tt.repo, tt.resumed
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 
 			m, _ = send(m, "first")
 			requestID := m.(model).state.Turn.RequestID
-			m, _ = m.Update(sessionEventMsg{session: session, event: chat.FrameEvent{Frame: chat.ResponseFrame{RequestID: requestID, Status: chat.StatusFinished}}})
+			m, _ = m.Update(sessionEventMsg{session: chatSession, event: chat.FrameEvent{Frame: chat.ResponseFrame{RequestID: requestID, Status: chat.StatusFinished}}})
 			_, _ = send(m, "second")
 
 			require.Len(t, session.sent, 2)
@@ -158,6 +161,32 @@ func TestMessagesCarryTheRepositoryAndTheProjectInstructions(t *testing.T) {
 			require.Equal(t, "second", session.sent[1].Text)
 			require.NotContains(t, session.sent[0].ExtraSystemPrompt, "NULLIFY.md")
 			require.NotContains(t, session.sent[0].ExtraSystemPrompt, "repo=")
+		})
+	}
+}
+
+func plainSession(s *stubSession) ChatSession { return s }
+func agentSession(s *stubSession) ChatSession { return agentStub{s} }
+
+func TestExitStopsTheRunningReplyOfAChatOnly(t *testing.T) {
+	tests := []struct {
+		name        string
+		session     func(*stubSession) ChatSession
+		wantCancels int
+	}{
+		{name: "a chat stops its running reply", session: plainSession, wantCancels: 1},
+		{name: "an agent keeps working", session: agentSession},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session := newStubSession("c1")
+			var m tea.Model = newModel(context.Background(), Options{Session: tt.session(session), Cwd: t.TempDir()}, &backgroundWork{})
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+			m, _ = send(m, "first")
+
+			m.(model).shutdown()
+
+			require.Len(t, session.cancels, tt.wantCancels)
 		})
 	}
 }

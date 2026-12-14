@@ -5,6 +5,7 @@ package transcript
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/chat"
@@ -16,8 +17,12 @@ type State struct {
 	Turn *Turn
 	// Title is the chat title.
 	Title string
-	// Pending are the server approvals of the running turn. They open when the turn ends.
+	// Pending are the server approvals of the running turn. They open when the turn ends, or at once when Agent
+	// is set.
 	Pending []chat.PendingActionFrame
+	// Agent is set for the turns of an agent that runs its own tools: each server approval opens when it comes,
+	// because the turn waits for it, and a turn has no TurnLimit, because an agent can work for longer.
+	Agent bool
 	// ActionNames maps server action ids to their display names.
 	ActionNames map[string]string
 	// ActionResults maps server action ids to the status of the result last shown. Nullify may send the same result
@@ -199,6 +204,11 @@ type AskServer struct {
 	Action chat.PendingActionFrame
 }
 
+// Settled closes the approval panel of a server action that has a result, also one given somewhere else.
+type Settled struct {
+	ActionID string
+}
+
 // Reconnect drops the chat connection and connects again, because it stopped delivering frames.
 type Reconnect struct{}
 
@@ -227,6 +237,7 @@ func (PostResult) isEffect()   {}
 func (CancelTurn) isEffect()   {}
 func (StopLocal) isEffect()    {}
 func (AskServer) isEffect()    {}
+func (Settled) isEffect()      {}
 func (Reconnect) isEffect()    {}
 func (Debug) isEffect()        {}
 func (ProbeHistory) isEffect() {}
@@ -311,7 +322,7 @@ func tick(s State, ev Tick) (State, []Effect) {
 		effects := []Effect{StopLocal{}, Print{Item: NoticeItem{Kind: NoticeDim, Text: InterruptedText + " " + StopUnconfirmedText}}}
 		return s, append(effects, pendingNotice(&s)...)
 	}
-	if ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
+	if !s.Agent && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
 		requestID := s.Turn.RequestID
 		s.Turn = nil
 		effects := []Effect{
@@ -377,7 +388,8 @@ func receive(s State, ev Received) (State, []Effect) {
 			return s, nil
 		}
 		s.ActionResults[f.ActionID] = f.ActionStatus
-		return s, []Effect{Print{Item: actionResultItem(s, f)}}
+		s.Pending = slices.DeleteFunc(s.Pending, func(p chat.PendingActionFrame) bool { return p.ActionID == f.ActionID })
+		return s, []Effect{Settled{ActionID: f.ActionID}, Print{Item: actionResultItem(s, f)}}
 	case chat.ErrorFrame:
 		if f.ActionID != "" {
 			return s, []Effect{Print{Item: NoticeItem{Kind: NoticeError, Text: "Could not approve " + s.actionName(f.ActionID) + ": " + chat.SafeLine(f.Message)}}}
@@ -430,8 +442,11 @@ func receive(s State, ev Received) (State, []Effect) {
 	case chat.ResultCardsFrame:
 		t.Results = append(t.Results, f.Cards...)
 	case chat.PendingActionFrame:
-		s.Pending = append(s.Pending, f)
 		s.ActionNames[f.ActionID] = chat.SafeLine(f.DisplayName)
+		if s.Agent {
+			return s, []Effect{AskServer{Action: f}}
+		}
+		s.Pending = append(s.Pending, f)
 	case chat.LocalToolCallFrame:
 		return s, localCall(t, f)
 	}

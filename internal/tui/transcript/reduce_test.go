@@ -39,6 +39,7 @@ var (
 func TestReduce(t *testing.T) {
 	tests := []struct {
 		name         string
+		agent        bool
 		events       []Event
 		want         []Effect
 		wantInFlight bool
@@ -237,7 +238,44 @@ func TestReduce(t *testing.T) {
 				answer,
 				done,
 				AskServer{Action: chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Create ticket"}},
+				Settled{ActionID: "a1"},
 				Print{Item: NoticeItem{Kind: NoticeSuccess, Text: "Approved · Create ticket: SEC-12"}},
+			},
+		},
+		{
+			name:  "an agent's approval opens when it comes",
+			agent: true,
+			events: []Event{
+				sent(),
+				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Run go test"}),
+				recv(chat.ActionResultFrame{ActionID: "a1", ActionStatus: "approved"}),
+				recv(finished),
+			},
+			want: []Effect{
+				userPrint,
+				AskServer{Action: chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Run go test"}},
+				Settled{ActionID: "a1"},
+				Print{Item: NoticeItem{Kind: NoticeSuccess, Text: "Approved · Run go test"}},
+				StopLocal{},
+				answer,
+				done,
+			},
+		},
+		{
+			name: "an approval answered elsewhere before the turn ends does not open",
+			events: []Event{
+				sent(),
+				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Create ticket"}),
+				recv(chat.ActionResultFrame{ActionID: "a1", ActionStatus: "denied"}),
+				recv(finished),
+			},
+			want: []Effect{
+				userPrint,
+				Settled{ActionID: "a1"},
+				Print{Item: NoticeItem{Kind: NoticeDim, Text: "Denied · Create ticket"}},
+				StopLocal{},
+				answer,
+				done,
 			},
 		},
 		{
@@ -249,8 +287,11 @@ func TestReduce(t *testing.T) {
 				recv(chat.ActionResultFrame{ActionID: "a2", ActionStatus: "executed", Result: "SEC-12"}),
 			},
 			want: []Effect{
+				Settled{ActionID: "a1"},
 				Print{Item: NoticeItem{Kind: NoticeError, Text: "Failed · the action: Ticket creation could not be confirmed."}},
+				Settled{ActionID: "a2"},
 				Print{Item: NoticeItem{Kind: NoticeError, Text: "Failed · the action: Ticket creation could not be confirmed."}},
+				Settled{ActionID: "a2"},
 				Print{Item: NoticeItem{Kind: NoticeSuccess, Text: "Approved · the action: SEC-12"}},
 			},
 		},
@@ -489,6 +530,13 @@ func TestReduce(t *testing.T) {
 			},
 		},
 		{
+			name:         "an agent's turn runs past sixteen minutes",
+			agent:        true,
+			events:       []Event{sent(), Tick{At: t0.Add(16 * time.Minute), LocalBusy: true}, Tick{At: t0.Add(40 * time.Minute), LocalBusy: true}},
+			want:         []Effect{userPrint},
+			wantInFlight: true,
+		},
+		{
 			name: "a turn that ends after sixteen minutes points to its server approval",
 			events: []Event{
 				sent(),
@@ -511,7 +559,7 @@ func TestReduce(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state := State{ActionNames: map[string]string{}}
+			state := State{ActionNames: map[string]string{}, Agent: tt.agent}
 			var got []Effect
 			for _, ev := range tt.events {
 				var effects []Effect
