@@ -1,0 +1,390 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["playwright==1.66.0", "aiohttp==3.14.5"]
+# ///
+import argparse
+import asyncio
+import json
+import os
+import ssl
+import subprocess
+import tempfile
+from pathlib import Path
+
+from aiohttp import web
+from playwright.async_api import async_playwright
+
+from terminal import XTERM, Terminal
+
+
+async def start_fixture(runner, home):
+    key, pem = home / "key.pem", home / "cert.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            key,
+            "-out",
+            pem,
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        ],
+        check=True,
+        stderr=subprocess.PIPE,
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pem, key)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=ctx).start()
+    port = runner.addresses[0][1]
+    host = f"127.0.0.1:{port}/api"
+    (home / ".nullify").mkdir()
+    (home / ".nullify/credentials.json").write_text(
+        json.dumps(
+            {
+                host: {
+                    "access_token": "local-fixture",
+                    "expires_at": 4102444800,
+                    "query_parameters": {"githubOwnerId": "42"},
+                    "installation": "demo",
+                }
+            }
+        )
+    )
+    return dict(NULLIFY_HOST=f"https://{host}", NULLIFY_CA_BUNDLE=str(pem))
+
+
+class Fixture:
+    def __init__(self):
+        self.chats = 0
+        self.sent = []
+        self.fail_posture = True
+
+    async def handle(self, req):
+        if req.path.endswith("/admin/installations"):
+            return web.json_response(
+                {
+                    "installations": [
+                        {
+                            "name": "demo",
+                            "provider": {"id": "GitHub", "github": {"ownerId": 42}},
+                            "queryParameters": {"githubOwnerId": "42"},
+                            "provisioningStatus": "ready",
+                        }
+                    ]
+                }
+            )
+        if req.path.endswith("/admin/findings") and self.fail_posture:
+            return web.json_response({}, status=503)
+        if req.path.endswith("/manager/chat/general"):
+            return web.json_response(
+                dict(
+                    chatId="general",
+                    newChats=True,
+                    localTools=True,
+                    models=[
+                        dict(id="sonnet-5.5", name="Sonnet 5.5", default=True),
+                        dict(id="haiku-5.5", name="Haiku 5.5"),
+                    ],
+                )
+            )
+        if req.path.endswith("/manager/chat/sessions"):
+            if req.method == "GET":
+                start = 21 if req.query.get("nextToken") else 1
+                return web.json_response(
+                    dict(
+                        sessions=[
+                            dict(id=f"chat{i}", title=f"Demo chat {i:02}")
+                            for i in range(start, start + 20)
+                        ],
+                        nextToken="second" if start == 1 else "",
+                    )
+                )
+            self.chats += 1
+            return web.json_response(dict(chatId=f"demo{self.chats}"))
+        if req.path.endswith("/manager/action-items"):
+            assert (
+                req.query["state"] == "waiting"
+                and req.query["status"] == "OPEN"
+                and req.query["sort"] == "priority"
+            )
+            return web.json_response(
+                dict(
+                    actionItems=[
+                        dict(
+                            id="A-102",
+                            title="Confirm the repository owner",
+                            severity="High",
+                            teamId="Payments",
+                        ),
+                        dict(
+                            id="A-106",
+                            title="Review the dependency update",
+                            severity="Medium",
+                            teamId="Core",
+                        ),
+                    ],
+                    numItems=2,
+                )
+            )
+        if req.path.endswith("/manager/action-items/A-102"):
+            return web.json_response(
+                dict(
+                    actionItem=dict(
+                        id="A-102",
+                        status="OPEN",
+                        state="waiting",
+                        callerMayDecide=False,
+                        title="Confirm the repository owner",
+                        detailedQuestion="Which team maintains this repository?",
+                    )
+                )
+            )
+        if req.path.endswith("/admin/findings"):
+            body = (await req.json())["query"]
+            filtered = body.get("priorityLabel") or body.get("pastSla")
+            return web.json_response({"total": 1 if filtered else 2})
+        if not req.path.endswith("/broadcast"):
+            raise web.HTTPNotFound()
+        ws = web.WebSocketResponse()
+        await ws.prepare(req)
+        topic = ""
+        async for msg in ws:
+            a = msg.json()
+            rid = a.get("requestId", "")
+
+            if a["action"] == "subscribe":
+                topic = "chat#" + a["runId"]
+
+            async def frame(kind, topic=topic, rid=rid, **data):
+                await ws.send_json(
+                    dict(v=1, type=kind, topic=topic, data=dict(requestId=rid, **data))
+                )
+
+            if a["action"] == "subscribe":
+                await frame("subscription.cursor")
+            if a["action"] == "sendMessage":
+                self.sent.append(a)
+                await frame(
+                    "chat.subagentStart",
+                    taskId="task1",
+                    status="In Progress",
+                    taskName="Read action items",
+                    description="The user (Demo, Admin) asks for open action items. List open action items using available tools. Be concise and include dashboard links.",
+                )
+                await asyncio.sleep(1.05)
+                await frame(
+                    "chat.subagentEnd",
+                    taskId="task1",
+                    status="In Progress",
+                    summary="I found two waiting items. Confirm the repository owner and review the dependency update.",
+                    durationMs=1000,
+                )
+                await frame(
+                    "chat.response",
+                    status="Finished",
+                    messageId=rid,
+                    message="**Two waiting items** are visible to your teams. The queue does not establish personal assignment.\n\n1. **Payments** · Confirm the repository owner.\n2. **Core** · Review the dependency update.\n\nUse `/inbox A-102` to see the first question and check your decision permission.",
+                )
+        return ws
+
+
+async def run(browser, exe, output, before=False):
+    fixture = Fixture()
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", fixture.handle)
+    runner = web.AppRunner(app)
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        env = dict(
+            PATH=os.environ["PATH"],
+            HOME=tmp,
+            LANG="en_US.UTF-8",
+            TERM="xterm-256color",
+            COLORTERM="truecolor",
+            NULLIFY_DISABLE_AUTOUPDATE="1",
+        )
+        env.update(await start_fixture(runner, home))
+        project = home / "project"
+        (project / "bin").mkdir(parents=True)
+        (project / "bin/cli").symlink_to(exe)
+        for cmd in [
+            ["init", "-q", "-b", "main"],
+            ["remote", "add", "origin", "https://github.com/demo/project.git"],
+        ]:
+            subprocess.run(["git"] + cmd, cwd=project, env=env, check=True)
+
+        t = Terminal(await browser.new_page(), output)
+        try:
+            await t.start(project, env, 110, 30)
+            await exercise(t, fixture, project, before)
+        except Exception:
+            if t.proc:
+                await t.shot("failure")
+                print(await t.screen())
+            raise
+        finally:
+            await t.close()
+            await runner.cleanup()
+
+
+async def exercise(t, fixture, project, before):
+    await t.expect("No, chat without local tools")
+    await t.expect("● connected")
+    await asyncio.sleep(0.55)
+    await t.key("2")
+    await t.expect("posture unavailable")
+    fixture.fail_posture = False
+
+    if not before:
+        await t.submit("/i")
+        assert not (project / "NULLIFY.md").exists()
+        await t.expect("❯ /init")
+        await t.key("Enter")
+        await t.expect("requires a trusted folder")
+        assert not (project / "NULLIFY.md").exists()
+        await t.submit("/model")
+        await t.expect("Choose a model")
+        await asyncio.sleep(0.45)
+        await t.key("ArrowDown")
+        await t.key("ArrowDown")
+        await t.expect("❯ Haiku 5.5")
+        await t.shot("model")
+        await t.key("Enter")
+        await t.expect("Haiku 5.5")
+    await t.submit("What are my current action items?")
+    await t.expect("Two waiting items")
+    await t.shot("before" if before else "after")
+    if before:
+        return
+    assert fixture.sent[-1]["modelId"] == "haiku-5.5"
+    assert "Demo, Admin" not in await t.screen()
+
+    await t.submit("/posture")
+    await t.expect("important open")
+    await t.expect("posture unavailable", absent=True)
+
+    await t.submit("/inbox")
+    row = await t.row("A-106")
+    await t.shot("inbox")
+    await t.drag((1, row), (42, row))
+    await t.expect("Ctrl+C to copy")
+    await t.shot("selection")
+    await t.key("Escape")
+    await t.key("F2")
+    await t.expect("Terminal selection")
+    await t.drag((1, row), (27, row))
+    assert "A-106" in await t.page.evaluate("t.getSelection()")
+    await t.key("F2")
+
+    await t.submit("/find A-106")
+    await t.expect("Matching lines")
+    await t.key("Escape")
+    await t.submit("/inbox A-102")
+    await t.expect("View only")
+
+    await t.keys.type("/")
+    await t.expect("❯ /help")
+    await t.key("ArrowDown")
+    await t.expect("❯ /clear")
+    await t.shot("slash")
+    await t.key("Tab")
+    await t.expect("❯ /clear")
+    await t.key("Control+u")
+
+    await t.paste("abc")
+    await t.click(4, await t.row("❯ abc"))
+    await t.keys.type("d")
+    await t.expect("adbc")
+    await t.key("Control+c")
+
+    await t.paste(" ".join(f"word{i:02}" for i in range(49)))
+    await t.expect("word48")
+    row = await t.row("word00")
+    await t.click(4, row)
+    await t.keys.type("X")
+    await t.expect("wXord00")
+    await t.key("ArrowUp")
+    await t.expect("word48")
+    await t.shot("wrapped")
+    await t.key("Control+c")
+
+    await t.paste("\n".join(f"line {i:02}" for i in range(1, 17)))
+    await t.resize(56, 10)
+    await t.expect("line 16")
+    await t.shot("small")
+    await t.key("Control+c")
+
+    await t.resize(82, 22)
+    await t.submit("/resume")
+    await t.expect("Demo chat 01")
+    for _ in range(19):
+        await t.keys.press("ArrowDown")
+    await t.expect("❯ Demo chat 20")
+    await t.shot("resume")
+    await t.key("PageDown")
+    await t.expect("Demo chat 21")
+    await t.key("Escape")
+
+    old = fixture.chats
+    await t.submit("/c")
+    assert fixture.chats == old
+    await t.key("Control+c")
+    await t.submit("/clear")
+    await t.expect("Two waiting items", absent=True)
+    await t.submit("/export check.md")
+    await t.expect("Nothing to export")
+    assert not (project / "check.md").exists()
+
+
+async def main():
+    parser = argparse.ArgumentParser(
+        description="Exercise the Nullify CLI in a browser terminal."
+    )
+    parser.add_argument("--binary", type=Path, default=Path("bin/cli"))
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        help="Also capture the same question in an older build.",
+    )
+    args = parser.parse_args()
+    for exe in (args.binary, args.baseline):
+        if exe and not (exe.is_file() and os.access(exe, os.X_OK)):
+            parser.error(f"Missing executable {exe}. Build the CLI with make build.")
+    if not (XTERM / "lib/xterm.js").is_file():
+        parser.error(
+            "Install @xterm/xterm@6.0.0 under bin/tui as described in SKILL.md."
+        )
+    if not __debug__:
+        parser.error("Enable Python assertions for this test.")
+
+    output = Path(tempfile.mkdtemp(prefix="run-", dir="bin/tui"))
+    print(f"Captures: {output}", flush=True)
+    async with async_playwright() as pw:
+        chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        browser = await pw.chromium.launch(
+            executable_path=chrome if chrome.exists() else None
+        )
+        try:
+            if args.baseline:
+                await run(browser, args.baseline.resolve(), output, before=True)
+            await run(browser, args.binary.resolve(), output)
+        finally:
+            await browser.close()
+    print(f"PASS terminal replay: {output}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
