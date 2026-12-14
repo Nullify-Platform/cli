@@ -28,9 +28,11 @@ For `/inbox` and `/campaigns`, the replay checks each Manager read and verifies 
 
 For `/search`, the replay opens a vault excerpt, checks page numbers and cycles through cached sources. It counts the API requests and checks that a denied index stays distinct from an empty result. Ticket search must only query the ticket workbench. For `/integrations`, it selects Slack by mouse, pages through channels at 46×12 and returns to the same row before opening Linear. It verifies the cursor and checks that no chat message was sent.
 
+For `/repo`, click Repo context on the welcome screen and open a project. Check that this uses only the repository lookup and context request. Select a linked account to inspect its network summary, resize to 48×13 and open the coverage row. Check that Esc restores the selection, a denied account leaves the list usable and `/network` reads just the requested account. No chat message or scan should be sent.
+
 The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
 
-Read the printed `bin/tui/run-*/` path. A successful candidate produces 27 PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+Read the printed `bin/tui/run-*/` path. A successful candidate produces 32 PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
 
 ## Add a scenario
 

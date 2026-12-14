@@ -73,6 +73,8 @@ func (s *Service) Commands() []Command {
 		{Name: "fix", Usage: "/fix <finding id>", Description: "Apply the autofix of a finding to your working tree, or request one", Run: s.Fix},
 		{Name: "allowlist", Usage: "/allowlist <finding id> [--as fixed|accepted-risk|false-positive|other] <reason>", Description: "Allowlist a finding, after you approve", Run: s.Allowlist},
 		{Name: "ticket", Usage: "/ticket <finding id>", Description: "Create a ticket for a finding, after you approve", Run: s.Ticket},
+		{Name: "repo", Usage: "/repo [owner/name]", Description: "Explore repository context, projects and linked cloud accounts", Run: s.repositoryContext},
+		{Name: "network", Usage: "/network <account id>", Description: "Review stored cloud network exposure counts and coverage", Run: s.network},
 		{Name: "exposure", Usage: "/exposure <finding id>", Description: "Show whether the cloud resource of a finding is exposed", Run: s.Exposure},
 		{Name: "vuln", Usage: "/vuln <CVE id>", Description: "Look up a vulnerability and where it affects your organisation", Aliases: []string{"cve"}, Run: s.Vuln},
 		{Name: "sbom", Usage: "/sbom", Description: "Show the software bill of materials of this repository", Run: s.SBOM},

@@ -66,3 +66,44 @@ func TestDiscoveryRejectsBadQueryAndHidesUpstreamError(t *testing.T) {
 	require.Contains(t, text, "403")
 	require.NotContains(t, text, "hidden")
 }
+
+func TestRepositoryInsights(t *testing.T) {
+	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+		require.Equal(t, "GET", req.method)
+		switch req.path {
+		case "/admin/repositories":
+			return 200, `{"repositories":[{"owner":"demo","repository":"api","repositoryId":"17","isEnrolled":true}]}`
+		case "/context/repositories/17":
+			return 200, `{"repository":{"description":"Demo API","cloudAccounts":[{"accountId":"demo-prod","narrative":"private"}],"cacheKey":"private"}}`
+		case "/context/cloud-recon/accounts/demo-prod/overview":
+			return 200, `{"overview":{"accountId":"demo-prod","exposure":{"publicDataStoreCount":0},"topHotspots":[{"title":"private"}]}}`
+		}
+		return 403, `{"message":"private"}`
+	}}
+	s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
+	registerTools(s, testClient(ft), ToolSetDefault, Defaults{Repository: "demo/api"})
+	for _, bad := range []any{"*", "", 1} {
+		res := callFindingTool(t, s, "nullify_repository_context", map[string]any{"repository": bad})
+		require.True(t, res.IsError)
+	}
+	require.Empty(t, ft.requests)
+	res := callFindingTool(t, s, "nullify_repository_context", nil)
+	require.False(t, res.IsError, res.Content)
+	require.Len(t, ft.requests, 2)
+	require.Equal(t, "api", ft.queries[0].Get("search"))
+	require.Equal(t, "true", ft.queries[1].Get("preferUrl"))
+	text := res.Content[0].(mcp.TextContent).Text
+	require.Contains(t, text, "demo-prod")
+	require.NotContains(t, text, "private")
+
+	res = callFindingTool(t, s, "nullify_cloud_network", map[string]any{"account_id": "demo-prod"})
+	require.False(t, res.IsError, res.Content)
+	text = res.Content[0].(mcp.TextContent).Text
+	require.Contains(t, text, `"count":0`)
+	require.Contains(t, text, `"count":null`)
+	require.NotContains(t, text, "private")
+	res = callFindingTool(t, s, "nullify_cloud_network", map[string]any{"account_id": "other"})
+	require.True(t, res.IsError)
+	require.NotContains(t, res.Content[0].(mcp.TextContent).Text, "private")
+	require.Len(t, ft.requests, 4)
+}

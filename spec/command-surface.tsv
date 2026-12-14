@@ -1108,6 +1108,7 @@ nullify mcp serve			repo,tools	active
 nullify memories				active
 nullify memories list				active
 nullify memories search	<query>			active
+nullify network	<account-id>			active
 nullify open				active
 nullify org				active
 nullify org list				active
@@ -1199,6 +1200,7 @@ nullify pentest update-login-definition	<credentialId>	PUT /dast/credentials/{cr
 nullify pentest update-schedule	<applicationId>	PUT /dast/pentest/applications/{applicationId}/schedule	data,data-file,github-installation-id	active
 nullify posture			all	active
 nullify repos				active
+nullify repos context	[owner/name]			active
 nullify review			base,fail-on,head,no-context,paths,staged	active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
