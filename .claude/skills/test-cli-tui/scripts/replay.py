@@ -361,6 +361,31 @@ async def exercise(t, fixture, project, before):
     fixture.fail_posture = False
 
     if not before:
+        home = await t.expect("Click to fill")
+        await t.shot("welcome")
+        row = await t.row("Continue a chat")
+        col = home.splitlines()[row - 1].index("Continue a chat") + 1
+        await t.click(col, row)
+        await t.expect("❯ /resume")
+        await t.key("Control+Shift+Minus")
+        await t.expect("Click to fill")
+
+        await t.resize(52, 16)
+        await t.expect("Quick start")
+        await t.shot("compact")
+        row = await t.row("Action items")
+        await t.drag((3, row), (9, row))
+        await t.expect("Ctrl+C to copy")
+        await t.key("Escape")
+        await t.click(16, row)
+        await t.expect("❯ /inbox")
+        await t.keys.type("--state active")
+        await t.expect("❯ /inbox --state active")
+        await t.shot("shortcut")
+        await t.key("Control+u")
+        await t.expect("Quick start")
+        assert not fixture.work_requests and not fixture.sent
+        await t.resize(110, 30)
         await t.submit("/i")
         assert not (project / "NULLIFY.md").exists()
         await t.expect("❯ /init")
@@ -388,6 +413,13 @@ async def exercise(t, fixture, project, before):
         return
     assert fixture.sent[-1]["modelId"] == "haiku-5.5"
     assert "Demo, Admin" not in await t.screen()
+
+    await t.resize(52, 18)
+    await t.expect("What are my current action items?")
+    await t.expect("check your decision permission.")
+    await t.expect("done ")
+    await t.shot("narrow-chat")
+    await t.resize(110, 30)
 
     await t.submit("/posture")
     await t.expect("important open")

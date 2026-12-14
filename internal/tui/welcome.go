@@ -1,0 +1,119 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/nullify-platform/cli/internal/chat"
+)
+
+type welcomeLink struct {
+	command   string
+	x, end, y int
+}
+
+func (m model) showWelcome() bool {
+	return m.canPoint() && len(m.scrollback.lines) == 0 && m.state.Turn == nil &&
+		m.running == nil && m.userRun == nil && m.external == 0
+}
+
+func (m *model) fillWelcome(x, y, height int) {
+	if !m.showWelcome() || m.input.Value() != "" {
+		return
+	}
+	_, links := m.welcome(height)
+	for _, link := range links {
+		if y == link.y && x >= link.x && x < link.end {
+			m.pointer = pointerState{}
+			m.pushUndo(m.snapshot())
+			m.setDraft(link.command+" ", "")
+			m.setHint("Enter to run · Ctrl+U to clear")
+			return
+		}
+	}
+}
+
+type shortcut struct {
+	name, description string
+}
+
+func (m model) welcome(height int) ([]string, []welcomeLink) {
+	width := max(1, min(m.width-4, 72))
+	version := chat.SafeLine(m.opts.Version)
+	if len(version) >= 40 && strings.Trim(version[:40], "0123456789abcdef") == "" {
+		version = version[:8] + version[40:]
+	}
+	muted := m.theme.Muted.Render
+	title := m.theme.Accent.Render("▚ ") + m.theme.Bold.Render("Nullify") + muted("  "+version)
+	lines := []string{ansi.Truncate(title, width, "…")}
+	if height >= 5 {
+		context := chat.SafeLine(m.opts.Org + " · " + m.opts.Host)
+		folder := pathTail(chat.SafeLine(homeRelative(m.opts.Cwd)), width)
+		lines = append(lines, muted(strings.Repeat("─", width)), ansi.Truncate(context, width, "…"), muted(folder))
+	}
+	if !m.localOn && height > len(lines)+1 {
+		reason := wrapText("Local tools are off: "+m.offText()+".", width)
+		for _, row := range reason[:min(len(reason), height-len(lines))] {
+			lines = append(lines, muted(row))
+		}
+	}
+
+	var links []welcomeLink
+	if m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
+		security := []shortcut{{"inbox", "Action items"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}}
+		workspace := []shortcut{{"resume", "Continue a chat"}}
+		if len(m.opts.Models) > 0 {
+			workspace = append(workspace, shortcut{"model", "Choose a model"})
+		}
+		workspace = append(workspace, shortcut{"help", "All commands"})
+		if m.localOn {
+			workspace = append([]shortcut{{"diff", "Review changes"}}, workspace...)
+		}
+		var available []shortcut
+		for _, action := range security {
+			if c, ok := m.findCommand(action.name); ok && c.name == action.name && c.source == "" {
+				available = append(available, action)
+			}
+		}
+
+		lines = append(lines, "")
+		columns := width >= 68 && len(available) > 0
+		second := width - 30
+		first := width
+		if columns {
+			first = second - 2
+			lines = append(lines, m.theme.Bold.Render("Security"+strings.Repeat(" ", second-8)+"Workspace"))
+		} else {
+			lines = append(lines, m.theme.Bold.Render("Quick start"))
+			available = append(available, workspace...)
+			workspace = nil
+		}
+		cell := func(s shortcut, x, size int) string {
+			command := "/" + s.name
+			label := command + strings.Repeat(" ", 12-len(command))
+			description := ansi.Truncate(s.description, size-12, "…")
+			links = append(links, welcomeLink{command, x, x + len(label) + ansi.StringWidth(description), len(lines)})
+			return m.theme.Accent.Render(label) + description
+		}
+		for i := 0; i < max(len(available), len(workspace)) && len(lines) < height; i++ {
+			line := ""
+			if i < len(available) {
+				line = cell(available[i], 0, first)
+			}
+			if i < len(workspace) {
+				line += strings.Repeat(" ", second-ansi.StringWidth(line)) + cell(workspace[i], second, 30)
+			}
+			lines = append(lines, line)
+		}
+		if height >= len(lines)+2 && !m.nativeSelection {
+			lines = append(lines, "", muted("Click to fill · Enter to run"))
+		}
+	}
+	for i := range links {
+		links[i].x += (m.width - width) / 2
+		links[i].end += (m.width - width) / 2
+		links[i].y += (height - len(lines)) / 2
+	}
+	return m.centered(strings.Join(lines, "\n"), height), links
+}

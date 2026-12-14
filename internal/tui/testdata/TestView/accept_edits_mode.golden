@@ -5,26 +5,26 @@
 
 
 
+         ▚ Nullify  1.2.3
+         ────────────────────────────────────────────────────────────────────────
+         acme · acme.nullify.ai
+         /work/payments
 
-                       ▚ Nullify  1.2.3
-                       acme · acme.nullify.ai
-                       /work/payments
+         Quick start
+         /diff       Review changes
+         /resume     Continue a chat
+         /help       All commands
 
-                       Ask about this project or describe a change.
-
-                       @file     Include a project file
-                       /diff     Review changes
-                       /help     Browse commands and shortcuts
-
-
-
+         Click to fill · Enter to run
 
 
 
 
 
-──────────────────────────────────────────────────────────────────────────────────────────
-❯ [37m[m[7;37mT[mry "what tests cover this project?"
-──────────────────────────────────────────────────────────────────────────────────────────
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+❯ [37m[m[7;37mA[msk Nullify or type / for commands                                                     │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
   acme · accept edits
   ⏵⏵ accept edits on (shift+tab to cycle) · commands ask again after auto-app… ● connected

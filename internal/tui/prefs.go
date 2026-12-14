@@ -150,6 +150,7 @@ func runTheme(m model, args string) (model, tea.Cmd) {
 
 	m.prefs.Theme = args
 	m = m.applyTheme(args)
+	m.scrollback.resize(m.render, m.width)
 	if !m.opts.Color && args != "none" {
 		m.setHint("Colours are off in this terminal, so the theme applies when they are on.")
 	} else {
@@ -306,40 +307,62 @@ func (m model) statusView() string {
 	case m.prefs.StatusLine != "":
 		line = m.status.custom
 	default:
-		parts := []string{m.opts.Org}
-		if len(m.opts.Models) > 0 {
-			parts = append(parts, m.modelLabel())
-		}
-		if repo := repoName(m.opts.Repo.Remote); repo != "" {
-			parts = append(parts, repo)
-		}
-		if m.opts.Repo.Branch != "" {
-			parts = append(parts, "⎇ "+m.opts.Repo.Branch)
-		}
-		if m.localOn {
-			mode := modeName(m.mode())
-			context := strings.Join(parts, " · ")
-			if ansi.StringWidth(context+" · "+mode) > m.width-2 {
-				parts = []string{mode, context}
-			} else {
-				parts = append(parts, mode)
-			}
-		}
-		if m.opts.IDE != nil {
-			if selected := m.opts.IDE.Selection(); selected != "" {
-				parts = append(parts, selected)
-			}
-		}
-		line = chat.SafeLine(strings.Join(parts, " · "))
-		switch {
-		case m.opts.StatusLine == nil:
-		case !m.status.postureDone:
-			line += m.theme.Muted.Render(" · checking posture…")
-		case m.status.posture != "":
-			line += m.theme.Muted.Render(" · ") + m.status.posture
-		}
+		line = m.defaultStatus()
 	}
 	return ansi.Truncate("  "+line, m.width, "…")
+}
+
+func (m model) defaultStatus() string {
+	remaining := m.width - 2
+	take := func(text string) string {
+		width := transcript.Cells(text)
+		if width == 0 || width > remaining {
+			return ""
+		}
+		remaining -= width + 3
+		return text
+	}
+	var mode, selection, modelName, posture, branch string
+	const retry = " · /posture to retry"
+	if m.localOn {
+		name := modeName(m.mode())
+		if transcript.Cells(name) > remaining {
+			return name
+		}
+		mode = take(name)
+	}
+	org := take(chat.SafeLine(m.opts.Org))
+	if m.opts.IDE != nil {
+		selection = take(chat.SafeLine(m.opts.IDE.Selection()))
+	}
+	if len(m.opts.Models) > 0 {
+		modelName = take(m.modelLabel())
+	}
+	if m.opts.StatusLine != nil {
+		posture = m.status.posture
+		if !m.status.postureDone {
+			posture = "checking posture…"
+		}
+		posture = take(strings.TrimSuffix(posture, retry))
+	}
+	repo := take(chat.SafeLine(repoName(m.opts.Repo.Remote)))
+	if m.opts.Repo.Branch != "" {
+		branch = take("⎇ " + chat.SafeLine(m.opts.Repo.Branch))
+	}
+	if posture != "" && m.status.posture == posture+retry && transcript.Cells(retry) <= remaining+3 {
+		posture += retry
+	}
+
+	var parts []string
+	for _, part := range []string{org, modelName, repo, branch, mode, selection, posture} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return chat.SafeLine(m.opts.Org)
+	}
+	return strings.Join(parts, m.theme.Muted.Render(" · "))
 }
 
 // repoName returns owner/name of a host/owner/name remote.

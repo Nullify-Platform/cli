@@ -116,17 +116,25 @@ func (m model) centered(body string, height int) []string {
 	return out
 }
 
-func (m model) transcriptRows(height int) []string {
+func (m model) transcriptRows(room int, live []string) []string {
+	height := room - len(live)
 	if height <= 0 {
-		return nil
+		return live
 	}
 	lines := m.scrollback.lines
-	if len(lines) == 0 && m.state.Turn == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil {
-		return m.centered(m.welcome(), height)
+	if m.showWelcome() {
+		rows, _ := m.welcome(height)
+		return rows
 	}
 	end := max(min(len(lines), height), len(lines)-m.scrollback.offset)
-	rows := make([]string, height)
-	copy(rows, lines[max(0, end-height):end])
+	rows := make([]string, room)
+	used := copy(rows, lines[max(0, end-height):end])
+	if len(live) > 0 {
+		if used > 0 && used < height && live[0] != "" {
+			used++
+		}
+		copy(rows[used:], live)
+	}
 	return rows
 }
 
@@ -158,8 +166,7 @@ func (m model) screen() string {
 				live = live[len(live)-room:]
 			}
 		}
-		rows = m.transcriptRows(room - len(live))
-		rows = append(rows, live...)
+		rows = m.transcriptRows(room, live)
 		rows = append(rows, bottom...)
 	}
 	rows = append(rows, m.footerView())

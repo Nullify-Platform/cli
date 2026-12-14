@@ -753,26 +753,6 @@ var shortcutRows = [][2]string{
 	{"ctrl+c ctrl+c", "exit"},
 }
 
-func (m model) welcome() string {
-	version := chat.SafeLine(m.opts.Version)
-	if len(version) >= 40 && strings.Trim(version[:40], "0123456789abcdef") == "" {
-		version = version[:8] + version[40:]
-	}
-	width := max(1, min(m.width-4, 76))
-	title := m.theme.Accent.Render("▚ Nullify") + "  " + m.theme.Muted.Render(version)
-	context := chat.SafeLine(m.opts.Org + " · " + m.opts.Host)
-	folder := chat.SafeLine(homeRelative(m.opts.Cwd))
-	lines := []string{title, context, folder, ""}
-	if m.localOn {
-		lines = append(lines, wrapText("Ask about this project or describe a change.", width)...)
-		lines = append(lines, "", m.theme.Accent.Render("@file")+"     Include a project file", m.theme.Accent.Render("/diff")+"     Review changes", m.theme.Accent.Render("/help")+"     Browse commands and shortcuts")
-	} else {
-		lines = append(lines, wrapText("Local tools are off: "+m.offText()+".", width)...)
-		lines = append(lines, "", "Ask about findings or type /help for commands.")
-	}
-	return strings.Join(lines, "\n")
-}
-
 func (m model) elapsed() time.Duration {
 	if m.state.Turn == nil {
 		return 0

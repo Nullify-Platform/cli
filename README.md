@@ -256,6 +256,8 @@ Use browser login with the same organization and account in the CLI and Operator
 
 ### Edit and navigate
 
+On the welcome screen, click a shortcut such as `/inbox` or `/resume` to fill an empty prompt. You can add filters before pressing Enter. Ctrl+U clears the prompt. Shorter terminals show fewer shortcuts. Type `/` to browse all commands.
+
 Type `/` at the start of a prompt or `@` at the start of a word. Use the arrows or Page Up and Page Down to browse suggestions. Tab fills the highlighted entry. Escape closes the list.
 
 You can complete a word in the middle of a draft and keep the text after it. Choosing a file inserts its path without attaching the file contents. Enter on a partial command or highlighted file fills it. Check the full prompt before pressing Enter again to submit.
