@@ -5,18 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 const (
 	// recentPerFolder is how many chats RecentChats keeps for each folder.
 	recentPerFolder = 20
 	// recentFolders is how many folders RecentChats keeps.
-	recentFolders = 200
+	recentFolders  = 200
+	maxRecentBytes = 4 << 20
 )
 
 // RecentChats records which chats the CLI used in each folder, in ~/.nullify/chats.json, so that --continue and
@@ -54,6 +56,13 @@ func (r *RecentChats) In(folder string) ([]string, error) {
 
 // Record records that the CLI used chatID in folder now.
 func (r *RecentChats) Record(folder, chatID string) error {
+	if err := CheckChatID(chatID); err != nil {
+		return err
+	}
+	return statefile.WithLock(r.path, func() error { return r.record(folder, chatID) })
+}
+
+func (r *RecentChats) record(folder, chatID string) error {
 	store, err := r.read()
 	if err != nil {
 		return err
@@ -71,10 +80,18 @@ func (r *RecentChats) Record(folder, chatID string) error {
 	if len(store.Folders) > recentFolders {
 		names := make([]string, 0, len(store.Folders))
 		for name := range store.Folders {
-			names = append(names, name)
+			if name != folder {
+				names = append(names, name)
+			}
 		}
-		sort.Slice(names, func(i, j int) bool { return store.Folders[names[i]].UsedAt.After(store.Folders[names[j]].UsedAt) })
-		for _, name := range names[recentFolders:] {
+		sort.Slice(names, func(i, j int) bool {
+			a, b := store.Folders[names[i]].UsedAt, store.Folders[names[j]].UsedAt
+			if a.Equal(b) {
+				return names[i] < names[j]
+			}
+			return a.After(b)
+		})
+		for _, name := range names[recentFolders-1:] {
 			delete(store.Folders, name)
 		}
 	}
@@ -83,7 +100,7 @@ func (r *RecentChats) Record(folder, chatID string) error {
 
 func (r *RecentChats) read() (recentStore, error) {
 	store := recentStore{Folders: map[string]recentFolder{}}
-	data, err := os.ReadFile(r.path)
+	data, err := statefile.Read(r.path, maxRecentBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return store, nil
 	}
@@ -98,36 +115,18 @@ func (r *RecentChats) read() (recentStore, error) {
 	}
 	for name, entry := range store.Folders {
 		entry.Chats = slices.DeleteFunc(entry.Chats, func(id string) bool { return CheckChatID(id) != nil })
+		entry.Chats = entry.Chats[:min(len(entry.Chats), recentPerFolder)]
 		store.Folders[name] = entry
 	}
 	return store, nil
 }
 
-// write replaces the file in one step, so a reader never sees half of it.
 func (r *RecentChats) write(store recentStore) error {
-	data, err := json.MarshalIndent(store, "", "  ")
+	data, err := json.Marshal(store)
 	if err != nil {
 		return fmt.Errorf("encode recent chats: %w", err)
 	}
-	dir := filepath.Dir(r.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("save recent chats: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".chats-*.json")
-	if err != nil {
-		return fmt.Errorf("save recent chats: %w", err)
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("save recent chats: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("save recent chats: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), r.path); err != nil {
-		_ = os.Remove(tmp.Name())
+	if err := statefile.Replace(r.path, append(data, '\n'), maxRecentBytes); err != nil {
 		return fmt.Errorf("save recent chats: %w", err)
 	}
 	return nil

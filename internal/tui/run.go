@@ -41,6 +41,7 @@ type ChatAPI interface {
 	SubmitResult(ctx context.Context, chatID, callID string, result chat.LocalToolResult) error
 	ListSessions(ctx context.Context, limit int, nextToken string) ([]chat.SessionSummary, string, error)
 	History(ctx context.Context, chatID string, pageSize int) ([]chat.HistoryMessage, error)
+	HistoryPage(ctx context.Context, chatID string, page, pageSize int) ([]chat.HistoryMessage, bool, error)
 	PendingActions(ctx context.Context, chatID string) ([]chat.ChatAction, error)
 }
 

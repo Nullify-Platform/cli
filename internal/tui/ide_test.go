@@ -116,8 +116,9 @@ func TestPromptsCarryEditorContext(t *testing.T) {
 			}
 			m, _ := newTestModel(t, opts)
 
-			_, _ = update(m, typeLine("explain this")...)
-
+			m, send := m.(model).submit("explain this")
+			m = applyEach[sendDoneMsg](m, drain(send))
+			require.Equal(t, tt.want, m.(model).state.Turn.Body)
 			require.Equal(t, []string{tt.want}, sentTexts(session))
 		})
 	}

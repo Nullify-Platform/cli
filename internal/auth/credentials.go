@@ -49,6 +49,10 @@ func LoadCredentials() (Credentials, error) {
 		return nil, err
 	}
 
+	if creds == nil {
+		return Credentials{}, nil
+	}
+
 	for k, v := range creds {
 		bare := CredentialKey(k)
 		if bare != k {
@@ -102,7 +106,11 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // CredentialKey normalizes a host to its bare form (without "api." prefix)

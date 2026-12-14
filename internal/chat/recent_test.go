@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 )
 
 func TestRecentChats(t *testing.T) {
@@ -50,4 +51,40 @@ func TestRecentChats(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestConcurrentRecentChats(t *testing.T) {
+	home := t.TempDir()
+	var group errgroup.Group
+	var want []string
+	for i := range recentPerFolder {
+		id := fmt.Sprintf("chat%d", i)
+		want = append(want, id)
+		group.Go(func() error {
+			return NewRecentChats(home, time.Now).Record("/work", id)
+		})
+	}
+	require.NoError(t, group.Wait())
+
+	got, err := NewRecentChats(home, time.Now).In("/work")
+	require.NoError(t, err)
+	require.ElementsMatch(t, want, got)
+}
+
+func TestRecentChatsKeepsCurrentFolderAfterClockChange(t *testing.T) {
+	r := NewRecentChats(t.TempDir(), func() time.Time { return time.Unix(1, 0) })
+	store := recentStore{Folders: make(map[string]recentFolder)}
+	for i := range recentFolders {
+		store.Folders[fmt.Sprintf("dir%d", i)] = recentFolder{Chats: []string{"first"}, UsedAt: time.Unix(2, 0)}
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(r.path), 0o700))
+	require.NoError(t, r.write(store))
+	require.NoError(t, r.Record("/work", "current"))
+
+	got, err := r.In("/work")
+	require.NoError(t, err)
+	require.Equal(t, []string{"current"}, got)
+	store, err = r.read()
+	require.NoError(t, err)
+	require.Len(t, store.Folders, recentFolders)
 }

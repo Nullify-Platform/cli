@@ -67,6 +67,11 @@ func (a *stubAPI) History(context.Context, string, int) ([]chat.HistoryMessage, 
 	return a.history, nil
 }
 
+func (a *stubAPI) HistoryPage(_ context.Context, chatID string, page, size int) ([]chat.HistoryMessage, bool, error) {
+	a.record(fmt.Sprintf("HistoryPage %s %d %d", chatID, page, size))
+	return a.history, true, nil
+}
+
 func (a *stubAPI) PendingActions(context.Context, string) ([]chat.ChatAction, error) {
 	a.record("PendingActions")
 	return a.pending, nil

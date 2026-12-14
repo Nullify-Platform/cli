@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 const (
@@ -25,7 +28,8 @@ const (
 	// maxCheckpoints bounds the checkpoints of one session.
 	maxCheckpoints = 500
 	// sessionAge is how long the checkpoints of an old session are kept.
-	sessionAge = 14 * 24 * time.Hour
+	sessionAge    = 14 * 24 * time.Hour
+	pruneInterval = 6 * time.Hour
 )
 
 var (
@@ -74,8 +78,10 @@ type entry struct {
 	// links are the folders of path that were symbolic links at the checkpoint, with their targets.
 	links map[string]string
 	// after is the hash of the content that the agent wrote. written is false until the write is done.
-	after   [32]byte
-	written bool
+	before    [sha256.Size]byte
+	after     [sha256.Size]byte
+	afterSize int64
+	written   bool
 }
 
 // Store holds the checkpoints of one session. It is safe for concurrent use.
@@ -90,8 +96,8 @@ type Store struct {
 
 var sessionName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
-// Open returns the store of session under home/.nullify/checkpoints. It removes the checkpoints of sessions that
-// are older than 14 days.
+// Open returns the store of session under home/.nullify/checkpoints. It checks for sessions older than 14 days
+// at most once every six hours.
 func Open(home, session string) (*Store, error) {
 	if !sessionName.MatchString(session) || session == "." || session == ".." {
 		return nil, fmt.Errorf("%w %q", ErrInvalidSession, session)
@@ -107,6 +113,13 @@ func Open(home, session string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create %s: %w", dir, err)
 	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a directory", ErrInvalidSession, dir)
+	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -114,20 +127,40 @@ func Open(home, session string) (*Store, error) {
 }
 
 func pruneSessions(root, keep string) error {
-	list, err := os.ReadDir(root)
+	marker := filepath.Join(root, ".last sweep")
+	if info, err := os.Lstat(marker); err == nil && info.Mode().IsRegular() {
+		if age := time.Since(info.ModTime()); age >= 0 && age < pruneInterval {
+			return nil
+		}
+	}
+
+	dir, err := os.Open(root)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", root, err)
 	}
-	for _, d := range list {
-		info, err := d.Info()
-		if err != nil || !d.IsDir() || d.Name() == keep || time.Since(info.ModTime()) < sessionAge {
-			continue
+	defer func() { _ = dir.Close() }()
+	for {
+		list, err := dir.ReadDir(128)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if err := os.RemoveAll(filepath.Join(root, d.Name())); err != nil {
-			return fmt.Errorf("remove old checkpoints %s: %w", d.Name(), err)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", root, err)
+		}
+		for _, d := range list {
+			if !d.IsDir() || d.Name() == keep {
+				continue
+			}
+			info, err := d.Info()
+			if err != nil || time.Since(info.ModTime()) < sessionAge {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(root, d.Name())); err != nil {
+				return fmt.Errorf("remove old checkpoints %s: %w", d.Name(), err)
+			}
 		}
 	}
-	return nil
+	return statefile.Replace(marker, nil, 0)
 }
 
 // Save records the content of path before the agent changes it, and returns the checkpoint ID. A file that does not
@@ -155,15 +188,20 @@ func (s *Store) Save(path, label string) (string, error) {
 	default:
 		e.existed, e.mode, e.size = true, info.Mode().Perm(), info.Size()
 		if info.Size() <= maxFileBytes {
-			data, err := os.ReadFile(path)
+			f, err := os.CreateTemp(s.dir, id+"-*.blob")
 			if err != nil {
+				return "", fmt.Errorf("create a checkpoint of %s: %w", path, err)
+			}
+			e.blob = f.Name()
+			e.before, err = copyAndHash(f, path, e.size)
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				_ = os.Remove(e.blob)
 				return "", fmt.Errorf("save a checkpoint of %s: %w", path, err)
 			}
-			e.blob = filepath.Join(s.dir, id+".blob")
-			if err := os.WriteFile(e.blob, data, 0o600); err != nil {
-				return "", fmt.Errorf("save a checkpoint of %s: %w", path, err)
-			}
-			e.saved, e.size = true, int64(len(data))
+			e.saved = true
 			s.bytes += e.size
 		}
 	}
@@ -178,7 +216,7 @@ func (s *Store) Written(id string, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e := s.find(id); e != nil {
-		e.after, e.written = sha256.Sum256(data), true
+		e.after, e.afterSize, e.written = sha256.Sum256(data), int64(len(data)), true
 	}
 }
 
@@ -283,18 +321,24 @@ func (s *Store) Restore(ctx context.Context, id string, force bool) ([]string, e
 
 	var conflicts []string
 	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := checkFolders(first[p]); err != nil {
 			return nil, err
 		}
 		if !first[p].saved && first[p].existed {
 			return nil, fmt.Errorf("%w for %s (%d bytes is over the limit of %d bytes)", ErrNotSaved, p, first[p].size, maxFileBytes)
 		}
-		data, err := os.ReadFile(p)
-		if err != nil || sha256.Sum256(data) != last[p].after {
+		if force {
+			continue
+		}
+		sum, err := copyAndHash(io.Discard, p, last[p].afterSize)
+		if err != nil || sum != last[p].after {
 			conflicts = append(conflicts, p)
 		}
 	}
-	if len(conflicts) > 0 && !force {
+	if len(conflicts) > 0 {
 		return nil, &ConflictError{Paths: conflicts}
 	}
 
@@ -370,6 +414,33 @@ func checkFolders(e *entry) error {
 	return nil
 }
 
+func copyAndHash(dst io.Writer, path string, size int64) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	info, err := os.Lstat(path)
+	if err != nil {
+		return sum, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != size {
+		return sum, fmt.Errorf("%s: expected a regular file of %d bytes", path, size)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return sum, err
+	}
+	defer func() { _ = f.Close() }()
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(f, size+1))
+	if err != nil {
+		return sum, err
+	}
+	if n != size {
+		return sum, fmt.Errorf("%s changed size while it was read", path)
+	}
+	h.Sum(sum[:0])
+	return sum, nil
+}
+
 func restoreFile(e *entry) error {
 	if !e.existed {
 		err := os.Remove(e.path)
@@ -378,16 +449,15 @@ func restoreFile(e *entry) error {
 		}
 		return err
 	}
-	data, err := os.ReadFile(e.blob)
-	if err != nil {
-		return err
-	}
 	f, err := os.CreateTemp(filepath.Dir(e.path), "."+filepath.Base(e.path)+".nullify-restore-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
-	_, err = f.Write(data)
+	sum, err := copyAndHash(f, e.blob, e.size)
+	if err == nil && sum != e.before {
+		err = fmt.Errorf("%w: checkpoint content changed", ErrNotSaved)
+	}
 	if err == nil {
 		err = f.Chmod(e.mode)
 	}

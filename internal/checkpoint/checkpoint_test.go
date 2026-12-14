@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -137,4 +138,67 @@ func TestOpenRefusesUnsafeSession(t *testing.T) {
 	_, err := Open(t.TempDir(), "../x")
 
 	require.ErrorIs(t, err, ErrInvalidSession)
+}
+
+func TestRestoreChecksContentBeforeReplacingTheFile(t *testing.T) {
+	s, err := Open(t.TempDir(), "session")
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(path, []byte("start"), 0o600))
+	id, err := s.Save(path, "write")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("next"), 0o600))
+	s.Written(id, []byte("next"))
+	require.NoError(t, os.WriteFile(s.find(id).blob, []byte("other"), 0o600))
+
+	restored, err := s.Restore(t.Context(), id, false)
+
+	require.ErrorIs(t, err, ErrNotSaved)
+	require.Empty(t, restored)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "next", string(data))
+	require.Len(t, s.List(), 1)
+}
+
+func TestRestoreRefusesLargerFile(t *testing.T) {
+	s, err := Open(t.TempDir(), "session")
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "file")
+	id, err := s.Save(path, "write")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("next"), 0o600))
+	s.Written(id, []byte("next"))
+	require.NoError(t, os.Truncate(path, maxFileBytes+1))
+
+	restored, err := s.Restore(t.Context(), id, false)
+
+	require.ErrorIs(t, err, ErrChangedOnDisk)
+	require.Empty(t, restored)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, int64(maxFileBytes+1), info.Size())
+}
+
+func TestPruneSessions(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".nullify", "checkpoints")
+	old := time.Now().Add(-sessionAge - time.Hour)
+	for _, name := range []string{"keep", "expired"} {
+		dir := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.Chtimes(dir, old, old))
+	}
+
+	_, err := Open(home, "keep")
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(root, "expired"))
+	_, err = Open(home, "new")
+	require.NoError(t, err)
+	require.DirExists(t, filepath.Join(root, "keep"))
+	require.NoError(t, os.Chtimes(filepath.Join(root, ".last sweep"), old, old))
+	_, err = Open(home, "newer")
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(root, "keep"))
+	require.DirExists(t, filepath.Join(root, "new"))
 }

@@ -77,6 +77,7 @@ func (s *Service) Commands() []Command {
 		{Name: "threats", Usage: "/threats", Description: "List recent threat investigations", Run: s.Threats},
 		{Name: "pentest", Usage: "/pentest [application id]", Description: "Show recent pentests, or the readiness and estimate of an application", Run: s.Pentest},
 		{Name: "campaigns", Usage: "/campaigns", Description: "List remediation campaigns", Run: s.Campaigns},
+		{Name: "search", Usage: "/search <query>", Description: "Search memories, assets, findings and vault documents", Run: s.search},
 		{Name: "memories", Usage: "/memories [query]", Description: "List or search your organisation's memories", Run: s.Memories},
 	}
 }

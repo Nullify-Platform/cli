@@ -18,7 +18,8 @@ const (
 	// hookTimeout is the longest time that the chat waits for a hook.
 	hookTimeout = 2 * time.Minute
 	// maxExported is how many transcript items /export keeps.
-	maxExported = 5000
+	maxExported    = 5000
+	maxExportBytes = 16 << 20
 )
 
 // queuedPrompt is a prompt that waits until the running reply ends.
@@ -258,16 +259,46 @@ func (m model) editQueued() model {
 	return m
 }
 
-// keep records item for /export and /copy.
-func (m *model) keep(item transcript.Item) {
-	switch item.(type) {
-	case transcript.UserItem, transcript.AnswerItem, transcript.ToolItem:
+func exportSize(item transcript.Item) int {
+	switch it := item.(type) {
+	case transcript.UserItem:
+		return len(it.Text)
+	case transcript.AnswerItem:
+		return len(it.Markdown)
+	case transcript.ToolItem:
+		n := len(it.Name) + len(it.Summary)
+		for _, line := range it.Detail {
+			n += len(line.Text) + 1
+		}
+		return n
 	default:
+		return -1
+	}
+}
+
+func (m *model) resetExport() {
+	m.exported = nil
+	m.exportBytes = 0
+	m.exportTrimmed = false
+}
+
+func (m *model) keep(item transcript.Item) {
+	size := exportSize(item)
+	if size < 0 {
 		return
 	}
+	if size > maxExportBytes {
+		m.exportTrimmed = true
+		return
+	}
+
 	m.exported = append(m.exported, item)
-	if len(m.exported) > maxExported {
-		m.exported = m.exported[len(m.exported)-maxExported:]
+	m.exportBytes += size
+	for len(m.exported) > maxExported || m.exportBytes > maxExportBytes {
+		m.exportTrimmed = true
+		m.exportBytes -= exportSize(m.exported[0])
+		m.exported[0] = nil
+		m.exported = m.exported[1:]
 	}
 }
 

@@ -16,30 +16,41 @@ type outputMsg struct {
 }
 
 type transcriptBuffer struct {
-	raw    []string
-	lines  []string
-	offset int
+	raw                 []string
+	lines               []string
+	offset              int
+	rawBytes, lineBytes int
 }
 
 func (b *transcriptBuffer) append(text string, width int) {
 	if text == "" {
 		return
 	}
-	const limit = 10000
-	rows := strings.Split(text, "\n")
-	b.raw = append(b.raw, rows...)
-	if len(b.raw) > limit {
-		b.raw = append([]string(nil), b.raw[len(b.raw)-limit:]...)
+	if len(text) > maxScrollBytes {
+		text = "[Output exceeds the scrollback limit. Use /history to read saved messages.]"
 	}
-	wrapped := strings.Split(wrapLines(text, width), "\n")
+	wrapped := wrapLines(text, width)
 	if b.offset > 0 {
-		b.offset += len(wrapped)
+		b.offset += strings.Count(wrapped, "\n") + 1
 	}
-	b.lines = append(b.lines, wrapped...)
-	if len(b.lines) > limit {
-		b.lines = b.lines[len(b.lines)-limit:]
-		b.offset = min(b.offset, limit-1)
+	b.raw, b.rawBytes = appendRows(b.raw, b.rawBytes, text)
+	b.lines, b.lineBytes = appendRows(b.lines, b.lineBytes, wrapped)
+	b.offset = min(b.offset, max(0, len(b.lines)-1))
+}
+
+const maxScrollBytes = 4 << 20
+
+func appendRows(rows []string, size int, text string) ([]string, int) {
+	for row := range strings.SplitSeq(text, "\n") {
+		size += len(row) + 1
+		rows = append(rows, row)
+		for len(rows) > 10000 || size > maxScrollBytes {
+			size -= len(rows[0]) + 1
+			rows[0] = ""
+			rows = rows[1:]
+		}
 	}
+	return rows, size
 }
 
 func (b *transcriptBuffer) resize(width int) {
@@ -58,6 +69,7 @@ func (m *model) loadHistory(history []chat.HistoryMessage) {
 		if h.IsNullify {
 			item = transcript.AnswerItem{Markdown: h.Body}
 		}
+		m.keep(item)
 		m.scrollback.append(m.render.Render(item, m.width), m.width)
 	}
 }

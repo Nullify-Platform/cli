@@ -234,6 +234,24 @@ The full-screen chat connects in the background. Check the folder before you tru
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+## Search across Nullify
+
+Check for support with `nullify search --help`. From the terminal, run `nullify search "payments service" -o json`. In chat, use `/search payments service`. Enter at least three characters and at most 512 bytes. Keep credentials out of queries. Asset search sends the query in the request URL.
+
+Each source returns up to five matches. Memories, graph assets and vault documents can use semantic search when embeddings are available. Findings also have a separate text search. Graph results can include cloud resources, active findings, repository information and code locations. This search does not index every source file or raw scan report.
+
+Sources report access errors independently. Team-scoped accounts can search findings within their scope. They cannot query organization-wide memories, assets or documents. Asset retrieval requires configuration read access and permission to list and read findings. Embedding requests count toward the organization's AI budget. Text matches may still be available when embeddings are disabled or the budget runs out.
+
+## Saved chats
+
+Use browser login with the same organization and account in the CLI and Operator to see your saved sessions in both places. A service token can use a different identity. Nullify stores chat messages in Postgres. Local prompt recall and recent chat IDs are separate from saved messages.
+
+- Run `nullify chat --continue` to continue the last chat for this folder, or `nullify chat --resume <chat-id>` to select a chat directly.
+- In chat, use `/resume` and press the right arrow for older sessions or the left arrow for newer ones.
+- Use `/history` for the latest 20 saved messages and `/history 2` for the previous 20. Each page reads from oldest to newest. New replies can shift page boundaries. The sessions and history APIs accept at most 500 entries per request. Replay can have a lower limit.
+- `/export` saves the recent transcript loaded in this session, up to 5,000 items or 16 MiB of content. Opening a history page does not append it to the export.
+- Local prompt recall keeps up to 500 prompts per project. Prompts above 16 KiB and prompts with detected credentials are excluded. Treat local history as sensitive.
+
 
 ## Security review of a change
 

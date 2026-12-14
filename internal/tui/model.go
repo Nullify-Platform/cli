@@ -19,6 +19,7 @@ import (
 	"github.com/nullify-platform/cli/internal/history"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
@@ -94,11 +95,14 @@ type model struct {
 	serverQueue []chat.PendingActionFrame
 	serverPanel *choicePanel
 
-	overlay     overlay
-	helpTab     int
-	helpTop     int
-	picker      *sessionPicker
-	completions []string
+	overlay         overlay
+	helpTab         int
+	helpTop         int
+	picker          *sessionPicker
+	loadingSessions bool
+	historyRequest  int
+	startingChat    bool
+	completions     []string
 
 	calls       []chat.LocalToolCallFrame
 	running     *runningCall
@@ -141,8 +145,10 @@ type model struct {
 	checklist     []checkItem
 	showChecklist bool
 
-	stats    sessionStats
-	exported []transcript.Item
+	stats         sessionStats
+	exported      []transcript.Item
+	exportBytes   int
+	exportTrimmed bool
 
 	info *infoPanel
 	// waitingInfo are result panels that wait until the open question or list closes.
@@ -264,6 +270,7 @@ type (
 	}
 	sessionClosedMsg struct{ session ChatSession }
 	sendDoneMsg      struct {
+		body      string
 		requestID string
 		chatID    string
 		err       error
@@ -302,17 +309,24 @@ type (
 	tickMsg      struct{}
 	printLineMsg struct{ text string }
 	reopenedMsg  struct {
+		release func() bool
+		resumed bool
 		session ChatSession
 		history []chat.HistoryMessage
 		err     error
 		clear   bool
 	}
 	sessionsMsg struct {
-		sessions []chat.SessionSummary
-		here     map[string]bool
-		err      error
+		chatID    string
+		previous  *sessionPicker
+		tokens    []string
+		nextToken string
+		sessions  []chat.SessionSummary
+		here      map[string]bool
+		err       error
 	}
 	approvalsMsg struct {
+		chatID  string
 		actions []chat.ChatAction
 		err     error
 		// resumed is set when a resumed chat read the actions by itself.
@@ -406,6 +420,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionClosedMsg:
 		return m, nil
 	case sendDoneMsg:
+		if msg.chatID != m.chatID {
+			return m, nil
+		}
+		if turn := m.state.Turn; turn != nil && msg.requestID == turn.RequestID && msg.body != "" {
+			current := *turn
+			current.Body = msg.body
+			m.state.Turn = &current
+		}
 		var notice tea.Cmd
 		if msg.notice != "" {
 			notice = m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: msg.notice}, m.width))
@@ -463,6 +485,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.println(msg.text)
 	case reopenedMsg:
 		return m.reopened(msg)
+	case historyPageMsg:
+		return m.historyPageLoaded(msg)
 	case sessionsMsg:
 		return m.sessionsLoaded(msg)
 	case approvalsMsg:
@@ -707,6 +731,11 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.reopening || m.startingChat {
+		m.input.SetValue(text)
+		m.setHint(reopeningHint)
+		return m, nil
+	}
 	save := m.addHistory(trimmed)
 
 	var next model
@@ -806,7 +835,7 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 		message.Text += block
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		return sendDoneMsg{requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message), notice: notice}
+		return sendDoneMsg{body: message.Text, requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message), notice: notice}
 	}
 	return nm, tea.Batch(cmd, send, nm.startTicking())
 }
@@ -1004,6 +1033,10 @@ func (m *model) setHint(text string) {
 
 // addHistory adds text to the prompt history, and returns the command that saves it for the project.
 func (m *model) addHistory(text string) tea.Cmd {
+	if len(text) > history.MaxPromptBytes || output.RedactSignedURLs(text) != text || len(scanfile.Find(text)) != 0 {
+		m.historyPos = len(m.history)
+		return nil
+	}
 	if n := len(m.history); n == 0 || m.history[n-1] != text {
 		m.history = append(m.history, text)
 	}

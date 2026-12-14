@@ -186,3 +186,28 @@ func TestUpdateCredentialsSavesMovedKeys(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &stored))
 	require.Equal(t, Credentials{"acme.nullify.ai": {AccessToken: "old", ExpiresAt: 100}}, stored)
 }
+
+func TestSaveHostCredentialsAfterNullFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	require.NoError(t, SaveCredentials(nil))
+
+	want := HostCredentials{AccessToken: "token"}
+	require.NoError(t, SaveHostCredentials("tenant.nullify.ai", want))
+
+	got, err := LoadCredentials()
+	require.NoError(t, err)
+	require.Equal(t, Credentials{"tenant.nullify.ai": want}, got)
+}
+
+func TestFailedCredentialRenameRemovesTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "credentials.json")
+	require.NoError(t, os.Mkdir(path, 0o700))
+
+	require.Error(t, atomicWriteFile(path, []byte("private"), 0o600))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "credentials.json", entries[0].Name())
+}

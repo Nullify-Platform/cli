@@ -43,6 +43,7 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "help", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
 		{name: "clear", aliases: []string{"new"}, description: newChatDescription, run: runClear},
 		{name: "resume", description: "Continue an earlier chat", run: runResume},
+		{name: "history", usage: "/history [page]", description: "Read saved messages, newest page first", run: runHistory},
 		{name: "review", description: "Review the security of your changes since the base branch", run: runReview},
 		{name: "security-review", description: "Review the security of your changes, the same as /review", run: runReview},
 		{name: "init", description: "Create NULLIFY.md, the project instructions for Nullify", run: runInit},
@@ -65,7 +66,7 @@ func builtinCommands(opts Options) []slashCommand {
 			slashCommand{name: "cost", description: "Show the usage and cost of this chat, the same as /usage", run: runUsage})
 	}
 	return append(commands, []slashCommand{
-		{name: "export", usage: "/export [file]", description: "Save this chat as a Markdown file", run: runExport},
+		{name: "export", usage: "/export [file]", description: "Save the loaded messages as a Markdown file", run: runExport},
 		{name: "copy", description: "Copy the last reply to the clipboard", run: runCopy},
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
 		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", run: runIDE},
@@ -168,6 +169,7 @@ func runClear(m model, _ string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
+	m.startingChat = true
 	api := m.opts.API
 	if m.opts.NewChats {
 		return m, func() tea.Msg {
@@ -188,12 +190,15 @@ func runClear(m model, _ string) (model, tea.Cmd) {
 // generalLoaded handles /clear on a server that cannot start a new chat. When the server gives the same chat, only
 // the screen clears and the notice says that Nullify keeps the context.
 func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
+	m.startingChat = false
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 	if msg.general.ChatID == m.chatID {
 		m.state = transcript.State{ActionNames: map[string]string{}}
 		m.userCommand = ""
+		m.resetExport()
+		m.historyRequest++
 		m.scrollback = transcriptBuffer{}
 		return m, tea.Sequence(tea.ClearScreen,
 			m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: keptContextNotice}, m.width)))
@@ -203,6 +208,7 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 
 // newChatStarted opens the chat that /clear started.
 func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
+	m.startingChat = false
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
@@ -218,46 +224,65 @@ func runResume(m model, _ string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
-	api, recent, folder, log := m.opts.API, m.opts.Recent, m.opts.Folder, m.log
-	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
-		defer cancel()
-		sessions, _, err := api.ListSessions(ctx, 20, "")
-		if err != nil {
-			return sessionsMsg{err: err}
-		}
-		here := map[string]bool{}
-		if recent != nil {
-			ids, err := recent.In(folder)
-			if err != nil {
-				log.Warn("recent chats not read", logger.Err(err))
-			}
-			for _, id := range ids {
-				here[id] = true
-			}
-		}
-		return sessionsMsg{sessions: sessions, here: here}
-	}
+	return m.loadSessions([]string{""})
 }
 
-// sessionPicker lists earlier chats for /resume. Chats used in this folder come first.
+func (m model) loadSessions(tokens []string) (model, tea.Cmd) {
+	if m.loadingSessions {
+		return m, nil
+	}
+	m.loadingSessions = true
+	api, recent, folder, log, chatID, previous := m.opts.API, m.opts.Recent, m.opts.Folder, m.log, m.chatID, m.picker
+	return m, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
+		defer cancel()
+		sessions, next, err := api.ListSessions(ctx, 20, tokens[len(tokens)-1])
+		msg := sessionsMsg{chatID: chatID, previous: previous, tokens: tokens, nextToken: next, sessions: sessions, err: err}
+		if previous != nil {
+			msg.here = previous.here
+		} else if recent != nil {
+			ids, readErr := recent.In(folder)
+			if readErr != nil {
+				log.Warn("recent chats not read", logger.Err(readErr))
+			}
+			msg.here = map[string]bool{}
+			for _, id := range ids {
+				msg.here[id] = true
+			}
+		}
+		return msg
+	})
+}
+
 type sessionPicker struct {
-	sessions []chat.SessionSummary
-	here     map[string]bool
-	selected int
+	sessions  []chat.SessionSummary
+	here      map[string]bool
+	selected  int
+	tokens    []string
+	nextToken string
+	notice    string
 }
 
 func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+	m.loadingSessions = false
+	if msg.chatID != "" && (msg.chatID != m.chatID || m.picker != msg.previous || m.reopening || m.startingChat || m.state.Turn != nil || m.hookPending || m.info != nil || m.approvalOpen() || m.search != nil) {
+		return m, nil
 	}
-	if len(msg.sessions) == 0 {
-		m.setHint("You have no earlier chats.")
+	if msg.err != nil || len(msg.sessions) == 0 {
+		notice := "No earlier chats."
+		if msg.err != nil {
+			notice = chat.Sentence(chat.SafeLine(msg.err.Error()))
+		}
+		if m.picker != nil {
+			m.picker.notice = notice
+		} else {
+			m.setHint(notice)
+		}
 		return m, nil
 	}
 	sessions := append([]chat.SessionSummary(nil), msg.sessions...)
 	sort.SliceStable(sessions, func(i, j int) bool { return msg.here[sessions[i].ID] && !msg.here[sessions[j].ID] })
-	m.picker = &sessionPicker{sessions: sessions, here: msg.here}
+	m.picker = &sessionPicker{sessions: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken}
 	m.overlay = overlayPicker
 	return m, nil
 }
@@ -293,6 +318,14 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "esc":
 		m.overlay, m.picker = overlayNone, nil
+	case "right", "pgdown":
+		if p.nextToken != "" {
+			return m.loadSessions(append(p.tokens, p.nextToken))
+		}
+	case "left", "pgup":
+		if len(p.tokens) > 1 {
+			return m.loadSessions(p.tokens[:len(p.tokens)-1])
+		}
 	case "up", "k":
 		p.selected = max(p.selected-1, 0)
 	case "down", "j":
@@ -307,19 +340,28 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 
 func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.reopening = false
+	if msg.release != nil && !msg.release() {
+		return m, tea.Quit
+	}
 	if msg.session == nil {
-		m.conn = connDisconnected
+		if m.conn == connReconnecting {
+			m.conn = connDisconnected
+		}
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 
-	if msg.clear || msg.session.ChatID() != m.chatID || msg.history != nil {
+	if msg.clear || msg.resumed || msg.session.ChatID() != m.chatID || msg.history != nil {
 		m.scrollback = transcriptBuffer{}
+		m.historyRequest++
+		m.resetExport()
+		m.stats = sessionStats{started: m.now()}
+		m.checklist = nil
+		m.opts.Resumed = !msg.clear
+		m.memorySent = !msg.clear
 		m.userCommand = ""
 		m = m.restoreQueue()
 	}
-	if msg.clear {
-		m.memorySent = false
-	}
+
 	m.session = msg.session
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected
@@ -331,8 +373,11 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width)))
 	}
+	if msg.resumed && m.opts.API != nil {
+		cmds = append(cmds, m.loadApprovals(true))
+	}
 	cmds = append(cmds, m.waitEvent())
-	return m, tea.Sequence(cmds...)
+	return m, tea.Batch(cmds...)
 }
 
 // recordChat records that this folder used chatID, for --continue and /resume. A chat is recorded when a message is
@@ -421,11 +466,14 @@ func (m model) loadApprovals(resumed bool) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
 		actions, err := api.PendingActions(ctx, chatID)
-		return approvalsMsg{actions: actions, err: err, resumed: resumed}
+		return approvalsMsg{chatID: chatID, actions: actions, err: err, resumed: resumed}
 	}
 }
 
 func (m model) approvalsLoaded(msg approvalsMsg) (tea.Model, tea.Cmd) {
+	if msg.chatID != m.chatID {
+		return m, nil
+	}
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}

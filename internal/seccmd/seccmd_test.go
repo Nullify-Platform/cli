@@ -346,3 +346,16 @@ func proposalText(p *Proposal) string {
 	}
 	return p.Title + "\n" + p.Summary + "\n" + p.Diff
 }
+
+func TestFindingsFetchesOnlyRequestedPage(t *testing.T) {
+	f := &fakeAPI{routes: []route{ok("POST", "/admin/findings", strings.Replace(searchFixRow, `"total":1`, `"total":2001`, 1))}}
+	v, err := f.service("", "").Findings(t.Context(), "--all --page 101")
+	require.NoError(t, err)
+	require.Contains(t, v.Text, "2001 to 2001")
+	require.Len(t, f.bodies, 1)
+	require.Contains(t, f.bodies[0], `"page":101`)
+	require.Contains(t, f.bodies[0], `"pageSize":20`)
+	_, err = f.service("", "").Findings(t.Context(), "--all --page 999999999")
+	require.ErrorIs(t, err, ErrUsage)
+	require.Len(t, f.bodies, 1)
+}

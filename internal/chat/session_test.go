@@ -590,3 +590,17 @@ func TestSubscribeError(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenHonorsDeadlineWhenPreSubscriptionEventsFillBuffer(t *testing.T) {
+	frames := make([]string, 300)
+	for i := range frames {
+		frames[i] = frame("chat.statusMessage", `{"requestId":"r","status":"In Progress","message":"reading"}`)
+	}
+	srv := newWSServer(t, wsAttempt{replies: map[string]wsReply{"subscribe": {frames: append(frames, ack)}}})
+	cfg := srv.config(testTokens)
+	cfg.AckTimeout = 200 * time.Millisecond
+	s, err := Open(t.Context(), cfg)
+	closeIfOpen(s)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "deliver frame before subscription")
+}
