@@ -678,7 +678,18 @@ func (m model) helpLines() []string {
 	var body []string
 	switch m.helpTab {
 	case 0:
-		for _, line := range helpGeneral {
+		lines := helpGeneral
+		if m.opts.Backend != "" {
+			lines = []string{"External backend: " + m.opts.Backend,
+				"Ask about existing findings, status, security posture and reports.",
+				"Prompts and retrieved defensive data go to your selected provider.",
+				"Only the dedicated defensive Nullify tools are available. Local tools are off.",
+				"Replies appear when the provider finishes. Esc stops a reply.",
+				"Conversation context is in memory for this session. Exit and restart to clear it.",
+				"Use /backend to list choices or save one for the next interactive chat.",
+				"Print mode (-p) always uses the hosted WebSocket backend."}
+		}
+		for _, line := range lines {
 			body = append(body, wrapText(line, inner)...)
 		}
 	case 1:

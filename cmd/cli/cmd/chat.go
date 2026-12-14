@@ -312,6 +312,10 @@ func (s chatSetup) sessionConfig(chatID string) chat.Config {
 }
 
 func prepareChat(ctx context.Context) (chatSetup, error) {
+	return prepareChatForBackend(ctx, true)
+}
+
+func prepareChatForBackend(ctx context.Context, hosted bool) (chatSetup, error) {
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
 		return chatSetup{}, err
@@ -350,9 +354,12 @@ func prepareChat(ctx context.Context) (chatSetup, error) {
 		RetryDelay: 500 * time.Millisecond,
 		Retries:    3,
 	}
-	general, err := rest.EnsureGeneral(ctx)
-	if err != nil {
-		return chatSetup{}, chatExitError(err)
+	var general chat.General
+	if hosted {
+		general, err = rest.EnsureGeneral(ctx)
+		if err != nil {
+			return chatSetup{}, chatExitError(err)
+		}
 	}
 
 	orgName := tenant.ID
@@ -478,6 +485,10 @@ func chatLogPath() (string, error) {
 }
 
 func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
+	cfg, err := auth.BackendConfig()
+	if err != nil {
+		return fmt.Errorf("load chat backend: %w", err)
+	}
 	mode, err := chatMode(opts.permissionMode)
 	if err != nil {
 		return err
@@ -504,12 +515,15 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	}
 	repo := chat.ReadRepo(cwd)
 	initial := tui.Options{Cwd: cwd, Repo: repo, Color: !noColor}
-	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() {
+	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() && cfg.Backend == "websocket" {
 		if st, err := permissions.CheckTrust(home, cwd); err == nil && !st.Trusted && st.Refused == "" {
 			initial.Local.TrustRoot = st.Root
 		}
 	}
 	initial.Connect = func(ctx context.Context) (tui.Options, error) {
+		if cfg.Backend != "websocket" {
+			return connectExternalChat(ctx, cfg, prompt, opts, cwd, repo, logPath)
+		}
 		return connectChat(ctx, prompt, opts, mode, cwd, repo, logPath)
 	}
 	return tui.Run(ctx, initial)
@@ -579,7 +593,7 @@ func connectChat(ctx context.Context, prompt string, opts chatOptions, mode perm
 		Folder:          folder,
 		Resumed:         opened.resumed,
 		StateDir:        chatStateDir(),
-		Commands:        wiring.commands,
+		Commands:        append(wiring.commands, backendCommand("websocket")),
 		Hooks:           wiring.hooks,
 		Checkpoints:     wiring.checkpoints,
 		StatusLine:      wiring.statusLine,

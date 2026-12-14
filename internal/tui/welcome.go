@@ -63,6 +63,12 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	if m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
 		security := []shortcut{{"inbox", "Action items"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}}
 		workspace := []shortcut{{"resume", "Continue a chat"}}
+		if m.opts.Backend != "" {
+			workspace = nil
+		}
+		if _, ok := m.findCommand("backend"); ok {
+			workspace = append(workspace, shortcut{"backend", "Choose an agent backend"})
+		}
 		if len(m.opts.Models) > 0 {
 			workspace = append(workspace, shortcut{"model", "Choose a model"})
 		}

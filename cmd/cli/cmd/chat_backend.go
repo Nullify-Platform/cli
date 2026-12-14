@@ -1,0 +1,62 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"runtime"
+	"strings"
+
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/nullify-platform/cli/internal/agentbackend"
+	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/logger"
+	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
+	"github.com/nullify-platform/cli/internal/tui"
+)
+
+func backendCommand(active string) tui.ExternalCommand {
+	return tui.ExternalCommand{Name: "backend", Usage: "/backend [websocket|claude-code|codex|adapter]",
+		Description: "List or save the agent backend for the next interactive chat",
+		Run: func(_ context.Context, args string) (tui.CommandResult, error) {
+			name := strings.TrimSpace(args)
+			if name != "" {
+				if err := auth.SelectBackend(name); err != nil {
+					return tui.CommandResult{}, err
+				}
+				return tui.CommandResult{Text: fmt.Sprintf("Saved backend: %s. Takes effect when you exit and start a new interactive chat. Active: %s. Print mode (-p) always uses websocket.", name, active)}, nil
+			}
+			cfg, err := auth.BackendConfig()
+			if err != nil {
+				return tui.CommandResult{}, err
+			}
+			return tui.CommandResult{Text: fmt.Sprintf("Active: %s. Saved for next interactive chat: %s.\nwebsocket — Nullify hosted (default)\nclaude-code — installed Claude Code, separate provider login\ncodex — installed Codex, separate provider login\nadapter — configured compatible executable\nUse /backend <name>, then exit and restart. External backends send prompts and retrieved defensive data to that provider. Print mode (-p) always uses websocket.", active, cfg.Backend)}, nil
+		}}
+}
+
+func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, opts chatOptions, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+	if opts.resume != "" || opts.continueChat || opts.modelID != "auto" && opts.modelID != "" || opts.permissionMode != "" || opts.ide {
+		return tui.Options{}, usageError("external backends do not support --resume, --continue, --model, --permission-mode or --ide; select websocket to use these options")
+	}
+	setup, err := prepareChatForBackend(ctx, false)
+	if err != nil {
+		return tui.Options{}, err
+	}
+	client, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return tui.Options{}, err
+	}
+	handler := server.NewStreamableHTTPServer(nullifymcp.NewDefensiveServer(client,
+		nullifymcp.Defaults{}), server.WithStateLess(true))
+	session := agentbackend.NewSession(agentbackend.Config{Name: cfg.Backend,
+		Adapter: cfg.Adapter, Handler: handler, Tools: nullifymcp.DefensiveTools()})
+	return tui.Options{Session: session, Backend: cfg.Backend,
+		Org: setup.orgName, TenantID: setup.tenant.ID, Host: setup.auth.DataHost,
+		Version: logger.Version, Cwd: cwd, Repo: repo, Folder: chatFolder(repo, cwd),
+		OS: runtime.GOOS, Arch: runtime.GOARCH, LogPath: logPath,
+		Prompt: prompt, Color: !noColor, StateDir: chatStateDir(),
+		Local:    tui.LocalTools{OffReason: "External backend: only defensive Nullify reads are available."},
+		Commands: []tui.ExternalCommand{backendCommand(cfg.Backend)},
+		Info:     []string{"Backend: " + cfg.Backend + ". Prompts and retrieved defensive data go to this provider. Replies appear when each turn finishes. Conversation context lasts only for this session; restart to clear it."},
+	}, nil
+}

@@ -202,6 +202,19 @@ nullify findings
 
 Run `nullify` with no arguments in a terminal, or `nullify chat`, to open a chat with Nullify.
 
+The default agent backend is Nullify's hosted WebSocket service. Use **`/backend`**
+to list backends, or `/backend claude-code`, `/backend codex`, or `/backend adapter`
+to save a choice in `~/.nullify/config.json`. Exit and start a new interactive
+chat to activate it. `/backend websocket` restores the default. Older configs
+keep using WebSocket; **`-p` always uses WebSocket**, regardless of this setting.
+
+External backends use your separately installed and authenticated provider CLI
+to answer, with a dedicated allowlist of defensive Nullify reads. Prompts and
+retrieved findings go to that provider. They have no local coding tools, hosted
+chat history or model picker in this mode. See [agent backend setup, adapter
+contract and limitations](docs/agent-backends.md). The hosted chat behavior
+described below remains the default.
+
 ```bash
 nullify                                         # open the chat
 nullify chat "what are my critical findings in this repo?"
@@ -746,7 +759,7 @@ The CLI stores configuration in `~/.nullify/`. Limits apply to each encoded file
 
 | File | Holds | Maximum size |
 |------|-------|--------------|
-| `config.json` | The active instance | 4 MiB |
+| `config.json` | The active instance, interactive backend and optional adapter argv | 4 MiB |
 | `credentials.json` | Login tokens shared by instances that use the same login host | 4 MiB |
 | `hosts.json` | Each instance's login host and selected organization | 4 MiB |
 | `tui.json` | Theme and status line preferences | 1 MiB |

@@ -90,6 +90,18 @@ func (m model) loadState() model {
 	}
 
 	m.cmds = builtinCommands(m.opts)
+	if m.opts.Backend != "" {
+		allowed := map[string]bool{"help": true, "find": true, "status": true,
+			"context": true, "export": true, "copy": true, "theme": true,
+			"version": true, "feedback": true, "exit": true, "reconnect": true}
+		var commands []slashCommand
+		for _, c := range m.cmds {
+			if allowed[c.name] {
+				commands = append(commands, c)
+			}
+		}
+		m.cmds = commands
+	}
 	for _, c := range m.opts.Commands {
 		m.cmds, errs = m.addCommand(externalCommand(c), errs)
 	}

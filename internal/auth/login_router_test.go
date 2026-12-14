@@ -309,7 +309,7 @@ func TestSwitchInstallation(t *testing.T) {
 		Installation:    "acme",
 		QueryParameters: map[string]string{"githubOwnerId": "acme-id"},
 	}))
-	require.NoError(t, SaveConfig(&Config{Host: "other.nullify.ai"}))
+	require.NoError(t, SaveConfig(&Config{Host: "other.nullify.ai", Backend: "codex"}))
 
 	prod, _ := RouterFor(RouterHost)
 	_, err := SwitchInstallation(context.Background(), prod, "gamma")
@@ -333,6 +333,7 @@ func TestSwitchInstallation(t *testing.T) {
 	cfg, err := LoadConfig()
 	require.NoError(t, err)
 	require.Equal(t, RouterHost, cfg.Host)
+	require.Equal(t, "codex", cfg.Backend)
 }
 
 func TestSwitchInstallationRequiresRouterLogin(t *testing.T) {
