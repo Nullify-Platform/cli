@@ -3,7 +3,9 @@
 // report. It never sends a write to the instance: commands that are not GET
 // requests and MCP tools that are not read-only are recorded as skipped.
 //
-// With --spec, each API command or MCP tool that changes state runs against a local
+// With --spec, every API command route is checked against the bundle, including
+// commands that cannot run without arguments. Each API command or MCP tool
+// that changes state runs against a local
 // capture server instead, with a dummy token, and the requests it sends are
 // checked against the OpenAPI bundle: the method and path must exist, and
 // every top-level JSON body field must be a property of the request schema.
@@ -57,7 +59,7 @@ func main() {
 	flag.StringVar(&cfg.bin, "bin", "bin/cli", "CLI binary to check")
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
-	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check write requests against; without it, write commands and tools are skipped")
+	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check all API command routes and write request shapes against; without it, writes are skipped")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -156,6 +158,9 @@ func run(ctx context.Context, cfg config) (Report, error) {
 			results = append(results, Result{Name: "nullify mcp serve", Kind: kindMCPWriteShape, Status: statusFail, Error: sanitize(err.Error(), cfg.token)})
 		}
 		results = append(results, writeResults...)
+	}
+	if shape != nil {
+		results = append(results, checkCommandContracts(surface, shape.spec)...)
 	}
 	return newReport(cfg.bin, results), nil
 }

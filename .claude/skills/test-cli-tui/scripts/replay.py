@@ -73,6 +73,7 @@ class Fixture:
         self.history = []
         self.work_requests = []
         self.discovery = []
+        self.context_reads = []
         self.fail_posture = True
 
     async def handle(self, req):
@@ -88,6 +89,77 @@ class Fixture:
                         }
                     ]
                 }
+            )
+        if req.path.endswith("/admin/repositories"):
+            self.context_reads.append(("lookup", req.query.get("search")))
+            return web.json_response(
+                dict(
+                    repositories=[
+                        dict(
+                            owner="demo",
+                            repository="project",
+                            isEnrolled=True,
+                            repositoryId="17",
+                            defaultBranch="main",
+                        )
+                    ]
+                )
+            )
+        if req.path.endswith("/context/repositories/17"):
+            self.context_reads.append(("repo", req.query.get("preferUrl")))
+            return web.json_response(
+                dict(
+                    repository=dict(
+                        contextSummary=dict(
+                            technicalSummary="Checkout API and settlement workers for the payments team."
+                        ),
+                        projects=[
+                            dict(
+                                name="Checkout API",
+                                pathPrefix="services/checkout",
+                                languages=["Go"],
+                                description="Validates an order and creates the payment.",
+                            ),
+                            dict(
+                                name="Settlement worker",
+                                pathPrefix="workers/settlement",
+                                languages=["Python"],
+                                description="Reconciles daily payments.",
+                            ),
+                        ],
+                        cloudAccounts=[
+                            dict(accountId="payments-prod"),
+                            dict(accountId="payments-test"),
+                        ],
+                        metadata=dict(generatedAt="2026-12-09T04:00:00Z"),
+                        cacheKey="private-data",
+                    )
+                )
+            )
+        if req.path.endswith("/overview") and "/cloud-recon/accounts/" in req.path:
+            account = req.path.split("/")[-2]
+            self.context_reads.append(("network", account))
+            if account != "payments-prod":
+                return web.json_response({}, status=403)
+            return web.json_response(
+                dict(
+                    overview=dict(
+                        provider="AWS",
+                        accountId=account,
+                        scanStatus="completed",
+                        discoveryCompleteness="partial",
+                        graphGapsBlocking=1,
+                        metadata=dict(completedAt="2026-12-10T07:30:00Z"),
+                        exposure=dict(
+                            criticalNetworkExposureCount=2,
+                            publicDataStoreCount=0,
+                            internetReachableServiceCount=7,
+                            internetReachableFlowCount=9,
+                            wideOpenCrossAccountCount=1,
+                        ),
+                        summary="private-data",
+                    )
+                )
             )
         if req.path.endswith("/admin/findings") and self.fail_posture:
             return web.json_response({}, status=503)
@@ -885,6 +957,62 @@ async def discovery(t, fixture):
     await t.shot("denied")
     assert sorted(fixture.discovery[10:]) == [
         (key, "restricted") for key in ["assets", "documents", "findings", "memories"]
+    ]
+    assert len(fixture.sent) == sent
+    await t.key("Escape")
+    await t.expect("Search · Assets", absent=True)
+    await t.resize(100, 24)
+    await t.expect("╭" + "─" * 98 + "╮")
+    await t.submit("/clear")
+    await t.expect("Click to fill")
+    await t.shot("shortcuts")
+    home = await t.expect("Repo context")
+    row, line = next(
+        (i, line)
+        for i, line in enumerate(home.splitlines(), 1)
+        if "Repo context" in line
+    )
+    await t.click(line.index("Repo context") + 1, row)
+    await t.expect("❯ /repo")
+    assert not fixture.context_reads
+    await t.key("Enter")
+    await t.expect("Repository · demo/project")
+    await t.click(12, await t.row("Project · Checkout API"))
+    await t.expect("❯ Project · Checkout API")
+    await t.shot("repo")
+    await t.key("Enter")
+    await t.expect("Validates an order")
+    await t.shot("project")
+    await t.key("Escape")
+    await t.click(12, await t.row("Network · payments-prod"))
+    await t.expect("❯ Network · payments-prod")
+    assert fixture.context_reads == [("lookup", "project"), ("repo", "true")]
+    await t.key("Enter")
+    await t.expect("2 · High or critical exposures")
+    await t.expect("Coverage partial")
+    assert "private-data" not in await t.screen()
+    await t.shot("network")
+    await t.resize(48, 13)
+    await t.key("End")
+    await t.expect("❯ 1 · Blocking coverage gaps")
+    await t.shot("coverage")
+    await t.key("Enter")
+    await t.expect("Resolve coverage gaps")
+    await t.key("Escape")
+    await t.key("Escape")
+    await t.expect("❯ Network · payments-prod")
+    await t.key("ArrowDown")
+    await t.key("Enter")
+    await t.expect("Access denied")
+    await t.key("Escape")
+    await t.expect("Ask Nullify")
+    await t.resize(90, 22)
+    await t.submit("/network payments-prod")
+    await t.expect("2 · High or critical exposures")
+    assert fixture.context_reads[2:] == [
+        ("network", "payments-prod"),
+        ("network", "payments-test"),
+        ("network", "payments-prod"),
     ]
     assert len(fixture.sent) == sent
 

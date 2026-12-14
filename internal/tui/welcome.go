@@ -68,16 +68,19 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 
 	var links []welcomeLink
 	if m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
-		security := []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}}
+		security := []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
 		workspace := []shortcut{{"resume", "Continue a chat"}}
 		if m.opts.Backend != "" {
 			workspace = nil
 		}
 		if _, ok := m.findCommand("backend"); ok {
-			workspace = append(workspace, shortcut{"backend", "Choose an agent backend"})
+			workspace = append(workspace, shortcut{"backend", "Choose backend"})
 		}
 		if len(m.opts.Models) > 0 {
 			workspace = append(workspace, shortcut{"model", "Choose a model"})
+		}
+		if c, ok := m.findCommand("repo"); ok && c.source == "" {
+			workspace = append(workspace, shortcut{"repo", "Repo context"})
 		}
 		if c, ok := m.findCommand("integrations"); ok && c.source == "" {
 			workspace = append(workspace, shortcut{"integrations", "Connections"})

@@ -29,6 +29,8 @@ func TestWelcomeShortcuts(t *testing.T) {
 		color          bool
 	}{
 		{"Action items", "/inbox", 96, 24, true},
+		{"Repo context", "/repo", 100, 24, true},
+		{"Cloud network", "/network", 100, 24, true},
 		{"/resume", "/resume", 73, 24, false},
 		{"Continue a chat", "/resume", 245, 68, true},
 		{"/inbox", "/inbox", 42, 16, false},
@@ -36,7 +38,7 @@ func TestWelcomeShortcuts(t *testing.T) {
 		t.Run(tt.label, func(t *testing.T) {
 			opts := chatOnly(t)
 			opts.Color = tt.color
-			opts.Commands = []ExternalCommand{{Name: "inbox"}}
+			opts.Commands = []ExternalCommand{{Name: "inbox"}, {Name: "repo"}, {Name: "network"}}
 			opts.Cwd = "/work/日本語"
 			m, _ := newTestModel(t, opts)
 			m, _ = m.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})

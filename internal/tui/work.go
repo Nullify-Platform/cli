@@ -110,7 +110,7 @@ func (m model) workView() string {
 			help = "Enter browse · " + exit
 		} else if contextLine == "" {
 			contextLine = item.ID
-		} else if transcript.Cells(contextLine+" · "+item.ID) <= inner {
+		} else if item.ID != "" && item.ID != item.Title && transcript.Cells(contextLine+" · "+item.ID) <= inner {
 			contextLine += " · " + item.ID
 		}
 	}

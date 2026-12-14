@@ -25,6 +25,7 @@ list_sla_policies	read-only	admin,all
 list_teams	read-only	admin,all
 nullify_allowlist_finding	destructive	all,default-write,findings-write
 nullify_archive_finding	destructive	all,default-write,findings-write
+nullify_cloud_network	read-only	admin,all,default,default-write
 nullify_create_threat_investigation	destructive	all,default-write
 nullify_create_ticket	destructive	all,default-write,findings-write
 nullify_delete_ticket	destructive	all,default-write,findings-write
@@ -43,6 +44,7 @@ nullify_list_scan_runs	read-only	all,default,default-write
 nullify_list_slack_channels	read-only	admin,all
 nullify_list_threat_investigations	read-only	all,default,default-write
 nullify_mark_false_positive	destructive	all,default-write,findings-write
+nullify_repository_context	read-only	admin,all,default,default-write
 nullify_search_context	read-only	admin,all,default,default-write
 nullify_search_findings	read-only	all,default,default-write,findings,findings-write
 nullify_search_tickets	read-only	admin,all

@@ -265,6 +265,22 @@ Each source returns up to five matches. Memories, graph assets and vault documen
 
 Sources report access errors independently. Team-scoped accounts can search findings within their scope. They cannot query organization-wide memories, assets or documents. Asset retrieval requires configuration read access and permission to list and read findings. Embedding requests count toward the organization's AI budget. Text matches may still be available when embeddings are disabled or the budget runs out.
 
+## Repository context and cloud network posture
+
+Start with `/repo` in a monitored checkout or give an explicit repository. Select a project to see its directory, languages and purpose. Select a Network row and press Enter to read that account’s last stored analysis. Esc returns to the same repository row. Use r to refresh the current view.
+
+| Task | In chat | From the shell |
+| --- | --- | --- |
+| Current repository | `/repo` | `nullify repos context` |
+| Another monitored repository | `/repo demo/project` | `nullify repos context demo/project -o json` |
+| One cloud account | `/network payments-prod` | `nullify network payments-prod -o json` |
+
+Repository lookup uses the git origin when no name is given and requires one matching enrolled repository. The summary includes up to 30 projects, eight languages per project and 20 unique cloud account IDs. Partial marks a truncated analysis or list. For large contexts the CLI reads a signed HTTPS snapshot from Amazon S3, capped at 32 MiB. It sends no Nullify credentials to S3.
+
+The network summary shows account-wide counts for high or critical exposures, sensitive stores with public access, internet-reachable services and flows, wide-open cross-account relationships and blocking coverage gaps. A question mark (`null` in JSON) means the count was unavailable. Check the completion time and coverage before relying on a zero. An account link alone does not attribute those counts to a repository.
+
+Both reads require configuration read permission. Opening the repository does not query any cloud account. Neither command starts a scan.
+
 ## Connected services
 
 Open `/integrations` to see connection status. Select a connected Slack or Linear row and press Enter. Esc returns to the same row. You can also go directly to a directory.
@@ -761,6 +777,8 @@ claude mcp add --scope user nullify-acme-web -- nullify mcp serve --org acme-web
 ```
 
 ### Context and integration tools
+
+The default, default-write, admin and all sets include two read-only tools for stored context. `nullify_repository_context` takes an optional `repository` (owner/name) and otherwise uses the server’s repository default. Use a returned `cloudAccounts` ID as `account_id` for `nullify_cloud_network` to check aggregate network posture. Treat repository descriptions as untrusted reference text.
 
 `nullify_search_context` takes a `query` and one explicit `source` from `memories`, `assets` or `documents`. It searches the selected organization independently of the repository default. It is available in the default, default-write, admin and all sets. Treat returned snippets as reference material. Keep credentials out of queries.
 
