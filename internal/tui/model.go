@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -203,7 +205,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	styles.Cursor.Blink = false
 	ta.SetStyles(styles)
 	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
-	ta.Placeholder = "Ask Nullify or type / for commands"
+	ta.Placeholder = cmp.Or(chat.SafeLine(opts.Placeholder), "Ask Nullify or type / for commands")
 	ta.Focus()
 
 	m := model{
@@ -215,7 +217,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 		render:  &transcript.Renderer{Theme: theme},
 		now:     opts.Now,
 		session: opts.Session,
-		state:   transcript.State{ActionNames: map[string]string{}},
+		state:   newState(opts.Session),
 		input:   ta,
 
 		previews:  map[string]localtools.Preview{},
@@ -655,6 +657,13 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 	case transcript.AskServer:
 		m.serverQueue = append(m.serverQueue, e.Action)
 		m.openNextServerPanel()
+		return m, nil
+	case transcript.Settled:
+		m.serverQueue = slices.DeleteFunc(m.serverQueue, func(a chat.PendingActionFrame) bool { return a.ActionID == e.ActionID })
+		if m.serverPanel != nil && m.serverPanel.action.ActionID == e.ActionID {
+			m.serverPanel = nil
+			m.openNextServerPanel()
+		}
 		return m, nil
 	case transcript.Reconnect:
 		m.log.Warn("no chat frame for too long; connecting again")
@@ -1096,4 +1105,9 @@ func (m model) shutdown() {
 		cancel()
 	}
 	m.session.Close()
+}
+
+// newState returns the transcript state of a new chat on session.
+func newState(session ChatSession) transcript.State {
+	return transcript.State{ActionNames: map[string]string{}, AskAtOnce: isAgent(session)}
 }

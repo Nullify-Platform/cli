@@ -141,6 +141,9 @@ func upgradeApplies(current, latestTag string) bool {
 // Release builds carry a version and a commit. A `go install` build has a
 // version and no commit: Go, not this command, manages its updates.
 func isReleaseBuild() bool {
+	if embedding != nil {
+		return false
+	}
 	_, ok := parseSemver(logger.Version)
 	return ok && buildCommit != "" && buildCommit != "unknown"
 }

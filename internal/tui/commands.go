@@ -178,7 +178,7 @@ func (m *model) resetTranscript() {
 	m.checklist = nil
 	m.stats = sessionStats{started: m.now()}
 	m.serverQueue, m.serverPanel = nil, nil
-	m.state = transcript.State{ActionNames: map[string]string{}}
+	m.state = newState(m.session)
 }
 
 func runClear(m model, args string) (model, tea.Cmd) {
@@ -420,7 +420,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.session = msg.session
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected
-	m.state = transcript.State{ActionNames: map[string]string{}}
+	m.state = newState(m.session)
 	m.serverQueue, m.serverPanel = nil, nil
 
 	var cmds []tea.Cmd
@@ -761,4 +761,14 @@ func (m model) elapsed() time.Duration {
 		return 0
 	}
 	return m.now().Sub(m.state.Turn.Started)
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, sep)
 }

@@ -97,12 +97,16 @@ func configuredCABundle() string {
 }
 
 func Execute() error {
+	return execute(context.Background())
+}
+
+func execute(ctx context.Context) error {
 	wrapRuntimeCommands.Do(func() {
 		commandOutputDefaults = captureCommandOutput(rootCmd)
 		setRuntimeErrorBehavior(rootCmd)
 	})
 	resetCommandOutput(rootCmd, commandOutputDefaults)
-	rootCmd.SetContext(context.Background())
+	rootCmd.SetContext(ctx)
 	defer func() {
 		logger.Close(rootCmd.Context())
 	}()

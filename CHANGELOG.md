@@ -8,6 +8,10 @@
 
 ### Added
 
+- The `chatui` package runs the terminal chat on another backend: a program implements `ChatSession` and `ChatAPI` and calls `chatui.Run`. A session that implements `AgentSession` is an agent that runs its own tools: its approvals open when they come, not when the reply ends. `Options.ChatForModel` opens another chat when a model chosen with `/model` needs one, and `Options.Welcome` and `Options.Placeholders` set the welcome text and the example prompts.
+- `cmd.Embed` and `cmd.ExecuteContext` run the commands of this CLI inside another binary that adds commands of its own. The embedding binary sets its version and its update, and can add models of its own backend to the chat.
+- An approval that is answered somewhere else, or that the server settles, closes its panel in the chat.
+
 - `make compat` with `--spec` checks destructive MCP tools against a local capture server with synthetic credentials, including each supported finding type. The report names missing fixtures and request shapes absent from the bundle.
 
 ### Changed

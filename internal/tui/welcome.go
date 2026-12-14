@@ -48,12 +48,19 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	title := m.theme.Accent.Render("▚ ") + m.theme.Bold.Render("Nullify") + muted("  "+version)
 	lines := []string{ansi.Truncate(title, width, "…")}
 	if height >= 5 {
-		context := chat.SafeLine(m.opts.Org + " · " + m.opts.Host)
+		context := chat.SafeLine(joinNonEmpty(" · ", m.opts.Org, m.opts.Host))
 		folder := pathTail(chat.SafeLine(homeRelative(m.opts.Cwd)), width)
 		lines = append(lines, muted(strings.Repeat("─", width)), ansi.Truncate(context, width, "…"), muted(folder))
 	}
-	if !m.localOn && height > len(lines)+1 {
-		reason := wrapText("Local tools are off: "+m.offText()+".", width)
+	note := ""
+	switch {
+	case m.opts.Welcome != "":
+		note = m.opts.Welcome
+	case !m.localOn:
+		note = "Local tools are off: " + m.offText() + "."
+	}
+	if note != "" && height > len(lines)+1 {
+		reason := wrapText(chat.SafeLine(note), width)
 		for _, row := range reason[:min(len(reason), height-len(lines))] {
 			lines = append(lines, muted(row))
 		}

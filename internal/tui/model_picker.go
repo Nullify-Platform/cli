@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/nullify-platform/cli/internal/chat"
 )
@@ -26,7 +28,7 @@ func runModel(m model, args string) (model, tea.Cmd) {
 		}
 		m.opts.ModelID = id
 		m.setHint("Next message · " + m.modelLabel())
-		return m, nil
+		return m.chatForModel(id)
 	}
 	if len(m.opts.Models) == 0 {
 		return m, m.println("Auto · This server does not offer a model list.")
@@ -51,4 +53,25 @@ func runModel(m model, args string) (model, tea.Cmd) {
 		return runModel(m.closeInfo(), id)
 	}
 	return m.showInfo(p), nil
+}
+
+// chatForModel opens a new chat when the chosen model needs one, see Options.ChatForModel.
+func (m model) chatForModel(modelID string) (model, tea.Cmd) {
+	if m.opts.ChatForModel == nil {
+		return m, nil
+	}
+	if m.state.Turn != nil || m.hookPending || m.reopening {
+		m.setHint("Next message · " + m.modelLabel() + " · if it needs a new chat, choose it again after this reply")
+		return m, nil
+	}
+	choose, chatID, parent := m.opts.ChatForModel, m.chatID, m.ctx
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
+		defer cancel()
+		next, err := choose(ctx, chatID, modelID)
+		if err == nil && next == "" {
+			return nil
+		}
+		return newChatMsg{chatID: next, err: err}
+	}
 }

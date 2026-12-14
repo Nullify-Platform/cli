@@ -382,7 +382,7 @@ func (m model) footerView() string {
 	switch {
 	case m.trust != nil:
 		left = "↑ ↓ select · Enter confirm · esc exit"
-	case !m.localOn:
+	case !m.localOn && !isAgent(m.session):
 		left = "Chat only · local tools off" + m.theme.Muted.Render(" · /help commands")
 		if m.width < 59 {
 			left = "Chat only · local tools off"

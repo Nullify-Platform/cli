@@ -130,6 +130,13 @@ type Options struct {
 	// Info are messages for the user from the setup of the chat that are not problems, such as git hooks that were
 	// installed. The chat prints them at start.
 	Info []string
+	// Welcome replaces the text of the welcome box under the folder. Empty keeps the text about Nullify.
+	Welcome string
+	// Placeholder is the text that the empty input shows. Empty keeps the Nullify text.
+	Placeholder string
+	// ChatForModel returns the chat that a model chosen with /model needs, when the current chat cannot run it,
+	// such as a model of another backend. Empty keeps the current chat. Nil keeps the current chat for every model.
+	ChatForModel func(ctx context.Context, chatID, modelID string) (string, error)
 	// Commands are the security slash commands.
 	Commands []ExternalCommand
 	// Hooks runs the user's UserPromptSubmit and Stop hooks. Nil runs no hooks.
@@ -151,6 +158,19 @@ type Options struct {
 	// Input and Output are the terminal. Nil means the process's standard input and output.
 	Input  io.Reader
 	Output io.Writer
+}
+
+// AgentSession is a ChatSession whose agent runs its own tools and waits for each approval. The chat opens each
+// approval when it comes, not when the reply ends, and does not say that the chat is "chat only" when local tools
+// are off.
+type AgentSession interface {
+	ChatSession
+	RunsOwnTools()
+}
+
+func isAgent(s ChatSession) bool {
+	_, ok := s.(AgentSession)
+	return ok
 }
 
 // Run runs the chat until the user exits. It closes the session.
