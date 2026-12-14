@@ -136,6 +136,8 @@ type Options struct {
 	Placeholder string
 	// ChatForModel returns the chat that a model chosen with /model needs, when the current chat cannot run it,
 	// such as a model of another backend. Empty keeps the current chat. Nil keeps the current chat for every model.
+	// The chat opens with Reopen, and API serves every chat id, so a backend that adds chats routes Reopen and API
+	// by chat id. ModelID at start is not checked: it must be a model of Session.
 	ChatForModel func(ctx context.Context, chatID, modelID string) (string, error)
 	// Commands are the security slash commands.
 	Commands []ExternalCommand

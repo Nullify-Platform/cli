@@ -229,10 +229,14 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 }
 
 // newChatStarted opens the chat that /clear started.
+// newChatStarted opens the new chat of /clear or of a model, see Options.ChatForModel. An empty chat id keeps the chat.
 func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 	m.startingChat = false
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+	}
+	if msg.chatID == "" {
+		return m, nil
 	}
 	return m.reopen(msg.chatID, false, true)
 }

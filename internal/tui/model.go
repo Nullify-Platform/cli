@@ -483,7 +483,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.spinner++
-		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.running != nil})
+		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.running != nil || m.waitsForApproval()})
 		return next, tea.Batch(cmd, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} }))
 	case printLineMsg:
 		return m, m.println(msg.text)
@@ -1109,5 +1109,10 @@ func (m model) shutdown() {
 
 // newState returns the transcript state of a new chat on session.
 func newState(session ChatSession) transcript.State {
-	return transcript.State{ActionNames: map[string]string{}, AskAtOnce: isAgent(session)}
+	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session)}
+}
+
+// waitsForApproval reports whether an agent's turn waits for an approval that the chat shows or holds.
+func (m model) waitsForApproval() bool {
+	return m.state.Agent && (m.serverPanel != nil || len(m.serverQueue) > 0)
 }

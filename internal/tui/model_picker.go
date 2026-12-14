@@ -55,23 +55,22 @@ func runModel(m model, args string) (model, tea.Cmd) {
 	return m.showInfo(p), nil
 }
 
-// chatForModel opens a new chat when the chosen model needs one, see Options.ChatForModel.
+// chatForModel opens a new chat when the chosen model needs one, see Options.ChatForModel. Until the hook answers, no
+// message can be sent, as after /clear.
 func (m model) chatForModel(modelID string) (model, tea.Cmd) {
 	if m.opts.ChatForModel == nil {
 		return m, nil
 	}
-	if m.state.Turn != nil || m.hookPending || m.reopening {
+	if m.state.Turn != nil || m.hookPending || m.reopening || m.startingChat {
 		m.setHint("Next message · " + m.modelLabel() + " · if it needs a new chat, choose it again after this reply")
 		return m, nil
 	}
+	m.startingChat = true
 	choose, chatID, parent := m.opts.ChatForModel, m.chatID, m.ctx
-	return m, func() tea.Msg {
+	return m, m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		next, err := choose(ctx, chatID, modelID)
-		if err == nil && next == "" {
-			return nil
-		}
 		return newChatMsg{chatID: next, err: err}
-	}
+	})
 }

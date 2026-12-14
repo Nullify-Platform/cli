@@ -39,7 +39,7 @@ var (
 func TestReduce(t *testing.T) {
 	tests := []struct {
 		name         string
-		askAtOnce    bool
+		agent        bool
 		events       []Event
 		want         []Effect
 		wantInFlight bool
@@ -243,8 +243,8 @@ func TestReduce(t *testing.T) {
 			},
 		},
 		{
-			name:      "an agent's approval opens when it comes",
-			askAtOnce: true,
+			name:  "an agent's approval opens when it comes",
+			agent: true,
 			events: []Event{
 				sent(),
 				recv(chat.PendingActionFrame{RequestID: "r1", ActionID: "a1", DisplayName: "Run go test"}),
@@ -530,6 +530,13 @@ func TestReduce(t *testing.T) {
 			},
 		},
 		{
+			name:         "an agent's turn runs past sixteen minutes",
+			agent:        true,
+			events:       []Event{sent(), Tick{At: t0.Add(16 * time.Minute), LocalBusy: true}, Tick{At: t0.Add(40 * time.Minute), LocalBusy: true}},
+			want:         []Effect{userPrint},
+			wantInFlight: true,
+		},
+		{
 			name: "a turn that ends after sixteen minutes points to its server approval",
 			events: []Event{
 				sent(),
@@ -552,7 +559,7 @@ func TestReduce(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state := State{ActionNames: map[string]string{}, AskAtOnce: tt.askAtOnce}
+			state := State{ActionNames: map[string]string{}, Agent: tt.agent}
 			var got []Effect
 			for _, ev := range tt.events {
 				var effects []Effect

@@ -17,11 +17,12 @@ type State struct {
 	Turn *Turn
 	// Title is the chat title.
 	Title string
-	// Pending are the server approvals of the running turn. They open when the turn ends, or at once when AskAtOnce
+	// Pending are the server approvals of the running turn. They open when the turn ends, or at once when Agent
 	// is set.
 	Pending []chat.PendingActionFrame
-	// AskAtOnce opens each server approval when it comes, because the turn waits for it.
-	AskAtOnce bool
+	// Agent is set for the turns of an agent that runs its own tools: each server approval opens when it comes,
+	// because the turn waits for it, and a turn has no TurnLimit, because an agent can work for longer.
+	Agent bool
 	// ActionNames maps server action ids to their display names.
 	ActionNames map[string]string
 	// ActionResults maps server action ids to the status of the result last shown. Nullify may send the same result
@@ -321,7 +322,7 @@ func tick(s State, ev Tick) (State, []Effect) {
 		effects := []Effect{StopLocal{}, Print{Item: NoticeItem{Kind: NoticeDim, Text: InterruptedText + " " + StopUnconfirmedText}}}
 		return s, append(effects, pendingNotice(&s)...)
 	}
-	if ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
+	if !s.Agent && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
 		requestID := s.Turn.RequestID
 		s.Turn = nil
 		effects := []Effect{
@@ -442,7 +443,7 @@ func receive(s State, ev Received) (State, []Effect) {
 		t.Results = append(t.Results, f.Cards...)
 	case chat.PendingActionFrame:
 		s.ActionNames[f.ActionID] = chat.SafeLine(f.DisplayName)
-		if s.AskAtOnce {
+		if s.Agent {
 			return s, []Effect{AskServer{Action: f}}
 		}
 		s.Pending = append(s.Pending, f)
