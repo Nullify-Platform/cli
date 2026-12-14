@@ -108,7 +108,11 @@ func hit(id, kind, text string) searchHit {
 		safe, _ := scanfile.Redact(s)
 		return output.Cell(safe, limit)
 	}
-	return searchHit{ID: cell(id, 128), Kind: cell(kind, 64), Text: cell(text, 320)}
+	width := 320
+	if kind == "code_location" {
+		width = 1024
+	}
+	return searchHit{ID: cell(id, 128), Kind: cell(kind, 64), Text: cell(text, width)}
 }
 
 func searchMemories(ctx context.Context, c *api.Client, q string) ([]searchHit, error) {

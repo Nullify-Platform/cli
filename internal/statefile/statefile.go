@@ -3,6 +3,7 @@ package statefile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,8 +13,7 @@ import (
 	"github.com/gofrs/flock"
 )
 
-// Read reads a regular file up to limit bytes. It refuses symbolic links.
-func Read(path string, limit int64) ([]byte, error) {
+func regularFile(path string, limit int64) (os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -22,7 +22,29 @@ func Read(path string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s: not a regular file", path)
 	}
 	if info.Size() > limit {
-		return nil, fmt.Errorf("%s: %w", path, ErrTooLarge)
+		return nil, fmt.Errorf("%s: %w (limit %d bytes)", path, ErrTooLarge, limit)
+	}
+	return info, nil
+}
+
+// CheckWrite checks the size of the new data and refuses an oversized or
+// non-regular destination. It does not require an existing file.
+func CheckWrite(path string, data []byte, limit int64) error {
+	if int64(len(data)) > limit {
+		return fmt.Errorf("%s: %w (limit %d bytes)", path, ErrTooLarge, limit)
+	}
+	_, err := regularFile(path, limit)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Read reads a regular file up to limit bytes. It refuses symbolic links.
+func Read(path string, limit int64) ([]byte, error) {
+	info, err := regularFile(path, limit)
+	if err != nil {
+		return nil, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -51,7 +73,7 @@ func Read(path string, limit int64) ([]byte, error) {
 // Replace writes a private file in an existing folder and replaces path in one step.
 func Replace(path string, data []byte, limit int64) error {
 	if int64(len(data)) > limit {
-		return fmt.Errorf("%s: %w", path, ErrTooLarge)
+		return fmt.Errorf("%s: %w (limit %d bytes)", path, ErrTooLarge, limit)
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".state-*.tmp")

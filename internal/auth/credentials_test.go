@@ -199,12 +199,12 @@ func TestSaveHostCredentialsAfterNullFile(t *testing.T) {
 	require.Equal(t, Credentials{"tenant.nullify.ai": want}, got)
 }
 
-func TestFailedCredentialRenameRemovesTempFile(t *testing.T) {
-	dir := t.TempDir()
+func TestFailedCredentialSaveLeavesNoTempFile(t *testing.T) {
+	dir := authTestDir(t)
 	path := filepath.Join(dir, "credentials.json")
 	require.NoError(t, os.Mkdir(path, 0o700))
 
-	require.Error(t, atomicWriteFile(path, []byte("private"), 0o600))
+	require.Error(t, SaveCredentials(Credentials{"example": {AccessToken: "private"}}))
 
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)

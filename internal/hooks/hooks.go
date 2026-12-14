@@ -12,13 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 // Event is a point in a session where hooks run.
@@ -233,19 +234,12 @@ func (h Hook) needsApproval() bool {
 }
 
 func readHooks(path string, source Source) ([]Hook, error) {
-	info, err := os.Stat(path)
+	data, err := statefile.Read(path, maxSettingsBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, path, err)
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxSettingsBytes {
-		return nil, fmt.Errorf("%w: %s: not a regular file of at most %d bytes", ErrInvalidSettings, path, maxSettingsBytes)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, path, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
 	return parseHooks(path, source, data)
 }

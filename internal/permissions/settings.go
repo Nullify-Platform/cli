@@ -3,7 +3,6 @@ package permissions
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 // lockWait bounds how long a settings or trust write waits for another process.
@@ -87,30 +88,12 @@ const maxSettingsBytes = 1 << 20
 // file, such as a pipe or a device, or that is larger than maxSettingsBytes is invalid, so a repository cannot make
 // the start of the chat wait or use all memory.
 func readSettings(file string) (settingsFile, error) {
-	info, err := os.Stat(file)
+	data, err := statefile.Read(file, maxSettingsBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return settingsFile{}, nil
 	}
 	if err != nil {
-		return settingsFile{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
-	}
-	if !info.Mode().IsRegular() {
-		return settingsFile{}, fmt.Errorf("%w: %s: not a regular file", ErrInvalidSettings, file)
-	}
-	if info.Size() > maxSettingsBytes {
-		return settingsFile{}, fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidSettings, file, maxSettingsBytes)
-	}
-	f, err := os.Open(file)
-	if err != nil {
-		return settingsFile{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
-	if err != nil {
-		return settingsFile{}, fmt.Errorf("%w: %s: %w", ErrInvalidSettings, file, err)
-	}
-	if len(data) > maxSettingsBytes {
-		return settingsFile{}, fmt.Errorf("%w: %s: larger than %d bytes", ErrInvalidSettings, file, maxSettingsBytes)
+		return settingsFile{}, fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
 
 	var s settingsFile
@@ -231,7 +214,7 @@ func addLocalRule(home, root string, b Behavior, r Rule) (settingsFile, error) {
 		if err != nil {
 			return err
 		}
-		if err := writeFileAtomic(file, append(data, '\n')); err != nil {
+		if err := statefile.Replace(file, append(data, '\n'), maxSettingsBytes); err != nil {
 			return err
 		}
 		out = s
@@ -254,21 +237,4 @@ func withFileLock(lockFile string, fn func() error) error {
 	}
 	defer func() { _ = lock.Unlock() }()
 	return fn()
-}
-
-// writeFileAtomic writes data to a temporary file in the same folder and renames it over file.
-func writeFileAtomic(file string, data []byte) error {
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	tmp := file + "." + hex.EncodeToString(suffix[:]) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, file); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("replace %s: %w", file, err)
-	}
-	return nil
 }

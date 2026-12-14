@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 func TestLoadSettings(t *testing.T) {
@@ -153,4 +155,18 @@ func TestAddRuleRefusesInvalidInput(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
+}
+
+func TestLocalRuleRefusesOversizedUpdate(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	path := filepath.Join(localSettingsDir(home, root), "settings.json")
+	_, err := addLocalRule(home, root, Ask, Rule{Tool: ToolRead})
+	require.NoError(t, err)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	_, err = addLocalRule(home, root, Ask, Rule{Tool: ToolRead, Specifier: strings.Repeat("x", maxSettingsBytes)})
+	require.ErrorIs(t, err, statefile.ErrTooLarge)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }

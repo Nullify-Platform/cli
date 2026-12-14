@@ -61,3 +61,14 @@ func TestSearchRejectsBeforeCallingAPI(t *testing.T) {
 	}
 	require.Empty(t, f.calls)
 }
+
+func TestSearchKeepsLongCodeLocations(t *testing.T) {
+	location := "acme/payments/" + strings.Repeat("subdir/", 56) + "service.go:1-64 @" + strings.Repeat("a", 40)
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/context/asset-graph/retrieve", `{"results":[{"nodeId":"n1","nodeKind":"code_location","text":"`+location+`"}]}`),
+	}}
+	view, err := Search(t.Context(), f.client(), "payments")
+	require.NoError(t, err)
+	require.Contains(t, view.Text, location)
+	require.Contains(t, string(view.Data), location)
+}

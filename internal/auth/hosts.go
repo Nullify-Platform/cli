@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 // HostConfig is what the CLI remembers about one API host. AuthHost is the
@@ -40,7 +42,7 @@ func LoadHosts() (Hosts, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := statefile.Read(path, maxAuthBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return Hosts{}, nil
 	}
@@ -59,21 +61,7 @@ func LoadHosts() (Hosts, error) {
 }
 
 func saveHosts(hosts Hosts) error {
-	if err := ensureConfigDir(); err != nil {
-		return err
-	}
-
-	path, err := hostsPath()
-	if err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(hosts, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return atomicWriteFile(path, data, 0600)
+	return saveAuthFiles(authFile{hostsPath, hosts})
 }
 
 // UpdateHostConfig applies update to the stored config for host and saves it.

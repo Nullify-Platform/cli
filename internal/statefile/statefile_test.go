@@ -34,3 +34,13 @@ func TestReadRefusesLinksAndDirectories(t *testing.T) {
 	_, err = Read(dir, 3)
 	require.Error(t, err)
 }
+
+func TestCheckWriteProtectsDestination(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings")
+	require.NoError(t, CheckWrite(path, []byte("abc"), 3))
+	require.NoError(t, Replace(path, []byte("abc"), 3))
+	require.NoError(t, CheckWrite(path, []byte("abc"), 3))
+	require.ErrorIs(t, CheckWrite(path, []byte("abcd"), 3), ErrTooLarge)
+	require.ErrorIs(t, CheckWrite(path, nil, 2), ErrTooLarge)
+	require.Error(t, CheckWrite(filepath.Dir(path), nil, 3))
+}

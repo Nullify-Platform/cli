@@ -20,12 +20,14 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/statefile"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
 const (
 	// preferencesFile is the file of the TUI preferences in StateDir.
-	preferencesFile = "tui.json"
+	preferencesFile     = "tui.json"
+	maxPreferencesBytes = 1 << 20
 	// statusCommandTimeout is the longest time that a custom status line command runs.
 	statusCommandTimeout = 2 * time.Second
 	// postureTimeout is the longest time that the chat waits for the security posture of the repository.
@@ -41,7 +43,8 @@ type preferences struct {
 	// StatusLine is the custom status line command. Empty shows the default status line.
 	StatusLine string `json:"statusLine,omitempty"`
 
-	path string
+	path    string
+	loadErr error
 	// notices are problems found at start, printed after the welcome header.
 	notices []string
 	// historyWarned is set after the user was told that the prompt history could not be saved.
@@ -51,21 +54,26 @@ type preferences struct {
 // loadPreferences reads the preferences in path. A file that does not exist gives the defaults.
 func loadPreferences(path string) (preferences, error) {
 	prefs := preferences{path: path}
-	data, err := os.ReadFile(path)
+	data, err := statefile.Read(path, maxPreferencesBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return prefs, nil
 	}
 	if err != nil {
-		return prefs, fmt.Errorf("read the chat preferences: %w", err)
+		prefs.loadErr = fmt.Errorf("read the chat preferences: %w", err)
+		return prefs, prefs.loadErr
 	}
 	if err := json.Unmarshal(data, &prefs); err != nil {
-		return preferences{path: path}, fmt.Errorf("read the chat preferences %s: %w", path, err)
+		loadErr := fmt.Errorf("read the chat preferences %s: %w", path, err)
+		return preferences{path: path, loadErr: loadErr}, loadErr
 	}
 	return prefs, nil
 }
 
 // save writes the preferences with mode 0600, in one step.
 func (p preferences) save() error {
+	if p.loadErr != nil {
+		return p.loadErr
+	}
 	if p.path == "" {
 		return errors.New("the chat has no settings folder")
 	}
@@ -73,7 +81,11 @@ func (p preferences) save() error {
 	if err != nil {
 		return fmt.Errorf("encode the chat preferences: %w", err)
 	}
-	return writeFileAtomic(p.path, append(data, '\n'), 0o600)
+	data = append(data, '\n')
+	if err := statefile.CheckWrite(p.path, data, maxPreferencesBytes); err != nil {
+		return err
+	}
+	return writeFileAtomic(p.path, data, 0o600)
 }
 
 // writeFileAtomic replaces path with data in one step. The folder is created with mode 0700 when it does not exist.
