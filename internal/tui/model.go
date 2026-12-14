@@ -45,7 +45,7 @@ var placeholders = []string{
 	"fix the SQL injection in api/users.go",
 	"how did the last pentest go?",
 	"explain this repo's attack surface",
-	"which campaigns are behind schedule?",
+	"what tests cover this project?",
 	"triage the newest secret finding",
 }
 
@@ -59,13 +59,17 @@ const (
 )
 
 type model struct {
-	ideWatch int // the number of the current editor selection watch
-	opts     Options
-	log      *logger.Logger
-	rt       *backgroundWork
-	render   *transcript.Renderer
-	theme    transcript.Theme
-	now      func() time.Time
+	ctx         context.Context
+	openErr     error
+	trustChoice int
+	scrollback  transcriptBuffer
+	ideWatch    int // the number of the current editor selection watch
+	opts        Options
+	log         *logger.Logger
+	rt          *backgroundWork
+	render      *transcript.Renderer
+	theme       transcript.Theme
+	now         func() time.Time
 
 	session ChatSession
 	chatID  string
@@ -203,6 +207,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	ta.Focus()
 
 	m := model{
+		ctx:         ctx,
 		opts:        opts,
 		log:         logger.L(ctx),
 		rt:          rt,
@@ -222,9 +227,12 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	if opts.Session != nil {
 		m.chatID = opts.Session.ChatID()
 	}
-	if opts.Local.Runner != nil && opts.Local.TrustRoot != "" && opts.Local.OffReason == "" {
+	if (opts.Local.Runner != nil || opts.Connect != nil) && opts.Local.TrustRoot != "" && opts.Local.OffReason == "" {
 		m.trust = newTrustPanel(opts.Local.TrustRoot, opts.Repo.Root != "")
 		m.lastKey = opts.Now()
+	}
+	if opts.Connect != nil {
+		return m
 	}
 	m.memorySent = opts.Resumed
 	m.writeClipboard = clipboard.WriteAll
@@ -235,6 +243,16 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 
 // Init starts reading session events.
 func (m model) Init() tea.Cmd {
+	if m.opts.Connect != nil {
+		return m.rt.track(func() tea.Msg {
+			opts, err := m.opts.Connect(m.ctx)
+			msg := connectedMsg{opts: opts, err: err}
+			if opts.Session != nil {
+				msg.release = context.AfterFunc(m.ctx, opts.Session.Close)
+			}
+			return msg
+		})
+	}
 	return m.waitEvent()
 }
 
@@ -327,8 +345,29 @@ func (m model) waitEvent() tea.Cmd {
 
 // Update handles one message.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.opts.Connect != nil {
+		return m.updateOpening(msg)
+	}
 	switch msg := msg.(type) {
+	case tea.MouseWheelMsg:
+		if m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				return m.scroll(3), nil
+			case tea.MouseWheelDown:
+				return m.scroll(-3), nil
+			}
+		}
+		return m, nil
+	case outputMsg:
+		if msg.chatID == m.chatID {
+			m.scrollback.append(msg.text, m.width)
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
+		if m.width != msg.Width {
+			m.scrollback.resize(msg.Width)
+		}
 		m.width, m.height = msg.Width, msg.Height
 		if m.localPanel != nil {
 			m.localPanel.top = 0
@@ -480,7 +519,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // start prints the welcome header and sends the first prompt, once the screen size is known.
 func (m model) start() (tea.Model, tea.Cmd) {
 	m.welcomed = true
-	cmds := []tea.Cmd{m.println(m.welcome())}
+	m.loadHistory(m.opts.History)
+	m.opts.History = nil
+	var cmds []tea.Cmd
 	for _, info := range m.opts.Info {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.width)))
 	}
@@ -628,7 +669,8 @@ func (m model) println(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	return tea.Println(wrapLines(text, m.width))
+	msg := outputMsg{chatID: m.chatID, text: text}
+	return func() tea.Msg { return msg }
 }
 
 // wrapLines wraps each line of text that is wider than width at word boundaries, so the terminal does not cut a word
@@ -658,6 +700,7 @@ func wrapLines(text string, width int) string {
 func (m model) submit(text string) (model, tea.Cmd) {
 	text = strings.TrimRight(text, "\n")
 	trimmed := strings.TrimSpace(text)
+	m.scrollback.offset = 0
 	if trimmed == "" {
 		if m.state.Turn == nil && !m.hookPending && len(m.queue) > 0 {
 			return m.sendNextQueued()

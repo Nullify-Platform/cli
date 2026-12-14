@@ -194,7 +194,8 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 	if msg.general.ChatID == m.chatID {
 		m.state = transcript.State{ActionNames: map[string]string{}}
 		m.userCommand = ""
-		return m, tea.Sequence(tea.ClearScreen, m.println(m.welcome()),
+		m.scrollback = transcriptBuffer{}
+		return m, tea.Sequence(tea.ClearScreen,
 			m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: keptContextNotice}, m.width)))
 	}
 	return m.reopen(msg.general.ChatID, false, true)
@@ -311,7 +312,8 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 
-	if msg.clear || msg.session.ChatID() != m.chatID {
+	if msg.clear || msg.session.ChatID() != m.chatID || msg.history != nil {
+		m.scrollback = transcriptBuffer{}
 		m.userCommand = ""
 		m = m.restoreQueue()
 	}
@@ -325,16 +327,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.serverQueue, m.serverPanel = nil, nil
 
 	var cmds []tea.Cmd
-	if msg.clear {
-		cmds = append(cmds, tea.ClearScreen, m.println(m.welcome()))
-	}
-	for _, h := range msg.history {
-		item := transcript.Item(transcript.UserItem{Text: h.Body})
-		if h.IsNullify {
-			item = transcript.AnswerItem{Markdown: h.Body}
-		}
-		cmds = append(cmds, m.println(m.render.Render(item, m.width)))
-	}
+	m.loadHistory(msg.history)
 	if msg.err != nil {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width)))
 	}
@@ -606,6 +599,7 @@ var shortcutRows = [][2]string{
 	{"esc esc", "clear the input, or rewind files"},
 	{`\ enter`, "new line (or shift+enter, ctrl+j)"},
 	{"↑ ↓", "earlier prompts in this project"},
+	{"PgUp PgDn", "scroll chat · End for latest"},
 	{"ctrl+r", "search earlier prompts"},
 	{"ctrl+g", "open in your editor"},
 	{"ctrl+b", "background a ! command"},
@@ -616,28 +610,24 @@ var shortcutRows = [][2]string{
 	{"ctrl+c ctrl+c", "exit"},
 }
 
-// welcome returns the header printed at the start of a chat.
 func (m model) welcome() string {
-	width := min(max(m.width, 40), 100)
-	inner := width - 4
-
-	title := m.theme.Accent.Render("▚ Nullify") + m.theme.Muted.Render(" "+m.opts.Version)
-	var body []string
-	body = append(body, title)
-	body = append(body, m.theme.Muted.Render(m.opts.Org+" · "+m.opts.Host))
-	body = append(body, m.theme.Muted.Render(homeRelative(m.opts.Cwd)))
-	body = append(body, "")
-
-	if m.localOn {
-		body = append(body, wrapText("Work on this repository: read, search and edit files and run commands on your computer. Nullify asks before it changes anything.", inner)...)
-	} else {
-		body = append(body, wrapText("Local tools are off: "+m.offText()+". Chat works as usual.", inner)...)
+	version := chat.SafeLine(m.opts.Version)
+	if len(version) >= 40 && strings.Trim(version[:40], "0123456789abcdef") == "" {
+		version = version[:8] + version[40:]
 	}
-	body = append(body, wrapText("Ask about everything Nullify knows: findings, triage, pentests, campaigns, fixes and your security posture.", inner)...)
-	body = append(body, "")
-	body = append(body, m.theme.Muted.Render("/help for help · ? for shortcuts · @ to point at a file"))
-
-	return box(body, width, m.theme)
+	width := max(1, min(m.width-4, 76))
+	title := m.theme.Accent.Render("▚ Nullify") + "  " + m.theme.Muted.Render(version)
+	context := chat.SafeLine(m.opts.Org + " · " + m.opts.Host)
+	folder := chat.SafeLine(homeRelative(m.opts.Cwd))
+	lines := []string{title, context, folder, ""}
+	if m.localOn {
+		lines = append(lines, wrapText("Ask about this project or describe a change.", width)...)
+		lines = append(lines, "", m.theme.Accent.Render("@file")+"     Include a project file", m.theme.Accent.Render("/diff")+"     Review changes", m.theme.Accent.Render("/help")+"     Browse commands and shortcuts")
+	} else {
+		lines = append(lines, wrapText("Local tools are off: "+m.offText()+".", width)...)
+		lines = append(lines, "", "Ask about findings or type /help for commands.")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m model) elapsed() time.Duration {

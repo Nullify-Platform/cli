@@ -28,6 +28,10 @@ func (m model) View() tea.View {
 	}
 
 	v := tea.NewView(m.screen())
+	v.AltScreen = true
+	if len(m.scrollback.lines) > 0 && m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	v.WindowTitle = "Nullify"
 	if m.state.Title != "" {
 		v.WindowTitle = "Nullify · " + m.state.Title
@@ -35,39 +39,27 @@ func (m model) View() tea.View {
 	return v
 }
 
-// screen returns the text of the live part of the screen. While an approval panel is open, the reply text is left
-// out, so that it does not push the panel off the screen.
-func (m model) screen() string {
+func (m model) controls() string {
 	var sections []string
 	switch {
-	case m.trust != nil:
-		lines, width := m.choiceBody(m.trust, true)
-		sections = append(sections, box(lines, width, m.theme))
+	case m.approvalOpen():
+		sections = append(sections, m.approvalView())
+	case m.info != nil:
+		sections = append(sections, m.infoView())
+	case m.overlay == overlayHelp:
+		sections = append(sections, m.helpView())
+	case m.overlay == overlayPicker:
+		sections = append(sections, m.pickerView())
+	case m.search != nil:
+		sections = append(sections, m.searchView())
 	default:
-		if live := m.liveView(!m.approvalOpen()); live != "" {
-			sections = append(sections, live)
-		}
-		switch {
-		case m.approvalOpen():
-			sections = append(sections, m.approvalView())
-		case m.info != nil:
-			sections = append(sections, m.infoView())
-		case m.overlay == overlayHelp:
-			sections = append(sections, m.helpView())
-		case m.overlay == overlayPicker:
-			sections = append(sections, m.pickerView())
-		case m.search != nil:
-			sections = append(sections, m.searchView())
-		default:
-			sections = append(sections, m.inputView())
-			for _, extra := range []string{m.queueView(), m.belowInputView(), m.checklistView(), m.statusView()} {
-				if extra != "" {
-					sections = append(sections, extra)
-				}
+		sections = append(sections, m.inputView())
+		for _, extra := range []string{m.queueView(), m.belowInputView(), m.checklistView(), m.statusView()} {
+			if extra != "" {
+				sections = append(sections, extra)
 			}
 		}
 	}
-	sections = append(sections, m.footerView())
 	return strings.Join(sections, "\n")
 }
 
@@ -359,12 +351,12 @@ func (m model) shortcutsView() string {
 }
 
 func (m model) footerView() string {
-	left := m.theme.Muted.Render("? for shortcuts")
+	left := "? shortcuts · /help commands · /exit quit"
 	switch {
 	case m.trust != nil:
-		left = m.theme.Muted.Render("esc to exit")
+		left = "↑ ↓ select · Enter confirm · esc exit"
 	case !m.localOn:
-		left = m.theme.Muted.Render("chat only · local tools off")
+		left = "Chat only · local tools off · /help commands"
 	case m.mode() == permissions.ModeAcceptEdits:
 		left = m.theme.Accent.Render("⏵⏵ accept edits on") + m.theme.Muted.Render(" (shift+tab to cycle) · commands ask again after auto-approved edits")
 	case m.mode() == permissions.ModePlan:
@@ -377,7 +369,13 @@ func (m model) footerView() string {
 		left += m.theme.Muted.Render(fmt.Sprintf(" · %d more %s waiting for approval", n, plural(n, "action")))
 	}
 
-	right := m.theme.Success.Render("● ") + m.theme.Muted.Render("connected")
+	if m.scrollback.offset > 0 {
+		left = m.theme.Accent.Render(m.scrollHint())
+	}
+	if m.opts.Connect != nil {
+		return ansi.Truncate("  "+m.theme.Accent.Render("◌ Connecting…")+"   esc to cancel", m.width, "…")
+	}
+	right := m.theme.Success.Render("● ") + "connected"
 	switch m.conn {
 	case connReconnecting:
 		right = m.theme.Muted.Render(fmt.Sprintf("◌ reconnecting (%d/%d)", m.connAttempt, m.connMax))
@@ -387,6 +385,9 @@ func (m model) footerView() string {
 
 	gap := m.width - ansi.StringWidth(left) - ansi.StringWidth(right) - 2
 	if gap < 1 {
+		if room := m.width - ansi.StringWidth(right) - 3; room > 8 {
+			return "  " + ansi.Truncate(left, room, "…") + " " + right
+		}
 		return ansi.Truncate("  "+left, m.width, "…")
 	}
 	return "  " + left + strings.Repeat(" ", gap) + right

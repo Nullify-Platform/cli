@@ -66,6 +66,15 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setHint("Showing full details for new items.")
 		}
 		return m, nil
+	case "pgup":
+		return m.scroll(max(m.height-7, 1)), nil
+	case "pgdown":
+		return m.scroll(-max(m.height-7, 1)), nil
+	case "end":
+		if m.scrollback.offset > 0 {
+			m.scrollback.offset = 0
+			return m, nil
+		}
 	case "ctrl+l":
 		return m, tea.ClearScreen
 	case "ctrl+r":

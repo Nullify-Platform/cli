@@ -1,5 +1,21 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ──────────────────────────────────────────────────────────────────────────────────────────
-❯ [37m[m[7;37mT[mry "which campaigns are behind schedule?"                                            
+❯ [37m[m[7;37mT[mry "what tests cover this project?"
 ──────────────────────────────────────────────────────────────────────────────────────────
   /              commands                          ctrl+r         search earlier prompts
   @              point at a file                   ctrl+g         open in your editor
@@ -9,5 +25,6 @@
   esc esc        clear the input, or rewind files  ctrl+_         undo typing
   \ enter        new line (or shift+enter, ctrl+j) ctrl+l         redraw the screen
   ↑ ↓            earlier prompts in this project   ctrl+c ctrl+c  exit
+  PgUp PgDn      scroll chat · End for latest
   acme · ask before edits and commands
-  ? for shortcuts                                                              ● connected
+  ? shortcuts · /help commands · /exit quit                                    ● connected
