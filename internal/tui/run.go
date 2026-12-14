@@ -1,5 +1,4 @@
-// Package tui is the interactive Nullify chat in the terminal: an inline screen with the transcript in the
-// terminal's own scrollback, an input box, approval panels and slash commands.
+// Package tui implements the full-screen terminal chat.
 package tui
 
 import (
@@ -42,6 +41,7 @@ type ChatAPI interface {
 	SubmitResult(ctx context.Context, chatID, callID string, result chat.LocalToolResult) error
 	ListSessions(ctx context.Context, limit int, nextToken string) ([]chat.SessionSummary, string, error)
 	History(ctx context.Context, chatID string, pageSize int) ([]chat.HistoryMessage, error)
+	HistoryPage(ctx context.Context, chatID string, page, pageSize int) ([]chat.HistoryMessage, bool, error)
 	PendingActions(ctx context.Context, chatID string) ([]chat.ChatAction, error)
 }
 
@@ -78,6 +78,9 @@ type LocalTools struct {
 
 // Options configures Run.
 type Options struct {
+	// Connect opens the chat while the terminal displays the folder trust question.
+	Connect func(context.Context) (Options, error)
+	History []chat.HistoryMessage
 	Session ChatSession
 	// Reopen opens a session on another chat, for /clear and /resume.
 	Reopen func(ctx context.Context, chatID string) (ChatSession, error)
@@ -87,6 +90,8 @@ type Options struct {
 	NewChats bool
 	// ReviewMode is set when the server accepts review turns, see chat.ModeReview.
 	ReviewMode bool
+	Models     []chat.ModelOption
+	ModelID    string
 	// Reviewer prepares /review. Nil turns /review off.
 	Reviewer Reviewer
 	// LocalRepository is sent with every message. It is nil when the server does not run local tools or the folder
@@ -148,6 +153,9 @@ type Options struct {
 
 // Run runs the chat until the user exits. It closes the session.
 func Run(ctx context.Context, opts Options) error {
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	shared := &backgroundWork{}
 	m := newModel(ctx, opts, shared)
 
@@ -167,10 +175,14 @@ func Run(ctx context.Context, opts Options) error {
 	final, err := program.Run()
 	if fm, ok := final.(model); ok {
 		fm.shutdown()
+		if fm.openErr != nil {
+			return fm.openErr
+		}
 	}
+	cancel()
 	shared.wait(5 * time.Second)
 
-	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
+	if errors.Is(err, tea.ErrProgramKilled) && parent.Err() != nil {
 		return nil
 	}
 	if err != nil {

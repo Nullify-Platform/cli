@@ -12,6 +12,7 @@ import (
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/commands"
+	"github.com/nullify-platform/cli/internal/deployment"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/spf13/cobra"
@@ -42,14 +43,27 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:               "nullify",
-	Short:             "Nullify CLI - autonomous AI workforce for product security",
-	Long:              "Nullify CLI provides access to the Nullify API for security scanning, findings management, and automation.",
+	Use:   "nullify",
+	Short: "Nullify CLI - autonomous AI workforce for product security",
+	Long: "Nullify CLI provides access to the Nullify API for security scanning, findings management, and automation.\n\n" +
+		"Run nullify in a terminal to sign in for the first time or open chat.\n" +
+		"Use 'nullify auth login' for browser sign-in or 'nullify init' to also set up AI tools.",
 	Version:           logger.Version,
 	PersistentPreRunE: prepareCommand,
 }
 
 func prepareCommand(cmd *cobra.Command, _ []string) error {
+	if flag := cmd.Flags().Lookup("output"); flag != nil && flag.Changed && flag == cmd.Root().PersistentFlags().Lookup("output") {
+		switch outputFmt {
+		case "table", "json", "yaml":
+		case "sarif":
+			if cmd.Parent() == scanCmd {
+				return usageError("scan commands support json, table or yaml")
+			}
+		default:
+			return usageError("unknown output format %q: choose json, table, yaml or sarif", outputFmt)
+		}
+	}
 	if noColor || os.Getenv("NO_COLOR") != "" {
 		_ = os.Setenv("NO_COLOR", "1")
 	}
@@ -149,12 +163,12 @@ func resetCommandOutput(
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Your Nullify instance (e.g., acme.nullify.ai), nullify.ai to sign in through the Nullify router, or the https address of your self-hosted install's API (e.g., https://api.nullify.example.com)")
+	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Nullify Cloud (nullify.ai), dedicated instance (acme.nullify.ai) or self-hosted API (https://nullify.example.com/api)")
 	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE)")
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
-	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "json", "Output format (json, table, yaml, sarif)")
+	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "json", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
 	rootCmd.PersistentFlags().StringVar(&nullifyToken, "nullify-token", "", "Nullify API token")
 	rootCmd.PersistentFlags().StringVar(&githubToken, "github-token", "", "GitHub actions job token to exchange for a Nullify API token")
 	rootCmd.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Suppress informational output")
@@ -187,6 +201,7 @@ func init() {
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
 	commands.RegisterScanFileCommand(secretsCmd)
+	rootCmd.AddCommand(deployment.NewCommand(resolveHostE))
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
 }
 
@@ -227,6 +242,9 @@ func resolveHostE(ctx context.Context) (string, error) {
 	}
 
 	cfg, err := auth.LoadConfig()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read ~/.nullify/config.json: %w", err)
+	}
 	if err == nil && cfg.Host != "" {
 		sanitized, err := lib.SanitizeNullifyHost(cfg.Host)
 		if err != nil {
@@ -235,7 +253,7 @@ func resolveHostE(ctx context.Context) (string, error) {
 		return sanitized, nil
 	}
 
-	return "", authError("%w. Run 'nullify init' to set up, or 'nullify auth login' to sign in.", errNoHost)
+	return "", authError("%w. Run 'nullify auth login' for app.nullify.ai or 'nullify init' to choose a different address.", errNoHost)
 }
 
 // hostFormats names the host forms --host, NULLIFY_HOST and the config accept.

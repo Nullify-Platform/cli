@@ -2,10 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- Compatibility checks reject body fields in closed empty object schemas, use the same executable across phases when its path contains symlinks, and support a relative temporary directory.
+
+### Added
+
+- `make compat` with `--spec` checks destructive MCP tools against a local capture server with synthetic credentials, including each supported finding type. The report names missing fixtures and request shapes absent from the bundle.
+
 ### Changed
 
 - The MCP `get_sbom` tool requests only the newest revision and returns its metadata and a short-lived download URL instead of inline SBOM documents, so large SBOM histories do not exceed the response size limit. Use `list_dependencies` for dependency questions.
-
+- Package firewall commands report when an operation is unavailable on the server instead of a generic missing-route error. Missing records and access denials keep their own errors. API proxy prefixes that contain `pkgfirewall` do not classify unrelated operations as package firewall commands.
 - The CLI updates itself in the background. At most every 6 hours a command run in a terminal checks GitHub for a newer release and installs it when its `checksums.txt` carries a Sigstore signature of the release workflow on `main`, the archive matches its checksum and the new binary runs. The next command in a terminal says what changed, or why the update failed, once. `nullify update` now installs the latest release with the same checks; `nullify update --check` keeps the old report. Set `NULLIFY_DISABLE_AUTOUPDATE=1` to turn automatic updates off. They are also off without a terminal, in CI, for `go install` and development builds, and for installs a package or version manager owns. The updater verifies the exact release tag and checksum manifest using `checksums.txt.release.sigstore.json`.
 - **Breaking for scripts that allocate a pseudo-terminal.** Output defaults to a table on a terminal and JSON when piped. Pass `-o json` to request JSON in either environment. `nullify findings`, `findings get`, `repos`, `threat list` and `status` print readable tables with names, and any response with one list prints one row per item instead of `[N items]`.
 - Table and error output is safe for the terminal. Control characters, escape sequences, bidi controls and invisible characters (zero-width characters, U+2028 and U+2029, the tag block) are removed from cells and error messages, tabs and newlines no longer break a table, and long cells are cut. An API error body is cut at 2 KiB and printed once.

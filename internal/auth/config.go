@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 type Config struct {
@@ -58,7 +60,7 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := statefile.Read(path, maxAuthBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -73,20 +75,5 @@ func LoadConfig() (*Config, error) {
 }
 
 func SaveConfig(cfg *Config) error {
-	err := ensureConfigDir()
-	if err != nil {
-		return err
-	}
-
-	path, err := configPath()
-	if err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return atomicWriteFile(path, data, 0600)
+	return saveAuthFiles(authFile{configPath, cfg})
 }

@@ -13,6 +13,7 @@ import (
 // Result is the output of a command: text to show, a proposal that needs approval, or both. Text is safe to write
 // to a terminal.
 type Result struct {
+	Posture  string
 	Text     string
 	Proposal *Proposal
 }
@@ -76,7 +77,10 @@ func (s *Service) Commands() []Command {
 		{Name: "posture", Usage: "/posture [--all]", Description: "Summarise open findings for this repository or the organisation", Run: s.Posture},
 		{Name: "threats", Usage: "/threats", Description: "List recent threat investigations", Run: s.Threats},
 		{Name: "pentest", Usage: "/pentest [application id]", Description: "Show recent pentests, or the readiness and estimate of an application", Run: s.Pentest},
-		{Name: "campaigns", Usage: "/campaigns", Description: "List remediation campaigns", Run: s.Campaigns},
+		{Name: "inbox", Aliases: []string{"actions", "action-items"}, Usage: "/inbox [id | --state waiting|active|snoozed --team ID --page N]", Description: "Review visible open action items by priority", Run: s.Inbox},
+		{Name: "activity", Usage: "/activity [--page N]", Description: "Show recent organisation events", Run: s.Activity},
+		{Name: "campaigns", Usage: "/campaigns [id | --page N]", Description: "List remediation campaigns", Run: s.Campaigns},
+		{Name: "search", Usage: "/search <query>", Description: "Search memories, assets, findings and vault documents", Run: s.search},
 		{Name: "memories", Usage: "/memories [query]", Description: "List or search your organisation's memories", Run: s.Memories},
 	}
 }

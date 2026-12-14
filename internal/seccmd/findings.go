@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,10 @@ func (s *Service) Findings(ctx context.Context, line string) (Result, error) {
 		return Result{}, err
 	}
 
-	opts := findings.SearchOptions{Severity: a.flags["severity"], Status: a.flags["status"], Limit: page * findingsPageSize}
+	if page > math.MaxInt32/findingsPageSize {
+		return Result{}, fmt.Errorf("%w: --page is too large", ErrUsage)
+	}
+	opts := findings.SearchOptions{Severity: a.flags["severity"], Status: a.flags["status"]}
 	if opts.Status == "" {
 		opts.Status = "open"
 	}
@@ -71,7 +75,12 @@ func (s *Service) Findings(ctx context.Context, line string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	result, err := findings.Search(ctx, c, opts)
+	var result findings.SearchResult
+	if filter == "" {
+		result, err = findings.SearchPage(ctx, c, opts, page, findingsPageSize)
+	} else {
+		result, err = findings.Search(ctx, c, opts)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -94,6 +103,7 @@ func (s *Service) Findings(ctx context.Context, line string) (Result, error) {
 	if filter != "" {
 		rows = inPath(rows, filter)
 		total = len(rows)
+		rows = rows[min(len(rows), (page-1)*findingsPageSize):]
 		if result.Truncated {
 			notes = append(notes, fmt.Sprintf("Only the first %d of %d findings were checked for this path.", result.Returned, result.Total))
 		}
@@ -147,7 +157,7 @@ func findingsPage(rows []finding, total, page int, scope, status string, notes [
 	}
 
 	first := (page - 1) * findingsPageSize
-	if first >= len(rows) {
+	if len(rows) == 0 {
 		fmt.Fprintf(&b, "No %s findings for %s", status, scope)
 		if page > 1 {
 			fmt.Fprintf(&b, " on page %d", page)
@@ -156,7 +166,7 @@ func findingsPage(rows []finding, total, page int, scope, status string, notes [
 		return b.String()
 	}
 
-	shown := rows[first:min(len(rows), first+findingsPageSize)]
+	shown := rows[:min(len(rows), findingsPageSize)]
 	fmt.Fprintf(&b, "%d %s findings for %s (%d to %d):\n", total, status, scope, first+1, first+len(shown))
 	for _, f := range shown {
 		fmt.Fprintln(&b, f.line())

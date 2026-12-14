@@ -24,11 +24,16 @@ type APIError struct {
 	// Method is the HTTP method of the request. It is empty when the response has no request.
 	Method string
 	Path   string
+	route  string
 }
 
 // Error returns the status, the route and the message of the API. For a permission denial it first says which
 // permission the caller needs.
 func (e *APIError) Error() string {
+	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/pkgfirewall/") {
+		return fmt.Sprintf("package firewall operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
+	}
+
 	if e.IsPermissionDenied() {
 		return fmt.Sprintf("%s (API error %d on %s %s: %s)", e.permissionHint(), e.StatusCode, e.Method, e.Path, e.Message)
 	}
@@ -45,8 +50,19 @@ func (e *APIError) IsUnauthorized() bool {
 	return e.StatusCode == http.StatusUnauthorized
 }
 
+// HandleErrorForRoute reads an HTTP error response for a route relative to the API base URL.
+func HandleErrorForRoute(resp *http.Response, route string) error {
+	err := handleError(resp)
+	err.route = route
+	return err
+}
+
 // HandleError reads an HTTP error response and returns a structured *APIError.
 func HandleError(resp *http.Response) error {
+	return handleError(resp)
+}
+
+func handleError(resp *http.Response) *APIError {
 	method, path := "", ""
 	if resp.Request != nil {
 		method, path = resp.Request.Method, resp.Request.URL.Path

@@ -109,9 +109,9 @@ func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts
 		}
 	}
 
-	var feed *lineFeed
+	var feed *LoginInput
 	if opts.In != nil {
-		feed = newLineFeed(opts.In)
+		feed = NewLoginInput(opts.In)
 		picker.In = feed
 	}
 	tokenResp, err := browserLogin(ctx, authHost, opts.NoBrowser, feed)
@@ -159,7 +159,7 @@ func pickTenantOrg(ctx context.Context, host, token string, picker InstallationP
 
 // browserLogin runs the browser sign-in at authHost. With noBrowser set it only prints the sign-in address. feed,
 // when set, takes a pasted callback address when the browser cannot reach this computer.
-func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *lineFeed) (*cliTokenResponse, error) {
+func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *LoginInput) (*cliTokenResponse, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("failed to start local server: %w", err)
@@ -189,12 +189,13 @@ func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *li
 		return nil, err
 	}
 
+	fmt.Println(signInHelp(authHost))
 	pasteHelp := noBrowser
 	if noBrowser {
-		fmt.Printf("\nOpen this address in a browser on any computer to sign in:\n  %s\n\n", sessionResp.AuthURL)
+		fmt.Printf("\nOpen this private link in your browser to sign in:\n  %s\n\n", sessionResp.AuthURL)
 	} else {
 		fmt.Printf("\nOpening browser to authenticate...\n")
-		fmt.Printf("If the browser doesn't open, visit:\n  %s\n\n", sessionResp.AuthURL)
+		fmt.Printf("If the browser doesn't open, use this private link:\n  %s\n\n", sessionResp.AuthURL)
 		if err := openBrowser(sessionResp.AuthURL); err != nil {
 			logger.L(ctx).Debug("could not open browser automatically", logger.Err(err))
 			fmt.Printf("Could not open a browser on this computer (%s). Open the address above in a browser.\n", err)
@@ -206,12 +207,15 @@ func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *li
 	if feed != nil {
 		pasted = feed.lines
 	}
+	if pasted == nil && noBrowser {
+		fmt.Println("Without an interactive terminal, open the link on this computer so the browser can reach the CLI.")
+	}
 	if pasted != nil && pasteHelp {
-		fmt.Println("After you sign in, the browser goes to a 127.0.0.1 address. If that page does not load, for example because")
-		fmt.Println("the browser is on another computer, copy the full address from the browser's address bar and paste it here.")
+		fmt.Println("If the last page fails to load, paste its full 127.0.0.1 URL here and press Enter.")
+		fmt.Println("Keep that URL private. It completes your sign-in.")
 	}
 
-	fmt.Println("Waiting for authentication... (press Ctrl+C to cancel)")
+	fmt.Println("Return here after sign-in to choose an organization if prompted. Ctrl+C cancels sign-in.")
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -259,6 +263,13 @@ waitLoop:
 	return tokenResp, nil
 }
 
+func signInHelp(host string) string {
+	if router, ok := RouterFor(host); ok {
+		return fmt.Sprintf("Choose the same sign-in method you use at %s. Then return to this terminal.", router.AppURL)
+	}
+	return fmt.Sprintf("Sign in with your organization's identity provider for %s.", instance.BaseURL(host))
+}
+
 // verifyAuthURL is checkAuthURL, a var so tests can open a local callback.
 var verifyAuthURL = checkAuthURL
 
@@ -281,26 +292,20 @@ func checkAuthURL(raw, authHost string) error {
 // returned are the server's default org, kept only for older CLI versions
 // reading this file; this version never takes them as the user's choice.
 func saveTenantLogin(host string, tokenResp *cliTokenResponse) error {
-	err := SaveHostCredentials(host, HostCredentials{
-		AccessToken:     tokenResp.AccessToken,
-		RefreshToken:    tokenResp.RefreshToken,
-		ExpiresAt:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
-		QueryParameters: tokenResp.QueryParameters,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-
-	err = UpdateHostConfig(host, func(hc HostConfig) HostConfig {
+	err := saveLogin(host, func(creds Credentials, hosts Hosts) {
+		key := CredentialKey(host)
+		creds[key] = HostCredentials{
+			AccessToken:     tokenResp.AccessToken,
+			RefreshToken:    tokenResp.RefreshToken,
+			ExpiresAt:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
+			QueryParameters: tokenResp.QueryParameters,
+		}
+		hc := hosts[key]
 		hc.AuthHost = apiHost(host)
-		return hc
+		hosts[key] = hc
 	})
 	if err != nil {
-		return fmt.Errorf("failed to save host config: %w", err)
-	}
-
-	if err := SaveConfig(&Config{Host: host}); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
+		return fmt.Errorf("failed to save login: %w", err)
 	}
 
 	fmt.Println("\nAuthenticated successfully!")
@@ -345,38 +350,22 @@ func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenRes
 		tenants[o.DataHost()] = true
 	}
 
-	err = updateCredentials(func(creds Credentials) Credentials {
-		next := maps.Clone(creds)
+	err = saveLogin(router.Key, func(creds Credentials, hosts Hosts) {
 		for t := range tenants {
 			if t != router.Key {
-				delete(next, t)
+				delete(creds, t)
 			}
-		}
-		next[router.Key] = hostCreds
-		return next
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-
-	err = updateHosts(func(hosts Hosts) Hosts {
-		next := maps.Clone(hosts)
-		for t := range tenants {
-			hc := next[t]
+			hc := hosts[t]
 			hc.AuthHost = router.AuthHost
-			next[t] = hc
+			hosts[t] = hc
 		}
-		hc := next[org.DataHost()]
+		creds[router.Key] = hostCreds
+		hc := hosts[org.DataHost()]
 		hc.Org = pickOf(org)
-		next[org.DataHost()] = hc
-		return next
+		hosts[org.DataHost()] = hc
 	})
 	if err != nil {
-		return fmt.Errorf("failed to save host config: %w", err)
-	}
-
-	if err := SaveConfig(&Config{Host: router.Key}); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
+		return fmt.Errorf("failed to save login: %w", err)
 	}
 
 	fmt.Printf("Using %s on %s\n", org, org.DataHost())
@@ -421,28 +410,7 @@ func withSelection(hostCreds HostCredentials, org Org) HostCredentials {
 // default host: a router login's selection follows only when it is already
 // on that data host.
 func RememberOrg(org Org) error {
-	dataHost := org.DataHost()
-	err := UpdateHostConfig(dataHost, func(hc HostConfig) HostConfig {
-		hc.Org = pickOf(org)
-		return hc
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save the organization: %w", err)
-	}
-	authHost, err := AuthHostFor(dataHost)
-	if err != nil {
-		return err
-	}
-	router, onRouter := RouterFor(authHost)
-	if !onRouter {
-		return nil
-	}
-	return updateHostCredentials(router.Key, func(hostCreds HostCredentials) HostCredentials {
-		if hostCreds.DataHost != dataHost {
-			return hostCreds
-		}
-		return withSelection(hostCreds, org)
-	})
+	return saveOrg(org, false)
 }
 
 // SelectOrg makes org the default for its data host and, for a router login,
@@ -455,33 +423,44 @@ func SelectOrg(org Org) error {
 	if dataHost == "" {
 		return fmt.Errorf("%s is not served by a Nullify host yet", org.Name)
 	}
-	authHost, err := AuthHostFor(dataHost)
-	if err != nil {
-		return err
-	}
+	return saveOrg(org, true)
+}
 
-	err = UpdateHostConfig(dataHost, func(hc HostConfig) HostConfig {
+func saveOrg(org Org, switchHost bool) error {
+	return withStoreLock(func() error {
+		hosts, err := LoadHosts()
+		if err != nil {
+			return err
+		}
+		dataHost := org.DataHost()
+		key := CredentialKey(dataHost)
+		hc := hosts[key]
 		hc.Org = pickOf(org)
-		return hc
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save the organization: %w", err)
-	}
+		hosts[key] = hc
 
-	router, onRouter := RouterFor(authHost)
-	if !onRouter {
-		return nil
-	}
-	err = updateHostCredentials(router.Key, func(hostCreds HostCredentials) HostCredentials {
-		return withSelection(hostCreds, org)
+		authHost := hc.AuthHost
+		if authHost == "" {
+			authHost = dataHost
+		}
+		router, onRouter := RouterFor(authHost)
+		if !onRouter {
+			return saveHosts(hosts)
+		}
+
+		creds, err := credentialsForUpdate()
+		if err != nil {
+			return err
+		}
+		if !switchHost && creds[router.Key].DataHost != dataHost {
+			return saveHosts(hosts)
+		}
+		creds[router.Key] = withSelection(creds[router.Key], org)
+		files := []authFile{{hostsPath, hosts}, {credentialsPath, creds}}
+		if switchHost {
+			files = append(files, authFile{configPath, &Config{Host: router.Key}})
+		}
+		return saveAuthFiles(files...)
 	})
-	if err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-	if err := SaveConfig(&Config{Host: router.Key}); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
-	}
-	return nil
 }
 
 // SwitchInstallation selects the named org among the router login's and makes the router the default host.
@@ -769,7 +748,7 @@ func DiscoverAuthHost(ctx context.Context, host string) (string, error) {
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&config); err != nil {
 		if instance.IsSelfHosted(host) {
-			return "", fmt.Errorf("%s did not answer as a Nullify API; give the address of your install's API, for example https://api.nullify.example.com: %w", instance.BaseURL(host), err)
+			return "", fmt.Errorf("%s did not answer as a Nullify API. For the default Kubernetes ingress, include /api (https://nullify.example.com/api). For a dedicated API host, use its root (https://api.nullify.example.com): %w", instance.BaseURL(host), err)
 		}
 		return "", fmt.Errorf("decode auth config: %w", err)
 	}

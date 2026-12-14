@@ -1,4 +1,8 @@
-nullify			ca-bundle,continue,debug,github-token,host,ide,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
+nullify			ca-bundle,continue,debug,github-token,host,ide,model,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
+nullify actions				active
+nullify actions get	<id>			active
+nullify actions list			limit,page,state,team	active
+nullify activity			limit,page	active
 nullify api				active
 nullify api admin				active
 nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active
@@ -1054,8 +1058,8 @@ nullify bughunt patch-allowlist	<findingId>	PATCH /dast/bughunt/findings/{findin
 nullify bughunt update-config		PUT /dast/bughunt/config	data,data-file,github-installation-id	active
 nullify campaigns				active
 nullify campaigns get	<campaign-id>			active
-nullify campaigns list				active
-nullify chat	[prompt]		continue,ide,permission-mode,print,resume	active
+nullify campaigns list			all,limit,page	active
+nullify chat	[prompt]		continue,ide,model,permission-mode,print,resume	active
 nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
@@ -1063,7 +1067,7 @@ nullify completion	[bash|zsh|fish|powershell]			active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
 nullify doctor			managed,report	active
-nullify findings			debug,from,limit,repo,severity,status,to,type	active
+nullify findings			all,debug,from,limit,repo,severity,status,to,type	active
 nullify findings allowlist	<finding-id>		allowlist-type,reason,type	active
 nullify findings archive	<finding-id>		type	active
 nullify findings create-ticket	<finding-id>		type	active
@@ -1073,13 +1077,13 @@ nullify findings fix-diff	<finding-id>		type	active
 nullify findings fix-status	<finding-id>		type	active
 nullify findings get	<finding-id>		type	active
 nullify findings get-feedback	<finding-id>			active
-nullify findings list			debug,from,limit,repo,severity,status,to,type	active
+nullify findings list			all,debug,from,limit,repo,severity,status,to,type	active
 nullify findings mark-false-positive	<finding-id>		reason,type	active
 nullify findings triage	<finding-id>		type	active
 nullify findings unallowlist	<finding-id>		reason,type	active
 nullify findings unarchive	<finding-id>		type	active
 nullify findings unmark-false-positive	<finding-id>		type	active
-nullify fix	<finding-id>		create-pr,no-wait,timeout,type	active
+nullify fix	<finding-id>		create-pr,no-wait,timeout,type,wait-for-pr	active
 nullify hooks				active
 nullify hooks approve				active
 nullify hooks install			pre-commit,pre-push,yes	active
@@ -1089,6 +1093,14 @@ nullify init				active
 nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
 nullify integrations				active
 nullify integrations list				active
+nullify k8s			kube-context,namespace,release	active
+nullify k8s doctor			in-cluster	active
+nullify k8s health				active
+nullify k8s info				active
+nullify k8s status				active
+nullify k8s support-bundle				active
+nullify k8s test				active
+nullify k8s update			apply,backup-dir,backup-recipient,backup-skip-databases,chart,values	active
 nullify mcp				active
 nullify mcp serve			repo,tools	active
 nullify memories				active
@@ -1192,6 +1204,7 @@ nullify scan				active
 nullify scan runs			limit,repository-id,type	active
 nullify scan start				active
 nullify scan status	<scanId>			active
+nullify search	<query>			active
 nullify secrets				active
 nullify secrets scan-file	[path]		hook,path,repository,stdin	active
 nullify secrets scan-staged				active

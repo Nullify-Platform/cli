@@ -92,3 +92,10 @@ func TestScanStatusChecksTheScanID(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudScanRejectsScannerName(t *testing.T) {
+	err := scanStartCmd.Args(scanStartCmd, []string{"sast"})
+	require.Equal(t, ExitUsageError, ExitCodeForError(err))
+	require.Contains(t, err.Error(), "cloud scan")
+	require.NoError(t, scanStartCmd.Args(scanStartCmd, nil))
+}

@@ -2,12 +2,12 @@ package auth
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 
 	"github.com/nullify-platform/cli/internal/instance"
+	"github.com/nullify-platform/cli/internal/statefile"
 )
 
 type HostCredentials struct {
@@ -38,7 +38,7 @@ func LoadCredentials() (Credentials, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := statefile.Read(path, maxAuthBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +47,10 @@ func LoadCredentials() (Credentials, error) {
 	err = json.Unmarshal(data, &creds)
 	if err != nil {
 		return nil, err
+	}
+
+	if creds == nil {
+		return Credentials{}, nil
 	}
 
 	for k, v := range creds {
@@ -62,47 +66,7 @@ func LoadCredentials() (Credentials, error) {
 }
 
 func SaveCredentials(creds Credentials) error {
-	err := ensureConfigDir()
-	if err != nil {
-		return err
-	}
-
-	path, err := credentialsPath()
-	if err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(creds, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return atomicWriteFile(path, data, 0600)
-}
-
-// atomicWriteFile writes data to a temp file then renames it into place,
-// preventing corruption on concurrent writes or crashes.
-func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".credentials-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Chmod(tmpPath, perm); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return saveAuthFiles(authFile{credentialsPath, creds})
 }
 
 // CredentialKey normalizes a host to its bare form (without "api." prefix)
@@ -130,12 +94,9 @@ func updateHostCredentials(host string, update func(HostCredentials) HostCredent
 // lock and saves them.
 func updateCredentials(update func(Credentials) Credentials) error {
 	return withStoreLock(func() error {
-		creds, err := LoadCredentials()
+		creds, err := credentialsForUpdate()
 		if err != nil {
-			if !os.IsNotExist(err) {
-				return fmt.Errorf("cannot update credentials: %w", err)
-			}
-			creds = make(Credentials)
+			return err
 		}
 		return SaveCredentials(update(creds))
 	})

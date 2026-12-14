@@ -10,7 +10,11 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/statefile"
 )
+
+const maxTrustBytes = 16 << 20
 
 // trustStore is the format of ~/.nullify/trust.json.
 type trustStore struct {
@@ -118,13 +122,13 @@ func trust(home, dir string) error {
 		if err != nil {
 			return err
 		}
-		return writeFileAtomic(trustPath(home), append(data, '\n'))
+		return statefile.Replace(trustPath(home), append(data, '\n'), maxTrustBytes)
 	})
 }
 
 func readTrustStore(home string) (trustStore, error) {
 	file := trustPath(home)
-	data, err := os.ReadFile(file)
+	data, err := statefile.Read(file, maxTrustBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return trustStore{}, nil
 	}

@@ -1,0 +1,155 @@
+package tui
+
+import (
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type pointerState struct {
+	input, dragging bool
+	start, end      tea.Mouse
+	rows            []string
+	text            string
+}
+
+func (m *model) resizeInput() {
+	m.pointer = pointerState{}
+	m.input.MaxHeight = min(10, max(m.height-5, 1))
+	m.input.SetWidth(max(m.width-4, 1))
+}
+
+func (m model) canPoint() bool {
+	return m.opts.Connect == nil && m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil
+}
+
+func (m model) choiceWindow() (int, int) {
+	count := min(maxCompletions, max(1, m.height-m.input.Height()-5))
+	start := max(0, m.choice-count+1)
+	return start, min(start+count, len(m.completions))
+}
+
+func (m model) moveChoice(key string) model {
+	first, last := m.choiceWindow()
+	step := 1
+	if key == "pgup" || key == "pgdown" {
+		step = max(1, last-first)
+	}
+	if key == "up" || key == "pgup" {
+		step = -step
+	}
+	m.choice = max(0, min(m.choice+step, len(m.completions)-1))
+	return m
+}
+
+func (m model) mouse(msg tea.MouseMsg) model {
+	if !m.canPoint() || m.nativeSelection {
+		return m
+	}
+	event := msg.Mouse()
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+		m.pointer = pointerState{}
+		step := 3
+		switch wheel.Button {
+		case tea.MouseWheelDown:
+			step = -3
+		case tea.MouseWheelUp:
+		default:
+			return m
+		}
+		if len(m.completions) > 0 {
+			if step > 0 {
+				return m.moveChoice("up")
+			}
+			return m.moveChoice("down")
+		}
+		return m.scroll(step)
+	}
+	top := max(0, m.height-1-len(strings.Split(m.controls(), "\n")))
+	y := event.Y - top - 1
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		if event.Button != tea.MouseLeft {
+			return m
+		}
+		m.pointer = pointerState{}
+		m.input.ClearSelection()
+		if y >= 0 && y < m.input.Height() {
+			m.input.BeginSelection(event.X-2, y)
+			m.pointer.input = true
+		} else if event.Y >= 0 && event.Y < top {
+			m.pointer = pointerState{start: event, dragging: true, rows: strings.Split(m.screen(), "\n")[:top]}
+		} else if len(m.completions) > 0 {
+			first, last := m.choiceWindow()
+			index := first + y - m.input.Height() - 1
+			if q := m.queueView(); q != "" {
+				index -= 1 + strings.Count(q, "\n")
+			}
+			if index >= first && index < last {
+				m.choice = index
+				m.complete()
+			}
+		}
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		_, done := msg.(tea.MouseReleaseMsg)
+		switch {
+		case m.pointer.input:
+			m.input.ExtendSelection(event.X-2, y)
+			if done {
+				m.input.EndSelection()
+				m.pointer.input = false
+			}
+		case m.pointer.dragging:
+			m.pointer.dragging = !done
+			event.Y = max(0, min(event.Y, len(m.pointer.rows)-1))
+			event.X = max(0, min(event.X, m.width))
+			m.pointer.end = event
+			m.pointer.text = m.pointer.selection(nil)
+			if done && m.pointer.text != "" {
+				m.setHint("Ctrl+C to copy selection · Esc to clear")
+			}
+		}
+	}
+	return m
+}
+
+func (p pointerState) selection(view []string) string {
+	a, b := p.start, p.end
+	if a.Y > b.Y || a.Y == b.Y && a.X > b.X {
+		a, b = b, a
+	}
+	var lines []string
+	for i := a.Y; i <= b.Y; i++ {
+		row := ansi.Strip(p.rows[i])
+		left, right := 0, ansi.StringWidth(row)
+		if i == a.Y {
+			left = a.X
+		}
+		if i == b.Y {
+			right = min(right, b.X)
+		}
+		left = min(left, right)
+		part := ansi.Cut(row, left, right)
+		lines = append(lines, part)
+		if i < len(view) {
+			view[i] = ansi.Cut(row, 0, left) + "\x1b[7m" + part + "\x1b[27m" + ansi.Cut(row, right, ansi.StringWidth(row))
+		}
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+func (m model) copySelection() model {
+	text := m.pointer.text
+	if m.input.HasSelection() {
+		text = m.input.SelectedText()
+	}
+	if err := m.writeClipboard(text); err != nil {
+		m.setHint("Clipboard unavailable · F2 for native selection")
+		return m
+	}
+	m.input.ClearSelection()
+	m.pointer = pointerState{}
+	m.setHint("Selection copied")
+	return m
+}

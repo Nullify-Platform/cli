@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/client"
@@ -77,7 +78,7 @@ func (c *Client) do(ctx context.Context, method, url string, body io.Reader) ([]
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, apierror.HandleError(resp)
+		return nil, apierror.HandleErrorForRoute(resp, strings.TrimPrefix(url, c.BaseURL))
 	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))

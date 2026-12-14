@@ -30,6 +30,7 @@ type infoPanel struct {
 	lines []string
 	top   int
 
+	instant  bool
 	items    []string
 	selected int
 	// onPick runs when the user picks item i of a list.
@@ -133,7 +134,10 @@ func (m model) infoView() string {
 	switch p.kind {
 	case infoList:
 		body = append(body, "")
-		for i, item := range p.items {
+		count := max(1, m.height-len(body)-5)
+		first := max(0, p.selected-count+1)
+		for i := first; i < min(first+count, len(p.items)); i++ {
+			item := p.items[i]
 			line := "  " + item
 			if i == p.selected {
 				line = m.theme.Accent.Render("❯ " + item)
@@ -198,7 +202,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 		case "q":
 			m = m.closeInfo()
 		case "enter":
-			if quiet && p.onPick != nil {
+			if (p.instant || quiet) && p.onPick != nil {
 				return p.onPick(m, p.selected)
 			}
 		default:

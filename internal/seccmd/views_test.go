@@ -265,8 +265,8 @@ func TestListCampaigns(t *testing.T) {
 		{name: "campaigns that fit", body: campaigns(2),
 			want: "2 campaigns:\n" + row(0) + row(1) + "nullify campaigns get <id> shows one campaign."},
 		{name: "more campaigns than the list shows", body: campaigns(11),
-			want: "The first 10 campaigns:\n" + row(0) + row(1) + row(2) + row(3) + row(4) + row(5) + row(6) + row(7) + row(8) + row(9) +
-				"More campaigns are not listed. The Nullify dashboard lists them all.\nnullify campaigns get <id> shows one campaign."},
+			want: "10 campaigns:\n" + row(0) + row(1) + row(2) + row(3) + row(4) + row(5) + row(6) + row(7) + row(8) + row(9) +
+				"More campaigns: /campaigns --page 2 --limit 10 or nullify campaigns list --all.\nnullify campaigns get <id> shows one campaign."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

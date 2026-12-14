@@ -19,6 +19,7 @@ import (
 	"github.com/nullify-platform/cli/internal/history"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
@@ -45,7 +46,7 @@ var placeholders = []string{
 	"fix the SQL injection in api/users.go",
 	"how did the last pentest go?",
 	"explain this repo's attack surface",
-	"which campaigns are behind schedule?",
+	"what tests cover this project?",
 	"triage the newest secret finding",
 }
 
@@ -59,13 +60,18 @@ const (
 )
 
 type model struct {
-	ideWatch int // the number of the current editor selection watch
-	opts     Options
-	log      *logger.Logger
-	rt       *backgroundWork
-	render   *transcript.Renderer
-	theme    transcript.Theme
-	now      func() time.Time
+	ctx         context.Context
+	openErr     error
+	trustChoice int
+	generation  int
+	scrollback  transcriptBuffer
+	ideWatch    int // the number of the current editor selection watch
+	opts        Options
+	log         *logger.Logger
+	rt          *backgroundWork
+	render      *transcript.Renderer
+	theme       transcript.Theme
+	now         func() time.Time
 
 	session ChatSession
 	chatID  string
@@ -90,11 +96,17 @@ type model struct {
 	serverQueue []chat.PendingActionFrame
 	serverPanel *choicePanel
 
-	overlay     overlay
-	helpTab     int
-	helpTop     int
-	picker      *sessionPicker
-	completions []string
+	overlay         overlay
+	helpTab         int
+	helpTop         int
+	picker          *sessionPicker
+	loadingSessions bool
+	historyRequest  int
+	startingChat    bool
+	completions     []string
+	choice          int
+	pointer         pointerState
+	nativeSelection bool
 
 	calls       []chat.LocalToolCallFrame
 	running     *runningCall
@@ -137,8 +149,10 @@ type model struct {
 	checklist     []checkItem
 	showChecklist bool
 
-	stats    sessionStats
-	exported []transcript.Item
+	stats         sessionStats
+	exported      []transcript.Item
+	exportBytes   int
+	exportTrimmed bool
 
 	info *infoPanel
 	// waitingInfo are result panels that wait until the open question or list closes.
@@ -190,6 +204,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	ta.Prompt = ""
 	ta.CharLimit = 0
 	ta.MaxHeight = 10
+	ta.MaxContentHeight = chat.MaxMessageBytes
 	ta.DynamicHeight = true
 	ta.MinHeight = 1
 	styles := textarea.DefaultStyles(true)
@@ -203,6 +218,7 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	ta.Focus()
 
 	m := model{
+		ctx:         ctx,
 		opts:        opts,
 		log:         logger.L(ctx),
 		rt:          rt,
@@ -222,9 +238,12 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	if opts.Session != nil {
 		m.chatID = opts.Session.ChatID()
 	}
-	if opts.Local.Runner != nil && opts.Local.TrustRoot != "" && opts.Local.OffReason == "" {
+	if (opts.Local.Runner != nil || opts.Connect != nil) && opts.Local.TrustRoot != "" && opts.Local.OffReason == "" {
 		m.trust = newTrustPanel(opts.Local.TrustRoot, opts.Repo.Root != "")
 		m.lastKey = opts.Now()
+	}
+	if opts.Connect != nil {
+		return m
 	}
 	m.memorySent = opts.Resumed
 	m.writeClipboard = clipboard.WriteAll
@@ -235,6 +254,16 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 
 // Init starts reading session events.
 func (m model) Init() tea.Cmd {
+	if m.opts.Connect != nil {
+		return m.rt.track(func() tea.Msg {
+			opts, err := m.opts.Connect(m.ctx)
+			msg := connectedMsg{opts: opts, err: err}
+			if opts.Session != nil {
+				msg.release = context.AfterFunc(m.ctx, opts.Session.Close)
+			}
+			return msg
+		})
+	}
 	return m.waitEvent()
 }
 
@@ -246,6 +275,7 @@ type (
 	}
 	sessionClosedMsg struct{ session ChatSession }
 	sendDoneMsg      struct {
+		body      string
 		requestID string
 		chatID    string
 		err       error
@@ -284,17 +314,25 @@ type (
 	tickMsg      struct{}
 	printLineMsg struct{ text string }
 	reopenedMsg  struct {
+		release func() bool
+		resumed bool
 		session ChatSession
 		history []chat.HistoryMessage
 		err     error
 		clear   bool
 	}
 	sessionsMsg struct {
-		sessions []chat.SessionSummary
-		here     map[string]bool
-		err      error
+		chatID    string
+		previous  *sessionPicker
+		tokens    []string
+		nextToken string
+		sessions  []chat.SessionSummary
+		here      map[string]bool
+		err       error
+		query     string
 	}
 	approvalsMsg struct {
+		chatID  string
 		actions []chat.ChatAction
 		err     error
 		// resumed is set when a resumed chat read the actions by itself.
@@ -327,8 +365,23 @@ func (m model) waitEvent() tea.Cmd {
 
 // Update handles one message.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.opts.Connect != nil {
+		return m.updateOpening(msg)
+	}
 	switch msg := msg.(type) {
+	case initConfirmedMsg:
+		return runInit(m, msg.args)
+	case tea.MouseMsg:
+		return m.mouse(msg), nil
+	case outputMsg:
+		if msg.chatID == m.chatID && msg.generation == m.generation {
+			m.scrollback.append(msg, m.render, m.width)
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
+		if m.width != msg.Width {
+			m.scrollback.resize(m.render, msg.Width)
+		}
 		m.width, m.height = msg.Width, msg.Height
 		if m.localPanel != nil {
 			m.localPanel.top = 0
@@ -336,7 +389,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.serverPanel != nil {
 			m.serverPanel.top = 0
 		}
-		m.input.SetWidth(max(msg.Width-4, 10))
+		m.resizeInput()
 		if !m.welcomed && m.trust == nil {
 			return m.start()
 		}
@@ -344,6 +397,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
+		m.pointer = pointerState{}
+		m.hint = ""
+		if m.overlay == overlayPicker || m.overlay == overlayHelp {
+			return m, nil
+		}
 		m.lastKey = m.now()
 		switch {
 		case m.trust != nil || m.localPanel != nil || m.serverPanel != nil || m.info != nil:
@@ -357,7 +415,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.edit.typing = false
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
-		return m, cmd
+		m.historyPos = len(m.history)
+		return m, tea.Batch(cmd, m.refreshCompletions())
 	case sessionEventMsg:
 		if msg.session != m.session {
 			return m, nil
@@ -367,6 +426,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionClosedMsg:
 		return m, nil
 	case sendDoneMsg:
+		if msg.chatID != m.chatID {
+			return m, nil
+		}
+		if turn := m.state.Turn; turn != nil && msg.requestID == turn.RequestID && msg.body != "" {
+			current := *turn
+			current.Body = msg.body
+			m.state.Turn = &current
+		}
 		var notice tea.Cmd
 		if msg.notice != "" {
 			notice = m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: msg.notice}, m.width))
@@ -424,6 +491,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.println(msg.text)
 	case reopenedMsg:
 		return m.reopened(msg)
+	case historyPageMsg:
+		return m.historyPageLoaded(msg)
 	case sessionsMsg:
 		return m.sessionsLoaded(msg)
 	case approvalsMsg:
@@ -480,7 +549,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // start prints the welcome header and sends the first prompt, once the screen size is known.
 func (m model) start() (tea.Model, tea.Cmd) {
 	m.welcomed = true
-	cmds := []tea.Cmd{m.println(m.welcome())}
+	m.loadHistory(m.opts.History)
+	m.opts.History = nil
+	var cmds []tea.Cmd
 	for _, info := range m.opts.Info {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.width)))
 	}
@@ -568,7 +639,8 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 	switch e := effect.(type) {
 	case transcript.Print:
 		m.keep(e.Item)
-		return m, m.println(m.render.Render(e.Item, m.width))
+		msg := outputMsg{chatID: m.chatID, generation: m.generation, item: e.Item, text: m.render.Render(e.Item, m.width)}
+		return m, func() tea.Msg { return msg }
 	case transcript.RunLocal:
 		m.calls = append(m.calls, e.Call)
 		return m.startNextCall()
@@ -628,7 +700,8 @@ func (m model) println(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	return tea.Println(wrapLines(text, m.width))
+	msg := outputMsg{chatID: m.chatID, generation: m.generation, text: text}
+	return func() tea.Msg { return msg }
 }
 
 // wrapLines wraps each line of text that is wider than width at word boundaries, so the terminal does not cut a word
@@ -658,10 +731,16 @@ func wrapLines(text string, width int) string {
 func (m model) submit(text string) (model, tea.Cmd) {
 	text = strings.TrimRight(text, "\n")
 	trimmed := strings.TrimSpace(text)
+	m.scrollback.offset = 0
 	if trimmed == "" {
 		if m.state.Turn == nil && !m.hookPending && len(m.queue) > 0 {
 			return m.sendNextQueued()
 		}
+		return m, nil
+	}
+	if m.reopening || m.startingChat {
+		m.input.SetValue(text)
+		m.setHint(reopeningHint)
 		return m, nil
 	}
 	save := m.addHistory(trimmed)
@@ -727,6 +806,7 @@ func (m model) memoryRoot() string {
 // startTurn sends message as a new turn and shows display in the transcript. When local tools are on, the turn
 // declares them and extra.
 func (m model) startTurn(display string, message chat.Message, readOnly bool, extra []chat.LocalToolDeclaration) (model, tea.Cmd) {
+	message.ModelID = m.opts.ModelID
 	declared := []string{}
 	var runner ToolRunner
 	for _, d := range m.opts.Local.Declarations {
@@ -763,7 +843,7 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 		message.Text += block
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
-		return sendDoneMsg{requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message), notice: notice}
+		return sendDoneMsg{body: message.Text, requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message), notice: notice}
 	}
 	return nm, tea.Batch(cmd, send, nm.startTicking())
 }
@@ -961,6 +1041,10 @@ func (m *model) setHint(text string) {
 
 // addHistory adds text to the prompt history, and returns the command that saves it for the project.
 func (m *model) addHistory(text string) tea.Cmd {
+	if len(text) > history.MaxPromptBytes || output.RedactSignedURLs(text) != text || len(scanfile.Find(text)) != 0 {
+		m.historyPos = len(m.history)
+		return nil
+	}
 	if n := len(m.history); n == 0 || m.history[n-1] != text {
 		m.history = append(m.history, text)
 	}

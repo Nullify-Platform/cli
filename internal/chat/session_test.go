@@ -590,3 +590,39 @@ func TestSubscribeError(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenHonorsDeadlineWhenPreSubscriptionEventsFillBuffer(t *testing.T) {
+	frames := make([]string, 300)
+	for i := range frames {
+		frames[i] = frame("chat.statusMessage", `{"requestId":"r","status":"In Progress","message":"reading"}`)
+	}
+	srv := newWSServer(t, wsAttempt{replies: map[string]wsReply{"subscribe": {frames: append(frames, ack)}}})
+	cfg := srv.config(testTokens)
+	cfg.AckTimeout = 200 * time.Millisecond
+	s, err := Open(t.Context(), cfg)
+	closeIfOpen(s)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "deliver frame before subscription")
+}
+
+func TestModelNegotiation(t *testing.T) {
+	server := newWSServer(t, wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}})
+	session, err := Open(t.Context(), server.config(testTokens))
+	require.NoError(t, err)
+	g := General{Models: []ModelOption{{ID: "small"}}}
+	id, err := g.SelectModel("small")
+	require.NoError(t, err)
+	require.NoError(t, session.SendMessage(t.Context(), Message{RequestID: "r1", Text: "hello", ModelID: id}))
+	session.Close()
+	actions := server.actions()
+	require.Len(t, actions, 2)
+	var action map[string]any
+	require.NoError(t, json.Unmarshal([]byte(actions[1]), &action))
+	require.Equal(t, "hello", action["message"])
+	require.Equal(t, "small", action["modelId"])
+	_, err = (General{}).SelectModel("small")
+	require.Error(t, err)
+	auto, err := (General{}).SelectModel("auto")
+	require.NoError(t, err)
+	require.Empty(t, auto)
+}

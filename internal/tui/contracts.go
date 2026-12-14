@@ -16,6 +16,7 @@ type ExternalCommand struct {
 
 // CommandResult is the output of an ExternalCommand: text to print, a proposal that needs approval, or both.
 type CommandResult struct {
+	Posture  string
 	Text     string
 	Proposal *Proposal
 }

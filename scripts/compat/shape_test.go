@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/nullify-platform/cli/internal/commands"
 )
 
@@ -234,5 +236,27 @@ func TestCheckCommandsChecksWritesAgainstTheCaptureServer(t *testing.T) {
 	}
 	if n := realHostHits.Load(); n != 0 {
 		t.Errorf("the configured host got %d requests, want 0", n)
+	}
+}
+
+func TestSpecCheckEmptyObjects(t *testing.T) {
+	tests := []struct {
+		name, schema string
+		want         []string
+	}{
+		{"closed inline", "{type: object, properties: {}, additionalProperties: false}", []string{`POST /things: body field "commentText" not in the spec`, `POST /things: body field "verdict" not in the spec`}},
+		{"closed reference", "{$ref: '#/components/schemas/Empty'}", []string{`POST /things: body field "commentText" not in the spec`, `POST /things: body field "verdict" not in the spec`}},
+		{"open inline", "{type: object, properties: {}, additionalProperties: true}", nil},
+		{"implicit open", "{type: object, properties: {}}", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "empty.yaml")
+			text := "paths:\n  /things:\n    post:\n      requestBody:\n        content:\n          application/json:\n            schema: " + tt.schema + "\ncomponents:\n  schemas:\n    Empty: {type: object, properties: {}, additionalProperties: false}\n"
+			require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+			spec, err := loadSpec(path)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, spec.check(capturedRequest{"POST", "/things", []byte(`{"commentText":"fixture","verdict":"helpful"}`)}))
+		})
 	}
 }

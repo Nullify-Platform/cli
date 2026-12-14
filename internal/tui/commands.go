@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nullify-platform/cli/internal/chat"
@@ -42,11 +44,14 @@ func builtinCommands(opts Options) []slashCommand {
 	commands := []slashCommand{
 		{name: "help", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
 		{name: "clear", aliases: []string{"new"}, description: newChatDescription, run: runClear},
-		{name: "resume", description: "Continue an earlier chat", run: runResume},
-		{name: "review", description: "Review the security of your changes since the base branch", run: runReview},
+		{name: "history", usage: "/history [page]", description: "Read saved messages, newest page first", run: runHistory},
+		{name: "resume", usage: "/resume [title or ID]", description: "Continue an earlier chat", run: runResume},
+		{name: "find", usage: "/find <text>", description: "Find text in the current transcript", run: runFind},
+		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", run: runReview},
 		{name: "security-review", description: "Review the security of your changes, the same as /review", run: runReview},
-		{name: "init", description: "Create NULLIFY.md, the project instructions for Nullify", run: runInit},
+		{name: "init", usage: "/init [force]", description: "Create NULLIFY.md, the project instructions for Nullify", run: confirmInit},
 		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", run: runMemory},
+		{name: "model", usage: "/model [auto|id]", description: "Choose the model for subsequent messages in this session", run: runModel},
 		{name: "status", description: "Show the connection, organisation, folder and settings", run: runStatus},
 		{name: "statusline", usage: "/statusline [cmd|off]", description: "Show or set the status line under the input", run: runStatusLine},
 		{name: "permissions", description: "List the rules that allow, ask about or deny local actions", run: runPermissions},
@@ -54,18 +59,18 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "add-dir", usage: "/add-dir <path>", description: "Let Nullify work in one more folder", run: runAddDir},
 		{name: "diff", description: "Show the uncommitted changes and the files Nullify changed", run: runDiff},
 		{name: "rewind", aliases: []string{"checkpoint"}, description: "Restore files to a checkpoint before Nullify changed them", run: runRewind},
-		{name: "tasks", aliases: []string{"bashes"}, description: "List the commands that run in the background", run: runTasks},
+		{name: "tasks", aliases: []string{"bashes"}, description: "List local background shell commands", run: runTasks},
 		{name: "btw", usage: "/btw <question>", description: "Ask a side question that does not join this chat", run: runBtw},
-		{name: "compact", description: "Make room in the chat context", run: runCompact},
+		{name: "compact", description: "Explain automatic context compaction", run: runCompact},
 		{name: "context", description: "Show what this chat sent to Nullify", run: runContext},
 	}
 	if opts.Usage != nil {
 		commands = append(commands,
-			slashCommand{name: "usage", description: "Show the usage and cost of this chat", run: runUsage},
-			slashCommand{name: "cost", description: "Show the usage and cost of this chat, the same as /usage", run: runUsage})
+			slashCommand{name: "usage", description: "Show organisation usage since this session started", run: runUsage},
+			slashCommand{name: "cost", description: "Show organisation usage since this session started, the same as /usage", run: runUsage})
 	}
 	return append(commands, []slashCommand{
-		{name: "export", usage: "/export [file]", description: "Save this chat as a Markdown file", run: runExport},
+		{name: "export", usage: "/export [file]", description: "Save the loaded messages as a Markdown file", run: runExport},
 		{name: "copy", description: "Copy the last reply to the clipboard", run: runCopy},
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
 		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", run: runIDE},
@@ -159,7 +164,25 @@ func runFeedback(m model, _ string) (model, tea.Cmd) {
 	return m, m.println("Report a problem or suggest a change: " + FeedbackURL)
 }
 
-func runClear(m model, _ string) (model, tea.Cmd) {
+func (m *model) resetTranscript() {
+	m.generation++
+	m.scrollback = transcriptBuffer{}
+	m.historyRequest++
+	m.resetExport()
+	m.userCommand = ""
+	m.pointer = pointerState{}
+	m.edit = editState{}
+	m.checklist = nil
+	m.stats = sessionStats{started: m.now()}
+	m.serverQueue, m.serverPanel = nil, nil
+	m.state = transcript.State{ActionNames: map[string]string{}}
+}
+
+func runClear(m model, args string) (model, tea.Cmd) {
+	if args != "" {
+		m.setHint("/clear takes no arguments.")
+		return m, nil
+	}
 	if m.state.Turn != nil || m.hookPending {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
@@ -168,6 +191,7 @@ func runClear(m model, _ string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
+	m.startingChat = true
 	api := m.opts.API
 	if m.opts.NewChats {
 		return m, func() tea.Msg {
@@ -188,13 +212,14 @@ func runClear(m model, _ string) (model, tea.Cmd) {
 // generalLoaded handles /clear on a server that cannot start a new chat. When the server gives the same chat, only
 // the screen clears and the notice says that Nullify keeps the context.
 func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
+	m.startingChat = false
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 	if msg.general.ChatID == m.chatID {
-		m.state = transcript.State{ActionNames: map[string]string{}}
-		m.userCommand = ""
-		return m, tea.Sequence(tea.ClearScreen, m.println(m.welcome()),
+		m.resetTranscript()
+		m = m.restoreQueue()
+		return m, tea.Sequence(tea.ClearScreen,
 			m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: keptContextNotice}, m.width)))
 	}
 	return m.reopen(msg.general.ChatID, false, true)
@@ -202,13 +227,14 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 
 // newChatStarted opens the chat that /clear started.
 func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
+	m.startingChat = false
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 	return m.reopen(msg.chatID, false, true)
 }
 
-func runResume(m model, _ string) (model, tea.Cmd) {
+func runResume(m model, query string) (model, tea.Cmd) {
 	if m.state.Turn != nil || m.hookPending {
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
@@ -217,46 +243,75 @@ func runResume(m model, _ string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
-	api, recent, folder, log := m.opts.API, m.opts.Recent, m.opts.Folder, m.log
-	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
-		defer cancel()
-		sessions, _, err := api.ListSessions(ctx, 20, "")
-		if err != nil {
-			return sessionsMsg{err: err}
-		}
-		here := map[string]bool{}
-		if recent != nil {
-			ids, err := recent.In(folder)
-			if err != nil {
-				log.Warn("recent chats not read", logger.Err(err))
-			}
-			for _, id := range ids {
-				here[id] = true
-			}
-		}
-		return sessionsMsg{sessions: sessions, here: here}
-	}
+	return m.loadSessions([]string{""}, query)
 }
 
-// sessionPicker lists earlier chats for /resume. Chats used in this folder come first.
+func (m model) loadSessions(tokens []string, query string) (model, tea.Cmd) {
+	if m.loadingSessions {
+		return m, nil
+	}
+	m.loadingSessions = true
+	api, recent, folder, log, chatID, previous := m.opts.API, m.opts.Recent, m.opts.Folder, m.log, m.chatID, m.picker
+	return m, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
+		defer cancel()
+		sessions, next, err := api.ListSessions(ctx, 20, tokens[len(tokens)-1])
+		msg := sessionsMsg{query: query, chatID: chatID, previous: previous, tokens: tokens, nextToken: next, sessions: sessions, err: err}
+		if previous != nil {
+			msg.here = previous.here
+		} else if recent != nil {
+			ids, readErr := recent.In(folder)
+			if readErr != nil {
+				log.Warn("recent chats not read", logger.Err(readErr))
+			}
+			msg.here = map[string]bool{}
+			for _, id := range ids {
+				msg.here[id] = true
+			}
+		}
+		return msg
+	})
+}
+
 type sessionPicker struct {
-	sessions []chat.SessionSummary
-	here     map[string]bool
-	selected int
+	query     string
+	sessions  []chat.SessionSummary
+	here      map[string]bool
+	selected  int
+	tokens    []string
+	nextToken string
+	notice    string
 }
 
 func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+	m.loadingSessions = false
+	if msg.chatID != "" && (msg.chatID != m.chatID || m.picker != msg.previous || m.reopening || m.startingChat || m.state.Turn != nil || m.hookPending || m.info != nil || m.approvalOpen() || m.search != nil) {
+		return m, nil
 	}
-	if len(msg.sessions) == 0 {
-		m.setHint("You have no earlier chats.")
+	if msg.err != nil || len(msg.sessions) == 0 {
+		notice := "No earlier chats."
+		if msg.err != nil {
+			notice = chat.Sentence(chat.SafeLine(msg.err.Error()))
+		}
+		if m.picker != nil {
+			m.picker.notice = notice
+		} else {
+			m.setHint(notice)
+		}
 		return m, nil
 	}
 	sessions := append([]chat.SessionSummary(nil), msg.sessions...)
+	if msg.query != "" {
+		matches := sessions[:0]
+		for _, s := range sessions {
+			if strings.Contains(strings.ToLower(s.Title+" "+s.ID), strings.ToLower(msg.query)) {
+				matches = append(matches, s)
+			}
+		}
+		sessions = matches
+	}
 	sort.SliceStable(sessions, func(i, j int) bool { return msg.here[sessions[i].ID] && !msg.here[sessions[j].ID] })
-	m.picker = &sessionPicker{sessions: sessions, here: msg.here}
+	m.picker = &sessionPicker{query: msg.query, sessions: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken}
 	m.overlay = overlayPicker
 	return m, nil
 }
@@ -292,11 +347,22 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "esc":
 		m.overlay, m.picker = overlayNone, nil
+	case "right", "pgdown":
+		if p.nextToken != "" {
+			return m.loadSessions(append(p.tokens, p.nextToken), p.query)
+		}
+	case "left", "pgup":
+		if len(p.tokens) > 1 {
+			return m.loadSessions(p.tokens[:len(p.tokens)-1], p.query)
+		}
 	case "up", "k":
 		p.selected = max(p.selected-1, 0)
 	case "down", "j":
-		p.selected = min(p.selected+1, len(p.sessions)-1)
+		p.selected = max(0, min(p.selected+1, len(p.sessions)-1))
 	case "enter":
+		if len(p.sessions) == 0 {
+			return m, nil
+		}
 		chatID := p.sessions[p.selected].ID
 		m.overlay, m.picker = overlayNone, nil
 		return m.reopen(chatID, true, false)
@@ -306,18 +372,24 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 
 func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.reopening = false
+	if msg.release != nil && !msg.release() {
+		return m, tea.Quit
+	}
 	if msg.session == nil {
-		m.conn = connDisconnected
+		if m.conn == connReconnecting {
+			m.conn = connDisconnected
+		}
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
 
-	if msg.clear || msg.session.ChatID() != m.chatID {
+	if msg.clear || msg.resumed || msg.session.ChatID() != m.chatID || msg.history != nil {
+		m.resetTranscript()
+		m.opts.Resumed = !msg.clear
+		m.memorySent = !msg.clear
 		m.userCommand = ""
 		m = m.restoreQueue()
 	}
-	if msg.clear {
-		m.memorySent = false
-	}
+
 	m.session = msg.session
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected
@@ -325,21 +397,15 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.serverQueue, m.serverPanel = nil, nil
 
 	var cmds []tea.Cmd
-	if msg.clear {
-		cmds = append(cmds, tea.ClearScreen, m.println(m.welcome()))
-	}
-	for _, h := range msg.history {
-		item := transcript.Item(transcript.UserItem{Text: h.Body})
-		if h.IsNullify {
-			item = transcript.AnswerItem{Markdown: h.Body}
-		}
-		cmds = append(cmds, m.println(m.render.Render(item, m.width)))
-	}
+	m.loadHistory(msg.history)
 	if msg.err != nil {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width)))
 	}
+	if msg.resumed && m.opts.API != nil {
+		cmds = append(cmds, m.loadApprovals(true))
+	}
 	cmds = append(cmds, m.waitEvent())
-	return m, tea.Sequence(cmds...)
+	return m, tea.Batch(cmds...)
 }
 
 // recordChat records that this folder used chatID, for --continue and /resume. A chat is recorded when a message is
@@ -357,8 +423,27 @@ func (m model) recordChat(chatID string) tea.Cmd {
 	})
 }
 
+func confirmInit(m model, args string) (model, tea.Cmd) {
+	if !m.localOn || args != "" && args != "force" {
+		return runInit(m, args)
+	}
+	path := chat.SafeLine(homeRelative(filepath.Join(m.memoryRoot(), "NULLIFY.md")))
+	action := "Create "
+	if args == "force" {
+		action = "Replace "
+	}
+	panel := newConfirm(action+path+"?", []string{"Write the project instructions template in this folder."}, "Yes, write the file", "No", func() tea.Msg { return initConfirmedMsg{args: args} })
+	return m.openInfo(panel), nil
+}
+
+type initConfirmedMsg struct{ args string }
+
 // runInit writes a starter NULLIFY.md at the repository root. "/init force" replaces a NULLIFY.md that exists.
 func runInit(m model, args string) (model, tea.Cmd) {
+	if !m.localOn {
+		m.setHint("Writing NULLIFY.md requires a trusted folder with local tools enabled.")
+		return m, nil
+	}
 	if args != "" && args != "force" {
 		m.setHint("Type /init, or /init force to replace NULLIFY.md.")
 		return m, nil
@@ -408,7 +493,7 @@ func runMemory(m model, _ string) (model, tea.Cmd) {
 	if len(editor) == 0 {
 		editor = strings.Fields(os.Getenv("EDITOR"))
 	}
-	if _, statErr := os.Stat(path); len(editor) == 0 || statErr != nil {
+	if _, statErr := os.Stat(path); !m.localOn || len(editor) == 0 || statErr != nil {
 		lines = append(lines, m.theme.Muted.Render("Edit "+chat.SafeLine(homeRelative(path))+" to change them."))
 		return m, m.println(strings.Join(lines, "\n"))
 	}
@@ -428,11 +513,14 @@ func (m model) loadApprovals(resumed bool) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
 		actions, err := api.PendingActions(ctx, chatID)
-		return approvalsMsg{actions: actions, err: err, resumed: resumed}
+		return approvalsMsg{chatID: chatID, actions: actions, err: err, resumed: resumed}
 	}
 }
 
 func (m model) approvalsLoaded(msg approvalsMsg) (tea.Model, tea.Cmd) {
+	if msg.chatID != m.chatID {
+		return m, nil
+	}
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
@@ -457,6 +545,25 @@ func (m model) approvalsLoaded(msg approvalsMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func runFind(m model, query string) (model, tea.Cmd) {
+	if query == "" {
+		m.setHint("Type /find followed by text in this chat.")
+		return m, nil
+	}
+	var matches []string
+	for _, line := range m.scrollback.lines {
+		text := ansi.Strip(line)
+		if strings.Contains(strings.ToLower(text), strings.ToLower(query)) {
+			matches = append(matches, wrapText(text, m.infoWidth()-4)...)
+		}
+	}
+	if len(matches) == 0 {
+		m.setHint("No matching lines in this chat.")
+		return m, nil
+	}
+	return m.openInfo(newPager("Matching lines · "+chat.SafeLine(query), matches)), nil
+}
+
 func runStatus(m model, _ string) (model, tea.Cmd) {
 	local := "on"
 	if !m.localOn {
@@ -478,6 +585,7 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 		"Organisation    " + m.opts.Org + " (" + m.opts.TenantID + ")",
 		"Chat            " + title + " · " + m.chatID,
 		"Connection      " + connection,
+		"Chat model      " + m.modelLabel(),
 		"Local tools     " + local,
 		"Mode            " + modeName(m.mode()),
 		"Folder          " + homeRelative(m.opts.Cwd),
@@ -606,9 +714,11 @@ var shortcutRows = [][2]string{
 	{"esc esc", "clear the input, or rewind files"},
 	{`\ enter`, "new line (or shift+enter, ctrl+j)"},
 	{"↑ ↓", "earlier prompts in this project"},
+	{"PgUp PgDn", "scroll chat · End for latest"},
 	{"ctrl+r", "search earlier prompts"},
 	{"ctrl+g", "open in your editor"},
 	{"ctrl+b", "background a ! command"},
+	{"f2", "toggle terminal selection · drag and ctrl+c to copy in chat"},
 	{"ctrl+t", "show the subtasks"},
 	{"ctrl+o", "show full details"},
 	{"ctrl+_", "undo typing"},
@@ -616,28 +726,24 @@ var shortcutRows = [][2]string{
 	{"ctrl+c ctrl+c", "exit"},
 }
 
-// welcome returns the header printed at the start of a chat.
 func (m model) welcome() string {
-	width := min(max(m.width, 40), 100)
-	inner := width - 4
-
-	title := m.theme.Accent.Render("▚ Nullify") + m.theme.Muted.Render(" "+m.opts.Version)
-	var body []string
-	body = append(body, title)
-	body = append(body, m.theme.Muted.Render(m.opts.Org+" · "+m.opts.Host))
-	body = append(body, m.theme.Muted.Render(homeRelative(m.opts.Cwd)))
-	body = append(body, "")
-
-	if m.localOn {
-		body = append(body, wrapText("Work on this repository: read, search and edit files and run commands on your computer. Nullify asks before it changes anything.", inner)...)
-	} else {
-		body = append(body, wrapText("Local tools are off: "+m.offText()+". Chat works as usual.", inner)...)
+	version := chat.SafeLine(m.opts.Version)
+	if len(version) >= 40 && strings.Trim(version[:40], "0123456789abcdef") == "" {
+		version = version[:8] + version[40:]
 	}
-	body = append(body, wrapText("Ask about everything Nullify knows: findings, triage, pentests, campaigns, fixes and your security posture.", inner)...)
-	body = append(body, "")
-	body = append(body, m.theme.Muted.Render("/help for help · ? for shortcuts · @ to point at a file"))
-
-	return box(body, width, m.theme)
+	width := max(1, min(m.width-4, 76))
+	title := m.theme.Accent.Render("▚ Nullify") + "  " + m.theme.Muted.Render(version)
+	context := chat.SafeLine(m.opts.Org + " · " + m.opts.Host)
+	folder := chat.SafeLine(homeRelative(m.opts.Cwd))
+	lines := []string{title, context, folder, ""}
+	if m.localOn {
+		lines = append(lines, wrapText("Ask about this project or describe a change.", width)...)
+		lines = append(lines, "", m.theme.Accent.Render("@file")+"     Include a project file", m.theme.Accent.Render("/diff")+"     Review changes", m.theme.Accent.Render("/help")+"     Browse commands and shortcuts")
+	} else {
+		lines = append(lines, wrapText("Local tools are off: "+m.offText()+".", width)...)
+		lines = append(lines, "", "Ask about findings or type /help for commands.")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m model) elapsed() time.Duration {

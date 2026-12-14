@@ -39,15 +39,20 @@ func parsePastedCallback(raw, sessionID string, port int) (cliCallback, error) {
 	return cliCallback{SessionID: sessionID, RedemptionSecret: secret}, nil
 }
 
-// lineFeed reads lines from an input in the background, so the sign-in wait can take a pasted line and the
+// LoginInput reads lines from an input in the background, so the sign-in wait can take a pasted line and the
 // organization prompt can read the next one from the same input.
-type lineFeed struct {
+type LoginInput struct {
 	lines chan string
 	rest  []byte
 }
 
-func newLineFeed(r io.Reader) *lineFeed {
-	f := &lineFeed{lines: make(chan string)}
+// NewLoginInput shares terminal input between the callback, organization and setup prompts.
+func NewLoginInput(r io.Reader) *LoginInput {
+	if input, ok := r.(*LoginInput); ok {
+		return input
+	}
+
+	f := &LoginInput{lines: make(chan string)}
 	go func() {
 		defer close(f.lines)
 		scanner := bufio.NewScanner(r)
@@ -60,7 +65,7 @@ func newLineFeed(r io.Reader) *lineFeed {
 
 // Read returns at most one line per call, so a buffered reader on top of it never takes more than the line it asks
 // for.
-func (f *lineFeed) Read(p []byte) (int, error) {
+func (f *LoginInput) Read(p []byte) (int, error) {
 	if len(f.rest) == 0 {
 		line, ok := <-f.lines
 		if !ok {

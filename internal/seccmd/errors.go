@@ -4,6 +4,7 @@ import "errors"
 
 // Errors that the commands return.
 var (
+	errSearchUnavailable = errors.New("all search sources are unavailable")
 	// ErrUsage means the arguments of a command are not valid. The message says the usage.
 	ErrUsage = errors.New("usage")
 	// ErrFindingNotFound means no finding type of the organisation has the finding ID.

@@ -92,8 +92,13 @@ func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
 		return m, m.notice(transcript.NoticeError, "/"+msg.name+": "+chat.Sentence(chat.SafeLine(msg.err.Error())))
 	}
 	var cmds []tea.Cmd
+	if msg.result.Posture != "" {
+		m.status.generation++
+		m.status.posture = chat.SafeLine(msg.result.Posture)
+		m.status.postureDone = true
+	}
 	if text := strings.TrimRight(chat.SafeText(msg.result.Text), "\n"); text != "" {
-		cmds = append(cmds, m.println(text))
+		cmds = append(cmds, m.println("\n"+text))
 	}
 	if p := msg.result.Proposal; p != nil {
 		m = m.showInfo(m.proposalPanel(p))
@@ -253,6 +258,9 @@ func (m model) markdown() string {
 	var b strings.Builder
 	b.WriteString("# Nullify chat\n\n")
 	fmt.Fprintf(&b, "Organisation: %s · Chat: %s · Saved: %s\n", chat.SafeLine(m.opts.Org), m.chatID, m.now().Format(time.RFC3339))
+	if m.exportTrimmed {
+		b.WriteString("\n> Some messages exceeded the local export limits. Use /history for saved messages.\n")
+	}
 	for _, item := range m.exported {
 		switch it := item.(type) {
 		case transcript.UserItem:
@@ -480,7 +488,7 @@ func runBtw(m model, question string) (model, tea.Cmd) {
 	return m, m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), btwTimeout)
 		defer cancel()
-		answer, err := askAside(ctx, api, reopen, question)
+		answer, err := askAside(ctx, api, reopen, question, m.opts.ModelID)
 		return btwMsg{question: question, answer: answer, err: err}
 	})
 }
@@ -489,7 +497,7 @@ func runBtw(m model, question string) (model, tea.Cmd) {
 var errNoAnswer = errors.New("nullify did not answer")
 
 // askAside sends question in a new chat and returns the answer.
-func askAside(ctx context.Context, api ChatAPI, reopen func(context.Context, string) (ChatSession, error), question string) (string, error) {
+func askAside(ctx context.Context, api ChatAPI, reopen func(context.Context, string) (ChatSession, error), question, modelID string) (string, error) {
 	chatID, err := api.NewChat(ctx)
 	if err != nil {
 		return "", err
@@ -501,7 +509,7 @@ func askAside(ctx context.Context, api ChatAPI, reopen func(context.Context, str
 	defer session.Close()
 
 	requestID := ulid.Make().String()
-	if err := session.SendMessage(ctx, chat.Message{RequestID: requestID, Text: question}); err != nil {
+	if err := session.SendMessage(ctx, chat.Message{RequestID: requestID, Text: question, ModelID: modelID}); err != nil {
 		return "", err
 	}
 	for {

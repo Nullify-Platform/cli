@@ -474,6 +474,7 @@ func TestEnsureGeneral(t *testing.T) {
 		want    General
 		wantErr error
 	}{
+		{name: "server model list", body: `{"chatId":"01JCHAT","models":[{"id":"choice","name":"Available","default":true}]}`, want: General{ChatID: "01JCHAT", Models: []ModelOption{{ID: "choice", Name: "Available", Default: true}}}},
 		{name: "server runs local tools", body: `{"chatId":"01JCHAT","localTools":true}`, want: General{ChatID: "01JCHAT", LocalTools: true}},
 		{name: "older server", body: `{"chatId":"01JCHAT"}`, want: General{ChatID: "01JCHAT"}},
 		{name: "no chat id", body: `{}`, wantErr: ErrUnexpectedResponse},

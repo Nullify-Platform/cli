@@ -78,6 +78,7 @@ func (ToolCallFrame) FrameType() string { return "chat.toolCall" }
 
 // SubtaskStartFrame reports that a sub-task started.
 type SubtaskStartFrame struct {
+	TaskName    string `json:"taskName"`
 	RequestID   string `json:"requestId,omitempty"`
 	Status      string `json:"status"`
 	TaskID      string `json:"taskId"`
@@ -86,6 +87,14 @@ type SubtaskStartFrame struct {
 
 // FrameType returns the frame type.
 func (SubtaskStartFrame) FrameType() string { return "chat.subagentStart" }
+
+// Label returns the public name of a task.
+func (f SubtaskStartFrame) Label() string {
+	if name := SafeLine(f.TaskName); name != "" && len(name) <= 72 {
+		return name
+	}
+	return "Background task"
+}
 
 // SubtaskThoughtFrame is the latest progress note of a sub-task.
 type SubtaskThoughtFrame struct {
@@ -293,6 +302,7 @@ type LocalRepository struct {
 
 // Message is one user message to send.
 type Message struct {
+	ModelID           string
 	RequestID         string
 	Text              string
 	ExtraSystemPrompt string
@@ -316,6 +326,7 @@ type pingAction struct {
 }
 
 type sendMessageAction struct {
+	ModelID           string                 `json:"modelId,omitempty"`
 	Action            string                 `json:"action"`
 	ChatID            string                 `json:"chatID"`
 	RequestID         string                 `json:"requestId"`

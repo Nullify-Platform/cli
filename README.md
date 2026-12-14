@@ -188,16 +188,14 @@ cosign verify-blob \
 
 ## Quick Start
 
+Run `nullify` in a terminal. On a fresh install, press **Enter** if you use [app.nullify.ai](https://app.nullify.ai). Otherwise, enter your dedicated dashboard address or your [self-hosted API URL](#self-hosted-installs).
+
+Use your usual work account in the browser. Return to the terminal and choose an organization if asked. Run `nullify` again to open chat. Run `nullify init` if you also want to connect AI tools in this repository.
+
 ```sh
-# Set up your instance, authenticate, and configure MCP — all in one step
-nullify init
-
-# Check your security posture
+nullify auth status
 nullify status
-
-# View findings across all scanner types
 nullify findings
-
 ```
 
 ## Interactive chat
@@ -212,6 +210,10 @@ nullify chat --resume <chat-id>                 # continue an earlier chat
 nullify -p "summarise the open pentest findings" -o json   # one answer, for scripts
 git diff | nullify -p -                         # read the prompt from standard input
 ```
+
+When you use `--continue`, the CLI follows symbolic links to find the folder. If an older CLI recorded a chat only under a link, use `--resume <chat-id>` once and send a message to associate it with the resolved folder.
+
+The full-screen chat connects in the background. Check the folder before you trust it, or choose **No, chat without local tools**. Use **Page Up** and **Page Down** to scroll and **End** to follow new replies. Type `/exit` to restore the terminal. If a posture check times out, run `/posture` for a fresh report. A workspace AI budget limit applies across sessions. The chat shows the retry time in your local time zone when the server supplies one.
 
 **Work on this repository.** The first time you chat in a folder, Nullify asks whether you trust it. In a trusted folder, Nullify can read and search files, edit files and run commands such as your tests. It asks before it changes a file or runs a command. Each question shows the change or the command, and you can allow it once, allow it for the session or the folder, refuse it, or press Tab to say what to do instead. Reading files that often hold secrets, such as `.env`, asks first.
 
@@ -232,6 +234,42 @@ git diff | nullify -p -                         # read the prompt from standard 
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+## Search across Nullify
+
+Check for support with `nullify search --help`. From the terminal, run `nullify search "payments service" -o json`. In chat, use `/search payments service`. Enter at least three characters and at most 512 bytes. Keep credentials out of queries. Asset search sends the query in the request URL.
+
+Each source returns up to five matches. Memories, graph assets and vault documents can use semantic search when embeddings are available. Findings also have a separate text search. Graph results can include cloud resources, active findings, repository information and code locations. If your organization indexes code, asset matches can include a file path, line range and commit on the current default branch. The index uses paths and identifiers from supported source files. It skips generated, vendored, binary and oversized files. Raw files and full scan reports stay outside this search.
+
+Sources report access errors independently. Team-scoped accounts can search findings within their scope. They cannot query organization-wide memories, assets or documents. Asset retrieval requires configuration read access and permission to list and read findings. Embedding requests count toward the organization's AI budget. Text matches may still be available when embeddings are disabled or the budget runs out.
+
+## Saved chats
+
+Use browser login with the same organization and account in the CLI and Operator to see your saved sessions in both places. A service token can use a different identity. Nullify stores chat messages in Postgres. Local prompt recall and recent chat IDs are separate from saved messages.
+
+- Run `nullify chat --continue` to continue the last chat for this folder, or `nullify chat --resume <chat-id>` to select a chat directly.
+- In chat, use `/resume` and press the right arrow for older sessions or the left arrow for newer ones.
+- Use `/history` for the latest 20 saved messages and `/history 2` for the previous 20. Each page reads from oldest to newest. New replies can shift page boundaries. The sessions and history APIs accept at most 500 entries per request. Replay can have a lower limit.
+- `/export` saves the recent transcript loaded in this session, up to 5,000 items or 16 MiB of content. Opening a history page does not append it to the export.
+- Local prompt recall keeps up to 500 prompts per project. Prompts above 16 KiB and prompts with detected credentials are excluded. Treat local history as sensitive.
+
+
+### Edit and navigate
+
+Type `/` or `@`, move with the arrow keys and press Tab to fill the highlighted command or file. Enter on a partial command fills it. Check the full command and press Enter again to run it. Escape closes the list. Click in a wrapped prompt to place the caret. Drag over a prompt or reply and press Ctrl+C to copy the selection. Press F2 for your terminal’s own selection controls and F2 again to restore mouse input.
+
+Use `/find <text>` to find lines in the current transcript. Ctrl+R searches prompt history. Use `/resume [title or ID]` to filter earlier chats and Page Down to fetch more when available. `/copy` copies the latest loaded reply. `/export` saves the loaded conversation, which can be shorter than the full server history.
+
+### Choose a chat model
+
+Run `/model` to list the models advertised by your server. Select one with the arrow keys and Enter, or use `/model <id>`. The choice applies to subsequent messages in this CLI session. It does not change a running turn. `/model auto` restores the server default. For scripts, pass `--model <id>` to `nullify chat -p`. Older servers support Auto only. The selection controls the main chat agent. Delegated tasks can use other models.
+
+### Check your work queue
+
+Use `/inbox` or `nullify actions list` to see open items waiting for attention, ordered by priority. Results cover teams you can see and can include items assigned to other people. Use `--team <id>` to narrow the scope or `--state snoozed` to check deferred work. Read the question and your decision permission with `/inbox <id>` or `nullify actions get <id>`.
+
+Use `/activity` for recent organization events and `/campaigns <id>` for one remediation campaign. `nullify campaigns list --page 2 --limit 10` reads the next ten campaigns. JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every page.
+
+For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
 
 ## Security review of a change
 
@@ -254,7 +292,11 @@ A finding blocks when its severity is at or above `--fail-on` (default `high`) a
 nullify auth login
 ```
 
-Opens your browser to sign in with your identity provider (for example Microsoft Entra ID or GitLab). Tokens are stored locally and refreshed automatically.
+The CLI opens a browser. Choose the same sign-in method you use in the Nullify dashboard. If Okta asks for your organization URL, enter your company’s Okta address, such as `https://acme.okta.com`. Return to the terminal to finish signing in.
+
+If you see the older **Sign in with your corporate ID** screen, choose **GitHub** for GitHub or **AzureEntra** for Microsoft Entra ID.
+
+Over SSH, or with `nullify auth login --no-browser`, open the printed link in a browser. If the final page fails to load, paste the entire `http://127.0.0.1:…/callback?…` address into the waiting terminal and press Enter. Keep both links private. The terminal confirms success after it saves the login.
 
 With no host saved, the CLI signs in through nullify.ai, the Nullify router. With a host saved or passed, it first asks that instance where its login runs (`GET /auth/cli/config`): an instance on the router hands the login to the router, and an instance that signs in itself keeps its own login. The CLI only follows an answer naming your instance or a Nullify router, and fails otherwise.
 
@@ -318,20 +360,55 @@ export NULLIFY_CA_BUNDLE=/etc/ssl/corp-ca.pem  # optional: extra certificate aut
 
 ### Self-hosted installs
 
-Pass the HTTPS address of your install's API as the host. The CLI signs in through your install's own identity provider and never contacts `nullify.ai`.
+Pass the HTTPS address of your install's API as the host. The CLI signs in through your installation’s own identity provider. If `nullify auth status` reports an expired login without a refresh token, run `nullify auth login` again.
 
 ```sh
-# The API at the root of its own host, as the Helm chart serves it
+# Default Kubernetes ingress, with the API and dashboard on one host
+nullify auth login --host https://nullify.example.com/api
+
+# Dedicated API host
 nullify auth login --host https://api.nullify.example.com
 
 # The API base URL in full, for example behind a proxy prefix or on another port
 nullify auth login --host https://tools.example.com:8443/nullify/api
 
 # Your install uses a certificate from a private certificate authority
-nullify auth login --host https://api.nullify.example.com --ca-bundle /etc/ssl/corp-ca.pem
+export NULLIFY_CA_BUNDLE=/etc/ssl/corp-ca.pem
+nullify auth login --host https://nullify.example.com/api
 ```
 
 A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot is a `nullify.ai` customer name; for an in-cluster service, give its full name (`https://nullify-api.nullify.svc`), a port other than 443 or a path that ends in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
+
+#### Operate a Kubernetes release
+
+For an existing installation, use your saved host, `--host` or `NULLIFY_HOST`. Set `KUBECONFIG` if needed. Each command requires an explicit Kubernetes context and checks that the release advertises the configured HTTPS API address, including its port and path. The release and namespace both default to `nullify`. Set `--release` and `--namespace` for other installations. Access comes from your Kubernetes credentials. An API login is optional.
+
+Install `kubectl`, `helm` and the verified `nullify-k8s` binary from the release on your PATH. The `info` command only needs `kubectl` and read access to the release's operator ConfigMap. It prints the configured products and AI and billing modes as JSON. Other commands use the release tools and print their output. The `k8s` commands skip automatic CLI update checks.
+
+```sh
+export NULLIFY_HOST=https://nullify.example.com/api
+nullify k8s info --kube-context prod
+nullify k8s status --kube-context prod
+nullify k8s doctor --kube-context prod --in-cluster
+nullify k8s health --kube-context prod
+nullify k8s test --kube-context prod
+nullify k8s support-bundle --kube-context prod
+```
+
+`doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The support bundle includes aggregate Pod health counts only. Review the local archive before sharing it.
+
+To update a release, follow the release notes and verify the chart, images and matching `nullify-k8s` binary. Back up object storage and your own Secrets. Migrations are forward only. Schedule a maintenance window and take a database snapshot before you apply changes.
+
+```sh
+CHART=oci://registry.example.com/nullify/charts/nullify
+nullify k8s update --kube-context prod --chart "$CHART" --version 1.2.3
+nullify k8s update --kube-context prod --chart "$CHART" --version 1.2.3 \
+  --apply --backup-dir ./pre-upgrade --backup-recipient ./backup-cert.pem
+```
+
+For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the update reuses your installed values. Use `-f` for replacement values files on both commands.
+
+The first command previews the upgrade. With `--apply`, the release tool runs preflight checks and backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If either fails, the upgrade stays applied. Inspect `status` and `doctor` before taking recovery action. Use `nullify-k8s` directly for first installation, licensing or restore.
 
 ### Multiple Instances
 
@@ -355,6 +432,7 @@ nullify auth switch
 | `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
 | `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
 | `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
+| `nullify k8s` | [Check and update a self-hosted Kubernetes deployment](#operate-a-kubernetes-release) |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
 | `nullify findings allowlist` | Suppress a finding, with a required reason and allowlist type |
@@ -370,6 +448,10 @@ nullify auth switch
 | `nullify sbom get` | Get the latest SBOM of each project in a repository, or of one with `--project-id` |
 | `nullify threat list` / `get` / `create` | List, read or create threat investigations (`--severity` takes `critical`, `high`, `medium`, `low` or `informational`) |
 | `nullify open` | Open the Nullify dashboard in your browser |
+
+### Package Firewall
+
+`nullify api pkgfirewall` commands require a server that provides the package firewall API. If the server does not support a requested route, the command exits with an error saying that the package firewall operation is unavailable on that server. A missing record or an access denial remains a separate error; changing credentials does not add a missing route.
 
 ### Authentication
 
@@ -639,13 +721,21 @@ Findings searches and metrics default to one repository: the one that `--repo` n
 
 ## Configuration
 
-The CLI stores configuration in `~/.nullify/`:
+The CLI stores configuration in `~/.nullify/`. Limits apply to each encoded file, including whitespace.
 
-| File | Holds |
-|------|-------|
-| `config.json` | The active instance |
-| `credentials.json` | Login tokens, one entry per login host (the router's login is shared by the instances that use it) |
-| `hosts.json` | Per instance: the host its login runs on, and the organization picked with `nullify org use` |
+| File | Holds | Maximum size |
+|------|-------|--------------|
+| `config.json` | The active instance | 4 MiB |
+| `credentials.json` | Login tokens shared by instances that use the same login host | 4 MiB |
+| `hosts.json` | Each instance's login host and selected organization | 4 MiB |
+| `tui.json` | Theme and status line preferences | 1 MiB |
+| `settings.json` | Permission rules and user hooks | 1 MiB |
+| `projects/<id>/settings.json` | Remembered permission rules for one project | 1 MiB |
+| `hook-approvals.json` | Approved project hooks and script hashes | 16 MiB |
+
+The CLI checks these files before reading or replacing them. It refuses oversized files and symbolic links to individual files. The `~/.nullify/` folder itself can be a symbolic link. The 1 MiB settings limit also applies to a project's `.nullify/settings.json` and `.nullify/settings.local.json`.
+
+If a file exceeds its limit, back it up privately, reduce its size, and retry. When preferences cannot be read, theme and status line changes apply only to the current session. Restart the CLI after repairing `tui.json`.
 
 Host resolution priority:
 

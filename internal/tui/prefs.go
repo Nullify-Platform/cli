@@ -20,12 +20,14 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/statefile"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
 const (
 	// preferencesFile is the file of the TUI preferences in StateDir.
-	preferencesFile = "tui.json"
+	preferencesFile     = "tui.json"
+	maxPreferencesBytes = 1 << 20
 	// statusCommandTimeout is the longest time that a custom status line command runs.
 	statusCommandTimeout = 2 * time.Second
 	// postureTimeout is the longest time that the chat waits for the security posture of the repository.
@@ -41,7 +43,8 @@ type preferences struct {
 	// StatusLine is the custom status line command. Empty shows the default status line.
 	StatusLine string `json:"statusLine,omitempty"`
 
-	path string
+	path    string
+	loadErr error
 	// notices are problems found at start, printed after the welcome header.
 	notices []string
 	// historyWarned is set after the user was told that the prompt history could not be saved.
@@ -51,21 +54,26 @@ type preferences struct {
 // loadPreferences reads the preferences in path. A file that does not exist gives the defaults.
 func loadPreferences(path string) (preferences, error) {
 	prefs := preferences{path: path}
-	data, err := os.ReadFile(path)
+	data, err := statefile.Read(path, maxPreferencesBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return prefs, nil
 	}
 	if err != nil {
-		return prefs, fmt.Errorf("read the chat preferences: %w", err)
+		prefs.loadErr = fmt.Errorf("read the chat preferences: %w", err)
+		return prefs, prefs.loadErr
 	}
 	if err := json.Unmarshal(data, &prefs); err != nil {
-		return preferences{path: path}, fmt.Errorf("read the chat preferences %s: %w", path, err)
+		loadErr := fmt.Errorf("read the chat preferences %s: %w", path, err)
+		return preferences{path: path, loadErr: loadErr}, loadErr
 	}
 	return prefs, nil
 }
 
 // save writes the preferences with mode 0600, in one step.
 func (p preferences) save() error {
+	if p.loadErr != nil {
+		return p.loadErr
+	}
 	if p.path == "" {
 		return errors.New("the chat has no settings folder")
 	}
@@ -73,7 +81,11 @@ func (p preferences) save() error {
 	if err != nil {
 		return fmt.Errorf("encode the chat preferences: %w", err)
 	}
-	return writeFileAtomic(p.path, append(data, '\n'), 0o600)
+	data = append(data, '\n')
+	if err := statefile.CheckWrite(p.path, data, maxPreferencesBytes); err != nil {
+		return err
+	}
+	return writeFileAtomic(p.path, data, 0o600)
 }
 
 // writeFileAtomic replaces path with data in one step. The folder is created with mode 0700 when it does not exist.
@@ -151,10 +163,10 @@ func runTheme(m model, args string) (model, tea.Cmd) {
 
 // statusLine is what the status line under the input shows.
 type statusLine struct {
+	generation int
 	// posture is the security posture of the repository, or the reason it is unavailable.
-	posture       string
-	postureFailed bool
-	postureDone   bool
+	posture     string
+	postureDone bool
 	// custom is the first line of the custom status line command, or the reason it failed.
 	custom       string
 	customFailed bool
@@ -162,8 +174,9 @@ type statusLine struct {
 
 type (
 	postureMsg struct {
-		text string
-		err  error
+		generation int
+		text       string
+		err        error
 	}
 	customStatusMsg struct {
 		command string
@@ -204,10 +217,10 @@ func (m model) refreshStatus() tea.Cmd {
 		return nil
 	}
 	return m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), postureTimeout)
+		ctx, cancel := context.WithTimeout(m.ctx, postureTimeout)
 		defer cancel()
 		text, err := posture(ctx)
-		return postureMsg{text: text, err: err}
+		return postureMsg{text: text, err: err, generation: m.status.generation}
 	})
 }
 
@@ -255,11 +268,17 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 func (m model) postureLoaded(msg postureMsg) (tea.Model, tea.Cmd) {
+	if msg.generation != m.status.generation {
+		return m, nil
+	}
 	m.status.postureDone = true
-	m.status.posture, m.status.postureFailed = chat.SafeLine(msg.text), false
+	m.status.posture = chat.SafeLine(msg.text)
 	if msg.err != nil {
 		m.log.Warn("security posture not read", logger.Err(msg.err))
-		m.status.posture, m.status.postureFailed = "posture unavailable", true
+		m.status.posture = "posture unavailable · /posture to retry"
+		if errors.Is(msg.err, context.DeadlineExceeded) {
+			m.status.posture = "posture timed out · /posture to retry"
+		}
 	}
 	return m, nil
 }
@@ -288,6 +307,9 @@ func (m model) statusView() string {
 		line = m.status.custom
 	default:
 		parts := []string{m.opts.Org}
+		if len(m.opts.Models) > 0 {
+			parts = append(parts, m.modelLabel())
+		}
 		if repo := repoName(m.opts.Repo.Remote); repo != "" {
 			parts = append(parts, repo)
 		}
@@ -295,21 +317,25 @@ func (m model) statusView() string {
 			parts = append(parts, "⎇ "+m.opts.Repo.Branch)
 		}
 		if m.localOn {
-			parts = append(parts, modeName(m.mode()))
+			mode := modeName(m.mode())
+			context := strings.Join(parts, " · ")
+			if ansi.StringWidth(context+" · "+mode) > m.width-2 {
+				parts = []string{mode, context}
+			} else {
+				parts = append(parts, mode)
+			}
 		}
 		if m.opts.IDE != nil {
 			if selected := m.opts.IDE.Selection(); selected != "" {
 				parts = append(parts, selected)
 			}
 		}
-		line = m.theme.Muted.Render(chat.SafeLine(strings.Join(parts, " · ")))
+		line = chat.SafeLine(strings.Join(parts, " · "))
 		switch {
 		case m.opts.StatusLine == nil:
 		case !m.status.postureDone:
 			line += m.theme.Muted.Render(" · checking posture…")
-		case m.status.postureFailed:
-			line += m.theme.Muted.Render(" · ") + m.theme.Error.Render(m.status.posture)
-		default:
+		case m.status.posture != "":
 			line += m.theme.Muted.Render(" · ") + m.status.posture
 		}
 	}

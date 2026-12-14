@@ -234,6 +234,7 @@ func (s *Session) SendMessage(ctx context.Context, m Message) error {
 		LocalTools:        m.LocalTools,
 		LocalRepository:   m.LocalRepository,
 		Mode:              m.Mode,
+		ModelID:           m.ModelID,
 	})
 }
 
@@ -531,7 +532,19 @@ func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, er
 			_ = conn.CloseNow()
 			return nil, subscribeError(f)
 		default:
-			s.emit(FrameEvent{Frame: frame})
+			if resume {
+				s.emit(FrameEvent{Frame: frame})
+				continue
+			}
+			select {
+			case s.events <- FrameEvent{Frame: frame}:
+			case <-ackCtx.Done():
+				_ = conn.CloseNow()
+				return nil, fmt.Errorf("deliver frame before subscription: %w", ackCtx.Err())
+			case <-s.quit:
+				_ = conn.CloseNow()
+				return nil, ErrClosed
+			}
 		}
 	}
 }

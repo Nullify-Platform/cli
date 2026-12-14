@@ -1,7 +1,6 @@
 package hooks
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/statefile"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -330,9 +330,11 @@ func fileSum(path string) (sum string, ok bool) {
 	return hex.EncodeToString(h.Sum(nil)), true
 }
 
+const maxApprovalBytes = 16 << 20
+
 func readApprovals(home string) (approvals, error) {
 	out := approvals{keys: map[string]bool{}, commands: map[string]bool{}}
-	data, err := os.ReadFile(approvalsPath(home))
+	data, err := statefile.Read(approvalsPath(home), maxApprovalBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return out, nil
 	}
@@ -356,11 +358,14 @@ func readApprovals(home string) (approvals, error) {
 
 func saveApproval(home, root string, h Hook) error {
 	file := approvalsPath(home)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
-	}
+	return statefile.WithLock(file, func() error {
+		return updateApproval(file, root, h)
+	})
+}
+
+func updateApproval(file, root string, h Hook) error {
 	var s approvalStore
-	data, err := os.ReadFile(file)
+	data, err := statefile.Read(file, maxApprovalBytes)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -387,17 +392,5 @@ func saveApproval(home, root string, h Hook) error {
 		return err
 	}
 
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	tmp := file + "." + hex.EncodeToString(suffix[:])
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, file); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return statefile.Replace(file, append(out, '\n'), maxApprovalBytes)
 }

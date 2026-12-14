@@ -25,6 +25,21 @@ type filesMsg struct{ files []string }
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	quiet := m.keyQuiet(k)
+	if key == "esc" && m.pointer.text != "" && m.canPoint() {
+		m.pointer = pointerState{}
+		m.hint = ""
+		return m, nil
+	}
+	if key == "f2" && m.canPoint() {
+		m.nativeSelection = !m.nativeSelection
+		m.input.ClearSelection()
+		m.pointer = pointerState{}
+		return m, nil
+	}
+	if key == "ctrl+c" && m.canPoint() && (m.input.HasSelection() || m.pointer.text != "") {
+		return m.copySelection(), nil
+	}
+	m.pointer = pointerState{}
 	if key == "ctrl+c" {
 		return m.ctrlC()
 	}
@@ -42,8 +57,18 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.helpKey(key)
 	}
 
+	if len(m.completions) > 0 {
+		switch key {
+		case "up", "down", "pgup", "pgdown":
+			return m.moveChoice(key), nil
+		}
+	}
 	switch key {
 	case "esc":
+		if m.input.HasSelection() {
+			m.input.ClearSelection()
+			return m, nil
+		}
 		return m.esc()
 	case "alt+esc":
 		return m.doubleEsc()
@@ -61,11 +86,21 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+o":
 		m.render.Verbose = !m.render.Verbose
-		m.setHint("Showing short details for new items.")
+		m.scrollback.resize(m.render, m.width)
+		m.setHint("Showing short details.")
 		if m.render.Verbose {
-			m.setHint("Showing full details for new items.")
+			m.setHint("Showing full details.")
 		}
 		return m, nil
+	case "pgup":
+		return m.scroll(max(m.height-7, 1)), nil
+	case "pgdown":
+		return m.scroll(-max(m.height-7, 1)), nil
+	case "end":
+		if m.scrollback.offset > 0 {
+			m.scrollback.offset = 0
+			return m, nil
+		}
 	case "ctrl+l":
 		return m, tea.ClearScreen
 	case "ctrl+r":
@@ -97,7 +132,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key == "up" && m.input.Value() == "" && len(m.queue) > 0 {
 			return m.editQueued(), nil
 		}
-		if m.input.LineCount() <= 1 && len(m.history) > 0 {
+		if len(m.history) > 0 && (m.input.Value() == "" || m.historyPos < len(m.history)) {
 			return m.browseHistory(key), nil
 		}
 	}
@@ -109,6 +144,10 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	m.edited(before, k)
+	if m.input.Value() != before.value {
+		m.historyPos = len(m.history)
+		m.hint = ""
+	}
 	return m, tea.Batch(cmd, m.refreshCompletions())
 }
 
@@ -223,6 +262,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.search = nil
 		return m, nil
 	case m.overlay != overlayNone || len(m.completions) > 0:
+		m.picker = nil
 		m.overlay, m.completions = overlayNone, nil
 		return m, nil
 	case m.state.Turn != nil:
@@ -292,11 +332,20 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 		m.input.SetValue(strings.TrimSuffix(value, `\`) + "\n")
 		return m, nil
 	}
-	// A partial command name runs the first completion, but a name that already names a command runs that command.
-	if len(m.completions) > 0 && strings.HasPrefix(value, "/") && !strings.Contains(value, " ") && !m.isCommand(value) {
-		value = m.completions[0]
+	if len(m.completions) > 0 && (m.choice > 0 || !strings.HasPrefix(value, "/") || !m.isCommand(value)) {
+		m.complete()
+		return m, nil
 	}
-
+	if strings.HasPrefix(value, "/") && !strings.Contains(value, "\n") && !m.isCommand(value) {
+		m.setHint("Unknown command " + strings.Fields(value)[0] + ". Type /help for the list.")
+		return m, nil
+	}
+	if len(value) > chat.MaxMessageBytes {
+		m.setHint("Message exceeds 64 KiB. Shorten it before sending.")
+		return m, nil
+	}
+	m.hint = ""
+	m.historyPos = len(m.history)
 	m.input.Reset()
 	m.completions = nil
 	m.overlay = overlayNone
@@ -324,6 +373,7 @@ func (m model) browseHistory(key string) model {
 		m.input.Reset()
 		return m
 	}
+	m.completions = nil
 	m.input.SetValue(m.history[m.historyPos])
 	m.input.CursorEnd()
 	return m
@@ -342,6 +392,7 @@ func (m model) reconnect() (tea.Model, tea.Cmd) {
 
 // refreshCompletions updates the / command list and the @ file list for the current input.
 func (m *model) refreshCompletions() tea.Cmd {
+	m.choice = 0
 	value := m.input.Value()
 	m.completions = nil
 
@@ -379,7 +430,9 @@ func (m *model) complete() {
 		return
 	}
 	value := m.input.Value()
-	choice := m.completions[0]
+	choice := m.completions[m.choice]
+	m.pushUndo(m.snapshot())
+	m.historyPos = len(m.history)
 	if strings.HasPrefix(choice, "/") {
 		m.input.SetValue(choice + " ")
 	} else {
@@ -448,9 +501,9 @@ func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
 		return m, nil
 	}
 	m.reopening = true
-	reopen, api, old := m.opts.Reopen, m.opts.API, m.session
+	reopen, api, old, parent := m.opts.Reopen, m.opts.API, m.session, m.ctx
 	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 
 		session, err := reopen(ctx, chatID)
@@ -464,6 +517,6 @@ func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
 		if withHistory {
 			history, err = api.History(ctx, chatID, 20)
 		}
-		return reopenedMsg{session: session, history: history, err: err, clear: clear}
+		return reopenedMsg{session: session, history: history, err: err, clear: clear, resumed: withHistory, release: context.AfterFunc(parent, session.Close)}
 	}
 }
