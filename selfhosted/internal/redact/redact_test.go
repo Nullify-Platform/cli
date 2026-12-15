@@ -149,3 +149,30 @@ func TestWebhookAndRegistryTokensAreMasked(t *testing.T) {
 		require.Equal(t, kept, Text(kept), kept)
 	}
 }
+
+func TestHarmlessKeysAreNotMasked(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "licence show", input: `{"verified":false,"hasCredential":true,"license":{"license_id":"lic-1"}}`,
+			want: `{"verified":false,"hasCredential":true,"license":{"license_id":"lic-1"}}`},
+		{name: "licence install preview", input: `{"apply":false,"secretName":"nullify-license","hasCredential":false}`,
+			want: `{"apply":false,"secretName":"nullify-license","hasCredential":false}`},
+		{name: "chart values", input: `{"existingSecret":"nullify-postgres","pullCredentials":{"enabled":true,"secretName":"nullify-registry"}}`,
+			want: `{"existingSecret":"nullify-postgres","pullCredentials":{"enabled":true,"secretName":"nullify-registry"}}`},
+		{name: "a credential under a harmless key is masked", input: `{"pullCredentials":{"password":"private-canary"}}`,
+			want: `{"pullCredentials":{"password":"[REDACTED]"}}`},
+		{name: "a token shape under a harmless key is masked", input: `{"secretName":"ghp_privatecanaryabcdefghijklmn"}`,
+			want: `{"secretName":"[REDACTED]"}`},
+		{name: "the credential itself is masked", input: `{"credential":"private-canary","hasCredential":true}`,
+			want: `{"credential":"[REDACTED]","hasCredential":true}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.JSONEq(t, tt.want, Text(tt.input))
+		})
+	}
+	require.Equal(t, `log {"hasCredential":"yes","password":"[REDACTED]"}`, Text(`log {"hasCredential":"yes","password":"private-canary"}`))
+}

@@ -27,23 +27,26 @@ var (
 // Manifest is release.json, the signed record of one release. The customer copy has no internal build fields;
 // JSON decoding ignores them when they are present.
 type Manifest struct {
-	SchemaVersion int             `json:"schemaVersion"`
-	Version       string          `json:"version"`
-	Source        Source          `json:"source"`
-	Registries    Registries      `json:"registries"`
-	Chart         Chart           `json:"chart"`
-	Images        []Image         `json:"images"`
-	ThirdParty    []ThirdParty    `json:"thirdParty"`
-	Binaries      []Binary        `json:"binaries"`
-	LicenseKeys   json.RawMessage `json:"licenseKeys,omitempty"`
-	Signing       Signing         `json:"signing"`
-	VulnData      VulnData        `json:"vulnData"`
-	Upgrade       *Upgrade        `json:"upgrade,omitempty"`
-	Notes         *File           `json:"notes,omitempty"`
-	CLI           *CLIRequirement `json:"cli,omitempty"`
-	FactsSchema   int             `json:"factsSchema,omitempty"`
-	Catalog       *File           `json:"catalog,omitempty"`
-	Migrations    *File           `json:"migrationsBundle,omitempty"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Version       string `json:"version"`
+	// PublishedAt is the signed publication time of the release. The signature counts only when a key that
+	// was valid at this time made it.
+	PublishedAt time.Time       `json:"publishedAt,omitempty"`
+	Source      Source          `json:"source"`
+	Registries  Registries      `json:"registries"`
+	Chart       Chart           `json:"chart"`
+	Images      []Image         `json:"images"`
+	ThirdParty  []ThirdParty    `json:"thirdParty"`
+	Binaries    []Binary        `json:"binaries"`
+	LicenseKeys json.RawMessage `json:"licenseKeys,omitempty"`
+	Signing     Signing         `json:"signing"`
+	VulnData    VulnData        `json:"vulnData"`
+	Upgrade     *Upgrade        `json:"upgrade,omitempty"`
+	Notes       *File           `json:"notes,omitempty"`
+	CLI         *CLIRequirement `json:"cli,omitempty"`
+	FactsSchema int             `json:"factsSchema,omitempty"`
+	Catalog     *File           `json:"catalog,omitempty"`
+	Migrations  *File           `json:"migrationsBundle,omitempty"`
 }
 
 // Source is the source commit and tag of a release.
@@ -150,17 +153,22 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// VerifyManifest checks the signature of release.json with set at the time at, decodes it, and checks that it
-// names the key that verified it.
+// VerifyManifest decodes release.json, checks its signature with the keys of set that were valid at its
+// signed publication time, and checks that it names the key that verified it. The publication time is
+// publishedAt of release.json, else at. Give at the publishedAt of the signed index entry that pins raw, and
+// the current time only when no signed index pins it.
 func VerifyManifest(set KeySet, at time.Time, raw, sig []byte) (*Manifest, error) {
-	key, err := VerifyBlob(set, at, raw, sig)
-	if err != nil {
-		return nil, fmt.Errorf("verify release.json: %w", err)
-	}
-
 	m, err := ParseManifest(raw)
 	if err != nil {
 		return nil, err
+	}
+	signedAt := at
+	if !m.PublishedAt.IsZero() {
+		signedAt = m.PublishedAt
+	}
+	key, err := VerifyBlob(set, signedAt, raw, sig)
+	if err != nil {
+		return nil, fmt.Errorf("verify release.json: %w", err)
 	}
 	if m.Signing.KeyFingerprint != key.Fingerprint {
 		return nil, fmt.Errorf("%w: release.json names %q, verified with %s", ErrKeyMismatch, m.Signing.KeyFingerprint, key.Fingerprint)

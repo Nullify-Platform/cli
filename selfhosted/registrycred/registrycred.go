@@ -179,6 +179,14 @@ func (c Client) Exchange(ctx context.Context, licenseFile []byte) (Credential, e
 	return c.credential(token)
 }
 
+// Check validates a registry login that another service issued, by the rules
+// that Exchange applies to the answer of the token service: a registry host,
+// the expected registry when c sets one, an expiry after now, and a docker
+// config with the login of that registry only.
+func (c Client) Check(registry string, expiresAt time.Time, dockerConfigJSON string) (Credential, error) {
+	return c.credential(tokenResponse{Registry: registry, ExpiresAt: expiresAt, DockerConfigJSON: dockerConfigJSON})
+}
+
 func (c Client) credential(token tokenResponse) (Credential, error) {
 	registryURL, err := url.Parse("https://" + token.Registry)
 	if err != nil || registryURL.Host != token.Registry || registryURL.Hostname() == "" {

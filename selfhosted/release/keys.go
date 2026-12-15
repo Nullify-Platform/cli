@@ -76,7 +76,8 @@ func Fingerprint(key *ecdsa.PublicKey) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (k Key) validAt(at time.Time) bool {
+// ValidAt reports whether the key was trusted at the time at.
+func (k Key) ValidAt(at time.Time) bool {
 	if !k.NotBefore.IsZero() && at.Before(k.NotBefore) {
 		return false
 	}
@@ -84,7 +85,8 @@ func (k Key) validAt(at time.Time) bool {
 }
 
 // VerifyBlob checks a `cosign sign-blob` signature of blob with the keys of set that are valid at at. It
-// returns the key that verified the signature.
+// returns the key that verified the signature. Give at the signed publication time of the blob, and the
+// current time only for a blob that carries no signed time.
 func VerifyBlob(set KeySet, at time.Time, blob, sig []byte) (Key, error) {
 	sum := sha256.Sum256(blob)
 	return VerifyDigest(set, at, sum, sig)
@@ -100,7 +102,7 @@ func VerifyDigest(set KeySet, at time.Time, digest [sha256.Size]byte, sig []byte
 
 	trusted := 0
 	for _, key := range set.ReleaseKeys() {
-		if key.PublicKey == nil || !key.validAt(at) {
+		if key.PublicKey == nil || !key.ValidAt(at) {
 			continue
 		}
 		trusted++
@@ -117,6 +119,44 @@ func VerifyDigest(set KeySet, at time.Time, digest [sha256.Size]byte, sig []byte
 		return Key{}, ErrNoTrustedKeys
 	}
 	return Key{}, ErrBadSignature
+}
+
+// VerifyDigestUntimed checks a `cosign sign-blob` signature of the content with SHA-256 digest with every key
+// of set, whatever its validity window, and returns the key that verified it. Use it only when the signed
+// time of the content is known after the check, and then refuse a key that is not ValidAt that time.
+func VerifyDigestUntimed(set KeySet, digest [sha256.Size]byte, sig []byte) (Key, error) {
+	raw, err := decodeSignature(sig)
+	if err != nil {
+		return Key{}, err
+	}
+
+	trusted := 0
+	for _, key := range set.ReleaseKeys() {
+		if key.PublicKey == nil {
+			continue
+		}
+		trusted++
+
+		verifier, err := signature.LoadECDSAVerifier(key.PublicKey, crypto.SHA256)
+		if err != nil {
+			return Key{}, fmt.Errorf("load release key %s: %w", key.Fingerprint, err)
+		}
+		if verifier.VerifySignature(bytes.NewReader(raw), nil, options.WithDigest(digest[:])) == nil {
+			return key, nil
+		}
+	}
+	if trusted == 0 {
+		return Key{}, ErrNoTrustedKeys
+	}
+	return Key{}, ErrBadSignature
+}
+
+// CheckKeyTime refuses key when it was not valid at signedAt, the signed time of the content it signed.
+func CheckKeyTime(key Key, signedAt time.Time) error {
+	if key.ValidAt(signedAt) {
+		return nil
+	}
+	return fmt.Errorf("%w: key %s, signed %s", ErrKeyNotValid, key.Fingerprint, signedAt.UTC().Format(time.RFC3339))
 }
 
 // decodeSignature accepts the base64 text that `cosign sign-blob --output-signature` writes, and raw DER.

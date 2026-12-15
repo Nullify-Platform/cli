@@ -18,7 +18,8 @@ const (
 	ToolSetDefaultWrite ToolSet = "default-write"
 	// ToolSetSelfhosted reads a self-hosted installation through the
 	// kubeconfig: status, health, logs and the licence. It needs no Nullify
-	// login.
+	// login. health, doctor, diagnose and migrate_plan create temporary
+	// Pods and Jobs, so they have no read-only hint.
 	ToolSetSelfhosted ToolSet = "selfhosted"
 	// ToolSetSelfhostedWrite adds to the selfhosted set the tools that plan
 	// and apply a change, such as an upgrade or a backup.

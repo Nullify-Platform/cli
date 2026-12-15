@@ -88,3 +88,8 @@ var ErrVersionMismatch = errors.New("the release reports another version than th
 // ErrNoChecksums is returned for a backup directory without checksums, which
 // a CLI before checksums wrote.
 var ErrNoChecksums = errors.New("the backup has no checksums file")
+
+// ErrVulnDataUnconfirmed is returned when the import request Job does not
+// confirm that the object store holds the content of the verified
+// vulnerability data bundle.
+var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content of the vulnerability data bundle")

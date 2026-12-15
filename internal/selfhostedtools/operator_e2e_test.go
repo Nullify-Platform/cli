@@ -209,13 +209,13 @@ func TestStatusPlanApplyThroughTheOperator(t *testing.T) {
 	require.Zero(t, authority.requests, "a plan does not verify the licence in the cluster")
 
 	cluster.setRevision(t, 8)
-	_, err = r.Apply(ctx, plan.ID, true)
+	_, err = r.Apply(ctx, selfhostedtools.ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true})
 	require.ErrorIs(t, err, selfhostedtools.ErrStalePlan)
 	require.Empty(t, writes(cluster.calls(t)), "a stale plan changes nothing")
 
 	plan, err = r.Plan(ctx, "license_install", args)
 	require.NoError(t, err)
-	out, err := r.Apply(ctx, plan.ID, true)
+	out, err := r.Apply(ctx, selfhostedtools.ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true})
 	require.NoError(t, err)
 	require.Contains(t, out.Command, "license install --kube-context=prod "+file+" --apply --yes --output json")
 	require.Equal(t, 1, authority.requests)
@@ -228,6 +228,10 @@ func TestStatusPlanApplyThroughTheOperator(t *testing.T) {
 func TestActionsMatchTheOperatorCommands(t *testing.T) {
 	group := operator.New(operator.Options{Use: "selfhosted"})
 	for _, a := range selfhostedtools.Actions() {
+		if a.Local {
+			require.Empty(t, a.Command, a.Name)
+			continue
+		}
 		cmd, rest, err := group.Find(a.Command)
 		require.NoError(t, err, a.Name)
 		require.Empty(t, rest, a.Name)

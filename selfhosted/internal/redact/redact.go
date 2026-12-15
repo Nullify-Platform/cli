@@ -30,10 +30,37 @@ var (
 	credentialFlag   = regexp.MustCompile(`(?i)((?:^|\s)(?:--(?:password|passwd|passphrase|token|api[-_]key|client[-_]secret|user|secret|auth[-_]token|access[-_]token)|-u)(?:=|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)`)
 )
 
+// harmlessKeys are field names that end like a credential name but hold a
+// flag or the name of a Kubernetes Secret, never a credential, in the
+// normalized form of SensitiveKey. A value under one of them is still masked
+// by its own shape, and the fields inside an object under one of them are
+// still checked.
+var harmlessKeys = map[string]bool{
+	"hascredential":      true,
+	"credentialpresent":  true,
+	"secretname":         true,
+	"existingsecret":     true,
+	"generatedsecret":    true,
+	"credentialssecret":  true,
+	"passwordsecret":     true,
+	"apikeysecret":       true,
+	"tlssecret":          true,
+	"signingkeysecret":   true,
+	"clientsecretsecret": true,
+	"clientcertsecret":   true,
+	"connectorsecret":    true,
+	"headerssecret":      true,
+	"pullcredentials":    true,
+}
+
 // SensitiveKey reports whether a field, header or parameter name names a
-// credential, by the same rule Text applies to JSON keys and URL queries.
+// credential, by the same rule Text applies to JSON keys and URL queries. The
+// names in harmlessKeys are not sensitive.
 func SensitiveKey(key string) bool {
 	key = strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(key))
+	if harmlessKeys[key] {
+		return false
+	}
 	for _, name := range []string{"password", "passwd", "passphrase", "secret", "token", "apikey", "authorization", "cookie", "credential", "credentials", "signature", "sig", "privatekey", "signingkey", "encryptionkey", "secretkey", "accesskey", "connectionstring"} {
 		if key == name || strings.HasSuffix(key, name) {
 			return true

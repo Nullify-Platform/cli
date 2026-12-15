@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nullify-platform/cli/internal/scanfile"
+	"github.com/nullify-platform/cli/selfhosted/profile"
 	"github.com/nullify-platform/cli/selfhosted/redact"
 	"github.com/spf13/cobra"
 )
@@ -66,15 +69,35 @@ type Output struct {
 	Text string `json:"text,omitempty"`
 	// Truncated is set when the output was cut to MaxOutputBytes.
 	Truncated bool `json:"truncated,omitempty"`
+	// OperationID identifies the change that an apply started. apply_status
+	// reads its progress and result.
+	OperationID string `json:"operation_id,omitempty"`
+	// Running is set when the apply returned before the change ended. The
+	// change keeps running.
+	Running bool `json:"running,omitempty"`
 }
 
-// Plan is the dry run of a write action. Apply runs it with its ID.
+// Plan is the dry run of a write action. Apply runs it with its ID, its
+// action and its args.
 type Plan struct {
-	ID        string    `json:"plan_id"`
-	Action    string    `json:"action"`
+	ID     string `json:"plan_id"`
+	Action string `json:"action"`
+	// Args are the arguments of the plan. An apply repeats them.
+	Args Args `json:"args"`
+	// Summary states the command and the installation that it changes.
+	Summary   string    `json:"summary"`
 	Apply     string    `json:"apply_command"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Preview   Output    `json:"preview"`
+}
+
+// ApplyRequest is the apply of a plan. Action and Args repeat those of the
+// plan, so that the approval dialog of a client shows what runs.
+type ApplyRequest struct {
+	PlanID  string
+	Action  string
+	Args    Args
+	Confirm bool
 }
 
 type storedPlan struct {
@@ -89,16 +112,27 @@ type storedPlan struct {
 type Runner struct {
 	newCommand NewCommand
 	now        func() time.Time
+	// applyWait is how long Apply waits for a change before it returns that
+	// the change still runs.
+	applyWait time.Duration
+	// applyTimeout bounds one change.
+	applyTimeout time.Duration
+	// kubeContext returns the kube context of a plan without kube_context:
+	// $K8S_CONTEXT, else the context of the selected install profile.
+	kubeContext func(install string) (string, error)
 
 	applyMu sync.Mutex
 
 	mu    sync.Mutex
 	plans map[string]storedPlan
+
+	opMu       sync.Mutex
+	operations []*operation
 }
 
 // NewRunner returns a runner that builds each command tree with newCommand.
 func NewRunner(newCommand NewCommand) *Runner {
-	return &Runner{newCommand: newCommand, now: time.Now, plans: map[string]storedPlan{}}
+	return &Runner{newCommand: newCommand, now: time.Now, applyWait: applyWait, applyTimeout: applyTimeout, kubeContext: selectedKubeContext, plans: map[string]storedPlan{}}
 }
 
 // Read runs a read action.
@@ -114,11 +148,15 @@ func (r *Runner) Read(ctx context.Context, name string, args Args) (Output, erro
 	if err != nil {
 		return Output{}, err
 	}
+	if a.Local {
+		return r.applyStatus(ctx, args)
+	}
 	return r.exec(ctx, a, argv)
 }
 
 // Plan runs the dry run of a write action and returns a plan. The plan ID is
-// a hash of the action, its arguments and the facts of the installed release.
+// a hash of the action, its arguments, the content of its local paths and
+// the facts of the installed release.
 func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error) {
 	a, ok := Lookup(name)
 	switch {
@@ -127,12 +165,16 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 	case !a.Write:
 		return Plan{}, fmt.Errorf("%s: %w", name, ErrReadAction)
 	}
+	args, err := r.withKubeContext(args)
+	if err != nil {
+		return Plan{}, err
+	}
 	argv, err := a.argv(args)
 	if err != nil {
 		return Plan{}, err
 	}
 
-	id, err := r.planID(ctx, a, args, argv)
+	id, facts, err := r.planID(ctx, a, args, argv)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -143,31 +185,91 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 
 	expires := r.now().Add(planTTL)
 	r.store(id, storedPlan{action: a, args: args, argv: argv, expires: expires})
-	return Plan{ID: id, Action: a.Name, Apply: display(applyArgv(argv)), ExpiresAt: expires, Preview: preview}, nil
+	apply := display(applyArgv(argv))
+	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: preview}, nil
 }
 
-// Apply runs a plan with --apply. A plan runs at most once. Apply refuses a
-// plan that this runner did not make, that expired, or whose installed
-// release changed after the plan.
-func (r *Runner) Apply(ctx context.Context, id string, confirm bool) (Output, error) {
-	if !confirm {
+// withKubeContext returns args with kube_context set, so that the plan and
+// its apply name the cluster and do not follow a later change of the
+// current context or the profile. A write with no kube_context,
+// $K8S_CONTEXT or profile context is ErrNoKubeContext.
+func (r *Runner) withKubeContext(args Args) (Args, error) {
+	if s, _ := args["kube_context"].(string); s != "" {
+		return args, nil
+	}
+	install, _ := args["install"].(string)
+	name, err := r.kubeContext(install)
+	if err != nil {
+		return nil, fmt.Errorf("read the install profile: %w", err)
+	}
+	if name == "" {
+		return nil, ErrNoKubeContext
+	}
+	pinned := maps.Clone(args)
+	if pinned == nil {
+		pinned = Args{}
+	}
+	pinned["kube_context"] = name
+	return pinned, nil
+}
+
+// selectedKubeContext returns $K8S_CONTEXT, else the kube context of the
+// selected install profile.
+func selectedKubeContext(install string) (string, error) {
+	if name := os.Getenv("K8S_CONTEXT"); name != "" {
+		return name, nil
+	}
+	return profile.SelectedKubeContext(install)
+}
+
+// Apply starts a plan with --apply. A plan runs at most once. Apply refuses
+// a plan that this runner did not make, that expired, whose action or args
+// differ from req, or whose installed release or local paths changed after
+// the plan.
+//
+// The change runs on a context that the cancel of ctx does not reach, with
+// its own deadline, so that a cancelled call does not stop helm or pg_dump
+// in the middle of a step. When the change does not end before ctx ends or
+// within applyWait, Apply returns an Output with Running set and the
+// operation ID that apply_status reads.
+func (r *Runner) Apply(ctx context.Context, req ApplyRequest) (Output, error) {
+	if !req.Confirm {
 		return Output{}, ErrNotConfirmed
 	}
-	r.applyMu.Lock()
-	defer r.applyMu.Unlock()
-
-	p, ok := r.take(id)
-	if !ok {
-		return Output{}, ErrUnknownPlan
-	}
-	current, err := r.planID(ctx, p.action, p.args, p.argv)
+	op, err := r.start(ctx, req)
 	if err != nil {
 		return Output{}, err
 	}
-	if current != id {
-		return Output{}, ErrStalePlan
+	return r.wait(ctx, op)
+}
+
+// start checks the plan of req and starts its change.
+func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error) {
+	r.applyMu.Lock()
+	defer r.applyMu.Unlock()
+
+	if running := r.running(); running != nil {
+		return nil, fmt.Errorf("%w: operation_id %s", ErrApplyRunning, running.id)
 	}
-	return r.exec(ctx, p.action, applyArgv(p.argv))
+	p, ok := r.take(req.PlanID)
+	if !ok {
+		return nil, ErrUnknownPlan
+	}
+	if req.Action != p.action.Name {
+		return nil, fmt.Errorf("%w: the plan is %s, the apply names %q", ErrPlanMismatch, p.action.Name, req.Action)
+	}
+	if argv, err := p.action.argv(req.Args); err != nil || !slices.Equal(argv, p.argv) {
+		return nil, fmt.Errorf("%w: the plan runs %s", ErrPlanMismatch, display(p.argv))
+	}
+
+	current, _, err := r.planID(ctx, p.action, p.args, p.argv)
+	if err != nil {
+		return nil, err
+	}
+	if current != req.PlanID {
+		return nil, ErrStalePlan
+	}
+	return r.launch(ctx, p), nil
 }
 
 func (r *Runner) store(id string, p storedPlan) {
@@ -202,38 +304,49 @@ func (r *Runner) take(id string) (storedPlan, bool) {
 	return p, ok && r.now().Before(p.expires)
 }
 
-func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, error) {
+func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, map[string]json.RawMessage, error) {
+	paths, err := pathDigests(a, args)
+	if err != nil {
+		return "", nil, err
+	}
 	facts, err := r.facts(ctx, args)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	data, err := json.Marshal(struct {
 		Action string                     `json:"action"`
 		Argv   []string                   `json:"argv"`
+		Paths  map[string]string          `json:"paths"`
 		Facts  map[string]json.RawMessage `json:"facts"`
-	}{a.Name, argv, facts})
+	}{a.Name, argv, paths, facts})
 	if err != nil {
-		return "", fmt.Errorf("encode plan: %w", err)
+		return "", nil, fmt.Errorf("encode plan: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:16]), nil
+	return hex.EncodeToString(sum[:16]), facts, nil
+}
+
+// summary states the command of a plan and the facts of the installation
+// that it changes.
+func summary(apply string, facts map[string]json.RawMessage) string {
+	var parts []string
+	for _, k := range factKeys {
+		if v, ok := facts[k]; ok {
+			parts = append(parts, k+" "+strings.Trim(string(v), `"`))
+		}
+	}
+	return "Runs " + apply + " on the installation with " + strings.Join(parts, ", ") + "."
 }
 
 // facts returns the fields of the status output that identify the installed
 // release of the target that args select.
 func (r *Runner) facts(ctx context.Context, args Args) (map[string]json.RawMessage, error) {
 	status, _ := Lookup("status")
-	target := Args{}
-	for _, p := range targetParams {
-		if v, ok := args[p.Name]; ok {
-			target[p.Name] = v
-		}
-	}
-	argv, err := status.argv(target)
+	argv, err := status.argv(targetArgs(args))
 	if err != nil {
 		return nil, err
 	}
-	_, e, err := r.run(ctx, status, argv)
+	_, e, err := r.run(ctx, status, argv, &capture{})
 	if err != nil {
 		return nil, err
 	}
@@ -267,15 +380,16 @@ func emptyJSON(v json.RawMessage) bool {
 // exec runs `nullify selfhosted <argv> --output json` in a new command tree
 // and returns its envelope, redacted and cut.
 func (r *Runner) exec(ctx context.Context, a Action, argv []string) (Output, error) {
-	out, _, err := r.run(ctx, a, argv)
+	out, _, err := r.run(ctx, a, argv, &capture{})
 	return out, err
 }
 
 // run runs `nullify selfhosted <argv> --output json` in a new command tree.
 // The command reads no input. It returns the output, redacted and cut, and
-// the envelope as the command printed it. A command that fails, prints no
-// envelope of EnvelopeSchema or prints ok false returns ErrCommandFailed.
-func (r *Runner) run(ctx context.Context, a Action, argv []string) (Output, envelope, error) {
+// the envelope as the command printed it. The standard error of the
+// command goes to stderr. A command that fails, prints no envelope of
+// EnvelopeSchema or prints ok false returns ErrCommandFailed.
+func (r *Runner) run(ctx context.Context, a Action, argv []string, stderr *capture) (Output, envelope, error) {
 	full := append(append([]string(nil), argv...), "--output", "json")
 	out := Output{Command: display(full)}
 
@@ -283,7 +397,7 @@ func (r *Runner) run(ctx context.Context, a Action, argv []string) (Output, enve
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(group)
 	root.SetArgs(append([]string{group.Name()}, full...))
-	stdout, stderr := &capture{}, &capture{}
+	stdout := &capture{}
 	root.SetIn(strings.NewReader(""))
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -361,17 +475,23 @@ func clean(text string) string {
 // cut returns text bounded to MaxOutputBytes on a rune boundary, keeping the
 // end of the text when tail is set.
 func cut(text string, tail bool) (string, bool) {
-	if len(text) <= MaxOutputBytes {
+	return cutTo(text, MaxOutputBytes, tail)
+}
+
+// cutTo returns text bounded to limit bytes on a rune boundary, keeping the
+// end of the text when tail is set.
+func cutTo(text string, limit int, tail bool) (string, bool) {
+	if len(text) <= limit {
 		return text, false
 	}
 	if tail {
-		i := len(text) - MaxOutputBytes
+		i := len(text) - limit
 		for i < len(text) && !utf8.RuneStart(text[i]) {
 			i++
 		}
 		return text[i:], true
 	}
-	i := MaxOutputBytes
+	i := limit
 	for i > 0 && !utf8.RuneStart(text[i]) {
 		i--
 	}
@@ -389,13 +509,18 @@ func display(argv []string) string {
 	return strings.Join(words, " ")
 }
 
-// capture keeps the first captureBytes of what is written to it.
+// capture keeps the first captureBytes of what is written to it. It is safe
+// for one writer and concurrent readers.
 type capture struct {
+	mu        sync.Mutex
 	buf       strings.Builder
 	truncated bool
 }
 
 func (c *capture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	n := len(p)
 	room := captureBytes - c.buf.Len()
 	if n > room {
@@ -406,4 +531,8 @@ func (c *capture) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (c *capture) String() string { return c.buf.String() }
+func (c *capture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}

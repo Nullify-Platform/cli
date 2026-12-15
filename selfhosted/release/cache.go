@@ -66,7 +66,9 @@ func (c *Cache) Index(set KeySet, at time.Time) (*Index, error) {
 	return VerifyIndex(set, at, raw, sig)
 }
 
-// StoreIndex verifies a release index, refuses one that is older than the cached index, and caches it.
+// StoreIndex verifies a release index, refuses one that is older than the cached index, and caches it. A
+// cached index that no longer verifies, for example because this CLI no longer trusts its key, still sets the
+// oldest index that the cache accepts: it can only refuse more. A cached index that does not decode sets none.
 func (c *Cache) StoreIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, error) {
 	fresh, err := VerifyIndex(set, at, raw, sig)
 	if err != nil {
@@ -78,7 +80,7 @@ func (c *Cache) StoreIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, e
 	case errors.Is(err, ErrNotCached):
 		cached = nil
 	case err != nil:
-		return nil, fmt.Errorf("the cached index at %s does not verify; remove it to continue: %w", c.root, err)
+		cached = c.unverifiedIndex()
 	}
 	if err := CheckNotOlder(cached, fresh); err != nil {
 		return nil, err
@@ -91,6 +93,19 @@ func (c *Cache) StoreIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, e
 		return nil, err
 	}
 	return fresh, nil
+}
+
+// unverifiedIndex decodes the cached index without a check of its signature, or returns nil.
+func (c *Cache) unverifiedIndex() *Index {
+	raw, err := os.ReadFile(filepath.Join(c.root, indexFile))
+	if err != nil {
+		return nil
+	}
+	index, err := ParseIndex(raw)
+	if err != nil {
+		return nil
+	}
+	return index
 }
 
 // WriteFile writes one file of release version into the cache.
@@ -124,7 +139,9 @@ func (c *Cache) ReadFile(version, name string) ([]byte, error) {
 	return data, err
 }
 
-// Manifest reads the cached release.json of version and checks its signature again.
+// Manifest reads the cached release.json of version and checks it again: against the SHA-256 that the cached
+// index pins for version, and its signature at the publication time that the index or release.json signs.
+// When the cached index has no entry for version, the signature is checked at at, the current time.
 func (c *Cache) Manifest(set KeySet, at time.Time, version string) (*Manifest, error) {
 	raw, err := c.ReadFile(version, ManifestFile)
 	if err != nil {
@@ -134,7 +151,23 @@ func (c *Cache) Manifest(set KeySet, at time.Time, version string) (*Manifest, e
 	if err != nil {
 		return nil, err
 	}
-	m, err := VerifyManifest(set, at, raw, sig)
+
+	signedAt := at
+	index, err := c.Index(set, at)
+	switch {
+	case errors.Is(err, ErrNotCached):
+	case err != nil:
+		return nil, fmt.Errorf("check the cached release.json of %s against the cached index: %w", version, err)
+	default:
+		if entry, ok := index.Entry(version); ok {
+			if got := sha256Hex(raw); got != entry.ReleaseJSONSHA256 {
+				return nil, fmt.Errorf("%w: the cached release.json of %s has sha256 %s, the index pins %s; run nullify selfhosted release download %s again",
+					ErrDigestMismatch, version, got, entry.ReleaseJSONSHA256, version)
+			}
+			signedAt = entry.publishedAt(at)
+		}
+	}
+	m, err := VerifyManifest(set, signedAt, raw, sig)
 	if err != nil {
 		return nil, err
 	}

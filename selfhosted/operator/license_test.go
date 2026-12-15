@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -293,10 +294,12 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 				{match: "kubectl get namespace nullify-jobs --ignore-not-found -o name", out: tt.jobs},
 			})
 			now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+			var sent []byte
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != registrycred.TokenPath {
 					t.Error("unexpected registry credential request")
 				}
+				sent, _ = io.ReadAll(r.Body)
 				w.WriteHeader(tt.status)
 				auth := firstNonEmpty(tt.dockerAuth, `{"auth":"QVdTOnRva2Vu"}`)
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -307,13 +310,14 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			}))
 			defer server.Close()
 			client := registrycred.Client{HTTP: server.Client(), BaseURL: server.URL, ExpectedRegistry: tt.registry, Now: func() time.Time { return now }}
-			file := filepath.Join(t.TempDir(), "download-license.json")
-			require.NoError(t, os.WriteFile(file, []byte(`{"fixture":true}`), 0o600))
+			file, bundle := licenseBundleFile(t, LicenseClaims{ID: "lic-1"}, "credential-canary")
 			var stdout, stderr bytes.Buffer
 			k := &kube{namespace: "nullify", release: "fixture", stdout: &stdout, stderr: &stderr}
 
 			err := writePullSecret(t.Context(), k, pullSecretOptions{licenseFile: file, jobsNamespace: tt.jobsNS}, client)
 			require.ErrorIs(t, err, tt.wantErr)
+			require.JSONEq(t, `{"license":`+string(bundle.License)+`}`, string(sent), "only the signed licence goes to the token service")
+			require.NotContains(t, string(sent), "credential-canary")
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
 			require.Contains(t, stdout.String(), tt.wantWritten)
 			require.NotContains(t, stdout.String()+stderr.String(), "docker_config_json")

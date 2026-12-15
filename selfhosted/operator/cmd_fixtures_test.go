@@ -109,6 +109,8 @@ type releaseFixture struct {
 	// requests counts the calls of each route.
 	requests map[string]int
 	archive  []byte
+	// dockerConfig replaces the docker config of the registry login when set.
+	dockerConfig string
 }
 
 // newReleaseFixture publishes releases 1.0.0, 1.1.0 (a security fix) and
@@ -159,7 +161,7 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 		writeTestJSON(w, map[string]any{"downloads": downloads})
 	}))
 	mux.HandleFunc("POST /v1/registry/token", f.authorized("token", func(w http.ResponseWriter, _ *http.Request) {
-		config := `{"auths":{"` + f.registry + `":{"auth":"dXNlcjpwYXNz"}}}`
+		config := firstNonEmpty(f.dockerConfig, `{"auths":{"`+f.registry+`":{"auth":"dXNlcjpwYXNz"}}}`)
 		writeTestJSON(w, release.RegistryToken{Registry: f.registry, Username: "user", Password: "pass", ExpiresAt: testNow.Add(time.Hour), DockerConfigJSON: config})
 	}))
 	mux.HandleFunc("GET /files/{version}/{name}", func(w http.ResponseWriter, r *http.Request) {

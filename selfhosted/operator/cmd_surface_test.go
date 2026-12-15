@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/profile"
+	"github.com/nullify-platform/cli/selfhosted/registrycred"
 	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
@@ -97,11 +101,11 @@ func TestInstallProfiles(t *testing.T) {
 	_, _, err = runSelfhosted(t, Options{}, "install", "use", "lab")
 	require.NoError(t, err)
 	t.Setenv(profile.EnvInstall, "")
-	require.True(t, profile.SelectedAirgapped())
+	require.True(t, profile.SelectedAirgapped(""))
 
 	_, _, err = runSelfhosted(t, Options{}, "install", "remove", "lab")
 	require.NoError(t, err)
-	require.False(t, profile.SelectedAirgapped())
+	require.False(t, profile.SelectedAirgapped(""))
 }
 
 func TestProfileFillsTheClusterSettings(t *testing.T) {
@@ -462,32 +466,64 @@ func TestLicensedChartOfAnAirgappedLicenceUsesTheCache(t *testing.T) {
 	require.Empty(t, f.requests, "an air-gapped licence never calls Nullify on install")
 }
 
-func TestDistributionURL(t *testing.T) {
-	s := &settings{}
-	got, err := s.distributionURL(LicenseClaims{Region: "eu"})
-	require.NoError(t, err)
-	require.Equal(t, "https://distribution.eu.nullify.ai", got)
+func TestPullSecretRefreshChecksTheLogin(t *testing.T) {
+	tests := []struct {
+		name   string
+		config func(registry string) string
+	}{
+		{name: "login of another registry", config: func(string) string { return `{"auths":{"other.example.test":{"auth":"dXNlcjpwYXNz"}}}` }},
+		{name: "two logins", config: func(registry string) string {
+			return `{"auths":{"` + registry + `":{"auth":"dXNlcjpwYXNz"},"other.example.test":{"auth":"dXNlcjpwYXNz"}}}`
+		}},
+		{name: "no password", config: func(registry string) string { return `{"auths":{"` + registry + `":{"username":"user"}}}` }},
+		{name: "no docker config", config: func(string) string { return `null` }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			f := newReleaseFixture(t)
+			f.dockerConfig = tt.config(f.registry)
+			licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+			calls := fakeTools(t, []response{{match: "kubectl * get namespace nullify-jobs *", out: "namespace/nullify-jobs\n"}})
 
-	got, err = s.distributionURL(LicenseClaims{Region: "us", Deployment: &LicenseDeployment{ServiceURLs: &struct {
+			_, _, err := runSelfhosted(t, f.options(), "registry", "pull-secret", "refresh", "--kube-context", "c", "--jobs-namespace", "nullify-jobs",
+				"--apply", "--license", licence, "--dist-url", f.server.URL)
+			require.ErrorIs(t, err, registrycred.ErrTokenService)
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "create -f -")
+		})
+	}
+}
+
+func TestDistributionURL(t *testing.T) {
+	testStack := &LicenseDeployment{ServiceURLs: &struct {
 		Billing      string `json:"billing,omitempty"`
 		Distribution string `json:"distribution,omitempty"`
 		AIGateway    string `json:"ai_gateway,omitempty"`
-	}{Distribution: "https://dist.test.example"}}})
-	require.NoError(t, err)
-	require.Equal(t, "https://dist.test.example", got)
-
-	_, err = s.distributionURL(LicenseClaims{})
-	require.ErrorIs(t, err, ErrInvalidOption)
-
-	s = &settings{g: globalOptions{distURL: "https://flag.example"}}
-	got, err = s.distributionURL(LicenseClaims{Region: "eu"})
-	require.NoError(t, err)
-	require.Equal(t, "https://flag.example", got)
-
-	s = &settings{g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}}
-	got, err = s.distributionURL(LicenseClaims{})
-	require.NoError(t, err)
-	require.Equal(t, "https://distribution.au.nullify.ai", got)
+	}{Distribution: "https://dist.test.example"}}
+	tests := []struct {
+		name    string
+		g       globalOptions
+		claims  LicenseClaims
+		want    string
+		wantErr error
+	}{
+		{name: "licence region", claims: LicenseClaims{Region: "eu"}, want: "https://distribution.eu.nullify.ai"},
+		{name: "licence service_urls are ignored", claims: LicenseClaims{Region: "us", Deployment: testStack}, want: "https://distribution.us.nullify.ai"},
+		{name: "licence cloud_url is ignored", claims: LicenseClaims{Region: "au", CloudURL: "https://billing.test.example"}, want: "https://distribution.au.nullify.ai"},
+		{name: "service_urls without a region", claims: LicenseClaims{Deployment: testStack}, wantErr: ErrInvalidOption},
+		{name: "unknown licence region", claims: LicenseClaims{Region: "mars"}, wantErr: ErrLicenseInvalid},
+		{name: "no region", wantErr: ErrInvalidOption},
+		{name: "flag wins", g: globalOptions{distURL: "https://flag.example"}, claims: LicenseClaims{Region: "eu"}, want: "https://flag.example"},
+		{name: "profile region", g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}, want: "https://distribution.au.nullify.ai"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &settings{g: tt.g}
+			got, err := s.distributionURL(tt.claims)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestLicenseRequestToken(t *testing.T) {
@@ -608,31 +644,126 @@ func TestSupportBundleFlags(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidOption)
 }
 
+// vulnDataTar writes a tar with files and returns its path.
+func vulnDataTar(t *testing.T, dir, name string, files map[string]string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		require.NoError(t, w.WriteHeader(&tar.Header{Name: n, Mode: 0o600, Size: int64(len(files[n])), Typeflag: tar.TypeReg}))
+		_, err := w.Write([]byte(files[n]))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	return writeFile(t, dir, name, buf.String())
+}
+
 func TestVulnDataVerify(t *testing.T) {
 	f := newReleaseFixture(t)
 	dir := t.TempDir()
-	content := "vulnerability data bundle"
-	bundlePath := writeFile(t, dir, "vdb-0123456789abcdef.tar", content)
-	writeFile(t, dir, "vdb-0123456789abcdef.tar.sig", string(f.signer.sign(t, []byte(content))))
-	descriptor := writeFile(t, dir, "vdb-0123456789abcdef.json", string(mustJSON(t, VulnDataDescriptor{Format: VulnDataFormat, ID: "vdb-0123456789abcdef", BuiltAt: "2026-12-14T00:00:00Z", SHA256: sha256Text([]byte(content))})))
-	s := &settings{opts: f.options()}
-
-	result, err := s.verifyVulnData(bundlePath, descriptor, bundlePath+".sig")
+	bundlePath := vulnDataTar(t, dir, "vdb.tar", map[string]string{"./vdb/manifest.json": "{}", "vdb/feeds/osv.db": "osv"})
+	content, err := os.ReadFile(bundlePath)
 	require.NoError(t, err)
-	require.Equal(t, "vdb-0123456789abcdef", result.ID)
-	require.Equal(t, f.signer.key.Fingerprint, result.Key)
-
-	tampered := writeFile(t, dir, "tampered.tar", content+"x")
-	_, err = s.verifyVulnData(tampered, descriptor, bundlePath+".sig")
-	require.ErrorIs(t, err, release.ErrDigestMismatch)
-
+	writeFile(t, dir, "vdb.tar.sig", string(f.signer.sign(t, content)))
+	descriptorRaw := mustJSON(t, VulnDataDescriptor{Format: VulnDataFormat, ID: "vdb-0123456789abcdef", BuiltAt: "2026-12-14T00:00:00Z", SHA256: sha256Text(content)})
+	descriptor := writeFile(t, dir, "vdb.json", string(descriptorRaw))
+	writeFile(t, dir, "vdb.json.sig", string(f.signer.sign(t, descriptorRaw)))
+	forged := writeFile(t, dir, "forged.json", string(mustJSON(t, VulnDataDescriptor{Format: VulnDataFormat, ID: "vdb-other", SHA256: sha256Text(content)})))
+	tampered := writeFile(t, dir, "tampered.tar", string(content)+"x")
+	wrongFormatRaw := []byte(`{"format":"other","id":"x","sha256":"00"}`)
+	wrongFormat := writeFile(t, dir, "wrong.json", string(wrongFormatRaw))
+	writeFile(t, dir, "wrong.json.sig", string(f.signer.sign(t, wrongFormatRaw)))
 	badSig := writeFile(t, dir, "bad.sig", string(f.signer.sign(t, []byte("other"))))
-	_, err = s.verifyVulnData(bundlePath, descriptor, badSig)
-	require.ErrorIs(t, err, release.ErrBadSignature)
 
-	wrongFormat := writeFile(t, dir, "wrong.json", `{"format":"other","id":"x","sha256":"00"}`)
-	_, err = s.verifyVulnData(bundlePath, wrongFormat, bundlePath+".sig")
-	require.ErrorIs(t, err, ErrInvalidOption)
+	m := testReleaseManifest(f.signer, "1.2.0", f.archive, nil)
+	m.VulnData = release.VulnData{ID: "vdb-fromrelease", BuiltAt: "2026-12-14T00:00:00Z", SHA256: sha256Text(content)}
+	raw := mustJSON(t, m)
+	index := mustJSON(t, release.Index{SchemaVersion: release.IndexSchemaV1, GeneratedAt: testNow.Add(-time.Hour),
+		Releases: []release.IndexEntry{{Version: "1.2.0", PublishedAt: testNow.Add(-time.Hour), ReleaseJSONSHA256: sha256Text(raw)}}})
+	opts := f.options()
+	opts.Distribution.CacheDir = t.TempDir()
+	cache := release.NewCache(opts.Distribution.CacheDir)
+	_, err = cache.StoreIndex(release.Keys{f.signer.key}, testNow, index, f.signer.sign(t, index))
+	require.NoError(t, err)
+	_, err = cache.WriteFile("1.2.0", release.ManifestFile, raw)
+	require.NoError(t, err)
+	_, err = cache.WriteFile("1.2.0", release.ManifestSignatureFile, f.signer.sign(t, raw))
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		src        vulnDataSources
+		wantID     string
+		wantSource string
+		wantErr    error
+	}{
+		{name: "signed descriptor", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", descriptor: descriptor, descriptorSignature: descriptor + ".sig"},
+			wantID: "vdb-0123456789abcdef", wantSource: "the descriptor"},
+		{name: "release.json", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", releaseVersion: "1.2.0"},
+			wantID: "vdb-fromrelease", wantSource: "release.json of 1.2.0"},
+		{name: "descriptor without its signature", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", descriptor: forged, descriptorSignature: descriptor + ".sig"},
+			wantErr: release.ErrBadSignature},
+		{name: "tampered bundle", src: vulnDataSources{bundle: tampered, signature: bundlePath + ".sig", descriptor: descriptor, descriptorSignature: descriptor + ".sig"},
+			wantErr: release.ErrDigestMismatch},
+		{name: "bundle signature of other content", src: vulnDataSources{bundle: bundlePath, signature: badSig, descriptor: descriptor, descriptorSignature: descriptor + ".sig"},
+			wantErr: release.ErrBadSignature},
+		{name: "wrong descriptor format", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", descriptor: wrongFormat, descriptorSignature: wrongFormat + ".sig"},
+			wantErr: ErrInvalidOption},
+		{name: "no signed document", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig"}, wantErr: ErrInvalidOption},
+		{name: "release not cached", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", releaseVersion: "1.3.0"}, wantErr: release.ErrNotCached},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &settings{opts: opts}
+			result, err := s.verifyVulnData(tt.src)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantID, result.ID)
+			require.Equal(t, tt.wantSource, result.Source)
+		})
+	}
+}
+
+func TestVulnDataContentDigest(t *testing.T) {
+	dir := t.TempDir()
+	first := vulnDataTar(t, dir, "a.tar", map[string]string{"./vdb/b": "two", "vdb/a": "one"})
+	sameFiles := vulnDataTar(t, dir, "b.tar", map[string]string{"vdb/a": "one", "vdb/b": "two"})
+	otherFile := vulnDataTar(t, dir, "c.tar", map[string]string{"vdb/a": "one", "vdb/b": "three"})
+
+	_, a, err := vulnDataDigests(first)
+	require.NoError(t, err)
+	_, b, err := vulnDataDigests(sameFiles)
+	require.NoError(t, err)
+	_, c, err := vulnDataDigests(otherFile)
+	require.NoError(t, err)
+
+	listing := sha256Text([]byte(sha256Text([]byte("one")) + "  vdb/a\n" + sha256Text([]byte("two")) + "  vdb/b\n"))
+	require.Equal(t, listing, a)
+	require.Equal(t, a, b)
+	require.NotEqual(t, a, c)
+}
+
+func TestVulnDataConfirmation(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	tests := []struct {
+		name    string
+		logs    string
+		wantErr error
+	}{
+		{name: "confirmed", logs: "importing\n" + ResultPrefix + `{"id":"vdb-1","contentSHA256":"` + digest + `"}` + "\n"},
+		{name: "other content", logs: ResultPrefix + `{"id":"vdb-1","contentSHA256":"` + strings.Repeat("cd", 32) + `"}`, wantErr: ErrVulnDataUnconfirmed},
+		{name: "other id", logs: ResultPrefix + `{"id":"vdb-2","contentSHA256":"` + digest + `"}`, wantErr: ErrVulnDataUnconfirmed},
+		{name: "no result", logs: "imported\n", wantErr: ErrVulnDataUnconfirmed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorIs(t, checkVulnDataConfirmation([]byte(tt.logs), "vdb-1", digest), tt.wantErr)
+		})
+	}
 }
 
 func TestVulnDataRequestJob(t *testing.T) {
@@ -643,13 +774,13 @@ func TestVulnDataRequestJob(t *testing.T) {
 	}}
 	template.Metadata.Labels = map[string]string{"app.kubernetes.io/component": "vulndb-refresh"}
 
-	job, err := vulnDataRequestJob("nullify", template, "vdb-0123456789abcdef")
+	job, err := vulnDataRequestJob("nullify", template, "vdb-0123456789abcdef", "c0ffee")
 	require.NoError(t, err)
 	require.Equal(t, "nullify-vulndb-request-vdb-0123456789abcdef", job["metadata"].(map[string]any)["name"])
 	spec := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
 	require.Equal(t, "Never", spec["restartPolicy"])
 	require.Equal(t, []any{map[string]any{"name": "platform-init"}}, spec["initContainers"])
-	require.Equal(t, []any{map[string]any{"name": "request", "image": "vuln-refresh@sha256:1", "args": []any{"-request-bundle", "vdb-0123456789abcdef", "-timeout", "10m"}}}, spec["containers"])
+	require.Equal(t, []any{map[string]any{"name": "request", "image": "vuln-refresh@sha256:1", "args": []any{"-request-bundle", "vdb-0123456789abcdef", "-content-sha256", "c0ffee", "-timeout", "10m"}}}, spec["containers"])
 	require.Equal(t, []any{"-source", "ghsa"}, template.Spec["containers"].([]any)[0].(map[string]any)["args"], "the CronJob template is not changed")
 }
 

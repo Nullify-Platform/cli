@@ -2,7 +2,6 @@ package operator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -73,19 +72,23 @@ func (s *settings) offline(claims LicenseClaims) bool {
 	return s.airgapped() || claims.ConnectivityValue() == profile.Airgapped
 }
 
-// distributionURL returns the address of the distribution service: --dist-url
-// or the profile's, else the address of the licence region, else of the
-// profile region.
+// distributionURL returns the address of the distribution service that gets
+// the licence credential: --dist-url or the profile's, else the address of the
+// region table for the licence region, else for the profile region. It never
+// takes an address from a licence field: the CLI does not verify the licence
+// signature, so a changed licence file must not send the credential to
+// another host.
 func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
 	if s.g.distURL != "" {
 		return s.g.distURL, nil
 	}
-	endpoints, err := claims.Endpoints()
-	switch {
-	case err == nil && endpoints.DistributionURL != "":
-		return endpoints.DistributionURL, nil
-	case err != nil && !errors.Is(err, region.ErrNoRegion):
-		return "", fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+	if name := claims.RegionValue(); name != "" {
+		r, err := region.Parse(name)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+		}
+		e, _ := region.Lookup(r)
+		return e.DistributionURL, nil
 	}
 	if s.g.hasProfile && s.g.profile.Region != "" {
 		if e, ok := region.Lookup(region.Region(s.g.profile.Region)); ok {
