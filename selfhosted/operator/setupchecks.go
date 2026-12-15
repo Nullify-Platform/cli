@@ -203,6 +203,13 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 			continue
 		}
 		if _, err := c.net.Get(ctx, target); err != nil {
+			if dnsErr := (*net.DNSError)(nil); errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				r.add(checkResult{check: "egress " + hostOf(target), status: statusFail,
+					detail: fmt.Sprintf("the licence sends this install to %s, and the name %s does not resolve", target, hostOf(target)),
+					fix: "check the DNS of this machine and of the cluster. If the name resolves nowhere, the Nullify service of the licence region is not open yet: " +
+						"ask Nullify for a licence that names the service URLs to use"})
+				continue
+			}
 			r.add(checkResult{check: "egress " + hostOf(target), status: statusFail, detail: fmt.Sprintf("this machine cannot reach %s: %v", target, err),
 				fix: "allow HTTPS (443) from the cluster nodes and from this machine to " + hostOf(target) + ", or set the proxy of the install"})
 			continue
