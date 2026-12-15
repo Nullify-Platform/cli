@@ -62,10 +62,10 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if secrets, err = decryptSecrets(ctx, filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
 			return err
 		}
+		if manifest.Release != "" && manifest.Release != k.release {
+			return fmt.Errorf("%w: the backup holds the data and key Secrets of release %s, not %s; choose its release name with --release. Nothing changed", ErrInvalidBackup, manifest.Release, k.release)
+		}
 		if o.secretsOnly {
-			if manifest.Release != "" && manifest.Release != k.release {
-				return fmt.Errorf("%w: the backup holds the key Secrets of release %s, not %s; choose its release name with --release", ErrInvalidBackup, manifest.Release, k.release)
-			}
 			question = fmt.Sprintf("Restore the key Secrets of release %s in namespace %s from revision %d. When replacing keys, the backup must match the data the release uses.",
 				k.release, k.namespace, manifest.Revision)
 		} else {
