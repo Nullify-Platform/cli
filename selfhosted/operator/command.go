@@ -651,6 +651,9 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if keepData && o.purge {
 				return fmt.Errorf("%w: give one of --keep-data and --purge", ErrInvalidOption)
 			}
+			if o.deleteNamespace && !o.purge {
+				return fmt.Errorf("%w: --delete-namespace needs --purge", ErrInvalidOption)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
@@ -659,7 +662,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
 			}
 			if !apply {
-				return previewUninstall(cmd, k, o.purge)
+				return previewUninstall(cmd, k, o.purge, o.deleteNamespace)
 			}
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
@@ -679,7 +682,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.purge, "purge", false, "also delete the generated Secrets, PVCs, the Job namespace and the recipe sandbox namespace")
 	confirmReleaseFlag(f, &confirmRelease)
 	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "with --purge, the Job namespace of a release that is not installed, when the chart did not make it")
-	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace")
+	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace; refused when it holds another Helm release or Pod")
 	return cmd
 }
 
