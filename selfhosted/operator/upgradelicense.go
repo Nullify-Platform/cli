@@ -100,23 +100,34 @@ func addLicenseValues(ctx context.Context, k *kube, path string, o *releaseOptio
 		return none, err
 	}
 
+	file, cleanup, err := writeLicenseValues(settings)
+	if err != nil {
+		return none, err
+	}
+	o.licenseValues = file
+	return cleanup, nil
+}
+
+// writeLicenseValues writes the values document of the settings to a new
+// temporary file. It returns the path of the file and the function that
+// removes it.
+func writeLicenseValues(settings []licenseSetting) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "nullify-license-values-")
 	if err != nil {
-		return none, fmt.Errorf("create the licence values file: %w", err)
+		return "", nil, fmt.Errorf("create the licence values file: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	raw, err := yaml.Marshal(licenseValues(settings))
 	if err != nil {
 		cleanup()
-		return none, fmt.Errorf("encode the licence values: %w", err)
+		return "", nil, fmt.Errorf("encode the licence values: %w", err)
 	}
 	file := filepath.Join(dir, "license-values.yaml")
 	if err := os.WriteFile(file, raw, 0o600); err != nil {
 		cleanup()
-		return none, fmt.Errorf("write the licence values file: %w", err)
+		return "", nil, fmt.Errorf("write the licence values file: %w", err)
 	}
-	o.licenseValues = file
-	return cleanup, nil
+	return file, cleanup, nil
 }
 
 // licenseDrift returns the settings whose value in the computed values of

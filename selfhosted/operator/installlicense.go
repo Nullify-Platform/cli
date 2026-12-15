@@ -52,20 +52,9 @@ func prepareInstallLicense(k *kube, o *releaseOptions) (func(), error) {
 		settings = append(settings, licenseSetting{path: []string{"license", "existingSecret"}, value: lic.secret})
 	}
 
-	dir, err := os.MkdirTemp("", "nullify-license-values-")
+	file, cleanup, err := writeLicenseValues(settings)
 	if err != nil {
-		return nil, fmt.Errorf("create the licence values file: %w", err)
-	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	raw, err := yaml.Marshal(licenseValues(settings))
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("encode the licence values: %w", err)
-	}
-	file := filepath.Join(dir, "license-values.yaml")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		cleanup()
-		return nil, fmt.Errorf("write the licence values file: %w", err)
+		return nil, err
 	}
 	o.values = append(o.values, file)
 

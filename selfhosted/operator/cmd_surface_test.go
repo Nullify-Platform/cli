@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -597,11 +598,68 @@ func TestConfigValidate(t *testing.T) {
 	require.Equal(t, statusFail, e.Checks[0].Status)
 	require.Contains(t, e.Checks[0].Detail, `sets billing.cloud.region to "us"`)
 	require.Equal(t, Check{Check: "chart render", Status: statusPass, Detail: "the chart accepts the values"}, e.Checks[1])
-	require.Equal(t, []string{"helm template nullify ./chart --namespace nullify --values " + values}, loggedCalls(t, calls))
+	logged := loggedCalls(t, calls)
+	require.Len(t, logged, 1)
+	require.Regexp(t, `^helm template nullify \./chart --namespace nullify --values `+regexp.QuoteMeta(values)+` --values \S+/license-values\.yaml$`, logged[0])
 
 	fakeTools(t, []response{{match: "helm template *", exit: 1, stderr: "values don't meet the specifications of the schema"}})
 	_, _, err = runSelfhosted(t, Options{}, "config", "validate", "--chart", "./chart")
 	require.ErrorIs(t, err, ErrChecksFailed)
+}
+
+func TestConfigValidateAndRenderApplyTheLicence(t *testing.T) {
+	testHome(t)
+	dir := t.TempDir()
+	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	values := writeFile(t, dir, "values.yaml", "admin:\n  email: a@example.com\n")
+	calls := fakeTools(t, []response{{match: "helm template *", out: "kind: ConfigMap\n"}})
+
+	out, _, err := runSelfhosted(t, Options{}, "config", "validate", "--chart", "./chart", "-f", values, "--license", licence, "--output", "json")
+	require.NoError(t, err)
+	e := decodeEnvelope(t, out)
+	require.Equal(t, statusPass, e.Checks[0].Status)
+	require.Equal(t, statusPass, e.Checks[1].Status)
+
+	_, _, err = runSelfhosted(t, Options{}, "config", "render", "--chart", "./chart", "-f", values, "--license", licence)
+	require.NoError(t, err)
+
+	logged := loggedCalls(t, calls)
+	require.Len(t, logged, 2)
+	for _, call := range logged {
+		require.Regexp(t, `--values `+regexp.QuoteMeta(values)+` --values \S+/license-values\.yaml$`, call)
+	}
+
+	calls = fakeTools(t, []response{{match: "helm template *", out: "kind: ConfigMap\n"}})
+	_, _, err = runSelfhosted(t, Options{}, "config", "render", "--chart", "./chart", "-f", values)
+	require.NoError(t, err)
+	require.Equal(t, []string{"helm template nullify ./chart --namespace nullify --values " + values}, loggedCalls(t, calls))
+}
+
+func TestConfigRenderRefusesValuesThatConflictWithTheLicence(t *testing.T) {
+	testHome(t)
+	dir := t.TempDir()
+	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	values := writeFile(t, dir, "values.yaml", "billing:\n  cloud:\n    region: us\n")
+	calls := fakeTools(t, []response{{match: "helm template *", out: "kind: ConfigMap\n"}})
+
+	_, _, err := runSelfhosted(t, Options{}, "config", "render", "--chart", "./chart", "-f", values, "--license", licence)
+	require.ErrorContains(t, err, `sets billing.cloud.region to "us"`)
+	require.Empty(t, loggedCalls(t, calls))
+}
+
+func TestLicenseValuesFile(t *testing.T) {
+	file, cleanup, err := writeLicenseValues([]licenseSetting{
+		{path: []string{"billing", "mode"}, value: "remote"},
+		{path: []string{"license", "existingSecret"}, value: "nullify-license"},
+	})
+	require.NoError(t, err)
+	raw, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.YAMLEq(t, "billing: {mode: remote}\nlicense: {existingSecret: nullify-license}\n", string(raw))
+
+	cleanup()
+	_, err = os.Stat(file)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestConfigDiffHelpers(t *testing.T) {

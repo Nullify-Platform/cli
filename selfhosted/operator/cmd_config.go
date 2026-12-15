@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -80,11 +81,12 @@ func configValidateCommand(s *settings) *cobra.Command {
 			r := &report{out: cmd.OutOrStdout(), table: true}
 			defer r.flush()
 
+			var settings []licenseSetting
 			if s.g.license != "" {
 				lic, err := readInstallLicense(s.g.license)
 				if err == nil {
-					var settings []licenseSetting
 					if settings, err = licenseSettings(lic.claims); err == nil {
+						settings = append([]licenseSetting{}, settings...)
 						err = checkLicenseSettings(settings, s.values, set)
 					}
 				}
@@ -95,7 +97,7 @@ func configValidateCommand(s *settings) *cobra.Command {
 				}
 			}
 
-			if _, err := s.renderChart(cmd, set); err != nil {
+			if _, err := s.renderChart(cmd, set, settings); err != nil {
 				r.add(checkResult{check: "chart render", status: statusFail, detail: err.Error(), fix: "fix the values that the chart refuses"})
 			} else {
 				r.pass("chart render", "the chart accepts the values")
@@ -114,7 +116,21 @@ func configRenderCommand(s *settings) *cobra.Command {
 		Short: "Print the Kubernetes objects that the chart renders with the values, without a cluster",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			manifest, err := s.renderChart(cmd, set)
+			var settings []licenseSetting
+			if s.g.license != "" {
+				lic, err := readInstallLicense(s.g.license)
+				if err != nil {
+					return err
+				}
+				if settings, err = licenseSettings(lic.claims); err != nil {
+					return err
+				}
+				settings = append([]licenseSetting{}, settings...)
+				if err := checkLicenseSettings(settings, s.values, set); err != nil {
+					return err
+				}
+			}
+			manifest, err := s.renderChart(cmd, set, settings)
 			if err != nil {
 				return err
 			}
@@ -189,8 +205,10 @@ func configDiffCommand(s *settings) *cobra.Command {
 }
 
 // renderChart runs helm template with the chart and the values. It needs no
-// cluster.
-func (s *settings) renderChart(cmd *cobra.Command, set []string) ([]byte, error) {
+// cluster. When licence is not nil, it adds the settings that the licence
+// decides after the values files, as install and upgrade do. A licence
+// without settings is an empty slice that is not nil.
+func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licenseSetting) ([]byte, error) {
 	if err := requireTools("helm"); err != nil {
 		return nil, err
 	}
@@ -209,8 +227,20 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	releaseName := settingFromEnv(s.release, "K8S_RELEASE", "nullify")
 	o := releaseOptions{chart: chart, values: s.values, set: set}
-	args := append([]string{"template", settingFromEnv(s.release, "K8S_RELEASE", "nullify"), chart.ref,
+	if licence != nil {
+		if secret, ok := valuesSetting(s.values, []string{"license", "existingSecret"}); !ok || secret == "" {
+			licence = append(slices.Clone(licence), licenseSetting{path: []string{"license", "existingSecret"}, value: name(releaseName, "license")})
+		}
+		file, cleanup, err := writeLicenseValues(licence)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		o.licenseValues = file
+	}
+	args := append([]string{"template", releaseName, chart.ref,
 		"--namespace", settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify")}, chart.versionArgs()...)
 	return capture(cmd.Context(), nil, "helm template", "helm", append(args, o.helmValues()...)...)
 }
