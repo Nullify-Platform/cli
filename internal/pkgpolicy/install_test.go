@@ -94,3 +94,25 @@ func TestFirstDownloadRequiresGateway(t *testing.T) {
 	require.Equal(t, RulingDeny, rep.JSON().Verdict)
 	require.Equal(t, "cooldown_unknown", rep.Verdicts[0].Rule)
 }
+
+func TestManagedLockfileSources(t *testing.T) {
+	const gateway = "tenant.pkg.example"
+	for _, tc := range []struct {
+		url     string
+		trusted bool
+	}{
+		{"https://tenant.pkg.example/npm/@scope/demo/-/demo-1.0.0.tgz", true},
+		{"https://other.pkg.example/npm/@scope/demo/-/demo-1.0.0.tgz", false},
+		{"https://tenant.pkg.example/npm/other/-/demo-1.0.0.tgz", false},
+		{"https://tenant.pkg.example/npm/@scope/demo/-/demo-1.0.0.tgz?token=secret", false},
+		{"https://user:secret@tenant.pkg.example/npm/@scope/demo/-/demo-1.0.0.tgz", false},
+	} {
+		data := []byte(`{"packages":{"node_modules/@scope/demo":{"version":"1.0.0","resolved":"` + tc.url + `"}}}`)
+		pkgs, err := ManifestChanges("package-lock.json", nil, data)
+		require.NoError(t, err)
+		require.Len(t, pkgs, 1)
+		require.Equal(t, problemOtherSource, pkgs[0].Problem)
+		require.Equal(t, tc.trusted, NewChecker(Config{Gateway: gateway}).preparePackage(pkgs[0]).Problem == "")
+		require.Equal(t, problemOtherSource, NewChecker(Config{}).preparePackage(pkgs[0]).Problem)
+	}
+}

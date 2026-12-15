@@ -163,7 +163,13 @@ func npmLockDeps(data []byte, locked map[string]version) ([]Package, error) {
 		}
 		if entry.Resolved != "" {
 			u, err := url.Parse(entry.Resolved)
-			if err != nil || u.Scheme != "https" || u.Host != "registry.npmjs.org" || u.User != nil {
+			switch {
+			case err != nil || u.Scheme != "https" || u.User != nil || u.Host == "":
+				p.Problem = problemOtherSource
+			case u.Host != "registry.npmjs.org":
+				if p.Problem == "" && gatewayTarball(u, p.Name) {
+					p.gatewayHost = u.Host
+				}
 				p.Problem = problemOtherSource
 			}
 		}
@@ -175,4 +181,10 @@ func npmLockDeps(data []byte, locked map[string]version) ([]Package, error) {
 		deps = append(deps, p)
 	}
 	return deps, nil
+}
+
+func gatewayTarball(u *url.URL, name string) bool {
+	file, ok := strings.CutPrefix(u.Path, "/npm/"+name+"/-/")
+	return ok && u.RawQuery == "" && u.Fragment == "" && strings.HasSuffix(file, ".tgz") &&
+		!strings.HasPrefix(file, ".") && !strings.ContainsAny(file, `/\`)
 }

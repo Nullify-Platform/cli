@@ -199,7 +199,9 @@ func ManifestChanges(path string, before, after []byte) ([]Package, error) {
 }
 
 func changedDependencies(old, cur []Package) []Package {
-	keyOf := func(p Package) string { return depKey(p) + "\x00" + p.Spec + "\x00" + p.Problem }
+	keyOf := func(p Package) string {
+		return depKey(p) + "\x00" + p.Spec + "\x00" + p.Problem + "\x00" + p.gatewayHost
+	}
 	seen := map[string]bool{}
 	for _, p := range old {
 		seen[keyOf(p)] = true

@@ -214,9 +214,7 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 	}
 	pkgs = slices.Clone(pkgs)
 	for i, p := range pkgs {
-		if _, source, ok := strings.Cut(p.String(), "://"); ok && strings.ContainsAny(source, "@?#") {
-			pkgs[i] = Package{Ecosystem: p.Ecosystem, Name: "(private source)", Problem: problemNotRegistry}
-		}
+		pkgs[i] = c.preparePackage(p)
 	}
 	verdicts := make([]Verdict, len(pkgs))
 	if c.gateway != "" {
@@ -244,6 +242,16 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 		}
 	}
 	return rep
+}
+
+func (c *Checker) preparePackage(p Package) Package {
+	if _, source, ok := strings.Cut(p.String(), "://"); ok && strings.ContainsAny(source, "@?#") {
+		return Package{Ecosystem: p.Ecosystem, Name: "(private source)", Problem: problemNotRegistry}
+	}
+	if p.gatewayHost != "" && p.gatewayHost == c.gateway && p.Problem == problemOtherSource {
+		p.Problem = ""
+	}
+	return p
 }
 
 func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {

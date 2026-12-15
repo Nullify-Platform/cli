@@ -63,6 +63,8 @@ type Package struct {
 	Version   string
 	// Problem is why the package cannot be checked, for example a git URL or a name made at run time.
 	Problem string
+
+	gatewayHost string
 }
 
 // String returns "<ecosystem> <name>[ <version or spec>]".
