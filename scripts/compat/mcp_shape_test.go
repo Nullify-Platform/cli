@@ -232,6 +232,11 @@ func fakeMCPWriteCLI() int {
 		}
 	}
 	s := server.NewMCPServer("fixture", "1")
+	if os.Getenv("COMPAT_FAKE_MCP_READ") == "1" {
+		s.AddTool(mcpgo.NewTool("fixture_read", mcpgo.WithReadOnlyHintAnnotation(true), mcpgo.WithDestructiveHintAnnotation(false), mcpgo.WithString("id", mcpgo.Required())), func(_ context.Context, r mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			return mcpgo.NewToolResultError("private response " + r.GetString("id", "") + os.Getenv("NULLIFY_TOKEN")), nil
+		})
+	}
 	s.AddTool(mcpgo.NewTool("start_pentest", mcpgo.WithString("application_id", mcpgo.Required())), func(ctx context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		c := api.NewClient(os.Getenv("NULLIFY_HOST"), os.Getenv("NULLIFY_TOKEN"), nil)
 		c.BaseURL = os.Getenv("NULLIFY_HOST")
