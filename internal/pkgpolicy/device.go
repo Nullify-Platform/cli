@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/managed"
@@ -41,26 +42,30 @@ func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package) []Verdict {
 		}
 		byEco[p.Ecosystem] = append(byEco[p.Ecosystem], i)
 	}
+	var checks sync.WaitGroup
 	for eco, indexes := range byEco {
-		input := make([]devicePackage, len(indexes))
-		for j, i := range indexes {
-			input[j] = devicePackage{pkgs[i].Name, pkgs[i].Version}
-		}
-		replies, err := deviceDecisions(ctx, c.gateway, eco, input)
-		for j, i := range indexes {
-			v := Verdict{Package: pkgs[i]}
-			if err != nil {
-				v.Status, v.Problem = StatusUnchecked, "cannot verify the managed gateway. Ask IT to check nullify-pkg status, enrollment and outbound network rules"
-				verdicts[i] = v
-				continue
+		checks.Go(func() {
+			input := make([]devicePackage, len(indexes))
+			for j, i := range indexes {
+				input[j] = devicePackage{pkgs[i].Name, pkgs[i].Version}
 			}
-			d := replies[j]
-			if v.Package.Version == "" {
-				v.Resolved = "the gateway checks the selected version at download"
+			replies, err := deviceDecisions(ctx, c.gateway, eco, input)
+			for j, i := range indexes {
+				v := Verdict{Package: pkgs[i]}
+				if err != nil {
+					v.Status, v.Problem = StatusUnchecked, "cannot verify the managed gateway. Ask IT to check nullify-pkg status, enrollment and outbound network rules"
+					verdicts[i] = v
+					continue
+				}
+				d := replies[j]
+				if v.Package.Version == "" {
+					v.Resolved = "the gateway checks the selected version at download"
+				}
+				verdicts[i] = decisionVerdict(v, Decision{Action: d.Action, Rule: d.Rule, Reason: d.Reason, RetryAfter: d.RetryAfter, Requestable: d.Requestable, OpenRequest: d.OpenRequest})
 			}
-			verdicts[i] = decisionVerdict(v, Decision{Action: d.Action, Rule: d.Rule, Reason: d.Reason, RetryAfter: d.RetryAfter, Requestable: d.Requestable, OpenRequest: d.OpenRequest})
-		}
+		})
 	}
+	checks.Wait()
 	return verdicts
 }
 

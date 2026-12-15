@@ -50,7 +50,7 @@ func TestPackageCommands(t *testing.T) {
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0600))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\necho delegated\nexit 37\n"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\ntest -z \"$NULLIFY_TOKEN\" || exit 38\necho delegated \"$@\"\nexit 37\n"), 0700))
 	binary, err := os.Executable()
 	require.NoError(t, err)
 	run := func(input string, args ...string) (int, string) {
@@ -93,5 +93,20 @@ func TestPackageCommands(t *testing.T) {
 	require.Contains(t, out, "canary")
 	code, out = run("", "run", "--", "npm", "install", "ok@1.0.0")
 	require.Equal(t, 37, code, out)
-	require.Contains(t, out, "delegated")
+	require.Contains(t, out, "delegated install ok@1.0.0")
+
+	sub := filepath.Join(dir, "sub")
+	require.NoError(t, os.Mkdir(sub, 0700))
+	for _, file := range []string{"package.json", "package-lock.json"} {
+		require.NoError(t, os.Rename(filepath.Join(dir, file), filepath.Join(sub, file)))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"dependencies":{"ok":"^1.0.0"}}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(`{"lockfileVersion":3,"packages":{"node_modules/ok":{"version":"1.0.0"}}}`), 0600))
+	code, out = run("", "run", "--", "npm", "--prefix", "sub", "ci")
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "canary")
+	require.NotContains(t, out, "delegated")
+	code, out = run("", "run", "--", "npm", "ci")
+	require.Equal(t, 37, code, out)
+	require.Contains(t, out, "delegated ci")
 }

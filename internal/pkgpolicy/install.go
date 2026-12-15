@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -27,6 +28,12 @@ func (s *scan) installInputs(in install) []Package {
 	if !filepath.IsAbs(s.root) || !filepath.IsAbs(in.dir) {
 		return []Package{unknown}
 	}
+	if in.target != "" {
+		if strings.Contains(in.target, dynamicWord) || !filepath.IsLocal(in.target) || len(in.files) > 0 {
+			return []Package{unknown}
+		}
+		in.dir = filepath.Join(in.dir, in.target)
+	}
 	rel, err := filepath.Rel(s.root, in.dir)
 	if err != nil || !filepath.IsLocal(rel) {
 		return []Package{unknown}
@@ -37,11 +44,14 @@ func (s *scan) installInputs(in install) []Package {
 	}
 	defer func() { _ = root.Close() }()
 
-	files := in.requirements
+	files := in.files
 	if len(files) == 0 {
 		switch in.eco {
 		case EcosystemNPM:
 			files = []string{"package.json"}
+			if in.tool != "npm" {
+				break
+			}
 			for _, lock := range []string{"npm-shrinkwrap.json", "package-lock.json"} {
 				if _, err := root.Lstat(filepath.Join(rel, lock)); !os.IsNotExist(err) {
 					files = append(files, lock)
@@ -53,6 +63,9 @@ func (s *scan) installInputs(in install) []Package {
 			}
 		case EcosystemPyPI:
 			files = []string{"pyproject.toml"}
+			if in.tool == "pipenv" {
+				files = []string{"Pipfile"}
+			}
 		case EcosystemConda:
 			files = []string{"environment.yml"}
 		default:
@@ -61,12 +74,32 @@ func (s *scan) installInputs(in install) []Package {
 	}
 	var out []Package
 	for _, file := range files {
-		if !filepath.IsLocal(file) || !IsManifest(file) || (len(in.requirements) > 0 && kindOf(file) != manifestRequirements) {
+		if !filepath.IsLocal(file) || !IsManifest(file) {
+			return append(out, unknown)
+		}
+		if len(in.files) > 0 && (in.eco == EcosystemPyPI && kindOf(file) != manifestRequirements ||
+			in.eco == EcosystemConda && kindOf(file) != manifestEnvironment) {
 			return append(out, unknown)
 		}
 		data, ok := s.readInput(root, filepath.Join(rel, file))
 		if !ok {
 			return append(out, unknown)
+		}
+		if in.lockRequired && kindOf(file) == manifestNPMLock {
+			locked := make(map[string]version)
+			deps, err := npmLockDeps(data, locked)
+			if err != nil || len(deps) == 0 {
+				return append(out, unknown)
+			}
+			out = slices.DeleteFunc(out, func(p Package) bool {
+				v, ok := locked[p.Name]
+				if p.Problem != "" || !ok {
+					return false
+				}
+				r, valid := parseNPMRange(p.Spec)
+				return valid && r.matches(v)
+			})
+			return append(out, changedDependencies(nil, deps)...)
 		}
 		deps, err := ManifestChanges(file, nil, data)
 		if err != nil {
@@ -98,7 +131,7 @@ func (s *scan) readInput(root *os.Root, path string) ([]byte, bool) {
 	return data, err == nil && s.inputBytes <= maxInstallBytes
 }
 
-func npmLockDeps(data []byte) ([]Package, error) {
+func npmLockDeps(data []byte, locked map[string]version) ([]Package, error) {
 	var lock struct {
 		Packages map[string]struct {
 			Name, Version, Resolved string
@@ -132,6 +165,11 @@ func npmLockDeps(data []byte) ([]Package, error) {
 			u, err := url.Parse(entry.Resolved)
 			if err != nil || u.Scheme != "https" || u.Host != "registry.npmjs.org" || u.User != nil {
 				p.Problem = problemOtherSource
+			}
+		}
+		if locked != nil && path == "node_modules/"+p.Name && p.Problem == "" {
+			if v, ok := parseVersion(p.Version); ok {
+				locked[p.Name] = v
 			}
 		}
 		deps = append(deps, p)

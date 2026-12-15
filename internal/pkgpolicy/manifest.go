@@ -191,6 +191,14 @@ func ManifestChanges(path string, before, after []byte) ([]Package, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", errManifest, filepath.Base(path), err)
 	}
+	out := changedDependencies(old, cur)
+	if eco := manifestEcosystem[kind]; !slices.Equal(manifestSources(kind, eco, before), manifestSources(kind, eco, after)) {
+		out = append(out, Package{Ecosystem: eco, Name: sourceName(path), Problem: problemSourceChanged})
+	}
+	return out, nil
+}
+
+func changedDependencies(old, cur []Package) []Package {
 	keyOf := func(p Package) string { return depKey(p) + "\x00" + p.Spec + "\x00" + p.Problem }
 	seen := map[string]bool{}
 	for _, p := range old {
@@ -205,10 +213,7 @@ func ManifestChanges(path string, before, after []byte) ([]Package, error) {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return keyOf(out[i]) < keyOf(out[j]) })
-	if eco := manifestEcosystem[kind]; !slices.Equal(manifestSources(kind, eco, before), manifestSources(kind, eco, after)) {
-		out = append(out, Package{Ecosystem: eco, Name: sourceName(path), Problem: problemSourceChanged})
-	}
-	return out, nil
+	return out
 }
 
 // manifestEcosystem is the ecosystem of the registry, index or channel of a manifest.
@@ -293,7 +298,7 @@ func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
 	}
 	switch kind {
 	case manifestNPMLock:
-		return npmLockDeps(data)
+		return npmLockDeps(data, nil)
 	case manifestPackageJSON:
 		return packageJSONDeps(data)
 	case manifestRequirements:

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -211,6 +212,12 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 			Status: StatusUnchecked, Problem: fmt.Sprintf("a check reads at most %d packages", maxPackages)})
 		pkgs = pkgs[:maxPackages]
 	}
+	pkgs = slices.Clone(pkgs)
+	for i, p := range pkgs {
+		if _, source, ok := strings.Cut(p.String(), "://"); ok && strings.ContainsAny(source, "@?#") {
+			pkgs[i] = Package{Ecosystem: p.Ecosystem, Name: "(private source)", Problem: problemNotRegistry}
+		}
+	}
 	verdicts := make([]Verdict, len(pkgs))
 	if c.gateway != "" {
 		verdicts = c.deviceChecks(ctx, pkgs)
@@ -240,9 +247,6 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 }
 
 func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
-	if strings.Contains(p.Name, "://") && strings.ContainsAny(strings.SplitN(p.Name, "://", 2)[1], "@?#") {
-		p.Name, p.Spec, p.Version, p.Problem = "(private source)", "", "", problemNotRegistry
-	}
 	v := Verdict{Package: p}
 	switch {
 	case unverifiable(p.Problem):

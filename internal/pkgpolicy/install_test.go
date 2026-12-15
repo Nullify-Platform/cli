@@ -72,6 +72,20 @@ func TestPrivateSourceDoesNotReachReport(t *testing.T) {
 	require.NotContains(t, rep.JSON().Packages[0].Name, "secret")
 }
 
+func TestPrivateManifestSource(t *testing.T) {
+	for _, gateway := range []string{"", "tenant.pkg.example"} {
+		checker := NewChecker(Config{Gateway: gateway, DenyUnchecked: true})
+		data := []byte(`{"dependencies":{"demo":"https://name:secret@example.org/demo.tgz?token=secret"}}`)
+		rep, ok := checker.CheckManifest(t.Context(), "package.json", nil, data)
+		require.True(t, ok)
+		require.Equal(t, OutcomeBlocked, rep.Outcome())
+		require.NotContains(t, rep.Summary(), "secret")
+		require.NotContains(t, rep.Denial(), "secret")
+		require.NotContains(t, rep.Text(), "secret")
+		require.Empty(t, rep.JSON().Packages[0].Version)
+	}
+}
+
 func TestFirstDownloadRequiresGateway(t *testing.T) {
 	var calls atomic.Int32
 	fw := newFirewall(t, map[string]string{"demo@1.0.0": `{"action":"allow","rule":"cooldown_unknown"}`}, nil, &calls)
