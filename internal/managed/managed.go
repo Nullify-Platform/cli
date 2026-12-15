@@ -1,5 +1,5 @@
 // Package managed reads the managed settings that an organisation deploys to a device with MDM or configuration
-// management, see docs/managed-settings.md. Users cannot change the values that these settings set.
+// management, see docs/managed-settings.md. A user can override values in defaults.
 package managed
 
 import (
@@ -19,6 +19,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/lib"
+	"github.com/nullify-platform/cli/internal/sessions"
 )
 
 // maxFileBytes is the largest managed settings file that Load reads.
@@ -45,8 +48,19 @@ var Integrations = []string{"claude-code", "codex", "cursor", "vscode", "windsur
 // GitHooks are the values of requiredGuardrails.gitHooks.
 var GitHooks = []string{"pre-commit", "pre-push"}
 
+// Defaults apply when the user has made no choice.
+type Defaults struct {
+	Host           string `json:"host,omitempty"`
+	Org            string `json:"org,omitempty"`
+	Backend        string `json:"backend,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+}
+
 // Settings are the merged managed settings of the device.
 type Settings struct {
+	AllowedSessionServers           []string           `json:"allowedSessionServers,omitempty"`
+	Defaults                        Defaults           `json:"defaults,omitempty"`
+	Backend                         string             `json:"backend,omitempty"`
 	Host                            string             `json:"host,omitempty"`
 	Org                             string             `json:"org,omitempty"`
 	MinimumVersion                  string             `json:"minimumVersion,omitempty"`
@@ -363,6 +377,9 @@ func parse(path string, data []byte) (source, error) {
 		return source{}, &FileError{Path: path, Err: fmt.Errorf("%w: the file must hold a JSON object", ErrInvalid)}
 	}
 
+	if value, ok := values["backend"]; ok && (value == nil || value == "") {
+		return source{}, &FileError{Path: path, Err: fmt.Errorf("%w: backend needs a value", ErrInvalid)}
+	}
 	var s Settings
 	if err := json.Unmarshal(data, &s); err != nil {
 		return source{}, &FileError{Path: path, Err: fmt.Errorf("%w: %w", ErrInvalid, err)}
@@ -375,6 +392,31 @@ func parse(path string, data []byte) (source, error) {
 
 // validate checks the values that have a fixed set.
 func (s *Settings) validate() error {
+	for _, server := range s.AllowedSessionServers {
+		if !sessions.ValidServer(server) {
+			return fmt.Errorf("invalid allowedSessionServers entry %q", server)
+		}
+	}
+	for _, backend := range []string{s.Backend, s.Defaults.Backend} {
+		switch backend {
+		case "", "websocket", "claude-code", "codex":
+		default:
+			return fmt.Errorf("invalid managed backend %q, choose websocket, claude-code or codex", backend)
+		}
+	}
+	if s.RequiredGuardrails.PackagePolicy && s.Backend != "" && s.Backend != "websocket" {
+		return errors.New("requiredGuardrails.packagePolicy requires the websocket backend")
+	}
+	if h := s.Defaults.Host; h != "" {
+		if _, err := lib.SanitizeNullifyHost(h); err != nil {
+			return fmt.Errorf("defaults.host: %w", err)
+		}
+	}
+	switch s.Defaults.PermissionMode {
+	case "", "plan", "default":
+	default:
+		return errors.New("defaults.permissionMode must be default or plan")
+	}
 	switch s.Permissions.DefaultMode {
 	case "", "default", "plan":
 	case "acceptEdits":
@@ -422,6 +464,8 @@ func (s *Settings) validate() error {
 
 // knownKeys are the keys of this CLI. A nil value is a key whose value is not looked into for unknown keys.
 var knownKeys = map[string]map[string]bool{
+	"allowedSessionServers": nil,
+	"defaults":              {"host": true, "org": true, "backend": true, "permissionMode": true}, "backend": nil,
 	"host": nil, "org": nil, "minimumVersion": nil, "hooks": nil, "requiredIntegrations": nil,
 	"allowManagedPermissionRulesOnly": nil, "allowManagedHooksOnly": nil,
 	"permissions":        {"allow": true, "ask": true, "deny": true, "defaultMode": true, "disableBypassPermissionsMode": true},

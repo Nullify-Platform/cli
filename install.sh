@@ -381,14 +381,7 @@ main() {
 
   # Configure host if provided
   if [ -n "$NULLIFY_HOST" ]; then
-    config_dir="${HOME}/.nullify"
-    mkdir -p "$config_dir"
-    chmod 0700 "$config_dir"
-    # Sanitize host: strip characters that could break JSON
-    # shellcheck disable=SC1003 # the single quotes hold a quote and a backslash.
-    sanitized_host=$(printf '%s' "$NULLIFY_HOST" | tr -d '"\\')
-    printf '{"host":"%s"}\n' "$sanitized_host" > "${config_dir}/config.json"
-    chmod 0600 "${config_dir}/config.json"
+    NULLIFY_DISABLE_AUTOUPDATE=1 "${install_dir}/${binary_file}" auth switch --host "$NULLIFY_HOST"
     echo "Configured host: ${NULLIFY_HOST}"
   fi
 

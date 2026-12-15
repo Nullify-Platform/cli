@@ -76,3 +76,24 @@ func TestAgentApprovalKeepsTheTurn(t *testing.T) {
 		})
 	}
 }
+
+type locatedSession struct{ agentStub }
+
+func (locatedSession) ChatLocation() (string, string, string) {
+	return "agent/selected", "Selected model", "builder"
+}
+
+func TestChatLocationAfterSelection(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Session = locatedSession{agentStub{newStubSession("c1")}}
+	opts.Host = "original"
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	for range 2 {
+		updated, _ := m.newChatStarted(newChatMsg{})
+		m = updated.(model)
+		require.Equal(t, "builder", m.opts.Host)
+		require.Equal(t, "agent/selected", m.opts.ModelID)
+		require.Equal(t, "Selected model", m.modelLabel())
+	}
+	require.Len(t, m.opts.Models, len(opts.Models)+1)
+}

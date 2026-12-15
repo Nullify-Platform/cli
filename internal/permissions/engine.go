@@ -147,6 +147,8 @@ func (e *engineImpl) startMode() (Mode, error) {
 		m = e.opts.Mode
 	case managed.DefaultMode != "":
 		m = managed.DefaultMode
+	case managed.RecommendedMode != "":
+		m = managed.RecommendedMode
 	}
 	for _, src := range []Source{SourceLocal, SourceUser} {
 		mode := e.sets[src].defaultMode
@@ -157,7 +159,7 @@ func (e *engineImpl) startMode() (Mode, error) {
 			e.notices = append(e.notices, e.locked("permissions.defaultMode").Error())
 		case managed.NoBypass && mode == ModeAcceptEdits:
 			e.notices = append(e.notices, e.locked("permissions.disableBypassPermissionsMode").Error()+
-				" The chat starts in default mode.")
+				" The chat starts in "+string(m)+" mode.")
 		case e.opts.Mode == "" && managed.DefaultMode == "":
 			m = mode
 		}

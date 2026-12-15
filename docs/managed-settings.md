@@ -2,7 +2,7 @@
 
 An organisation enforces the Nullify CLI, the package firewall and the editor integrations on the devices it
 manages with a managed settings file. The model is the same as Claude Code's managed settings: an administrator
-deploys the file with MDM or configuration management, and users cannot override it.
+deploys the file with MDM or configuration management. Users can override recommendations in `defaults`.
 
 ## 1. Where the CLI reads managed settings
 
@@ -33,12 +33,27 @@ Rules:
 
 ## 2. Precedence
 
-managed settings > command-line flags > project settings (`.nullify/settings.json`, `.nullify/settings.local.json`)
-> user settings (`~/.nullify/settings.json`) > defaults.
+Enforced values win over user choices. Recommendations in `defaults` fill gaps.
+The CLI never writes them into personal configuration. Remove an enforcement
+key and restart to use the previous personal preference again.
 
-Every key that the managed settings set is locked. When a user tries to change a locked value (a flag, `nullify org
-use`, `/permissions`, a mode change, a settings file), the CLI refuses and says: "Your organisation manages <key> on
-this device (<path>). You cannot change it here."
+```json
+{
+  "host": "acme.nullify.ai",
+  "defaults": {"org": "acme", "backend": "websocket", "permissionMode": "plan"},
+  "allowedSessionServers": ["local", "build-server"]
+}
+```
+
+- `defaults.host` follows the flag, environment and host in `~/.nullify/config.json`.
+- `defaults.org` follows explicit, environment, repository and stored choices.
+  Access is still checked against the signed-in user's organizations.
+- `defaults.backend` follows the backend saved with `/backend`.
+- `defaults.permissionMode` accepts `default` or `plan`. It follows the mode flag
+  and private project and user settings under `~/.nullify`.
+- Enforce with `host`, `org`, `backend` and `permissions.defaultMode` respectively.
+  Managed rules, guardrails and hooks also apply when you use recommendations.
+  Review unknown keys in `nullify doctor --managed -o json` on a pilot machine.
 
 ## 3. Keys
 
@@ -73,6 +88,8 @@ this device (<path>). You cannot change it here."
 
 | Key | Type | Effect |
 |---|---|---|
+| `backend`, `defaults.backend` | `websocket`, `claude-code`, `codex` | Select the interactive backend. Required package policy forces hosted chat. Only personal configuration can specify an adapter. |
+| `allowedSessionServers` | Array of SSH destinations or `local` | On a managed device native sessions require a literal match. Lists combine across policy sources. A managed SSH server also needs `local`. Protect the SSH configuration separately. |
 | `host` | string | The only Nullify host the CLI uses. `--host`, `NULLIFY_HOST` and `auth login --host` with another host are refused. |
 | `org` | string | The only organisation (name or id). `--org` and `nullify org use` with another organisation are refused. |
 | `minimumVersion` | semver string | Below this version the CLI refuses to run any command except `version`, `update` and `doctor`, and says to run `nullify update`. |

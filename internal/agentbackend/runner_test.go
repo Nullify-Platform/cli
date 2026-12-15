@@ -42,6 +42,14 @@ func providerFixture(name string) {
 		fmt.Print("not valid JSON")
 		os.Exit(0)
 	}
+	if name == "claude" && string(prompt) == "status only" {
+		fmt.Print(`{"type":"result","subtype":"success","api_error_status":429,"result":"private provider diagnostic"}`)
+		return
+	}
+	if name == "claude" && string(prompt) == "rate limit" {
+		fmt.Print(`{"type":"result","is_error":true,"api_error_status":429,"result":"private provider diagnostic"}`)
+		os.Exit(1)
+	}
 	if string(prompt) == "failure" {
 		fmt.Fprintln(os.Stderr, "private provider diagnostic")
 		os.Exit(8)
@@ -79,6 +87,7 @@ func TestProviderSubprocessContracts(t *testing.T) {
 		require.NoError(t, os.Symlink(executable, filepath.Join(dir, name)))
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("NULLIFY_TOKEN", "fixture-tenant-secret")
 	t.Setenv("ANTHROPIC_API_KEY", "fixture-claude")
 	t.Setenv("OPENAI_API_KEY", "fixture-codex")
@@ -88,6 +97,13 @@ func TestProviderSubprocessContracts(t *testing.T) {
 			answer, err := Run(context.Background(), cfg, "inert prompt")
 			require.NoError(t, err)
 			require.Equal(t, "fixture provider answer", answer)
+			if name == "claude-code" {
+				for _, prompt := range []string{"rate limit", "status only"} {
+					_, err = Run(t.Context(), cfg, prompt)
+					require.ErrorContains(t, err, "HTTP 429")
+					require.NotContains(t, err.Error(), "private provider diagnostic")
+				}
+			}
 			for _, prompt := range []string{"malformed", "failure"} {
 				_, err := Run(context.Background(), cfg, prompt)
 				require.Error(t, err)
@@ -421,4 +437,40 @@ func TestDefensiveCatalogIsExact(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	require.ElementsMatch(t, nullifymcp.DefensiveTools(), names)
+}
+
+func TestSelectedProfilePinnedForChat(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_API_KEY", "ambient")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "ambient")
+	base := filepath.Join(home, ".nullify", "subscriptions", "claude")
+	work := filepath.Join(base, "work")
+	require.NoError(t, os.MkdirAll(work, 0700))
+	active := filepath.Join(base, ".active")
+	require.NoError(t, os.WriteFile(active, []byte("work\n"), 0600))
+
+	s := NewSession(Config{Name: "claude-code"})
+	t.Cleanup(s.Close)
+	require.NoError(t, s.envErr)
+	require.Contains(t, s.env, "CLAUDE_CONFIG_DIR="+work)
+	require.NotContains(t, s.env, "CLAUDE_CODE_OAUTH_TOKEN=ambient")
+	require.NotContains(t, s.env, "ANTHROPIC_API_KEY=ambient")
+
+	require.NoError(t, os.WriteFile(active, []byte("missing"), 0600))
+	_, err := launchEnvironment("claude-code")
+	require.Error(t, err)
+	require.Contains(t, s.env, "CLAUDE_CONFIG_DIR="+work)
+	require.NoError(t, os.WriteFile(active, []byte("../work"), 0600))
+	_, err = launchEnvironment("claude-code")
+	require.ErrorContains(t, err, "invalid selected")
+	t.Chdir(home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "explicit")
+	env, err := launchEnvironment("claude-code")
+	require.NoError(t, err)
+	path, err := filepath.Abs("explicit")
+	require.NoError(t, err)
+	require.Contains(t, env, "CLAUDE_CONFIG_DIR="+path)
 }

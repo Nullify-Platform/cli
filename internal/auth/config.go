@@ -80,3 +80,15 @@ func LoadConfig() (*Config, error) {
 func SaveConfig(cfg *Config) error {
 	return saveAuthFiles(authFile{configPath, cfg})
 }
+
+// SelectHost updates the host without changing the other user settings.
+func SelectHost(host string) error {
+	return withStoreLock(func() error {
+		cfg, err := configForUpdate()
+		if err != nil {
+			return err
+		}
+		cfg.Host = host
+		return SaveConfig(cfg)
+	})
+}

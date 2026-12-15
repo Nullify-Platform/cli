@@ -15,6 +15,8 @@ import (
 // completion to the same events used by the hosted TUI.
 type Session struct {
 	cfg       Config
+	env       []string
+	envErr    error
 	id        string
 	events    chan chat.Event
 	quit      chan struct{}
@@ -36,6 +38,7 @@ type exchange struct {
 func NewSession(cfg Config) *Session {
 	s := &Session{cfg: cfg, id: "external-" + ulid.Make().String(),
 		events: make(chan chat.Event, 8), quit: make(chan struct{})}
+	s.env, s.envErr = launchEnvironment(cfg.Name)
 	s.events <- chat.Connected{}
 	return s
 }
@@ -51,6 +54,9 @@ func (s *Session) SendMessage(ctx context.Context, m chat.Message) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.envErr != nil {
+		return s.envErr
+	}
 	if s.closed {
 		return fmt.Errorf("external session is closed")
 	}
@@ -91,7 +97,7 @@ func (s *Session) SendMessage(ctx context.Context, m chat.Message) error {
 				}
 			}
 		}()
-		answer, err := Run(turnCtx, s.cfg, prompt)
+		answer, err := run(turnCtx, s.cfg, prompt, s.env)
 		close(stopProgress)
 		<-progressDone
 		status := chat.StatusFinished

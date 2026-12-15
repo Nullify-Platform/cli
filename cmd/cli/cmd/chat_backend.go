@@ -15,20 +15,41 @@ import (
 	"github.com/nullify-platform/cli/internal/tui"
 )
 
+func interactiveBackend() (*auth.Config, error) {
+	if !managedSettings.Present() {
+		return auth.BackendConfig()
+	}
+	if managedSettings.RequiredGuardrails.PackagePolicy {
+		return auth.ResolveBackend("websocket", "")
+	}
+	return auth.ResolveBackend(managedSettings.Backend, managedSettings.Defaults.Backend)
+}
+
 func backendCommand(active string) tui.ExternalCommand {
 	return tui.ExternalCommand{Name: "backend", Usage: "/backend [websocket|claude-code|codex|adapter]",
 		Description: "List or save the agent backend for the next interactive chat",
 		Run: func(_ context.Context, args string) (tui.CommandResult, error) {
 			name := strings.TrimSpace(args)
 			if name != "" {
+				if managedSettings.Present() {
+					if managedSettings.Backend != "" {
+						return tui.CommandResult{}, managedSettings.Locked("backend")
+					}
+					if managedSettings.RequiredGuardrails.PackagePolicy && name != "websocket" {
+						return tui.CommandResult{}, managedSettings.Locked("requiredGuardrails.packagePolicy")
+					}
+				}
 				if err := auth.SelectBackend(name); err != nil {
 					return tui.CommandResult{}, err
 				}
 				return tui.CommandResult{Text: fmt.Sprintf("Saved backend: %s. Takes effect when you exit and start a new interactive chat. Active: %s. Print mode (-p) always uses websocket.", name, active)}, nil
 			}
-			cfg, err := auth.BackendConfig()
+			cfg, err := interactiveBackend()
 			if err != nil {
 				return tui.CommandResult{}, err
+			}
+			if managedSettings.Present() && (managedSettings.Backend != "" || managedSettings.RequiredGuardrails.PackagePolicy) {
+				return tui.CommandResult{Text: fmt.Sprintf("Active: %s. Your organization requires %s for interactive chat. Print mode (-p) uses websocket.", active, cfg.Backend)}, nil
 			}
 			return tui.CommandResult{Text: fmt.Sprintf("Active: %s. Saved for next interactive chat: %s.\nwebsocket — Nullify hosted (default)\nclaude-code — installed Claude Code, separate provider login\ncodex — installed Codex, separate provider login\nadapter — configured compatible executable\nUse /backend <name>, then exit and restart. External backends send prompts and retrieved defensive data to that provider. Print mode (-p) always uses websocket.", active, cfg.Backend)}, nil
 		}}

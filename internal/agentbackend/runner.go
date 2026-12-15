@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
 const maxOutput = 4 << 20
@@ -28,6 +30,14 @@ type Config struct {
 // Run invokes one provider turn. It never passes tenant credentials, inherited
 // Nullify environment variables, or the unrestricted tool registry.
 func Run(ctx context.Context, cfg Config, prompt string) (string, error) {
+	env, err := launchEnvironment(cfg.Name)
+	if err != nil {
+		return "", err
+	}
+	return run(ctx, cfg, prompt, env)
+}
+
+func run(ctx context.Context, cfg Config, prompt string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	bridge, err := StartBridge(ctx, cfg.Handler)
@@ -46,8 +56,7 @@ func Run(ctx context.Context, cfg Config, prompt string) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir // Never discover project hooks, skills or MCP servers.
-	cmd.Env = providerEnvironment(cfg.Name, os.Environ())
-	cmd.Env = append(cmd.Env, "NULLIFY_AGENT_MCP_URL="+bridge.URL,
+	cmd.Env = append(env[:len(env):len(env)], "NULLIFY_AGENT_MCP_URL="+bridge.URL,
 		"NULLIFY_AGENT_MCP_TOKEN="+bridge.Token)
 	cmd.Stdin = strings.NewReader(prompt)
 	stdout, stderr := &limitedOutput{cancel: cancel}, &limitedOutput{cancel: cancel}
@@ -61,9 +70,22 @@ func Run(ctx context.Context, cfg Config, prompt string) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	if cfg.Name == "claude-code" {
+		var failure struct {
+			Status int `json:"api_error_status"`
+		}
+		if json.Unmarshal(stdout.Bytes(), &failure) == nil {
+			switch failure.Status {
+			case http.StatusTooManyRequests:
+				return "", fmt.Errorf("claude-code returned HTTP 429. Check the selected profile and its /usage report before retrying")
+			case http.StatusUnauthorized:
+				return "", fmt.Errorf("claude-code authentication failed (401). Sign in to Claude Code and try again")
+			case 529:
+				return "", fmt.Errorf("claude-code is overloaded (529). Try again later")
+			}
+		}
+	}
 	if err != nil {
-		// Provider diagnostics can echo prompts, environment or config. Never
-		// relay them into the transcript or logs.
 		return "", fmt.Errorf("%s failed: %w; check its installation and provider login", cfg.Name, err)
 	}
 	return decodeOutput(cfg.Name, stdout.Bytes())
@@ -110,6 +132,26 @@ func invocation(cfg Config, b *Bridge, dir string) ([]string, error) {
 	return nil, fmt.Errorf("invalid external backend %q", cfg.Name)
 }
 
+func launchEnvironment(name string) ([]string, error) {
+	home, err := providerhome.Resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	env := providerEnvironment(name, os.Environ())
+	if home.Dir == "" {
+		return env, nil
+	}
+	out := env[:0]
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == home.Key || home.Named && (key == "ANTHROPIC_API_KEY" || key == "CLAUDE_CODE_OAUTH_TOKEN" || key == "OPENAI_API_KEY") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, home.Key+"="+home.Dir), nil
+}
+
 // Only provider login and basic process settings are inherited. In particular,
 // no NULLIFY_*, cloud, GitHub, proxy, or dynamic-loader credentials are passed.
 func providerEnvironment(name string, env []string) []string {
@@ -118,6 +160,7 @@ func providerEnvironment(name string, env []string) []string {
 		"SystemRoot": true, "TMPDIR": true, "TEMP": true, "LANG": true}
 	switch name {
 	case "claude-code":
+		allowed["CLAUDE_CONFIG_DIR"] = true
 		allowed["ANTHROPIC_API_KEY"] = true
 		allowed["CLAUDE_CODE_OAUTH_TOKEN"] = true
 	case "codex":

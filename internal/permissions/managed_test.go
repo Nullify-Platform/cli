@@ -88,6 +88,8 @@ func TestManagedModes(t *testing.T) {
 		{name: "bypass modes off: defaultMode acceptEdits in user settings starts in default with a notice",
 			fixture: fixture{userRaw: `{"permissions":{"defaultMode":"acceptEdits"}}`},
 			managed: Managed{NoBypass: true}, wantMode: ModeDefault, wantNext: ModePlan, wantNotices: 1},
+		{name: "recommendation starts the chat", managed: Managed{RecommendedMode: ModePlan}, wantMode: ModePlan, wantNext: ModeDefault},
+		{name: "user overrides recommendation", fixture: fixture{userRaw: `{"permissions":{"defaultMode":"default"}}`}, managed: Managed{RecommendedMode: ModePlan}, wantMode: ModeDefault, wantNext: ModeAcceptEdits},
 		{name: "the managed default mode starts the chat",
 			managed: Managed{DefaultMode: ModePlan}, wantMode: ModePlan, wantNext: ModeDefault},
 		{name: "a user default mode that differs from the managed one is a notice",
