@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ func licenseCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file under "+licenseSecretKey+" (default <release>-license)")
 	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default <release>-generated)")
 	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
-	cmd.AddCommand(export, licenseInstallCommand(s), licenseShowCommand(), licensePublicKeyCommand(s), pullSecretCommand(s))
+	cmd.AddCommand(export, licenseInstallCommand(s), licenseShowCommand(s), licensePublicKeyCommand(s), pullSecretCommand(s))
 	return cmd
 }
 
@@ -99,6 +100,7 @@ type licenseInstallOptions struct {
 
 func licenseInstallCommand(s *settings) *cobra.Command {
 	o := licenseInstallOptions{}
+	var apply bool
 	cmd := &cobra.Command{
 		Use:   "install <" + LicenseFileName + ">",
 		Short: "Check the licence file of the install and put it in the licence Secret of the release",
@@ -109,7 +111,8 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			licenseSecretKey + ". A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
 			"To request an install licence, send Nullify the install id and the output of nullify selfhosted license\n" +
 			"public-key. Read the install id with\n" +
-			"kubectl get secret <release>-generated -o jsonpath='{.data.install-id}' | base64 -d.",
+			"kubectl get secret <release>-generated -o jsonpath='{.data.install-id}' | base64 -d.\n" +
+			"Without --apply it only reads the licence file and prints the unverified licence and the Secret it would write.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -121,10 +124,14 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !apply {
+				return previewLicenseInstall(cmd, k, o, bundle)
+			}
 			return installLicense(cmd.Context(), k, o, bundle)
 		},
 	}
 	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "verify the licence and write it to the Secret (default: preview only)")
 	f.StringVar(&o.secret, "secret", "", "Secret to write, the license.existingSecret value (default <release>-license)")
 	f.StringVar(&o.generatedSecret, "generated-secret", "", "Secret with install-id, the advanced.secrets.generatedSecret value (default <release>-generated)")
 	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key, billing.cloud.installKeySecret.name (default --generated-secret)")
@@ -132,16 +139,23 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
-func licenseShowCommand() *cobra.Command {
+func licenseShowCommand(s *settings) *cobra.Command {
 	return &cobra.Command{
-		Use:   "show <" + LicenseFileName + ">",
-		Short: "Print the fields of a licence file as JSON, without a check of its signature",
-		Long: "show decodes the licence bundle or signed licence file and prints its fields. It does not check the\n" +
-			"signature: nullify selfhosted license install and doctor check it in the cluster.",
-		Args:         cobra.ExactArgs(1),
+		Use:   "show [<" + LicenseFileName + ">]",
+		Short: "Print the fields of a licence file, or of the installed licence, as JSON, without a check of its signature",
+		Long: "show decodes the licence bundle or signed licence file and prints its fields. With no file it reads the\n" +
+			"licence Secret of the release. It does not check the signature: nullify selfhosted license install and\n" +
+			"doctor check it in the cluster.",
+		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bundle, err := readLicenseBundle(args[0])
+			var bundle LicenseBundle
+			var err error
+			if len(args) == 1 {
+				bundle, err = readLicenseBundle(args[0])
+			} else {
+				bundle, err = installedLicenseBundle(cmd, s)
+			}
 			if err != nil {
 				return err
 			}
@@ -149,11 +163,45 @@ func licenseShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			encoder := json.NewEncoder(cmd.OutOrStdout())
-			encoder.SetIndent("", "  ")
-			return encoder.Encode(map[string]any{"verified": false, "credential": bundle.Credential != "", "license": claims})
+			result := map[string]any{"verified": false, "hasCredential": bundle.Credential != "", "license": claims}
+			return emit(cmd, result, func(w io.Writer) error {
+				encoder := json.NewEncoder(w)
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(result)
+			})
 		},
 	}
+}
+
+// installedLicenseBundle reads the licence bundle of the licence Secret of the
+// release.
+func installedLicenseBundle(cmd *cobra.Command, s *settings) (LicenseBundle, error) {
+	k, err := s.kube(cmd)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	raw, err := licenseFile(cmd.Context(), "", k)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	return parseLicenseBundle(raw)
+}
+
+// previewLicenseInstall prints the licence of bundle and the Secret that
+// license install --apply would write. It reads no cluster state and changes
+// nothing.
+func previewLicenseInstall(cmd *cobra.Command, k *kube, o licenseInstallOptions, bundle LicenseBundle) error {
+	claims, err := bundle.claims()
+	if err != nil {
+		return err
+	}
+	secretName := firstNonEmpty(o.secret, name(k.release, "license"))
+	result := map[string]any{"apply": false, "secretName": secretName, "namespace": k.namespace, "hasCredential": bundle.Credential != "", "license": claims}
+	return emit(cmd, result, func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "dry run: would verify licence %s (customer %s, plan %s) in the cluster and write it to Secret %s in namespace %s. Add --apply\n",
+			claims.ID, claims.Customer, claims.Plan, secretName, k.namespace)
+		return err
+	})
 }
 
 // installLicense verifies the licence of bundle for the install and writes

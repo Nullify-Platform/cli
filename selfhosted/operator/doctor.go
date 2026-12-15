@@ -762,7 +762,7 @@ func missingObjectFix(option, kind, objectName, namespace string) string {
 	switch kind {
 	case "secret":
 		if option == "license.existingSecret" {
-			return "nullify selfhosted license install <license.json> makes it from the licence file of this install"
+			return "nullify selfhosted license install <license.json> --apply makes it from the licence file of this install"
 		}
 		keys := firstNonEmpty(secretKeyHints[option], "<key>=<value> (the keys: README, Secrets)")
 		return fmt.Sprintf("kubectl --namespace %s create secret generic %s --from-literal=%s; nullify selfhosted secrets init makes only the Secrets that Nullify owns", namespace, objectName, keys)

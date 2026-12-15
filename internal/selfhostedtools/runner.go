@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,9 +30,27 @@ const (
 	maxPlans = 32
 )
 
-// factKeys are the fields of the status output that identify the installed
-// release. A plan is stale when one of them changes.
+// EnvelopeSchema is the schema of the JSON that every selfhosted command
+// prints with --output json.
+const EnvelopeSchema = "nullify.selfhosted/v1"
+
+// factKeys are the fields of the status data that identify the installed
+// release. A plan is stale when one of them changes. A fact that the status
+// does not give is left out of the plan.
 var factKeys = []string{"release", "namespace", "revision", "version", "chartVersion", "licenseId", "migrationVersion", "maintenance"}
+
+// identifyingFacts are the facts of which the status must give at least one.
+// The release and the namespace only repeat the target of the command.
+var identifyingFacts = []string{"revision", "version", "chartVersion", "licenseId"}
+
+// envelope is the JSON that a selfhosted command prints with --output json.
+type envelope struct {
+	Schema string          `json:"schema"`
+	OK     bool            `json:"ok"`
+	Error  string          `json:"error"`
+	Data   json.RawMessage `json:"data"`
+	Output []string        `json:"output"`
+}
 
 // NewCommand returns a new `nullify selfhosted` command group.
 type NewCommand func() *cobra.Command
@@ -40,7 +59,8 @@ type NewCommand func() *cobra.Command
 type Output struct {
 	// Command is the command that ran, as a person would type it.
 	Command string `json:"command"`
-	// Result is the JSON output of the command.
+	// Result is the JSON envelope of the command: schema, ok, checks, data
+	// and output.
 	Result json.RawMessage `json:"result,omitempty"`
 	// Text is the output when it is not JSON, or when it was cut.
 	Text string `json:"text,omitempty"`
@@ -213,30 +233,49 @@ func (r *Runner) facts(ctx context.Context, args Args) (map[string]json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.exec(ctx, status, argv)
+	_, e, err := r.run(ctx, status, argv)
 	if err != nil {
 		return nil, err
 	}
 
 	var fields map[string]json.RawMessage
-	if out.Result == nil || json.Unmarshal(out.Result, &fields) != nil {
+	if len(e.Data) == 0 || json.Unmarshal(e.Data, &fields) != nil {
 		return nil, ErrNoFacts
 	}
 	facts := map[string]json.RawMessage{}
 	for _, k := range factKeys {
-		if v, ok := fields[k]; ok {
+		if v, ok := fields[k]; ok && !emptyJSON(v) {
 			facts[k] = v
 		}
 	}
-	if len(facts) == 0 {
+	if !slices.ContainsFunc(identifyingFacts, func(k string) bool { _, ok := facts[k]; return ok }) {
 		return nil, ErrNoFacts
 	}
 	return facts, nil
 }
 
-// exec runs `nullify selfhosted <argv> --output json` in a new command tree.
-// The command reads no input. Its output is redacted, then cut.
+// emptyJSON reports a JSON null, empty string or zero, which a status gives
+// for a fact that it does not know.
+func emptyJSON(v json.RawMessage) bool {
+	switch strings.TrimSpace(string(v)) {
+	case "", "null", `""`, "0":
+		return true
+	}
+	return false
+}
+
+// exec runs `nullify selfhosted <argv> --output json` in a new command tree
+// and returns its envelope, redacted and cut.
 func (r *Runner) exec(ctx context.Context, a Action, argv []string) (Output, error) {
+	out, _, err := r.run(ctx, a, argv)
+	return out, err
+}
+
+// run runs `nullify selfhosted <argv> --output json` in a new command tree.
+// The command reads no input. It returns the output, redacted and cut, and
+// the envelope as the command printed it. A command that fails, prints no
+// envelope of EnvelopeSchema or prints ok false returns ErrCommandFailed.
+func (r *Runner) run(ctx context.Context, a Action, argv []string) (Output, envelope, error) {
 	full := append(append([]string(nil), argv...), "--output", "json")
 	out := Output{Command: display(full)}
 
@@ -249,20 +288,52 @@ func (r *Runner) exec(ctx context.Context, a Action, argv []string) (Output, err
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	if err := execute(ctx, root); err != nil {
-		detail := clean(strings.TrimSpace(err.Error() + "\n" + stderr.String()))
+	runErr := execute(ctx, root)
+	raw := strings.TrimSpace(stdout.String())
+	var e envelope
+	decodeErr := json.Unmarshal([]byte(raw), &e)
+	switch {
+	case runErr != nil || (decodeErr == nil && e.Schema == EnvelopeSchema && !e.OK):
+		detail := firstNonEmpty(e.Error, errorText(runErr))
+		if decodeErr == nil && e.Schema == EnvelopeSchema {
+			detail += "\n" + raw
+		}
+		detail = clean(strings.TrimSpace(detail + "\n" + stderr.String()))
 		text, _ := cut(detail, true)
-		return out, fmt.Errorf("%w: %s", ErrCommandFailed, text)
+		return out, e, fmt.Errorf("%w: %s", ErrCommandFailed, text)
+	case decodeErr != nil || e.Schema != EnvelopeSchema:
+		text, _ := cut(clean(raw), false)
+		return out, e, fmt.Errorf("%w: the command printed no %s JSON: %s", ErrCommandFailed, EnvelopeSchema, text)
 	}
 
-	text := clean(stdout.String())
+	text := clean(raw)
 	if json.Valid([]byte(text)) && len(text) <= MaxOutputBytes && !stdout.truncated {
 		out.Result = json.RawMessage(text)
-		return out, nil
+		return out, e, nil
 	}
-	out.Text, out.Truncated = cut(text, a.KeepTail)
-	out.Truncated = out.Truncated || stdout.truncated
-	return out, nil
+	body := strings.Join(e.Output, "\n")
+	if len(e.Data) > 0 && body == "" {
+		body = string(e.Data)
+	}
+	out.Text, out.Truncated = cut(clean(body), a.KeepTail)
+	out.Truncated = out.Truncated || len(text) > MaxOutputBytes || stdout.truncated
+	return out, e, nil
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // execute runs the command tree and returns a panic of a command as an

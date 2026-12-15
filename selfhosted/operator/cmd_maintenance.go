@@ -13,12 +13,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
-	"github.com/nullify-platform/cli/selfhosted/trust"
 )
-
-// distURLVariable is the environment variable of the distribution service
-// address when --dist-url is not given.
-const distURLVariable = "NULLIFY_SELFHOSTED_DIST_URL"
 
 // maintenanceCommands are the commands that upgrade, migrate, roll back and
 // hold a release in maintenance mode, besides upgrade and backup.
@@ -26,61 +21,71 @@ func maintenanceCommands(s *settings) []*cobra.Command {
 	return []*cobra.Command{migrateCommand(s), rollbackCommand(s), maintenanceCommand(s)}
 }
 
-// sourceFlags select where verified releases come from.
+// sourceFlags select where verified releases come from. The distribution
+// service address and the licence file come from the global --dist-url and
+// --license flags.
 type sourceFlags struct {
-	distURL  string
-	license  string
 	cacheDir string
 }
 
 func (f *sourceFlags) add(flags *pflag.FlagSet) {
-	flags.StringVar(&f.distURL, "dist-url", "", "https address of the distribution service (default $"+distURLVariable+"; without it, only the local release cache of nullify selfhosted bundle import)")
-	flags.StringVar(&f.license, "license", "", "licence file ("+LicenseFileName+") for the distribution service (default the licence Secret of the release)")
 	flags.StringVar(&f.cacheDir, "release-cache", "", "local release cache (default ~/.nullify/selfhosted/releases)")
 }
 
-// source returns the verified release source of the flags. The licence file
-// comes from --license, else from the licence Secret of the release.
-func (f *sourceFlags) source(ctx context.Context, k *kube) (releaseSource, error) {
-	set, err := trust.ReleaseKeys()
+// source returns the verified release source. It reads the local release
+// cache and, on a connected install, the distribution service of --dist-url
+// or of the licence region. The licence file comes from --license, else from
+// the licence Secret of the release. Without a licence and without
+// --dist-url, only the local release cache is used.
+func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (releaseSource, error) {
+	keys, err := s.releaseKeys()
 	if err != nil {
-		return nil, fmt.Errorf("this CLI cannot check release signatures: %w", err)
+		return nil, err
 	}
-	keys := make(release.Keys, 0, len(set))
-	for _, key := range set {
-		keys = append(keys, release.Key{PublicKey: key.PublicKey, Fingerprint: key.Fingerprint, NotBefore: key.NotBefore, NotAfter: key.NotAfter})
-	}
-	dir := f.cacheDir
-	if dir == "" {
-		if dir, err = release.DefaultCacheDir(); err != nil {
+	cache := release.NewCache(f.cacheDir)
+	if f.cacheDir == "" {
+		if cache, err = s.releaseCache(); err != nil {
 			return nil, err
 		}
 	}
-	src := &channelSource{cache: release.NewCache(dir), keys: keys, now: time.Now}
-
-	distURL := firstNonEmpty(f.distURL, os.Getenv(distURLVariable))
-	if distURL == "" {
+	src := &channelSource{cache: cache, keys: keys, now: s.now}
+	if s.airgapped() {
 		return src, nil
 	}
-	raw, err := f.licenseFile(ctx, k)
+
+	raw, err := licenseFile(ctx, s.g.license, k)
+	if err != nil {
+		if s.g.distURL == "" {
+			return src, nil
+		}
+		return nil, err
+	}
+	bundle, err := parseLicenseBundle(raw)
 	if err != nil {
 		return nil, err
 	}
-	creds, err := release.ParseCredentials(raw)
+	claims, err := bundle.claims()
 	if err != nil {
 		return nil, err
 	}
-	client, err := release.NewClient(distURL, creds, nil)
-	if err != nil {
+	if s.offline(claims) {
+		return src, nil
+	}
+	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {
+		return src, nil
+	}
+	if src.channel, err = s.channelFor(bundle, claims); err != nil {
 		return nil, err
 	}
-	src.channel = &release.Channel{Client: client, Cache: src.cache, Keys: keys}
+	src.channel.Cache = cache
 	return src, nil
 }
 
-func (f *sourceFlags) licenseFile(ctx context.Context, k *kube) ([]byte, error) {
-	if f.license != "" {
-		raw, err := os.ReadFile(f.license)
+// licenseFile returns the licence file at path, else the licence file of the
+// licence Secret of the release.
+func licenseFile(ctx context.Context, path string, k *kube) ([]byte, error) {
+	if path != "" {
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("read the licence file: %w", err)
 		}
@@ -171,10 +176,11 @@ func upgradeCommand(s *settings) *cobra.Command {
 			o.release.timeout = s.timeoutValue()
 			o.backup.timeout = o.release.timeout
 			o.cliVersion = cmd.Root().Version
+			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				var src releaseSource
 				if o.to != "" {
-					if src, err = source.source(cmd.Context(), k); err != nil {
+					if src, err = source.source(cmd.Context(), s, k); err != nil {
 						return nil, err
 					}
 				}
@@ -191,7 +197,6 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first)")
 	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock and journal")
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
-	f.BoolVar(&o.yes, "yes", false, "do not ask for confirmation")
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage, for the backup before the upgrade")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
 	f.BoolVar(&dryRun, "dry-run", false, "preview only (the default without --apply); exits 1 when secrets init or the preflight would stop the upgrade")
@@ -309,7 +314,6 @@ func migrateCommand(s *settings) *cobra.Command {
 	upCmd.Flags().StringVar(&upTo, "to", "", "release version of the chart, from the signed release index (default the installed chart)")
 	upCmd.Flags().BoolVar(&apply, "apply", false, "run the migrations (default: preview only)")
 	upCmd.Flags().BoolVar(&resume, "resume", false, "run the migrations of the unfinished upgrade of the maintenance journal")
-	upCmd.Flags().Bool("yes", false, "do not ask for confirmation (migrate up does not ask)")
 	upSource.add(upCmd.Flags())
 
 	cmd.AddCommand(planCmd, statusCmd, upCmd)
@@ -340,7 +344,7 @@ func migrateTarget(cmd *cobra.Command, s *settings, to string, source *sourceFla
 	case to != "" && s.chart != "":
 		return nil, o, fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
 	case to != "":
-		src, err := source.source(ctx, k)
+		src, err := source.source(ctx, s, k)
 		if err != nil {
 			return nil, o, err
 		}
@@ -407,6 +411,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 				return err
 			}
 			o.timeout = s.timeoutValue()
+			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}), err
@@ -415,7 +420,6 @@ func rollbackCommand(s *settings) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.backupDir, "backup", "", "backup directory that nullify selfhosted upgrade or backup wrote")
 	cmd.Flags().BoolVar(&o.apply, "apply", false, "roll back (default: preview only)")
-	cmd.Flags().BoolVar(&o.yes, "yes", false, "do not ask for confirmation")
 	return cmd
 }
 
@@ -451,7 +455,6 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			},
 		}
 		c.Flags().BoolVar(&apply, "apply", false, "make the change (default: preview only)")
-		c.Flags().Bool("yes", false, "do not ask for confirmation (this command does not ask)")
 		return c
 	}
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
@@ -478,7 +481,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		},
 	}
 
-	var unlockForce, unlockYes bool
+	var unlockForce, unlockApply bool
 	unlock := &cobra.Command{
 		Use:   "unlock",
 		Short: "Remove the maintenance lock of an operation that no longer runs",
@@ -492,12 +495,12 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				return err
 			}
 			return withResult(cmd, k, func() (any, error) {
-				return nil, maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockYes)
+				return nil, maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockApply, s.g.yes)
 			})
 		},
 	}
 	unlock.Flags().BoolVar(&unlockForce, "force", false, "remove the lock whoever holds it")
-	unlock.Flags().BoolVar(&unlockYes, "yes", false, "do not ask for confirmation")
+	unlock.Flags().BoolVar(&unlockApply, "apply", false, "remove the lock (default: preview only)")
 	cmd.AddCommand(on, off, statusCmd, unlock)
 	return cmd
 }
@@ -554,12 +557,13 @@ func backupCommand(s *settings) *cobra.Command {
 		"--in-cluster runs the chart's backup CronJob once instead."
 	cmd := &cobra.Command{
 		Use:   "backup",
-		Short: "Save the release values, Secrets and database dumps to a local directory",
-		Long:  long + "\nbackup with flags writes the backup at once; backup create previews it without --apply.",
+		Short: "Save the release values, Secrets and database dumps to a local directory (with --apply)",
+		Long:  long + "\nWithout --apply, backup and backup create only check the target and print what they would save.",
 		Args:  cobra.NoArgs,
-		RunE:  func(cmd *cobra.Command, _ []string) error { return run(cmd, false) },
+		RunE:  func(cmd *cobra.Command, _ []string) error { return run(cmd, !apply) },
 	}
 	flags(cmd.Flags())
+	cmd.Flags().BoolVar(&apply, "apply", false, "write the backup (default: preview only)")
 
 	create := &cobra.Command{
 		Use:   "create",
@@ -570,7 +574,6 @@ func backupCommand(s *settings) *cobra.Command {
 	}
 	flags(create.Flags())
 	create.Flags().BoolVar(&apply, "apply", false, "write the backup (default: preview only)")
-	create.Flags().Bool("yes", false, "do not ask for confirmation (backup does not ask)")
 
 	list := &cobra.Command{
 		Use:   "list <dir>",

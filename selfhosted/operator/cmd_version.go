@@ -51,6 +51,7 @@ type installedFacts struct {
 	Version               string `json:"version"`
 	FactsSchema           int    `json:"factsSchema"`
 	ReleaseManifestSHA256 string `json:"releaseManifestSHA256"`
+	MigrationKey          string `json:"migrationKey"`
 }
 
 func versionCommand(s *settings) *cobra.Command {

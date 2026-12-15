@@ -287,7 +287,7 @@ func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) 
 		if !found {
 			detail = fmt.Sprintf("Secret %s does not exist: the install starts without a licence, but no agent run starts until you install one", secret)
 		}
-		r.add(checkResult{check: "license", status: statusWarn, detail: detail, fix: "nullify selfhosted license install <license.json>"})
+		r.add(checkResult{check: "license", status: statusWarn, detail: detail, fix: "nullify selfhosted license install <license.json> --apply"})
 		return
 	}
 	_, generated, _, err := readSecret(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated")))
@@ -331,23 +331,23 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 	switch {
 	case errors.Is(err, ErrLicenseWrongInstall):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("%v; the install id of this release is %s", err, installID),
-			fix: "send that install id to Nullify, then run nullify selfhosted license install <license.json> with the licence you get"}
+			fix: "send that install id to Nullify, then run nullify selfhosted license install <license.json> --apply with the licence you get"}
 	case errors.Is(err, ErrLicenseUntrusted):
 		return checkResult{check: "license", status: statusFail, detail: err.Error(),
 			fix: "the release does not trust the signer of the file: use a licence file that Nullify issued for install id " + installID}
 	case err != nil:
-		return checkResult{check: "license", status: statusFail, detail: err.Error(), fix: "run nullify selfhosted license install <license.json> with a licence file that Nullify issued for install id " + installID}
+		return checkResult{check: "license", status: statusFail, detail: err.Error(), fix: "run nullify selfhosted license install <license.json> --apply with a licence file that Nullify issued for install id " + installID}
 	case now.Before(lic.NotBefore):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s starts on %s", lic.ID, lic.NotBefore.UTC().Format(time.RFC3339)), fix: "check the cluster clock and licence start date"}
 	case !now.Before(lic.GraceEndsAt):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s expired on %s and its grace period ended: the install is read-only", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
-			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json>"}
+			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
 	case !now.Before(lic.ExpiresAt):
 		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expired on %s and runs in its grace period until %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly), lic.GraceEndsAt.Format(time.DateOnly)),
-			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json>"}
+			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
 	case lic.ExpiresAt.Sub(now) < certificateWarning:
 		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expires on %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
-			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json>"}
+			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
 	}
 	return checkResult{check: "license", status: statusPass, detail: fmt.Sprintf("licence %s names install %s and expires on %s", lic.ID, installID, lic.ExpiresAt.Format(time.DateOnly))}
 }

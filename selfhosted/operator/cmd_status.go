@@ -174,13 +174,18 @@ func suffix(problem string) string {
 }
 
 // clusterFacts fills the facts of the release that the cluster holds. A fact
-// that the cluster does not give stays empty.
+// that the cluster does not give stays empty. Maintenance is true while the
+// maintenance Lease of the release exists.
 func clusterFacts(ctx context.Context, k *kube, result *StatusResult) {
 	if metadata, err := readReleaseMetadata(ctx, k); err == nil {
 		result.Revision, result.ChartVersion = metadata.Revision, metadata.Version
 	}
 	if facts, err := readInstalledFacts(ctx, k); err == nil {
-		result.Version = facts.Version
+		result.Version, result.MigrationVersion = facts.Version, facts.MigrationKey
+	}
+	if lease, err := readLease(ctx, k); err == nil {
+		held := lease != nil
+		result.Maintenance = &held
 	}
 	raw, err := secretValue(ctx, k, name(k.release, "license"), licenseSecretKey)
 	if err != nil {

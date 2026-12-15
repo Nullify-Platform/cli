@@ -455,7 +455,7 @@ func TestCommand(t *testing.T) {
 			}, statusCalls("--context prod")...)},
 
 		{name: "secrets-only restore reads no Helm state and applies only the key Secret", dir: noCheckout,
-			args: []string{"restore", "--from", "{backup}", "--secrets-key", "{backup-key}", "--secrets-only", "--yes", "--kube-context", "prod"},
+			args: []string{"restore", "--apply", "--from", "{backup}", "--secrets-key", "{backup-key}", "--secrets-only", "--yes", "--kube-context", "prod"},
 			responses: []response{
 				{match: "kubectl * get namespace nullify --ignore-not-found -o name", out: "namespace/nullify"},
 				{match: "kubectl * get secret nullify-generated *"},
@@ -467,12 +467,18 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
 				"kubectl --context prod --namespace nullify create --filename -",
 			}},
-		{name: "forced secrets-only restore requires confirmation even with yes", dir: noCheckout,
-			args:       []string{"restore", "--from", "{backup}", "--secrets-key", "{backup-key}", "--secrets-only", "--force", "--yes", "--kube-context", "prod"},
+		{name: "forced secrets-only restore without a prompt needs --confirm-release, not only yes", dir: noCheckout,
+			args:    []string{"restore", "--apply", "--from", "{backup}", "--secrets-key", "{backup-key}", "--secrets-only", "--force", "--yes", "--kube-context", "prod"},
+			wantErr: ErrInvalidOption},
+		{name: "forced secrets-only restore asks on a terminal", dir: noCheckout,
+			args:       []string{"restore", "--apply", "--from", "{backup}", "--secrets-key", "{backup-key}", "--secrets-only", "--force", "--kube-context", "prod"},
 			wantOutput: []string{"Type the release name (nullify) to continue:"},
 			wantErr:    ErrNotConfirmed},
+		{name: "restore without --apply reads the backup and changes nothing", dir: noCheckout,
+			args:       []string{"restore", "--from", "{backup}", "--secrets-key", "{backup-key}", "--secrets-only", "--kube-context", "prod"},
+			wantOutput: []string{"dry run: would restore the key Secrets of release nullify in namespace nullify from ", "Add --apply"}},
 		{name: "a restore refuses a chart older than the installed one", dir: noCheckout,
-			args:      []string{"restore", "--stamp", "20261130T023000Z", "--yes", "--kube-context", "prod", "--chart", "/chart"},
+			args:      []string{"restore", "--apply", "--stamp", "20261130T023000Z", "--yes", "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.1.9\n"}},
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
@@ -481,7 +487,7 @@ func TestCommand(t *testing.T) {
 			},
 			wantErr: ErrInvalidOption},
 		{name: "a restore checks Temporal before it stops or changes anything of the release", dir: noCheckout,
-			args: []string{"restore", "--stamp", "20261130T023000Z", "--yes", "--kube-context", "prod", "--chart", "/chart"},
+			args: []string{"restore", "--apply", "--stamp", "20261130T023000Z", "--yes", "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{
 				{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
 				{match: "helm*get values*", out: `{"advanced":{"temporal":{"mode":"external"},"postgresql":{"databases":{"temporal":"temporal"}}}}`},
@@ -502,7 +508,7 @@ func TestCommand(t *testing.T) {
 			},
 			wantErr: ErrCommand},
 		{name: "a restore of an absent release makes the Secrets that the backup lacks before the install", dir: noCheckout,
-			args: []string{"restore", "--from", "{backup}", "--secrets-key", "{backup-key}", "--yes", "--kube-context", "prod", "--chart", "/chart"},
+			args: []string{"restore", "--apply", "--from", "{backup}", "--secrets-key", "{backup-key}", "--yes", "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{
 				{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
 				{match: "helm*--dry-run=client*", out: plannedRestore},

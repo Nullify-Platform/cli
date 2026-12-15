@@ -169,7 +169,7 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			cmd.SetArgs(append([]string{file}, tt.args...))
+			cmd.SetArgs(append([]string{file, "--apply"}, tt.args...))
 
 			err = cmd.ExecuteContext(t.Context())
 
@@ -192,6 +192,23 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLicenseInstallWithoutApplyChangesNothing(t *testing.T) {
+	calls := fakeTools(t, nil)
+	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "credential")
+	authority := &fakeAuthority{}
+	cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", opts: Options{License: authority}})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{file})
+
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.Contains(t, stdout.String(), "dry run: would verify licence lic-1")
+	require.Contains(t, stdout.String(), "Secret nullify-license in namespace nullify")
+	require.Empty(t, loggedCalls(t, calls))
+	require.Empty(t, authority.requests)
 }
 
 func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {

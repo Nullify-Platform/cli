@@ -466,16 +466,22 @@ func testCommand(s *settings) *cobra.Command {
 
 func restoreCommand(s *settings) *cobra.Command {
 	o := restoreOptions{}
+	var apply bool
+	var confirmRelease string
 	cmd := &cobra.Command{
 		Use:   "restore",
-		Short: "Restore a release from a nullify selfhosted backup directory",
+		Short: "Restore a release from a nullify selfhosted backup directory (with --apply)",
 		Long: "restore --from decrypts and applies the saved key Secrets, installs the release with the saved values\n" +
 			"when it is absent, then restores the database dumps. Restore the object store buckets first.\n" +
 			"restore --stamp restores an in-cluster backup with the chart's restore Job.\n" +
 			"Use --from with --secrets-only to apply only the key Secrets before a provider snapshot recovery.\n" +
 			"Both suspend the CronJobs, stop the Deployments, Jobs and an in-cluster Temporal that keeps its data in\n" +
 			"PostgreSQL, restore, upgrade the release so the migrations bring the schema forward, and put the\n" +
-			"CronJobs and replicas back. After a failed restore the workloads stay stopped: run restore again.",
+			"CronJobs and replicas back. After a failed restore the workloads stay stopped: run restore again.\n" +
+			"Without --apply, restore only reads the backup and prints what it would restore. --secrets-only --force\n" +
+			"replaces keys: it needs --confirm-release with the release name, or the name typed on a terminal.",
+		Example: "  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem\n" +
+			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --apply --yes",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -485,6 +491,9 @@ func restoreCommand(s *settings) *cobra.Command {
 			if (o.from == "") == (o.stamp == "") {
 				return fmt.Errorf("%w: give one of --from and --stamp", ErrInvalidOption)
 			}
+			if confirmRelease != "" && confirmRelease != k.release {
+				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
+			}
 			if o.secretsOnly {
 				if o.from == "" {
 					return fmt.Errorf("%w: --secrets-only requires --from", ErrInvalidOption)
@@ -492,17 +501,62 @@ func restoreCommand(s *settings) *cobra.Command {
 			} else if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
 				return err
 			}
+			if !apply {
+				return previewRestore(cmd, k, o)
+			}
 			o.timeout = s.timeoutValue()
+			o.yes = s.g.yes
+			o.confirmed = confirmRelease == k.release
+			if o.secretsOnly && o.force && !o.confirmed && o.yes {
+				return fmt.Errorf("%w: --secrets-only --force needs --confirm-release %s; --yes does not confirm a key replacement", ErrInvalidOption, k.release)
+			}
 			return restore(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}
-	cmd.Flags().StringVar(&o.from, "from", "", "backup directory of nullify selfhosted backup")
-	cmd.Flags().StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
-	cmd.Flags().BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
-	cmd.Flags().StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
-	cmd.Flags().BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
-	cmd.Flags().BoolVar(&o.yes, "yes", false, "do not ask for confirmation")
+	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "restore (default: print what would be restored)")
+	f.StringVar(&o.from, "from", "", "backup directory of nullify selfhosted backup")
+	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
+	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
+	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
+	f.BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
+	f.StringVar(&confirmRelease, "confirm-release", "", "with --secrets-only --force, the release name, to confirm the key replacement without a prompt")
 	return cmd
+}
+
+// restorePreview is the data of restore without --apply.
+type restorePreview struct {
+	Apply       bool            `json:"apply"`
+	Release     string          `json:"release"`
+	Namespace   string          `json:"namespace"`
+	From        string          `json:"from,omitempty"`
+	Stamp       string          `json:"stamp,omitempty"`
+	SecretsOnly bool            `json:"secretsOnly,omitempty"`
+	Backup      *backupManifest `json:"backup,omitempty"`
+}
+
+// previewRestore reads the backup of a restore and prints what restore
+// --apply would do. It changes nothing.
+func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
+	preview := restorePreview{Release: k.release, Namespace: k.namespace, From: o.from, Stamp: o.stamp, SecretsOnly: o.secretsOnly}
+	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s. Add --apply\n", k.release, k.namespace, o.stamp)
+	if o.from != "" {
+		manifest, err := readBackup(o.from, o.secretsOnly)
+		if err != nil {
+			return err
+		}
+		preview.Backup = &manifest
+		what := "the key Secrets and the databases " + strings.Join(manifest.Databases, ", ")
+		if o.secretsOnly {
+			what = "the key Secrets"
+		}
+		text = fmt.Sprintf("dry run: would restore %s of release %s in namespace %s from %s (revision %d, chart %s). Add --apply\n",
+			what, k.release, k.namespace, o.from, manifest.Revision, manifest.ChartVersion)
+	}
+	return emit(cmd, preview, func(w io.Writer) error {
+		_, err := io.WriteString(w, text)
+		return err
+	})
 }
 
 func uninstallCommand(s *settings) *cobra.Command {

@@ -20,7 +20,7 @@ func fakeSelfhostedCommand(revision *int, ran *[]string) selfhostedtools.NewComm
 		group.PersistentFlags().String("output", "", "")
 		group.PersistentFlags().String("namespace", "", "")
 		group.AddCommand(&cobra.Command{Use: "status", RunE: func(cmd *cobra.Command, _ []string) error {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `{"release":"nullify","revision":%d}`, *revision)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `{"schema":"nullify.selfhosted/v1","ok":true,"data":{"release":"nullify","revision":%d}}`, *revision)
 			return nil
 		}})
 		upgrade := &cobra.Command{Use: "upgrade", RunE: func(cmd *cobra.Command, _ []string) error {
@@ -30,10 +30,12 @@ func fakeSelfhostedCommand(revision *int, ran *[]string) selfhostedtools.NewComm
 			if apply {
 				*revision++
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `{"to":%q,"dryRun":%t}`, to, !apply)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `{"schema":"nullify.selfhosted/v1","ok":true,"data":{"to":%q,"dryRun":%t}}`, to, !apply)
 			return nil
 		}}
 		upgrade.Flags().String("to", "", "")
+		upgrade.Flags().String("backup-dir", "", "")
+		upgrade.Flags().String("backup-recipient", "", "")
 		upgrade.Flags().Bool("apply", false, "")
 		upgrade.Flags().Bool("yes", false, "")
 		group.AddCommand(upgrade)
@@ -73,7 +75,7 @@ func TestSelfhostedReadTool(t *testing.T) {
 
 	res := callTool(t, s, "selfhosted_status", map[string]any{"namespace": "prod"})
 	require.False(t, res.Result.IsError, res.Result.Content)
-	require.JSONEq(t, `{"command":"nullify selfhosted status --namespace=prod --output json","result":{"release":"nullify","revision":4}}`,
+	require.JSONEq(t, `{"command":"nullify selfhosted status --namespace=prod --output json","result":{"schema":"nullify.selfhosted/v1","ok":true,"data":{"release":"nullify","revision":4}}}`,
 		res.Result.Content[0].Text)
 
 	res = callTool(t, s, "selfhosted_status", map[string]any{"force": true})
@@ -85,19 +87,19 @@ func TestSelfhostedPlanAndApply(t *testing.T) {
 	revision, ran := 4, []string{}
 	s := NewSelfhostedServer(ToolSetSelfhostedWrite, selfhostedtools.NewRunner(fakeSelfhostedCommand(&revision, &ran)))
 
-	res := callTool(t, s, selfhostedPlanTool, map[string]any{"action": "upgrade", "args": map[string]any{"version": "1.42.0"}})
+	res := callTool(t, s, selfhostedPlanTool, map[string]any{"action": "upgrade", "args": map[string]any{"version": "1.42.0", "backup_dir": "backup", "backup_recipient": "cert.pem"}})
 	require.False(t, res.Result.IsError, res.Result.Content)
 	var plan selfhostedtools.Plan
 	require.NoError(t, json.Unmarshal([]byte(res.Result.Content[0].Text), &plan))
-	require.Equal(t, "nullify selfhosted upgrade --to=1.42.0 --apply --yes", plan.Apply)
-	require.JSONEq(t, `{"to":"1.42.0","dryRun":true}`, string(plan.Preview.Result))
+	require.Equal(t, "nullify selfhosted upgrade --to=1.42.0 --backup-dir=backup --backup-recipient=cert.pem --apply --yes", plan.Apply)
+	require.JSONEq(t, `{"schema":"nullify.selfhosted/v1","ok":true,"data":{"to":"1.42.0","dryRun":true}}`, string(plan.Preview.Result))
 
 	res = callTool(t, s, selfhostedApplyTool, map[string]any{"plan_id": plan.ID, "confirm": false})
 	require.Equal(t, "Error: apply needs confirm set to true", res.Result.Content[0].Text)
 
 	res = callTool(t, s, selfhostedApplyTool, map[string]any{"plan_id": plan.ID, "confirm": true})
 	require.False(t, res.Result.IsError, res.Result.Content)
-	require.JSONEq(t, `{"command":"nullify selfhosted upgrade --to=1.42.0 --apply --yes --output json","result":{"to":"1.42.0","dryRun":false}}`,
+	require.JSONEq(t, `{"command":"nullify selfhosted upgrade --to=1.42.0 --backup-dir=backup --backup-recipient=cert.pem --apply --yes --output json","result":{"schema":"nullify.selfhosted/v1","ok":true,"data":{"to":"1.42.0","dryRun":false}}}`,
 		res.Result.Content[0].Text)
 
 	res = callTool(t, s, selfhostedApplyTool, map[string]any{"plan_id": plan.ID, "confirm": true})
@@ -109,7 +111,7 @@ func TestSelfhostedApplyRefusesAStalePlan(t *testing.T) {
 	revision, ran := 4, []string{}
 	s := NewSelfhostedServer(ToolSetSelfhostedWrite, selfhostedtools.NewRunner(fakeSelfhostedCommand(&revision, &ran)))
 
-	res := callTool(t, s, selfhostedPlanTool, map[string]any{"action": "upgrade", "args": map[string]any{"version": "1.42.0"}})
+	res := callTool(t, s, selfhostedPlanTool, map[string]any{"action": "upgrade", "args": map[string]any{"version": "1.42.0", "backup_dir": "backup", "backup_recipient": "cert.pem"}})
 	var plan selfhostedtools.Plan
 	require.NoError(t, json.Unmarshal([]byte(res.Result.Content[0].Text), &plan))
 	revision++

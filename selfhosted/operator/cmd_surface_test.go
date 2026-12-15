@@ -185,12 +185,20 @@ func TestStatusClusterFacts(t *testing.T) {
 	k := &kube{namespace: "team", release: "acme", stdout: new(strings.Builder), stderr: new(strings.Builder)}
 	fakeTools(t, []response{
 		{match: "helm * get metadata acme --output json", out: `{"version":"1.2.0","revision":4}`},
-		{match: "kubectl * get configmap acme-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"v1.2.0\"}"}}`},
+		{match: "kubectl * get configmap acme-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"v1.2.0\",\"migrationKey\":\"m-0042\"}"}}`},
 		{match: "kubectl * get secret acme-license -o json", out: string(secret)},
+		{match: "kubectl * get lease acme-maintenance *", out: "", next: leaseJSON(t, "other@laptop", time.Now())},
 	})
+	free, held := false, true
+
 	result := StatusResult{Release: "acme", Namespace: "team"}
 	clusterFacts(t.Context(), k, &result)
-	require.Equal(t, StatusResult{Release: "acme", Namespace: "team", Revision: 4, Version: "1.2.0", ChartVersion: "1.2.0", LicenseID: "lic-7"}, result)
+	require.Equal(t, StatusResult{Release: "acme", Namespace: "team", Revision: 4, Version: "1.2.0", ChartVersion: "1.2.0", LicenseID: "lic-7",
+		MigrationVersion: "m-0042", Maintenance: &free}, result)
+
+	result = StatusResult{Release: "acme", Namespace: "team"}
+	clusterFacts(t.Context(), k, &result)
+	require.Equal(t, &held, result.Maintenance)
 }
 
 func TestStatusAPIErrors(t *testing.T) {
@@ -700,4 +708,20 @@ func TestDeprecatedFileShorthand(t *testing.T) {
 	bundle, _, err := New(Options{}).Find([]string{"support-bundle"})
 	require.NoError(t, err)
 	require.Equal(t, "use --file", bundle.Flags().Lookup("file").ShorthandDeprecated)
+}
+
+func TestNoCommandHidesAGlobalFlag(t *testing.T) {
+	group := New(Options{})
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if cmd != group {
+			for _, name := range []string{"install", "host", "dist-url", "license", "output", "yes"} {
+				require.Nil(t, cmd.LocalNonPersistentFlags().Lookup(name), "%s has a local --%s", cmd.CommandPath(), name)
+			}
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
+	}
+	walk(group)
 }

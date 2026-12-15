@@ -120,7 +120,7 @@ func TestMissingObjectFix(t *testing.T) {
 		option, kind, want string
 	}{
 		{"advanced.scm.gitlab.existingSecret", "secret", "kubectl --namespace nullify create secret generic nullify-gitlab --from-literal=token=<group or personal access token> --from-literal=webhook-secret=<a secret you choose>; nullify selfhosted secrets init makes only the Secrets that Nullify owns"},
-		{"license.existingSecret", "secret", "nullify selfhosted license install <license.json> makes it from the licence file of this install"},
+		{"license.existingSecret", "secret", "nullify selfhosted license install <license.json> --apply makes it from the licence file of this install"},
 		{"tls.certManagerIssuer", "clusterissuer.cert-manager.io", "install cert-manager and create the ClusterIssuer, or set tls.mode to secret or upstream"},
 	}
 	for _, tt := range tests {
@@ -146,18 +146,18 @@ func TestLicenseResult(t *testing.T) {
 		{name: "valid", summary: summary(now.AddDate(1, 0, 0)), wantStatus: statusPass, wantDetail: "licence lic-1 names install install-a and expires on 2027-12-07"},
 		{name: "another install", err: fmt.Errorf("%w: licence lic-1 names install \"install-b\"", ErrLicenseWrongInstall), wantStatus: statusFail,
 			wantDetail: `the licence is for another install: licence lic-1 names install "install-b"; the install id of this release is install-a`,
-			wantFix:    "send that install id to Nullify, then run nullify selfhosted license install <license.json> with the licence you get"},
+			wantFix:    "send that install id to Nullify, then run nullify selfhosted license install <license.json> --apply with the licence you get"},
 		{name: "an untrusted signer", err: fmt.Errorf("%w: key k2", ErrLicenseUntrusted), wantStatus: statusFail,
 			wantDetail: "no trusted licence key signed the licence: key k2",
 			wantFix:    "the release does not trust the signer of the file: use a licence file that Nullify issued for install id install-a"},
 		{name: "in the grace period", summary: summary(now.AddDate(0, 0, -3)), wantStatus: statusWarn,
 			wantDetail: "licence lic-1 expired on 2026-12-04 and runs in its grace period until 2026-12-18",
-			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json>"},
+			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "past the grace period", summary: summary(now.AddDate(0, 0, -30)), wantStatus: statusFail,
 			wantDetail: "licence lic-1 expired on 2026-11-07 and its grace period ended: the install is read-only",
-			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json>"},
+			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "expires soon", summary: summary(now.AddDate(0, 0, 10)), wantStatus: statusWarn,
-			wantDetail: "licence lic-1 expires on 2026-12-17", wantFix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json>"},
+			wantDetail: "licence lic-1 expires on 2026-12-17", wantFix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -196,7 +196,7 @@ func TestCheckLicense(t *testing.T) {
 				require.Empty(t, r.results)
 				return
 			}
-			require.Equal(t, []checkResult{{check: "license", status: tt.wantStatus, detail: tt.wantDetail, fix: "nullify selfhosted license install <license.json>"}}, r.results)
+			require.Equal(t, []checkResult{{check: "license", status: tt.wantStatus, detail: tt.wantDetail, fix: "nullify selfhosted license install <license.json> --apply"}}, r.results)
 		})
 	}
 }

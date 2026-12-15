@@ -214,6 +214,13 @@ func TestMaintenanceUnlock(t *testing.T) {
 
 	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--yes", "--kube-context", "prod"})
 	require.NoError(t, root.Execute())
+	require.Contains(t, out.String(), "dry run: would remove the maintenance lock")
+	for _, call := range loggedCalls(t, calls) {
+		require.NotRegexp(t, ` (patch|delete|create|apply|replace) `, call)
+	}
+
+	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--apply", "--yes", "--kube-context", "prod"})
+	require.NoError(t, root.Execute())
 	got := loggedCalls(t, calls)
 	require.Contains(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found")
 	j, _ := lastJournal(t, calls)
@@ -292,7 +299,7 @@ func TestResolveTargetSkew(t *testing.T) {
 		wantCalls []string
 	}{
 		{name: "a CLI older than cli.minVersion is told to update", to: "1.3.0", cli: "0.40.0", wantErr: release.ErrCLITooOld, wantText: "nullify update"},
-		{name: "an unknown facts schema is refused", to: "1.3.0", cli: "0.44.0", mutate: func(m *release.Manifest) { m.FactsSchema = 2 },
+		{name: "an unknown facts schema is refused", to: "1.3.0", cli: "0.44.0", mutate: func(m *release.Manifest) { m.FactsSchema = 3 },
 			wantErr: release.ErrUnsupportedSchema, wantText: "nullify update"},
 		{name: "a release outside the licence index is refused", to: "1.9.0", cli: "0.44.0", wantErr: release.ErrNotEntitled},
 		{name: "an upgrade from below minUpgradeFrom is refused", to: "1.5.0", cli: "0.44.0", wantErr: release.ErrUpgradePath, wantText: "upgrade 1.2.0 to 1.3.0 first",
@@ -776,12 +783,10 @@ func TestUpgradeFlagsRefuseUnsafeCombinations(t *testing.T) {
 	}
 }
 
-// jsonRoot is the command tree with the group --output flag of the CLI.
+// jsonRoot is the command tree of the CLI with the selfhosted group.
 func jsonRoot(out *bytes.Buffer) *cobra.Command {
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
-	group := New(Options{})
-	group.PersistentFlags().String("output", "", "output format")
-	root.AddCommand(group)
+	root.AddCommand(New(Options{}))
 	root.SetOut(out)
 	root.SetErr(new(bytes.Buffer))
 	return root
@@ -819,12 +824,13 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 			err := root.Execute()
 
 			require.Equal(t, tt.wantOK, err == nil, "%v", err)
-			var document map[string]any
+			var document Envelope
 			decoder := json.NewDecoder(&out)
 			require.NoError(t, decoder.Decode(&document))
 			require.False(t, decoder.More())
-			require.Equal(t, tt.wantOK, document["ok"])
-			require.Equal(t, "nullify", document["release"])
+			require.Equal(t, EnvelopeSchema, document.Schema)
+			require.Equal(t, tt.wantOK, document.OK)
+			require.Equal(t, tt.wantOK, document.Error == "")
 			if tt.wantCalls != nil {
 				require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
 			}
@@ -843,12 +849,14 @@ func TestBackupCreateWithoutApplyWritesNothing(t *testing.T) {
 	require.NoError(t, root.Execute())
 
 	var document struct {
+		Schema string       `json:"schema"`
 		OK     bool         `json:"ok"`
-		Result backupResult `json:"result"`
+		Data   backupResult `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(out.Bytes(), &document))
+	require.Equal(t, EnvelopeSchema, document.Schema)
 	require.True(t, document.OK)
-	require.Equal(t, backupResult{Dir: dir}, document.Result)
+	require.Equal(t, backupResult{Dir: dir}, document.Data)
 	require.NoDirExists(t, dir)
 	for _, call := range loggedCalls(t, calls) {
 		require.NotRegexp(t, ` (patch|delete|create|apply|replace|exec) `, call)

@@ -480,7 +480,14 @@ nullify selfhosted update notes --from 1.2.0
 
 `info` prints the configured products, API address and AI and billing modes as JSON. `doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The licence check and the usage export (`license usage-export`) run as Jobs with the api image of the release. By default a support bundle contains aggregate Pod health counts only; `--full` adds release state and recent logs, with Secret values removed. Review the local archive before you share it.
 
-To upgrade a release, follow the release notes and verify the chart and images. Back up object storage and your own Secrets. Migrations are forward only. Schedule a maintenance window and take a database snapshot before you apply changes.
+To upgrade a release, read the release notes. Back up object storage and your own Secrets. Migrations are forward only. `upgrade --to` finds the release in the signed release index, verifies its `release.json` and chart, and prints the notes and required actions of each release in between. With `--apply` it holds a maintenance lock, records each step in a journal, stops the workloads, backs up the release, upgrades it, checks it and starts the workloads again. If it stops after `helm upgrade`, run `upgrade --resume --apply`, or `rollback --backup <dir> --apply` to go back to the backup.
+
+```sh
+nullify selfhosted upgrade --to 1.4.0
+nullify selfhosted upgrade --to 1.4.0 --apply --backup-dir ./pre-upgrade --backup-recipient ./backup-cert.pem
+```
+
+`--chart` instead of `--to` upgrades to a chart that the CLI does not verify:
 
 ```sh
 CHART=oci://registry.example.com/nullify/charts/nullify
@@ -491,7 +498,7 @@ nullify selfhosted upgrade --kube-context prod --chart "$CHART" --version 1.2.3 
 
 For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the upgrade reuses your installed values. Use `-f` once per local replacement values file.
 
-The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before you take recovery action. `update` with no subcommand is the earlier name of `upgrade`; `update check` and `update notes` list new releases and their notes.
+The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. `backup`, `restore`, `rollback`, `migrate up`, `maintenance on|off` and `license install` also preview without `--apply`, and no command asks a question with `--yes`. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before you take recovery action. `update` with no subcommand is the earlier name of `upgrade`; `update check` and `update notes` list new releases and their notes.
 
 ### Multiple Instances
 

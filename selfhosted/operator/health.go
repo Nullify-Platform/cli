@@ -277,7 +277,7 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 	}
 	if problems := cronJobProblems(list, now); len(problems) > 0 {
 		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
-			fix: "nullify selfhosted logs <component>; a suspended CronJob after a failed restore: run nullify selfhosted restore again"})
+			fix: "nullify selfhosted logs <component>; a suspended CronJob after a failed restore: run nullify selfhosted restore --apply again"})
 		return
 	}
 	var running, waiting, succeeded int

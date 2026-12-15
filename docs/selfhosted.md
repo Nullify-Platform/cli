@@ -32,7 +32,11 @@ A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
 Then the profile.
 
 Commands that change the cluster preview the change and change nothing,
-unless you add `--apply`.
+unless you add `--apply`. With `--yes` no command asks a question: a command
+that needs a confirmation that `--yes` cannot give (`uninstall --purge`,
+`restore --secrets-only --force`) stops instead, unless `--confirm-release`
+names the release. Three commands that make a new install run at once:
+`install`, `secrets init` and `license pull-secret`.
 
 ## Install profiles
 
@@ -96,6 +100,26 @@ another region.
 | `unsupported-facts` | The release writes a facts schema that this CLI does not read. Update the CLI. |
 | `unknown` | The CLI cannot read the installed version. |
 
+### Upgrade, migrations and maintenance
+
+| Command | What it does |
+| --- | --- |
+| `upgrade --to <version> [--backup-dir <dir> --backup-recipient <pem> \| --no-backup] [--apply]` | Finds the release in the signed release index, verifies `release.json`, the chart digest and the chart archive SHA-256, and refuses a release that needs a newer CLI, an unknown facts schema, a skipped `minUpgradeFrom` or a downgrade below `rollbackSafeTo`. Prints the notes and required actions of each release in between. Without `--apply` it also prints the changes of `secrets init` and the preflight verdict. With `--apply` it takes the maintenance lock (Lease `<release>-maintenance`), records each step in ConfigMap `<release>-maintenance`, and runs the preflight, maintenance mode, the backup, `secrets init`, `helm upgrade` of the verified chart, the checks and resume. `--chart` instead of `--to` upgrades to a chart that the CLI does not verify. |
+| `upgrade --resume --apply` | Continues an upgrade that stopped at or after `helm upgrade`. |
+| `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
+| `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. |
+| `rollback --backup <dir> [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. |
+| `maintenance on\|off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. |
+| `maintenance unlock --force [--apply]` | Removes the lock of an operation that no longer runs. |
+| `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the backup CronJob once. |
+| `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. |
+| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--apply]` | Restores the key Secrets and the databases of a backup. `--stamp` restores an in-cluster backup. |
+
+The global `--license` and `--dist-url` select the release source of
+`upgrade --to` and `migrate --to`. Without `--license`, the licence Secret of
+the release is used. Without either, and on an air-gapped install, only the
+release cache that `bundle import` fills is used.
+
 ### Releases and updates
 
 | Command | What it does |
@@ -122,7 +146,8 @@ another region.
 | --- | --- |
 | `license public-key` | The public key of the install. |
 | `license request [--customer <name>]` | Prints a licence request token: the install id and its public key, signed with the install key. Send the token to Nullify to get a licence for this install. |
-| `license install <file>` | Installs a renewed licence. |
+| `license show [<file>]` | The fields of a licence file, or of the installed licence, without a check of the signature. |
+| `license install <file> [--apply]` | Checks a new or renewed licence in the cluster and writes it to the licence Secret. A renewal without a credential keeps the installed credential. |
 | `license usage export [--from] [--to] [--file]` | Runs the usage export Job in the cluster and writes the signed usage report. |
 
 The licence request token is `nlr1.` and the base64url (no padding) of this
@@ -225,7 +250,7 @@ The `data` of each command:
 | Command | `data` |
 | --- | --- |
 | `install list` | `{"current", "installs": [{"name", "host", "kubeContext", "kubeconfig", "namespace", "release", "license", "region", "distUrl", "connectivity"}]}` |
-| `status` | `{"release", "namespace", "revision", "version", "chartVersion", "licenseId", "migrationVersion", "maintenance", "plane": "api"\|"cluster", "install": <GET /admin/install>, "apiError", "cluster"}`. The fields from `release` to `maintenance` hold no time and change only when the release changes; a field is absent when that plane does not know it (the API gives no revision or chart version; the cluster gives no migration or maintenance state). |
+| `status` | `{"release", "namespace", "revision", "version", "chartVersion", "licenseId", "migrationVersion", "maintenance", "plane": "api"\|"cluster", "install": <GET /admin/install>, "apiError", "cluster"}`. The fields from `release` to `maintenance` hold no time and change only when the release changes; a field is absent when that plane does not know it (the API gives no revision or chart version). On the cluster plane, `migrationVersion` is the `migrationKey` of the facts ConfigMap and `maintenance` is `true` while the maintenance Lease exists. |
 | `version` | `{"cli", "installed", "source", "factsSchema", "releaseManifestSHA256", "latest", "verdict", "problems"}` |
 | `update check` | `{"source": "distribution"\|"cache", "installed", "latest", "available": [<index entry>], "securityFix", "unsupported", "registry"}` |
 | `update notes` | `{"from", "to", "releases": [{"version", "securityFix", "minUpgradeFrom", "requiredActions", "newValues", "removedValues", "notes"}]}` |
@@ -243,6 +268,27 @@ The `data` of each command:
 | `vulndata status` | `{"status", "sources": [{"name", "healthy", "dataAge", "error"}], "error"}` from the API; the cluster check uses `checks` |
 | `vulndata import` | `{"id", "builtAt", "sha256", "keyFingerprint", "bucket", "prefix", "applied", "jobLog", "location"}` |
 | `support-bundle` | `{"file", "full"}` |
+| `upgrade`, `rollback` | `{"apply", "to", "steps", "journal"}` |
+| `migrate plan`, `migrate status`, `migrate up` | `{"command", "apply", "chart", "job", "key", "output"}` |
+| `maintenance on`, `maintenance off` | `{"apply", "maintenance": <maintenance status>}` |
+| `maintenance status` | `{"lock": "free"\|"held"\|"expired", "lease", "expires", "journal"}` |
+| `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
+| `backup list` | `[{"path", "checksums", "manifest"}]` |
+| `backup verify` | `{"dir", "report"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup"}` |
+| `license show` | `{"verified": false, "hasCredential", "license"}` |
+| `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
 
 A command that prints JSON in text mode (for example `info`) puts that JSON
 in `data`.
+
+## Tools for assistants
+
+`nullify mcp serve --tools selfhosted` and `--tools selfhosted-write`, and the
+`selfhosted` tool of a chat with a self-hosted install, run these commands in
+the CLI process with `--output json`. They read the envelope: `ok: false` is a
+failure, and the plan of a change is bound to the `status` facts from `release`
+to `maintenance` in `data`. A fact that the status does not give is left out,
+but `revision`, `version`, `chartVersion` or `licenseId` must be present. A
+plan runs the command without `--apply`; the apply runs it once with
+`--apply --yes`, and only while the facts are unchanged.
