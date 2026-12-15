@@ -17,6 +17,7 @@ import (
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/mcp"
+	"github.com/nullify-platform/cli/internal/selfhostedtools"
 	"github.com/spf13/cobra"
 )
 
@@ -32,12 +33,20 @@ var mcpServeCmd = &cobra.Command{
 	Long: "Start the Nullify MCP server over stdio. Configure your AI tool to run 'nullify mcp serve'. " +
 		"When your login covers several organizations on this instance, tools take an optional org argument. " +
 		"The default for calls that name none is fixed when the server starts: --org, NULLIFY_ORG, " +
-		"NULLIFY_GITHUB_OWNER_ID, the git remote's owner, then your default ('nullify org use'). One server serves one instance.",
+		"NULLIFY_GITHUB_OWNER_ID, the git remote's owner, then your default ('nullify org use'). One server serves one instance. " +
+		"The selfhosted and selfhosted-write tool sets operate a self-hosted install through your kubeconfig and need no login: " +
+		"selfhosted reads it, and selfhosted-write also plans and applies changes such as an upgrade or a backup.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 
 		repoFlag, _ := cmd.Flags().GetString("repo")
 		toolsFlag, _ := cmd.Flags().GetString("tools")
+		if set := mcp.ToolSet(toolsFlag); mcp.IsSelfhostedToolSet(set) {
+			if err := mcp.ServeSelfhosted(ctx, set, selfhostedtools.NewRunner(selfhostedCommand)); err != nil {
+				return fmt.Errorf("MCP server error: %w", err)
+			}
+			return nil
+		}
 		apiClient, toolSet, orgs, err := mcpServeConfig(ctx, toolsFlag)
 		if err != nil {
 			return err

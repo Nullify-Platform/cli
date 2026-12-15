@@ -40,7 +40,7 @@ func (t *editTool) request(x *executorImpl, raw json.RawMessage) (permissions.Re
 		Paths: []permissions.Access{{Requested: t.requested, Resolved: t.resolved, Write: true}}}, nil
 }
 
-func (t *editTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+func (t *editTool) prepare(_ context.Context, x *executorImpl, _ permissions.Decision) (preparedCall, error) {
 	display := x.displayPath(t.requested)
 	info, exists, err := statTarget(t.requested)
 	if err != nil {

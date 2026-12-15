@@ -25,6 +25,8 @@ type fixture struct {
 	untrusted bool
 	readOnly  bool
 	goos      string
+	// selfhosted runs the selfhosted tool; nil does not declare it.
+	selfhosted SelfhostedRunner
 }
 
 type testEnv struct {
@@ -88,7 +90,8 @@ func newTestExecutor(t *testing.T, f fixture) (*Executor, testEnv) {
 		Root: root, Cwd: root, Home: home, GOOS: goos, Mode: f.mode,
 	})
 	require.NoError(t, err)
-	x := NewExecutor(engine, Env{Root: root, Cwd: root, Home: home, OS: goos, Arch: runtime.GOARCH, ReadOnly: f.readOnly})
+	x := NewExecutor(engine, Env{Root: root, Cwd: root, Home: home, OS: goos, Arch: runtime.GOARCH, ReadOnly: f.readOnly,
+		Selfhosted: f.selfhosted})
 	x.BeginTurn("turn-1")
 	return x, env
 }

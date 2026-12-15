@@ -1,0 +1,267 @@
+package release
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	maxAnswerBytes = 4 << 20
+	// MaxFileBytes is the size limit of one release file that Fetch reads into memory.
+	MaxFileBytes = 256 << 20
+)
+
+// Artifact is a group of release files that a download request asks for.
+type Artifact string
+
+// Artifacts of the distribution service.
+const (
+	// ArtifactRelease is release.json, its signature, the signing public key and the image values.
+	ArtifactRelease Artifact = "release"
+	// ArtifactBundle is the offline bundle, its SHA-256 and its signature. It needs the air-gapped entitlement.
+	ArtifactBundle Artifact = "bundle"
+	// ArtifactVulnData is the newest signed vulnerability data bundle. It needs the air-gapped entitlement.
+	ArtifactVulnData Artifact = "vuln-data"
+	// ArtifactNotes is the release notes of a release (schema 3).
+	ArtifactNotes Artifact = "notes"
+	// ArtifactCatalog is the model and provider catalog of a release (schema 3).
+	ArtifactCatalog Artifact = "catalog"
+	// ArtifactMigrations is the database migrations bundle of a release (schema 3).
+	ArtifactMigrations Artifact = "migrations"
+)
+
+// Credentials is the content of the licence file (nullify-license.json): the signed licence document and the
+// install credential that authenticates every call to Nullify.
+type Credentials struct {
+	License    json.RawMessage `json:"license"`
+	Credential string          `json:"credential"`
+}
+
+// ParseCredentials reads a licence file.
+func ParseCredentials(raw []byte) (Credentials, error) {
+	var creds Credentials
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		return Credentials{}, fmt.Errorf("read the licence file: %w", err)
+	}
+	if len(bytes.TrimSpace(creds.License)) == 0 || strings.TrimSpace(creds.Credential) == "" {
+		return Credentials{}, errors.New("the licence file needs \"license\" and \"credential\"")
+	}
+	return creds, nil
+}
+
+// Client calls the distribution service with the licence file.
+type Client struct {
+	base  *url.URL
+	creds Credentials
+	http  *http.Client
+}
+
+// NewClient returns a client of the distribution service at baseURL. The address comes from the licence
+// region or the install profile; it must be HTTPS. A nil httpClient uses a client with a 5 minute timeout.
+func NewClient(baseURL string, creds Credentials, httpClient *http.Client) (*Client, error) {
+	if baseURL == "" {
+		return nil, errors.New("the distribution service address is not set; set it in the install profile")
+	}
+	base, err := url.Parse(baseURL)
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		return nil, fmt.Errorf("the distribution service address %q must be an https:// URL", baseURL)
+	}
+	if creds.Credential == "" {
+		return nil, errors.New("the licence file has no credential")
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 5 * time.Minute}
+	}
+	return &Client{base: base, creds: creds, http: httpClient}, nil
+}
+
+// SignedIndex is the answer of POST /v1/releases: the signed index of every release, the versions that the
+// licence may use and the registry that serves them.
+type SignedIndex struct {
+	Index     []byte
+	Signature []byte
+	Entitled  []string
+	Registry  string
+}
+
+type releasesAnswer struct {
+	Index     string   `json:"index"`
+	Signature string   `json:"signature"`
+	Entitled  []string `json:"entitled"`
+	Registry  string   `json:"registry"`
+}
+
+// Download is a link to one release file.
+type Download struct {
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// RegistryToken is a registry login that expires.
+type RegistryToken struct {
+	Registry         string    `json:"registry"`
+	Username         string    `json:"username"`
+	Password         string    `json:"password"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	DockerConfigJSON string    `json:"docker_config_json"`
+}
+
+// Releases calls POST /v1/releases.
+func (c *Client) Releases(ctx context.Context) (SignedIndex, error) {
+	var answer releasesAnswer
+	if err := c.call(ctx, "/v1/releases", map[string]any{"license": c.creds.License}, &answer); err != nil {
+		return SignedIndex{}, err
+	}
+
+	index, err := base64.StdEncoding.DecodeString(answer.Index)
+	if err != nil || len(index) == 0 {
+		return SignedIndex{}, fmt.Errorf("%w: the release index in the answer is not base64", ErrInvalidManifest)
+	}
+	if answer.Signature == "" {
+		return SignedIndex{}, fmt.Errorf("%w: the answer has no index signature", ErrBadSignature)
+	}
+	return SignedIndex{Index: index, Signature: []byte(answer.Signature), Entitled: answer.Entitled, Registry: answer.Registry}, nil
+}
+
+// Downloads calls POST /v1/downloads for the files of artifacts of release version.
+func (c *Client) Downloads(ctx context.Context, version string, artifacts ...Artifact) ([]Download, error) {
+	var answer struct {
+		Downloads []Download `json:"downloads"`
+	}
+	body := map[string]any{"license": c.creds.License, "version": version, "artifacts": artifacts}
+	if err := c.call(ctx, "/v1/downloads", body, &answer); err != nil {
+		return nil, err
+	}
+	return answer.Downloads, nil
+}
+
+// RegistryToken calls POST /v1/registry/token.
+func (c *Client) RegistryToken(ctx context.Context) (RegistryToken, error) {
+	var token RegistryToken
+	if err := c.call(ctx, "/v1/registry/token", map[string]any{"license": c.creds.License}, &token); err != nil {
+		return RegistryToken{}, err
+	}
+	if token.Registry == "" || token.Username == "" || token.Password == "" {
+		return RegistryToken{}, errors.New("the registry token answer is incomplete")
+	}
+	return token, nil
+}
+
+// Fetch reads a download link into memory, up to MaxFileBytes. The link is presigned, so the request
+// carries no credential.
+func (c *Client) Fetch(ctx context.Context, d Download) ([]byte, error) {
+	var buf bytes.Buffer
+	if _, err := c.FetchTo(ctx, d, &limitedWriter{w: &buf, left: MaxFileBytes}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// FetchTo streams a download link to w and returns the SHA-256 of the content.
+func (c *Client) FetchTo(ctx context.Context, d Download, w io.Writer) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	link, err := url.Parse(d.URL)
+	if err != nil || link.Scheme != "https" {
+		return sum, fmt.Errorf("the download link of %s is not an https:// URL", d.Name)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.String(), nil)
+	if err != nil {
+		return sum, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return sum, fmt.Errorf("download %s: %w", d.Name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return sum, fmt.Errorf("download %s: HTTP %d", d.Name, resp.StatusCode)
+	}
+
+	hash := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(w, hash), resp.Body); err != nil {
+		return sum, fmt.Errorf("download %s: %w", d.Name, err)
+	}
+	copy(sum[:], hash.Sum(nil))
+	return sum, nil
+}
+
+func (c *Client) call(ctx context.Context, path string, body, out any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	endpoint := c.base.JoinPath(path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.creds.Credential)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("call %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return fmt.Errorf("read the answer of %s: %w", path, err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return statusError(path, resp.StatusCode, answer)
+	}
+	if err := json.Unmarshal(answer, out); err != nil {
+		return fmt.Errorf("decode the answer of %s: %w", path, err)
+	}
+	return nil
+}
+
+func statusError(path string, code int, answer []byte) error {
+	var body struct {
+		Error string `json:"error"`
+	}
+	message := http.StatusText(code)
+	if json.Unmarshal(answer, &body) == nil && body.Error != "" {
+		message = body.Error
+	}
+
+	var sentinel error
+	switch code {
+	case http.StatusUnauthorized:
+		sentinel = ErrUnauthorized
+	case http.StatusForbidden:
+		sentinel = ErrForbidden
+	case http.StatusNotFound:
+		sentinel = ErrNotPublished
+	case http.StatusTooManyRequests:
+		sentinel = ErrQuotaExceeded
+	default:
+		return fmt.Errorf("%s: HTTP %d: %s", path, code, message)
+	}
+	return fmt.Errorf("%w: %s: %s", sentinel, path, message)
+}
+
+type limitedWriter struct {
+	w    io.Writer
+	left int64
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > l.left {
+		return 0, fmt.Errorf("the file is larger than %d bytes", MaxFileBytes)
+	}
+	l.left -= int64(len(p))
+	return l.w.Write(p)
+}

@@ -1,0 +1,335 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nullify-platform/cli/selfhosted/profile"
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// EnvelopeSchema is the schema of the JSON that every command prints with
+// --output json.
+const EnvelopeSchema = "nullify.selfhosted/v1"
+
+// Output formats of --output.
+const (
+	OutputText = "text"
+	OutputJSON = "json"
+)
+
+// annotationProfile set to profileSkip marks a command that manages the
+// install profiles and so does not apply one.
+const (
+	annotationProfile = "nullify.ai/selfhosted-profile"
+	profileSkip       = "skip"
+)
+
+// maxCapturedOutput is the most command text that a JSON envelope keeps.
+const maxCapturedOutput = 1 << 20
+
+// Envelope is the JSON that a command prints with --output json. It is a
+// stable interface for scripts and tools: fields are only added.
+type Envelope struct {
+	// Schema is EnvelopeSchema.
+	Schema string `json:"schema"`
+	// Command is the command path without the CLI name, for example
+	// "selfhosted health".
+	Command string `json:"command"`
+	// OK is false when the command failed. Error then tells why.
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	// Checks are the PASS, WARN, FAIL and SKIP rows of doctor, health and
+	// the other checks.
+	Checks []Check `json:"checks,omitempty"`
+	// Data is the result of the command. Each command documents its shape.
+	Data any `json:"data,omitempty"`
+	// Output is the text that the command printed and that is not in Data,
+	// one line for each entry.
+	Output []string `json:"output,omitempty"`
+	// Truncated is true when Output was cut at 1 MiB.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// Check is one row of a check report.
+type Check struct {
+	Check  string `json:"check"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+	Fix    string `json:"fix,omitempty"`
+}
+
+// APICredentials returns the API base URL of an install host and the bearer
+// token for it.
+type APICredentials func(ctx context.Context, host string) (baseURL, token string, err error)
+
+// DistributionOptions change how the commands reach the distribution service
+// and the registries. The zero value uses the defaults.
+type DistributionOptions struct {
+	// HTTPClient calls the distribution service. Nil uses a client with a 5
+	// minute timeout.
+	HTTPClient *http.Client
+	// Registry turns a registry token into a registry. Nil uses
+	// release.RegistryFromToken.
+	Registry func(release.RegistryToken) release.Registry
+	// Keys are the trusted release signing keys. Nil uses the keys that the
+	// CLI embeds.
+	Keys release.KeySet
+	// Now is the clock. Nil uses time.Now.
+	Now func() time.Time
+	// CacheDir is the release cache. Empty uses ~/.nullify/selfhosted/releases.
+	CacheDir string
+}
+
+// globalOptions are the flags of every command of the group that select the
+// install, the output format and the confirmation.
+type globalOptions struct {
+	install string
+	host    string
+	distURL string
+	license string
+	output  string
+	yes     bool
+
+	profile    profile.Install
+	hasProfile bool
+}
+
+func addGlobalFlags(cmd *cobra.Command, s *settings) {
+	flags := cmd.PersistentFlags()
+	flags.StringVar(&s.g.install, "install", "", "install profile to use (default $"+profile.EnvInstall+", else the current profile of nullify selfhosted install use)")
+	flags.StringVar(&s.g.host, "host", "", "API address of the install, for example https://nullify.example.com/api (default the profile's)")
+	flags.StringVar(&s.g.distURL, "dist-url", "", "https address of the Nullify distribution service (default the licence region's, or the profile's)")
+	flags.StringVar(&s.g.license, "license", "", "licence bundle file ("+LicenseFileName+") (default the profile's)")
+	flags.StringVar(&s.g.output, "output", OutputText, "output format: text or json (json prints one envelope, schema "+EnvelopeSchema+")")
+	flags.BoolVar(&s.g.yes, "yes", false, "do not ask for confirmation")
+}
+
+// registerSurface adds the commands of the operator surface and makes every
+// command of the group select its install profile and honour --output.
+func registerSurface(cmd *cobra.Command, s *settings) {
+	cmd.AddCommand(
+		versionCommand(s),
+		updateCommand(s),
+		releaseCommand(s),
+		bundleCommand(s),
+		imagesCommand(s),
+		registryCommand(s),
+		configCommand(s),
+		diagnoseCommand(s),
+		eventsCommand(s),
+		rolloutCommand(s),
+		certsCommand(s),
+		vulndataCommand(s),
+	)
+	for _, child := range cmd.Commands() {
+		switch child.Name() {
+		case "install":
+			addProfileCommands(child, s)
+		case "license":
+			addLicenseCommands(child, s)
+		}
+	}
+	wrapCommands(cmd, s)
+}
+
+func wrapCommands(cmd *cobra.Command, s *settings) {
+	if run := cmd.RunE; run != nil {
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			return s.run(cmd, args, run)
+		}
+	}
+	for _, child := range cmd.Commands() {
+		wrapCommands(child, s)
+	}
+}
+
+// run selects the install profile and runs the command. With --output json
+// it captures the text, the checks and the data of the command and prints
+// one Envelope.
+func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Command, []string) error) error {
+	switch s.g.output {
+	case OutputText, OutputJSON:
+	default:
+		return fmt.Errorf("%w: --output %q: use text or json", ErrInvalidOption, s.g.output)
+	}
+	cmd.SilenceUsage = true
+	if cmd.Annotations[annotationProfile] != profileSkip {
+		if err := s.applyProfile(); err != nil {
+			return err
+		}
+	}
+	if s.g.output != OutputJSON {
+		return run(cmd, args)
+	}
+
+	stdout := cmd.OutOrStdout()
+	sink := &jsonSink{stdout: stdout}
+	cmd.SetOut(sink)
+	err := run(cmd, args)
+	cmd.SetOut(nil)
+	if sink.streamed {
+		return err
+	}
+	if encodeErr := writeEnvelope(stdout, sink.envelope(s.commandName(cmd), err)); encodeErr != nil && err == nil {
+		err = encodeErr
+	}
+	return err
+}
+
+// commandName returns the command path from the group name, for example
+// "selfhosted health".
+func (s *settings) commandName(cmd *cobra.Command) string {
+	path := strings.Fields(cmd.CommandPath())
+	group := firstNonEmpty(s.opts.Use, "selfhosted")
+	for i, word := range path {
+		if word == group {
+			return strings.Join(path[i:], " ")
+		}
+	}
+	return cmd.CommandPath()
+}
+
+func writeEnvelope(w io.Writer, e Envelope) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(e); err != nil {
+		return fmt.Errorf("write the JSON output: %w", err)
+	}
+	return nil
+}
+
+// jsonSink stands in for the standard output of a command with --output
+// json. It keeps the text, the check rows and the data of the command.
+type jsonSink struct {
+	stdout    io.Writer
+	text      bytes.Buffer
+	truncated bool
+	checks    []Check
+	data      any
+	hasData   bool
+	// streamed is true when the command printed its own envelopes, for
+	// example health --watch.
+	streamed bool
+}
+
+func (j *jsonSink) Write(p []byte) (int, error) {
+	room := maxCapturedOutput - j.text.Len()
+	if room < len(p) {
+		j.truncated = true
+		if room > 0 {
+			j.text.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return j.text.Write(p)
+}
+
+func (j *jsonSink) addCheck(result checkResult) {
+	j.checks = append(j.checks, Check{Check: result.check, Status: result.status, Detail: result.detail, Fix: result.fix})
+}
+
+func (j *jsonSink) envelope(command string, err error) Envelope {
+	e := Envelope{Schema: EnvelopeSchema, Command: command, OK: err == nil || isOutcome(err), Checks: j.checks, Truncated: j.truncated}
+	if err != nil {
+		e.Error = err.Error()
+	}
+	text := bytes.TrimSpace(j.text.Bytes())
+	switch {
+	case j.hasData:
+		e.Data = j.data
+		e.Output = lines(text)
+	case len(text) > 0 && json.Valid(text):
+		e.Data = json.RawMessage(text)
+	default:
+		e.Output = lines(text)
+	}
+	return e
+}
+
+func lines(text []byte) []string {
+	if len(text) == 0 {
+		return nil
+	}
+	return strings.Split(string(text), "\n")
+}
+
+// jsonOutput returns the sink of a command that runs with --output json.
+func jsonOutput(cmd *cobra.Command) (*jsonSink, bool) {
+	sink, ok := cmd.OutOrStdout().(*jsonSink)
+	return sink, ok
+}
+
+// setData sets the data of the JSON envelope when w is the standard output
+// of a command with --output json.
+func setData(w io.Writer, data any) {
+	if sink, ok := w.(*jsonSink); ok {
+		sink.data, sink.hasData = data, true
+	}
+}
+
+// emit gives the result of a command: the data in the JSON envelope, or the
+// text that text prints.
+func emit(cmd *cobra.Command, data any, text func(w io.Writer) error) error {
+	if sink, ok := jsonOutput(cmd); ok {
+		sink.data, sink.hasData = data, true
+		return nil
+	}
+	return text(cmd.OutOrStdout())
+}
+
+// applyProfile reads the install profile of --install, $NULLIFY_SELFHOSTED_INSTALL
+// or the current profile, and fills the settings that no flag and no
+// environment variable set.
+func (s *settings) applyProfile() error {
+	if s.g.hasProfile {
+		return nil
+	}
+	store, err := profile.Default()
+	if err != nil {
+		return err
+	}
+	f, err := store.Load()
+	if err != nil {
+		return err
+	}
+	p, ok, err := f.Select(firstNonEmpty(s.g.install, os.Getenv(profile.EnvInstall)))
+	if err != nil || !ok {
+		return err
+	}
+	s.g.profile, s.g.hasProfile = p, true
+
+	fill := func(value *string, env, fromProfile string) {
+		if *value == "" && (env == "" || os.Getenv(env) == "") {
+			*value = fromProfile
+		}
+	}
+	fill(&s.kubeContext, "K8S_CONTEXT", p.KubeContext)
+	fill(&s.kubeconfig, "", p.Kubeconfig)
+	fill(&s.namespace, "K8S_NAMESPACE", p.Namespace)
+	fill(&s.release, "K8S_RELEASE", p.Release)
+	fill(&s.g.host, "", p.Host)
+	fill(&s.g.distURL, "", p.DistURL)
+	fill(&s.g.license, "", p.License)
+	return nil
+}
+
+// airgapped reports whether the selected install has no connection to
+// Nullify. Such an install never calls the distribution service.
+func (s *settings) airgapped() bool {
+	return s.g.hasProfile && s.g.profile.Airgapped()
+}
+
+// errAirgapped is returned when a command needs Nullify and the install
+// profile is air-gapped.
+var errAirgapped = errors.New("the install profile is air-gapped: this command calls Nullify; use the offline bundle (nullify selfhosted bundle import) instead")

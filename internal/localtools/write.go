@@ -37,7 +37,7 @@ func (t *writeTool) request(x *executorImpl, raw json.RawMessage) (permissions.R
 		Paths: []permissions.Access{{Requested: t.requested, Resolved: t.resolved, Write: true}}}, nil
 }
 
-func (t *writeTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+func (t *writeTool) prepare(_ context.Context, x *executorImpl, _ permissions.Decision) (preparedCall, error) {
 	display := x.displayPath(t.requested)
 	info, exists, err := statTarget(t.requested)
 	if err != nil {

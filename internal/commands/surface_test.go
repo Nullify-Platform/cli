@@ -125,3 +125,23 @@ func TestApplySurfaceDecisions(t *testing.T) {
 		Flags:      []string{"account-id", "limit"},
 	}, surfaceEntry(alias))
 }
+
+func TestCallableSurfaceListsAliasPaths(t *testing.T) {
+	root := &cobra.Command{Use: "nullify"}
+	group := &cobra.Command{Use: "selfhosted", Aliases: []string{"k8s"}}
+	upgrade := &cobra.Command{Use: "upgrade", Aliases: []string{"update"}, Run: func(*cobra.Command, []string) {}}
+	upgrade.Flags().Bool("apply", false, "")
+	group.AddCommand(upgrade)
+	root.AddCommand(group)
+
+	var commands []string
+	for _, e := range CallableSurface(root) {
+		commands = append(commands, e.Command)
+	}
+	require.Equal(t, []string{"nullify", "nullify k8s", "nullify k8s update", "nullify k8s upgrade", "nullify selfhosted", "nullify selfhosted update", "nullify selfhosted upgrade"}, commands)
+
+	group.PersistentFlags().String("namespace", "", "")
+	base := []SurfaceEntry{{Command: "nullify k8s update", Flags: []string{"apply", "namespace"}}}
+	require.NoError(t, CheckSurface(base, CallableSurface(root), SurfaceDecisions{}))
+	require.ErrorIs(t, CheckSurface(base, Surface(root), SurfaceDecisions{}), ErrCommandDisappeared)
+}

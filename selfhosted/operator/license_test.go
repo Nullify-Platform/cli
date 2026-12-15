@@ -1,0 +1,357 @@
+package operator
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/registrycred"
+)
+
+func TestUsagePeriod(t *testing.T) {
+	now := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+
+	tests := []struct {
+		name     string
+		from     string
+		to       string
+		wantFrom time.Time
+		wantTo   time.Time
+		wantErr  bool
+	}{
+		{name: "default is the previous month", wantFrom: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), wantTo: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{name: "explicit period", from: "2026-01-01", to: "2026-04-01", wantFrom: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), wantTo: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)},
+		{name: "end before start", from: "2026-04-01", to: "2026-01-01", wantErr: true},
+		{name: "not a date", from: "April", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			from, to, err := usagePeriod(tt.from, tt.to, now)
+			require.Equal(t, tt.wantErr, err != nil)
+			require.Equal(t, tt.wantFrom, from)
+			require.Equal(t, tt.wantTo, to)
+		})
+	}
+}
+
+// licenseDocument returns a signed licence document with the claims. The
+// signature is not valid: the tests use a fake LicenseAuthority.
+func licenseDocument(t *testing.T, claims LicenseClaims) []byte {
+	t.Helper()
+	payload, err := json.Marshal(claims)
+	require.NoError(t, err)
+	raw, err := json.Marshal(signedLicense{Format: "nullify-license/v1", KeyID: "ci-test", Payload: base64.RawURLEncoding.EncodeToString(payload), Signature: "c2ln"})
+	require.NoError(t, err)
+	return raw
+}
+
+func licenseBundleFile(t *testing.T, claims LicenseClaims, credential string) (string, LicenseBundle) {
+	t.Helper()
+	bundle := LicenseBundle{License: licenseDocument(t, claims), Credential: credential}
+	raw, err := bundle.encode()
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), LicenseFileName)
+	require.NoError(t, os.WriteFile(file, raw, 0o600))
+	return file, bundle
+}
+
+func TestLicensePublicKey(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pem, err := encodePrivateKeyPEM(private)
+	require.NoError(t, err)
+	tests := []struct {
+		name   string
+		args   []string
+		secret string
+		key    string
+		data   []byte
+	}{
+		{name: "generated", secret: "nullify-generated", key: usageSigningKeyName, data: pem},
+		{name: "custom", args: []string{"--signing-secret", "custom-key", "--signing-key", "private.pem"}, secret: "custom-key", key: "private.pem", data: pem},
+		{name: "invalid key", secret: "nullify-generated", key: usageSigningKeyName, data: []byte("invalid PEM")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secret, err := json.Marshal(map[string]any{"data": map[string]string{tt.key: base64.StdEncoding.EncodeToString(tt.data)}})
+			require.NoError(t, err)
+			get := "kubectl --context fixture --namespace nullify get secret " + tt.secret + " -o json"
+			calls := fakeTools(t, []response{{match: get, out: string(secret)}})
+			var stdout, stderr bytes.Buffer
+			cmd := New(Options{})
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(append([]string{"license", "public-key", "--namespace", "nullify", "--release", "nullify", "--kube-context", "fixture"}, tt.args...))
+			err = cmd.ExecuteContext(t.Context())
+			if tt.name == "invalid key" {
+				require.ErrorIs(t, err, ErrMalformedKey)
+				require.Empty(t, stdout.String())
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, encodePublicKey(public)+"\n", stdout.String())
+			}
+			require.Equal(t, []string{get}, loggedCalls(t, calls))
+		})
+	}
+}
+
+func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
+	installPublic, installPrivate, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	otherPublic, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pem, err := encodePrivateKeyPEM(installPrivate)
+	require.NoError(t, err)
+	issueDate := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	encodeSecret := func(data map[string][]byte) string {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"data": encodeData(data)})
+		require.NoError(t, err)
+		return string(raw)
+	}
+	claims := LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", Plan: "enterprise"}
+	installed := LicenseBundle{License: licenseDocument(t, claims), Credential: "installed-credential"}
+	installedRaw, err := installed.encode()
+	require.NoError(t, err)
+
+	const get = "kubectl --context fixture --namespace nullify get secret "
+	const getGenerated = get + "nullify-generated -o json"
+	const getCustom = get + "custom-key -o json"
+	const getLicence = get + "nullify-license --ignore-not-found -o name"
+	const readLicence = get + "nullify-license --ignore-not-found -o json"
+	const replace = "kubectl --context fixture --namespace nullify replace -f -"
+	const success = "wrote licence lic-1 (customer acme, plan enterprise, expires 2027-12-01) to Secret nullify-license\n"
+	tests := []struct {
+		name           string
+		publicKey      string
+		credential     string
+		verifyErr      error
+		args           []string
+		wantCalls      []string
+		wantOutput     string
+		wantCredential string
+		wantErr        error
+	}{
+		{name: "matching key replaces the licence", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			wantCalls: []string{getGenerated, getGenerated, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
+		{name: "mismatched key leaves the licence untouched", publicKey: encodePublicKey(otherPublic), credential: "new-credential",
+			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
+		{name: "explicit custom Secret and key", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			args:      []string{"--signing-secret", "custom-key", "--signing-key", "private.pem"},
+			wantCalls: []string{getGenerated, getCustom, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
+		{name: "renewal keeps the installed credential",
+			wantCalls: []string{getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "installed-credential"},
+		{name: "a licence of another install leaves the licence untouched", credential: "new-credential", verifyErr: ErrLicenseWrongInstall,
+			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, bundle := licenseBundleFile(t, claims, tt.credential)
+			calls := fakeTools(t, []response{
+				{match: getGenerated, out: encodeSecret(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})},
+				{match: getCustom, out: encodeSecret(map[string][]byte{"private.pem": pem})},
+				{match: readLicence, out: encodeSecret(map[string][]byte{licenseSecretKey: installedRaw})},
+				{match: getLicence, out: "secret/nullify-license\n"},
+				{match: replace},
+			})
+			authority := &fakeAuthority{err: tt.verifyErr, summary: LicenseSummary{ID: "lic-1", Customer: "acme", Plan: "enterprise", InstallID: "install-a",
+				ExpiresAt: issueDate.AddDate(1, 0, 0), InstallPublicKey: tt.publicKey}}
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", opts: Options{License: authority}})
+			var stdout, stderr bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(append([]string{file, "--apply"}, tt.args...))
+
+			err = cmd.ExecuteContext(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
+			require.Equal(t, tt.wantOutput, stdout.String())
+			require.Len(t, authority.requests, 1)
+			require.Equal(t, LicenseRequest{License: bundle.License, InstallID: "install-a"}, authority.requests[0])
+			if tt.wantCredential != "" {
+				written, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_DIR"), "stdin.last"))
+				require.NoError(t, err)
+				var manifest struct {
+					Data map[string][]byte `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(written, &manifest))
+				got, err := parseLicenseBundle(manifest.Data[licenseSecretKey])
+				require.NoError(t, err)
+				require.Equal(t, tt.wantCredential, got.Credential)
+				require.JSONEq(t, string(bundle.License), string(got.License))
+			}
+		})
+	}
+}
+
+func TestLicenseInstallWithoutApplyChangesNothing(t *testing.T) {
+	calls := fakeTools(t, nil)
+	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "credential")
+	authority := &fakeAuthority{}
+	cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", opts: Options{License: authority}})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{file})
+
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.Contains(t, stdout.String(), "dry run: would verify licence lic-1")
+	require.Contains(t, stdout.String(), "Secret nullify-license in namespace nullify")
+	require.Empty(t, loggedCalls(t, calls))
+	require.Empty(t, authority.requests)
+}
+
+func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
+	tests := []struct {
+		name        string
+		release     string
+		jobs        string
+		jobsNS      string
+		status      int
+		registry    string
+		dockerAuth  string
+		wantErr     error
+		wantCalls   []string
+		wantWritten string
+	}{
+		{
+			name:   "first install creates release namespace and writes its credential",
+			status: http.StatusOK,
+			wantCalls: []string{
+				"kubectl get namespace nullify --ignore-not-found -o name",
+				"kubectl --namespace nullify apply -f -",
+				"kubectl --namespace nullify get secret fixture-registry --ignore-not-found -o name",
+				"kubectl --namespace nullify create -f -",
+				"kubectl get namespace nullify-jobs --ignore-not-found -o name",
+			},
+			wantWritten: "wrote nullify/fixture-registry",
+		},
+		{
+			name:    "renew in existing release and job namespaces",
+			release: "namespace/nullify",
+			jobs:    "namespace/nullify-jobs",
+			status:  http.StatusOK,
+			wantCalls: []string{
+				"kubectl get namespace nullify --ignore-not-found -o name",
+				"kubectl --namespace nullify get secret fixture-registry --ignore-not-found -o name",
+				"kubectl --namespace nullify create -f -",
+				"kubectl get namespace nullify-jobs --ignore-not-found -o name",
+				"kubectl --namespace nullify-jobs get secret fixture-registry --ignore-not-found -o name",
+				"kubectl --namespace nullify-jobs create -f -",
+			},
+			wantWritten: "wrote nullify-jobs/fixture-registry",
+		},
+		{
+			name:    "shared namespace writes one credential",
+			release: "namespace/nullify",
+			jobsNS:  "nullify",
+			status:  http.StatusOK,
+			wantCalls: []string{
+				"kubectl get namespace nullify --ignore-not-found -o name",
+				"kubectl --namespace nullify get secret fixture-registry --ignore-not-found -o name",
+				"kubectl --namespace nullify create -f -",
+			},
+			wantWritten: "wrote nullify/fixture-registry",
+		},
+		{
+			name:      "rejected licence leaves namespace absent",
+			status:    http.StatusForbidden,
+			wantErr:   registrycred.ErrRefused,
+			wantCalls: []string{"kubectl get namespace nullify --ignore-not-found -o name"},
+		},
+		{
+			name:       "malformed receipt leaves the existing secret untouched",
+			release:    "namespace/nullify",
+			status:     http.StatusOK,
+			dockerAuth: `null`,
+			wantErr:    registrycred.ErrTokenService,
+			wantCalls:  []string{"kubectl get namespace nullify --ignore-not-found -o name"},
+		},
+		{
+			name:      "wrong registry leaves the existing secret untouched",
+			release:   "namespace/nullify",
+			status:    http.StatusOK,
+			registry:  "other.example.test",
+			wantErr:   registrycred.ErrTokenService,
+			wantCalls: []string{"kubectl get namespace nullify --ignore-not-found -o name"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "kubectl get namespace nullify --ignore-not-found -o name", out: tt.release},
+				{match: "kubectl get namespace nullify-jobs --ignore-not-found -o name", out: tt.jobs},
+			})
+			now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+			var sent []byte
+			var authorization string
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != registrycred.TokenPath {
+					t.Error("unexpected registry credential request")
+				}
+				sent, authorization = readAll(r.Body), r.Header.Get("Authorization")
+				w.WriteHeader(tt.status)
+				auth := firstNonEmpty(tt.dockerAuth, `{"auth":"QVdTOnRva2Vu"}`)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"registry":           "registry.example.test",
+					"expires_at":         now.Add(time.Hour),
+					"docker_config_json": `{"auths":{"registry.example.test":` + auth + `}}`,
+				})
+			}))
+			defer server.Close()
+			client := registrycred.Client{HTTP: server.Client(), BaseURL: server.URL, ExpectedRegistry: tt.registry, Now: func() time.Time { return now }}
+			file, bundle := licenseBundleFile(t, LicenseClaims{ID: "lic-1"}, "credential-canary")
+			var stdout, stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "fixture", stdout: &stdout, stderr: &stderr}
+
+			err := writePullSecret(t.Context(), k, pullSecretOptions{apply: true, licenseFile: file, jobsNamespace: tt.jobsNS}, client)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.JSONEq(t, `{"license":`+string(bundle.License)+`}`, string(sent), "only the signed licence goes to the token service")
+			require.NotContains(t, string(sent), "credential-canary")
+			require.Equal(t, "Bearer credential-canary", authorization, "the credential goes only in the bearer header")
+			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
+			require.Contains(t, stdout.String(), tt.wantWritten)
+			require.NotContains(t, stdout.String()+stderr.String(), "docker_config_json")
+		})
+	}
+}
+
+func TestPullSecretPreviewGetsNoCredentialAndWritesNothing(t *testing.T) {
+	calls := fakeTools(t, []response{{match: "kubectl get namespace nullify-jobs --ignore-not-found -o name", out: ""}})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a preview calls the token service")
+	}))
+	defer server.Close()
+	client := registrycred.Client{HTTP: server.Client(), BaseURL: server.URL}
+	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1"}, "credential-canary")
+	var stdout bytes.Buffer
+	k := &kube{namespace: "nullify", release: "fixture", stdout: &stdout, stderr: &bytes.Buffer{}}
+
+	require.NoError(t, writePullSecret(t.Context(), k, pullSecretOptions{licenseFile: file}, client))
+
+	require.Equal(t, []string{
+		"kubectl get namespace nullify --ignore-not-found -o name",
+		"kubectl get namespace nullify-jobs --ignore-not-found -o name",
+	}, loggedCalls(t, calls))
+	require.Contains(t, stdout.String(), "dry run: would create namespace nullify\n")
+	require.Contains(t, stdout.String(), "dry run: would write image pull Secret nullify/fixture-registry\n")
+	require.Contains(t, stdout.String(), "Run the same command with --apply")
+	require.NotContains(t, stdout.String(), "credential-canary")
+}
+
+// readAll returns the bytes of r, or nil when r fails.
+func readAll(r io.Reader) []byte {
+	b, _ := io.ReadAll(r)
+	return b
+}

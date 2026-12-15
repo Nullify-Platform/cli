@@ -64,7 +64,7 @@ func (t *globTool) request(x *executorImpl, raw json.RawMessage) (permissions.Re
 	return req, err
 }
 
-func (t *globTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+func (t *globTool) prepare(_ context.Context, x *executorImpl, _ permissions.Decision) (preparedCall, error) {
 	info, err := os.Stat(t.root.resolved)
 	if errors.Is(err, fs.ErrNotExist) {
 		return preparedCall{}, ErrNotFound

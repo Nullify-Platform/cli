@@ -1,0 +1,647 @@
+package operator
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+)
+
+// releaseOptions are the install and upgrade inputs.
+type releaseOptions struct {
+	chart         chartSource
+	values        []string
+	set           []string
+	timeout       string
+	testTimeout   string
+	skipPreflight bool
+	backupDir     string
+
+	allowDowngrade bool
+	dryRun         bool
+
+	license *installLicenseFile
+	// licenseValues is the values file with the settings that the licence of
+	// the installed release decides (addLicenseValues). helm reads it after
+	// values, and an upgrade without values files still reuses the values of
+	// the release.
+	licenseValues string
+}
+
+func (o releaseOptions) helmValues() []string {
+	var args []string
+	for _, file := range o.values {
+		args = append(args, "--values", file)
+	}
+	if o.licenseValues != "" {
+		args = append(args, "--values", o.licenseValues)
+	}
+	for _, value := range o.set {
+		args = append(args, "--set", value)
+	}
+	return args
+}
+
+// InstallPlan is the data of nullify selfhosted install without --apply.
+// Installed is always false: install refuses a release that exists. The
+// fields release, namespace, chartVersion and licenseId identify the
+// planned release.
+type InstallPlan struct {
+	Apply           bool     `json:"apply"`
+	Installed       bool     `json:"installed"`
+	Release         string   `json:"release"`
+	Namespace       string   `json:"namespace"`
+	Chart           string   `json:"chart"`
+	ChartVersion    string   `json:"chartVersion,omitempty"`
+	LicenseID       string   `json:"licenseId,omitempty"`
+	ValuesFile      string   `json:"valuesFile,omitempty"`
+	CreateNamespace bool     `json:"createNamespace"`
+	Secrets         []string `json:"secrets"`
+	Preflight       string   `json:"preflight"`
+}
+
+// installRun is one run of install: the inputs and the values of the
+// planned release.
+type installRun struct {
+	k      *kube
+	o      releaseOptions
+	a      *answers
+	values *chartValues
+	// retryHint tells what to do with the values file that the wizard wrote.
+	retryHint string
+	cleanup   func()
+}
+
+// prepareInstall checks that the release does not exist, asks the wizard
+// questions when there are no -f files and renders the chart with the
+// values. With apply it writes the values file of the wizard; without apply
+// it writes the values to a private temporary file. It changes nothing in
+// the cluster.
+func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers, apply bool) (*installRun, error) {
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if installed {
+		return nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseExists, k.release, k.namespace)
+	}
+	if a.createSecrets && len(o.values) > 0 {
+		return nil, fmt.Errorf("%w: --create-secrets works only with the wizard (no -f); with your own values files, create the Secrets they name first (README, Secrets)", ErrInvalidOption)
+	}
+
+	run := &installRun{k: k, o: o, a: a, cleanup: func() {}}
+	if len(o.values) == 0 {
+		if err := run.wizard(ctx, p, apply); err != nil {
+			run.cleanup()
+			return nil, err
+		}
+	}
+	if o.license != nil {
+		removeLicenseValues, err := prepareInstallLicense(k, &run.o)
+		if err != nil {
+			run.cleanup()
+			return nil, fmt.Errorf("%w%s", err, run.retryHint)
+		}
+		removeValues := run.cleanup
+		run.cleanup = func() { removeLicenseValues(); removeValues() }
+	}
+	if run.values, err = plannedRelease(ctx, k, run.o, false); err != nil {
+		run.cleanup()
+		return nil, fmt.Errorf("%w%s", err, run.retryHint)
+	}
+	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+		run.cleanup()
+		return nil, err
+	}
+	return run, nil
+}
+
+// wizard asks the install questions and writes the values file. Without
+// apply the values file goes to a private temporary folder, and the file
+// that --values-output names must not exist unless --force is set.
+func (r *installRun) wizard(ctx context.Context, p *prompter, apply bool) error {
+	if !r.a.force {
+		if _, err := os.Stat(r.a.output); err == nil {
+			return fmt.Errorf("%w: %s (--force overwrites it)", ErrOutputExists, r.a.output)
+		}
+	}
+	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
+		r.a.certManager = true
+	}
+	if err := r.a.collect(p); err != nil {
+		return err
+	}
+	if apply {
+		r.retryHint = wizardRetryHint(r.a.output)
+		if err := r.a.writeValues(); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(r.k.stderr, "nullify selfhosted: wrote %s\n", r.a.output)
+		r.o.values = []string{r.a.output}
+		return nil
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-install-values-")
+	if err != nil {
+		return fmt.Errorf("create the preview values file: %w", err)
+	}
+	r.cleanup = func() { _ = os.RemoveAll(dir) }
+	preview := *r.a
+	preview.output, preview.force = filepath.Join(dir, "values.yaml"), true
+	if err := preview.writeValues(); err != nil {
+		return err
+	}
+	r.o.values = []string{preview.output}
+	return nil
+}
+
+// install installs a new release from the chart. Without -f files it asks
+// the wizard questions and writes the values file first; with
+// --create-secrets it also creates the Secrets that file names.
+func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers) error {
+	run, err := prepareInstall(ctx, k, p, o, a, true)
+	if err != nil {
+		return err
+	}
+	defer run.cleanup()
+	o, values, retryHint := run.o, run.values, run.retryHint
+
+	if err := ensureNamespace(ctx, k); err != nil {
+		return fmt.Errorf("%w%s", err, retryHint)
+	}
+	if a.createSecrets {
+		if err := createSecrets(ctx, k, a); err != nil {
+			return fmt.Errorf("%w%s", err, retryHint)
+		}
+	}
+	if o.license != nil {
+		if err := writeInstallLicense(ctx, k, o.license); err != nil {
+			return fmt.Errorf("%w%s", err, retryHint)
+		}
+	}
+	if err := initSecrets(ctx, k, values); err != nil {
+		return fmt.Errorf("%w%s", err, retryHint)
+	}
+	if !o.skipPreflight {
+		r := &report{out: k.stdout}
+		preflight(ctx, k, values, r)
+		if err := r.result(); err != nil {
+			return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)%s", err, retryHint)
+		}
+	}
+
+	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
+	args = append(args, chartDescriptionArgs(o.chart)...)
+	args = append(append(args, o.helmValues()...), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
+	if err := k.helmStream(ctx, args...); err != nil {
+		return fmt.Errorf("install release %s: %w (nullify selfhosted status shows what is not ready)", k.release, err)
+	}
+	if err := status(ctx, k); err != nil {
+		return err
+	}
+	if err := runHelmTest(ctx, k, o.testTimeout); err != nil {
+		return fmt.Errorf("%w: helm test: %w (nullify selfhosted health shows what is wrong)", ErrChecksFailed, err)
+	}
+	if o.license != nil {
+		if err := verifyInstallLicense(ctx, k, o.license); err != nil {
+			return fmt.Errorf("release %s is installed, but %w (nullify selfhosted doctor shows the licence check)", k.release, err)
+		}
+	}
+	return nil
+}
+
+// previewInstall prints what install --apply would do and changes nothing:
+// the chart, the namespace, the Secrets that the wizard, the licence and
+// secrets init write, and the preflight verdict. The preflight reads the
+// cluster before install makes the namespace and the Secrets, so a failed
+// check fails the preview only when install would make nothing first.
+func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers) (InstallPlan, error) {
+	run, err := prepareInstall(ctx, k, p, o, a, false)
+	if err != nil {
+		return InstallPlan{}, err
+	}
+	defer run.cleanup()
+
+	plan := InstallPlan{Release: k.release, Namespace: k.namespace, Chart: run.o.chart.ref, ChartVersion: run.values.chartVersion, Secrets: []string{}}
+	_, _ = fmt.Fprintf(k.stdout, "dry run: would install release %s in namespace %s from chart %s (%s); the chart renders\n",
+		k.release, k.namespace, firstNonEmpty(plan.ChartVersion, "unknown"), plan.Chart)
+	if len(o.values) == 0 {
+		plan.ValuesFile = a.output
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would write the values file %s\n", a.output)
+	}
+	exists, err := namespaceExists(ctx, k, k.namespace)
+	if err != nil {
+		return InstallPlan{}, err
+	}
+	if !exists {
+		plan.CreateNamespace = true
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would create namespace %s\n", k.namespace)
+	}
+	var pending []string
+	if a.createSecrets {
+		for _, spec := range a.secrets() {
+			pending = append(pending, spec.name)
+			plan.Secrets = append(plan.Secrets, spec.name)
+			_, _ = fmt.Fprintf(k.stdout, "dry run: would create %s unless it exists\n", spec.name)
+		}
+	}
+	if lic := run.o.license; lic != nil {
+		plan.LicenseID = lic.claims.ID
+		plan.Secrets = append(plan.Secrets, lic.secret)
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would write licence %s to Secret %s\n", lic.claims.ID, lic.secret)
+	}
+
+	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending)
+	plan.Secrets = append(plan.Secrets, initialized...)
+	makesFirst := plan.CreateNamespace || len(plan.Secrets) > 0
+
+	plan.Preflight = "skipped"
+	var preflightErr error
+	if run.o.skipPreflight {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")
+	} else {
+		r := &report{out: k.stdout}
+		preflight(ctx, k, run.values, r)
+		plan.Preflight = "pass"
+		if err := r.result(); err != nil {
+			plan.Preflight = "fail"
+			if makesFirst {
+				_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight read the cluster before install makes the namespace and the Secrets; install --apply runs it again after them")
+			} else {
+				preflightErr = fmt.Errorf("preflight: %w (resolve the failed checks before retrying)", err)
+			}
+		}
+	}
+	if err := errors.Join(secretsErr, preflightErr); err != nil {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the install would stop here; nothing changed")
+		return plan, err
+	}
+	_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to install")
+	return plan, nil
+}
+
+// wizardRetryHint tells what to do when the install stops after the wizard
+// wrote the values file: the same command refuses to overwrite that file, and
+// --create-secrets does not work with -f.
+func wizardRetryHint(output string) string {
+	return fmt.Sprintf(". The wizard wrote %s: to ask again, run the same command with --force (Secrets that exist are kept); "+
+		"to keep the file, edit it, create the Secrets it names and run nullify selfhosted install -f %s --apply", output, output)
+}
+
+// upgradeArgs are the arguments of helm upgrade. Without values files the
+// release keeps its values on the defaults of the new chart, and --set changes
+// them.
+func (o releaseOptions) upgradeArgs(release string) []string {
+	args := append([]string{"upgrade", release, o.chart.ref}, o.chart.versionArgs()...)
+	if len(o.values) == 0 {
+		args = append(args, "--reset-then-reuse-values")
+	}
+	return append(args, o.helmValues()...)
+}
+
+// plannedRelease returns the values and facts of the install or upgrade that
+// helm would run. A values error stops it before it changes the cluster.
+func plannedRelease(ctx context.Context, k *kube, o releaseOptions, installed bool) (*chartValues, error) {
+	args := o.upgradeArgs(k.release)
+	if !installed {
+		args = append(append([]string{"install", k.release, o.chart.ref}, o.chart.versionArgs()...), o.helmValues()...)
+	}
+	plan, err := dryRun(ctx, k, args...)
+	if err != nil {
+		return nil, err
+	}
+	return plan.values(k.release)
+}
+
+// createSecrets creates each Secret and ConfigMap the values name that does
+// not exist yet. An existing one is kept as it is.
+func createSecrets(ctx context.Context, k *kube, a *answers) error {
+	for _, spec := range a.secrets() {
+		kind := "secret"
+		if spec.configMap {
+			kind = "configmap"
+		}
+		out, err := k.kubectlIn(ctx, "get", kind, spec.name, "--ignore-not-found", "--output=name")
+		if err != nil {
+			return fmt.Errorf("read %s %s: %w", kind, spec.name, err)
+		}
+		if strings.TrimSpace(string(out)) != "" {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s %s exists; kept as it is\n", kind, spec.name)
+			continue
+		}
+		data, err := a.secretData(spec)
+		if err != nil {
+			return err
+		}
+		manifest, err := json.Marshal(secretManifest(spec, data, k.release))
+		if err != nil {
+			return fmt.Errorf("encode %s %s: %w", kind, spec.name, err)
+		}
+		if err := k.apply(ctx, manifest); err != nil {
+			return fmt.Errorf("create %s %s: %w", kind, spec.name, err)
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: created %s %s\n", kind, spec.name)
+	}
+	return nil
+}
+
+func secretManifest(spec secretSpec, data map[string]string, release string) map[string]any {
+	metadata := map[string]any{"name": spec.name, "labels": secretLabels(release)}
+	if spec.configMap {
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": metadata, "data": data}
+	}
+	secretType := "Opaque"
+	if spec.tls {
+		secretType = "kubernetes.io/tls"
+	}
+	return map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": metadata, "type": secretType, "stringData": data}
+}
+
+// ensureNamespace creates the release namespace with the restricted Pod
+// Security level, or adds the labels to an existing namespace.
+func ensureNamespace(ctx context.Context, k *kube) error {
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Namespace",
+		"metadata": map[string]any{
+			"name": k.namespace,
+			"labels": map[string]string{
+				"pod-security.kubernetes.io/enforce": "restricted",
+				"pod-security.kubernetes.io/warn":    "restricted",
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("encode namespace: %w", err)
+	}
+	if err := k.apply(ctx, manifest); err != nil {
+		return fmt.Errorf("create namespace %s: %w", k.namespace, err)
+	}
+	return nil
+}
+
+// upgradePlan prints what nullify selfhosted upgrade would do and changes nothing:
+// the chart versions, the render of the chart (a client-side helm dry run
+// that the caller already did), the changes of secrets init and the
+// preflight verdict. It fails when secrets init or the preflight would stop
+// the upgrade. The preflight reads the Secrets as they are now, before
+// secrets init.
+func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartValues) error {
+	installed, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(k.stdout, "dry run: release %s would upgrade from chart %s to chart %s (%s); the chart renders\n",
+		k.release, firstNonEmpty(installed.Version, "unknown"), firstNonEmpty(values.chartVersion, "unknown"), o.chart.ref)
+
+	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil)
+	if o.skipPreflight {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")
+		if secretsErr != nil {
+			_, _ = fmt.Fprintln(k.stdout, "dry run: secrets init refuses this upgrade; nothing changed")
+		}
+		return secretsErr
+	}
+
+	r := &report{out: k.stdout}
+	preflight(ctx, k, values, r)
+	preflightErr := r.result()
+	if preflightErr != nil && created > 0 {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight read the Secrets before secrets init; a failed check of a Secret that secrets init would create can pass in the upgrade")
+	}
+	if preflightErr != nil {
+		preflightErr = fmt.Errorf("preflight: %w (resolve the failed checks before retrying)", preflightErr)
+	}
+	if err := errors.Join(secretsErr, preflightErr); err != nil {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the upgrade would stop here; nothing changed")
+		return err
+	}
+	_, _ = fmt.Fprintln(k.stdout, "dry run: secrets init and the preflight pass; nothing changed. Run the same command with --apply to upgrade")
+	return nil
+}
+
+// printSecretsPlan prints the changes that secrets init would make before the
+// install or upgrade. It returns the names of the Secrets that secrets init
+// would create or change, the number it would create, and the error that
+// would stop the install or upgrade.
+func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending []string) ([]string, int, error) {
+	changes, incomplete, err := planSecretsInit(ctx, k, values, pending)
+	if errors.Is(err, ErrSecretIncomplete) {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %v\n", err)
+		return nil, 0, err
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: could not read the Secrets of the release: %v\n", err)
+		return nil, 0, fmt.Errorf("secrets init: %w", err)
+	}
+
+	var names []string
+	created := 0
+	for _, change := range changes {
+		if change.pending() {
+			names = append(names, change.plan.name)
+		}
+		switch {
+		case !change.found:
+			created++
+			_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would create Secret %s with %d generated keys\n", change.plan.name, len(change.added))
+		case len(change.added) > 0:
+			_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would add keys %s to Secret %s\n", strings.Join(sortedKeys(change.added), ", "), change.plan.name)
+		case change.patch:
+			_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would update the keep annotation and release labels on Secret %s\n", change.plan.name)
+		}
+	}
+	for _, problem := range incomplete {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %s\n", problem)
+	}
+	if len(incomplete) > 0 {
+		return names, created, fmt.Errorf("%w: %s", ErrSecretIncomplete, strings.Join(incomplete, "; "))
+	}
+	return names, created, printReadonlyURLPlan(ctx, k, values, changes)
+}
+
+// printReadonlyURLPlan prints the write of the read-only URL Secret that
+// secrets init makes after the other Secrets, and returns the error that
+// would stop it. A password that secrets init generates first counts as set.
+func printReadonlyURLPlan(ctx context.Context, k *kube, values *chartValues, changes []secretChange) error {
+	change, err := planReadonlyURL(ctx, k, values)
+	if errors.Is(err, ErrSecretIncomplete) && generatesReadonlyPassword(values.facts.ReadonlyPostgres, changes) {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would write Secret %s with the read-only database URL after it generates the password\n", name(k.release, "postgres-readonly"))
+		return nil
+	}
+	if errors.Is(err, ErrSecretIncomplete) {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %v\n", err)
+		return err
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: could not read the read-only database Secrets: %v\n", err)
+		return fmt.Errorf("secrets init: %w", err)
+	}
+
+	switch {
+	case change.write && !change.found:
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would create Secret %s with the read-only database URL\n", change.name)
+	case change.write:
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would replace the read-only database URL in Secret %s\n", change.name)
+	}
+	return nil
+}
+
+func generatesReadonlyPassword(fact readonlyPostgresFact, changes []secretChange) bool {
+	for _, change := range changes {
+		if _, ok := change.added[fact.PasswordKey]; ok && change.plan.name == fact.Secret {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseDowngrade stops an upgrade to a chart older than the installed one.
+// Migrations are forward only: older code on a newer schema can fail in ways
+// that no health check shows.
+func refuseDowngrade(ctx context.Context, k *kube, target string, allow bool) error {
+	if allow || !semver.IsValid("v"+target) {
+		return nil
+	}
+	installed, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return err
+	}
+	if semver.IsValid("v"+installed.Version) && semver.Compare("v"+target, "v"+installed.Version) < 0 {
+		return fmt.Errorf("%w: chart %s is older than %s installed for %s. %s", ErrDowngrade, target, installed.Version, recoveryTarget(k), migrationWarning)
+	}
+	return nil
+}
+
+type uninstallOptions struct {
+	chart           chartSource
+	purge           bool
+	deleteNamespace bool
+	jobsNamespace   string
+	yes             bool
+	confirmRelease  string
+}
+
+// uninstall removes the release. With purge it also deletes what the chart
+// keeps on uninstall: the pipeline worker Deployments of each build, generated
+// Secrets, PVCs and the Job and recipe sandbox namespaces. The values of an installed release name the Job namespace; for a
+// release that is gone, jobsNamespace does.
+func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) error {
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	if !installed && !o.purge {
+		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	jobsNamespace := cmp.Or(o.jobsNamespace, "of its Jobs")
+	if installed {
+		values, _, err := installedValues(ctx, k)
+		if err != nil {
+			return err
+		}
+		jobsNamespace = values.jobsNamespace(k.namespace)
+	}
+	what := fmt.Sprintf("Uninstall removes release %s and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
+	if o.purge {
+		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
+			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
+			"read again", jobsNamespace, k.namespace)
+	}
+	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, what); err != nil {
+		return err
+	}
+
+	release, err := lockUninstall(ctx, k, installed)
+	if err != nil {
+		return err
+	}
+	if !o.purge {
+		if err := k.helmStream(ctx, "uninstall", k.release, "--wait", "--timeout", "30m"); err != nil {
+			return fmt.Errorf("uninstall release %s: %w", k.release, err)
+		}
+		if err := release(); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(k.stdout, "release %s removed; the generated Secrets, PVCs and the Job namespace are kept (--purge deletes them)\n", k.release)
+		return nil
+	}
+
+	if _, err := k.kubectlIn(ctx, "delete", "deployment", "--selector", ownedSelector(k.release)+",app.kubernetes.io/component=pipelineworker",
+		"--ignore-not-found", "--wait=true", "--timeout=10m"); err != nil {
+		return fmt.Errorf("delete the kept pipeline worker Deployments of release %s: %w", k.release, err)
+	}
+	dir, cleanup, err := chartScripts(ctx, k, o.chart)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	args := []string{k.release, k.namespace, "--yes-delete-all-data"}
+	if o.jobsNamespace != "" {
+		args = append(args, o.jobsNamespace)
+	}
+	if err := runChartScript(ctx, k, dir, "uninstall-purge.sh", args...); err != nil {
+		return fmt.Errorf("purge release %s: %w", k.release, err)
+	}
+	if err := release(); err != nil {
+		return err
+	}
+	if o.deleteNamespace {
+		step := []string{"delete", "namespace", k.namespace, "--ignore-not-found", "--wait=true"}
+		if err := stream(ctx, nil, k.stdout, k.stderr, label("kubectl", step), "kubectl", k.kubectlArgs(step)...); err != nil {
+			return fmt.Errorf("delete namespace %s: %w", k.namespace, err)
+		}
+	}
+	return nil
+}
+
+// lockUninstall takes the maintenance Lease for an uninstall of an installed
+// release, and closes an unfinished journal, which no run can continue after
+// the uninstall. It refuses a run that is in progress. For a release that is
+// not installed, it only checks that no Lease is held. The returned function
+// frees the Lease.
+func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, error) {
+	if !installed {
+		return func() error { return nil }, checkLeaseFree(ctx, k, time.Now())
+	}
+	j, err := readJournal(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if j != nil && j.State == journalRunning {
+		return nil, refuseUnfinished(ctx, k)
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationUninstall, time.Now(), j.endedHolder()); err != nil {
+		return nil, err
+	}
+	if j.unfinished() {
+		j.Holder, j.State, j.Error = holder, journalDone, "ended by nullify selfhosted uninstall"
+		if err := j.save(ctx, k, time.Now()); err != nil {
+			return nil, err
+		}
+	}
+	return func() error { return releaseLease(ctx, k, holder) }, nil
+}
+
+// confirm reads one line and accepts only the expected word.
+func confirm(in io.Reader, want string) error {
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read confirmation: %w", err)
+	}
+	if strings.TrimSpace(line) != want {
+		return ErrNotConfirmed
+	}
+	return nil
+}

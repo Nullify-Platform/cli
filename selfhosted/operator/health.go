@@ -1,0 +1,889 @@
+package operator
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	_ "time/tzdata"
+
+	"github.com/robfig/cron"
+
+	"github.com/nullify-platform/cli/selfhosted/registrycred"
+)
+
+// Thresholds of the health checks.
+const (
+	certificateWarning = 30 * 24 * time.Hour
+	jobPendingLimit    = 10 * time.Minute
+	volumeWarnRatio    = 0.8
+	volumeFailRatio    = 0.9
+)
+
+// healthCheck runs every health check of an installed release and prints
+// them as one table.
+func healthCheck(ctx context.Context, k *kube) error {
+	r := &report{out: k.stdout, table: true}
+	defer r.flush()
+
+	if !checkRelease(ctx, k, r) {
+		return r.result()
+	}
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		r.fail("values", err.Error())
+		return r.result()
+	}
+	now := time.Now()
+
+	pods, podsErr := releasePods(ctx, k)
+	checkExpectedWorkloads(ctx, k, values, r)
+	checkRollout(ctx, k, r)
+	checkCronJobs(ctx, k, now, r)
+	checkPullCredentials(ctx, k, values, now, r)
+	if podsErr != nil {
+		r.fail("pods", podsErr.Error())
+	} else {
+		r.add(crashLoopResult(pods))
+		r.add(podStartupResult(pods, now, values.managedPullRegistry()))
+	}
+	checkToolboxHealth(ctx, k, values, r)
+	checkTemporalNamespace(ctx, k, values, r)
+	if values.Advanced.VulnDatabase.Enabled {
+		checkVulnDatabase(ctx, k, r)
+	}
+	if values.AI.Enabled {
+		checkAIGateway(ctx, k, r)
+	}
+	checkCertificates(ctx, k, values, now, r)
+	checkPendingJobs(ctx, k, values, now, r)
+	if podsErr == nil {
+		checkVolumes(ctx, k, pods, r)
+	}
+	checkGitMirror(ctx, k, r)
+	return r.result()
+}
+
+type rolloutList struct {
+	Items []struct {
+		Kind     string `json:"kind"`
+		Metadata struct {
+			Name       string `json:"name"`
+			Generation int64  `json:"generation"`
+		} `json:"metadata"`
+		Spec struct {
+			Replicas *int `json:"replicas"`
+		} `json:"spec"`
+		Status struct {
+			ObservedGeneration     int64  `json:"observedGeneration"`
+			Replicas               int    `json:"replicas"`
+			ReadyReplicas          int    `json:"readyReplicas"`
+			UpdatedReplicas        int    `json:"updatedReplicas"`
+			DesiredNumberScheduled int    `json:"desiredNumberScheduled"`
+			NumberReady            int    `json:"numberReady"`
+			NumberAvailable        int    `json:"numberAvailable"`
+			UpdatedNumberScheduled int    `json:"updatedNumberScheduled"`
+			CurrentRevision        string `json:"currentRevision"`
+			UpdateRevision         string `json:"updateRevision"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// rolloutProblems lists the workloads that have not rolled out their
+// current spec to every replica or eligible node.
+func rolloutProblems(list rolloutList) []string {
+	var problems []string
+	for _, item := range list.Items {
+		s := item.Status
+		if item.Kind == "DaemonSet" {
+			want := s.DesiredNumberScheduled
+			if s.ObservedGeneration < item.Metadata.Generation || s.UpdatedNumberScheduled < want || s.NumberAvailable < want {
+				problems = append(problems, fmt.Sprintf("daemonset/%s %d/%d ready, %d available, %d updated", item.Metadata.Name, s.NumberReady, want, s.NumberAvailable, s.UpdatedNumberScheduled))
+			}
+			continue
+		}
+
+		want := 1
+		if item.Spec.Replicas != nil {
+			want = *item.Spec.Replicas
+		}
+		revisionPending := item.Kind == "StatefulSet" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
+		if s.ObservedGeneration < item.Metadata.Generation || s.UpdatedReplicas < want || s.ReadyReplicas < want || s.Replicas > want || revisionPending {
+			problems = append(problems, fmt.Sprintf("%s/%s %d/%d ready, %d updated", strings.ToLower(item.Kind), item.Metadata.Name, s.ReadyReplicas, want, s.UpdatedReplicas))
+		}
+	}
+	return problems
+}
+
+func checkRollout(ctx context.Context, k *kube, r *report) {
+	var list rolloutList
+	if err := k.getJSON(ctx, &list, "deployment,statefulset,daemonset", "--selector", releaseSelector(k.release)); err != nil {
+		r.fail("rollout", err.Error())
+		return
+	}
+	if problems := rolloutProblems(list); len(problems) > 0 {
+		r.add(checkResult{check: "rollout", status: statusFail, detail: strings.Join(problems, "; "), fix: "nullify selfhosted status shows why; nullify selfhosted logs <component>"})
+		return
+	}
+	r.pass("rollout", fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out", len(list.Items)))
+	for _, item := range list.Items {
+		if item.Kind == "DaemonSet" && item.Metadata.Name == name(k.release, "alloy") && item.Status.DesiredNumberScheduled == 0 {
+			r.warn("alloy", "no eligible nodes for log and telemetry collection")
+		}
+	}
+}
+
+// expectedWorkload is a workload that the chart renders for the values.
+type expectedWorkload struct {
+	kind string
+	name string
+}
+
+// expectedWorkloads lists core workloads and those enabled by the release values.
+func expectedWorkloads(values *chartValues, release string) []expectedWorkload {
+	workloads := []expectedWorkload{
+		{"deployment", name(release, "api")},
+		{"deployment", name(release, "scanworker")},
+		{"cronjob", name(release, "tenant-retention")},
+	}
+	if values.Observability.Mode == "bundled" {
+		workloads = append(workloads, expectedWorkload{"daemonset", name(release, "alloy")})
+	}
+	if values.Features.PackageFirewall {
+		workloads = append(workloads,
+			expectedWorkload{"deployment", name(release, "pkgfirewall")},
+			expectedWorkload{"cronjob", name(release, "pkgfirewall-retention")},
+			expectedWorkload{"cronjob", name(release, "pkgfirewall-expiry")})
+	}
+	if values.Features.DAST && values.Advanced.DAST.InboundMail.Enabled {
+		workloads = append(workloads, expectedWorkload{"deployment", name(release, "inbound-mail")})
+	}
+	if values.Webhooks == "relay" {
+		workloads = append(workloads, expectedWorkload{"deployment", name(release, "scm-relay")})
+		if values.GitHub.Enabled {
+			workloads = append(workloads, expectedWorkload{"deployment", name(release, "github-delivery-poller")})
+		}
+	}
+	if values.Advanced.Gitmirror.Enabled {
+		workloads = append(workloads,
+			expectedWorkload{"deployment", name(release, "gitmirror-router")},
+			expectedWorkload{"statefulset", name(release, "gitmirror-shard")})
+	}
+	return workloads
+}
+
+// checkExpectedWorkloads checks that every workload the values turn on exists.
+func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r *report) {
+	workloads := expectedWorkloads(values, k.release)
+	var missing []string
+	for _, workload := range workloads {
+		out, err := k.kubectlIn(ctx, "get", workload.kind, workload.name, "--ignore-not-found", "--output=name")
+		if err != nil {
+			r.fail("expected workloads", err.Error())
+			return
+		}
+		if strings.TrimSpace(string(out)) == "" {
+			missing = append(missing, workload.kind+"/"+workload.name)
+		}
+	}
+	if len(missing) > 0 {
+		r.add(checkResult{check: "expected workloads", status: statusFail, detail: "missing: " + strings.Join(missing, ", "),
+			fix: "nullify selfhosted upgrade with the same values renders them again"})
+		return
+	}
+	r.pass("expected workloads", fmt.Sprintf("%d exist", len(workloads)))
+}
+
+// cronJobProblems lists suspended CronJobs and runs that failed, missed
+// their scheduled time or exceeded their deadline.
+func cronJobProblems(list cronJobList, now time.Time) []string {
+	var problems []string
+	for _, item := range list.Items {
+		s := item.Status
+		deadline := time.Duration(item.Spec.JobTemplate.Spec.ActiveDeadlineSeconds) * time.Second
+		switch {
+		case item.Spec.Suspend:
+			problems = append(problems, item.Metadata.Name+" is suspended")
+		case len(s.Active) > 0:
+			if s.LastScheduleTime == nil {
+				continue
+			}
+			if deadline > 0 && now.Sub(*s.LastScheduleTime) > deadline+jobPendingLimit {
+				problems = append(problems, fmt.Sprintf("%s has an active run past its %s deadline", item.Metadata.Name, deadline))
+			}
+		case s.LastScheduleTime != nil && (s.LastSuccessfulTime == nil || s.LastSuccessfulTime.Before(*s.LastScheduleTime)):
+			detail := item.Metadata.Name + " last run at " + s.LastScheduleTime.UTC().Format(time.RFC3339) + " did not succeed"
+			if s.LastSuccessfulTime != nil {
+				detail += " (last success " + s.LastSuccessfulTime.UTC().Format(time.RFC3339) + ")"
+			}
+			problems = append(problems, detail)
+		default:
+			anchor, _ := time.Parse(time.RFC3339, item.Metadata.CreationTimestamp)
+			if s.LastScheduleTime != nil {
+				anchor = *s.LastScheduleTime
+			}
+			if anchor.IsZero() {
+				continue
+			}
+			next, err := cronJobNext(item.Spec.Schedule, item.Spec.TimeZone, anchor)
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s cannot check its next run: %v", item.Metadata.Name, err))
+			} else if now.Sub(next) > jobPendingLimit {
+				problems = append(problems, item.Metadata.Name+" missed its run at "+next.UTC().Format(time.RFC3339))
+			}
+		}
+	}
+	return problems
+}
+
+func cronJobNext(schedule, zone string, after time.Time) (time.Time, error) {
+	if zone == "" {
+		return time.Time{}, errors.New("the CronJob has no explicit time zone")
+	}
+	location := time.UTC
+	if zone != "Etc/UTC" {
+		var err error
+		location, err = time.LoadLocation(zone)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("read time zone %q: %w", zone, err)
+		}
+	}
+	parsed, err := cron.ParseStandard(schedule)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read schedule %q: %w", schedule, err)
+	}
+	next := parsed.Next(after.In(location))
+	if next.IsZero() {
+		return time.Time{}, fmt.Errorf("schedule %q has no next run", schedule)
+	}
+	return next, nil
+}
+
+func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
+	var list cronJobList
+	if err := k.getJSON(ctx, &list, "cronjob", "--selector", releaseSelector(k.release)); err != nil {
+		r.fail("cron jobs", err.Error())
+		return
+	}
+	if problems := cronJobProblems(list, now); len(problems) > 0 {
+		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
+			fix: "nullify selfhosted logs <component>; a suspended CronJob after a failed restore: run nullify selfhosted restore --apply again"})
+		return
+	}
+	var running, waiting, succeeded int
+	var oldestSuccess time.Time
+	for _, item := range list.Items {
+		if last := item.Status.LastSuccessfulTime; last != nil && (oldestSuccess.IsZero() || last.Before(oldestSuccess)) {
+			oldestSuccess = *last
+		}
+		switch {
+		case len(item.Status.Active) > 0:
+			running++
+		case item.Status.LastScheduleTime == nil:
+			waiting++
+		default:
+			succeeded++
+		}
+	}
+	detail := fmt.Sprintf("%d last runs succeeded, %d running, %d waiting for their first run", succeeded, running, waiting)
+	if !oldestSuccess.IsZero() {
+		detail += "; oldest last success " + oldestSuccess.UTC().Format(time.RFC3339)
+	}
+	r.pass("cron jobs", detail)
+}
+
+// checkPullCredentials reads the type and expiration of the managed image pull Secrets.
+func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	credentials := values.Advanced.Images.PullCredentials
+	if !credentials.Enabled {
+		return
+	}
+
+	secret := firstNonEmpty(credentials.SecretName, name(k.release, "registry"))
+	namespaces := []string{k.namespace}
+	if jobsNamespace := values.jobsNamespace(k.namespace); jobsNamespace != k.namespace {
+		namespaces = append(namespaces, jobsNamespace)
+	}
+	expirationPath := strings.ReplaceAll(registrycred.ExpiresAtAnnotation, ".", `\.`)
+	projection := `--output=jsonpath={.type}{"|"}{.metadata.annotations.` + expirationPath + `}`
+	for _, namespace := range namespaces {
+		check := "image pull credentials (" + namespace + ")"
+		ref := "Secret " + namespace + "/" + secret
+		out, err := k.in(namespace).kubectlIn(ctx, "get", "secret", secret, "--ignore-not-found", projection)
+		if err != nil {
+			r.fail(check, "could not read "+ref+" metadata")
+			continue
+		}
+
+		secretType, expiration, _ := strings.Cut(strings.TrimSpace(string(out)), "|")
+		expiresAt, parseErr := time.Parse(time.RFC3339, expiration)
+		result := checkResult{check: check, status: statusFail,
+			fix: "run nullify selfhosted license pull-secret --apply with the release's registry settings"}
+		switch {
+		case secretType == "":
+			result.detail = ref + " is missing"
+		case secretType != registrycred.SecretType:
+			result.detail = ref + " must be a " + registrycred.SecretType + " Secret"
+		case parseErr != nil:
+			result.detail = ref + " needs a valid " + registrycred.ExpiresAtAnnotation + " annotation"
+		case !expiresAt.After(now):
+			result.detail = ref + " expired at " + expiresAt.UTC().Format(time.RFC3339)
+		default:
+			r.pass(check, ref+" expires at "+expiresAt.UTC().Format(time.RFC3339))
+			continue
+		}
+		r.add(result)
+	}
+}
+
+type podList struct {
+	Items []pod `json:"items"`
+}
+
+type pod struct {
+	Metadata struct {
+		Name              string            `json:"name"`
+		Namespace         string            `json:"namespace"`
+		Labels            map[string]string `json:"labels"`
+		CreationTimestamp time.Time         `json:"creationTimestamp"`
+	} `json:"metadata"`
+	Spec struct {
+		NodeName string `json:"nodeName"`
+		Volumes  []struct {
+			PersistentVolumeClaim *struct {
+				ClaimName string `json:"claimName"`
+			} `json:"persistentVolumeClaim"`
+		} `json:"volumes"`
+	} `json:"spec"`
+	Status struct {
+		Phase                 string            `json:"phase"`
+		Conditions            []podCondition    `json:"conditions"`
+		InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
+		ContainerStatuses     []containerStatus `json:"containerStatuses"`
+	} `json:"status"`
+}
+
+type podCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+type containerStatus struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+	Ready bool   `json:"ready"`
+	State struct {
+		Waiting *struct {
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+		} `json:"waiting"`
+	} `json:"state"`
+	LastState struct {
+		Terminated *struct {
+			Reason     string    `json:"reason"`
+			FinishedAt time.Time `json:"finishedAt"`
+		} `json:"terminated"`
+	} `json:"lastState"`
+}
+
+func releasePods(ctx context.Context, k *kube) (podList, error) {
+	var pods podList
+	err := k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(k.release))
+	return pods, err
+}
+
+// crashLoopResult fails when a container of the release is in
+// CrashLoopBackOff.
+func crashLoopResult(pods podList) checkResult {
+	var looping []string
+	for _, p := range pods.Items {
+		for _, container := range p.Status.ContainerStatuses {
+			if container.State.Waiting != nil && container.State.Waiting.Reason == "CrashLoopBackOff" {
+				looping = append(looping, p.Metadata.Name+"/"+container.Name)
+			}
+		}
+	}
+	if len(looping) > 0 {
+		return checkResult{check: "crash loops", status: statusFail, detail: strings.Join(looping, ", ") + " in CrashLoopBackOff",
+			fix: "nullify selfhosted logs <component> -- --previous shows the last crash"}
+	}
+	return checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}
+}
+
+// checkToolboxHealth runs the in-cluster checks from one toolbox Pod with the
+// configuration of the api: the k8s-preflight checks of PostgreSQL, the
+// migrations and the buckets, the AI provider preflight and the TCP reach of
+// Temporal.
+func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *report) {
+	box, err := startToolboxMode(ctx, k, values, toolboxWorkload)
+	if err != nil {
+		r.add(checkResult{check: "toolbox Pod", status: statusFail, detail: err.Error(), fix: "nullify selfhosted status; the toolbox Pod runs the schema-runner image of the api Deployment"})
+		return
+	}
+	defer box.stop(ctx)
+
+	probeKubeAPI(ctx, k, box, values, r)
+	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "postgres,objectstore")
+	for _, result := range preflightResults(out, err) {
+		r.add(result)
+	}
+
+	if values.AI.Enabled {
+		out, err := box.output(ctx, "/usr/local/bin/llm-preflight")
+		r.add(llmPreflightResult(out, err))
+	}
+
+	address := values.facts.TemporalAddress
+	host, port, err := hostPort(address)
+	if err == nil {
+		_, err = box.output(ctx, "nc", "-z", "-w", "10", host, port)
+	}
+	if err != nil {
+		r.add(checkResult{check: "temporal", status: statusFail, detail: "no TCP connection to " + address + ": " + err.Error(),
+			fix: "nullify selfhosted logs temporal; with advanced.temporal.mode external check the address, the firewall and the NetworkPolicy egress"})
+	} else {
+		r.pass("temporal", "TCP "+address+" reachable")
+	}
+}
+
+// preflightLine is one line of k8s-preflight -format json.
+type preflightLine struct {
+	Check  string `json:"check"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+	Fix    string `json:"fix"`
+}
+
+// preflightResults reads the JSON lines of k8s-preflight. A nonzero exit
+// without a failed check or an unreadable result stream fails the check.
+func preflightResults(out []byte, runErr error) []checkResult {
+	var results []checkResult
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var parsed preflightLine
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			results = append(results, checkResult{check: "k8s-preflight", status: statusFail, detail: "unreadable output: " + line})
+			continue
+		}
+		status := map[string]string{"pass": statusPass, "warn": statusWarn, "fail": statusFail, "skip": statusSkip}[parsed.Status]
+		if status == "" {
+			status = statusFail
+			parsed.Detail = fmt.Sprintf("unknown status %q: %s", parsed.Status, parsed.Detail)
+		}
+		results = append(results, checkResult{check: parsed.Check, status: status, detail: parsed.Detail, fix: parsed.Fix})
+	}
+	const retryPreflight = "check the toolbox Pod events, then rerun nullify selfhosted health"
+	if err := scanner.Err(); err != nil {
+		return append(results, checkResult{check: "k8s-preflight", status: statusFail,
+			detail: "read check output: " + err.Error(), fix: retryPreflight})
+	}
+	if len(results) == 0 {
+		detail := "printed no check"
+		if runErr != nil {
+			detail = runErr.Error()
+		}
+		return []checkResult{{check: "k8s-preflight", status: statusFail, detail: detail,
+			fix: "check the toolbox Pod events and verify the schema-runner image includes k8s-preflight"}}
+	}
+	if runErr != nil && !slices.ContainsFunc(results, func(result checkResult) bool { return result.status == statusFail }) {
+		return append(results, checkResult{check: "k8s-preflight", status: statusFail,
+			detail: "probe did not complete: " + runErr.Error(), fix: retryPreflight})
+	}
+	return results
+}
+
+func lastLines(out []byte, count int) string {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	return strings.Join(lines[max(0, len(lines)-count):], " ")
+}
+
+func llmPreflightResult(out []byte, runErr error) checkResult {
+	const check = "ai providers"
+	if runErr != nil {
+		return checkResult{check: check, status: statusFail, detail: strings.TrimSpace(lastLines(out, 3) + " " + runErr.Error()),
+			fix: "check the API key Secrets and the egress to the provider; nullify selfhosted doctor --in-cluster"}
+	}
+	var skipped []string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		provider, result, ok := strings.Cut(strings.TrimSpace(line), ": ")
+		if ok && strings.HasPrefix(provider, "provider ") && strings.HasPrefix(result, "not checked: ") {
+			skipped = append(skipped, provider+": "+result)
+		}
+	}
+	if len(skipped) > 0 {
+		return checkResult{check: check, status: statusSkip, detail: strings.Join(skipped, "; ")}
+	}
+	return checkResult{check: check, status: statusPass, detail: lastLines(out, 1)}
+}
+
+// checkTemporalNamespace checks that the Temporal namespace exists, from the
+// namespace hook Job of the last install or upgrade.
+func checkTemporalNamespace(ctx context.Context, k *kube, values *chartValues, r *report) {
+	t := values.Advanced.Temporal
+	check := "temporal namespace"
+	if t.Mode == "external" && !t.External.CreateNamespace {
+		r.skip(check, "advanced.temporal.external.createNamespace is false: the namespace of your Temporal is not checked")
+		return
+	}
+	var jobs jobList
+	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=temporal-namespace"); err != nil {
+		r.fail(check, err.Error())
+		return
+	}
+	if len(jobs.Items) == 0 {
+		r.add(checkResult{check: check, status: statusWarn, detail: "no namespace Job of the last install or upgrade", fix: "nullify selfhosted upgrade runs it again"})
+		return
+	}
+	latest := slices.MaxFunc(jobs.Items, func(a, b job) int {
+		return strings.Compare(a.Metadata.CreationTimestamp, b.Metadata.CreationTimestamp)
+	})
+	if latest.Status.Succeeded == 0 {
+		r.add(checkResult{check: check, status: statusFail, detail: "the namespace Job " + latest.Metadata.Name + " did not complete",
+			fix: "nullify selfhosted logs temporal-namespace"})
+		return
+	}
+	r.pass(check, t.Namespace+" exists (namespace Job of the last upgrade)")
+}
+
+// vulnReadyz is the /readyz report of the vulnerability database matcher.
+type vulnReadyz struct {
+	Status  string `json:"status"`
+	Syncers []struct {
+		Name    string `json:"name"`
+		Healthy bool   `json:"healthy"`
+		DataAge string `json:"data_age"`
+		Error   string `json:"error"`
+	} `json:"syncers"`
+	EnrichmentSources []struct {
+		Name    string `json:"name"`
+		Healthy bool   `json:"healthy"`
+		Error   string `json:"error"`
+	} `json:"enrichment_sources"`
+}
+
+// vulnDatabaseResult judges the matcher's /readyz report: unhealthy fails,
+// degraded (stale enrichment feeds) warns.
+func vulnDatabaseResult(body []byte) checkResult {
+	var report vulnReadyz
+	if err := json.Unmarshal(body, &report); err != nil {
+		return checkResult{check: "vulnerability data", status: statusFail, detail: "unreadable /readyz: " + err.Error()}
+	}
+	var stale, fresh []string
+	for _, syncer := range report.Syncers {
+		if syncer.Healthy {
+			fresh = append(fresh, syncer.Name+" "+syncer.DataAge)
+		} else {
+			stale = append(stale, syncer.Name+": "+syncer.Error)
+		}
+	}
+	for _, source := range report.EnrichmentSources {
+		if !source.Healthy {
+			stale = append(stale, source.Name+": "+source.Error)
+		}
+	}
+	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
+	switch report.Status {
+	case "ok":
+		return checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: " + strings.Join(fresh, ", ")}
+	case "degraded":
+		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: fix}
+	}
+	return checkResult{check: "vulnerability data", status: statusFail, detail: report.Status + ": " + strings.Join(stale, "; "), fix: fix}
+}
+
+func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
+	status, body, err := getForwarded(ctx, k, "svc/"+name(k.release, "vuln-database"), "8080", "/readyz")
+	if err != nil {
+		r.fail("vulnerability data", err.Error())
+		return
+	}
+	if status != http.StatusOK && status != http.StatusServiceUnavailable {
+		r.fail("vulnerability data", fmt.Sprintf("/readyz answered %d", status))
+		return
+	}
+	r.add(vulnDatabaseResult(body))
+}
+
+func checkAIGateway(ctx context.Context, k *kube, r *report) {
+	const check = "ai gateway"
+	var config manifestObject
+	if err := k.getJSON(ctx, &config, "configmap", name(k.release, "config")); err != nil {
+		r.fail(check, fmt.Sprintf("read the release configuration: %v", err))
+		return
+	}
+	if config.Data["BROKER_VENDOR_URL"] == "" {
+		r.skip(check, "the chart does not configure a broker token vendor")
+		return
+	}
+
+	status, body, err := getForwarded(ctx, k, "deployment/"+name(k.release, "ai-gateway"), "8081", "/public-key")
+	switch {
+	case err != nil:
+		r.add(checkResult{check: check, status: statusFail, detail: err.Error(), fix: "nullify selfhosted logs ai-gateway"})
+	case status != http.StatusOK:
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("token vendor /public-key answered %d: %s", status, cell(string(body))), fix: "nullify selfhosted logs ai-gateway"})
+	default:
+		r.pass(check, "token vendor /public-key ok")
+	}
+}
+
+// getForwarded sends a GET through a port-forward to a release object.
+func getForwarded(ctx context.Context, k *kube, target, port, path string) (int, []byte, error) {
+	address, stop, err := portForward(ctx, k, target, port)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer stop()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, nil, fmt.Errorf("GET %s on %s: %w", path, target, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return 0, nil, fmt.Errorf("read GET %s on %s: %w", path, target, err)
+	}
+	return response.StatusCode, body, nil
+}
+
+// certificateResult judges a certificate by its expiry.
+func certificateResult(check string, cert *x509.Certificate, now time.Time) checkResult {
+	left := cert.NotAfter.Sub(now)
+	detail := fmt.Sprintf("%s expires %s", cert.Subject.CommonName, cert.NotAfter.UTC().Format(time.DateOnly))
+	switch {
+	case left <= 0:
+		return checkResult{check: check, status: statusFail, detail: detail + " (expired)", fix: "renew the certificate"}
+	case left < certificateWarning:
+		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s (%d days left)", detail, int(left.Hours()/24)), fix: "renew the certificate"}
+	}
+	return checkResult{check: check, status: statusPass, detail: detail}
+}
+
+// checkCertificates checks the TLS Secrets of the release Ingresses and the
+// certificate and CA of the internal MinIO.
+func checkCertificates(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	var ingresses struct {
+		Items []struct {
+			Spec struct {
+				TLS []struct {
+					SecretName string `json:"secretName"`
+				} `json:"tls"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	secrets := map[string][]string{}
+	if values.Ingress.Mode == "ingress" {
+		if err := k.getJSON(ctx, &ingresses, "ingress", "--selector", releaseSelector(k.release)); err != nil {
+			r.fail("ingress certificate", err.Error())
+		}
+		for _, ingress := range ingresses.Items {
+			for _, tls := range ingress.Spec.TLS {
+				if tls.SecretName != "" {
+					secrets[tls.SecretName] = []string{"tls.crt"}
+				}
+			}
+		}
+	}
+	if values.facts.Blob.TLSSecret != "" {
+		secrets[values.facts.Blob.TLSSecret] = []string{"tls.crt", "ca.crt"}
+	}
+	for _, secret := range sortedKeys(secrets) {
+		var object struct {
+			Data map[string]string `json:"data"`
+		}
+		if err := k.getJSON(ctx, &object, "secret", secret); err != nil {
+			r.add(checkResult{check: "certificate " + secret, status: statusFail, detail: err.Error(), fix: "with tls.mode certManager: kubectl describe certificate"})
+			continue
+		}
+		for _, key := range secrets[secret] {
+			check := "certificate " + secret + " " + key
+			data, err := base64.StdEncoding.DecodeString(object.Data[key])
+			block, _ := pem.Decode(data)
+			if err != nil || block == nil {
+				r.fail(check, "no PEM certificate")
+				continue
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				r.fail(check, err.Error())
+				continue
+			}
+			r.add(certificateResult(check, cert, now))
+		}
+	}
+	if len(secrets) == 0 {
+		r.skip("certificates", "no ingress TLS Secret (tls.mode upstream or gateway) and no internal MinIO TLS")
+	}
+}
+
+// pendingJobs lists the Pods of Jobs that have waited longer than the limit.
+func pendingJobs(pods podList, now time.Time) []string {
+	var pending []string
+	for _, p := range pods.Items {
+		if p.Status.Phase == "Pending" && now.Sub(p.Metadata.CreationTimestamp) > jobPendingLimit {
+			pending = append(pending, fmt.Sprintf("%s (%s)", firstNonEmpty(p.Metadata.Labels["job-name"], p.Metadata.Name), now.Sub(p.Metadata.CreationTimestamp).Round(time.Minute)))
+		}
+	}
+	return pending
+}
+
+func checkPendingJobs(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	var pods podList
+	namespace := values.jobsNamespace(k.namespace)
+	out, err := k.kubectl(ctx, "get", "pods", "--namespace", namespace, "--field-selector", "status.phase=Pending", "-o", "json")
+	if err == nil {
+		err = json.Unmarshal(out, &pods)
+	}
+	if err != nil {
+		r.fail("pending jobs", err.Error())
+		return
+	}
+	if pending := pendingJobs(pods, now); len(pending) > 0 {
+		r.add(checkResult{check: "pending jobs", status: statusFail, detail: "pending over 10 minutes in " + namespace + ": " + strings.Join(pending, ", "),
+			fix: "kubectl describe pod in " + namespace + ": capacity, ResourceQuota, RuntimeClass or image pull"})
+		return
+	}
+	r.pass("pending jobs", "no Job Pod in "+namespace+" pending over 10 minutes")
+}
+
+// volumeResult judges a volume by the share of its capacity in use.
+func volumeResult(check string, used, capacity uint64) checkResult {
+	if capacity == 0 {
+		return checkResult{check: check, status: statusWarn, detail: "capacity unknown"}
+	}
+	ratio := float64(used) / float64(capacity)
+	detail := fmt.Sprintf("%.0f%% used (%s of %s)", ratio*100, gib(used), gib(capacity))
+	fix := "expand the PVC (a StorageClass with allowVolumeExpansion) or free space"
+	switch {
+	case ratio >= volumeFailRatio:
+		return checkResult{check: check, status: statusFail, detail: detail, fix: fix}
+	case ratio >= volumeWarnRatio:
+		return checkResult{check: check, status: statusWarn, detail: detail, fix: fix}
+	}
+	return checkResult{check: check, status: statusPass, detail: detail}
+}
+
+func gib(bytes uint64) string {
+	return fmt.Sprintf("%.1fGi", float64(bytes)/(1<<30))
+}
+
+// kubeletSummary is the part of the kubelet stats summary that names volume
+// usage.
+type kubeletSummary struct {
+	Pods []struct {
+		Volume []struct {
+			CapacityBytes uint64 `json:"capacityBytes"`
+			UsedBytes     uint64 `json:"usedBytes"`
+			PVCRef        *struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"pvcRef"`
+		} `json:"volume"`
+	} `json:"pods"`
+}
+
+// checkVolumes reads the usage of every PVC of the release Pods from the
+// kubelet stats of their nodes through the API server proxy.
+func checkVolumes(ctx context.Context, k *kube, pods podList, r *report) {
+	claims := map[string]bool{}
+	nodes := map[string]bool{}
+	for _, p := range pods.Items {
+		for _, volume := range p.Spec.Volumes {
+			if volume.PersistentVolumeClaim != nil && p.Spec.NodeName != "" {
+				claims[volume.PersistentVolumeClaim.ClaimName] = true
+				nodes[p.Spec.NodeName] = true
+			}
+		}
+	}
+	if len(claims) == 0 {
+		r.skip("volumes", "no PVC in the release")
+		return
+	}
+	found := map[string]bool{}
+	for _, node := range sortedKeys(nodes) {
+		out, err := k.kubectl(ctx, "get", "--raw", "/api/v1/nodes/"+node+"/proxy/stats/summary")
+		var summary kubeletSummary
+		if err == nil {
+			err = json.Unmarshal(out, &summary)
+		}
+		if err != nil {
+			r.add(checkResult{check: "volumes on " + node, status: statusWarn, detail: "cannot read the kubelet stats: " + err.Error(), fix: "needs get on nodes/proxy"})
+			continue
+		}
+		for _, p := range summary.Pods {
+			for _, volume := range p.Volume {
+				if volume.PVCRef == nil || volume.PVCRef.Namespace != k.namespace || !claims[volume.PVCRef.Name] || found[volume.PVCRef.Name] {
+					continue
+				}
+				found[volume.PVCRef.Name] = true
+				r.add(volumeResult("volume "+volume.PVCRef.Name, volume.UsedBytes, volume.CapacityBytes))
+			}
+		}
+	}
+}
+
+// volumez is the /volumez answer of a gitmirror shard.
+type volumez struct {
+	Root           string  `json:"root"`
+	CapacityBytes  uint64  `json:"capacityBytes"`
+	UsedBytes      uint64  `json:"usedBytes"`
+	AvailableBytes uint64  `json:"availableBytes"`
+	UsedRatio      float64 `json:"usedRatio"`
+}
+
+// checkGitMirror reads the volume of every gitmirror shard in the shard Pod.
+func checkGitMirror(ctx context.Context, k *kube, r *report) {
+	router := name(k.release, "gitmirror-router")
+	out, err := k.kubectlIn(ctx, "get", "deployment", router, "--ignore-not-found", "--output=name")
+	if err != nil {
+		r.fail("gitmirror", err.Error())
+		return
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		r.skip("gitmirror", "not installed")
+		return
+	}
+	var shards podList
+	if err := k.getJSON(ctx, &shards, "pods", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=gitmirror-shard"); err != nil {
+		r.fail("gitmirror", err.Error())
+		return
+	}
+	if len(shards.Items) == 0 {
+		r.add(checkResult{check: "gitmirror", status: statusFail, detail: "no shard Pod", fix: "nullify selfhosted status"})
+		return
+	}
+	for _, shard := range shards.Items {
+		check := "gitmirror volume " + shard.Metadata.Name
+		out, err := k.kubectlIn(ctx, "exec", shard.Metadata.Name, "-c", "gitmirror-shard", "--", "wget", "-qO-", "http://127.0.0.1:8080/volumez")
+		var volume volumez
+		if err == nil {
+			err = json.Unmarshal(out, &volume)
+		}
+		if err != nil {
+			r.add(checkResult{check: check, status: statusFail, detail: "GET /volumez: " + err.Error(), fix: "the shard cannot read its volume: nullify selfhosted logs gitmirror-shard"})
+			continue
+		}
+		r.add(volumeResult(check, volume.UsedBytes, volume.CapacityBytes))
+	}
+}

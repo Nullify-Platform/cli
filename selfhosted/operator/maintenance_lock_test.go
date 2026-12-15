@@ -1,0 +1,573 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// writeCalls are the kubectl and helm calls that change the cluster.
+const writeCalls = ` (patch|delete|create|apply|replace|upgrade|rollback|uninstall) `
+
+func requireNoWrites(t *testing.T, calls string) {
+	t.Helper()
+	for _, call := range loggedCalls(t, calls) {
+		if !strings.Contains(call, "--dry-run=client") {
+			require.NotRegexp(t, writeCalls, call)
+		}
+	}
+}
+
+func TestJournalSaveChecksTheHolder(t *testing.T) {
+	calls := fakeToolsWithInput(t, []response{{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-2", time.Now())}})
+	j := &journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalRunning}
+
+	err := j.save(t.Context(), testKube(), time.Now())
+
+	require.ErrorIs(t, err, ErrLeaseLost)
+	require.Equal(t, []string{getLease}, loggedCalls(t, calls))
+}
+
+func TestMaintenanceOffActsOnlyOnARunThatEnded(t *testing.T) {
+	const other = "other@laptop/run-0"
+	me := runHolder(t, "me@host/run-1")
+	tests := []struct {
+		name      string
+		journal   journal
+		force     bool
+		wantErr   error
+		wantState string
+	}{
+		{name: "a run in progress is refused",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, wantErr: ErrMaintenanceLocked},
+		{name: "an upgrade that waits for a resume is refused without --force",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, wantErr: ErrUnfinishedJournal},
+		{name: "an upgrade that waits for a resume is ended with --force",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, force: true, wantState: journalForced},
+		{name: "a run in progress is ended with --force",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, force: true, wantState: journalForced},
+		{name: "an aborted upgrade stays aborted with --force",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalAborted}, force: true, wantState: journalAborted},
+		{name: "an aborted upgrade stays aborted",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalAborted}, wantState: journalAborted},
+		{name: "an open maintenance window of another run is ended",
+			journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}, wantState: journalDone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "kubectl*get lease*", out: leaseJSON(t, other, time.Now()), next: leaseJSON(t, me, time.Now())},
+				{match: "kubectl*get deployments*", out: `{"items":[]}`},
+				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+			})
+
+			err := maintenanceOff(t.Context(), testKube(), "45m", tt.force)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr != nil {
+				requireNoWrites(t, calls)
+				return
+			}
+			got := loggedCalls(t, calls)
+			require.Contains(t, got, kubectlProd+"replace "+maintenanceFieldManager+" --filename -")
+			require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+			j, _ := lastJournal(t, calls)
+			require.Equal(t, tt.wantState, j.State)
+			require.Equal(t, me, j.Holder)
+		})
+	}
+}
+
+func TestMigrateUpWithoutResumeNeverRemovesAnotherLease(t *testing.T) {
+	const other = "other@laptop/run-0"
+	runHolder(t, "me@host/run-1")
+	tests := []struct {
+		name    string
+		journal journal
+		wantErr error
+	}{
+		{name: "an open maintenance window keeps its lock",
+			journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}},
+		{name: "an upgrade that waits for a resume is refused",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, wantErr: ErrMaintenanceLocked},
+		{name: "a run in progress is refused",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, wantErr: ErrMaintenanceLocked},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "kubectl*get lease*", out: leaseJSON(t, other, time.Now())},
+				{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)},
+				{match: "kubectl*get job nullify-migrate -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
+				{match: "kubectl*get jobs*", out: `{"items":[]}`},
+			})
+
+			err := migrateUpApply(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: "/chart"}, timeout: "45m"}, false)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			got := strings.Join(loggedCalls(t, calls), "\n")
+			require.NotContains(t, got, "lease nullify-maintenance --ignore-not-found\n"+kubectlProd+"delete")
+			require.NotContains(t, got, "delete lease")
+			require.NotContains(t, got, maintenanceFieldManager)
+			if tt.wantErr == nil {
+				require.Contains(t, got, "create -f -")
+			} else {
+				requireNoWrites(t, calls)
+			}
+		})
+	}
+}
+
+func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
+	runHolder(t, "me@host/run-1")
+	failedUpgrade := journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "other@laptop/run-0", State: journalFailed})
+	window := journalConfigMap(t, journal{Operation: operationMaintenance, Holder: "other@laptop/run-0", State: journalHeld})
+
+	t.Run("upgrade", func(t *testing.T) {
+		calls := fakeToolsWithInput(t, upgradeResponses(t, "me@host/run-1", response{match: "kubectl*get configmap nullify-maintenance*", out: failedUpgrade}))
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+
+		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
+
+		require.ErrorIs(t, err, ErrUnfinishedJournal)
+		require.ErrorContains(t, err, "upgrade --resume --apply")
+		requireNoWrites(t, calls)
+	})
+	t.Run("maintenance on", func(t *testing.T) {
+		calls := fakeToolsWithInput(t, []response{
+			{match: "helm*get values*", out: "{}"},
+			{match: "kubectl*get configmap nullify-operator*", out: operator},
+			{match: "kubectl*get configmap nullify-maintenance*", out: window},
+		})
+
+		err := maintenanceOn(t.Context(), testKube(), "45m")
+
+		require.ErrorIs(t, err, ErrUnfinishedJournal)
+		require.ErrorContains(t, err, "maintenance off --apply")
+		requireNoWrites(t, calls)
+	})
+	t.Run("rollback in a maintenance window", func(t *testing.T) {
+		dir := rollbackBackup(t)
+		calls := fakeToolsWithInput(t, []response{
+			{match: "helm*list*", out: installed},
+			{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+			{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
+			{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+			{match: "kubectl*get configmap nullify-maintenance*", out: window},
+		})
+
+		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
+
+		require.ErrorIs(t, err, ErrUnfinishedJournal)
+		requireNoWrites(t, calls)
+	})
+}
+
+func TestUpgradePartialStopRestoresTheWorkloads(t *testing.T) {
+	holder := runHolder(t, "me@host/run-1")
+	const stopped = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"nullify.io/replicas-before-restore":"2"}},"spec":{"replicas":0,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+		response{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`, next: stopped},
+		response{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"nullify-api-7d9"}}]}`},
+	))
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+
+	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
+
+	require.ErrorIs(t, err, ErrWritersRunning)
+	require.ErrorContains(t, err, "runs as before")
+	got := loggedCalls(t, calls)
+	var patches []string
+	for i, call := range got {
+		if strings.Contains(call, "patch deployment/nullify-api") {
+			patches = append(patches, call)
+			require.Less(t, i, len(got)-1)
+		}
+	}
+	require.Len(t, patches, 2, "stop, then start again")
+	require.Contains(t, patches[1], `"replicas":2`)
+	require.Contains(t, got, kubectlProd+"rollout status deployment/nullify-api --timeout=1ms")
+	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, journalAborted, j.State)
+	require.Equal(t, stepQuiesce, j.failedStep())
+}
+
+func TestResumeBackupDir(t *testing.T) {
+	tests := []struct {
+		name         string
+		dir          func(t *testing.T) string
+		wantComplete bool
+		wantErr      error
+	}{
+		{name: "an absent directory", dir: func(t *testing.T) string { return filepath.Join(t.TempDir(), "backup") }},
+		{name: "the staging directory of a backup that stopped is removed", dir: func(t *testing.T) string {
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, ".nullify-backup", "databases"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".nullify-backup", "values.yaml"), []byte("{}"), 0o600))
+			return dir
+		}},
+		{name: "a complete backup of the earlier run is kept", dir: rollbackBackup, wantComplete: true},
+		{name: "a backup that does not match its checksums is refused", dir: func(t *testing.T) string {
+			dir := rollbackBackup(t)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("changed"), 0o600))
+			return dir
+		}, wantErr: ErrOutputExists},
+		{name: "files of a backup that stopped while it published are refused", dir: func(t *testing.T) string {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("{}"), 0o600))
+			return dir
+		}, wantErr: ErrOutputExists},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := tt.dir(t)
+
+			complete, err := resumeBackupDir(testKube(), dir)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantComplete, complete)
+			if tt.wantErr == nil && !tt.wantComplete {
+				require.NoDirExists(t, filepath.Join(dir, ".nullify-backup"))
+			}
+		})
+	}
+}
+
+func TestHoldLease(t *testing.T) {
+	saved := leaseHeartbeat
+	leaseHeartbeat = 20 * time.Millisecond
+	t.Cleanup(func() { leaseHeartbeat = saved })
+	const me = "me@host/run-1"
+
+	t.Run("renews the Lease while the step runs", func(t *testing.T) {
+		calls := fakeToolsWithInput(t, []response{{match: "kubectl*get lease*", out: leaseJSON(t, me, time.Now())}})
+		ctx, stop := holdLease(t.Context(), testKube(), me, operationUpgrade)
+
+		require.Eventually(t, func() bool {
+			return strings.Contains(strings.Join(loggedCalls(t, calls), "\n"), "replace "+maintenanceFieldManager)
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, ctx.Err())
+		require.NoError(t, stop())
+	})
+	t.Run("stops the step when another holder takes the Lease", func(t *testing.T) {
+		fakeToolsWithInput(t, []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", time.Now())}})
+		ctx, stop := holdLease(t.Context(), testKube(), me, operationUpgrade)
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the step was not stopped")
+		}
+		require.ErrorIs(t, context.Cause(ctx), ErrLeaseLost)
+		require.ErrorIs(t, stop(), ErrLeaseLost)
+	})
+}
+
+// interruptNow makes every operation of the test see a signal at once.
+func interruptNow(t *testing.T) {
+	t.Helper()
+	signals := make(chan os.Signal, 1)
+	signals <- os.Interrupt
+	replaceSignals(t, signals)
+}
+
+// replaceSignals makes the operations of the test receive the signals of
+// the channel.
+func replaceSignals(t *testing.T, signals chan os.Signal) {
+	t.Helper()
+	saved := notifySignals
+	notifySignals = func() (<-chan os.Signal, func()) { return signals, func() {} }
+	t.Cleanup(func() { notifySignals = saved })
+}
+
+func TestUpgradeInterrupted(t *testing.T) {
+	chart := chartArchive(t, nil)
+
+	t.Run("before helm upgrade the release runs as before and the lock is free", func(t *testing.T) {
+		holder := runHolder(t, "me@host/run-1")
+		interruptNow(t)
+		calls := fakeToolsWithInput(t, upgradeResponses(t, holder))
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+
+		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
+
+		require.ErrorIs(t, err, ErrInterrupted)
+		require.ErrorContains(t, err, "runs as before")
+		got := loggedCalls(t, calls)
+		require.NotContains(t, strings.Join(got, "\n"), "--wait-for-jobs")
+		require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+		j, _ := lastJournal(t, calls)
+		require.Equal(t, journalAborted, j.State)
+	})
+	t.Run("from helm upgrade on the journal is interrupted and keeps the lock", func(t *testing.T) {
+		holder := runHolder(t, "me@host/run-2")
+		interruptNow(t)
+		resumable := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalFailed, Chart: chart, ChartSHA256: sha256Hex(mustRead(t, chart)),
+			NoBackup: true, Steps: []journalStep{{Name: stepPreflight, State: stepSkipped}, {Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepSkipped}, {Name: stepSecrets, State: stepDone}}}
+		calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+			response{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, resumable)},
+			response{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
+		))
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
+
+		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
+
+		require.ErrorIs(t, err, ErrInterrupted)
+		require.ErrorContains(t, err, "pending-upgrade")
+		got := strings.Join(loggedCalls(t, calls), "\n")
+		require.NotContains(t, got, "delete lease")
+		require.NotContains(t, got, "--wait-for-jobs")
+		j, _ := lastJournal(t, calls)
+		require.Equal(t, journalInterrupted, j.State)
+		require.Equal(t, stepUpgrade, j.failedStep())
+		require.True(t, j.resumable())
+	})
+}
+
+func TestHelmPendingStopsTheUpgrade(t *testing.T) {
+	fakeToolsWithInput(t, []response{{match: "helm*status nullify --output json", out: `{"version":5,"info":{"status":"pending-upgrade"}}`}})
+
+	err := checkHelmNotPending(t.Context(), testKube())
+
+	require.ErrorIs(t, err, ErrHelmPending)
+	require.ErrorContains(t, err, "helm rollback nullify <revision> --namespace nullify")
+	require.ErrorContains(t, err, "revision 5")
+}
+
+func TestRollbackRequiresChecksums(t *testing.T) {
+	dir := rollbackBackup(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, checksumsFile)))
+	calls := fakeToolsWithInput(t, nil)
+
+	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
+
+	require.ErrorIs(t, err, ErrNoChecksums)
+	require.Empty(t, loggedCalls(t, calls))
+}
+
+func TestPrivateChart(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "nullify-1.3.0.tgz")
+	require.NoError(t, os.WriteFile(source, []byte("verified chart"), 0o644))
+	sum := sha256Hex([]byte("verified chart"))
+
+	copied, got, remove, err := privateChart(source, sum)
+	require.NoError(t, err)
+	require.Equal(t, sum, got)
+	require.NotEqual(t, source, copied)
+	info, err := os.Stat(copied)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	dirInfo, err := os.Stat(filepath.Dir(copied))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
+
+	require.NoError(t, os.WriteFile(source, []byte("swapped chart"), 0o644))
+	require.Equal(t, []byte("verified chart"), mustRead(t, copied), "a later write to the cache does not change the chart that helm reads")
+	remove()
+	require.NoDirExists(t, filepath.Dir(copied))
+
+	_, _, _, err = privateChart(source, sum)
+	require.ErrorIs(t, err, release.ErrDigestMismatch)
+}
+
+// commandRoot returns the command tree with the selfhosted group, and its
+// output.
+func commandRoot(t *testing.T, args ...string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	var out bytes.Buffer
+	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(New(Options{}))
+	root.SetOut(&out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs(append([]string{"selfhosted"}, args...))
+	return root, &out
+}
+
+func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
+	testHome(t)
+	runHolder(t, "me@host/run-1")
+	running := journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "other@laptop/run-0", State: journalRunning})
+	lock := []response{
+		{match: "kubectl*get configmap nullify-maintenance*", out: running},
+		{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", time.Now())},
+	}
+	tests := []struct {
+		name      string
+		args      []string
+		responses []response
+	}{
+		{name: "install", args: []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
+			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
+		{name: "secrets init", args: []string{"secrets", "init", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml"},
+			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
+		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", "nullify"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}}},
+		{name: "a restore of the key Secrets", args: []string{"restore", "--apply", "--yes", "--secrets-only", "--from", "{backup}", "--secrets-key", "{backup-key}"}},
+		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", "nullify", "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
+			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: plannedRestore}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, append(lock, tt.responses...))
+			backup, backupKey := backupFixture(t)
+			fill := strings.NewReplacer("{backup-key}", backupKey, "{backup}", backup)
+			args := []string{"--kube-context", "prod"}
+			for _, arg := range tt.args {
+				args = append(args, fill.Replace(arg))
+			}
+			root, _ := commandRoot(t, args...)
+
+			err := root.Execute()
+
+			require.Error(t, err)
+			require.True(t, strings.Contains(err.Error(), ErrMaintenanceLocked.Error()) || strings.Contains(err.Error(), ErrUnfinishedJournal.Error()), err.Error())
+			requireNoWrites(t, calls)
+		})
+	}
+
+	t.Run("backup", func(t *testing.T) {
+		calls := fakeToolsWithInput(t, append(lock, response{match: "helm*get values*", out: "{}"}, response{match: "kubectl*get configmap nullify-operator*", out: operator}))
+		fixture, _ := backupFixture(t)
+
+		err := backup(t.Context(), testKube(), backupOptions{output: filepath.Join(t.TempDir(), "b"), recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: true, timeout: "45m"})
+
+		require.ErrorIs(t, err, ErrMaintenanceLocked)
+		requireNoWrites(t, calls)
+	})
+	t.Run("backup in an open maintenance window", func(t *testing.T) {
+		window := journalConfigMap(t, journal{Operation: operationMaintenance, Holder: "other@laptop/run-0", State: journalHeld})
+		fakeToolsWithInput(t, []response{
+			{match: "kubectl*get configmap nullify-maintenance*", out: window},
+			{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", time.Now())},
+		})
+
+		_, err := checkNoActiveRun(t.Context(), testKube(), time.Now())
+
+		require.NoError(t, err)
+	})
+}
+
+func TestWritesNeedAnExplicitKubeContext(t *testing.T) {
+	testHome(t)
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"publicURL\":{\"api\":\"https://nullify.example.com/api\"}}"}}`
+	tests := []struct {
+		name    string
+		args    []string
+		env     string
+		wantErr error
+	}{
+		{name: "a write on the current context is refused", args: []string{"maintenance", "on", "--apply"}, wantErr: ErrNoKubeContext},
+		{name: "secrets init --apply on the current context is refused", args: []string{"secrets", "init", "--apply"}, wantErr: ErrNoKubeContext},
+		{name: "install --apply on the current context is refused", args: []string{"install", "--apply", "-f", "/tmp/values.yaml"}, wantErr: ErrNoKubeContext},
+		{name: "license pull-secret --apply on the current context is refused", args: []string{"license", "pull-secret", "--apply"}, wantErr: ErrNoKubeContext},
+		{name: "a read on the current context runs", args: []string{"maintenance", "status"}},
+		{name: "a preview on the current context runs", args: []string{"maintenance", "on"}},
+		{name: "a write with $K8S_CONTEXT runs", args: []string{"maintenance", "on", "--apply"}, env: "prod", wantErr: ErrUnfinishedJournal},
+		{name: "a write to a release that serves another --host is refused",
+			args: []string{"maintenance", "on", "--apply", "--kube-context", "prod", "--host", "https://other.example.com/api"}, wantErr: ErrInvalidOption},
+		{name: "a write to the release of --host runs",
+			args: []string{"maintenance", "on", "--apply", "--kube-context", "prod", "--host", "https://nullify.example.com/api"}, wantErr: ErrUnfinishedJournal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("K8S_CONTEXT", tt.env)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*config current-context*", out: "prod\n"},
+				{match: "kubectl*get configmap nullify-operator*", out: facts},
+				{match: "helm*get values*", out: "{}"},
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, journal{Operation: operationMaintenance, State: journalHeld})},
+			})
+			root, _ := commandRoot(t, tt.args...)
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr == ErrNoKubeContext || tt.wantErr == ErrInvalidOption {
+				requireNoWrites(t, calls)
+				require.ErrorContains(t, err, map[error]string{ErrNoKubeContext: "--kube-context", ErrInvalidOption: "serves https://nullify.example.com/api"}[tt.wantErr])
+			}
+		})
+	}
+}
+
+func TestUpgradeResumeFinishesAStoppedBackup(t *testing.T) {
+	holder := runHolder(t, "me@host/run-2")
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	output := filepath.Join(t.TempDir(), "backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(output, ".nullify-backup", "databases"), 0o700))
+	stopped := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalInterrupted, Chart: chart, ChartSHA256: sha256Hex(mustRead(t, chart)),
+		BackupDir: output, Recipient: filepath.Join(fixture, "cert.pem"), SkipDatabases: true, SkipVerify: true,
+		Steps: []journalStep{{Name: stepPreflight, State: stepSkipped}, {Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepFailed}}}
+	calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+		response{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, stopped)},
+		response{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
+	))
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, backup: backupOptions{timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
+	k := testKube()
+
+	err := runUpgrade(t.Context(), k, strings.NewReader(""), o, nil)
+
+	require.NoError(t, err, "%s", k.stderr.(*bytes.Buffer).String())
+	got := loggedCalls(t, calls)
+	require.Contains(t, k.stderr.(*bytes.Buffer).String(), "step quiesce finished in an earlier run")
+	require.Contains(t, k.stderr.(*bytes.Buffer).String(), "removing the staging directory of the backup that stopped")
+	require.Less(t, indexOf(t, got, "export-secrets.sh"), indexOf(t, got, "get secret nullify-generated"))
+	require.NoError(t, verifyChecksums(output))
+	manifest, err := readBackup(output, true)
+	require.NoError(t, err)
+	require.Empty(t, manifest.Databases, "the resume keeps --backup-skip-databases")
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, journalDone, j.State)
+	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=done", "secrets=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
+}
+
+func TestInstallAndSecretsInitPreviewWriteNothing(t *testing.T) {
+	testHome(t)
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "install", args: []string{"install", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
+			want: []string{`"installed":false`, `"createNamespace":true`, `"nullify-generated"`, `"preflight":"skipped"`, "Run the same command with --apply to install"}},
+		{name: "secrets init", args: []string{"secrets", "init", "--chart", "/chart", "-f", "/tmp/values.yaml"},
+			want: []string{`"createNamespace":true`, `"nullify-generated"`, "Run the same command with --apply to make the Secrets"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("K8S_CONTEXT", "")
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*config current-context*", out: "prod\n"},
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*--dry-run=client*", out: plannedExternal},
+			})
+
+			out, _, err := runSelfhosted(t, Options{}, append(tt.args, "--output", "json")...)
+
+			require.NoError(t, err, out)
+			e := decodeEnvelope(t, out)
+			require.True(t, e.OK)
+			raw, err := json.Marshal(e)
+			require.NoError(t, err)
+			for _, want := range tt.want {
+				require.Contains(t, string(raw), want)
+			}
+			requireNoWrites(t, calls)
+		})
+	}
+}

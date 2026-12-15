@@ -1,0 +1,162 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+// DoctorFix is one fix that doctor --fix found.
+type DoctorFix struct {
+	// Name is pull-secret, license, secrets-init, helm-pending or lock.
+	Name   string `json:"name"`
+	Detail string `json:"detail"`
+	// Command is the command that makes the fix.
+	Command string `json:"command"`
+	// Safe is true when doctor --fix --apply makes the fix: it changes no
+	// workload and loses no data. Other fixes are printed only.
+	Safe    bool   `json:"safe"`
+	Applied bool   `json:"applied,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// doctorFixes finds the fixes of the problems that doctor found, and with
+// apply makes the safe fixes: new image pull Secrets, the licence Secret
+// from a newer --license file, and the Secrets that secrets init makes.
+func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues, r *report, apply bool) ([]DoctorFix, error) {
+	var fixes []DoctorFix
+	var runs []func(context.Context) error
+	add := func(fix DoctorFix, run func(context.Context) error) {
+		fixes = append(fixes, fix)
+		runs = append(runs, run)
+	}
+
+	pull, initNeeded := false, false
+	for _, result := range r.results {
+		if result.status != statusFail && result.status != statusWarn {
+			continue
+		}
+		if strings.HasPrefix(result.check, "image pull credentials") {
+			pull = true
+		}
+		if result.fix == secretsInitFix {
+			initNeeded = true
+		}
+	}
+	if pull && values != nil && values.Advanced.Images.PullCredentials.Enabled {
+		secret := firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
+		namespaces := []string{k.namespace}
+		if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
+			namespaces = append(namespaces, jobs)
+		}
+		add(DoctorFix{Name: "pull-secret", Safe: true, Detail: "write new image pull Secrets " + secret + " with a registry login of the licence credential",
+			Command: "nullify selfhosted registry pull-secret refresh --apply"}, func(ctx context.Context) error {
+			_, err := s.writePullSecrets(ctx, k, values, secret, namespaces)
+			return err
+		})
+	}
+
+	if fix, run := s.licenseFix(ctx, k); fix != nil {
+		add(*fix, run)
+	}
+	if initNeeded && values != nil {
+		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
+			Command: secretsInitFix}, func(ctx context.Context) error { return initSecrets(ctx, k, values) })
+	}
+	if err := checkHelmNotPending(ctx, k); err != nil {
+		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: "helm history " + k.release + " --namespace " + k.namespace}, nil)
+	}
+	if lease, err := readLease(ctx, k); err == nil && lease != nil {
+		j, _ := readJournal(ctx, k)
+		if lease.expired(time.Now()) || j.ended() {
+			add(DoctorFix{Name: "lock", Detail: "the maintenance lock (" + lease.describe() + ") belongs to a run that ended. Check nullify selfhosted maintenance status first",
+				Command: "nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release}, nil)
+		}
+	}
+
+	if !apply {
+		return fixes, nil
+	}
+	var errs []error
+	for i := range fixes {
+		if !fixes[i].Safe || runs[i] == nil {
+			continue
+		}
+		if err := runs[i](ctx); err != nil {
+			fixes[i].Error = err.Error()
+			errs = append(errs, fmt.Errorf("fix %s: %w", fixes[i].Name, err))
+			continue
+		}
+		fixes[i].Applied = true
+	}
+	return fixes, errors.Join(errs...)
+}
+
+// licenseFix returns the fix that writes the --license file to the licence
+// Secret of the release, when the file is newer than the Secret or the
+// Secret is missing.
+func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(context.Context) error) {
+	if s.g.license == "" {
+		return nil, nil
+	}
+	lic, err := readInstallLicense(s.g.license)
+	if err != nil {
+		return nil, nil
+	}
+	options := releaseOptions{license: lic}
+	if _, err := prepareInstallLicense(k, &options); err != nil {
+		return nil, nil
+	}
+	installed, err := secretValue(ctx, k, lic.secret, licenseSecretKey)
+	detail := "write " + s.g.license + " (licence " + lic.claims.ID + ", expires " + lic.claims.ExpiresAt.UTC().Format(time.DateOnly) + ") to Secret " + lic.secret
+	if err == nil {
+		if bytes.Equal(bytes.TrimSpace(installed), bytes.TrimSpace(mustLicenseJSON(lic))) {
+			return nil, nil
+		}
+		current, err := parseLicenseBundle(installed)
+		if err == nil {
+			if claims, err := current.claims(); err == nil && !lic.claims.ExpiresAt.After(claims.ExpiresAt) {
+				return nil, nil
+			}
+		}
+		detail = "renew: " + detail
+	}
+	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
+	return fix, func(ctx context.Context) error { return writeInstallLicense(ctx, k, lic) }
+}
+
+// mustLicenseJSON returns the licence document of the Secret data of lic,
+// or nil.
+func mustLicenseJSON(lic *installLicenseFile) []byte {
+	data, err := lic.bundle.licenseSecretData()
+	if err != nil {
+		return nil
+	}
+	return data[licenseSecretKey]
+}
+
+func printFixes(w io.Writer, fixes []DoctorFix, apply bool) {
+	if len(fixes) == 0 {
+		_, _ = fmt.Fprintln(w, "\nNo fixes: doctor found nothing that a command fixes.")
+		return
+	}
+	_, _ = fmt.Fprintln(w, "\nFixes:")
+	for _, fix := range fixes {
+		state := "run"
+		switch {
+		case fix.Applied:
+			state = "done"
+		case fix.Error != "":
+			state = "failed: " + fix.Error
+		case fix.Safe && !apply:
+			state = "doctor --fix --apply runs it"
+		case !fix.Safe:
+			state = "run it yourself after you check"
+		}
+		_, _ = fmt.Fprintf(w, "  - %s: %s\n    %s (%s)\n", fix.Name, fix.Detail, fix.Command, state)
+	}
+}

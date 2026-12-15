@@ -160,7 +160,7 @@ func TestPermissionModeFlag(t *testing.T) {
 			require.NoError(t, cmd.Flags().Parse(tt.args))
 
 			mode, err := chatMode(opts.permissionMode)
-			local := prepareLocalTools(context.Background(), chat.General{LocalTools: true}, cwd, mode, true)
+			local := prepareLocalTools(context.Background(), chat.General{LocalTools: true}, "", cwd, mode, true)
 
 			require.Equal(t, tt.wantErr, ExitCodeForError(err))
 			require.Equal(t, tt.wantMode, local.mode())
@@ -187,7 +187,7 @@ func TestLocalToolsOffReasonIsSafeToPrint(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify"), 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "settings.json"), []byte(tt.settings), 0o600))
 
-			local := prepareLocalTools(context.Background(), chat.General{LocalTools: true}, cwd, "", true)
+			local := prepareLocalTools(context.Background(), chat.General{LocalTools: true}, "", cwd, "", true)
 
 			require.True(t, strings.HasPrefix(local.offReason, tt.want), local.offReason)
 			require.Equal(t, chat.SafeLine(local.offReason), local.offReason)

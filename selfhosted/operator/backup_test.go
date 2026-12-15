@@ -1,0 +1,273 @@
+package operator
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestBackupRefusesBadRecipientBeforeWriting(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm * get values *", out: "{}"},
+		{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+	})
+	output := filepath.Join(t.TempDir(), "backup")
+	recipient := filepath.Join(t.TempDir(), "missing.pem")
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	err := backup(t.Context(), k, backupOptions{output: output, recipient: recipient})
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--recipient")
+	require.NoDirExists(t, output)
+}
+
+func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
+	tests := []struct {
+		name    string
+		options backupOptions
+		want    string
+	}{
+		{name: "local database dumps", want: "use a local backup with --skip-databases"},
+		{name: "cronjob database dumps", options: backupOptions{inCluster: true}, want: "use a local backup with --skip-databases"},
+		{name: "local values and Secrets proceed to validate the recipient", options: backupOptions{skipDatabases: true}, want: "--recipient are required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "helm * get values *", out: "{}"},
+				{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{\"readonlyPostgres\":{\"tokenAuth\":true}}"}}`},
+			})
+			options := tt.options
+			options.output = filepath.Join(t.TempDir(), "backup")
+			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+
+			err := backup(t.Context(), k, options)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+			require.NoDirExists(t, options.output)
+		})
+	}
+}
+
+func TestBackupStagingExcludesConcurrentWriter(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "backup")
+	staging, _, err := stageBackup(output)
+	require.NoError(t, err)
+
+	_, _, err = stageBackup(output)
+	require.ErrorIs(t, err, ErrOutputExists)
+	require.DirExists(t, staging)
+}
+
+func TestBackupFailureCleansOnlyCreatedOutput(t *testing.T) {
+	tests := []struct {
+		name         string
+		existing     bool
+		wantDirError error
+	}{
+		{name: "new output is removed", wantDirError: os.ErrNotExist},
+		{name: "existing output is kept", existing: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, []response{
+				{match: "helm * get values *", out: "{}"},
+				{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+				{match: "helm * get metadata *", exit: 1},
+			})
+			dir := filepath.Dir(log)
+			recipient := filepath.Join(dir, "recipient.pem")
+			output := filepath.Join(t.TempDir(), "nested", "backup")
+			if tt.existing {
+				require.NoError(t, os.MkdirAll(output, 0o700))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "openssl"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+
+			err := backup(t.Context(), k, backupOptions{output: output, recipient: recipient})
+
+			require.ErrorContains(t, err, "read release nullify")
+			_, err = os.Stat(output)
+			require.ErrorIs(t, err, tt.wantDirError)
+			require.NoDirExists(t, filepath.Join(output, ".nullify-backup"))
+		})
+	}
+}
+
+func TestRemoveEmptyBackupOutputPreservesConcurrentContent(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "backup")
+	require.NoError(t, os.WriteFile(output, []byte("other writer"), 0o600))
+	require.Error(t, removeEmptyBackupOutput(output))
+	data, err := os.ReadFile(output)
+	require.NoError(t, err)
+	require.Equal(t, "other writer", string(data))
+}
+
+func TestPublishBackupPreservesConcurrentOutput(t *testing.T) {
+	output := t.TempDir()
+	staging, _, err := stageBackup(output)
+	require.NoError(t, err)
+	concurrent := filepath.Join(output, "values.yaml")
+	require.NoError(t, os.WriteFile(concurrent, []byte("other writer"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(staging, "values.yaml"), []byte("this backup"), 0o600))
+
+	require.ErrorIs(t, publishBackup(output, staging), ErrOutputExists)
+	require.ErrorIs(t, publishBackupFile(staging, output, "values.yaml"), ErrOutputExists)
+	require.NoError(t, os.RemoveAll(staging))
+	require.NoError(t, removeEmptyBackupOutput(output))
+	data, err := os.ReadFile(concurrent)
+	require.NoError(t, err)
+	require.Equal(t, "other writer", string(data))
+}
+
+func TestPublishBackupMovesManifestLast(t *testing.T) {
+	output := t.TempDir()
+	staging, _, err := stageBackup(output)
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(staging, "databases"), 0o700))
+	for _, name := range []string{"values.yaml", secretsFile, checksumsFile, "release.json"} {
+		require.NoError(t, os.WriteFile(filepath.Join(staging, name), []byte(name), 0o600))
+	}
+
+	require.ErrorContains(t, publishBackup(output, staging), "publish backup buckets.json")
+	require.NoFileExists(t, filepath.Join(output, "release.json"))
+	require.NoFileExists(t, filepath.Join(output, checksumsFile))
+	require.NoFileExists(t, filepath.Join(output, "values.yaml"))
+	require.FileExists(t, filepath.Join(staging, "values.yaml"))
+
+	require.NoError(t, os.WriteFile(filepath.Join(staging, "buckets.json"), []byte("{}"), 0o600))
+	require.NoError(t, publishBackup(output, staging))
+	require.FileExists(t, filepath.Join(output, "release.json"))
+	require.DirExists(t, filepath.Join(output, "databases"))
+}
+
+func TestWarnMissingLicense(t *testing.T) {
+	tests := []struct {
+		name     string
+		secret   string
+		existing string
+		want     string
+	}{
+		{name: "an absent default Secret", secret: "", want: "Secret nullify-license"},
+		{name: "an absent named Secret", secret: "", existing: "my-license", want: "Secret my-license"},
+		{name: "a present Secret", secret: "secret/nullify-license\n", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl * get secret *", out: tt.secret}})
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
+			values := &chartValues{}
+			values.License.ExistingSecret = tt.existing
+
+			warnMissingLicense(t.Context(), k, values)
+
+			if tt.want == "" {
+				require.Empty(t, stderr.String())
+				return
+			}
+			require.Contains(t, stderr.String(), tt.want)
+			require.Contains(t, stderr.String(), "nullify selfhosted license install")
+		})
+	}
+}
+
+func TestUpgradeRejectsTokenDatabaseBackupBeforePlanning(t *testing.T) {
+	calls := fakeTools(t, []response{
+		{match: "helm * list *", out: `[{"name":"nullify"}]`},
+		{match: "helm * get values *", out: "{}"},
+		{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{\"readonlyPostgres\":{\"tokenAuth\":true}}"}}`},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: "/chart"}, backupDir: "backup"}}
+	err := runUpgrade(t.Context(), k, strings.NewReader(""), o, nil)
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--backup-skip-databases")
+	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "--dry-run")
+}
+
+func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	const postgres = `{"postgresql":{"mode":"external","external":{"hosts":{"vulnDatabase":"vuln.test","temporal":"workflow.test"}}},
+		"advanced":{"postgresql":{"databases":{"app":"appdb","vulnDatabase":"findings","temporal":"work","temporalVisibility":"visibility"}}}}`
+	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\",\"findings\",\"work\",\"visibility\"]}"}}`
+	log := fakeTools(t, []response{
+		{match: "helm * get values *", out: postgres},
+		{match: kctl + "get configmap *", out: facts},
+		{match: kctl + "get deployment *", out: apiTemplate},
+		{match: kctl + "exec * -- pg_dump *", out: "dump"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+	values, err := installedRelease(t.Context(), k)
+	require.NoError(t, err)
+	require.NoError(t, checkBackupMode(values, backupOptions{}, "--skip-databases"))
+
+	dir := t.TempDir()
+	dumps := filepath.Join(dir, "databases")
+	require.NoError(t, os.Mkdir(dumps, 0o700))
+	databases, err := dumpDatabases(t.Context(), k, values, dumps)
+	require.NoError(t, err)
+	require.Equal(t, []string{"appdb", "findings", "work", "visibility"}, databases)
+
+	values.PostgreSQL.External.Hosts.VulnDatabase = "recovery.test"
+	_, load, err := planRestore(t.Context(), k, values, restoreOptions{from: dir}, databases, nil)
+	require.NoError(t, err)
+	require.NoError(t, checkTemporalStopped(t.Context(), k, values))
+	require.NoError(t, load(t.Context()))
+
+	var commands []string
+	for _, call := range loggedCalls(t, log) {
+		if _, command, ok := strings.Cut(call, " -c toolbox -- "); ok {
+			commands = append(commands, command)
+		}
+	}
+	require.Equal(t, []string{
+		"pg_dump --format=custom --dbname=appdb",
+		"pg_dump --format=custom --dbname=findings --host=vuln.test",
+		"pg_dump --format=custom --dbname=work --host=workflow.test",
+		"pg_dump --format=custom --dbname=visibility --host=workflow.test",
+		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
+		"psql -XAtq -v ON_ERROR_STOP=1 -v database=visibility --dbname=visibility --host=workflow.test",
+		"pg_restore --clean --if-exists --single-transaction --dbname=appdb",
+		"pg_restore --clean --if-exists --single-transaction --dbname=findings --host=recovery.test",
+		"pg_restore --clean --if-exists --single-transaction --dbname=work --host=workflow.test",
+		"pg_restore --clean --if-exists --single-transaction --dbname=visibility --host=workflow.test",
+	}, commands)
+}
+
+func TestUnsafeDatabaseLayoutRefusedBeforeChanges(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		databases []string
+	}{
+		{"missing server role", []string{"app"}},
+		{"unknown server role", []string{"app", "vuln", "extra"}},
+		{"duplicate dump name", []string{"app", "vuln", "vuln"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, nil)
+			values := &chartValues{facts: chartFacts{Databases: tt.databases}}
+			values.PostgreSQL.Mode = "external"
+			values.PostgreSQL.External.Hosts.VulnDatabase = "other.test"
+			values.Advanced.PostgreSQL.Databases.App = "app"
+			values.Advanced.PostgreSQL.Databases.VulnDatabase = "vuln"
+
+			err := checkBackupMode(values, backupOptions{}, "--backup-skip-databases")
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, "provider snapshots")
+			require.NoError(t, checkBackupMode(values, backupOptions{skipDatabases: true}, "--skip-databases"))
+			_, load, err := planRestore(t.Context(), &kube{}, values, restoreOptions{}, tt.databases, nil)
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.Nil(t, load)
+			require.Empty(t, loggedCalls(t, log))
+		})
+	}
+}

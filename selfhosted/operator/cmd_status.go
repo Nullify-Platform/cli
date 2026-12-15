@@ -1,0 +1,199 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// Planes of nullify selfhosted status.
+const (
+	planeAuto    = "auto"
+	planeAPI     = "api"
+	planeCluster = "cluster"
+)
+
+// StatusResult is the data of nullify selfhosted status. The fields from
+// Release to Maintenance identify the installed release. They hold no time,
+// so they change only when the release changes. An empty field is not
+// known on that plane. Plane is "api" when the state comes from GET
+// /admin/install and "cluster" when it comes from the cluster. APIError tells
+// why the API was not used.
+type StatusResult struct {
+	Release          string `json:"release"`
+	Namespace        string `json:"namespace"`
+	Revision         int    `json:"revision,omitempty"`
+	Version          string `json:"version,omitempty"`
+	ChartVersion     string `json:"chartVersion,omitempty"`
+	LicenseID        string `json:"licenseId,omitempty"`
+	MigrationVersion string `json:"migrationVersion,omitempty"`
+	Maintenance      *bool  `json:"maintenance,omitempty"`
+
+	Plane    string        `json:"plane"`
+	Install  *InstallState `json:"install,omitempty"`
+	APIError string        `json:"apiError,omitempty"`
+	Cluster  *ReleaseInfo  `json:"cluster,omitempty"`
+}
+
+func statusCommand(s *settings) *cobra.Command {
+	plane := planeAuto
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show the state of the install: release, licence, limits, updates and maintenance, or the cluster workloads",
+		Long: "status reads GET /admin/install of --host with an API token that has config:read (no cluster credentials):\n" +
+			"the release version, the licence, the limits and their use, the billing and AI modes, the usage reports, an\n" +
+			"available update, the vulnerability data, the migrations and the maintenance lock. With no host, or an API\n" +
+			"without that route, it reads the cluster: the release, its workloads and why any pod is not ready.\n" +
+			"--plane api or cluster selects one source.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result := StatusResult{Release: settingFromEnv(s.release, "K8S_RELEASE", "nullify"), Namespace: settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify")}
+			switch plane {
+			case planeAuto, planeAPI, planeCluster:
+			default:
+				return fmt.Errorf("%w: --plane %q: use auto, api or cluster", ErrInvalidOption, plane)
+			}
+
+			if plane != planeCluster && (s.g.host != "" || plane == planeAPI) {
+				state, err := s.installState(cmd.Context())
+				if err == nil {
+					result.Plane, result.Install = planeAPI, state
+					held := state.Maintenance.Held
+					result.Version = state.Release.Version
+					result.LicenseID = state.License.ID
+					result.MigrationVersion = state.Migrations.Key
+					result.Maintenance = &held
+					return emit(cmd, result, func(w io.Writer) error { return printInstallState(w, state) })
+				}
+				if plane == planeAPI || errors.Is(err, ErrAPIAuth) {
+					return err
+				}
+				result.APIError = err.Error()
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: %v; reading the cluster\n", err)
+			}
+
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			result.Plane = planeCluster
+			result.Release, result.Namespace = k.release, k.namespace
+			sink, jsonMode := jsonOutput(cmd)
+			if jsonMode || s.g.host != "" {
+				if info, err := releaseInfo(cmd.Context(), k); err == nil {
+					if err := s.checkHost(info.PublicURL.API); err != nil {
+						return err
+					}
+					result.Cluster = &info
+				}
+			}
+			if jsonMode {
+				clusterFacts(cmd.Context(), k, &result)
+				sink.data, sink.hasData = result, true
+			}
+			return status(cmd.Context(), k)
+		},
+	}
+	cmd.Flags().StringVar(&plane, "plane", planeAuto, "auto, api (GET /admin/install only) or cluster (kubectl and helm only)")
+	return cmd
+}
+
+// printInstallState prints the install state as text.
+func printInstallState(w io.Writer, state *InstallState) error {
+	var b strings.Builder
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
+
+	line("Release:      %s", firstNonEmpty(state.Release.Version, "unknown"))
+	lic := state.License
+	licence := lic.State
+	if lic.ID != "" {
+		licence += fmt.Sprintf(", %s (%s, plan %s)", lic.ID, lic.Customer, lic.Plan)
+	}
+	if lic.ExpiresAt != nil {
+		licence += ", expires " + lic.ExpiresAt.UTC().Format(time.DateOnly)
+	}
+	if lic.Reason != "" {
+		licence += ": " + lic.Reason
+	}
+	line("Licence:      %s", licence)
+	if lic.Region != "" || lic.Connectivity != "" {
+		line("Profile:      region %s, %s, AI %s", firstNonEmpty(lic.Region, "-"), firstNonEmpty(lic.Connectivity, "-"), firstNonEmpty(lic.AISource, "-"))
+	}
+	line("Modes:        billing %s, AI %s", state.Modes.Billing, state.Modes.AI)
+	for _, limit := range state.Limits {
+		used := "unknown"
+		if limit.Used != nil {
+			used = fmt.Sprintf("%g", *limit.Used)
+		}
+		max := "no limit"
+		if limit.Limit > 0 {
+			max = fmt.Sprintf("%g", limit.Limit)
+		}
+		line("Limit:        %s %s of %s%s", limit.Name, used, max, suffix(limit.Error))
+	}
+	report := fmt.Sprintf("%d pending days", state.UsageReport.PendingDays)
+	if state.UsageReport.LastAcknowledgedAt != nil {
+		report = "last acknowledged " + state.UsageReport.LastAcknowledgedAt.UTC().Format(time.RFC3339) + ", " + report
+	}
+	line("Usage report: %s%s", report, suffix(state.UsageReport.Error))
+	update := "up to date"
+	switch {
+	case state.Update.Unsupported:
+		update = fmt.Sprintf("UNSUPPORTED: older than %s; upgrade to %s", state.Update.MinSupportedVersion, state.Update.LatestVersion)
+	case state.Update.Available:
+		update = "update available: " + state.Update.LatestVersion
+	case state.Update.LatestVersion == "":
+		update = "unknown (no usage report acknowledgement yet)"
+	}
+	line("Update:       %s%s", update, suffix(state.Update.Error))
+	line("Vuln data:    %s%s", firstNonEmpty(state.VulnData.Status, "unknown"), suffix(state.VulnData.Error))
+	migrations := "applied"
+	if !state.Migrations.Applied {
+		migrations = "NOT applied"
+	}
+	line("Migrations:   %s %s%s", state.Migrations.Key, migrations, suffix(state.Migrations.Error))
+	maintenance := "off"
+	if state.Maintenance.Held {
+		maintenance = "ON, held by " + state.Maintenance.Holder
+	}
+	line("Maintenance:  %s%s", maintenance, suffix(state.Maintenance.Error))
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func suffix(problem string) string {
+	if problem == "" {
+		return ""
+	}
+	return " (error: " + problem + ")"
+}
+
+// clusterFacts fills the facts of the release that the cluster holds. A fact
+// that the cluster does not give stays empty. Maintenance is true while the
+// maintenance Lease of the release exists.
+func clusterFacts(ctx context.Context, k *kube, result *StatusResult) {
+	if metadata, err := readReleaseMetadata(ctx, k); err == nil {
+		result.Revision, result.ChartVersion = metadata.Revision, metadata.Version
+	}
+	if facts, err := readInstalledFacts(ctx, k); err == nil {
+		result.Version, result.MigrationVersion = facts.Version, facts.MigrationKey
+	}
+	if lease, err := readLease(ctx, k); err == nil {
+		held := lease != nil
+		result.Maintenance = &held
+	}
+	raw, err := secretValue(ctx, k, name(k.release, "license"), licenseSecretKey)
+	if err != nil {
+		return
+	}
+	if bundle, err := parseLicenseBundle(raw); err == nil {
+		if claims, err := bundle.claims(); err == nil {
+			result.LicenseID = claims.ID
+		}
+	}
+}

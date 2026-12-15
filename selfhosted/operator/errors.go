@@ -1,0 +1,147 @@
+package operator
+
+import "errors"
+
+// ErrNoChart is returned when a command cannot determine which chart to use.
+var ErrNoChart = errors.New("no chart: pass --chart with the chart directory, archive or OCI source of the release")
+
+// ErrToolMissing is returned when helm or kubectl is not on PATH.
+var ErrToolMissing = errors.New("required tool is not installed")
+
+// ErrCommand is returned when a helm or kubectl call fails.
+var ErrCommand = errors.New("command failed")
+
+// ErrReleaseExists is returned by install when the release is already
+// installed; upgrade changes an installed release.
+var ErrReleaseExists = errors.New("release is already installed; use nullify selfhosted upgrade")
+
+// ErrClusterUnreachable is returned when helm or kubectl cannot reach the
+// cluster of the selected context.
+var ErrClusterUnreachable = errors.New("cluster is unreachable: kubectl config get-contexts lists the contexts; pass --kube-context or --kubeconfig, and check the VPN and the credentials")
+
+// ErrContextNotFound is returned when the kubeconfig has no context of the
+// selected name.
+var ErrContextNotFound = errors.New("the kubeconfig has no context of that name: kubectl config get-contexts lists the contexts; pass --kube-context with one of them, or --kubeconfig with the file that has it")
+
+// ErrDowngrade is returned by upgrade when the chart is older than the
+// installed chart.
+var ErrDowngrade = errors.New("chart is older than the installed chart")
+
+// ErrReleaseMissing is returned when a command needs an installed release.
+var ErrReleaseMissing = errors.New("release is not installed")
+
+// ErrChecksFailed is returned when doctor, bootstrap or test finds a failed
+// check. The checks themselves are printed.
+var ErrChecksFailed = errors.New("checks failed")
+
+// ErrNotConfirmed is returned when the operator does not confirm a
+// destructive command.
+var ErrNotConfirmed = errors.New("not confirmed")
+
+// ErrOutputExists is returned when a command would overwrite an existing file
+// or directory.
+var ErrOutputExists = errors.New("output already exists")
+
+// ErrSecretConflict is returned by restore when a Secret in the cluster has
+// other data than the saved one.
+var ErrSecretConflict = errors.New("secret in the cluster differs from the backup")
+
+// ErrInvalidBackup is returned by restore when the backup directory is not
+// complete.
+var ErrInvalidBackup = errors.New("backup directory is not a nullify selfhosted backup")
+
+// ErrInvalidOption is returned for a flag value the command does not accept.
+var ErrInvalidOption = errors.New("invalid option")
+
+// ErrWritersRunning is returned by restore when something that writes to the
+// databases does not stop.
+var ErrWritersRunning = errors.New("the databases are in use")
+
+// ErrTimeout is returned when a wait ends before its condition is true.
+var ErrTimeout = errors.New("timed out")
+
+// ErrSecretIncomplete is returned when a Secret that the release reads lacks
+// keys that nullify selfhosted secrets init cannot add without a change to a key
+// that exists, or when a Secret that the values name lacks a key.
+var ErrSecretIncomplete = errors.New("secret is incomplete")
+
+// ErrTestInstall is returned by bootstrap and test on a test-profile release
+// when the build has no TestInstallRunner.
+var ErrTestInstall = errors.New("this release is a test install (install.testInstall): use the developer tooling that installed it")
+
+// ErrMaintenanceLocked is returned when another operator holds the
+// maintenance Lease of the release.
+var ErrMaintenanceLocked = errors.New("another operation holds the maintenance lock of the release")
+
+// ErrNoJournal is returned by a --resume when the release has no maintenance
+// journal of an unfinished operation.
+var ErrNoJournal = errors.New("no unfinished operation to resume")
+
+// ErrMigrationUnsupported is returned when the chart cannot render its
+// migration Job with another schema-runner command.
+var ErrMigrationUnsupported = errors.New("the chart has no advanced.migrations.command value")
+
+// ErrMigrationRunning is returned when a migration Job of the release is
+// active.
+var ErrMigrationRunning = errors.New("a migration Job of the release is running")
+
+// ErrVersionMismatch is returned when the release reports another version
+// than the upgrade target after the upgrade.
+var ErrVersionMismatch = errors.New("the release reports another version than the target")
+
+// ErrNoChecksums is returned for a backup directory without checksums, which
+// a CLI before checksums wrote.
+var ErrNoChecksums = errors.New("the backup has no checksums file")
+
+// ErrLeaseLost is returned when the maintenance Lease of a run goes to
+// another holder while the run is in progress.
+var ErrLeaseLost = errors.New("the run lost the maintenance lock of the release")
+
+// ErrUnfinishedJournal is returned when a new operation would replace the
+// journal of an operation that did not finish.
+var ErrUnfinishedJournal = errors.New("the release has an unfinished maintenance operation")
+
+// ErrInterrupted is returned when a signal stops an operation.
+var ErrInterrupted = errors.New("interrupted by a signal")
+
+// ErrHelmPending is returned when helm reports the release in a pending
+// state, which an interrupted helm command leaves.
+var ErrHelmPending = errors.New("helm reports the release in a pending state")
+
+// ErrUnverifiedChart is returned when a resume cannot show that the chart
+// of the journal is the chart that the operation started with.
+var ErrUnverifiedChart = errors.New("the chart of the journal is not verified")
+
+// ErrNoKubeContext is returned when a command that changes the cluster runs
+// without an explicit kubeconfig context.
+var ErrNoKubeContext = errors.New("a command that changes the cluster needs an explicit kubeconfig context")
+
+// ErrVulnDataUnconfirmed is returned when the import request Job does not
+// confirm that the object store holds the content of the verified
+// vulnerability data bundle.
+var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content of the vulnerability data bundle")
+
+// ErrChartRefuses is returned when the values break a rule that the chart
+// refuses. The message is the message of the chart.
+var ErrChartRefuses = errors.New("the chart refuses these values")
+
+// ErrClusterMismatch is returned when the kubeconfig context points to
+// another cluster than the one that the install profile or the setup state
+// records.
+var ErrClusterMismatch = errors.New("the context points to another cluster than the install")
+
+// ErrRolledBack is returned when an upgrade or a configuration change failed
+// and the CLI put the release back to the state from before it.
+var ErrRolledBack = errors.New("the change failed and the release was rolled back")
+
+// ErrBackupUnverified is returned when the backup before an upgrade cannot
+// be verified. The upgrade does not start.
+var ErrBackupUnverified = errors.New("the backup could not be verified")
+
+// ErrSetupIncomplete is returned when setup stops at a step. Running setup
+// again continues from that step.
+var ErrSetupIncomplete = errors.New("setup did not finish")
+
+// ErrNotConfirmable is returned when a destructive command runs without a
+// terminal and without --confirm-release: --yes does not confirm it.
+var ErrNotConfirmable = errors.New("this change cannot be undone: it needs the release name")

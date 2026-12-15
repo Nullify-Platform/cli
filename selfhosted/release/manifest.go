@@ -1,0 +1,295 @@
+package release
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+)
+
+// Release manifest schema versions that this package reads.
+const (
+	// SchemaV2 is the release.json that pins the chart, the images, the CLI archives and the signing key.
+	SchemaV2 = 2
+	// SchemaV3 adds the upgrade rules, the release notes, the CLI requirement, the facts schema and the catalog.
+	SchemaV3 = 3
+)
+
+var (
+	semverPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$`)
+	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// Manifest is release.json, the signed record of one release. The customer copy has no internal build fields;
+// JSON decoding ignores them when they are present.
+type Manifest struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	Version       string `json:"version"`
+	// PublishedAt is the signed publication time of the release. The signature counts only when a key that
+	// was valid at this time made it.
+	PublishedAt time.Time       `json:"publishedAt,omitempty"`
+	Source      Source          `json:"source"`
+	Registries  Registries      `json:"registries"`
+	Chart       Chart           `json:"chart"`
+	Images      []Image         `json:"images"`
+	ThirdParty  []ThirdParty    `json:"thirdParty"`
+	Binaries    []Binary        `json:"binaries"`
+	LicenseKeys json.RawMessage `json:"licenseKeys,omitempty"`
+	Signing     Signing         `json:"signing"`
+	VulnData    VulnData        `json:"vulnData"`
+	Upgrade     *Upgrade        `json:"upgrade,omitempty"`
+	Notes       *File           `json:"notes,omitempty"`
+	CLI         *CLIRequirement `json:"cli,omitempty"`
+	FactsSchema int             `json:"factsSchema,omitempty"`
+	Catalog     *File           `json:"catalog,omitempty"`
+	Migrations  *File           `json:"migrationsBundle,omitempty"`
+}
+
+// Source is the source commit and tag of a release.
+type Source struct {
+	Commit string `json:"commit"`
+	Tag    string `json:"tag"`
+}
+
+// Registries names the registry that serves the release.
+type Registries struct {
+	Distribution string `json:"distribution"`
+}
+
+// Chart pins the Helm chart of a release.
+type Chart struct {
+	// Reference is the OCI repository of the chart, as oci://<registry>/<path>.
+	Reference string `json:"reference"`
+	Version   string `json:"version"`
+	// Digest is the OCI manifest digest of the chart.
+	Digest string `json:"digest"`
+	// ArchiveSHA256 is the SHA-256 of the chart .tgz, in lowercase hex.
+	ArchiveSHA256 string `json:"archiveSHA256"`
+}
+
+// Image is one first-party image of a release.
+type Image struct {
+	Name      string   `json:"name"`
+	Digest    string   `json:"digest"`
+	Reference string   `json:"reference"`
+	Platforms []string `json:"platforms"`
+	Key       string   `json:"key"`
+	Reused    bool     `json:"reused"`
+}
+
+// ThirdParty is one third-party image that the chart pins, with the copy that the release registry serves.
+type ThirdParty struct {
+	// Source is the upstream reference with its digest.
+	Source string `json:"source"`
+	// Mirror is the repository of the copy in the release registry. Its last path element can carry the
+	// upstream tag.
+	Mirror string `json:"mirror"`
+}
+
+// Binary is one operator CLI archive of a release.
+type Binary struct {
+	Archive  string `json:"archive"`
+	Platform string `json:"platform"`
+	SHA256   string `json:"sha256"`
+}
+
+// Signing records the release signing key.
+type Signing struct {
+	PublicKey          string `json:"publicKey"`
+	KeyFingerprint     string `json:"keyFingerprint"`
+	Algorithm          string `json:"algorithm"`
+	GithubAttestations bool   `json:"githubAttestations"`
+}
+
+// VulnData is the vulnerability data bundle of a release.
+type VulnData struct {
+	ID      string `json:"id"`
+	BuiltAt string `json:"builtAt"`
+	SHA256  string `json:"sha256"`
+}
+
+// Upgrade is the upgrade and rollback rules of a release (schema 3).
+type Upgrade struct {
+	// MinUpgradeFrom is the oldest installed version that can upgrade to this release in one step.
+	MinUpgradeFrom string `json:"minUpgradeFrom"`
+	// RollbackSafeTo is the oldest version that can run on the data of this release.
+	RollbackSafeTo  string     `json:"rollbackSafeTo"`
+	RequiredActions []string   `json:"requiredActions"`
+	NewValues       []string   `json:"newValues"`
+	RemovedValues   []string   `json:"removedValues"`
+	Migrations      Migrations `json:"migrations"`
+}
+
+// Migrations names the database migration versions that a release applies.
+type Migrations struct {
+	Tenant       string `json:"tenant"`
+	VulnDatabase string `json:"vulnDatabase"`
+}
+
+// File is a release file with its SHA-256 in lowercase hex.
+type File struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+}
+
+// CLIRequirement is the oldest public CLI that can operate a release.
+type CLIRequirement struct {
+	MinVersion string `json:"minVersion"`
+}
+
+// ParseManifest decodes and validates release.json. It does not check the signature: use VerifyManifest.
+func ParseManifest(raw []byte) (*Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
+	}
+	if err := m.validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// VerifyManifest decodes release.json, checks its signature with the keys of set that were valid at its
+// signed publication time, and checks that it names the key that verified it. The publication time is
+// publishedAt of release.json, else at. Give at the publishedAt of the signed index entry that pins raw, and
+// the current time only when no signed index pins it.
+func VerifyManifest(set KeySet, at time.Time, raw, sig []byte) (*Manifest, error) {
+	m, err := ParseManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	signedAt := at
+	if !m.PublishedAt.IsZero() {
+		signedAt = m.PublishedAt
+	}
+	key, err := VerifyBlob(set, signedAt, raw, sig)
+	if err != nil {
+		return nil, fmt.Errorf("verify release.json: %w", err)
+	}
+	if m.Signing.KeyFingerprint != key.Fingerprint {
+		return nil, fmt.Errorf("%w: release.json names %q, verified with %s", ErrKeyMismatch, m.Signing.KeyFingerprint, key.Fingerprint)
+	}
+	return m, nil
+}
+
+func (m *Manifest) validate() error {
+	if m.SchemaVersion != SchemaV2 && m.SchemaVersion != SchemaV3 {
+		return fmt.Errorf("%w: release.json schemaVersion %d; update the CLI", ErrUnsupportedSchema, m.SchemaVersion)
+	}
+	if !semverPattern.MatchString(m.Version) {
+		return fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, m.Version)
+	}
+	if m.Chart.Version != m.Version {
+		return fmt.Errorf("%w: chart version %q differs from release version %q", ErrInvalidManifest, m.Chart.Version, m.Version)
+	}
+	if !digestPattern.MatchString(m.Chart.Digest) {
+		return fmt.Errorf("%w: chart digest %q", ErrInvalidManifest, m.Chart.Digest)
+	}
+	if !sha256Pattern.MatchString(m.Chart.ArchiveSHA256) {
+		return fmt.Errorf("%w: chart archiveSHA256 %q", ErrInvalidManifest, m.Chart.ArchiveSHA256)
+	}
+	if !strings.HasPrefix(m.Chart.Reference, "oci://") {
+		return fmt.Errorf("%w: chart reference %q is not an OCI reference", ErrInvalidManifest, m.Chart.Reference)
+	}
+	if m.Signing.Algorithm != SigningAlgorithm {
+		return fmt.Errorf("%w: signing algorithm %q, want %s", ErrInvalidManifest, m.Signing.Algorithm, SigningAlgorithm)
+	}
+	for _, image := range m.Images {
+		if image.Name == "" || strings.Contains(image.Name, "..") || !digestPattern.MatchString(image.Digest) {
+			return fmt.Errorf("%w: image %q with digest %q", ErrInvalidManifest, image.Name, image.Digest)
+		}
+	}
+	for _, image := range m.ThirdParty {
+		if _, digest, ok := strings.Cut(image.Source, "@"); !ok || !digestPattern.MatchString(digest) || image.Mirror == "" {
+			return fmt.Errorf("%w: third-party image %q", ErrInvalidManifest, image.Source)
+		}
+	}
+	return m.validateV3()
+}
+
+func (m *Manifest) validateV3() error {
+	if m.SchemaVersion < SchemaV3 {
+		return nil
+	}
+	if m.Upgrade == nil || m.Notes == nil || m.CLI == nil || m.FactsSchema <= 0 {
+		return fmt.Errorf("%w: schema 3 needs upgrade, notes, cli and factsSchema", ErrInvalidManifest)
+	}
+	for _, version := range []string{m.Upgrade.MinUpgradeFrom, m.Upgrade.RollbackSafeTo, m.CLI.MinVersion} {
+		if version != "" && !semverPattern.MatchString(version) {
+			return fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, version)
+		}
+	}
+	for _, file := range []*File{m.Notes, m.Catalog, m.Migrations} {
+		if file != nil && (!isFileName(file.File) || !sha256Pattern.MatchString(file.SHA256)) {
+			return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, file.File, file.SHA256)
+		}
+	}
+	return nil
+}
+
+// CheckCLI refuses a release that needs a newer CLI than cliVersion. A development build ("" or not a
+// release version) passes.
+func (m *Manifest) CheckCLI(cliVersion string) error {
+	if m.CLI == nil || m.CLI.MinVersion == "" || !semverPattern.MatchString(strings.TrimPrefix(cliVersion, "v")) {
+		return nil
+	}
+	if Compare(strings.TrimPrefix(cliVersion, "v"), m.CLI.MinVersion) < 0 {
+		return fmt.Errorf("%w: release %s needs CLI %s or later, this is %s; update the CLI", ErrCLITooOld, m.Version, m.CLI.MinVersion, cliVersion)
+	}
+	return nil
+}
+
+// CheckFactsSchema refuses a release whose facts schema is not in supported.
+func (m *Manifest) CheckFactsSchema(supported ...int) error {
+	if m.FactsSchema == 0 {
+		return nil
+	}
+	for _, schema := range supported {
+		if schema == m.FactsSchema {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: release %s has facts schema %d; update the CLI", ErrUnsupportedSchema, m.Version, m.FactsSchema)
+}
+
+// CheckUpgradeFrom refuses an upgrade from installed to this release when installed is older than
+// upgrade.minUpgradeFrom, and a downgrade from installed to this release below upgrade.rollbackSafeTo of the
+// installed release. installedRules is the Upgrade of the installed release, or nil when it is unknown.
+func (m *Manifest) CheckUpgradeFrom(installed string, installedRules *Upgrade) error {
+	if !semverPattern.MatchString(installed) {
+		return fmt.Errorf("%w: installed version %q is not a release version", ErrUpgradePath, installed)
+	}
+
+	switch order := Compare(m.Version, installed); {
+	case order > 0:
+		if m.Upgrade != nil && m.Upgrade.MinUpgradeFrom != "" && Compare(installed, m.Upgrade.MinUpgradeFrom) < 0 {
+			return fmt.Errorf("%w: %s upgrades only from %s or later; upgrade %s to %s first", ErrUpgradePath, m.Version, m.Upgrade.MinUpgradeFrom, installed, m.Upgrade.MinUpgradeFrom)
+		}
+	case order < 0:
+		if installedRules == nil || installedRules.RollbackSafeTo == "" {
+			return fmt.Errorf("%w: %s records no safe rollback version; restore the backup taken before the upgrade instead", ErrUpgradePath, installed)
+		}
+		if Compare(m.Version, installedRules.RollbackSafeTo) < 0 {
+			return fmt.Errorf("%w: the data of %s is safe only on %s or later; restore the backup taken before the upgrade instead", ErrUpgradePath, installed, installedRules.RollbackSafeTo)
+		}
+	}
+	return nil
+}
+
+// Compare orders two release versions as semantic versions: -1, 0 or +1.
+func Compare(a, b string) int {
+	return semver.Compare("v"+a, "v"+b)
+}
+
+// ValidVersion reports whether version is a release version (x.y.z with an optional pre-release).
+func ValidVersion(version string) bool {
+	return semverPattern.MatchString(version)
+}
+
+func isFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
+}
