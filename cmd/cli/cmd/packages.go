@@ -45,8 +45,7 @@ var packagesFlags struct {
 var packagesCmd = &cobra.Command{
 	Use:   "packages",
 	Short: "Check packages against your organisation's package policy",
-	Long: `Checks packages against your organisation's package firewall policy before you install them. Packages
-without a version get the version that the package manager would install, from the public registry.`,
+	Long:  `Checks packages against your organisation's package firewall policy before you install them. Pin exact versions for preflight checks. Managed gateways check resolved versions when downloaded.`,
 }
 
 var packagesCheckCmd = &cobra.Command{
@@ -99,7 +98,8 @@ func init() {
 	fs.StringVar(&packagesFlags.hook, "hook", "", "Read an agent hook call on stdin and answer in its contract: claude-code, codex or cursor")
 	fs.BoolVar(&packagesFlags.json, "json", false, "Write the result as JSON (the same as -o json)")
 	packagesCheckCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%w", err) })
-	packagesCmd.AddCommand(packagesCheckCmd)
+	packagesAliasesCmd.Flags().Bool("powershell", false, "Print PowerShell functions")
+	packagesCmd.AddCommand(packagesCheckCmd, packagesRunCmd, packagesAliasesCmd)
 	rootCmd.AddCommand(packagesCmd)
 }
 
@@ -130,9 +130,10 @@ func packagesReport(ctx context.Context, cmd *cobra.Command, args []string) (pkg
 		if err != nil {
 			return pkgpolicy.Report{}, usageError("%w", err)
 		}
-		rep, ok := checker.CheckCommand(ctx, command, "")
+		dir, _ := os.Getwd()
+		rep, ok := checker.CheckCommand(ctx, command, dir)
 		if !ok {
-			return pkgpolicy.Report{}, usageError("%w: %s", pkgpolicy.ErrNotInstall, command)
+			return pkgpolicy.Report{}, usageError("%w", pkgpolicy.ErrNotInstall)
 		}
 		return rep, nil
 	}
@@ -156,11 +157,21 @@ func shellJoin(args []string) (string, error) {
 	return strings.Join(quoted, " "), nil
 }
 
+func managedGateway() string {
+	if managedSettings.Present() {
+		return managedSettings.RequiredGuardrails.PackageGateway
+	}
+	return ""
+}
+
 // newPackageChecker returns a checker that reads the policy of the signed-in organisation. When sign-in fails, it
 // says so on errOut, and every covered package is "could not check". A positive authLimit bounds the sign-in and the
 // organisation lookup.
 func newPackageChecker(ctx context.Context, errOut io.Writer, authLimit time.Duration) *pkgpolicy.Checker {
-	cfg := pkgpolicy.Config{UserAgent: "Nullify-CLI/" + logger.Version, DenyUnchecked: managedDenyUnchecked(managedSettings)}
+	cfg := pkgpolicy.Config{Gateway: managedGateway(), UserAgent: "Nullify-CLI/" + logger.Version, DenyUnchecked: managedDenyUnchecked(managedSettings)}
+	if cfg.Gateway != "" || managedHookState.loadErr != nil {
+		return pkgpolicy.NewChecker(cfg)
+	}
 	authCtx := ctx
 	if authLimit > 0 {
 		var cancel context.CancelFunc
@@ -304,6 +315,10 @@ func runPackagesHook(ctx context.Context, cmd *cobra.Command, kind string) error
 		return answer.unreadable("the hook call must be a JSON object")
 	}
 
+	emptyShell := (in.ToolName == "Bash" || in.ToolName == "PowerShell") && strings.TrimSpace(in.ToolInput.Command) == ""
+	if kind == hookCursor && strings.TrimSpace(in.Command) == "" || kind != hookCursor && (in.ToolName == "" || emptyShell) {
+		return answer.unreadable("missing tool or shell command")
+	}
 	rep, ok := hookReport(ctx, cmd, kind, *in, runtime.GOOS)
 	if !ok {
 		return answer.write(pkgpolicy.GateAllow, "")
@@ -315,27 +330,17 @@ func runPackagesHook(ctx context.Context, cmd *cobra.Command, kind string) error
 	if gate == pkgpolicy.GateDeny {
 		text = rep.Denial()
 	}
-	finalGate, finalText := managedHookGate(gate, text, kind)
+	finalGate, finalText := managedHookGate(gate, text)
 	if gate == pkgpolicy.GateWarn && finalGate == pkgpolicy.GateWarn {
 		finalText += " Nullify let the command run."
 	}
 	return answer.write(finalGate, finalText)
 }
 
-// managedHookGate adds the problems of managedHookState to the answer of an install. When the managed settings could
-// not be read, an install that the policy does not refuse asks the user, and Codex, which cannot ask, refuses it.
-func managedHookGate(gate pkgpolicy.Gate, text, kind string) (pkgpolicy.Gate, string) {
+func managedHookGate(gate pkgpolicy.Gate, text string) (pkgpolicy.Gate, string) {
 	notices := managedHookState.notices
-	if err := managedHookState.loadErr; err != nil {
-		notices = append([]string{"Nullify could not read your organisation's managed settings, so it asks before " +
-			"each install until they are fixed: " + chat.SafeLine(err.Error()) + "."}, notices...)
-		if gate != pkgpolicy.GateDeny {
-			gate = pkgpolicy.GateAsk
-		}
-		if kind == hookCodex && gate == pkgpolicy.GateAsk {
-			gate, notices[0] = pkgpolicy.GateDeny, "Nullify could not read your organisation's managed settings, and "+
-				"Codex cannot ask you, so Nullify refused this install: "+chat.SafeLine(err.Error())+"."
-		}
+	if managedHookState.loadErr != nil {
+		return pkgpolicy.GateDeny, "Nullify could not read your organisation's managed settings. This install was refused. Ask IT to repair the settings."
 	}
 	if len(notices) == 0 {
 		return gate, text
@@ -360,7 +365,7 @@ func (a hookAnswer) unreadable(reason string) error {
 	if gate == pkgpolicy.GateDeny {
 		text += ". Your organisation denies calls that cannot be checked."
 	}
-	return a.write(managedHookGate(gate, text, a.kind))
+	return a.write(managedHookGate(gate, text))
 }
 
 // write translates the gate into the agent's hook protocol. Codex refuses a call when a gate requires approval,
@@ -398,6 +403,7 @@ func (a hookAnswer) write(gate pkgpolicy.Gate, text string) error {
 	}
 	if err := json.NewEncoder(a.out).Encode(answer); err != nil {
 		fmt.Fprintln(a.errOut, text)
+		return withExitCode(hookBlockExit, err)
 	}
 	return nil
 }
@@ -431,15 +437,11 @@ func hookReport(ctx context.Context, cmd *cobra.Command, kind string, in hookInp
 		return pkgpolicy.Report{}, false
 	}
 
-	parse := pkgpolicy.ParseCommandIn
-	if powerShell {
-		parse = pkgpolicy.ParsePowerShellIn
-	}
 	dir := in.Cwd
 	if !filepath.IsAbs(dir) {
 		dir = ""
 	}
-	pkgs, ok := parse(command, dir)
+	pkgs, ok := pkgpolicy.InstallPackages(command, dir, powerShell)
 	if !ok {
 		return pkgpolicy.Report{}, false
 	}

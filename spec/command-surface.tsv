@@ -1121,7 +1121,9 @@ nullify org				active
 nullify org list				active
 nullify org use	<name|id>			active
 nullify packages				active
+nullify packages aliases	[manager...]		powershell	active
 nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
+nullify packages run	-- <manager> [arguments...]			active
 nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
 nullify pentest create-allowlist-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify pentest create-answer-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/answer	data,data-file,github-installation-id	active

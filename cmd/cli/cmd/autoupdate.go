@@ -27,6 +27,7 @@ const (
 )
 
 var commandsWithoutAutoUpdate = map[string]bool{
+	"packages":                      true,
 	"update":                        true,
 	"k8s":                           true,
 	"version":                       true,

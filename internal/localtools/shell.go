@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 )
 
 type shellTool struct {
@@ -81,6 +82,20 @@ func (x *executorImpl) runUserCommand(ctx context.Context, command string) Resul
 	}
 	if strings.TrimSpace(command) == "" {
 		return errorResult(fmt.Errorf("%w: the command is empty", ErrInvalidInput))
+	}
+	decision, _ := x.engine.Decide(ctx, "user-command", permissions.Request{Tool: permissions.ToolBash, Command: command})
+	if decision.Behavior == permissions.Deny || decision.Behavior == permissions.Ask && decision.Source == permissions.SourceManaged {
+		return deniedResult(denialText(decision), "Denied: "+decision.Reason)
+	}
+	if checker := x.guards.Packages; checker != nil {
+		if report, ok := checker.CheckCommand(ctx, command, x.env.Cwd); ok {
+			switch report.Outcome() {
+			case pkgpolicy.OutcomeBlocked:
+				return deniedResult(report.Denial(), "Blocked by your package policy")
+			case pkgpolicy.OutcomeUnchecked:
+				return deniedResult(report.Text(), "Package check incomplete")
+			}
+		}
 	}
 	r := x.runShell(ctx, command, shellDefaultTimeout, nil)
 	r.notStarted = false

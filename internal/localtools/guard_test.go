@@ -257,3 +257,14 @@ func TestCheckpointGuard(t *testing.T) {
 	_, err = os.Stat(env.path("new.go"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestTypedCommandEnforcesPackagePolicy(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{files: map[string]string{"package.json": `{"dependencies":{"evil-pkg":"1.0.0"}}`}})
+	x.SetGuards(Guards{Packages: newPolicy(t, true)})
+	for _, command := range []string{"npm install evil-pkg@1.0.0", "npm install", "npm install down-pkg@1.0.0"} {
+		got := x.RunUserCommand(t.Context(), command)
+		require.Equal(t, "Blocked by your package policy", got.Summary)
+	}
+	got := x.RunUserCommand(t.Context(), "npm install lodash@4.17.21")
+	require.Contains(t, got.Output, "fake npm install lodash@4.17.21")
+}

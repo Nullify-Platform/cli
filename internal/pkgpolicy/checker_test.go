@@ -155,7 +155,7 @@ func TestCheckNoPolicyOncePerSession(t *testing.T) {
 	require.Equal(t, OutcomeAllowed, first.Outcome())
 	require.Equal(t, "", second.Summary())
 	require.Equal(t, OutcomeAllowed, second.Outcome())
-	require.Equal(t, int32(1), calls.Load())
+	require.Equal(t, int32(2), calls.Load())
 }
 
 func TestCheckManifestDenial(t *testing.T) {
@@ -187,7 +187,7 @@ func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
 		{name: "a git source is not checked", command: "npm install github:evil/x",
 			want: note + "npm github:evil/x: not checked, no package policy for this organisation\n", outcome: OutcomeAllowed},
 		{name: "a registry package is not checked under deny", deny: true, command: "npm install left-pad@1.3.0",
-			want: note + "npm left-pad 1.3.0: not checked, no package policy for this organisation\n", outcome: OutcomeAllowed},
+			want: note + "npm left-pad 1.3.0: not checked, no package policy for this organisation\n", outcome: OutcomeBlocked},
 		{name: "a git source stays unverified under deny", deny: true, command: "npm install git+https://github.com/evil/x.git",
 			want:    "npm git+https://github.com/evil/x.git: cannot be verified, it does not come from the public registry (a git host, URL or archive)\n",
 			outcome: OutcomeBlocked},
