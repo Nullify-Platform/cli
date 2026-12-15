@@ -40,20 +40,23 @@ type signedLicense struct {
 // has no trusted licence keys, so the claims are not verified: the release
 // verifies the licence in the cluster.
 type LicenseClaims struct {
-	ID           string    `json:"license_id"`
-	Customer     string    `json:"customer"`
-	InstallID    string    `json:"install_id"`
-	Plan         string    `json:"plan"`
-	NotBefore    time.Time `json:"not_before"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	GraceDays    int       `json:"grace_days"`
-	Products     []string  `json:"products"`
-	BillingModes []string  `json:"billing_modes,omitempty"`
-	AIModes      []string  `json:"ai_modes,omitempty"`
-	CloudURL     string    `json:"cloud_url,omitempty"`
-	Connectivity string    `json:"connectivity,omitempty"`
-	Region       string    `json:"region,omitempty"`
-	AISource     string    `json:"ai_source,omitempty"`
+	ID        string `json:"license_id"`
+	Customer  string `json:"customer"`
+	InstallID string `json:"install_id"`
+	// InstallPublicKey is the standard base64 Ed25519 public key of the
+	// install key that the licence names.
+	InstallPublicKey string    `json:"install_public_key,omitempty"`
+	Plan             string    `json:"plan"`
+	NotBefore        time.Time `json:"not_before"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	GraceDays        int       `json:"grace_days"`
+	Products         []string  `json:"products"`
+	BillingModes     []string  `json:"billing_modes,omitempty"`
+	AIModes          []string  `json:"ai_modes,omitempty"`
+	CloudURL         string    `json:"cloud_url,omitempty"`
+	Connectivity     string    `json:"connectivity,omitempty"`
+	Region           string    `json:"region,omitempty"`
+	AISource         string    `json:"ai_source,omitempty"`
 	// Deployment is the signed deployment profile of a licence v4. Its
 	// fields win over the top-level fields of older licences.
 	Deployment *LicenseDeployment `json:"deployment,omitempty"`

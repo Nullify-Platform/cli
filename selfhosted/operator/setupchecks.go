@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -44,6 +45,7 @@ type setupCheck struct {
 // run runs every setup check that applies.
 func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkLicense(r)
+	c.checkInstallIdentity(ctx, r)
 	c.checkRegistry(ctx, r)
 	c.checkEgress(ctx, r)
 	c.checkNames(ctx, r)
@@ -79,6 +81,52 @@ func (c *setupCheck) checkLicense(r *report) {
 		detail += fmt.Sprintf("; expires on %s", claims.ExpiresAt.Format(time.DateOnly))
 	}
 	r.pass("licence", detail)
+}
+
+// checkInstallIdentity checks that the licence names the install of this
+// cluster: its install id and install key are in the generated Secret, which
+// secrets init makes once. A licence for another install never starts the
+// workloads that check it.
+func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
+	const check = "licence install"
+	claims := c.lic.claims
+	if claims.InstallID == "" {
+		return
+	}
+	secret := firstNonEmpty(c.values.Advanced.Secrets.GeneratedSecret, name(c.k.release, "generated"))
+	request := fmt.Sprintf("nullify selfhosted license request --kube-context %s --namespace %s --release %s", c.k.context, c.k.namespace, c.k.release)
+	_, data, found, err := readSecret(ctx, c.k, secret)
+	if err != nil {
+		r.fail(check, err.Error())
+		return
+	}
+	installID := strings.TrimSpace(string(data["install-id"]))
+	if !found || installID == "" {
+		r.add(checkResult{check: check, status: statusFail,
+			detail: fmt.Sprintf("the licence is for install %s, and this cluster has no install id yet (Secret %s): a licence works only on the install that it names", claims.InstallID, secret),
+			fix:    fmt.Sprintf("make the install id and key: nullify selfhosted secrets init --kube-context %s --apply; then send Nullify the token of %s and run setup again with the licence file that Nullify sends for it", c.k.context, request)})
+		return
+	}
+	if installID != claims.InstallID {
+		r.add(checkResult{check: check, status: statusFail,
+			detail: fmt.Sprintf("the licence is for install %s, and this cluster is install %s: a licence works only on the install that it names", claims.InstallID, installID),
+			fix:    fmt.Sprintf("send Nullify the token of %s and run setup again with the licence file that Nullify sends for it, or use the cluster that the licence names", request)})
+		return
+	}
+	if claims.InstallPublicKey != "" {
+		key, err := parsePrivateKeyPEM(data[usageSigningKeyName])
+		if err != nil {
+			r.fail(check, fmt.Sprintf("read the install key of Secret %s: %v", secret, err))
+			return
+		}
+		if public := encodePublicKey(key.Public().(ed25519.PublicKey)); public != claims.InstallPublicKey {
+			r.add(checkResult{check: check, status: statusFail,
+				detail: fmt.Sprintf("the licence names install key %s, and the install key of this cluster is %s", claims.InstallPublicKey, public),
+				fix:    fmt.Sprintf("send Nullify the token of %s and run setup again with the licence file that Nullify sends for it", request)})
+			return
+		}
+	}
+	r.pass(check, "the licence names install "+installID+", the install of this cluster")
 }
 
 // checkRegistry checks that the licence credential pulls the images of the
