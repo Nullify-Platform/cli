@@ -56,6 +56,9 @@ func healthCheck(ctx context.Context, k *kube) error {
 	} else {
 		r.add(crashLoopResult(pods))
 		r.add(podStartupResult(pods, now, values.managedPullRegistry()))
+		if values.Advanced.VulnDatabase.Enabled {
+			r.add(vulnDataResult(pods, now))
+		}
 	}
 	checkPostgresCluster(ctx, k, values, r)
 	checkToolboxHealth(ctx, k, values, r)
@@ -394,6 +397,9 @@ type containerStatus struct {
 		Running *struct {
 			StartedAt time.Time `json:"startedAt"`
 		} `json:"running"`
+		Terminated *struct {
+			ExitCode int `json:"exitCode"`
+		} `json:"terminated"`
 	} `json:"state"`
 	LastState struct {
 		Terminated *struct {
@@ -606,6 +612,9 @@ func vulnDatabaseResult(body []byte) checkResult {
 	switch report.Status {
 	case "ok":
 		return checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: " + strings.Join(fresh, ", ")}
+	case "importing":
+		return checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: " + strings.Join(stale, "; "),
+			fix: "the vulndb-first-import CronJob imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}
 	case "degraded":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: fix}
 	}
@@ -622,7 +631,60 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 		r.fail("vulnerability data", fmt.Sprintf("/readyz answered %d", status))
 		return
 	}
-	r.add(vulnDatabaseResult(body))
+	result := vulnDatabaseResult(body)
+	if result.status != statusPass {
+		var pods podList
+		if err := k.getJSON(ctx, &pods, "pods", "--selector", "app.kubernetes.io/component=vulndb-refresh"); err == nil {
+			if progress := firstImportProgress(pods, name(k.release, "vulndb-first-import")); progress != "" {
+				result.detail += "; first import: " + progress
+			}
+		}
+	}
+	r.add(result)
+}
+
+// firstImportProgress describes the newest Pod of the first import CronJob
+// cronJob: the sources (the dbrefresh containers) that finished, that run,
+// and that wait. It is empty when no such Pod runs.
+func firstImportProgress(pods podList, cronJob string) string {
+	var newest *pod
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		job := firstNonEmpty(p.Metadata.Labels["batch.kubernetes.io/job-name"], p.Metadata.Labels["job-name"])
+		if !strings.HasPrefix(job, cronJob+"-") || p.Status.Phase == "Succeeded" {
+			continue
+		}
+		if newest == nil || p.Metadata.CreationTimestamp.After(newest.Metadata.CreationTimestamp) {
+			newest = p
+		}
+	}
+	if newest == nil {
+		return ""
+	}
+
+	var done, running, waiting []string
+	for _, c := range append(slices.Clone(newest.Status.InitContainerStatuses), newest.Status.ContainerStatuses...) {
+		switch {
+		case !strings.Contains(c.Image, "dbrefresh"):
+		case c.State.Terminated != nil && c.State.Terminated.ExitCode == 0:
+			done = append(done, c.Name)
+		case c.State.Running != nil:
+			running = append(running, fmt.Sprintf("%s (since %s)", c.Name, c.State.Running.StartedAt.UTC().Format(time.RFC3339)))
+		default:
+			waiting = append(waiting, c.Name)
+		}
+	}
+	var parts []string
+	if len(running) > 0 {
+		parts = append(parts, "running "+strings.Join(running, ", "))
+	}
+	if len(waiting) > 0 {
+		parts = append(parts, "waiting "+strings.Join(waiting, ", "))
+	}
+	if len(done) > 0 {
+		parts = append(parts, "done "+strings.Join(done, ", "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func checkAIGateway(ctx context.Context, k *kube, r *report) {

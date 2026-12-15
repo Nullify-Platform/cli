@@ -189,7 +189,7 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool,
 			return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s with the saved values\n", k.release)
-		if err := k.helmStream(ctx, append(installArgs, "--wait", "--wait-for-jobs", "--timeout", o.timeout)...); err != nil {
+		if err := k.helmWait(ctx, o.timeout, installArgs...); err != nil {
 			return fmt.Errorf("install release %s: %w", k.release, err)
 		}
 		if !values.temporalBundled() {

@@ -548,7 +548,7 @@ func rollbackConfig(ctx context.Context, k *kube, revision int, timeout string) 
 		return false, nil
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the change failed; rolling release %s back to revision %d\n", k.release, revision)
-	if err := k.helmStream(ctx, "rollback", k.release, strconv.Itoa(revision), "--wait", "--wait-for-jobs", "--timeout", timeout); err != nil {
+	if err := k.helmWait(ctx, timeout, "rollback", k.release, strconv.Itoa(revision)); err != nil {
 		return false, err
 	}
 	return true, nil

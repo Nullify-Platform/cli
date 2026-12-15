@@ -99,7 +99,8 @@ func TestReplaceData(t *testing.T) {
 				listDeployPods,
 			}, jobCalls, []string{
 				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
-				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --wait --wait-for-jobs --timeout 10m",
+				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --wait --timeout 10m",
+				"helm --namespace nullify get manifest nullify",
 				listDeployments,
 				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":null}},"spec":{"replicas":2}}`,
 				kctl + "rollout status deployment/nullify-api --timeout=10m",

@@ -201,9 +201,9 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 
 	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(append(args, o.helmValues()...), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	args = append(args, o.helmValues()...)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmStream(ctx, args...); err != nil {
+	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		return fmt.Errorf("install release %s: %w (nullify selfhosted status shows what is not ready)", k.release, err)
 	}
 	if err := status(ctx, k); err != nil {

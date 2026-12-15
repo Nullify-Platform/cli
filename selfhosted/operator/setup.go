@@ -632,7 +632,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	}
 	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(append(args, o.helmValues()...), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	args = append(args, o.helmValues()...)
 	r.say("  installing release %s (chart %s); helm waits up to %s for every workload", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
 	watchCtx, stopWatch := context.WithCancel(ctx)
@@ -645,7 +645,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	} else {
 		close(done)
 	}
-	err := k.helmStream(ctx, args...)
+	err := k.helmWait(ctx, o.timeout, args...)
 	stopWatch()
 	<-done
 	if err != nil {

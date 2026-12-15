@@ -174,7 +174,7 @@ func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
 			}
 			require.Len(t, upgrades, tt.wantUpgrades)
 			for _, upgrade := range upgrades {
-				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --wait --wait-for-jobs --timeout 45m$`, upgrade)
+				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --wait --timeout 45m$`, upgrade)
 			}
 		})
 	}

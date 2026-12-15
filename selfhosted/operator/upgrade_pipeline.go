@@ -857,9 +857,8 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		return err
 	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
-	args = append(args, "--wait", "--wait-for-jobs", "--timeout", o.timeout)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmStream(ctx, args...); err != nil {
+	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		_ = k.helmStream(ctx, "history", k.release, "--max", "5")
 		printMigrationLogs(ctx, k)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade did not finish. %s\n", releaseFix("failed", k))
@@ -1041,7 +1040,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))
 	case j.FromRevision > 0 && j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey:
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: no migration ran; rolling helm back to revision %d\n", runErr, j.FromRevision)
-		if err := k.helmStream(ctx, "rollback", k.release, strconv.Itoa(j.FromRevision), "--wait", "--wait-for-jobs", "--timeout", u.o.release.timeout); err != nil {
+		if err := k.helmWait(ctx, u.o.release.timeout, "rollback", k.release, strconv.Itoa(j.FromRevision)); err != nil {
 			return false, nil
 		}
 		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {

@@ -110,9 +110,9 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	}
 
 	args := append([]string{"upgrade", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	args = append(args, "--reset-then-reuse-values", "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	args = append(args, "--reset-then-reuse-values")
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s so the migrations run on the restored databases\n", k.release)
-	if err := k.helmStream(ctx, args...); err != nil {
+	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		return fmt.Errorf("upgrade release %s after restore: %w; run nullify selfhosted restore again when the cause is fixed", k.release, err)
 	}
 	return resumeWorkloads(ctx, k, o.timeout)
