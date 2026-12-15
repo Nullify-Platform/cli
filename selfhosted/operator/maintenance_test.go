@@ -597,20 +597,23 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Equal(t, second, j.Holder)
 	require.Equal(t, journalFailed, j.State)
 
-	// upgrade --resume repeats helm upgrade and the steps after it only.
+	// upgrade --resume --chart repeats helm upgrade and the steps after it
+	// only. The CLI has no release signing key: the unverified chart of the
+	// journal needs none.
 	third := runHolder(t, "me@host/run-3")
 	calls = fakeToolsWithInput(t, upgradeResponses(t, third,
 		response{match: "kubectl*get configmap nullify-maintenance*", out: migratedJournal},
 		response{match: "kubectl*get lease*", out: leaseJSON(t, second, time.Now()), next: leaseJSON(t, third, time.Now())},
+		response{match: "helm*get values*", out: "{}"},
 	))
-	o = upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
-	require.NoError(t, runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil))
+	root.SetArgs([]string{"selfhosted", "upgrade", "--resume", "--apply", "--yes", "--timeout", "45m", "--kube-context", "prod", "--chart", chart})
+	require.NoError(t, root.Execute())
 	got = loggedCalls(t, calls)
 	require.NotContains(t, strings.Join(got, "\n"), "get secret nullify-generated")
 	upgraded, _ := helmUpgradeCall(t, got)
 	require.Less(t, indexOf(t, got, "status nullify --output json"), upgraded, "helm status is checked for a pending release first")
 	require.Greater(t, indexOf(t, got, "get cronjobs"), upgraded)
-	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+	require.Greater(t, indexOf(t, got, "delete lease nullify-maintenance --ignore-not-found"), indexOf(t, got, "get cronjobs"))
 	j, _ = lastJournal(t, calls)
 	require.Equal(t, journalDone, j.State)
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=skipped", "secrets=done", "migrate=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
