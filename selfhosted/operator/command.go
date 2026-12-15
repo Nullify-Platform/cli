@@ -214,7 +214,8 @@ func doctorCommand(s *settings) *cobra.Command {
 		Long: "doctor checks the tools, the Kubernetes version, Pod Security, NetworkPolicy enforcement, storage,\n" +
 			"RuntimeClasses, ingress and the Secrets and ConfigMaps the values name, with the values of -f files\n" +
 			"or of the installed release; with -f, helm renders the chart, which refuses wrong values. It checks the platform\n" +
-			"value and that every Secret of nullify selfhosted secrets init has its keys. On an installed release it also checks\n" +
+			"value and that every Secret of nullify selfhosted secrets init has its keys. It sends each AI provider with an API key\n" +
+			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also checks\n" +
 			"the release, workloads (with those of the features the values turn on), migrations and wrapping key. --in-cluster also probes the dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
@@ -262,6 +263,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				return r.result()
 			}
 			preflight(ctx, k, values, r)
+			checkAIKeys(ctx, k, values, r)
 			if installed {
 				if len(s.values) > 0 {
 					if values, err = installedRelease(ctx, k); err != nil {

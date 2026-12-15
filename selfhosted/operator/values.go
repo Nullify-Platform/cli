@@ -53,6 +53,10 @@ type aiProvider struct {
 		CredentialsSecret secretRef `json:"credentialsSecret"`
 		WorkloadIdentity  bool      `json:"workloadIdentity"`
 	} `json:"auth"`
+	HeadersSecret struct {
+		Name    string   `json:"name"`
+		Headers []string `json:"headers"`
+	} `json:"headersSecret"`
 }
 
 // chartValues holds the chart values that the commands read: the computed
