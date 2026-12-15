@@ -1,0 +1,1623 @@
+# Source: nullify/templates/blob.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-buckets-4a0d01a509
+  labels:
+    app.kubernetes.io/name: nullify
+    app.kubernetes.io/instance: "nullify"
+    app.kubernetes.io/component: "buckets"
+    app.kubernetes.io/part-of: nullify
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/version: "0.0.0"
+    helm.sh/chart: "nullify-0.1.0"
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 86400
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: nullify
+        app.kubernetes.io/instance: "nullify"
+        app.kubernetes.io/component: "buckets"
+        app.kubernetes.io/part-of: nullify
+        app.kubernetes.io/managed-by: "Helm"
+        app.kubernetes.io/version: "0.0.0"
+        helm.sh/chart: "nullify-0.1.0"
+        nullify.io/workload: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buckets
+          image: "cgr.dev/chainguard/minio-client:latest-dev@sha256:ba4ced4e2873521c4207479389dedd4bb853bb8045eee79f053a1aeb477a796b"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              export MC_HOST_store="${ENDPOINT%%://*}://$(cat /etc/nullify/blob/access-key-id):$(cat /etc/nullify/blob/secret-access-key)@${ENDPOINT#*://}"
+              tries=0
+              for bucket in $BUCKETS; do
+                until mc mb --ignore-existing --region "$REGION" "store/$bucket"; do
+                  tries=$((tries + 1))
+                  [ "$tries" -lt 60 ] || exit 1
+                  echo "waiting for the object store at $ENDPOINT"; sleep 3
+                done
+              done
+              echo "$LIFECYCLE" | while IFS='|' read -r bucket prefix tag days noncurrent; do
+                [ -n "$bucket" ] || continue
+                if [ -n "$tag" ]; then filter="\"Key\":\"${tag%%=*}\",\"Value\":\"${tag#*=}\""; else filter="\"$prefix\""; fi
+                if mc ilm rule ls --json "store/$bucket" 2>/dev/null | grep -Fq "$filter"; then continue; fi
+                set -- --expire-days "$days"
+                [ -z "$prefix" ] || set -- "$@" --prefix "$prefix"
+                [ -z "$tag" ] || set -- "$@" --tags "$tag"
+                [ -z "$noncurrent" ] || set -- "$@" --noncurrent-expire-days "$noncurrent"
+                mc ilm rule add "$@" "store/$bucket"
+              done
+          env:
+            - {name: ENDPOINT, value: "http://nullify-minio:9000"}
+            - {name: REGION, value: "us-east-1"}
+            - {name: BUCKETS, value: "nullify-admin nullify-autofix-io nullify-context nullify-cspm nullify-dast nullify-native-lockfile nullify-onboarding nullify-recipes-io nullify-sast nullify-sca nullify-secrets nullify-vulndb-tooldata"}
+            - {name: LIFECYCLE, value: "nullify-context|graph-projections/||2|\nnullify-context|pull-request-diffs/||1|\nnullify-context|cloud-scan/||90|\nnullify-context|sboms/||180|\nnullify-context|execution-recipes/||400|\nnullify-cspm|triage-manifests/||180|\nnullify-cspm|triage-results/||180|\nnullify-cspm|cspm-triaged-findings/||180|\nnullify-dast||nullify-retention=authmatrix-provisional|30|1\nnullify-dast||authmatrix-raw=1|30|1"}
+            - {name: MC_CONFIG_DIR, value: /tmp/mc}
+            
+            - {name: SSL_CERT_DIR, value: /etc/ssl/certs:/etc/nullify/ca}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: blob-credentials, mountPath: /etc/nullify/blob, readOnly: true}
+            
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: blob-credentials
+          secret:
+            secretName: "nullify-minio"
+        
+        - name: trust
+          projected:
+            sources:
+              
+              - configMap:
+                  name: "nullify-mocks-ca"
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+# Source: nullify/templates/migrations-status.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-migrate-status
+  labels:
+    app.kubernetes.io/name: nullify
+    app.kubernetes.io/instance: "nullify"
+    app.kubernetes.io/component: "migrate-status"
+    app.kubernetes.io/part-of: nullify
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/version: "0.0.0"
+    helm.sh/chart: "nullify-0.1.0"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nullify
+        app.kubernetes.io/instance: "nullify"
+        app.kubernetes.io/component: "migrate-status"
+        app.kubernetes.io/part-of: nullify
+        app.kubernetes.io/managed-by: "Helm"
+        app.kubernetes.io/version: "0.0.0"
+        helm.sh/chart: "nullify-0.1.0"
+        nullify.io/workload: "true"
+    spec:
+      
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      
+      
+      nodeSelector:
+        kubernetes.io/os: linux
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tenant
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["--set", "tenant", "status"]
+          env:
+            - {name: NULLIFY_RELEASE_VERSION, value: "0.1.0"}
+            - {name: SSL_CERT_DIR, value: /etc/ssl/certs:/etc/nullify/ca}
+            
+            - {name: NULLIFY_POSTGRES_AUTH, value: "passwordFile"}
+            - {name: NULLIFY_POSTGRES_PASSWORD_DIR, value: /etc/nullify/postgres-passwords}
+            
+            - name: GOOSE_DBSTRING
+              value: "postgres://postgres@nullify-postgresql:5432/nullify?sslmode=disable"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - {name: tmp, mountPath: /tmp}
+        - name: vuln-database
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["--set", "vuln-database", "status"]
+          env:
+            - {name: NULLIFY_RELEASE_VERSION, value: "0.1.0"}
+            - {name: SSL_CERT_DIR, value: /etc/ssl/certs:/etc/nullify/ca}
+            
+            - {name: NULLIFY_POSTGRES_AUTH, value: "passwordFile"}
+            - {name: NULLIFY_POSTGRES_PASSWORD_DIR, value: /etc/nullify/postgres-passwords}
+            
+            - name: GOOSE_DBSTRING
+              value: "postgres://postgres@nullify-postgresql:5432/vuln_database?sslmode=disable"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        
+        - name: trust
+          projected:
+            sources:
+              - configMap:
+                  name: "nullify-mocks-ca"
+        
+        - name: postgres-passwords
+          secret:
+            secretName: "nullify-postgresql"
+            defaultMode: 0440
+            items:
+              - {key: "app-password", path: "nullify_app"}
+              - {key: "owner-password", path: "postgres"}
+              - {key: "readonly-password", path: "nullify_readonly"}
+              - {key: "vulndb-app-password", path: "vulndb_app"}
+              - {key: "vulndb-readonly-password", path: "vulndb_readonly"}
+        - name: tmp
+          emptyDir: {}
+---
+# Source: nullify/templates/migrations.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-migrate-c1859acf6226feb1
+  labels:
+    app.kubernetes.io/name: nullify
+    app.kubernetes.io/instance: "nullify"
+    app.kubernetes.io/component: "migrate"
+    app.kubernetes.io/part-of: nullify
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/version: "0.0.0"
+    helm.sh/chart: "nullify-0.1.0"
+    nullify.io/migration-key: "c1859acf6226feb1"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nullify
+        app.kubernetes.io/instance: "nullify"
+        app.kubernetes.io/component: "migrate"
+        app.kubernetes.io/part-of: nullify
+        app.kubernetes.io/managed-by: "Helm"
+        app.kubernetes.io/version: "0.0.0"
+        helm.sh/chart: "nullify-0.1.0"
+        nullify.io/migration-key: "c1859acf6226feb1"
+        nullify.io/workload: "true"
+    spec:
+      
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      
+      
+      nodeSelector:
+        kubernetes.io/os: linux
+      
+      priorityClassName: "nullify-platform"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: provision
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              for url in "$ADMIN_URL_APP" "$ADMIN_URL_RUNTIME" "$ADMIN_URL_VULNDB" "$ADMIN_URL_TEMPORAL"; do
+                until pg_isready -q -d "$url"; do echo "waiting for PostgreSQL"; sleep 3; done
+              done
+              for url in "$ADMIN_URL_APP" "$ADMIN_URL_RUNTIME"; do
+                psql "$url" -Xq -v ON_ERROR_STOP=1 -v app_db="$APP_DATABASE" <<'SQL'
+              SELECT format('CREATE DATABASE %I', :'app_db') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'app_db') \gexec
+              SQL
+                for role in $WORKLOAD_ROLES; do
+                  psql "$url" -Xq -v ON_ERROR_STOP=1 -v role="$role" -v password="$(cat "/etc/nullify/postgres-passwords/$role")" <<'SQL'
+              SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
+              SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'role', :'password') \gexec
+              SQL
+                done
+              done
+              if [ "$TEMPORAL_DATABASES" = true ]; then
+                psql "$ADMIN_URL_TEMPORAL" -Xq -v ON_ERROR_STOP=1 \
+                  -v temporal_db="$TEMPORAL_DATABASE" -v visibility_db="$TEMPORAL_VISIBILITY_DATABASE" \
+                  -v temporal_user="$TEMPORAL_USER" -v temporal_password="$TEMPORAL_PASSWORD" <<'SQL'
+              SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'temporal_user', :'temporal_password')
+                WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'temporal_user') \gexec
+              SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'temporal_user', :'temporal_password') \gexec
+              SELECT format('CREATE DATABASE %I OWNER %I', d, :'temporal_user') FROM unnest(ARRAY[:'temporal_db', :'visibility_db']) AS d
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = d) \gexec
+              SQL
+              fi
+              export PGHOST="$VULNDB_HOST" PGUSER="$OWNER"
+              bash /opt/nullify/vuln-database/scripts/dev_init.sh
+          env:
+            - name: NULLIFY_RELEASE_VERSION
+              value: 0.1.0
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/etc/nullify/ca
+            
+            - {name: NULLIFY_POSTGRES_AUTH, value: "passwordFile"}
+            - {name: NULLIFY_POSTGRES_PASSWORD_DIR, value: /etc/nullify/postgres-passwords}
+            
+            - name: ADMIN_URL_APP
+              value: "postgres://postgres@nullify-postgresql:5432/postgres?sslmode=disable"
+            
+            - name: ADMIN_URL_RUNTIME
+              value: "postgres://postgres@nullify-postgresql:5432/postgres?sslmode=disable"
+            
+            - name: ADMIN_URL_TEMPORAL
+              value: "postgres://postgres@nullify-postgresql:5432/postgres?sslmode=disable"
+            
+            - name: ADMIN_URL_VULNDB
+              value: "postgres://postgres@nullify-postgresql:5432/postgres?sslmode=disable"
+            - {name: OWNER, value: "postgres"}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: "nullify-postgresql", key: owner-password}}
+            - {name: VULNDB_HOST, value: "nullify-postgresql"}
+            - {name: PGPORT, value: "5432"}
+            - {name: PGSSLMODE, value: "disable"}
+            - {name: APP_DATABASE, value: "nullify"}
+            - {name: WORKLOAD_ROLES, value: ""}
+            - {name: TEMPORAL_DATABASES, value: "true"}
+            - {name: TEMPORAL_DATABASE, value: "temporal"}
+            - {name: TEMPORAL_VISIBILITY_DATABASE, value: "temporal_visibility"}
+            - {name: TEMPORAL_USER, value: "temporal"}
+            - name: TEMPORAL_PASSWORD
+              valueFrom: {secretKeyRef: {name: "nullify-postgresql", key: temporal-password}}
+            - {name: VULNDB_SHARED_USER, value: "vulndb_app"}
+            - name: VULNDB_SHARED_PASSWORD
+              valueFrom: {secretKeyRef: {name: "nullify-postgresql", key: vulndb-app-password}}
+            - {name: VULNDB_READONLY_USER, value: "vulndb_readonly"}
+            - name: VULNDB_READONLY_PASSWORD
+              valueFrom: {secretKeyRef: {name: "nullify-postgresql", key: vulndb-readonly-password}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - {name: tmp, mountPath: /tmp}
+        - name: tenant
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["--set", "tenant", "up"]
+          env:
+            - name: NULLIFY_RELEASE_VERSION
+              value: 0.1.0
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/etc/nullify/ca
+            
+            - {name: NULLIFY_POSTGRES_AUTH, value: "passwordFile"}
+            - {name: NULLIFY_POSTGRES_PASSWORD_DIR, value: /etc/nullify/postgres-passwords}
+            
+            - name: GOOSE_DBSTRING
+              value: "postgres://postgres@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: DB_SHARED_USER, value: "nullify_app"}
+            - {"name":"DB_SHARED_PASS","valueFrom":{"secretKeyRef":{"key":"app-password","name":"nullify-postgresql"}}}
+            - {name: DB_READONLY_USER, value: "nullify_readonly"}
+            - {"name":"DB_READONLY_PASS","valueFrom":{"secretKeyRef":{"key":"readonly-password","name":"nullify-postgresql"}}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - {name: tmp, mountPath: /tmp}
+        - name: vuln-database
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["--set", "vuln-database", "up"]
+          env:
+            - name: NULLIFY_RELEASE_VERSION
+              value: 0.1.0
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/etc/nullify/ca
+            
+            - {name: NULLIFY_POSTGRES_AUTH, value: "passwordFile"}
+            - {name: NULLIFY_POSTGRES_PASSWORD_DIR, value: /etc/nullify/postgres-passwords}
+            
+            - name: GOOSE_DBSTRING
+              value: "postgres://postgres@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - {name: DB_SHARED_USER, value: "vulndb_app"}
+            - {"name":"DB_SHARED_PASS","valueFrom":{"secretKeyRef":{"key":"vulndb-app-password","name":"nullify-postgresql"}}}
+            - {name: DB_READONLY_USER, value: "vulndb_readonly"}
+            - {"name":"DB_READONLY_PASS","valueFrom":{"secretKeyRef":{"key":"vulndb-readonly-password","name":"nullify-postgresql"}}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: record
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              for url in $OWNER_URLS; do
+                for role in $WORKLOAD_ROLES; do
+                  psql "$url" -Xq -v ON_ERROR_STOP=1 -v app="$APP_ROLE" -v role="$role" <<'SQL'
+              SELECT format('GRANT %I TO %I', :'app', :'role') \gexec
+              SQL
+                done
+              done
+              psql "$OWNER_URL" -Xq -v ON_ERROR_STOP=1 -v app="$APP_ROLE" -v readonly="$READONLY_ROLE" -v key="$MIGRATION_KEY" <<'SQL'
+              CREATE SCHEMA IF NOT EXISTS nullify_release;
+              CREATE TABLE IF NOT EXISTS nullify_release.migration_sets (key text PRIMARY KEY, completed_at timestamptz NOT NULL DEFAULT now());
+              SELECT format('GRANT USAGE ON SCHEMA nullify_release TO %I, %I', :'app', :'readonly') \gexec
+              SELECT format('GRANT SELECT ON nullify_release.migration_sets TO %I, %I', :'app', :'readonly') \gexec
+              INSERT INTO nullify_release.migration_sets (key) VALUES (:'key') ON CONFLICT (key) DO UPDATE SET completed_at = now();
+              SQL
+          env:
+            - name: NULLIFY_RELEASE_VERSION
+              value: 0.1.0
+            - name: SSL_CERT_DIR
+              value: /etc/ssl/certs:/etc/nullify/ca
+            
+            - {name: NULLIFY_POSTGRES_AUTH, value: "passwordFile"}
+            - {name: NULLIFY_POSTGRES_PASSWORD_DIR, value: /etc/nullify/postgres-passwords}
+            
+            - name: OWNER_URL
+              value: "postgres://postgres@nullify-postgresql:5432/nullify?sslmode=disable"
+            
+            - name: OWNER_URL_RUNTIME
+              value: "postgres://postgres@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: OWNER_URLS, value: "$(OWNER_URL)"}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: "nullify-postgresql", key: owner-password}}
+            - {name: APP_ROLE, value: "nullify_app"}
+            - {name: READONLY_ROLE, value: "nullify_readonly"}
+            - {name: WORKLOAD_ROLES, value: ""}
+            - name: MIGRATION_KEY
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['nullify.io/migration-key']"}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        
+        - name: trust
+          projected:
+            sources:
+              - configMap:
+                  name: "nullify-mocks-ca"
+        
+        - name: postgres-passwords
+          secret:
+            secretName: "nullify-postgresql"
+            defaultMode: 0440
+            items:
+              - {key: "app-password", path: "nullify_app"}
+              - {key: "owner-password", path: "postgres"}
+              - {key: "readonly-password", path: "nullify_readonly"}
+              - {key: "vulndb-app-password", path: "vulndb_app"}
+              - {key: "vulndb-readonly-password", path: "vulndb_readonly"}
+        - name: tmp
+          emptyDir: {}
+---
+# Source: nullify/templates/temporal-namespace.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-temporal-namespace-87679da89de9
+  labels:
+    app.kubernetes.io/name: nullify
+    app.kubernetes.io/instance: "nullify"
+    app.kubernetes.io/component: "temporal-namespace"
+    app.kubernetes.io/part-of: nullify
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/version: "0.0.0"
+    helm.sh/chart: "nullify-0.1.0"
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nullify
+        app.kubernetes.io/instance: "nullify"
+        app.kubernetes.io/component: "temporal-namespace"
+        app.kubernetes.io/part-of: nullify
+        app.kubernetes.io/managed-by: "Helm"
+        app.kubernetes.io/version: "0.0.0"
+        helm.sh/chart: "nullify-0.1.0"
+        nullify.io/workload: "true"
+        nullify.io/temporal-client: "true"
+    spec:
+      
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      
+      
+      nodeSelector:
+        kubernetes.io/os: linux
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: namespace
+          image: "docker.io/temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until temporal operator cluster health >/dev/null; do
+                echo "waiting for the Temporal frontend at $TEMPORAL_ADDRESS"
+                sleep 5
+              done
+              if temporal operator namespace describe --namespace "$TEMPORAL_NAMESPACE" >/dev/null; then
+                temporal operator namespace update --namespace "$TEMPORAL_NAMESPACE" --retention "$RETENTION"
+                echo "temporal namespace $TEMPORAL_NAMESPACE retention set to $RETENTION"
+              else
+                temporal operator namespace create --namespace "$TEMPORAL_NAMESPACE" --retention "$RETENTION"
+                echo "temporal namespace $TEMPORAL_NAMESPACE created"
+              fi
+              
+          env:
+            
+            - {name: HOME, value: /tmp}
+            - {name: TEMPORAL_ADDRESS, value: "nullify-temporal-frontend.nullify.svc:7233"}
+            - {name: TEMPORAL_NAMESPACE, value: "default"}
+            - {name: TEMPORAL_TLS, value: "true"}
+            - {name: TEMPORAL_TLS_SERVER_NAME, value: "nullify-temporal-frontend.nullify.svc"}
+            - {name: TEMPORAL_TLS_CLIENT_CERT_PATH, value: /etc/nullify/temporal-tls/tls.crt}
+            - {name: TEMPORAL_TLS_CLIENT_KEY_PATH, value: /etc/nullify/temporal-tls/tls.key}
+            - {name: TEMPORAL_TLS_SERVER_CA_CERT_PATH, value: /etc/nullify/temporal-tls/ca.crt}
+            - {name: RETENTION, value: "168h"}
+            
+            - {name: SSL_CERT_DIR, value: /etc/ssl/certs:/etc/nullify/ca}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        
+        - name: temporal-tls
+          secret:
+            secretName: "nullify-temporal-tls"
+            items:
+              - {key: client.crt, path: tls.crt}
+              - {key: client.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+        
+        - name: trust
+          projected:
+            sources:
+              
+              - configMap:
+                  name: "nullify-mocks-ca"
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+# Source: nullify/templates/temporal-schema.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-temporal-schema-474ff4fa4f40
+  labels:
+    app.kubernetes.io/name: nullify
+    app.kubernetes.io/instance: "nullify"
+    app.kubernetes.io/component: "temporal-schema"
+    app.kubernetes.io/part-of: nullify
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/version: "0.0.0"
+    helm.sh/chart: "nullify-0.1.0"
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nullify
+        app.kubernetes.io/instance: "nullify"
+        app.kubernetes.io/component: "temporal-schema"
+        app.kubernetes.io/part-of: nullify
+        app.kubernetes.io/managed-by: "Helm"
+        app.kubernetes.io/version: "0.0.0"
+        helm.sh/chart: "nullify-0.1.0"
+        nullify.io/workload: "true"
+    spec:
+      
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      
+      
+      nodeSelector:
+        kubernetes.io/os: linux
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: schema
+          image: "docker.io/temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until temporal-sql-tool --database "$TEMPORAL_DATABASE" setup-schema -v 0.0; do
+                echo "waiting for database $TEMPORAL_DATABASE on $SQL_HOST"
+                sleep 5
+              done
+              temporal-sql-tool --database "$TEMPORAL_DATABASE" update-schema --schema-name postgresql/v12/temporal
+              until temporal-sql-tool --database "$TEMPORAL_VISIBILITY_DATABASE" setup-schema -v 0.0; do
+                echo "waiting for database $TEMPORAL_VISIBILITY_DATABASE on $SQL_HOST"
+                sleep 5
+              done
+              temporal-sql-tool --database "$TEMPORAL_VISIBILITY_DATABASE" update-schema --schema-name postgresql/v12/visibility
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: SQL_PLUGIN, value: postgres12_pgx}
+            - {name: SQL_HOST, value: "nullify-postgresql"}
+            - {name: SQL_PORT, value: "5432"}
+            - {name: SQL_USER, value: "temporal"}
+            - name: SQL_PASSWORD
+              valueFrom: {secretKeyRef: {name: "nullify-postgresql", key: temporal-password}}
+            - {name: SQL_TLS, value: "false"}
+            - {name: SQL_TLS_DISABLE_HOST_VERIFICATION, value: "true"}
+            - {name: TEMPORAL_DATABASE, value: "temporal"}
+            - {name: TEMPORAL_VISIBILITY_DATABASE, value: "temporal_visibility"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# Source: nullify/templates/vuln-database.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-vulndb-refresh-ae3c7359a3
+  labels:
+    app.kubernetes.io/name: nullify
+    app.kubernetes.io/instance: "nullify"
+    app.kubernetes.io/component: "vulndb-refresh"
+    app.kubernetes.io/part-of: nullify
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/version: "0.0.0"
+    helm.sh/chart: "nullify-0.1.0"
+  annotations:
+    nullify.io/bundle-version: ""
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 604800
+  template:
+    
+    metadata:
+      labels:
+        app.kubernetes.io/name: nullify
+        app.kubernetes.io/instance: "nullify"
+        app.kubernetes.io/component: "vulndb-refresh"
+        app.kubernetes.io/part-of: nullify
+        app.kubernetes.io/managed-by: "Helm"
+        app.kubernetes.io/version: "0.0.0"
+        helm.sh/chart: "nullify-0.1.0"
+        nullify.io/workload: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: nullify-workload
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      
+      
+      nodeSelector:
+        kubernetes.io/os: linux
+      
+      hostAliases:
+        - ip: "10.96.100.100"
+          hostnames:
+            - api.atlassian.com
+            - api.bitbucket.org
+            - api.eu.opsgenie.com
+            - api.first.org
+            - api.github.com
+            - api.linear.app
+            - linear.app
+            - api.nuget.org
+            - api.openai.com
+            - api.opsgenie.com
+            - api.osv.dev
+            - api.slack.com
+            - api.us17.app.wiz.io
+            - app.asana.com
+            - app.slack.com
+            - app.vssps.visualstudio.com
+            - auth.app.wiz.io
+            - auth.atlassian.com
+            - bitbucket.org
+            - bedrock.mock
+            - cisa.gov
+            - dev.azure.com
+            - events.eu.pagerduty.com
+            - events.pagerduty.com
+            - forge.cdn.prod.atlassian-dev.net
+            - github.com
+            - gitlab.com
+            - graph.microsoft.com
+            - harbor.mock
+            - hooks.slack.com
+            - hub.docker.com
+            - index.docker.io
+            - login.microsoftonline.com
+            - nullify.atlassian.net
+            - nvd.nist.gov
+            - okta.mock
+            - raw.githubusercontent.com
+            - registry.npmjs.org
+            - slack.com
+            - smba.trafficmanager.net
+            - vsaex.dev.azure.com
+            - vssps.dev.azure.com
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: ca-bundle
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - cat /etc/ssl/certs/ca-certificates.crt /etc/nullify/ca/* > /etc/nullify/ca-combined/ca-bundle.pem
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: trust, mountPath: /etc/nullify/ca, readOnly: true}
+            - {name: ca-combined, mountPath: /etc/nullify/ca-combined}
+        
+        - name: wait-for-schema
+          image: "nullify/schema-runner:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until psql "$POSTGRES_URL" -XAtqc "SELECT 1 FROM nullify_release.migration_sets WHERE key = 'c1859acf6226feb1'" | grep -qx 1; do
+                echo "waiting for migration set c1859acf6226feb1"
+                sleep 5
+              done
+          env:
+            
+            - name: POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-postgresql"
+                  key: app-password
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            
+            
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        
+        - name: "osv"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "osv", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+        
+        - name: "osv-advisories"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "osv-advisories", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+      containers:
+        
+        - name: "grype"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "grype", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+        
+        - name: "ghsa"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "ghsa", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+        
+        - name: "nvd"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "nvd", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+        
+        - name: "kev"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "kev", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+        
+        - name: "epss"
+          image: "nullify/vuln-database-dbrefresh:k8s-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["-source", "epss", "-timeout", "6h"]
+          envFrom:
+            - configMapRef:
+                name: "nullify-config"
+          env:
+            
+            - name: NULLIFY_INSTALL_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "nullify-generated"
+                  key: install-id
+            - {name: OSV_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: OSV_DB_KEY, value: "latest/osvdb.tar.zst"}
+            - {name: GRYPE_DB_BUCKET, value: "nullify-vulndb-tooldata"}
+            - {name: GRYPE_DB_KEY, value: "latest/grypedb.tar.zst"}
+            - {name: GRYPE_CHECK_FOR_APP_UPDATE, value: "false"}
+            - {name: HOME, value: /tmp}
+            - name: POSTGRES_URL
+              value: "postgres://vulndb_app@nullify-postgresql:5432/vuln_database?sslmode=disable"
+            - name: NULLIFY_RUNTIME_POSTGRES_URL
+              value: "postgres://nullify_app@nullify-postgresql:5432/nullify?sslmode=disable"
+            - {name: NULLIFY_POSTGRES_SERVICE_MAX_CONNS, value: "4"}
+            - {name: NULLIFY_POSTGRES_MAX_CONNS, value: "4"}
+            - {name: TMPDIR, value: /scratch}
+            - {name: NVD_API_KEY_PARAMETER_NAME, value: "/local/vuln-database/nvd-api-key"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 4Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            
+            - name: params
+              mountPath: /etc/nullify/params
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/nullify/secrets
+              readOnly: true
+            - name: keys
+              mountPath: /etc/nullify/keys
+              readOnly: true
+            - name: blob-credentials
+              mountPath: /etc/nullify/blob
+              readOnly: true
+            - name: blob-scratch
+              mountPath: /var/lib/nullify/blob-scratch
+            - name: trust
+              mountPath: /etc/nullify/ca
+              readOnly: true
+            - name: ca-combined
+              mountPath: /etc/nullify/ca-combined
+              readOnly: true
+            - name: postgres-passwords
+              mountPath: /etc/nullify/postgres-passwords
+              readOnly: true
+            - name: service-identity
+              mountPath: /var/run/secrets/nullify/service-identity
+              readOnly: true
+            - name: llm-config
+              mountPath: /etc/nullify/llm
+              readOnly: true
+            - name: flags-config
+              mountPath: /etc/nullify/flags
+              readOnly: true
+            - name: license
+              mountPath: /etc/nullify/license
+              readOnly: true
+            - {name: temporal-tls, mountPath: /etc/nullify/temporal-tls, readOnly: true}
+            - name: github-app
+              mountPath: /etc/nullify/github-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - {name: scratch, mountPath: /scratch}
+      volumes:
+        
+        - name: params
+          projected:
+            sources:
+              - configMap:
+                  name: "nullify-params"
+                  items:
+                    - key: "billing__default_tenant_config_standard"
+                      path: "local/billing/default_tenant_config_standard"
+                    - key: "codefresh__api-host"
+                      path: "local/codefresh/api-host"
+                    - key: "install__identity.json"
+                      path: "local/install/identity.json"
+                    - key: "install__install.json"
+                      path: "local/install/install.json"
+                    - key: "jenkins__url"
+                      path: "local/jenkins/url"
+                    - key: "jenkins__username"
+                      path: "local/jenkins/username"
+                    - key: "linear__client-id"
+                      path: "local/linear/client-id"
+                    - key: "network__ip-allowlist"
+                      path: "local/network/ip-allowlist"
+                    - key: "openai-key"
+                      path: "local/openai-key"
+                    - key: "perplexity-api-key"
+                      path: "local/perplexity-api-key"
+                    - key: "pr-work__staff-trust"
+                      path: "local/pr-work/staff-trust"
+                    - key: "slack__install-webhook-url"
+                      path: "local/slack/install-webhook-url"
+              - secret:
+                  name: "nullify-generated"
+                  items:
+                    - {key: integrations-encryption-key, path: "local/integrations/encryption-key"}
+                    - {key: integrations-encryption-key, path: "local/jira/encryption-key"}
+                    - {key: integrations-encryption-key, path: "local/azure/encryption-key"}
+                    - {key: package-registry-encryption-key, path: "local/package-registry/encryption-key"}
+                    - {key: cloud-connections-encryption-key, path: "local/cloud-connections/encryption-key"}
+                    - {key: threat-destinations-encryption-key, path: "local/threat-destinations/encryption-key"}
+                    - {key: finding-feedback-signing-keys, path: "local/admin/finding-feedback/signing-keys"}
+                    - {key: vulndb-operator-verify, path: "local/vuln-database/operator-verify"}
+                    - {key: vulndb-research-verify, path: "local/vuln-database/research-verify"}
+                    - {key: vulndb-analyzer-write-verify, path: "local/vuln-database/analyzer-write-verify"}
+                    - {key: vulndb-discovery-leads-verify, path: "local/vuln-database/discovery-leads-verify"}
+              - secret:
+                  name: "nullify-secret-params"
+                  items:
+                    - key: "azure__client-secret"
+                      path: "local/azure/client-secret"
+                    - key: "azure__webhook-secret"
+                      path: "local/azure/webhook-secret"
+                    - key: "codefresh__api-token"
+                      path: "local/codefresh/api-token"
+                    - key: "gitlab__token"
+                      path: "local/gitlab/token"
+                    - key: "gitlab__webhook-secret"
+                      path: "local/gitlab/webhook-secret"
+                    - key: "jenkins__api-token"
+                      path: "local/jenkins/api-token"
+                    - key: "jira__oauth-client-secret"
+                      path: "local/jira/oauth-client-secret"
+                    - key: "linear__app-webhook-signing-secret"
+                      path: "local/linear/app-webhook-signing-secret"
+                    - key: "linear__client-secret"
+                      path: "local/linear/client-secret"
+                    - key: "slack__api-key"
+                      path: "local/slack/api-key"
+                    - key: "slack__distributed-client-secret"
+                      path: "local/slack/distributed-client-secret"
+                    - key: "slack__signing-secret"
+                      path: "local/slack/signing-secret"
+              
+              - secret:
+                  name: "nullify-test-github-app"
+                  optional: false
+                  items:
+                    - {key: private-key, path: "local/ghpk"}
+                    - {key: webhook-secret, path: "local/github/webhook-secret"}
+                    - {key: client-secret, path: "local/github/client-secret"}
+              
+        - name: secrets
+          projected:
+            sources:
+              - secret:
+                  name: "nullify-generated"
+                  items:
+                    - {key: oidc-client-secret, path: oidc/client-secret}
+                    - {key: service-auth-token, path: service/token}
+              
+        - name: keys
+          secret:
+            secretName: "nullify-generated"
+            items:
+              - {key: wrapping-key-k1, path: "k1/1"}
+        - name: blob-credentials
+          secret:
+            secretName: "nullify-minio"
+            items:
+              - {key: access-key-id, path: access-key-id}
+              - {key: secret-access-key, path: secret-access-key}
+        - name: blob-scratch
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: trust
+          projected:
+            sources:
+              
+              - configMap:
+                  name: "nullify-mocks-ca"
+        - name: ca-combined
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: postgres-passwords
+          secret:
+            secretName: "nullify-postgresql"
+            defaultMode: 0440
+            items:
+              - {key: "app-password", path: "nullify_app"}
+              - {key: "readonly-password", path: "nullify_readonly"}
+              - {key: "vulndb-app-password", path: "vulndb_app"}
+        - name: service-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: nullify-internal
+                  expirationSeconds: 3600
+        - name: llm-config
+          configMap:
+            name: "nullify-llm"
+            items:
+              - {key: config.json, path: config.json}
+        - name: flags-config
+          configMap:
+            name: "nullify-flags"
+            items:
+              - {key: flags.json, path: flags.json}
+        - name: license
+          secret:
+            secretName: "nullify-license"
+            optional: true
+            items:
+              - {key: license.json, path: license.json}
+              - {key: revocations.json, path: revocations.json}
+        - name: temporal-tls
+          secret:
+            secretName: "nullify-temporal-tls"
+            items:
+              - {key: client.crt, path: tls.crt}
+              - {key: client.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+        - name: github-app
+          projected:
+            sources:
+              - secret:
+                  name: "nullify-test-github-app"
+                  optional: false
+                  items:
+                    - {key: private-key, path: private-key}
+                    - {key: webhook-secret, path: webhook-secret}
+                    - {key: client-secret, path: client-secret}
+              - configMap:
+                  name: "nullify-github-app"
+                  items:
+                    - {key: app-id, path: app-id}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: scratch
+          emptyDir:
+            sizeLimit: 30Gi

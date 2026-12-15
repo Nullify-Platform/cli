@@ -827,6 +827,64 @@ func TestRenderMigrationStatusJob(t *testing.T) {
 	}
 }
 
+// chartMigrationPlan is the helm dry run of the chart with
+// advanced.migrations.command=status. testdata/chart-migrate-status-jobs.yaml
+// holds the Jobs of helm template of the chart with values-test.yaml.
+func chartMigrationPlan(t *testing.T) string {
+	t.Helper()
+	manifest, err := os.ReadFile(filepath.Join("testdata", "chart-migrate-status-jobs.yaml"))
+	require.NoError(t, err)
+	plan, err := json.Marshal(map[string]any{"manifest": string(manifest), "chart": map[string]any{"metadata": map[string]any{"version": "0.1.0"}}})
+	require.NoError(t, err)
+	return string(plan)
+}
+
+func TestRenderMigrationJobOfTheChart(t *testing.T) {
+	tests := []struct {
+		name           string
+		command        string
+		wantName       string
+		wantKey        string
+		wantComponent  string
+		wantContainers []string
+		wantArgs       []any
+	}{
+		{name: "status runs the status Job of the chart", command: migrateStatus, wantName: `^nullify-migrate-status-[0-9a-f]{6}$`,
+			wantComponent: "migrate-status", wantContainers: []string{"tenant", "vuln-database"}, wantArgs: []any{"--set", "tenant", "status"}},
+		{name: "up runs the Job with the migration key", command: migrateUp, wantName: `^nullify-migrate-c1859acf6226feb1$`, wantKey: "c1859acf6226feb1",
+			wantComponent: "migrate", wantContainers: []string{"provision", "tenant", "vuln-database", "record"}, wantArgs: []any{"--set", "tenant", "up"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{{match: "helm*--dry-run=client*", out: chartMigrationPlan(t)}})
+
+			j, err := renderMigrationJob(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: "/chart"}}, tt.command)
+
+			require.NoError(t, err)
+			require.Regexp(t, tt.wantName, j.name)
+			require.Equal(t, tt.wantKey, j.key)
+			var job map[string]any
+			require.NoError(t, json.Unmarshal(j.manifest, &job))
+			labels := job["metadata"].(map[string]any)["labels"].(map[string]any)
+			require.Equal(t, tt.wantComponent, labels["app.kubernetes.io/component"])
+			require.Equal(t, tt.command, labels[migrationRunLabel])
+			pod := jobPodSpec(job)
+			initContainers, _ := pod["initContainers"].([]any)
+			var names []string
+			var args []any
+			for _, container := range append(initContainers, pod["containers"].([]any)...) {
+				c := container.(map[string]any)
+				names = append(names, c["name"].(string))
+				if c["name"] == "tenant" {
+					args = c["args"].([]any)
+				}
+			}
+			require.Equal(t, tt.wantContainers, names)
+			require.Equal(t, tt.wantArgs, args)
+		})
+	}
+}
+
 func TestMigrateRefusesWhileAMigrationRuns(t *testing.T) {
 	calls := fakeToolsWithInput(t, []response{{match: "kubectl*get jobs*", out: `{"items":[{"metadata":{"name":"nullify-migrate"},"status":{"active":1}}]}`}})
 

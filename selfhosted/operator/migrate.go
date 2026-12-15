@@ -52,7 +52,7 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 	if err != nil {
 		return nil, err
 	}
-	object, err := migrationJobObject(plan.Manifest)
+	object, err := migrationJobObject(plan.Manifest, command)
 	if err != nil {
 		return nil, err
 	}
@@ -94,23 +94,39 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 	return &migrationJob{name: jobName, key: key, manifest: manifest}, nil
 }
 
-// migrationJobObject returns the rendered Job that carries the migration key
-// label.
-func migrationJobObject(manifest string) (map[string]any, error) {
+// migrationJobObject returns the rendered Job that runs the schema-runner
+// command. The chart renders a Job of its own for a command other than up
+// (templates/migrations-status.yaml): it has no migration key label, and
+// the Job with the key still runs up. Older charts run the command in the
+// Job with the key. For up, it is always the Job with the key.
+func migrationJobObject(manifest, command string) (map[string]any, error) {
+	var keyed map[string]any
 	decoder := yaml.NewDecoder(strings.NewReader(manifest))
 	for {
 		var object map[string]any
 		if err := decoder.Decode(&object); errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%w: the chart renders no migration Job (advanced.migrations.enabled false)", ErrMigrationUnsupported)
+			break
 		} else if err != nil {
 			return nil, fmt.Errorf("decode rendered manifest: %w", err)
 		}
+		if object["kind"] != "Job" {
+			continue
+		}
 		metadata, _ := object["metadata"].(map[string]any)
 		labels, _ := metadata["labels"].(map[string]any)
-		if object["kind"] == "Job" && labels[migrationKeyLabel] != nil {
+		switch {
+		case labels[migrationKeyLabel] != nil:
+			if keyed == nil {
+				keyed = object
+			}
+		case command != migrateUp && runsCommand(object, command):
 			return object, nil
 		}
 	}
+	if keyed == nil {
+		return nil, fmt.Errorf("%w: the chart renders no migration Job (advanced.migrations.enabled false)", ErrMigrationUnsupported)
+	}
+	return keyed, nil
 }
 
 // jobPodSpec returns the Pod spec of a rendered Job.
