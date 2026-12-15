@@ -635,7 +635,7 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 				"advanced.networkPolicy.kubeAPICIDRs":       []any{"10.96.0.1/32", "10.0.0.10/32"},
 			},
 			wantAbsent: []string{"advanced.tenant", "advanced.scm"},
-			wantOut:    []string{"webhook URL https://nullify.example.com/webhooks/github/webhook", "kubectl -n nullify create configmap ghes-ca --from-file=ca.crt=/etc/example/ghes-ca.pem"},
+			wantOut:    []string{"webhook URL https://nullify.example.com/api/core/github/webhook", "kubectl -n nullify create configmap ghes-ca --from-file=ca.crt=/etc/example/ghes-ca.pem"},
 			wantSecret: []string{"nullify-github-app", "nullify-dex-connectors/GHES_CLIENT_SECRET", "ghes-ca"},
 		},
 		{profile: "bitbucket-datacenter",

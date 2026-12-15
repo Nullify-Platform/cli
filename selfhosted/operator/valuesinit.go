@@ -1403,7 +1403,7 @@ func (a *answers) nextSteps() string {
 	case scmBitbucketDataCenter:
 		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
 	}
-	webhook := "webhook URL " + a.webhookOrigin(app) + "/webhooks/github/webhook"
+	webhook := "webhook URL " + a.webhookOrigin(app) + githubWebhookPath
 	if a.webhooks == "relay" {
 		webhook = "no webhook URL (webhooks relay reads the deliveries from the GitHub API)"
 	}
@@ -1463,6 +1463,10 @@ func (a *answers) gitlabSteps(app string) []string {
 
 // webhookOrigin is the origin that source control sends webhooks to: the
 // public webhook ingress, else the app.
+// githubWebhookPath is the route of GitHub App webhooks. The webhook ingress
+// (exposure.webhooks) serves only the /api/core routes of the senders.
+const githubWebhookPath = "/api/core/github/webhook"
+
 func (a *answers) webhookOrigin(app string) string {
 	if a.exposureValues() != nil {
 		return "https://" + a.webhookHost

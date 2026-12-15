@@ -110,6 +110,15 @@ func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Dura
 	}
 }
 
+// githubWebhookURL is the GitHub App webhook URL: on the webhook host when the
+// values have a public webhook ingress, else on the app origin.
+func (v *chartValues) githubWebhookURL(app string) string {
+	if public, ok := v.Exposure.Webhooks.Public.(bool); v.Exposure.Webhooks.Host != "" && (!ok || public) {
+		return "https://" + v.Exposure.Webhooks.Host + githubWebhookPath
+	}
+	return app + githubWebhookPath
+}
+
 func printNextSteps(k *kube, values *chartValues) {
 	app := values.appURL()
 	api := firstNonEmpty(values.facts.PublicURL["api"], app+"/api")
@@ -118,7 +127,7 @@ func printNextSteps(k *kube, values *chartValues) {
 		"First run:",
 		"  1. Identity provider: register the redirect URIs " + api + "/auth/oidc/callback and " + api + "/auth/cli/callback.",
 	}
-	webhook := "  2. GitHub App: set the webhook URL to " + app + "/webhooks/github/webhook with the webhook-secret of " + values.GitHub.ExistingSecret + ","
+	webhook := "  2. GitHub App: set the webhook URL to " + values.githubWebhookURL(app) + " with the webhook-secret of " + values.GitHub.ExistingSecret + ","
 	if values.Webhooks == "relay" {
 		webhook = "  2. GitHub App: webhooks relay reads its deliveries from the GitHub API, so GitHub needs no route to the install;"
 	}
