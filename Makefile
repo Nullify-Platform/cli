@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-spec generate-api command-surface compat unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-spec git-firewall-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -48,6 +48,14 @@ SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
 PKGFIREWALL_SPEC_PATH_IN_REPO ?= pkgfirewall/api/openapi-public.yml
 PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
 
+# The Git firewall routes postdate SPEC_REF. Refresh only these routes from
+# the public Admin API until the published bundle contains them.
+# make git-firewall-spec ADMIN_SPEC=../nullify/admin/api/openapi-public.yml
+GITFIREWALL_SPEC_LOCAL ?= spec/gitfirewall-openapi-public.yaml
+
+git-firewall-spec:
+	GOWORK=off go run ./scripts/gitfirewallspec "$(ADMIN_SPEC)" "$(GITFIREWALL_SPEC_LOCAL)"
+
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.
 fetch-spec:
@@ -60,7 +68,8 @@ fetch-spec:
 	@echo "fetched $(PKGFIREWALL_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
 
 generate-api:
-	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
+	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
+		--extra-spec $(GITFIREWALL_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
 # MCP tools against spec/mcp-tools.tsv, and rewrites both snapshots. It fails on a

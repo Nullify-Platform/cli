@@ -97,6 +97,9 @@ func configuredCABundle() string {
 }
 
 func Execute() error {
+	if args, ok := packageShimArgs(os.Args); ok {
+		rootCmd.SetArgs(args)
+	}
 	return execute(context.Background())
 }
 

@@ -1342,6 +1342,291 @@ func (c *Client) ListAdminGetPullRequest(ctx context.Context, in ListAdminGetPul
 	return &out, nil
 }
 
+// ListAdminGitFirewallPolicyInput is the input for ListAdminGitFirewallPolicy — Get Git firewall policy.
+type ListAdminGitFirewallPolicyInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminGitFirewallPolicy - Get Git firewall policy
+// GET /admin/git-firewall/policy
+func (c *Client) ListAdminGitFirewallPolicy(ctx context.Context, in ListAdminGitFirewallPolicyInput) (*models.EndpointsGitFirewallPolicyOutput, error) {
+	path := "/admin/git-firewall/policy"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGitFirewallPolicyOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminGitFirewallPolicyInput is the input for UpdateAdminGitFirewallPolicy — Replace Git firewall policy.
+type UpdateAdminGitFirewallPolicyInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExpectedRevision int `json:"expectedRevision"`
+	Policy models.EndpointsGitFirewallPolicy `json:"policy"`
+	models.RequestScope
+}
+
+// UpdateAdminGitFirewallPolicy - Replace Git firewall policy
+// PUT /admin/git-firewall/policy
+func (c *Client) UpdateAdminGitFirewallPolicy(ctx context.Context, in UpdateAdminGitFirewallPolicyInput) (*models.EndpointsGitFirewallPolicyOutput, error) {
+	path := "/admin/git-firewall/policy"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ExpectedRevision int `json:"expectedRevision"`
+		Policy models.EndpointsGitFirewallPolicy `json:"policy"`
+	}{
+		ExpectedRevision: in.ExpectedRevision,
+		Policy: in.Policy,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGitFirewallPolicyOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminGitFirewallRequestsInput is the input for ListAdminGitFirewallRequests — List Git firewall requests.
+type ListAdminGitFirewallRequestsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	RequestID *string `url:"requestId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminGitFirewallRequests - List Git firewall requests
+// GET /admin/git-firewall/requests
+func (c *Client) ListAdminGitFirewallRequests(ctx context.Context, in ListAdminGitFirewallRequestsInput) (*models.EndpointsListGitFirewallRequestsOutput, error) {
+	path := "/admin/git-firewall/requests"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.RequestID != nil {
+		query.Set("requestId", string(*in.RequestID))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListGitFirewallRequestsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminGitFirewallRequestsInput is the input for CreateAdminGitFirewallRequests — Request a Git firewall exception.
+type CreateAdminGitFirewallRequestsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Reason string `json:"reason"`
+	Refs []models.EndpointsGitFirewallRef `json:"refs"`
+	Repository string `json:"repository"`
+	Revision int64 `json:"revision"`
+	Rules []string `json:"rules"`
+	models.RequestScope
+}
+
+// CreateAdminGitFirewallRequests - Request a Git firewall exception
+// POST /admin/git-firewall/requests
+func (c *Client) CreateAdminGitFirewallRequests(ctx context.Context, in CreateAdminGitFirewallRequestsInput) (*models.EndpointsGitFirewallRequest, error) {
+	path := "/admin/git-firewall/requests"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Reason string `json:"reason"`
+		Refs []models.EndpointsGitFirewallRef `json:"refs"`
+		Repository string `json:"repository"`
+		Revision int64 `json:"revision"`
+		Rules []string `json:"rules"`
+	}{
+		Reason: in.Reason,
+		Refs: in.Refs,
+		Repository: in.Repository,
+		Revision: in.Revision,
+		Rules: in.Rules,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGitFirewallRequest
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminGitFirewallRequestsConsumeInput is the input for CreateAdminGitFirewallRequestsConsume — Consume a Git firewall approval.
+type CreateAdminGitFirewallRequestsConsumeInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Refs []models.EndpointsGitFirewallRef `json:"refs"`
+	Repository string `json:"repository"`
+	RequestID string `json:"requestId"`
+	Revision int64 `json:"revision"`
+	Rules []string `json:"rules"`
+	models.RequestScope
+}
+
+// CreateAdminGitFirewallRequestsConsume - Consume a Git firewall approval
+// POST /admin/git-firewall/requests/consume
+func (c *Client) CreateAdminGitFirewallRequestsConsume(ctx context.Context, in CreateAdminGitFirewallRequestsConsumeInput) (*models.EndpointsGitFirewallRequest, error) {
+	path := "/admin/git-firewall/requests/consume"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Refs []models.EndpointsGitFirewallRef `json:"refs"`
+		Repository string `json:"repository"`
+		RequestID string `json:"requestId"`
+		Revision int64 `json:"revision"`
+		Rules []string `json:"rules"`
+	}{
+		Refs: in.Refs,
+		Repository: in.Repository,
+		RequestID: in.RequestID,
+		Revision: in.Revision,
+		Rules: in.Rules,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGitFirewallRequest
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminGitFirewallRequestsRequestIdDecisionInput is the input for CreateAdminGitFirewallRequestsRequestIdDecision — Decide a Git firewall request.
+type CreateAdminGitFirewallRequestsRequestIdDecisionInput struct {
+	RequestID string `path:"requestId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Decision string `json:"decision"`
+	models.RequestScope
+}
+
+// CreateAdminGitFirewallRequestsRequestIdDecision - Decide a Git firewall request
+// POST /admin/git-firewall/requests/{requestId}/decision
+func (c *Client) CreateAdminGitFirewallRequestsRequestIdDecision(ctx context.Context, in CreateAdminGitFirewallRequestsRequestIdDecisionInput) (*models.EndpointsGitFirewallRequest, error) {
+	path := "/admin/git-firewall/requests/{requestId}/decision"
+	path = strings.Replace(path, "{requestId}", url.PathEscape(in.RequestID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Decision string `json:"decision"`
+	}{
+		Decision: in.Decision,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGitFirewallRequest
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // DeleteAdminIdentityEntraInput is the input for DeleteAdminIdentityEntra — Disconnect Microsoft Entra directory binding.
 type DeleteAdminIdentityEntraInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`

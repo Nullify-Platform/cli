@@ -31,6 +31,7 @@ nullify api admin create-confirm-by-id	<handle>	POST /admin/integrations/azure/c
 nullify api admin create-connect		POST /admin/identity/google-workspace/connect	github-installation-id	active
 nullify api admin create-connect-by-id	<providerId> <capability>	POST /admin/integrations/{providerId}/{capability}/connect	data,data-file,github-installation-id	active
 nullify api admin create-connections-by-id	<providerId> <capability>	POST /admin/integrations/{providerId}/{capability}/connections	data,data-file,github-installation-id	active
+nullify api admin create-consume		POST /admin/git-firewall/requests/consume	data,data-file,github-installation-id	active
 nullify api admin create-context-census		POST /admin/triage/context-census	data,data-file,github-installation-id	active
 nullify api admin create-credentials		POST /admin/integrations/azure/credentials	data,data-file,github-installation-id	active
 nullify api admin create-deactivate		POST /admin/users/deactivate	data,data-file,github-installation-id	active
@@ -43,6 +44,7 @@ nullify api admin create-evidence		POST /admin/integrations/observability/eviden
 nullify api admin create-findings		POST /admin/findings	data,data-file,github-installation-id	active
 nullify api admin create-frameworks		POST /admin/metrics/findings/frameworks	github-installation-id	active
 nullify api admin create-getFileOwners		POST /admin/getFileOwners	data,data-file,github-installation-id	active
+nullify api admin create-git-firewall-requests-decision-by-id	<requestId>	POST /admin/git-firewall/requests/{requestId}/decision	data,data-file,github-installation-id	active
 nullify api admin create-groups		POST /admin/findings/groups	data,data-file,github-installation-id	active
 nullify api admin create-handoff		POST /admin/identity/entra/handoff	data,data-file,github-installation-id	active
 nullify api admin create-identity-entra-connect		POST /admin/identity/entra/connect	github-installation-id	active
@@ -91,6 +93,7 @@ nullify api admin create-reactivate		POST /admin/users/reactivate	data,data-file
 nullify api admin create-recheck-by-id	<handle>	POST /admin/integrations/azure/connect/{handle}/recheck	github-installation-id	active
 nullify api admin create-refresh-ci		POST /admin/pullrequests/refresh-ci	data,data-file,github-installation-id	active
 nullify api admin create-repository-property-team-keys		POST /admin/repository-property-team-keys	data,data-file,github-installation-id	active
+nullify api admin create-requests		POST /admin/git-firewall/requests	data,data-file,github-installation-id	active
 nullify api admin create-retry-by-id	<handle>	POST /admin/integrations/azure/connect/{handle}/retry	data,data-file,github-installation-id	active
 nullify api admin create-rotate		POST /admin/service_accounts/tokens/rotate	data,data-file,github-installation-id	active
 nullify api admin create-saved-filters		POST /admin/ticketing/saved-filters	data,data-file,github-installation-id	active
@@ -193,6 +196,8 @@ nullify api admin list-fix-effort		GET /admin/fix-effort	github-installation-id	
 nullify api admin list-forge		GET /admin/integrations/jira/forge	github-installation-id	active
 nullify api admin list-getFileContents		GET /admin/getFileContents	end-line,file-path,github-installation-id,project-id,reference,repository-id,scan-family,start-line	active
 nullify api admin list-getPullRequest		GET /admin/getPullRequest	github-installation-id,pr-id,repository-id	active
+nullify api admin list-git-firewall-policy		GET /admin/git-firewall/policy	github-installation-id	active
+nullify api admin list-git-firewall-requests		GET /admin/git-firewall/requests	github-installation-id,request-id	active
 nullify api admin list-google-workspace		GET /admin/identity/google-workspace	github-installation-id	active
 nullify api admin list-handoff		GET /admin/identity/entra/handoff	github-installation-id	active
 nullify api admin list-identity-slack-links-me		GET /admin/identity/slack/links/me	github-installation-id	active
@@ -281,6 +286,7 @@ nullify api admin update-dependency-exclusions		PUT /admin/pr-gate-settings/depe
 nullify api admin update-destinations		PUT /admin/integrations/threat-intel/destinations	data,data-file,github-installation-id	active
 nullify api admin update-external-writes		PUT /admin/external-writes	data,data-file,github-installation-id	active
 nullify api admin update-fix-effort		PUT /admin/fix-effort	data,data-file,github-installation-id	active
+nullify api admin update-git-firewall-policy		PUT /admin/git-firewall/policy	data,data-file,github-installation-id	active
 nullify api admin update-inference-region		PUT /admin/settings/inference-region	data,data-file,github-installation-id	active
 nullify api admin update-ip-allowlist		PUT /admin/network/ip-allowlist	data,data-file,github-installation-id	active
 nullify api admin update-mapping	<userId>	PUT /admin/user/mapping/{userId}	data,data-file,github-installation-id	active
@@ -1091,6 +1097,7 @@ nullify findings unallowlist	<finding-id>		reason,type	active
 nullify findings unarchive	<finding-id>		type	active
 nullify findings unmark-false-positive	<finding-id>		type	active
 nullify fix	<finding-id>		create-pr,no-wait,timeout,type,wait-for-pr	active
+nullify git	<command> [arguments...]		approval,directory,request-approval	active
 nullify hooks				active
 nullify hooks approve				active
 nullify hooks install			pre-commit,pre-push,yes	active
@@ -1115,7 +1122,8 @@ nullify org use	<name|id>			active
 nullify packages				active
 nullify packages aliases	[manager...]		powershell	active
 nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
-nullify packages run	-- <manager> [arguments...]			active
+nullify packages run	-- <manager> [arguments...]		managed	active
+nullify packages shims	<new-directory>			active
 nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
 nullify pentest create-allowlist-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify pentest create-answer-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/answer	data,data-file,github-installation-id	active

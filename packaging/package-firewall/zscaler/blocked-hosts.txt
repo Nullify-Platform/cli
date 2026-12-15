@@ -1,0 +1,11 @@
+conda.anaconda.org
+download.pytorch.org
+files.pythonhosted.org
+pypi.org
+pypi.python.org
+registry.npmjs.com
+registry.npmjs.org
+registry.yarnpkg.com
+repo.anaconda.com
+test.pypi.org
+www.nullify.ai

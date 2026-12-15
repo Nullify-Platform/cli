@@ -44,26 +44,15 @@ else
   exit 1
 fi`
 
-const prePushScript = `if ! command -v nullify >/dev/null 2>&1; then
-  echo "nullify: the Nullify CLI is not on PATH, so this push was not reviewed. Install it, or run 'nullify hooks uninstall'." >&2
-  exit 1
-fi
-nullify_zero=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
-while read -r local_ref local_sha remote_ref remote_sha; do
-  [ "$local_sha" = "$nullify_zero" ] && continue
-  if [ "$remote_sha" = "$nullify_zero" ]; then
-    nullify review --head "$local_sha" -o text </dev/null
-  else
-    nullify review --base "$remote_sha" --head "$local_sha" -o text </dev/null
-  fi
-  nullify_status=$?
-  case $nullify_status in
-    0) ;;
-    1) echo "nullify: the security review found changes that block this push. Fix them, or push with --no-verify to skip the review." >&2
-       exit 1 ;;
-    *) echo "nullify: the security review of $local_ref could not run (exit $nullify_status), so it was not reviewed." >&2 ;;
-  esac
-done`
+const prePushScript = `nullify_refs=$(mktemp "${TMPDIR:-/tmp}/nullify-refs.XXXXXXXX") || exit 1
+trap 'rm -f -- "$nullify_refs"' EXIT
+trap 'exit 1' HUP INT TERM
+cat >"$nullify_refs" || exit 1
+{ printf '%s\000' "$2" && cat "$nullify_refs" && printf '\000'; } | nullify git check-push --hook || exit 1
+exec <"$nullify_refs" || exit 1
+rm -f -- "$nullify_refs" || exit 1
+trap - EXIT HUP INT TERM
+unset nullify_refs`
 
 var (
 	preCommitHook = gitHook{name: "pre-commit", script: preCommitScript}
@@ -75,6 +64,13 @@ func (h gitHook) end() string   { return "# <<< nullify " + h.name + " <<<" }
 
 // block is the marked block that Nullify owns in the hook file.
 func (h gitHook) block() string {
+	if h.name == "pre-push" && managedPush() {
+		if self, err := os.Executable(); err == nil {
+			h.script = strings.Replace(h.script, "nullify git check-push --hook", shellPath(filepath.ToSlash(self))+" git check-push --hook", 1)
+		} else {
+			h.script = "echo 'Cannot locate the managed Nullify CLI.' >&2; exit 1"
+		}
+	}
 	return h.begin() + "\n# Added by 'nullify hooks install'. Remove it with 'nullify hooks uninstall'.\n" + h.script + "\n" + h.end() + "\n"
 }
 
@@ -105,7 +101,7 @@ var hooksInstallCmd = &cobra.Command{
 	Short: "Add Nullify checks to the git hooks of this repository",
 	Long: `Adds Nullify checks to the git hooks of this repository, in the hooks folder that git uses (core.hooksPath
 is respected). The pre-commit hook scans the staged changes for secrets ('nullify secrets scan-staged'). The pre-push
-hook runs 'nullify review' on the commits you push. With no flag, it adds the pre-commit hook.
+hook checks the Git firewall on managed devices and runs 'nullify review' on personal installations. With no flag, it adds the pre-commit hook.
 
 Nullify writes a marked block. An existing shell hook keeps its content and runs after the block. Nullify does not
 change a hook that is not a shell script. Running it again updates the block.`,
@@ -307,7 +303,7 @@ func planInstall(dir string, h gitHook) (hookPlan, error) {
 	first, rest, _ := strings.Cut(text, "\n")
 	if !shellShebang.MatchString(first) {
 		return hookPlan{}, fmt.Errorf("%w: %s is not a shell script. Add 'nullify secrets scan-staged' (pre-commit) or "+
-			"'nullify review' (pre-push) to it yourself", errForeignHook, path)
+			"'nullify git check-push \"$2\"' (pre-push) to it yourself", errForeignHook, path)
 	}
 	return hookPlan{hook: h, path: path, action: "add to the existing hook",
 		content: first + "\n" + h.block() + rest}, nil

@@ -388,3 +388,10 @@ func rangeFor(e Ecosystem, spec string) (versionRange, bool) {
 	}
 	return parsePEP440(spec)
 }
+
+// MatchesNPMVersion checks a locked version against a manifest range without registry access.
+func MatchesNPMVersion(spec, pinned string) bool {
+	r, ok := parseNPMRange(spec)
+	v, parsed := parseVersion(pinned)
+	return ok && parsed && r.matches(v)
+}

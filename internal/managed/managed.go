@@ -24,6 +24,8 @@ import (
 	"github.com/nullify-platform/cli/internal/sessions"
 )
 
+var managerName = regexp.MustCompile("^[a-z][a-z0-9-]{0,31}$")
+
 // maxFileBytes is the largest managed settings file that Load reads.
 const maxFileBytes = 1 << 20
 
@@ -103,11 +105,12 @@ type Command struct {
 
 // Guardrails are the guardrails that the user cannot turn off.
 type Guardrails struct {
-	PackageGateway           string   `json:"packageGateway,omitempty"`
-	PackagePolicy            bool     `json:"packagePolicy,omitempty"`
-	PackagePolicyUnavailable string   `json:"packagePolicyUnavailable,omitempty"`
-	SecretsWithholding       bool     `json:"secretsWithholding,omitempty"`
-	GitHooks                 []string `json:"gitHooks,omitempty"`
+	PackageGateway           string            `json:"packageGateway,omitempty"`
+	PackageManagerPaths      map[string]string `json:"packageManagerPaths,omitempty"`
+	PackagePolicy            bool              `json:"packagePolicy,omitempty"`
+	PackagePolicyUnavailable string            `json:"packagePolicyUnavailable,omitempty"`
+	SecretsWithholding       bool              `json:"secretsWithholding,omitempty"`
+	GitHooks                 []string          `json:"gitHooks,omitempty"`
 }
 
 // Present reports whether any managed settings file was read.
@@ -437,6 +440,12 @@ func (s *Settings) validate() error {
 			return errors.New("packageGateway requires packagePolicy, packagePolicyUnavailable deny and disableBypassPermissionsMode disable")
 		}
 	}
+	for name, path := range s.RequiredGuardrails.PackageManagerPaths {
+		if s.RequiredGuardrails.PackageGateway == "" || !managerName.MatchString(name) || !filepath.IsAbs(path) ||
+			filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") {
+			return errors.New("packageManagerPaths requires a packageGateway and absolute paths for each manager")
+		}
+	}
 	if u := s.RequiredGuardrails.PackagePolicyUnavailable; u != "" && u != UnavailableWarn && u != UnavailableAsk && u != UnavailableDeny {
 		return fmt.Errorf(`requiredGuardrails.packagePolicyUnavailable %q: use "warn", "ask" or "deny"`, u)
 	}
@@ -469,7 +478,7 @@ var knownKeys = map[string]map[string]bool{
 	"host": nil, "org": nil, "minimumVersion": nil, "hooks": nil, "requiredIntegrations": nil,
 	"allowManagedPermissionRulesOnly": nil, "allowManagedHooksOnly": nil,
 	"permissions":        {"allow": true, "ask": true, "deny": true, "defaultMode": true, "disableBypassPermissionsMode": true},
-	"requiredGuardrails": {"packageGateway": true, "packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},
+	"requiredGuardrails": {"packageGateway": true, "packageManagerPaths": true, "packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},
 }
 
 // merge joins the sources: a later source wins for a single value, lists are joined without duplicates, and objects

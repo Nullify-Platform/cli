@@ -88,6 +88,7 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
+	github.com/pjbgf/sha1cd v0.8.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
@@ -140,6 +141,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/exp/golden v0.1.0
 	github.com/coder/websocket v1.8.15
+	github.com/go-git/go-git/v5 v5.19.4
 	github.com/gofrs/flock v0.13.0
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/sigstore/sigstore-go v1.3.0

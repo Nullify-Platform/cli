@@ -24,11 +24,11 @@ import (
 // Constructed routes and methods passed separately from the literal need
 // request-level tests.
 
-// specFiles are the vendored specs that the generator reads: the API bundle and
-// the package firewall spec that make generate-api merges into it.
+// specFiles are the vendored specs that make generate-api merges.
 var specFiles = []string{
 	"../../spec/nullify-openapi-bundle.yaml",
 	"../../spec/pkgfirewall-openapi-public.yaml",
+	"../../spec/gitfirewall-openapi-public.yaml",
 }
 
 // privateRoutes are routes that hand-written code calls and that the API
@@ -274,6 +274,20 @@ func TestHandWrittenCallsUseRoutesInTheSpec(t *testing.T) {
 	}
 	sort.Strings(missing)
 	require.Empty(t, missing, "hand-written calls name routes that the spec does not list; use the generated client or a route from the spec")
+}
+
+func TestGitFirewallRoutesInTheSpec(t *testing.T) {
+	spec := loadSpecRoutes(t)
+	for path, methods := range map[string][]string{
+		"/admin/git-firewall/policy":               {"GET", "PUT"},
+		"/admin/git-firewall/requests":             {"GET", "POST"},
+		"/admin/git-firewall/requests/{}/decision": {"POST"},
+		"/admin/git-firewall/requests/consume":     {"POST"},
+	} {
+		for _, method := range methods {
+			require.True(t, spec.has(method, path), "missing %s %s", method, path)
+		}
+	}
 }
 
 func TestPrivateRoutesAreStillCalledAndStillPrivate(t *testing.T) {

@@ -99,7 +99,8 @@ func init() {
 	fs.BoolVar(&packagesFlags.json, "json", false, "Write the result as JSON (the same as -o json)")
 	packagesCheckCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%w", err) })
 	packagesAliasesCmd.Flags().Bool("powershell", false, "Print PowerShell functions")
-	packagesCmd.AddCommand(packagesCheckCmd, packagesRunCmd, packagesAliasesCmd)
+	packagesRunCmd.Flags().Bool("managed", false, "Require machine settings, a pinned executable and a live gateway")
+	packagesCmd.AddCommand(packagesCheckCmd, packagesRunCmd, packagesAliasesCmd, packagesShimsCmd)
 	rootCmd.AddCommand(packagesCmd)
 }
 
