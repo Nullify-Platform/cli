@@ -900,6 +900,7 @@ func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command
 func secretsCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "secrets", Short: "Make the Secrets that the release reads"}
 	var apply bool
+	var installKeyFile string
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Make the install keys and the bundled service credentials once; never change a key that exists",
@@ -910,9 +911,13 @@ func secretsCommand(s *settings) *cobra.Command {
 			"name is yours: secrets init only checks its keys. It then writes <release>-postgres-readonly (key url),\n" +
 			"the NULLIFY_POSTGRES_READONLY_URL of the read-only role for nullify context on an operator machine.\n" +
 			"nullify selfhosted install and upgrade run it first. Without --apply it prints the Secrets it would make or\n" +
-			"change and writes nothing.",
+			"change and writes nothing.\n\n" +
+			"For an air-gapped licence whose install key Nullify made, give the key file with --install-key-file and\n" +
+			"the licence with --license: secrets init checks that the licence names that key, and writes the install id\n" +
+			"of the licence and the key into <release>-generated before it makes the other keys.",
 		Example: "  nullify selfhosted secrets init -f values.yaml\n" +
-			"  nullify selfhosted secrets init -f values.yaml --apply",
+			"  nullify selfhosted secrets init -f values.yaml --apply\n" +
+			"  nullify selfhosted secrets init -f values.yaml --license nullify-license.json --install-key-file install-key.pem --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -927,16 +932,38 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
 				return err
 			}
+			var identity installIdentity
+			generated := firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated"))
+			if installKeyFile != "" {
+				_, claims, err := s.licenseClaims()
+				if err != nil {
+					return err
+				}
+				if identity, err = readInstallKeyFile(installKeyFile, claims); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(k.stderr, "licence %s names install %s and the install key with fingerprint %s\n",
+					claims.ID, identity.ID, keyFingerprint(identity.Key.Public().(ed25519.PublicKey)))
+			}
 			if !apply {
+				if identity.ID != "" {
+					_, _ = fmt.Fprintf(k.stdout, "dry run: would write install id %s and its install key to Secret %s, unless it holds them\n", identity.ID, generated)
+				}
 				return previewSecretsInit(cmd, k, values)
 			}
 			if err := ensureNamespace(ctx, k); err != nil {
 				return err
 			}
+			if identity.ID != "" {
+				if err := seedInstallIdentity(ctx, k, generated, identity); err != nil {
+					return err
+				}
+			}
 			return initSecrets(ctx, k, values)
 		},
 	}
 	initCmd.Flags().BoolVar(&apply, "apply", false, "make the Secrets (default: preview only)")
+	initCmd.Flags().StringVar(&installKeyFile, "install-key-file", "", "PKCS #8 PEM install key that Nullify made for an air-gapped licence; needs --license")
 	cmd.AddCommand(initCmd)
 	return cmd
 }

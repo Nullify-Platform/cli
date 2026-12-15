@@ -101,10 +101,15 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 		return
 	}
 	installID := strings.TrimSpace(string(data["install-id"]))
+	keyFix := fmt.Sprintf("if Nullify made the install key of this licence, give it: nullify selfhosted secrets init --kube-context %s --license <licence file> --install-key-file <key file> --apply, and run setup again", c.k.context)
 	if !found || installID == "" {
+		fix := fmt.Sprintf("run %s, send Nullify the token, and run setup again with the licence file that Nullify sends for it", request)
+		if claims.InstallPublicKey != "" {
+			fix = keyFix + "; else " + fix
+		}
 		r.add(checkResult{check: check, status: statusFail,
 			detail: fmt.Sprintf("the licence is for install %s, and this cluster has no install id yet (Secret %s): a licence works only on the install that it names", claims.InstallID, secret),
-			fix:    fmt.Sprintf("make the install id and key: nullify selfhosted secrets init --kube-context %s --apply; then send Nullify the token of %s and run setup again with the licence file that Nullify sends for it", c.k.context, request)})
+			fix:    fix})
 		return
 	}
 	if installID != claims.InstallID {
@@ -122,7 +127,7 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 		if public := encodePublicKey(key.Public().(ed25519.PublicKey)); public != claims.InstallPublicKey {
 			r.add(checkResult{check: check, status: statusFail,
 				detail: fmt.Sprintf("the licence names install key %s, and the install key of this cluster is %s", claims.InstallPublicKey, public),
-				fix:    fmt.Sprintf("send Nullify the token of %s and run setup again with the licence file that Nullify sends for it", request)})
+				fix:    fmt.Sprintf("send Nullify the token of %s and run setup again with the licence file that Nullify sends for it; an install never changes its install key", request)})
 			return
 		}
 	}

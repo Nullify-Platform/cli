@@ -574,7 +574,7 @@ func TestLicenseRequestCommand(t *testing.T) {
 		"install-id":        base64.StdEncoding.EncodeToString([]byte("install-a\n")),
 		usageSigningKeyName: base64.StdEncoding.EncodeToString(pemKey),
 	}})
-	fakeTools(t, []response{{match: "kubectl * get secret nullify-generated -o json", out: string(secret)}})
+	fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json", out: string(secret)}})
 
 	out, _, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
 	require.NoError(t, err)
@@ -583,6 +583,20 @@ func TestLicenseRequestCommand(t *testing.T) {
 	require.Equal(t, "install-a", request.InstallID)
 	require.Equal(t, encodePublicKey(private.Public().(ed25519.PublicKey)), request.InstallPublicKey)
 	require.True(t, strings.HasPrefix(request.Token, licenseRequestPrefix))
+}
+
+func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T) {
+	testHome(t)
+	calls := fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json"}})
+
+	out, stderr, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
+
+	require.NoError(t, err)
+	var request LicenseRequestToken
+	dataOf(t, decodeEnvelope(t, out), &request)
+	require.NotEmpty(t, request.InstallID)
+	require.Contains(t, stderr, "made install "+request.InstallID)
+	require.Contains(t, loggedCalls(t, calls), "kubectl --context c --namespace nullify create -f -")
 }
 
 func TestConfigValidate(t *testing.T) {
