@@ -713,6 +713,8 @@ The CLI includes a built-in [Model Context Protocol](https://modelcontextprotoco
 
 The default tool set is read-only. `nullify mcp serve --tools findings-write` adds every tool that changes a finding: allowlist, fix, ticket, feedback, archive and false positive. `--tools default-write` is the default set plus those tools, starting a cloud scan and recording a threat investigation. `--tools all` has every tool. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
 
+`nullify mcp serve --tools selfhosted` operates a self-hosted install through your kubeconfig and needs no Nullify login. Its read-only tools (`selfhosted_status`, `selfhosted_health`, `selfhosted_logs` and others) run the matching `nullify selfhosted` command with JSON output and mask credentials. `--tools selfhosted-write` adds two tools that change the install in two steps: `selfhosted_plan` runs the dry run of an upgrade, migration, backup, restore, rollback, licence install, maintenance switch or pull secret refresh and returns a `plan_id` and a preview; `selfhosted_apply` runs that plan with `confirm: true`. A plan expires after 10 minutes, runs once, and is refused when the install changed after it. Uninstall, purge, key rotation and forced actions are not available as tools.
+
 ### Setup
 
 `nullify init` configures each client it finds. To do it yourself:

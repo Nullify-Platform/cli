@@ -164,7 +164,7 @@ func TestPrintTurnsAlwaysDeclareLocalTools(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("NULLIFY_TOKEN", tt.token)
-			local := prepareLocalTools(context.Background(), tt.general, cwd, permissions.ModeDefault, false)
+			local := prepareLocalTools(context.Background(), tt.general, "", cwd, permissions.ModeDefault, false)
 			message := printMessage(tt.general, local, chat.Repo{}, cwd, "read secret.txt", "")
 			var declared []string
 			for _, d := range message.LocalTools {

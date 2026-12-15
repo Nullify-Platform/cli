@@ -51,7 +51,7 @@ func (p preparedCall) prompt(d permissions.Decision) Prompt {
 // call before the tool touches the file system. prepare reads what the preview needs.
 type tool interface {
 	request(x *executorImpl, raw json.RawMessage) (permissions.Request, error)
-	prepare(x *executorImpl, d permissions.Decision) (preparedCall, error)
+	prepare(ctx context.Context, x *executorImpl, d permissions.Decision) (preparedCall, error)
 }
 
 type executorImpl struct {
@@ -100,6 +100,10 @@ func (x *executorImpl) newTool(name string) (tool, bool) {
 		if hasShell(x.env.OS) {
 			return &shellTool{}, true
 		}
+	case toolSelfhosted:
+		if x.env.Selfhosted != nil {
+			return &selfhostedTool{}, true
+		}
 	}
 	return nil, false
 }
@@ -147,10 +151,10 @@ func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, p
 	if d.Behavior == permissions.Deny {
 		return deniedResult(denialText(d), "Denied: "+d.Reason)
 	}
-	p, err := t.prepare(x, d)
+	p, err := t.prepare(ctx, x, d)
 	if err != nil {
 		err = fmt.Errorf("local_%s: %w", call.Name, err)
-		if d.Behavior != permissions.Ask {
+		if d.Behavior != permissions.Ask || req.Tool == permissions.ToolSelfhosted {
 			return errorResult(err)
 		}
 		p = x.unprepared(call.Name, req, err)

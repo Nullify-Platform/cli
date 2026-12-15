@@ -8,6 +8,8 @@
 
 ### Added
 
+- MCP tool sets `selfhosted` and `selfhosted-write` operate a self-hosted install through the kubeconfig, with no Nullify login. Read-only tools run `nullify selfhosted` commands with JSON output and masked credentials. Changes run in two steps: `selfhosted_plan` returns the dry run and a `plan_id`, and `selfhosted_apply` runs that plan only while the install is unchanged.
+- A chat with a self-hosted install has a `selfhosted` local tool. Reads run without approval; every change shows its dry run and needs your approval, and plan mode refuses changes.
 - The `chatui` package runs the terminal chat on another backend: a program implements `ChatSession` and `ChatAPI` and calls `chatui.Run`. A session that implements `AgentSession` is an agent that runs its own tools: its approvals open when they come, not when the reply ends. `Options.ChatForModel` opens another chat when a model chosen with `/model` needs one, and `Options.Welcome` and `Options.Placeholders` set the welcome text and the example prompts.
 - `cmd.Embed` and `cmd.ExecuteContext` run the commands of this CLI inside another binary that adds commands of its own. The embedding binary sets its version and its update, and can add models of its own backend to the chat.
 - An approval that is answered somewhere else, or that the server settles, closes its panel in the chat.

@@ -209,7 +209,7 @@ func toolSpecs() []toolSpec {
 		specs[i].description = limitText.Replace(specs[i].description)
 		specs[i].schema = limitText.Replace(specs[i].schema)
 	}
-	return specs
+	return append(specs, selfhostedSpec())
 }
 
 // ReadOnlyTool reports whether a read-only executor declares and runs the tool name. A review turn uses only these
@@ -227,7 +227,8 @@ func definitions(env Env) []Definition {
 	r := strings.NewReplacer("{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel())
 	var out []Definition
 	for _, s := range toolSpecs() {
-		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !ReadOnlyTool(s.name) {
+		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !ReadOnlyTool(s.name) ||
+			s.name == toolSelfhosted && env.Selfhosted == nil {
 			continue
 		}
 		var compact bytes.Buffer
