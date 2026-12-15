@@ -16,6 +16,13 @@ const (
 	// the finding tools of findings-write, start a cloud scan and record a threat
 	// investigation.
 	ToolSetDefaultWrite ToolSet = "default-write"
+	// ToolSetSelfhosted reads a self-hosted installation through the
+	// kubeconfig: status, health, logs and the licence. It needs no Nullify
+	// login.
+	ToolSetSelfhosted ToolSet = "selfhosted"
+	// ToolSetSelfhostedWrite adds to the selfhosted set the tools that plan
+	// and apply a change, such as an upgrade or a backup.
+	ToolSetSelfhostedWrite ToolSet = "selfhosted-write"
 )
 
 // ValidToolSets returns all valid tool set names for flag validation.
@@ -28,5 +35,7 @@ func ValidToolSets() []string {
 		string(ToolSetAdmin),
 		string(ToolSetFindingsWrite),
 		string(ToolSetDefaultWrite),
+		string(ToolSetSelfhosted),
+		string(ToolSetSelfhostedWrite),
 	}
 }
