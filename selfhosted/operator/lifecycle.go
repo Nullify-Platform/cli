@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"golang.org/x/mod/semver"
 )
@@ -79,6 +80,9 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	values, err := plannedRelease(ctx, k, o, false)
 	if err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
+	}
+	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+		return err
 	}
 	if err := ensureNamespace(ctx, k); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
@@ -261,7 +265,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the upgrade would stop here; nothing changed")
 		return err
 	}
-	_, _ = fmt.Fprintln(k.stdout, "dry run: secrets init and the preflight pass; nothing changed. Run the same command without --dry-run to upgrade")
+	_, _ = fmt.Fprintln(k.stdout, "dry run: secrets init and the preflight pass; nothing changed. Run the same command with --apply to upgrade")
 	return nil
 }
 
@@ -390,9 +394,16 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 
+	release, err := lockUninstall(ctx, k, installed)
+	if err != nil {
+		return err
+	}
 	if !o.purge {
 		if err := k.helmStream(ctx, "uninstall", k.release, "--wait", "--timeout", "30m"); err != nil {
 			return fmt.Errorf("uninstall release %s: %w", k.release, err)
+		}
+		if err := release(); err != nil {
+			return err
 		}
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed; the generated Secrets, PVCs and the Job namespace are kept (--purge deletes them)\n", k.release)
 		return nil
@@ -414,6 +425,9 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	if err := runChartScript(ctx, k, dir, "uninstall-purge.sh", args...); err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
 	}
+	if err := release(); err != nil {
+		return err
+	}
 	if o.deleteNamespace {
 		step := []string{"delete", "namespace", k.namespace, "--ignore-not-found", "--wait=true"}
 		if err := stream(ctx, nil, k.stdout, k.stderr, label("kubectl", step), "kubectl", k.kubectlArgs(step)...); err != nil {
@@ -421,6 +435,35 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 	return nil
+}
+
+// lockUninstall takes the maintenance Lease for an uninstall of an installed
+// release, and closes an unfinished journal, which no run can continue after
+// the uninstall. It refuses a run that is in progress. For a release that is
+// not installed, it only checks that no Lease is held. The returned function
+// frees the Lease.
+func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, error) {
+	if !installed {
+		return func() error { return nil }, checkLeaseFree(ctx, k, time.Now())
+	}
+	j, err := readJournal(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if j != nil && j.State == journalRunning {
+		return nil, refuseUnfinished(ctx, k)
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationUninstall, time.Now(), j.endedHolder()); err != nil {
+		return nil, err
+	}
+	if j.unfinished() {
+		j.Holder, j.State, j.Error = holder, journalDone, "ended by nullify selfhosted uninstall"
+		if err := j.save(ctx, k, time.Now()); err != nil {
+			return nil, err
+		}
+	}
+	return func() error { return releaseLease(ctx, k, holder) }, nil
 }
 
 // confirm reads one line and accepts only the expected word.

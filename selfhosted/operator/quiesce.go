@@ -95,11 +95,11 @@ type deploymentList struct {
 // replaceData stops everything that writes to the databases, loads the data,
 // runs the migrations again with an upgrade and starts everything again. When
 // a step before the upgrade is done fails, the writers stay stopped.
-func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOptions, load func() error) error {
+func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOptions, load func(context.Context) error) error {
 	if err := stopWriters(ctx, k, values, o.timeout); err != nil {
 		return fmt.Errorf("%w; run nullify selfhosted restore again when the cause is fixed: what it stopped stays stopped until then", err)
 	}
-	if err := load(); err != nil {
+	if err := load(ctx); err != nil {
 		return fmt.Errorf("%w; the workloads stay stopped and the CronJobs suspended until nullify selfhosted restore succeeds", err)
 	}
 	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+o.timeout); err != nil {

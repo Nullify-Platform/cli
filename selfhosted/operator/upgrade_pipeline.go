@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
@@ -298,6 +301,9 @@ type upgradeRun struct {
 	journal *journal
 	want    string
 	now     func() time.Time
+	// cleanup is the context of the journal writes and of the work after a
+	// failure. A signal does not cancel it.
+	cleanup context.Context
 }
 
 // runUpgrade upgrades the installed release. Without --apply it prints the
@@ -313,37 +319,62 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if !installed {
 		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted install", ErrReleaseMissing, k.release, k.namespace)
 	}
-	holder := holderIdentity()
+	holder := newHolder()
 
 	var j *journal
 	want := ""
+	removeChart := func() {}
+	defer func() { removeChart() }()
 	switch {
 	case o.resume:
 		if j, err = resumableJournal(ctx, k, operationUpgrade); err != nil {
 			return err
 		}
-		o = o.fromJournal(j)
-		want = j.To
-		if err := checkChartArchive(j); err != nil {
+		chart, err := resumeChart(ctx, k, j, src, o.cliVersion, o.release.chart.ref, o.release.allowDowngrade)
+		if err != nil {
 			return err
 		}
+		removeChart = chart.remove
+		o = o.fromJournal(j)
+		o.release.chart = chartSource{ref: chart.ref}
+		o.release.allowDowngrade = chart.downgrade
+		want = j.To
 	case o.to != "":
 		target, err := resolveTarget(ctx, k, src, o.to, o.cliVersion)
 		if err != nil {
 			return err
 		}
-		o.release.chart = chartSource{ref: target.chart}
+		path, sum, remove, err := privateChart(target.chart, target.sha256)
+		if err != nil {
+			return err
+		}
+		removeChart = remove
+		o.release.chart = chartSource{ref: path}
 		o.release.allowDowngrade = release.Compare(o.to, target.from) < 0
 		want = o.to
-		j = &journal{From: target.from, To: o.to, ChartSHA256: target.sha256}
+		j = &journal{From: target.from, To: o.to, Chart: target.chart, ChartSHA256: sum, ChartVerified: true}
+	case isRegularFile(o.release.chart.ref):
+		path, sum, remove, err := privateChart(o.release.chart.ref, "")
+		if err != nil {
+			return err
+		}
+		removeChart = remove
+		j = &journal{Chart: o.release.chart.ref, ChartSHA256: sum}
+		o.release.chart = chartSource{ref: path}
 	}
 
 	if o.release.chart, err = resolveInstalledChart(ctx, k, o.release.chart.ref, o.release.chart.version); err != nil {
 		return err
 	}
-	if o.release.backupDir != "" && !o.resume {
+	if j == nil {
+		j = &journal{Chart: o.release.chart.ref}
+	}
+	if o.release.backupDir != "" {
 		o.backup.output = o.release.backupDir
 		o.backup.chart = o.release.chart
+		o.backup.underLease = !o.noMaintenance
+	}
+	if o.release.backupDir != "" && !o.resume {
 		current, err := installedRelease(ctx, k)
 		if err != nil {
 			return err
@@ -371,45 +402,74 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: with --apply the upgrade runs the steps %s\n", strings.Join(o.steps(), ", "))
 		return nil
 	}
+	if !o.resume {
+		if err := refuseUnfinished(ctx, k); err != nil {
+			return err
+		}
+	}
 
 	if !o.yes {
 		_, _ = fmt.Fprintf(k.stdout, "Upgrade release %s in namespace %s to chart %s (%s): %s. Type the release name (%s) to continue: ",
-			k.release, k.namespace, firstNonEmpty(values.chartVersion, "unknown"), o.release.chart.ref, strings.Join(o.steps(), ", "), k.release)
+			k.release, k.namespace, firstNonEmpty(values.chartVersion, "unknown"), firstNonEmpty(j.Chart, o.release.chart.ref), strings.Join(o.steps(), ", "), k.release)
 		if err := confirm(in, k.release); err != nil {
 			return err
 		}
 	}
 
-	u := &upgradeRun{k: k, o: o, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now}
+	u := &upgradeRun{k: k, o: o, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
-		if err := checkLeaseFree(ctx, k, holder, u.now()); err != nil {
+		if err := checkLeaseFree(ctx, k, u.now()); err != nil {
 			return err
 		}
 		return u.run(ctx)
 	}
 
-	lease, err := acquireLease(ctx, k, holder, operationUpgrade, u.now())
-	if err != nil {
+	if _, err := acquireLease(ctx, k, holder, operationUpgrade, u.now(), j.endedHolder()); err != nil {
 		return err
-	}
-	if j == nil {
-		j = &journal{}
 	}
 	if !o.resume {
 		from := j.From
 		if from == "" {
 			from, _ = installedVersion(ctx, k)
 		}
-		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: o.release.chart.ref, ChartVersion: values.chartVersion,
-			ChartSHA256: j.ChartSHA256, Values: o.release.values, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient,
+		valueDigests, err := fileDigests(o.release.values)
+		if err != nil {
+			return errors.Join(err, releaseLease(u.cleanup, k, holder))
+		}
+		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
+			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
+			Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient, SkipDatabases: o.backup.skipDatabases,
 			NoBackup: o.noBackup, SkipVerify: o.skipVerify, StartedAt: u.now().UTC()}
 	}
-	j.Holder, j.State, j.Error, j.lease = holder, journalRunning, "", lease
+	j.Holder, j.State, j.Error = holder, journalRunning, ""
 	u.journal = j
 	if err := j.save(ctx, k, u.now()); err != nil {
 		return err
 	}
-	return u.finish(ctx, holder, u.run(ctx))
+
+	return u.finish(u.cleanup, holder, runHeld(ctx, k, holder, operationUpgrade, u.run))
+}
+
+// runHeld runs an operation that holds the maintenance Lease: it renews the
+// Lease while run runs, and stops run on SIGINT or SIGTERM. The error of an
+// interrupted run is ErrInterrupted; the error of a run that lost the Lease
+// is ErrLeaseLost.
+func runHeld(ctx context.Context, k *kube, holder, operation string, run func(context.Context) error) error {
+	signalCtx, stopSignals := notifySignals(ctx)
+	defer stopSignals()
+	runCtx, stopLease := holdLease(signalCtx, k, holder, operation)
+	err := run(runCtx)
+	err = errors.Join(err, stopLease())
+	if err != nil && signalCtx.Err() != nil && !errors.Is(err, ErrLeaseLost) {
+		err = errors.Join(ErrInterrupted, err)
+	}
+	return err
+}
+
+// notifySignals returns a context that SIGINT or SIGTERM cancels, and the
+// function that stops catching them. Tests replace it.
+var notifySignals = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 }
 
 // steps names the steps that an apply runs.
@@ -435,47 +495,169 @@ func (o upgradeOptions) steps() []string {
 }
 
 // fromJournal returns the options of the upgrade that the journal records.
+// The chart and the downgrade rule come from resumeChart.
 func (o upgradeOptions) fromJournal(j *journal) upgradeOptions {
-	o.release.chart = chartSource{ref: j.Chart}
 	o.release.values = j.Values
 	o.release.set = j.Set
 	o.release.backupDir = j.BackupDir
-	o.release.allowDowngrade = true
 	o.backup.output = j.BackupDir
 	o.backup.recipient = j.Recipient
+	o.backup.skipDatabases = j.SkipDatabases
 	o.noBackup = j.NoBackup
 	o.skipVerify = j.SkipVerify
 	o.to = j.To
 	return o
 }
 
-// checkChartArchive refuses to resume with a chart archive that changed since
-// the upgrade verified it.
-func checkChartArchive(j *journal) error {
+// resumedChart is the chart of a resumed operation: a private copy of a
+// verified archive, or the --chart that the operator gave again.
+type resumedChart struct {
+	ref       string
+	downgrade bool
+	remove    func()
+}
+
+// resumeChart returns the chart of the unfinished operation of the journal,
+// and never trusts the chart that the journal names. For a verified
+// release, it resolves and verifies release To again from the release
+// source, checks that its archive has the sha256 of the journal, and applies
+// the upgrade and downgrade rules again. For a chart that the CLI did not
+// verify (--chart), the operator must give the same --chart again, and an
+// archive must have the sha256 of the journal. allowDowngrade is the
+// --allow-downgrade flag of the resume.
+func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cliVersion, chartFlag string, allowDowngrade bool) (*resumedChart, error) {
+	if err := checkJournalValues(j); err != nil {
+		return nil, err
+	}
+	if j.ChartVerified {
+		if j.To == "" || j.ChartSHA256 == "" {
+			return nil, fmt.Errorf("%w: the journal records a verified chart without its release and sha256", ErrUnverifiedChart)
+		}
+		if chartFlag != "" {
+			return nil, fmt.Errorf("%w: the operation upgrades to the verified release %s; give no --chart with --resume", ErrInvalidOption, j.To)
+		}
+		if src == nil {
+			return nil, fmt.Errorf("%w: no release source to verify release %s again", ErrUnverifiedChart, j.To)
+		}
+		target, err := resolveTarget(ctx, k, src, j.To, cliVersion)
+		if err != nil {
+			return nil, fmt.Errorf("verify release %s again for the resume: %w", j.To, err)
+		}
+		path, _, remove, err := privateChart(target.chart, j.ChartSHA256)
+		if err != nil {
+			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and revert with nullify selfhosted rollback --backup <dir> --apply when the release cache no longer has the chart of the operation", err)
+		}
+		return &resumedChart{ref: path, downgrade: release.Compare(j.To, target.from) < 0, remove: remove}, nil
+	}
+
+	if chartFlag == "" {
+		return nil, fmt.Errorf("%w: the operation uses --chart %s, which the CLI does not verify; resume with --resume --chart %s to confirm it", ErrUnverifiedChart, j.Chart, j.Chart)
+	}
+	if chartFlag != j.Chart || strings.HasPrefix(chartFlag, "-") {
+		return nil, fmt.Errorf("%w: --chart %s is not the chart %s of the operation", ErrUnverifiedChart, chartFlag, j.Chart)
+	}
 	if j.ChartSHA256 == "" {
+		if isRegularFile(chartFlag) {
+			return nil, fmt.Errorf("%w: the journal records no sha256 of chart archive %s", ErrUnverifiedChart, chartFlag)
+		}
+		return &resumedChart{ref: chartFlag, downgrade: allowDowngrade, remove: func() {}}, nil
+	}
+	path, _, remove, err := privateChart(chartFlag, j.ChartSHA256)
+	if err != nil {
+		return nil, err
+	}
+	return &resumedChart{ref: path, downgrade: allowDowngrade, remove: remove}, nil
+}
+
+// checkJournalValues refuses a values file that changed since the operation
+// recorded its sha256.
+func checkJournalValues(j *journal) error {
+	if len(j.ValuesSHA256) == 0 {
 		return nil
 	}
-	got, err := fileSHA256(j.Chart)
+	got, err := fileDigests(j.Values)
 	if err != nil {
 		return err
 	}
-	if got != j.ChartSHA256 {
-		return fmt.Errorf("%w: chart %s has sha256 %s, the upgrade verified %s; run the upgrade again without --resume", release.ErrDigestMismatch, j.Chart, got, j.ChartSHA256)
+	if !slices.Equal(got, j.ValuesSHA256) {
+		return fmt.Errorf("%w: a values file of the operation (%s) changed since it started; put it back", release.ErrDigestMismatch, strings.Join(j.Values, ", "))
 	}
 	return nil
 }
 
-// resumableJournal returns the journal of an unfinished operation.
+// fileDigests returns the sha256 of each file, in order.
+func fileDigests(paths []string) ([]string, error) {
+	digests := make([]string, 0, len(paths))
+	for _, path := range paths {
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return nil, err
+		}
+		digests = append(digests, sum)
+	}
+	return digests, nil
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// privateChart copies the chart archive at path to a new file that only
+// this user can read (mode 0600, in a new 0700 directory). It hashes the
+// bytes that it copies, so helm reads exactly the archive that matched want.
+// An empty want accepts any archive. It returns the copy, its sha256 and the
+// function that removes it.
+func privateChart(path, want string) (string, string, func(), error) {
+	archive, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("read chart archive %s: %w", path, err)
+	}
+	sum := sha256Hex(archive)
+	if want != "" && sum != want {
+		return "", "", nil, fmt.Errorf("%w: chart %s has sha256 %s, the verified release pins %s", release.ErrDigestMismatch, path, sum, want)
+	}
+	dir, err := os.MkdirTemp("", "nullify-chart-")
+	if err != nil {
+		return "", "", nil, fmt.Errorf("create a private chart directory: %w", err)
+	}
+	remove := func() { _ = os.RemoveAll(dir) }
+	copied := filepath.Join(dir, filepath.Base(path))
+	file, err := os.OpenFile(copied, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		remove()
+		return "", "", nil, fmt.Errorf("create the private chart copy: %w", err)
+	}
+	_, err = file.Write(archive)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		remove()
+		return "", "", nil, fmt.Errorf("write the private chart copy: %w", err)
+	}
+	return copied, sum, remove, nil
+}
+
+// resumableJournal returns the journal of an unfinished operation that
+// --resume can continue: one whose run failed or was interrupted.
 func resumableJournal(ctx context.Context, k *kube, operation string) (*journal, error) {
 	j, err := readJournal(ctx, k)
 	if err != nil {
 		return nil, err
 	}
-	if j == nil || j.State == journalDone {
+	switch {
+	case j == nil || j.State == journalDone:
 		return nil, fmt.Errorf("%w: release %s has no unfinished maintenance journal", ErrNoJournal, k.release)
-	}
-	if j.Operation != operation {
+	case j.State == journalAborted:
+		return nil, fmt.Errorf("%w: the %s of release %s stopped before it changed the release, and the workloads started again; run it again without --resume", ErrNoJournal, j.Operation, k.release)
+	case j.Operation != operation:
 		return nil, fmt.Errorf("%w: the unfinished operation of release %s is %s, not %s", ErrNoJournal, k.release, j.Operation, operation)
+	case j.State == journalRunning:
+		return nil, fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends. When that run no longer runs, nullify selfhosted maintenance unlock --force --apply marks it failed",
+			ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
+	case !j.resumable():
+		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
 	}
 	return j, nil
 }
@@ -496,7 +678,7 @@ func (u *upgradeRun) run(ctx context.Context) error {
 			}
 			return quiesce(ctx, u.k, current, o.release.timeout)
 		}},
-		{stepBackup, o.noBackup, func(ctx context.Context) error { return backup(ctx, u.k, o.backup) }},
+		{stepBackup, o.noBackup, u.backup},
 		{stepSecrets, false, func(ctx context.Context) error { return initSecrets(ctx, u.k, u.values) }},
 		{stepUpgrade, false, u.helmUpgrade},
 		{stepCheck, o.skipVerify, u.check},
@@ -510,6 +692,47 @@ func (u *upgradeRun) run(ctx context.Context) error {
 	return nil
 }
 
+// backup writes the backup before the upgrade. A resume keeps a complete
+// backup that an earlier run wrote, and removes the staging directory that
+// a stopped run left.
+func (u *upgradeRun) backup(ctx context.Context) error {
+	if u.o.resume {
+		complete, err := resumeBackupDir(u.k, u.o.backup.output)
+		if err != nil || complete {
+			return err
+		}
+	}
+	return backup(ctx, u.k, u.o.backup)
+}
+
+// resumeBackupDir prepares the backup directory of a resumed backup step. It
+// reports a complete backup whose checksums match, removes the staging
+// directory of a backup that stopped, and refuses any other content.
+func resumeBackupDir(k *kube, dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(entries) == 0) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read backup directory %s: %w", dir, err)
+	}
+	if len(entries) == 1 && entries[0].Name() == ".nullify-backup" {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: removing the staging directory of the backup that stopped in %s\n", dir)
+		if err := os.RemoveAll(filepath.Join(dir, ".nullify-backup")); err != nil {
+			return false, fmt.Errorf("remove the staging directory of the stopped backup: %w", err)
+		}
+		return false, nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, "release.json")); err == nil {
+		if err := verifyChecksums(dir); err != nil {
+			return false, fmt.Errorf("%w: %s holds a backup that does not match its checksums: %w. Move its content away, then run the resume again", ErrOutputExists, dir, err)
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s holds the complete backup of the earlier run; keeping it\n", dir)
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: %s holds files of an incomplete backup. Move them away, then run the resume again", ErrOutputExists, dir)
+}
+
 // step runs one step and records it in the journal.
 func (u *upgradeRun) step(ctx context.Context, name string, skip bool, run func(context.Context) error) error {
 	if u.journal != nil && u.journal.finished(name) {
@@ -517,21 +740,27 @@ func (u *upgradeRun) step(ctx context.Context, name string, skip bool, run func(
 		return nil
 	}
 	if skip {
-		return u.record(ctx, name, stepSkipped, "")
+		return u.record(name, stepSkipped, "")
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(fmt.Errorf("step %s: %w", name, context.Cause(ctx)), u.record(name, stepFailed, "did not start: "+context.Cause(ctx).Error()))
 	}
 	_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: step %s\n", name)
 	if err := run(ctx); err != nil {
-		return errors.Join(fmt.Errorf("step %s: %w", name, err), u.record(ctx, name, stepFailed, err.Error()))
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(cause, err)
+		}
+		return errors.Join(fmt.Errorf("step %s: %w", name, err), u.record(name, stepFailed, err.Error()))
 	}
-	return u.record(ctx, name, stepDone, "")
+	return u.record(name, stepDone, "")
 }
 
-func (u *upgradeRun) record(ctx context.Context, name, state, detail string) error {
+func (u *upgradeRun) record(name, state, detail string) error {
 	if u.journal == nil {
 		return nil
 	}
 	u.journal.record(name, state, detail, u.now())
-	return u.journal.save(ctx, u.k, u.now())
+	return u.journal.save(u.cleanup, u.k, u.now())
 }
 
 // preflight checks the target before anything changes: what secrets init
@@ -578,6 +807,9 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 // before the workloads change.
 func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	k, o := u.k, u.o.release
+	if err := checkHelmNotPending(ctx, k); err != nil {
+		return err
+	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
 	args = append(args, "--wait", "--wait-for-jobs", "--timeout", o.timeout)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
@@ -623,10 +855,34 @@ func checkVersion(ctx context.Context, k *kube, want string) error {
 	return nil
 }
 
+// checkHelmNotPending fails when helm reports the release in a pending
+// state, which an interrupted helm command leaves. helm refuses a new
+// upgrade of such a release.
+func checkHelmNotPending(ctx context.Context, k *kube) error {
+	out, err := k.helm(ctx, "status", k.release, "--output", "json")
+	if err != nil {
+		return nil
+	}
+	var state struct {
+		Version int `json:"version"`
+		Info    struct {
+			Status string `json:"status"`
+		} `json:"info"`
+	}
+	if json.Unmarshal(out, &state) != nil || !strings.HasPrefix(state.Info.Status, "pending-") {
+		return nil
+	}
+	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
+		"find the last deployed revision with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run the resume again",
+		ErrHelmPending, state.Version, k.release, state.Info.Status, k.release, k.namespace, k.release, k.namespace)
+}
+
 // finish records the result of an upgrade that holds the Lease. Before helm
-// upgrade, a failure starts the workloads again and frees the Lease: the
-// release runs the chart it ran before. From helm upgrade on, the release
-// stays in maintenance mode and keeps the Lease for --resume or rollback.
+// upgrade, a failure starts the workloads again, closes the journal as
+// aborted and frees the Lease: the release runs the chart it ran before. A
+// partial stop is undone too. From helm upgrade on, the release stays in
+// maintenance mode and keeps the Lease for --resume or rollback. A run that
+// lost the Lease changes nothing more.
 func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) error {
 	k, j := u.k, u.journal
 	if runErr == nil {
@@ -637,30 +893,45 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		if err := releaseLease(ctx, k, holder); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(k.stdout, "release %s upgraded to %s\n", k.release, firstNonEmpty(u.want, u.o.release.chart.ref))
+		_, _ = fmt.Fprintf(k.stdout, "release %s upgraded to %s\n", k.release, firstNonEmpty(u.want, j.Chart, u.o.release.chart.ref))
 		return nil
 	}
+	if errors.Is(runErr, ErrLeaseLost) {
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", runErr)
+	}
 
+	interrupted := errors.Is(runErr, ErrInterrupted)
 	j.State, j.Error = journalFailed, runErr.Error()
+	if interrupted {
+		j.State = journalInterrupted
+	}
 	switch failed := j.failedStep(); failed {
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
 		var resumeErr error
-		if j.finished(stepQuiesce) && !u.o.noMaintenance {
+		if !u.o.noMaintenance && (failed == stepQuiesce || j.finished(stepQuiesce)) {
 			resumeErr = resumeWorkloads(ctx, k, u.o.release.timeout)
 		}
-		saveErr := j.save(ctx, k, u.now())
+		j.State = journalAborted
 		if resumeErr != nil {
-			return errors.Join(runErr, fmt.Errorf("start the workloads again: %w; run nullify selfhosted maintenance off --apply", resumeErr), saveErr)
+			return errors.Join(runErr, fmt.Errorf("start the workloads again: %w. Release %s was not upgraded, but it may be partly stopped and keeps the maintenance lock: "+
+				"run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again", resumeErr, k.release), j.save(ctx, k, u.now()))
 		}
-		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before", runErr, k.release), saveErr, releaseLease(ctx, k, holder))
+		saveErr := j.save(ctx, k, u.now())
+		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before. The journal is closed: run the upgrade again, without --resume", runErr, k.release), saveErr, releaseLease(ctx, k, holder))
 	case stepUpgrade:
 		hint := "fix the cause, run nullify selfhosted migrate up --resume --apply when the migrations failed, then nullify selfhosted upgrade --resume --apply"
+		if interrupted {
+			hint = "helm may report the release as pending-upgrade; nullify selfhosted upgrade --resume --apply checks that first and tells how to clear it"
+		}
 		if j.BackupDir != "" {
 			hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
 		}
 		return errors.Join(fmt.Errorf("%w; the release stays in maintenance mode: %s", runErr, hint), j.save(ctx, k, u.now()))
 	default:
 		hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
+		if interrupted {
+			hint = "run nullify selfhosted upgrade --resume --apply to continue"
+		}
 		if j.BackupDir != "" && failed == stepCheck {
 			hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
 		}

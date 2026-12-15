@@ -221,7 +221,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 	_, load, err := planRestore(t.Context(), k, values, restoreOptions{from: dir}, databases, nil)
 	require.NoError(t, err)
 	require.NoError(t, checkTemporalStopped(t.Context(), k, values))
-	require.NoError(t, load())
+	require.NoError(t, load(t.Context()))
 
 	var commands []string
 	for _, call := range loggedCalls(t, log) {

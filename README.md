@@ -451,7 +451,7 @@ A host outside `nullify.ai` must use `https`. Without a path, or with the path `
 
 #### Operate a Kubernetes release
 
-`nullify selfhosted` installs and operates a self-hosted release on Kubernetes. `nullify k8s` and `nullify self-hosted` are the same command. Install `kubectl` and `helm` on your PATH. Access comes from your Kubernetes credentials; an API login is not necessary. Set `--kube-context` (or `K8S_CONTEXT`) to select the cluster. The release and namespace both default to `nullify`; set `--release` and `--namespace` for other installations. To use the same context and identity for both tools, the CLI ignores Helm's `HELM_KUBE*` and `HELM_NAMESPACE` overrides, and it does not give Nullify or GitHub tokens to `helm` or `kubectl`.
+`nullify selfhosted` installs and operates a self-hosted release on Kubernetes. `nullify k8s` and `nullify self-hosted` are the same command. Install `kubectl` and `helm` on your PATH. Access comes from your Kubernetes credentials; an API login is not necessary. Set `--kube-context` (or `K8S_CONTEXT`, or an install profile) to select the cluster; a command that changes the cluster refuses to run on the current kubeconfig context without one. The release and namespace both default to `nullify`; set `--release` and `--namespace` for other installations. To use the same context and identity for both tools, the CLI ignores Helm's `HELM_KUBE*` and `HELM_NAMESPACE` overrides, and it does not give Nullify or GitHub tokens to `helm` or `kubectl`.
 
 ```sh
 nullify selfhosted install --kube-context prod --license nullify-license.json

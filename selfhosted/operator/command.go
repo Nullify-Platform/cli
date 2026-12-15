@@ -28,13 +28,18 @@ type settings struct {
 	version     string
 	opts        Options
 	g           globalOptions
+	// removeChart removes the private chart copy of licensedChart.
+	removeChart func()
 }
 
 func settingFromEnv(flag, env, fallback string) string {
 	return firstNonEmpty(flag, os.Getenv(env), fallback)
 }
 
-// kube returns the cluster client for a command and prints its target.
+// kube returns the cluster client for a command and prints its target. A
+// command that changes the cluster needs an explicit kubeconfig context
+// (--kube-context, $K8S_CONTEXT or the install profile), and with --host it
+// refuses a release that serves another API address.
 func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	if err := requireTools("helm", "kubectl"); err != nil {
 		return nil, err
@@ -52,9 +57,40 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the kubeconfig context: %w", err)
 	}
+	writes := s.changesCluster(cmd)
+	if writes && k.context == "" {
+		return nil, fmt.Errorf("%w: %s changes the cluster; pass --kube-context (the current context is %s), set K8S_CONTEXT, or select an install profile with a kube context (nullify selfhosted install add)",
+			ErrNoKubeContext, s.commandName(cmd), name)
+	}
 	k.context = name
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: context %s, namespace %s, release %s\n", k.context, k.namespace, k.release)
+	if writes && s.g.host != "" {
+		info, err := releaseInfo(cmd.Context(), k)
+		if err != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: cannot read the API address of release %s to compare it with --host: %v\n", k.release, err)
+			return k, nil
+		}
+		if err := s.checkHost(info.PublicURL.API); err != nil {
+			return nil, err
+		}
+	}
 	return k, nil
+}
+
+// clusterWriteCommands are the commands without --apply that change the
+// cluster, as paths below the group.
+var clusterWriteCommands = []string{"install", "secrets init", "license pull-secret"}
+
+// changesCluster reports a command that changes the cluster: --apply or
+// --drain-workers is set, or the command always writes.
+func (s *settings) changesCluster(cmd *cobra.Command) bool {
+	for _, flag := range []string{"apply", "drain-workers"} {
+		if f := cmd.Flags().Lookup(flag); f != nil && f.Value.String() == "true" {
+			return true
+		}
+	}
+	_, path, _ := strings.Cut(s.commandName(cmd), " ")
+	return slices.Contains(clusterWriteCommands, path)
 }
 
 func (s *settings) timeoutValue() string {
@@ -103,7 +139,9 @@ func New(opts Options) *cobra.Command {
 		Short:   "Install, operate and check a self-hosted Nullify release on Kubernetes",
 		Long: `selfhosted installs and operates the Nullify platform on any Kubernetes cluster from
 the Helm chart, with helm and kubectl on PATH. It uses the kubeconfig context of
---kube-context, else the current context.
+--kube-context, else the current context. A command that changes the cluster
+needs --kube-context, $K8S_CONTEXT or an install profile with a kube context,
+and stops when --host names another install than the release.
 
 Commands: install (the wizard, or -f values and --license), values init, secrets
 init, doctor, health, bootstrap, test, status, info, logs, upgrade, backup,
@@ -113,7 +151,7 @@ recorded chart source of the installed release.
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
 	flags := cmd.PersistentFlags()
-	flags.StringVar(&s.kubeContext, "kube-context", "", "kubeconfig context (default the current context)")
+	flags.StringVar(&s.kubeContext, "kube-context", "", "kubeconfig context (default the current context; a command that changes the cluster needs it, $K8S_CONTEXT or an install profile)")
 	flags.StringVar(&s.kubeconfig, "kubeconfig", "", "kubeconfig file (default $KUBECONFIG or ~/.kube/config)")
 	flags.StringVar(&s.namespace, "namespace", "", "release namespace (default nullify)")
 	flags.StringVar(&s.release, "release", "", "Helm release name (default nullify)")
@@ -323,6 +361,9 @@ func installCommand(s *settings) *cobra.Command {
 				}
 				if err := s.licensedChart(cmd, lic); err != nil {
 					return err
+				}
+				if s.removeChart != nil {
+					defer s.removeChart()
 				}
 			}
 			options, err := s.releaseOptions(cmd, o, nil)

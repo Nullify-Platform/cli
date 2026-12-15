@@ -179,7 +179,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				var src releaseSource
-				if o.to != "" {
+				if o.to != "" || o.resume {
 					if src, err = source.source(cmd.Context(), s, k); err != nil {
 						return nil, err
 					}
@@ -193,7 +193,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&o.to, "to", "", "release version to upgrade to, from the signed release index")
 	f.BoolVar(&o.apply, "apply", false, "upgrade the release (default: preview only)")
-	f.BoolVar(&o.resume, "resume", false, "with --apply, continue the unfinished upgrade of the maintenance journal")
+	f.BoolVar(&o.resume, "resume", false, "with --apply, continue the unfinished upgrade of the maintenance journal (it verifies the release again; an upgrade from --chart needs the same --chart again)")
 	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first)")
 	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock and journal")
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
@@ -214,8 +214,8 @@ func (o *upgradeOptions) validate(s *settings, dryRun bool) error {
 		return fmt.Errorf("%w: give one of --apply and --dry-run", ErrInvalidOption)
 	case o.resume && !o.apply:
 		return fmt.Errorf("%w: --resume needs --apply", ErrInvalidOption)
-	case o.resume && (o.to != "" || s.chart != "" || len(s.values) > 0 || len(o.release.set) > 0 || o.release.backupDir != ""):
-		return fmt.Errorf("%w: --resume takes the target, chart, values and backup of the journal; give none of --to, --chart, -f, --set and --backup-dir", ErrInvalidOption)
+	case o.resume && (o.to != "" || len(s.values) > 0 || len(o.release.set) > 0 || o.release.backupDir != ""):
+		return fmt.Errorf("%w: --resume takes the target, values and backup of the journal; give none of --to, -f, --set and --backup-dir (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
 	case o.resume && o.noMaintenance:
 		return fmt.Errorf("%w: --resume needs the journal that --no-maintenance does not write", ErrInvalidOption)
 	case o.to != "" && s.chart != "":
@@ -249,10 +249,11 @@ func migrateCommand(s *settings) *cobra.Command {
 			"an instance lock on each database, and migrate refuses to start while a migration Job of the release runs.",
 	}
 	statusRun := func(cmd *cobra.Command, to string, source *sourceFlags) error {
-		k, o, err := migrateTarget(cmd, s, to, source, false)
+		k, o, remove, err := migrateTarget(cmd, s, to, source, false)
 		if err != nil {
 			return err
 		}
+		defer remove()
 		return withResult(cmd, k, func() (any, error) {
 			var out strings.Builder
 			err := migratePlan(cmd.Context(), k, o, &out)
@@ -289,13 +290,14 @@ func migrateCommand(s *settings) *cobra.Command {
 		Short: "Run the migrations of a chart; --resume runs those of the unfinished upgrade",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if resume && (upTo != "" || s.chart != "" || len(s.values) > 0) {
-				return fmt.Errorf("%w: --resume takes the chart and values of the journal; give none of --to, --chart and -f", ErrInvalidOption)
+			if resume && (upTo != "" || len(s.values) > 0) {
+				return fmt.Errorf("%w: --resume takes the chart and values of the journal; give none of --to and -f (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
 			}
-			k, o, err := migrateTarget(cmd, s, upTo, &upSource, resume)
+			k, o, remove, err := migrateTarget(cmd, s, upTo, &upSource, resume)
 			if err != nil {
 				return err
 			}
+			defer remove()
 			return withResult(cmd, k, func() (any, error) {
 				result := migrateResult{Command: migrateUp, Apply: apply, Chart: o.chart.ref}
 				if !apply {
@@ -323,68 +325,120 @@ func migrateCommand(s *settings) *cobra.Command {
 // migrateTarget returns the cluster and the chart and values of a migrate
 // command: the journal of the unfinished upgrade with resume, release to with
 // --to, --chart with -f, else the installed chart with the release values.
-func migrateTarget(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, error) {
+// The returned function removes the private copy of a verified chart.
+func migrateTarget(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, func(), error) {
 	ctx := cmd.Context()
+	none := func() {}
 	k, err := s.kube(cmd)
 	if err != nil {
-		return nil, releaseOptions{}, err
+		return nil, releaseOptions{}, none, err
 	}
 	o := releaseOptions{values: s.values, timeout: s.timeoutValue()}
 	switch {
 	case resume:
 		j, err := resumableJournal(ctx, k, operationUpgrade)
 		if err != nil {
-			return nil, o, err
+			return nil, o, none, err
 		}
-		if err := checkChartArchive(j); err != nil {
-			return nil, o, err
+		var src releaseSource
+		if j.ChartVerified {
+			if src, err = source.source(ctx, s, k); err != nil {
+				return nil, o, none, err
+			}
 		}
-		o.chart, o.values, o.set = chartSource{ref: j.Chart}, j.Values, j.Set
-		return k, o, nil
+		chart, err := resumeChart(ctx, k, j, src, cmd.Root().Version, s.chart, false)
+		if err != nil {
+			return nil, o, none, err
+		}
+		o.chart, o.values, o.set = chartSource{ref: chart.ref}, j.Values, j.Set
+		return k, o, chart.remove, nil
 	case to != "" && s.chart != "":
-		return nil, o, fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
+		return nil, o, none, fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
 	case to != "":
 		src, err := source.source(ctx, s, k)
 		if err != nil {
-			return nil, o, err
+			return nil, o, none, err
 		}
 		target, err := resolveTarget(ctx, k, src, to, cmd.Root().Version)
 		if err != nil {
-			return nil, o, err
+			return nil, o, none, err
 		}
-		o.chart = chartSource{ref: target.chart}
-		return k, o, nil
+		path, _, remove, err := privateChart(target.chart, target.sha256)
+		if err != nil {
+			return nil, o, none, err
+		}
+		o.chart = chartSource{ref: path}
+		return k, o, remove, nil
 	}
 	if o.chart, err = resolveInstalledChart(ctx, k, s.chart, s.version); err != nil {
-		return nil, o, err
+		return nil, o, none, err
 	}
-	return k, o, nil
+	return k, o, none, nil
 }
 
-// migrateUpApply runs the migrations under the maintenance Lease. With resume
-// it records the step in the journal of the unfinished upgrade.
+// migrateUpApply runs the migrations under the maintenance Lease. Without
+// resume, it takes a free Lease and frees it after, or runs in an open
+// maintenance window and leaves its Lease as it is; it refuses any other
+// Lease. With resume, it takes over the Lease of the unfinished upgrade and
+// records the step in its journal.
 func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool) error {
-	holder := holderIdentity()
-	lease, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now())
-	if err != nil {
-		return err
-	}
-	runErr := migrateApply(ctx, k, o, k.stdout)
+	holder := newHolder()
 	if !resume {
-		return errors.Join(runErr, releaseLease(ctx, k, holder))
+		held, err := checkNoActiveRun(ctx, k, time.Now())
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			j, err := readJournal(ctx, k)
+			if err != nil {
+				return err
+			}
+			if j == nil || j.Operation != operationMaintenance || j.State != journalHeld {
+				return fmt.Errorf("%w: the maintenance lock belongs to the unfinished %s; run nullify selfhosted migrate up --resume --apply to migrate for it", ErrMaintenanceLocked, j.Operation)
+			}
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: running the migrations in the open maintenance window; the lock stays\n")
+			return migrateApply(ctx, k, o, k.stdout)
+		}
+		if err := refuseUnfinished(ctx, k); err != nil {
+			return err
+		}
+		if _, err := acquireLease(ctx, k, holder, operationMigrate, time.Now(), ""); err != nil {
+			return err
+		}
+		runErr := runHeld(ctx, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
+		if errors.Is(runErr, ErrLeaseLost) {
+			return runErr
+		}
+		return errors.Join(runErr, releaseLease(context.WithoutCancel(ctx), k, holder))
 	}
 
 	j, err := resumableJournal(ctx, k, operationUpgrade)
 	if err != nil {
-		return errors.Join(runErr, err)
+		return err
 	}
-	j.Holder, j.lease = holder, lease
+	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
+		return err
+	}
+	previous := j.State
+	j.Holder, j.State = holder, journalRunning
+	if err := j.save(ctx, k, time.Now()); err != nil {
+		return err
+	}
+	cleanup := context.WithoutCancel(ctx)
+	runErr := runHeld(ctx, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
+	if errors.Is(runErr, ErrLeaseLost) {
+		return runErr
+	}
+	j.State = previous
 	state, detail := stepDone, ""
 	if runErr != nil {
 		state, detail = stepFailed, runErr.Error()
+		if errors.Is(runErr, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
 	}
 	j.record(stepMigrate, state, detail, time.Now())
-	if err := errors.Join(runErr, j.save(ctx, k, time.Now())); err != nil {
+	if err := errors.Join(runErr, j.save(cleanup, k, time.Now())); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(k.stdout, "continue the upgrade with nullify selfhosted upgrade --resume --apply")
@@ -459,8 +513,13 @@ func maintenanceCommand(s *settings) *cobra.Command {
 	}
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
 		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs", maintenanceOn)
+	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
-		"start the stopped Deployments, resume the CronJobs and free the maintenance lock", maintenanceOff)
+		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
+		func(ctx context.Context, k *kube, timeout string) error {
+			return maintenanceOff(ctx, k, timeout, offForce)
+		})
+	off.Flags().BoolVar(&offForce, "force", false, "also end an unfinished upgrade, rollback or restore, or a run that no longer runs, and take its lock")
 
 	statusCmd := &cobra.Command{
 		Use:   "status",

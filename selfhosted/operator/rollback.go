@@ -69,7 +69,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if manifest.Release != "" && (manifest.Release != k.release || manifest.Namespace != k.namespace) {
 		return fmt.Errorf("%w: the backup is of release %s in namespace %s, not %s in %s", ErrInvalidBackup, manifest.Release, manifest.Namespace, k.release, k.namespace)
 	}
-	if err := verifyChecksums(o.backupDir); err != nil && !errors.Is(err, ErrNoChecksums) {
+	if err := verifyChecksums(o.backupDir); err != nil {
+		if errors.Is(err, ErrNoChecksums) {
+			return fmt.Errorf("%w; rollback restores only a backup whose files it can check. Check the files yourself and use nullify selfhosted restore --from", err)
+		}
 		return err
 	}
 	installed, err := k.releaseInstalled(ctx)
@@ -112,35 +115,61 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		}
 	}
 
-	holder := holderIdentity()
-	lease, err := acquireLease(ctx, k, holder, operationRollback, time.Now())
+	prior, err := readJournal(ctx, k)
 	if err != nil {
+		return err
+	}
+	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
+		return refuseUnfinished(ctx, k)
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
 		return err
 	}
 	from, _ := installedVersion(ctx, k)
 	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir,
-		State: journalRunning, StartedAt: time.Now().UTC(), lease: lease}
+		State: journalRunning, StartedAt: time.Now().UTC()}
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
 
-	err = rollbackSteps(ctx, k, j, values, manifest, revision.Revision, o)
-	if err != nil {
+	cleanup := context.WithoutCancel(ctx)
+	err = runHeld(ctx, k, holder, operationRollback, func(ctx context.Context) error {
+		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision.Revision, o)
+	})
+	switch {
+	case errors.Is(err, ErrLeaseLost):
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
+	case err != nil && j.failedStep() == stepQuiesce:
+		j.Error = err.Error()
+		if resumeErr := resumeWorkloads(cleanup, k, o.timeout); resumeErr != nil {
+			j.State = journalFailed
+			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run the rollback again, or nullify selfhosted maintenance off --apply --force", resumeErr, k.release),
+				j.save(cleanup, k, time.Now()))
+		}
+		j.State = journalAborted
+		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), releaseLease(cleanup, k, holder))
+	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: fix the cause and run the rollback again", err), j.save(ctx, k, time.Now()))
+		if errors.Is(err, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
+		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: fix the cause and run the rollback again", err), j.save(cleanup, k, time.Now()))
 	}
 	j.State = journalDone
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.save(cleanup, k, time.Now()); err != nil {
 		return err
 	}
-	if err := releaseLease(ctx, k, holder); err != nil {
+	if err := releaseLease(cleanup, k, holder); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
 	return nil
 }
 
-func rollbackSteps(ctx context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision int, o rollbackOptions) error {
+// rollbackSteps runs the steps of a rollback on ctx and writes the journal
+// on cleanup, which a signal does not cancel.
+func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision int, o rollbackOptions) error {
 	steps := []struct {
 		name string
 		run  func() error
@@ -162,7 +191,7 @@ func rollbackSteps(ctx context.Context, k *kube, j *journal, values *chartValues
 			return fmt.Errorf("step %s: %w", step.name, err)
 		}
 		j.record(step.name, stepDone, "", time.Now())
-		if err := j.save(ctx, k, time.Now()); err != nil {
+		if err := j.save(cleanup, k, time.Now()); err != nil {
 			return err
 		}
 	}

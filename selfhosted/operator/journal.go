@@ -13,14 +13,21 @@ import (
 // journalKey is the key of the journal in the ConfigMap <release>-maintenance.
 const journalKey = "journal.json"
 
-// Journal states.
+// Journal states. In the state running, the holder of the journal runs it.
+// In every other state, that run ended. held, failed and interrupted are
+// unfinished: the lock stays and a later run continues or ends them. aborted
+// and done are finished: aborted stopped before it changed the release,
+// started the workloads again and freed the lock, so it cannot resume.
 const (
-	journalRunning = "running"
-	journalFailed  = "failed"
-	journalDone    = "done"
-	stepDone       = "done"
-	stepSkipped    = "skipped"
-	stepFailed     = "failed"
+	journalRunning     = "running"
+	journalHeld        = "held"
+	journalFailed      = "failed"
+	journalInterrupted = "interrupted"
+	journalAborted     = "aborted"
+	journalDone        = "done"
+	stepDone           = "done"
+	stepSkipped        = "skipped"
+	stepFailed         = "failed"
 )
 
 // Operations that write a journal.
@@ -28,6 +35,13 @@ const (
 	operationUpgrade     = "upgrade"
 	operationRollback    = "rollback"
 	operationMaintenance = "maintenance"
+	operationRestore     = "restore"
+)
+
+// Operations that hold the Lease without a journal.
+const (
+	operationMigrate   = "migrate"
+	operationUninstall = "uninstall"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a
@@ -35,27 +49,31 @@ const (
 // stops can resume from the last step that finished.
 type journal struct {
 	Operation string `json:"operation"`
-	Holder    string `json:"holder"`
-	From      string `json:"from,omitempty"`
-	To        string `json:"to,omitempty"`
+	// Holder is the holder identity of the run that wrote the journal last.
+	Holder string `json:"holder"`
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
 	// Chart is the chart source of the target: the verified local archive of
 	// a release, or the --chart value.
-	Chart        string        `json:"chart,omitempty"`
-	ChartVersion string        `json:"chartVersion,omitempty"`
-	ChartSHA256  string        `json:"chartSHA256,omitempty"`
-	Values       []string      `json:"values,omitempty"`
-	Set          []string      `json:"set,omitempty"`
-	BackupDir    string        `json:"backupDir,omitempty"`
-	Recipient    string        `json:"recipient,omitempty"`
-	NoBackup     bool          `json:"noBackup,omitempty"`
-	SkipVerify   bool          `json:"skipVerify,omitempty"`
-	State        string        `json:"state"`
-	Error        string        `json:"error,omitempty"`
-	Steps        []journalStep `json:"steps"`
-	StartedAt    time.Time     `json:"startedAt"`
-	UpdatedAt    time.Time     `json:"updatedAt"`
-
-	lease *maintenanceLease
+	Chart        string `json:"chart,omitempty"`
+	ChartVersion string `json:"chartVersion,omitempty"`
+	ChartSHA256  string `json:"chartSHA256,omitempty"`
+	// ChartVerified is true when the chart is the archive of release To
+	// that the CLI checked against the signed release.json.
+	ChartVerified bool          `json:"chartVerified,omitempty"`
+	Values        []string      `json:"values,omitempty"`
+	ValuesSHA256  []string      `json:"valuesSHA256,omitempty"`
+	Set           []string      `json:"set,omitempty"`
+	BackupDir     string        `json:"backupDir,omitempty"`
+	Recipient     string        `json:"recipient,omitempty"`
+	SkipDatabases bool          `json:"skipDatabases,omitempty"`
+	NoBackup      bool          `json:"noBackup,omitempty"`
+	SkipVerify    bool          `json:"skipVerify,omitempty"`
+	State         string        `json:"state"`
+	Error         string        `json:"error,omitempty"`
+	Steps         []journalStep `json:"steps"`
+	StartedAt     time.Time     `json:"startedAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
 }
 
 // journalStep is one finished step of a journal.
@@ -90,18 +108,72 @@ func readJournal(ctx context.Context, k *kube) (*journal, error) {
 	return &j, nil
 }
 
-// save writes the journal, and renews the Lease of the journal when its last
-// renewal is older than leaseRenewAfter.
-func (j *journal) save(ctx context.Context, k *kube, now time.Time) error {
-	j.UpdatedAt = now.UTC()
-	if j.lease != nil && now.Sub(j.lease.renewed()) > leaseRenewAfter {
-		renewed, err := acquireLease(ctx, k, j.Holder, j.Operation, now)
-		if err != nil {
-			return err
-		}
-		j.lease = renewed
-	}
+// ended reports a journal whose run ended. A nil journal has no run.
+func (j *journal) ended() bool {
+	return j != nil && j.State != journalRunning
+}
 
+// unfinished reports a journal of an operation that did not finish: a run
+// is in progress, a maintenance window is open, or an operation waits for a
+// resume, a rollback or maintenance off.
+func (j *journal) unfinished() bool {
+	return j != nil && (j.State == journalRunning || j.State == journalHeld || j.resumable())
+}
+
+// resumable reports a journal that --resume can continue.
+func (j *journal) resumable() bool {
+	return j != nil && (j.State == journalFailed || j.State == journalInterrupted)
+}
+
+// continues reports a resumable journal of one of the operations, which a
+// new run of such an operation replaces.
+func (j *journal) continues(operations ...string) bool {
+	return j.resumable() && slices.Contains(operations, j.Operation)
+}
+
+// endedHolder returns the holder of a run that ended, whose Lease a new run
+// can take over, or "".
+func (j *journal) endedHolder() string {
+	if !j.ended() {
+		return ""
+	}
+	return j.Holder
+}
+
+// refuseUnfinished fails when the release has an unfinished journal, and
+// tells how to end it. A new operation calls it before it writes its own
+// journal.
+func refuseUnfinished(ctx context.Context, k *kube) error {
+	j, err := readJournal(ctx, k)
+	if err != nil || !j.unfinished() {
+		return err
+	}
+	var next string
+	switch {
+	case j.State == journalRunning:
+		next = "wait until it ends (nullify selfhosted maintenance status shows it)"
+	case j.State == journalHeld:
+		next = "end the maintenance window with nullify selfhosted maintenance off --apply first"
+	case j.Operation == operationUpgrade:
+		next = "continue it with nullify selfhosted upgrade --resume --apply, revert it with nullify selfhosted rollback --backup <dir> --apply, or end it with nullify selfhosted maintenance off --apply --force"
+	default:
+		next = fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
+	}
+	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, next)
+}
+
+// save checks that the run of the journal still holds the maintenance Lease,
+// then writes the journal.
+func (j *journal) save(ctx context.Context, k *kube, now time.Time) error {
+	if err := checkHolder(ctx, k, j.Holder); err != nil {
+		return err
+	}
+	return j.write(ctx, k, now)
+}
+
+// write writes the journal without a check of the Lease.
+func (j *journal) write(ctx context.Context, k *kube, now time.Time) error {
+	j.UpdatedAt = now.UTC()
 	data, err := json.Marshal(j)
 	if err != nil {
 		return fmt.Errorf("encode the maintenance journal: %w", err)

@@ -88,3 +88,26 @@ var ErrVersionMismatch = errors.New("the release reports another version than th
 // ErrNoChecksums is returned for a backup directory without checksums, which
 // a CLI before checksums wrote.
 var ErrNoChecksums = errors.New("the backup has no checksums file")
+
+// ErrLeaseLost is returned when the maintenance Lease of a run goes to
+// another holder while the run is in progress.
+var ErrLeaseLost = errors.New("the run lost the maintenance lock of the release")
+
+// ErrUnfinishedJournal is returned when a new operation would replace the
+// journal of an operation that did not finish.
+var ErrUnfinishedJournal = errors.New("the release has an unfinished maintenance operation")
+
+// ErrInterrupted is returned when a signal stops an operation.
+var ErrInterrupted = errors.New("interrupted by a signal")
+
+// ErrHelmPending is returned when helm reports the release in a pending
+// state, which an interrupted helm command leaves.
+var ErrHelmPending = errors.New("helm reports the release in a pending state")
+
+// ErrUnverifiedChart is returned when a resume cannot show that the chart
+// of the journal is the chart that the operation started with.
+var ErrUnverifiedChart = errors.New("the chart of the journal is not verified")
+
+// ErrNoKubeContext is returned when a command that changes the cluster runs
+// without an explicit kubeconfig context.
+var ErrNoKubeContext = errors.New("a command that changes the cluster needs an explicit kubeconfig context")

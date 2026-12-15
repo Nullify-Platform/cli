@@ -178,8 +178,9 @@ func (s *settings) cachedRelease(version string) (*release.Manifest, *release.Ca
 
 // licensedChart sets --chart to the signed chart of the licence: pulled by
 // digest from the registry with the licence credential, or from the release
-// cache of an imported offline bundle on an air-gapped install. A --chart
-// that the user gives wins.
+// cache of an imported offline bundle on an air-gapped install. helm reads a
+// private copy of the verified archive, which s.removeChart removes. A
+// --chart that the user gives wins.
 func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) error {
 	stderr := cmd.ErrOrStderr()
 	if s.chart != "" {
@@ -187,7 +188,7 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		return nil
 	}
 
-	var path, version string
+	var path, version, sum string
 	if s.offline(lic.claims) {
 		m, cache, err := s.cachedRelease(s.version)
 		if err != nil {
@@ -204,13 +205,19 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		if err != nil {
 			return err
 		}
-		path, version = filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version
+		path, version, sum = filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version, m.Chart.ArchiveSHA256
 	} else {
 		var err error
-		if path, version, err = s.pullChart(cmd.Context(), s.version); err != nil {
+		if path, version, sum, err = s.pullChart(cmd.Context(), s.version); err != nil {
 			return err
 		}
 	}
+	private, _, remove, err := privateChart(path, sum)
+	if err != nil {
+		return err
+	}
+	s.removeChart = remove
+	path = private
 
 	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", path, version)
 	s.chart, s.version = path, ""
@@ -219,33 +226,34 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 
 // pullChart downloads release.json of version (default the newest release
 // that the licence allows), checks it, checks that this CLI can operate the
-// release, and pulls its chart by digest.
-func (s *settings) pullChart(ctx context.Context, version string) (string, string, error) {
+// release, and pulls its chart by digest. It returns the chart archive, the
+// version and the archive sha256 that release.json pins.
+func (s *settings) pullChart(ctx context.Context, version string) (string, string, string, error) {
 	ch, _, err := s.channel()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if version == "" {
 		releases, err := ch.Check(ctx)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		latest, ok := releases.Index.Latest()
 		if !ok {
-			return "", "", fmt.Errorf("%w: the licence allows no release", release.ErrNotEntitled)
+			return "", "", "", fmt.Errorf("%w: the licence allows no release", release.ErrNotEntitled)
 		}
 		version = latest.Version
 	}
 	downloaded, err := ch.Download(ctx, version)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	path, err := ch.FetchChart(ctx, downloaded.Manifest)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return path, version, nil
+	return path, version, downloaded.Manifest.Chart.ArchiveSHA256, nil
 }

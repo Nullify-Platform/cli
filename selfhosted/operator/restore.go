@@ -81,6 +81,9 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	}
 
 	if o.secretsOnly {
+		if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
+			return err
+		}
 		return restoreKeySecrets(ctx, k, secrets, o.force)
 	}
 
@@ -110,10 +113,69 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 	}
 
+	holder, j, err := startRestore(ctx, k, o)
+	if err != nil {
+		return err
+	}
+	cleanup := context.WithoutCancel(ctx)
+	err = runHeld(ctx, k, holder, operationRestore, func(ctx context.Context) error {
+		return restoreData(ctx, k, o, installed, installArgs, values, secrets, present, load)
+	})
+	return finishRestore(cleanup, k, holder, j, err)
+}
+
+// startRestore takes the maintenance Lease for a restore and writes its
+// journal. It refuses an unfinished operation other than a restore that
+// failed, which a restore runs again. A restore from a directory makes the
+// namespace first, which holds the Lease.
+func startRestore(ctx context.Context, k *kube, o restoreOptions) (string, *journal, error) {
+	prior, err := readJournal(ctx, k)
+	if err != nil {
+		return "", nil, err
+	}
+	if prior.unfinished() && !prior.continues(operationRestore) {
+		return "", nil, refuseUnfinished(ctx, k)
+	}
 	if o.stamp == "" {
 		if err := ensureNamespace(ctx, k); err != nil {
-			return err
+			return "", nil, err
 		}
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationRestore, time.Now(), prior.endedHolder()); err != nil {
+		return "", nil, err
+	}
+	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(o.from, o.stamp), Chart: o.chart.ref,
+		State: journalRunning, StartedAt: time.Now().UTC()}
+	if err := j.save(ctx, k, time.Now()); err != nil {
+		return "", nil, err
+	}
+	return holder, j, nil
+}
+
+// finishRestore closes the journal of a restore. A restore that failed keeps
+// the Lease, so only a new restore or maintenance off --force continues.
+func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err error) error {
+	switch {
+	case errors.Is(err, ErrLeaseLost):
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
+	case err != nil:
+		j.State, j.Error = journalFailed, err.Error()
+		if errors.Is(err, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
+		j.record(stepRestore, stepFailed, err.Error(), time.Now())
+		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock until nullify selfhosted restore succeeds", err), j.save(ctx, k, time.Now()))
+	}
+	j.State = journalDone
+	j.record(stepRestore, stepDone, "", time.Now())
+	return errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, holder))
+}
+
+// restoreData restores the Secrets, installs an absent release and replaces
+// the data.
+func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool, installArgs []string, values *chartValues, secrets []savedSecret, present map[string]bool, load func(context.Context) error) error {
+	if o.stamp == "" {
 		if err := restoreSecrets(ctx, k, secrets, present); err != nil {
 			return err
 		}
@@ -191,7 +253,7 @@ func restoreTarget(ctx context.Context, k *kube, installed bool, installArgs []s
 // planRestore makes the checks that can refuse the restore and changes
 // nothing. It returns the saved Secrets that exist and the step that loads the
 // data.
-func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOptions, databases []string, secrets []savedSecret) (map[string]bool, func() error, error) {
+func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOptions, databases []string, secrets []savedSecret) (map[string]bool, func(context.Context) error, error) {
 	if values.facts.ReadonlyPostgres.TokenAuth {
 		return nil, nil, fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; use the provider's snapshot restore with cloud token authentication", ErrInvalidOption)
 	}
@@ -200,7 +262,7 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, func() error { return restoreStamp(ctx, k, job, manifest, o.timeout) }, nil
+		return nil, func(ctx context.Context) error { return restoreStamp(ctx, k, job, manifest, o.timeout) }, nil
 	}
 	if err := checkDatabaseLayout(values); err != nil {
 		return nil, nil, err
@@ -214,7 +276,7 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	if err != nil {
 		return nil, nil, err
 	}
-	return present, func() error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
+	return present, func(ctx context.Context) error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
 }
 
 // restoreChart pins the chart of the upgrade that follows the restore. It

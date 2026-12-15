@@ -26,6 +26,8 @@ type backupOptions struct {
 	skipDatabases bool
 	inCluster     bool
 	timeout       string
+	// underLease is true when the caller holds the maintenance Lease.
+	underLease bool
 }
 
 // backupManifest is release.json of a backup directory.
@@ -63,6 +65,11 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	}
 	if err := checkBackupMode(values, o, "--skip-databases"); err != nil {
 		return err
+	}
+	if !o.underLease {
+		if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
+			return err
+		}
 	}
 	if o.inCluster {
 		return runBackupCronJob(ctx, k, values, o.timeout)

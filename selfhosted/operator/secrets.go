@@ -914,6 +914,9 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+				return err
+			}
 			if err := ensureNamespace(ctx, k); err != nil {
 				return err
 			}

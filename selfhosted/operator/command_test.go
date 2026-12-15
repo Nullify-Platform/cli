@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -211,6 +212,7 @@ const (
 )
 
 func TestCommand(t *testing.T) {
+	runHolder(t, "me@host/run-1")
 	statusCalls := func(global string) []string {
 		return []string{
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --all --filter ^nullify$ --output json",
@@ -401,8 +403,12 @@ func TestCommand(t *testing.T) {
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod config view --minify --flatten --context prod",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 			}},
 		{name: "purge of an absent release passes the Job namespace", dir: noCheckout,
 			args:      []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--jobs-namespace", "scan-jobs", "--kube-context", "prod", "--chart", "{chart}"},
@@ -410,6 +416,7 @@ func TestCommand(t *testing.T) {
 			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data scan-jobs context prod config kind: Config\n",
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod config view --minify --flatten --context prod",
 			}},
@@ -422,8 +429,10 @@ func TestCommand(t *testing.T) {
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify status nullify --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --wait --wait-for-jobs --timeout 45m",
 				"helm --kube-context prod --namespace nullify history nullify --max 5",
 				"kubectl --context prod --namespace nullify logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --all-containers --prefix --tail=50 --ignore-errors",
@@ -437,8 +446,10 @@ func TestCommand(t *testing.T) {
 			wantCalls: append([]string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify status nullify --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --wait --wait-for-jobs --timeout 45m",
 			}, statusCalls("--context prod")...)},
 		{name: "upgrade with --set keeps the values of the release", dir: noCheckout,
@@ -449,8 +460,10 @@ func TestCommand(t *testing.T) {
 			wantCalls: append([]string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set domain=a.example --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify status nullify --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set domain=a.example --wait --wait-for-jobs --timeout 45m",
 			}, statusCalls("--context prod")...)},
 
@@ -463,6 +476,7 @@ func TestCommand(t *testing.T) {
 			},
 			wantOutput: []string{"1 key Secrets of release nullify restored in namespace nullify"},
 			wantCalls: []string{
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod get namespace nullify --ignore-not-found -o name",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
 				"kubectl --context prod --namespace nullify create --filename -",
@@ -514,16 +528,24 @@ func TestCommand(t *testing.T) {
 				{match: "helm*--dry-run=client*", out: plannedRestore},
 				{match: "kubectl*get secret nullify-generated --ignore-not-found -o json", out: generatedSecret(t, secretLabels("nullify"))},
 				{match: "helm*--wait*", exit: 1},
+				{match: "kubectl*get lease*", out: "", next: leaseJSON(t, "me@host/run-1", time.Now())},
 			},
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --dry-run=client --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
+				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify apply -f -",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify apply --field-manager=nullify-maintenance --filename -",
 				"kubectl --context prod --namespace nullify create --filename -",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --wait --wait-for-jobs --timeout 45m",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify apply --field-manager=nullify-maintenance --filename -",
 			},
 			wantErr: ErrCommand},
 		{name: "uninstall without purge keeps the data and needs no chart", dir: noCheckout,
@@ -533,7 +555,11 @@ func TestCommand(t *testing.T) {
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
 				"helm --kube-context prod --namespace nullify uninstall nullify --wait --timeout 30m",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 			}},
 		{name: "bootstrap of a test install runs the test install bootstrap on the selected context", dir: noCheckout,
 			args:      []string{"bootstrap", "--kube-context", "kind-x", "--", "--owner-login", "o"},

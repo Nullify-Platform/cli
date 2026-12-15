@@ -425,8 +425,12 @@ func TestLicensedChartPullsTheSignedChart(t *testing.T) {
 	cmd.SetContext(t.Context())
 	cmd.SetErr(new(strings.Builder))
 	require.NoError(t, s.licensedChart(cmd, lic))
-	require.True(t, strings.HasSuffix(s.chart, filepath.Join("1.2.0", "nullify-1.2.0.tgz")), s.chart)
+	require.Equal(t, "nullify-1.2.0.tgz", filepath.Base(s.chart))
+	require.NotContains(t, s.chart, f.cacheDir, "helm reads a private copy, not the cache")
+	require.Equal(t, f.archive, mustRead(t, s.chart))
 	require.Empty(t, s.version)
+	s.removeChart()
+	require.NoFileExists(t, s.chart)
 
 	s = &settings{opts: f.options(), version: "1.1.0", g: globalOptions{distURL: f.server.URL, license: licence}}
 	require.NoError(t, s.licensedChart(cmd, lic))

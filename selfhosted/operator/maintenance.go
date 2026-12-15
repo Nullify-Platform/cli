@@ -10,27 +10,44 @@ import (
 
 // maintenanceOn takes the maintenance Lease and stops everything of the
 // release that writes to the databases, for work that needs the release
-// stopped. maintenanceOff undoes it.
+// stopped. The journal then stays in the state held, with the Lease, until
+// maintenanceOff. A stop that fails partway puts the workloads back.
 func maintenanceOn(ctx context.Context, k *kube, timeout string) error {
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
 	}
-	holder := holderIdentity()
-	lease, err := acquireLease(ctx, k, holder, operationMaintenance, time.Now())
-	if err != nil {
+	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
-	j := &journal{Operation: operationMaintenance, Holder: holder, State: journalRunning, StartedAt: time.Now().UTC(), lease: lease}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationMaintenance, time.Now(), ""); err != nil {
+		return err
+	}
+	j := &journal{Operation: operationMaintenance, Holder: holder, State: journalRunning, StartedAt: time.Now().UTC()}
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
-	if err := quiesce(ctx, k, values, timeout); err != nil {
+
+	cleanup := context.WithoutCancel(ctx)
+	err = runHeld(ctx, k, holder, operationMaintenance, func(ctx context.Context) error { return quiesce(ctx, k, values, timeout) })
+	if errors.Is(err, ErrLeaseLost) {
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
+	}
+	if err != nil {
 		j.record(stepQuiesce, stepFailed, err.Error(), time.Now())
-		return errors.Join(fmt.Errorf("%w; nullify selfhosted maintenance off --apply starts what stopped", err), j.save(ctx, k, time.Now()))
+		j.Error = err.Error()
+		if resumeErr := resumeWorkloads(cleanup, k, timeout); resumeErr != nil {
+			j.State = journalHeld
+			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run nullify selfhosted maintenance off --apply", resumeErr, k.release),
+				j.save(cleanup, k, time.Now()))
+		}
+		j.State = journalAborted
+		return errors.Join(fmt.Errorf("%w; release %s did not enter maintenance mode and runs as before", err, k.release), j.save(cleanup, k, time.Now()), releaseLease(cleanup, k, holder))
 	}
 	j.record(stepQuiesce, stepDone, "", time.Now())
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	j.State = journalHeld
+	if err := j.save(cleanup, k, time.Now()); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s is in maintenance mode: the workloads are stopped and the CronJobs suspended. nullify selfhosted maintenance off --apply starts them\n", k.release)
@@ -38,38 +55,67 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string) error {
 }
 
 // maintenanceOff starts the stopped workloads, resumes the CronJobs, closes
-// the journal and frees the Lease. It takes the Lease first, so it refuses a
-// Lease that another operator holds.
-func maintenanceOff(ctx context.Context, k *kube, timeout string) error {
-	holder := holderIdentity()
+// the journal and frees the Lease. It takes the Lease first. Without force,
+// it refuses a run that is in progress and an unfinished upgrade, rollback
+// or restore, which it would end. With force, it takes the Lease whoever
+// holds it.
+func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) error {
 	j, err := readJournal(ctx, k)
 	if err != nil {
 		return err
 	}
-	operation := operationMaintenance
-	if j != nil && j.State != journalDone {
-		operation = j.Operation
-		if j.Operation == operationUpgrade && j.failedStep() == stepUpgrade {
-			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade to %s stopped in helm upgrade; the workloads start on the chart of the current revision\n", firstNonEmpty(j.To, j.ChartVersion, "the target"))
+	if !force {
+		switch {
+		case j != nil && j.State == journalRunning:
+			return fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends, or add --force when that run no longer runs",
+				ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
+		case j.unfinished() && j.Operation != operationMaintenance:
+			return fmt.Errorf("%w: maintenance off would end the %s of release %s, which is %s. Continue it (nullify selfhosted %s --resume --apply, or the %s again), revert it with nullify selfhosted rollback --backup <dir> --apply, or add --force to start the workloads on the current revision",
+				ErrUnfinishedJournal, j.Operation, k.release, j.State, j.Operation, j.Operation)
 		}
 	}
-	if _, err := acquireLease(ctx, k, holder, operation, time.Now()); err != nil {
+
+	holder := newHolder()
+	ended := j.endedHolder()
+	if force {
+		ended = anyHolder
+	}
+	if j == nil || !j.unfinished() && j.State != journalAborted {
+		j = &journal{Operation: operationMaintenance, StartedAt: time.Now().UTC()}
+	}
+	if _, err := acquireLease(ctx, k, holder, j.Operation, time.Now(), ended); err != nil {
 		return err
 	}
-	if err := resumeWorkloads(ctx, k, timeout); err != nil {
+	if j.Operation == operationUpgrade && j.failedStep() == stepUpgrade {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade to %s stopped in helm upgrade; the workloads start on the chart of the current revision\n", firstNonEmpty(j.To, j.ChartVersion, "the target"))
+	}
+	previous := j.State
+	j.Holder, j.State = holder, journalRunning
+	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
-	if j != nil && j.State != journalDone {
-		j.Holder, j.State, j.lease = holder, journalDone, nil
-		if j.Operation != operationMaintenance {
-			j.Error = "ended by nullify selfhosted maintenance off"
-		}
-		j.record(stepResume, stepDone, "", time.Now())
-		if err := j.save(ctx, k, time.Now()); err != nil {
-			return err
-		}
+
+	cleanup := context.WithoutCancel(ctx)
+	err = runHeld(ctx, k, holder, j.Operation, func(ctx context.Context) error { return resumeWorkloads(ctx, k, timeout) })
+	if errors.Is(err, ErrLeaseLost) {
+		return err
 	}
-	if err := deleteLease(ctx, k); err != nil {
+	if err != nil {
+		j.State, j.Error = previous, err.Error()
+		if previous == journalAborted || previous == "" {
+			j.State = journalHeld
+		}
+		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: run nullify selfhosted maintenance off --apply again", err), j.save(cleanup, k, time.Now()))
+	}
+	j.State = journalDone
+	if j.Operation != operationMaintenance {
+		j.Error = "ended by nullify selfhosted maintenance off"
+	}
+	j.record(stepResume, stepDone, "", time.Now())
+	if err := j.save(cleanup, k, time.Now()); err != nil {
+		return err
+	}
+	if err := releaseLease(cleanup, k, holder); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s left maintenance mode\n", k.release)
@@ -152,8 +198,8 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		return err
 	}
 	if j != nil && j.State == journalRunning {
-		j.State, j.Error = journalFailed, "unlocked by "+holderIdentity()+" with nullify selfhosted maintenance unlock --force"
-		if err := j.save(ctx, k, time.Now()); err != nil {
+		j.State, j.Error = journalFailed, "unlocked by "+operatorName()+" with nullify selfhosted maintenance unlock --force"
+		if err := j.write(ctx, k, time.Now()); err != nil {
 			return err
 		}
 	}

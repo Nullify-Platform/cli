@@ -31,6 +31,13 @@ All commands of the group take these flags:
 A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
 Then the profile.
 
+A command that changes the cluster (`--apply`, `install`, `secrets init`,
+`license pull-secret`, `doctor --drain-workers`) needs an explicit context:
+`--kube-context`, `K8S_CONTEXT` or a profile with a kube context. It does not
+use the current context of the kubeconfig. With `--host`, it also stops when
+the release serves another API address. Commands that only read use the
+current context when you give none.
+
 Commands that change the cluster preview the change and change nothing,
 unless you add `--apply`. With `--yes` no command asks a question: a command
 that needs a confirmation that `--yes` cannot give (`uninstall --purge`,
@@ -105,15 +112,37 @@ another region.
 | Command | What it does |
 | --- | --- |
 | `upgrade --to <version> [--backup-dir <dir> --backup-recipient <pem> \| --no-backup] [--apply]` | Finds the release in the signed release index, verifies `release.json`, the chart digest and the chart archive SHA-256, and refuses a release that needs a newer CLI, an unknown facts schema, a skipped `minUpgradeFrom` or a downgrade below `rollbackSafeTo`. Prints the notes and required actions of each release in between. Without `--apply` it also prints the changes of `secrets init` and the preflight verdict. With `--apply` it takes the maintenance lock (Lease `<release>-maintenance`), records each step in ConfigMap `<release>-maintenance`, and runs the preflight, maintenance mode, the backup, `secrets init`, `helm upgrade` of the verified chart, the checks and resume. `--chart` instead of `--to` upgrades to a chart that the CLI does not verify. |
-| `upgrade --resume --apply` | Continues an upgrade that stopped at or after `helm upgrade`. |
+| `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. |
 | `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
-| `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. |
+| `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. Without `--resume`, it takes a free lock and frees it after, or runs in an open maintenance window and keeps that lock. |
 | `rollback --backup <dir> [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. |
-| `maintenance on\|off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. |
+| `maintenance on\|off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. `off` refuses a run in progress and an unfinished upgrade, rollback or restore unless you add `--force`. |
 | `maintenance unlock --force [--apply]` | Removes the lock of an operation that no longer runs. |
 | `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the backup CronJob once. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. |
 | `restore --from <dir> --secrets-key <pem> [--secrets-only] [--apply]` | Restores the key Secrets and the databases of a backup. `--stamp` restores an in-cluster backup. |
+
+Each run takes the lock with its own holder id (`user@host/<run id>`) and
+records it in the journal. Another run, also of the same person on the same
+machine, cannot take a lock that a running operation holds. The running
+operation renews the lock every 5 minutes and stops when another holder takes
+it. A run that ends keeps the lock only when the release must stay stopped:
+the journal is then `held` (maintenance on), `failed` or `interrupted`, and the
+next `--resume`, `rollback`, `maintenance off` or `restore` takes it over. A
+new `upgrade`, `maintenance on`, `rollback` or `restore` refuses to replace an
+unfinished journal and names the command that continues or ends it.
+
+A failure or a signal (Ctrl-C, SIGTERM) before `helm upgrade` starts the
+workloads again with the replicas and CronJob states from before the stop,
+closes the journal as `aborted` (it cannot resume; run the upgrade again) and
+frees the lock. From `helm upgrade` on, the release stays stopped and keeps the
+lock. When helm reports the release as `pending-upgrade` after an interrupted
+`helm upgrade`, `upgrade --resume` stops and tells you how to roll helm back to
+the last deployed revision first. A resumed backup step keeps a complete backup
+of the earlier run and removes the staging folder of a backup that stopped.
+`rollback` needs `checksums.sha256` in the backup. `backup`, `install`,
+`secrets init`, `restore` and `uninstall` respect the lock; `backup` runs in an
+open maintenance window.
 
 The global `--license` and `--dist-url` select the release source of
 `upgrade --to` and `migrate --to`. Without `--license`, the licence Secret of

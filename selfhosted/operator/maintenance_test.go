@@ -1,10 +1,13 @@
 package operator
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,6 +116,15 @@ func leaseJSON(t *testing.T, holder string, renewed time.Time) string {
 	return string(data)
 }
 
+// runHolder makes every run of the test use holder, and returns it.
+func runHolder(t *testing.T, holder string) string {
+	t.Helper()
+	saved := newHolder
+	newHolder = func() string { return holder }
+	t.Cleanup(func() { newHolder = saved })
+	return holder
+}
+
 func testKube() *kube {
 	return &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
 }
@@ -123,11 +135,12 @@ const (
 )
 
 func TestAcquireLease(t *testing.T) {
-	holder := holderIdentity()
+	holder := runHolder(t, "me@host/run-1")
 	now := time.Now()
 	tests := []struct {
 		name      string
 		responses []response
+		ended     string
 		wantCalls []string
 		wantErr   error
 	}{
@@ -147,6 +160,15 @@ func TestAcquireLease(t *testing.T) {
 		{name: "the lock of this operator is renewed",
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, holder, now.Add(-time.Hour))}},
 			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -"}},
+		{name: "a valid lock of a run that ended is taken over",
+			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", now.Add(-time.Minute))}},
+			ended:     "other@laptop/run-0",
+			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -"}},
+		{name: "a valid lock of the same operator in another run is refused",
+			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-0", now.Add(-time.Minute))}},
+			ended:     "me@host/run-9",
+			wantCalls: []string{getLease},
+			wantErr:   ErrMaintenanceLocked},
 		{name: "a takeover that loses the race is refused",
 			responses: []response{
 				{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", now.Add(-3*time.Hour))},
@@ -159,7 +181,7 @@ func TestAcquireLease(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, tt.responses)
 
-			_, err := acquireLease(t.Context(), testKube(), holder, operationUpgrade, now)
+			_, err := acquireLease(t.Context(), testKube(), holder, operationUpgrade, now, tt.ended)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
@@ -170,7 +192,7 @@ func TestAcquireLease(t *testing.T) {
 func TestLeaseWriteKeepsResourceVersion(t *testing.T) {
 	calls := fakeToolsWithInput(t, []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", time.Now().Add(-3*time.Hour))}})
 
-	_, err := acquireLease(t.Context(), testKube(), "me@host", operationRollback, time.Now())
+	_, err := acquireLease(t.Context(), testKube(), "me@host", operationRollback, time.Now(), "")
 
 	require.NoError(t, err)
 	var written maintenanceLease
@@ -400,12 +422,41 @@ func upgradeResponses(t *testing.T, holder string, extra ...response) []response
 // the call and writes the encrypted Secrets file.
 const exportScript = "#!/usr/bin/env bash\nprintf 'export-secrets.sh\\n' >>\"$FAKE_DIR/calls.log\"\nprintf secrets >\"$4\"\n"
 
+// chartArchive writes a chart archive nullify-1.3.0.tgz with the scripts of
+// the chart and returns its path.
+func chartArchive(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+	archive := filepath.Join(t.TempDir(), "nullify-1.3.0.tgz")
+	f, err := os.Create(archive)
+	require.NoError(t, err)
+	compressed := gzip.NewWriter(f)
+	w := tar.NewWriter(compressed)
+	for _, script := range slices.Sorted(maps.Keys(scripts)) {
+		require.NoError(t, w.WriteHeader(&tar.Header{Name: "nullify/scripts/" + script, Mode: 0o700, Size: int64(len(scripts[script]))}))
+		_, err := w.Write([]byte(scripts[script]))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	require.NoError(t, compressed.Close())
+	require.NoError(t, f.Close())
+	return archive
+}
+
+// helmUpgradeCall returns the helm upgrade call of got, which reads a private
+// copy of the chart archive, and the path of that copy.
+func helmUpgradeCall(t *testing.T, got []string) (int, string) {
+	t.Helper()
+	const suffix = " --reset-then-reuse-values --wait --wait-for-jobs --timeout 45m"
+	i := indexOf(t, got, suffix)
+	_, rest, ok := strings.Cut(got[i], " upgrade nullify ")
+	require.True(t, ok, got[i])
+	return i, strings.TrimSuffix(rest, suffix)
+}
+
 func TestUpgradeBacksUpBeforeSecretsInit(t *testing.T) {
-	holder := holderIdentity()
+	holder := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, holder))
-	chart := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(chart, "scripts"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(chart, "scripts", "export-secrets.sh"), []byte(exportScript), 0o700))
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
 	fixture, _ := backupFixture(t)
 	output := filepath.Join(t.TempDir(), "backup")
 	src := testSource(chart, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
@@ -423,7 +474,10 @@ func TestUpgradeBacksUpBeforeSecretsInit(t *testing.T) {
 	quiesced := indexOf(t, got, "get cronjobs")
 	backedUp := indexOf(t, got, "export-secrets.sh")
 	secrets := indexOf(t, got, "get secret nullify-generated")
-	upgraded := indexOf(t, got, "upgrade nullify "+chart+" --reset-then-reuse-values --wait --wait-for-jobs --timeout 45m")
+	upgraded, private := helmUpgradeCall(t, got)
+	require.NotEqual(t, chart, private, "helm reads a private copy of the verified chart")
+	require.Equal(t, "nullify-1.3.0.tgz", filepath.Base(private))
+	require.NoFileExists(t, private, "the private copy is removed after the upgrade")
 	require.Less(t, quiesced, backedUp)
 	require.Less(t, backedUp, secrets)
 	require.Less(t, secrets, upgraded)
@@ -433,14 +487,18 @@ func TestUpgradeBacksUpBeforeSecretsInit(t *testing.T) {
 	require.Equal(t, journalDone, j.State)
 	require.Equal(t, "1.2.0", j.From)
 	require.Equal(t, "1.3.0", j.To)
+	require.True(t, j.ChartVerified)
+	require.Equal(t, holder, j.Holder)
+	require.True(t, j.SkipDatabases, "a resumed backup step keeps --backup-skip-databases")
+	require.Equal(t, filepath.Join(fixture, "cert.pem"), j.Recipient)
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=done", "secrets=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
 	require.NoError(t, verifyChecksums(output))
 }
 
 func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
-	holder := holderIdentity()
+	holder := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get secret nullify-generated*", exit: 1, stderr: "forbidden"}))
-	src := testSource("/charts/nullify", release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
+	src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
 	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, cliVersion: "0.44.0"}
 
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
@@ -451,9 +509,21 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	require.NotContains(t, strings.Join(got, "\n"), "--wait-for-jobs")
 	require.Greater(t, indexOf(t, got[indexOf(t, got, "get secret nullify-generated"):], "get cronjobs"), 0)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
-	j, _ := lastJournal(t, calls)
-	require.Equal(t, journalFailed, j.State)
+	j, abortedJournal := lastJournal(t, calls)
+	require.Equal(t, journalAborted, j.State)
 	require.Equal(t, stepSecrets, j.failedStep())
+
+	// The workloads run again, so the journal cannot resume: a resume would
+	// skip the stop and the backup.
+	calls = fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "kubectl*get configmap nullify-maintenance*", out: abortedJournal},
+	})
+	o.resume, o.to = true, ""
+	err = runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
+	require.ErrorIs(t, err, ErrNoJournal)
+	require.ErrorContains(t, err, "run it again without --resume")
+	require.Len(t, loggedCalls(t, calls), 2)
 }
 
 // migrationManifest is a rendered migration hook Job of chart 1.3.0.
@@ -463,16 +533,14 @@ const migrationManifest = `{"manifest":"kind: Job\napiVersion: batch/v1\nmetadat
 	`"chart":{"metadata":{"version":"1.3.0"},"values":{}}}`
 
 func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
-	holder := holderIdentity()
-	chart := filepath.Join(t.TempDir(), "nullify-1.3.0.tgz")
-	require.NoError(t, os.WriteFile(filepath.Join(chart), []byte("chart archive"), 0o600))
-	src := testSource(chart, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
-	upgradeCall := "upgrade nullify " + chart + " --reset-then-reuse-values --wait --wait-for-jobs --timeout 45m"
+	chart := chartArchive(t, nil)
+	upgradeCall := "*nullify-1.3.0.tgz --reset-then-reuse-values --wait --wait-for-jobs --timeout 45m"
 
 	// The migration hook fails: the release stays in maintenance mode.
-	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "helm*" + upgradeCall, exit: 1, stderr: "pre-upgrade hooks failed"}))
-	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, skipVerify: true, cliVersion: "0.44.0"}
-	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
+	first := runHolder(t, "me@host/run-1")
+	calls := fakeToolsWithInput(t, upgradeResponses(t, first, response{match: "helm*upgrade nullify " + upgradeCall, exit: 1, stderr: "pre-upgrade hooks failed"}))
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, skipVerify: true, cliVersion: "0.44.0"}
+	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 	require.ErrorIs(t, err, ErrCommand)
 	require.ErrorContains(t, err, "migrate up --resume --apply")
 	got := loggedCalls(t, calls)
@@ -480,25 +548,38 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Contains(t, got, kubectlProd+"logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --all-containers --prefix --tail=50 --ignore-errors")
 	j, failedJournal := lastJournal(t, calls)
 	require.Equal(t, journalFailed, j.State)
+	require.Equal(t, first, j.Holder)
+	require.False(t, j.ChartVerified)
+	require.Equal(t, sha256Hex(mustRead(t, chart)), j.ChartSHA256)
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=skipped", "secrets=done", "upgrade=failed"}, stepStates(j))
 
-	// migrate up --resume runs the migration Job of the journal's chart.
-	calls = fakeToolsWithInput(t, []response{
+	// migrate up --resume needs the unverified chart again, then runs the
+	// migration Job of that chart under the Lease of the ended run.
+	second := runHolder(t, "me@host/run-2")
+	migrateResponses := []response{
 		{match: "kubectl*get configmap nullify-maintenance*", out: failedJournal},
-		{match: "kubectl*get lease*", out: leaseJSON(t, holder, time.Now())},
+		{match: "kubectl*get lease*", out: leaseJSON(t, first, time.Now()), next: leaseJSON(t, second, time.Now())},
 		{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)},
 		{match: "kubectl*get job nullify-migrate -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
 		{match: "kubectl*get jobs*", out: `{"items":[]}`},
-	})
+	}
+	calls = fakeToolsWithInput(t, migrateResponses)
 	var out bytes.Buffer
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(New(Options{}))
 	root.SetOut(&out)
 	root.SetErr(new(bytes.Buffer))
 	root.SetArgs([]string{"selfhosted", "migrate", "up", "--resume", "--apply", "--kube-context", "prod"})
+	require.ErrorIs(t, root.Execute(), ErrUnverifiedChart)
+	require.Len(t, loggedCalls(t, calls), 1)
+
+	calls = fakeToolsWithInput(t, migrateResponses)
+	root.SetArgs([]string{"selfhosted", "migrate", "up", "--resume", "--apply", "--kube-context", "prod", "--chart", chart})
 	require.NoError(t, root.Execute())
 	got = loggedCalls(t, calls)
-	require.Contains(t, got, "helm --kube-context prod --namespace nullify upgrade nullify "+chart+" --reset-then-reuse-values --set advanced.migrations.command=up --dry-run=client --output json")
+	rendered := indexOf(t, got, "--set advanced.migrations.command=up --dry-run=client --output json")
+	require.Contains(t, got[rendered], "nullify-1.3.0.tgz")
+	require.NotContains(t, got[rendered], chart, "helm renders a private copy of the chart")
 	created := indexOf(t, got, "create -f -")
 	require.Greater(t, created, indexOf(t, got, "delete job nullify-migrate"))
 	var job map[string]any
@@ -510,17 +591,21 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Contains(t, out.String(), "continue the upgrade with nullify selfhosted upgrade --resume --apply")
 	j, migratedJournal := lastJournal(t, calls)
 	require.Equal(t, "migrate=done", stepStates(j)[len(j.Steps)-1])
+	require.Equal(t, second, j.Holder)
+	require.Equal(t, journalFailed, j.State)
 
 	// upgrade --resume repeats helm upgrade and the steps after it only.
-	calls = fakeToolsWithInput(t, upgradeResponses(t, holder,
+	third := runHolder(t, "me@host/run-3")
+	calls = fakeToolsWithInput(t, upgradeResponses(t, third,
 		response{match: "kubectl*get configmap nullify-maintenance*", out: migratedJournal},
-		response{match: "kubectl*get lease*", out: leaseJSON(t, holder, time.Now())},
+		response{match: "kubectl*get lease*", out: leaseJSON(t, second, time.Now()), next: leaseJSON(t, third, time.Now())},
 	))
-	o = upgradeOptions{release: releaseOptions{timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
+	o = upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
 	require.NoError(t, runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil))
 	got = loggedCalls(t, calls)
 	require.NotContains(t, strings.Join(got, "\n"), "get secret nullify-generated")
-	upgraded := indexOf(t, got, upgradeCall)
+	upgraded, _ := helmUpgradeCall(t, got)
+	require.Less(t, indexOf(t, got, "status nullify --output json"), upgraded, "helm status is checked for a pending release first")
 	require.Greater(t, indexOf(t, got, "get cronjobs"), upgraded)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
 	j, _ = lastJournal(t, calls)
@@ -528,23 +613,98 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=skipped", "secrets=done", "migrate=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
 }
 
-func TestUpgradeResumeRefusesAChangedChart(t *testing.T) {
-	chart := filepath.Join(t.TempDir(), "nullify-1.3.0.tgz")
-	require.NoError(t, os.WriteFile(chart, []byte("changed"), 0o600))
-	journalJSON, err := json.Marshal(journal{Operation: operationUpgrade, State: journalFailed, Chart: chart, ChartSHA256: sha256Hex([]byte("verified"))})
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}
+
+// journalConfigMap returns the ConfigMap of a journal, as kubectl get prints
+// it.
+func journalConfigMap(t *testing.T, j journal) string {
+	t.Helper()
+	journalJSON, err := json.Marshal(j)
 	require.NoError(t, err)
 	configMap, err := json.Marshal(map[string]any{"data": map[string]string{journalKey: string(journalJSON)}})
 	require.NoError(t, err)
-	calls := fakeToolsWithInput(t, []response{
-		{match: "helm*list*", out: installed},
-		{match: "kubectl*get configmap nullify-maintenance*", out: string(configMap)},
-	})
-	o := upgradeOptions{release: releaseOptions{timeout: "45m"}, apply: true, resume: true, yes: true}
+	return string(configMap)
+}
 
-	err = runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
+func TestUpgradeResumeRefusesAChartItCannotVerify(t *testing.T) {
+	chart := chartArchive(t, nil)
+	verified := sha256Hex(mustRead(t, chart))
+	other := filepath.Join(t.TempDir(), "nullify-1.3.0.tgz")
+	require.NoError(t, os.WriteFile(other, []byte("changed"), 0o600))
+	src := testSource(chart, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
+	changedSrc := testSource(other, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
+	changedSrc.manifests["1.3.0"].Chart.ArchiveSHA256 = verified
+	tests := []struct {
+		name    string
+		journal journal
+		chart   string
+		src     releaseSource
+		wantErr error
+	}{
+		{name: "a verified journal whose chart and sha256 someone blanked",
+			journal: journal{To: "1.3.0", Chart: "oci://registry.example.com/other", ChartVerified: true},
+			src:     src, wantErr: ErrUnverifiedChart},
+		{name: "a verified release whose cached archive changed",
+			journal: journal{To: "1.3.0", Chart: other, ChartSHA256: verified, ChartVerified: true},
+			src:     changedSrc, wantErr: release.ErrDigestMismatch},
+		{name: "a verified release that the source now pins with another sha256",
+			journal: journal{To: "1.3.0", Chart: chart, ChartSHA256: sha256Hex([]byte("verified before")), ChartVerified: true},
+			src:     src, wantErr: release.ErrDigestMismatch},
+		{name: "an unverified chart that the operator does not give again",
+			journal: journal{Chart: "oci://registry.example.com/other"}, wantErr: ErrUnverifiedChart},
+		{name: "an unverified chart that is not the chart the operator gives",
+			journal: journal{Chart: "oci://registry.example.com/other"}, chart: chart, wantErr: ErrUnverifiedChart},
+		{name: "an unverified archive that changed",
+			journal: journal{Chart: other, ChartSHA256: verified}, chart: other, wantErr: release.ErrDigestMismatch},
+		{name: "an unverified archive without its sha256",
+			journal: journal{Chart: chart}, chart: chart, wantErr: ErrUnverifiedChart},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.journal.Operation, tt.journal.State, tt.journal.Holder = operationUpgrade, journalFailed, "me@host/run-1"
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: installed},
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "kubectl*get configmap nullify-operator*", out: factsVersion("1.2.0")},
+			})
+			o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: tt.chart}, timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
 
-	require.ErrorIs(t, err, release.ErrDigestMismatch)
-	require.Len(t, loggedCalls(t, calls), 2)
+			err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, tt.src)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			for _, call := range loggedCalls(t, calls) {
+				require.NotRegexp(t, ` (patch|delete|create|apply|replace|upgrade) `, call)
+			}
+		})
+	}
+}
+
+func TestUpgradeResumeVerifiesTheReleaseAgain(t *testing.T) {
+	chart := chartArchive(t, nil)
+	src := testSource(chart, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0", MinUpgradeFrom: "1.2.0"})
+	j := journal{Operation: operationUpgrade, State: journalInterrupted, Holder: "me@host/run-1", To: "1.3.0", Chart: "/elsewhere/nullify-1.3.0.tgz",
+		ChartSHA256: sha256Hex(mustRead(t, chart)), ChartVerified: true}
+	fakeToolsWithInput(t, []response{{match: "kubectl*get configmap nullify-operator*", out: factsVersion("1.2.0")}})
+
+	resumed, err := resumeChart(t.Context(), testKube(), &j, src, "0.44.0", "", false)
+
+	require.NoError(t, err)
+	defer resumed.remove()
+	require.NotEqual(t, chart, resumed.ref)
+	require.NotEqual(t, j.Chart, resumed.ref, "the resume never uses the chart path of the journal")
+	require.Equal(t, mustRead(t, chart), mustRead(t, resumed.ref))
+	require.False(t, resumed.downgrade)
+
+	// A downgrade on resume follows the upgrade rules of the release index.
+	fakeToolsWithInput(t, []response{{match: "kubectl*get configmap nullify-operator*", out: factsVersion("1.4.0")}})
+	src = testSource(chart, release.IndexEntry{Version: "1.3.0"}, release.IndexEntry{Version: "1.4.0", RollbackSafeTo: "1.4.0"})
+	_, err = resumeChart(t.Context(), testKube(), &j, src, "0.44.0", "", false)
+	require.ErrorIs(t, err, release.ErrUpgradePath)
 }
 
 func TestUpgradeResumeNeedsAnUnfinishedJournal(t *testing.T) {
@@ -575,7 +735,7 @@ func rollbackBackup(t *testing.T) string {
 }
 
 func TestRollback(t *testing.T) {
-	holder := holderIdentity()
+	holder := runHolder(t, "me@host/run-1")
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
 	tests := []struct {
 		name    string
