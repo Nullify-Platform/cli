@@ -42,21 +42,26 @@ func TestMaintenanceOffActsOnlyOnARunThatEnded(t *testing.T) {
 	const other = "other@laptop/run-0"
 	me := runHolder(t, "me@host/run-1")
 	tests := []struct {
-		name    string
-		journal journal
-		force   bool
-		wantErr error
+		name      string
+		journal   journal
+		force     bool
+		wantErr   error
+		wantState string
 	}{
 		{name: "a run in progress is refused",
 			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, wantErr: ErrMaintenanceLocked},
 		{name: "an upgrade that waits for a resume is refused without --force",
 			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, wantErr: ErrUnfinishedJournal},
 		{name: "an upgrade that waits for a resume is ended with --force",
-			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, force: true},
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, force: true, wantState: journalForced},
 		{name: "a run in progress is ended with --force",
-			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, force: true},
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, force: true, wantState: journalForced},
+		{name: "an aborted upgrade stays aborted with --force",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalAborted}, force: true, wantState: journalAborted},
+		{name: "an aborted upgrade stays aborted",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalAborted}, wantState: journalAborted},
 		{name: "an open maintenance window of another run is ended",
-			journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}},
+			journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}, wantState: journalDone},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,7 +83,7 @@ func TestMaintenanceOffActsOnlyOnARunThatEnded(t *testing.T) {
 			require.Contains(t, got, kubectlProd+"replace "+maintenanceFieldManager+" --filename -")
 			require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
 			j, _ := lastJournal(t, calls)
-			require.Equal(t, journalDone, j.State)
+			require.Equal(t, tt.wantState, j.State)
 			require.Equal(t, me, j.Holder)
 		})
 	}

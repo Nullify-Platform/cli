@@ -688,6 +688,7 @@ func TestJournalState(t *testing.T) {
 		{name: "held", result: `{"data":{"journal":{"state":"held"}}}`, wantState: "held", wantNote: journalNotes["held"]},
 		{name: "interrupted", result: `{"data":{"journal":{"state":"interrupted"}}}`, wantState: "interrupted", wantNote: journalNotes["interrupted"]},
 		{name: "aborted", result: `{"data":{"journal":{"state":"aborted"}}}`, wantState: "aborted", wantNote: journalNotes["aborted"]},
+		{name: "forced", result: `{"data":{"journal":{"state":"forced"}}}`, wantState: "forced", wantNote: journalNotes["forced"]},
 		{name: "unknown state", result: `{"data":{"journal":{"state":"new"}}}`, wantState: "new"},
 		{name: "no journal", result: `{"data":{}}`},
 		{name: "not JSON", result: `x`},

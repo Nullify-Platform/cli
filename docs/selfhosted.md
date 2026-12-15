@@ -450,7 +450,7 @@ a step. When the change takes longer than 45 seconds, the apply returns
 in MCP) returns its state, the end of its progress output, its result, and for
 an upgrade, migration, rollback or maintenance switch the `maintenance status`
 journal of the cluster, with its state (`running`, `held`, `failed`,
-`interrupted`, `aborted` or `done`) and what that state means. The journal stays in the cluster after the CLI process
+`interrupted`, `aborted`, `forced` or `done`) and what that state means. The journal stays in the cluster after the CLI process
 ends.
 
 `health`, `doctor`, `diagnose` and `migrate_plan` create temporary Pods, Jobs

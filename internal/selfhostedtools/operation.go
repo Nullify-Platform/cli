@@ -72,7 +72,7 @@ type OperationStatus struct {
 	Journal      *Output `json:"journal,omitempty"`
 	JournalError string  `json:"journal_error,omitempty"`
 	// JournalState is the state of the maintenance journal: running, held,
-	// failed, interrupted, aborted or done. JournalNote tells what the state
+	// failed, interrupted, aborted, forced or done. JournalNote tells what the state
 	// means for the change.
 	JournalState string `json:"journal_state,omitempty"`
 	JournalNote  string `json:"journal_note,omitempty"`
@@ -85,6 +85,7 @@ var journalNotes = map[string]string{
 	"failed":      "The change stopped at a failed step and can continue: maintenance_status names the command that continues or ends it.",
 	"interrupted": "A signal or a cancel stopped the change in a step and it can continue: maintenance_status names the command that continues or ends it.",
 	"aborted":     "The change stopped before helm upgrade and started the workloads again. It cannot continue; make a new plan.",
+	"forced":      "maintenance off --force ended the change before it finished; the workloads run on the current helm revision. It cannot continue; make a new plan.",
 	"done":        "The change ended.",
 }
 

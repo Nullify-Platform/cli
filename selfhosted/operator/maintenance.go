@@ -107,9 +107,9 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 		}
 		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: run nullify selfhosted maintenance off --apply again", err), j.save(cleanup, k, time.Now()))
 	}
-	j.State = journalDone
-	if j.Operation != operationMaintenance {
-		j.Error = "ended by nullify selfhosted maintenance off"
+	j.State = endedByMaintenanceOff(j.Operation, previous)
+	if j.State == journalForced {
+		j.Error = "ended by nullify selfhosted maintenance off --force; the workloads run on the current helm revision"
 	}
 	j.record(stepResume, stepDone, "", time.Now())
 	if err := j.save(cleanup, k, time.Now()); err != nil {
@@ -120,6 +120,20 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s left maintenance mode\n", k.release)
 	return nil
+}
+
+// endedByMaintenanceOff returns the journal state after maintenance off
+// started the workloads. Only a maintenance window is done. Another
+// operation did not finish: an aborted one stays aborted, and one that
+// maintenance off --force ended is forced.
+func endedByMaintenanceOff(operation, previous string) string {
+	switch {
+	case operation == operationMaintenance:
+		return journalDone
+	case previous == journalAborted:
+		return journalAborted
+	}
+	return journalForced
 }
 
 // maintenanceState is the maintenance Lease and the journal of a release.

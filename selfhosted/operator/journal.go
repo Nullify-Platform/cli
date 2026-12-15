@@ -15,15 +15,18 @@ const journalKey = "journal.json"
 
 // Journal states. In the state running, the holder of the journal runs it.
 // In every other state, that run ended. held, failed and interrupted are
-// unfinished: the lock stays and a later run continues or ends them. aborted
-// and done are finished: aborted stopped before it changed the release,
-// started the workloads again and freed the lock, so it cannot resume.
+// unfinished: the lock stays and a later run continues or ends them.
+// aborted, forced and done are finished: aborted stopped before it changed
+// the release, started the workloads again and freed the lock, so it cannot
+// resume. forced is an operation that maintenance off --force ended before
+// it finished: the workloads run on the current helm revision.
 const (
 	journalRunning     = "running"
 	journalHeld        = "held"
 	journalFailed      = "failed"
 	journalInterrupted = "interrupted"
 	journalAborted     = "aborted"
+	journalForced      = "forced"
 	journalDone        = "done"
 	stepDone           = "done"
 	stepSkipped        = "skipped"
