@@ -27,10 +27,23 @@ type checkResult struct {
 // failures. Every report keeps the results. A table report prints them as
 // one table with a fix column at flush.
 type report struct {
-	out     io.Writer
-	table   bool
-	failed  int
-	results []checkResult
+	out   io.Writer
+	table bool
+	// progress gets one line per check as it finishes, so that a table
+	// report shows that the checks run. The table holds the status. Nil
+	// prints no progress.
+	progress io.Writer
+	failed   int
+	results  []checkResult
+}
+
+// progressTo returns the writer of the progress lines of a report that
+// prints to out: errOut for text output, nil for JSON output.
+func progressTo(out, errOut io.Writer) io.Writer {
+	if _, ok := out.(*jsonSink); ok {
+		return nil
+	}
+	return errOut
 }
 
 func (r *report) pass(check, detail string) {
@@ -54,6 +67,9 @@ func (r *report) add(result checkResult) {
 		r.failed++
 	}
 	r.results = append(r.results, result)
+	if r.progress != nil {
+		_, _ = fmt.Fprintf(r.progress, "  checked %s\n", result.check)
+	}
 	if sink, ok := r.out.(*jsonSink); ok {
 		sink.addCheck(result)
 		return

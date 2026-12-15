@@ -448,7 +448,7 @@ func deepCopyValue(value any) any {
 // that setup makes is a warning.
 func (r *setupRun) check(ctx context.Context) error {
 	r.say("\nChecks:")
-	rep := &report{out: r.out(), table: true}
+	rep := &report{out: r.out(), table: true, progress: progressTo(r.out(), r.cmd.ErrOrStderr())}
 	pending := map[string]bool{}
 	if r.a.createSecrets {
 		for _, spec := range r.a.secrets() {
@@ -459,8 +459,10 @@ func (r *setupRun) check(ctx context.Context) error {
 	if r.values.Advanced.Images.PullCredentials.Enabled {
 		pending[firstNonEmpty(r.values.Advanced.Images.PullCredentials.SecretName, name(r.k.release, "registry"))] = true
 	}
-	all := &report{out: io.Discard, table: true}
+	all := &report{out: io.Discard, table: true, progress: rep.progress}
 	preflight(ctx, r.k, r.values, all)
+	progress := rep.progress
+	rep.progress = nil
 	for _, result := range all.results {
 		if result.check == "license" {
 			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
@@ -470,6 +472,7 @@ func (r *setupRun) check(ctx context.Context) error {
 		}
 		rep.add(result)
 	}
+	rep.progress = progress
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
 	c.run(ctx, rep)
 	rep.flush()
