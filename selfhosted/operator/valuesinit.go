@@ -1471,7 +1471,7 @@ func (a *answers) nextSteps() string {
 			case key.env != "":
 				sources = append(sources, "--from-file="+key.key+`=<(printf %s "$`+key.env+`")`)
 			default:
-				sources = append(sources, "--from-literal="+key.key+"=<"+key.prompt+">")
+				sources = append(sources, "--from-file="+key.key+"=<file with the "+key.prompt+">")
 			}
 		}
 		kind := "secret generic"

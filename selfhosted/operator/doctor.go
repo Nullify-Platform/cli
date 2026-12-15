@@ -851,9 +851,9 @@ func exists(ctx context.Context, k *kube, r *report, option, kind, objectName st
 // secretKeyHints are the keys of the Secrets that the operator makes, by the
 // option that names the Secret.
 var secretKeyHints = map[string]string{
-	"advanced.scm.gitlab.existingSecret":          "token=<group or personal access token> --from-literal=webhook-secret=<a secret you choose>",
-	"advanced.integrations.gitlab.existingSecret": "client-secret=<secret of the OAuth application>",
-	"identity.dex.connectorSecret":                "<CONNECTOR_SECRET_NAME>=<client secret of the sign-in application>",
+	"advanced.scm.gitlab.existingSecret":          "token=<file with the group or personal access token> --from-file=webhook-secret=<file with a secret you choose>",
+	"advanced.integrations.gitlab.existingSecret": "client-secret=<file with the secret of the OAuth application>",
+	"identity.dex.connectorSecret":                "<CONNECTOR_SECRET_NAME>=<file with the client secret of the sign-in application>",
 }
 
 // missingObjectFix names the command or value that makes a missing object.
@@ -863,8 +863,8 @@ func missingObjectFix(option, kind, objectName, namespace string) string {
 		if option == "license.existingSecret" {
 			return "nullify selfhosted license install <license.json> --apply makes it from the licence file of this install"
 		}
-		keys := firstNonEmpty(secretKeyHints[option], "<key>=<value> (the keys: README, Secrets)")
-		return fmt.Sprintf("kubectl --namespace %s create secret generic %s --from-literal=%s; nullify selfhosted secrets init makes only the Secrets that Nullify owns", namespace, objectName, keys)
+		keys := firstNonEmpty(secretKeyHints[option], "<key>=<file with the value> (the keys: README, Secrets)")
+		return fmt.Sprintf("kubectl --namespace %s create secret generic %s --from-file=%s (a file keeps the value out of the shell history; remove it after); nullify selfhosted secrets init makes only the Secrets that Nullify owns", namespace, objectName, keys)
 	case "configmap":
 		return fmt.Sprintf("kubectl --namespace %s create configmap %s --from-file=ca.crt=<ca.pem> for a CA bundle", namespace, objectName)
 	case "clusterissuer.cert-manager.io":

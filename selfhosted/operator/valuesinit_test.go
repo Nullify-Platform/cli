@@ -771,3 +771,26 @@ func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
 		})
 	}
 }
+
+func TestNextStepsKeepSecretValuesOutOfTheCommandLine(t *testing.T) {
+	for _, a := range []*answers{
+		{scm: scmGitHub, identityMode: "dex", aiProviders: "anthropic,fireworks", tlsMode: "secret", postgresMode: "external", postgresProvider: "generic",
+			postgresProvision: "false", storeMode: "external", storeProvider: "s3", storeAuth: "accessKey", domain: "nullify.acme.example", output: "values.yaml"},
+		{scm: scmGitHub, identityMode: "oidc", aiProviders: "openaiCompatible", tlsMode: "certManager", postgresMode: "internal", storeMode: "internal",
+			domain: "nullify.acme.example", output: "values.yaml"},
+	} {
+		steps := a.nextSteps()
+
+		require.Contains(t, steps, "create secret")
+		require.NotContains(t, steps, "--from-literal")
+	}
+}
+
+func TestMissingSecretFixKeepsValuesOutOfTheCommandLine(t *testing.T) {
+	for _, option := range []string{"github.existingSecret", "identity.dex.connectorSecret", "advanced.integrations.gitlab.existingSecret", "advanced.scm.gitlab.existingSecret"} {
+		fix := missingObjectFix(option, "secret", "nullify-x", "nullify")
+
+		require.Contains(t, fix, "--from-file=")
+		require.NotContains(t, fix, "--from-literal")
+	}
+}
