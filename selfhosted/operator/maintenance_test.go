@@ -509,6 +509,8 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	require.NotContains(t, strings.Join(got, "\n"), " --wait --timeout ")
 	require.Greater(t, indexOf(t, got[indexOf(t, got, "get secret nullify-generated"):], "get cronjobs"), 0)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+	afterFailure := got[indexOf(t, got, "get secret nullify-generated"):]
+	require.Less(t, indexOf(t, afterFailure, "get deployment nullify-api"), indexOf(t, afterFailure, "get cronjobs"), "the failed step is reported before the workloads start again")
 	j, abortedJournal := lastJournal(t, calls)
 	require.Equal(t, journalAborted, j.State)
 	require.Equal(t, stepSecrets, j.failedStep())

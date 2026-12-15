@@ -927,7 +927,8 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 // aborted and frees the Lease: the release runs the chart it ran before. A
 // partial stop is undone too. From helm upgrade on, the release stays in
 // maintenance mode and keeps the Lease for --resume or rollback. A run that
-// lost the Lease changes nothing more.
+// lost the Lease changes nothing more. A failed step that was not
+// interrupted is recorded in the error reports of the release first.
 func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) error {
 	k, j := u.k, u.journal
 	if runErr == nil {
@@ -950,7 +951,11 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	if interrupted {
 		j.State = journalInterrupted
 	}
-	switch failed := j.failedStep(); failed {
+	failed := j.failedStep()
+	if !interrupted && failed != "" {
+		reportUpgradeFailure(ctx, k, j.From, firstNonEmpty(j.To, u.want, j.ChartVersion), failed, runErr)
+	}
+	switch failed {
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
 		var resumeErr error
 		if !u.o.noMaintenance && (failed == stepQuiesce || j.finished(stepQuiesce)) {
