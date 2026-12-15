@@ -419,7 +419,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list --all --short", out: "nullify\nbilling-app\n"}, {match: "helm*list*", out: "[]"},
 				{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"billing-0","labels":{"app.kubernetes.io/instance":"billing-app"}}}]}`}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify list --all --short",
 				"kubectl --context prod --namespace nullify get pods -o json",
 			},
