@@ -43,9 +43,18 @@ func configInitCommand(s *settings) *cobra.Command {
 		Short: "Write a values file from the install questions",
 		Long: "init asks the install questions on a terminal (a flag answers each one) for a minimal, production or\n" +
 			"airgapped install, writes the values file and prints the Secrets to create before nullify selfhosted doctor\n" +
-			"and install.",
+			"and install. --scm picks GitHub.com, GitHub Enterprise Server, GitLab or Bitbucket Data Center. An air-gapped\n" +
+			"profile or licence (--license) refuses GitHub.com, GitLab.com and Bitbucket Cloud.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			a.licenseAirgapped = s.airgapped()
+			if s.g.license != "" {
+				_, claims, err := s.licenseClaims()
+				if err != nil {
+					return err
+				}
+				a.licenseAirgapped = s.offline(claims)
+			}
 			return valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a)
 		},
 	}

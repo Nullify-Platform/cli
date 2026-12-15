@@ -26,7 +26,8 @@ type scmEndpoint struct {
 }
 
 // scmEndpoints lists the enabled source control servers that the install
-// reaches over the network.
+// reaches over the network. Bitbucket Cloud is not in the list: its URL is
+// always https://bitbucket.org, a public host with a public certificate.
 func scmEndpoints(values *chartValues) []scmEndpoint {
 	var endpoints []scmEndpoint
 	for _, provider := range []struct {
@@ -34,7 +35,6 @@ func scmEndpoints(values *chartValues) []scmEndpoint {
 		scm    scmProvider
 	}{
 		{"advanced.scm.gitlab", values.Advanced.SCM.GitLab},
-		{"advanced.scm.bitbucket", values.Advanced.SCM.Bitbucket},
 		{"advanced.scm.azureDevOps", values.Advanced.SCM.AzureDevOps},
 	} {
 		if provider.scm.Enabled && provider.scm.BaseURL != "" {
@@ -123,10 +123,11 @@ func checkSourceControl(ctx context.Context, values *chartValues, r *report) {
 // tenant of an enabled one.
 func checkOnboarding(values *chartValues, r *report) {
 	a := values.Advanced
+	dataCenter := bitbucketDataCenter(values)
 	enabled := map[string]bool{
 		"GitHub":    values.GitHub.Enabled,
 		"GitLab":    a.SCM.GitLab.Enabled,
-		"Bitbucket": a.SCM.Bitbucket.Enabled,
+		"Bitbucket": a.SCM.Bitbucket.Enabled || dataCenter,
 		"Azure":     a.SCM.AzureDevOps.Enabled,
 	}
 	anyEnabled := false
@@ -135,7 +136,8 @@ func checkOnboarding(values *chartValues, r *report) {
 	}
 	if !anyEnabled {
 		r.add(checkResult{check: "source control", status: statusFail, detail: "no source control system is enabled: nobody can onboard a tenant",
-			fix: "set github.enabled, or advanced.scm.gitlab.enabled, advanced.scm.bitbucket.enabled or advanced.scm.azureDevOps.enabled (see the source control page of https://docs.nullify.ai/self-hosted)"})
+			fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud) or a Bitbucket tenant (Bitbucket Data Center) " +
+				"(see the source control page of https://docs.nullify.ai/self-hosted)"})
 		return
 	}
 	if len(a.Tenants) > 0 {
@@ -161,7 +163,25 @@ func checkOnboarding(values *chartValues, r *report) {
 		r.add(checkResult{check: ownerOption, status: statusFail, detail: "empty: the install has no tenant", fix: "set it to the id of your top-level group, workspace or organization"})
 		return
 	}
-	r.pass("source control", "tenant "+values.tenantID())
+	detail := "tenant " + values.tenantID()
+	if provider == "Bitbucket" && dataCenter {
+		detail += " on Bitbucket Data Center: connect the server in the web app (Settings, Connectors)"
+	}
+	r.pass("source control", detail)
+}
+
+// bitbucketDataCenter reports a Bitbucket tenant without Bitbucket Cloud: the
+// tenant is on Bitbucket Data Center, which needs no advanced.scm.bitbucket
+// values. An admin connects the server in the web app after the install.
+func bitbucketDataCenter(values *chartValues) bool {
+	a := values.Advanced
+	if a.SCM.Bitbucket.Enabled {
+		return false
+	}
+	if len(a.Tenants) > 0 {
+		return slices.ContainsFunc(a.Tenants, func(tenant tenantEntry) bool { return tenant.Provider == "Bitbucket" })
+	}
+	return a.Tenant.Provider == "Bitbucket"
 }
 
 // checkTenants checks each entry of advanced.tenants: an enabled provider, a

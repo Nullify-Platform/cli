@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -30,11 +31,22 @@ var profileAnswers = map[string]answers{
 	},
 	"airgapped": {
 		platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "airgapped", domain: "nullify.acme.internal", tlsMode: "upstream", identityMode: "oidc", oidcIssuer: "https://sso.acme.internal",
-		githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.internal",
+		scm: "github-enterprise", scmCIDRs: "10.20.0.20/32", githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.internal",
 		postgresHost: "db.acme.internal", postgresCAFile: "/etc/acme/db-ca.pem", storeProvider: "s3Compatible", storeEndpoint: "https://ceph.acme.internal",
 		bucketPrefix: "acme", aiBaseURL: "https://llm.acme.internal/v1", aiModelSpec: "sonnet-5.5:3:15", modelStandard: "sonnet-5.5",
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", vulndbBundleVersion: "2026-11-30", temporalAddress: "temporal-frontend.temporal.svc:7233",
 		objectStoreCIDRs: []string{"10.20.0.0/24"},
+	},
+	"github-enterprise": {
+		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.example.com", tlsIssuer: "corp-issuer",
+		scm: "github-enterprise", githubBaseURL: "https://github.example.com", githubAppID: "12", githubAppSlug: "nullify", githubClientID: "Iv1.0000000000000000",
+		githubOwnerID: "3", githubInstallationID: "5", dexGitHubOrg: "example-org", scmCIDRs: "10.20.0.20/32", scmCAFile: "/etc/example/ghes-ca.pem",
+		adminEmail: "admin@example.com",
+	},
+	"bitbucket-datacenter": {
+		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.example.com", tlsIssuer: "corp-issuer",
+		scm: "bitbucket-datacenter", oidcIssuer: "https://sso.example.com", bitbucketWorkspaceID: "example-datacenter", bitbucketWorkspaceName: "Example",
+		scmCIDRs: "10.20.0.0/24", scmCAFile: "/etc/example/bitbucket-ca.pem", adminEmail: "admin@example.com",
 	},
 }
 
@@ -548,7 +560,7 @@ func TestObjectStoreCIDRs(t *testing.T) {
 		a := profileAnswers["airgapped"]
 		flags := []string{"selfhosted", "config", "init", "--values-output", output,
 			"--platform", a.platform, "--sandbox-dns-ip", a.sandboxDNSIP, "--profile", a.profile, "--domain", a.domain, "--tls-mode", a.tlsMode,
-			"--identity-mode", a.identityMode, "--oidc-issuer", a.oidcIssuer, "--github-base-url", a.githubBaseURL, "--github-app-id", a.githubAppID,
+			"--identity-mode", a.identityMode, "--oidc-issuer", a.oidcIssuer, "--scm", a.scm, "--scm-cidrs", a.scmCIDRs, "--github-base-url", a.githubBaseURL, "--github-app-id", a.githubAppID,
 			"--github-client-id", a.githubClientID, "--github-owner-id", a.githubOwnerID, "--admin-email", a.adminEmail, "--postgres-host", a.postgresHost,
 			"--postgres-ca-file", a.postgresCAFile, "--object-store-provider", a.storeProvider, "--object-store-endpoint", a.storeEndpoint,
 			"--bucket-prefix", a.bucketPrefix, "--ai-base-url", a.aiBaseURL, "--ai-model", a.aiModelSpec, "--model-standard", a.modelStandard,
@@ -573,7 +585,7 @@ func TestObjectStoreCIDRs(t *testing.T) {
 			} `yaml:"advanced"`
 		}
 		require.NoError(t, yaml.Unmarshal([]byte(written), &values))
-		require.Equal(t, []string{"10.20.0.0/24", "10.21.0.0/24", "fd00::/64"}, values.Advanced.Jobs.SandboxAllowedEgressCIDRs)
+		require.Equal(t, []string{"10.20.0.0/24", "10.21.0.0/24", "fd00::/64", "10.20.0.20/32"}, values.Advanced.Jobs.SandboxAllowedEgressCIDRs)
 	})
 
 	t.Run("no CIDR is refused with the message of the chart", func(t *testing.T) {
@@ -582,4 +594,178 @@ func TestObjectStoreCIDRs(t *testing.T) {
 		require.ErrorContains(t, err, "sandbox guests cannot reach the object store https://ceph.acme.internal: no public egress and no address for it: "+
 			"set advanced.sandbox.proxy.cidrs or advanced.jobs.sandboxAllowedEgressCIDRs (--object-store-cidr)")
 	})
+}
+
+// valueAt returns the value at a dotted path of a values document.
+func valueAt(t *testing.T, values map[string]any, path string) any {
+	t.Helper()
+	var current any = values
+	for _, key := range strings.Split(path, ".") {
+		m, ok := current.(map[string]any)
+		require.True(t, ok, "%s: %s is not a map", path, key)
+		current = m[key]
+	}
+	return current
+}
+
+// TestPrivateSourceControlWritesTheChartExamples checks that the choices
+// github-enterprise and bitbucket-datacenter write the values of the chart
+// examples values-github-enterprise.example.yaml and
+// values-bitbucket-datacenter.example.yaml.
+func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
+	tests := []struct {
+		profile    string
+		want       map[string]any
+		wantAbsent []string
+		wantOut    []string
+		wantSecret []string
+	}{
+		{profile: "github-enterprise",
+			want: map[string]any{
+				"github.baseURL": "https://github.example.com", "github.appId": "12", "github.appSlug": "nullify", "github.clientId": "Iv1.0000000000000000",
+				"github.existingSecret": "nullify-github-app", "github.ownerId": "3", "github.ownerType": "Organization", "github.installationId": "5",
+				"webhooks": "direct", "identity.mode": "dex", "identity.dex.connectorSecret": "nullify-dex-connectors",
+				"identity.dex.connectors": []any{map[string]any{"type": "github", "id": "ghes", "name": "GitHub Enterprise", "config": map[string]any{
+					"hostName": "github.example.com", "rootCA": "/etc/nullify/ca/ca.crt", "clientID": "Iv1.0000000000000000",
+					"clientSecret": "$GHES_CLIENT_SECRET", "orgs": []any{map[string]any{"name": "example-org"}},
+				}}},
+				"advanced.trust.caConfigMap":                "ghes-ca",
+				"advanced.networkPolicy.allowedEgressCIDRs": []any{"10.20.0.20/32"},
+				"advanced.jobs.sandboxAllowedEgressCIDRs":   []any{"10.20.0.20/32"},
+				"advanced.networkPolicy.kubeAPICIDRs":       []any{"10.96.0.1/32", "10.0.0.10/32"},
+			},
+			wantAbsent: []string{"advanced.tenant", "advanced.scm"},
+			wantOut:    []string{"webhook URL https://nullify.example.com/webhooks/github/webhook", "kubectl -n nullify create configmap ghes-ca --from-file=ca.crt=/etc/example/ghes-ca.pem"},
+			wantSecret: []string{"nullify-github-app", "nullify-dex-connectors/GHES_CLIENT_SECRET", "ghes-ca"},
+		},
+		{profile: "bitbucket-datacenter",
+			want: map[string]any{
+				"github.enabled": false, "webhooks": "direct",
+				"identity.mode": "oidc", "identity.issuerURL": "https://sso.example.com", "identity.clientSecretSecret": "nullify-oidc",
+				"advanced.tenant.provider": "Bitbucket", "advanced.tenant.bitbucket.workspaceId": "example-datacenter", "advanced.tenant.bitbucket.workspaceName": "Example",
+				"advanced.scm.bitbucketDataCenter.privateCIDRs": []any{"10.20.0.0/24"},
+				"advanced.trust.caConfigMap":                    "bitbucket-ca",
+				"advanced.jobs.sandboxAllowedEgressCIDRs":       []any{"10.20.0.0/24"},
+			},
+			wantAbsent: []string{"github.baseURL", "advanced.networkPolicy.allowedEgressCIDRs", "advanced.scm.bitbucket"},
+			wantOut: []string{"connect the server in the web app (Settings, Connectors, Source control connections)",
+				"direct webhooks go to https://nullify.example.com/api/core/bitbucket-datacenter/webhook",
+				"kubectl -n nullify create configmap bitbucket-ca --from-file=ca.crt=/etc/example/bitbucket-ca.pem"},
+			wantSecret: []string{"nullify-oidc/client-secret", "bitbucket-ca"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.profile, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			a.output = filepath.Join(t.TempDir(), "values.yaml")
+			var out bytes.Buffer
+
+			require.NoError(t, valuesInit(nil, &out, &a))
+
+			data, err := os.ReadFile(a.output)
+			require.NoError(t, err)
+			values := map[string]any{}
+			require.NoError(t, yaml.Unmarshal(data, &values))
+			for path, want := range tt.want {
+				require.Equal(t, want, valueAt(t, values, path), path)
+			}
+			for _, path := range tt.wantAbsent {
+				require.Nil(t, valueAt(t, values, path), path)
+			}
+			for _, want := range tt.wantOut {
+				require.Contains(t, out.String(), want)
+			}
+			var secrets []string
+			for _, spec := range a.secrets() {
+				secrets = append(secrets, spec.name)
+				for _, key := range spec.keys {
+					secrets = append(secrets, spec.name+"/"+key.key)
+				}
+			}
+			for _, want := range tt.wantSecret {
+				require.Contains(t, secrets, want)
+			}
+		})
+	}
+}
+
+func TestPrivateSourceControlRefuses(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		change  func(*answers)
+		wantErr string
+	}{
+		{name: "github with a GHES URL", profile: "minimal", change: func(a *answers) { a.githubBaseURL = "https://github.acme.example" },
+			wantErr: "pass --scm github-enterprise"},
+		{name: "github-enterprise needs its URL", profile: "github-enterprise", change: func(a *answers) { a.githubBaseURL = "" }, wantErr: "--github-base-url"},
+		{name: "github-enterprise on GitHub.com", profile: "github-enterprise", change: func(a *answers) { a.githubBaseURL = "https://github.com" }, wantErr: "use --scm github"},
+		{name: "github-enterprise over http", profile: "github-enterprise", change: func(a *answers) { a.githubBaseURL = "http://github.example.com" }, wantErr: "must be https"},
+		{name: "github-enterprise URL with a path", profile: "github-enterprise", change: func(a *answers) { a.githubBaseURL = "https://github.example.com/api/v3" }, wantErr: "not an https origin"},
+		{name: "server CIDRs are CIDRs", profile: "github-enterprise", change: func(a *answers) { a.scmCIDRs = "10.20.0.20" }, wantErr: "invalid CIDR"},
+		{name: "bitbucket-datacenter has no Dex sign-in", profile: "bitbucket-datacenter", change: func(a *answers) { a.identityMode = "dex" }, wantErr: "use --identity-mode oidc"},
+		{name: "bitbucket-datacenter needs its workspace id", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "" }, wantErr: "--bitbucket-workspace-id"},
+		{name: "bitbucket-datacenter workspace id has no braces", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "{abc}" }, wantErr: "letters, digits and dashes"},
+		{name: "bitbucket-datacenter needs its private ranges", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "" }, wantErr: "--scm-cidrs"},
+		{name: "bitbucket-datacenter ranges are private", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "203.0.113.0/24" }, wantErr: "RFC 1918"},
+		{name: "bitbucket-datacenter ranges are /16 or narrower", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "10.0.0.0/8" }, wantErr: "/16 or narrower"},
+		{name: "bitbucket flags with github", profile: "minimal", change: func(a *answers) { a.bitbucketWorkspaceID = "x" }, wantErr: "set Bitbucket Data Center flags, but --scm is github"},
+		{name: "server flags with github", profile: "minimal", change: func(a *answers) { a.scmCIDRs = "10.20.0.0/24" }, wantErr: "set private server flags, but --scm is github"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			a.output = filepath.Join(t.TempDir(), "values.yaml")
+			tt.change(&a)
+
+			err := valuesInit(nil, &bytes.Buffer{}, &a)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.wantErr)
+			require.NoFileExists(t, a.output)
+		})
+	}
+}
+
+// TestAirgappedRefusesSaaSSourceControl checks that an air-gapped profile or
+// licence refuses GitHub.com, GitLab.com and Bitbucket Cloud, and takes the
+// servers on the customer's network.
+func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+		change  func(*answers)
+		wantErr string
+	}{
+		{name: "github.com on the airgapped profile", profile: "airgapped", change: func(a *answers) { a.scm, a.githubBaseURL, a.scmCIDRs = "github", "", "" },
+			wantErr: "GitHub.com is on the internet"},
+		{name: "github.com with an air-gapped licence", profile: "minimal", change: func(a *answers) { a.licenseAirgapped = true },
+			wantErr: "GitHub.com is on the internet"},
+		{name: "gitlab.com with an air-gapped licence", profile: "gitlab", change: func(a *answers) { a.licenseAirgapped, a.gitlabBaseURL = true, "https://gitlab.com" },
+			wantErr: "GitLab.com is on the internet"},
+		{name: "bitbucket cloud with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { a.licenseAirgapped, a.scm = true, "bitbucket" },
+			wantErr: "an air-gapped install cannot use it"},
+		{name: "github-enterprise on the airgapped profile needs the server CIDRs", profile: "airgapped", change: func(a *answers) { a.scmCIDRs = "" },
+			wantErr: "set --scm-cidrs"},
+		{name: "github-enterprise on the airgapped profile", profile: "airgapped", change: func(*answers) {}},
+		{name: "gitlab self-managed with an air-gapped licence", profile: "gitlab", change: func(a *answers) { a.licenseAirgapped = true }},
+		{name: "bitbucket-datacenter with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { a.licenseAirgapped = true }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			a.output = filepath.Join(t.TempDir(), "values.yaml")
+			tt.change(&a)
+
+			err := valuesInit(nil, &bytes.Buffer{}, &a)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.wantErr)
+			require.NoFileExists(t, a.output)
+		})
+	}
 }

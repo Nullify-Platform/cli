@@ -345,6 +345,7 @@ func installCommand(s *settings) *cobra.Command {
 				return err
 			}
 			options.license = lic
+			a.licenseAirgapped = s.airgapped() || (lic != nil && s.offline(lic.claims))
 			p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if !apply {
 				plan, err := previewInstall(cmd.Context(), k, p, options, a)

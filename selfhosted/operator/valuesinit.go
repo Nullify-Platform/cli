@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,25 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// bitbucketWorkspaceIDPattern is the workspace id of a Bitbucket Data Center
+// tenant, which the chart takes without braces.
+var bitbucketWorkspaceIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// Choices of --scm.
+const (
+	scmGitHub              = "github"
+	scmGitHubEnterprise    = "github-enterprise"
+	scmGitLab              = "gitlab"
+	scmBitbucketDataCenter = "bitbucket-datacenter"
+)
+
+// githubCom is the URL of GitHub.com.
+const githubCom = "https://github.com"
+
+// scmCAMountPath is the file of the advanced.trust.caConfigMap CA in the Dex
+// Pod.
+const scmCAMountPath = "/etc/nullify/ca/ca.crt"
+
 var (
 	scaffoldProfiles = []string{"minimal", "production", "airgapped"}
 	ingressModes     = []string{"ingress", "gateway"}
@@ -29,7 +49,7 @@ var (
 	tlsModes         = []string{"certManager", "secret", "upstream"}
 	identityModes    = []string{"dex", "oidc"}
 	ownerTypes       = []string{"Organization", "User"}
-	scmModes         = []string{"github", "gitlab"}
+	scmModes         = []string{scmGitHub, scmGitHubEnterprise, scmGitLab, scmBitbucketDataCenter}
 	dependencyModes  = []string{"internal", "external"}
 	postgresSSLModes = []string{"verify-full", "verify-ca", "require"}
 	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure"}
@@ -143,12 +163,20 @@ type answers struct {
 	sandboxRuntimeClass  string
 	temporalAddress      string
 	kubeAPICIDRs         string
+	// scmCIDRs are the CIDRs of a GitHub Enterprise Server or Bitbucket Data
+	// Center server on a private network.
+	scmCIDRs               string
+	scmCAFile              string
+	bitbucketWorkspaceID   string
+	bitbucketWorkspaceName string
+	// licenseAirgapped is set when the licence of the install is air-gapped.
+	licenseAirgapped bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
-	objectStoreCIDRs []string
-	imageRegistry        string
-	sbomImageMirror      string
-	vulndbBundleVersion  string
+	objectStoreCIDRs    []string
+	imageRegistry       string
+	sbomImageMirror     string
+	vulndbBundleVersion string
 
 	// secretInputs are the customer's secret values by flag name: a literal,
 	// file:<path> or env:<variable>.
@@ -169,6 +197,30 @@ type question struct {
 }
 
 func (a *answers) external(mode string) bool { return mode == "external" }
+
+// airgapped reports an air-gapped install: the airgapped profile or an
+// air-gapped licence.
+func (a *answers) airgapped() bool { return a.profile == "airgapped" || a.licenseAirgapped }
+
+// githubApp reports a GitHub App install: GitHub.com or GitHub Enterprise
+// Server.
+func (a *answers) githubApp() bool {
+	return a.scm == "" || a.scm == scmGitHub || a.scm == scmGitHubEnterprise
+}
+
+// privateServer reports a source control server on the customer's network:
+// GitHub Enterprise Server or Bitbucket Data Center.
+func (a *answers) privateServer() bool {
+	return a.scm == scmGitHubEnterprise || a.scm == scmBitbucketDataCenter
+}
+
+// scmCAConfigMap is the ConfigMap of the CA of the source control server.
+func (a *answers) scmCAConfigMap() string {
+	if a.scm == scmBitbucketDataCenter {
+		return "bitbucket-ca"
+	}
+	return "ghes-ca"
+}
 
 func (a *answers) aiProviderList() []string {
 	if a.aiProviders == "" || a.aiProviders == "off" {
@@ -196,8 +248,9 @@ func (a *answers) questions() []question {
 	qs := []question{
 		{field: &a.platform, flag: "platform", prompt: "Platform of the cluster", choices: platforms,
 			usage: "eks, gke, aks or onprem: the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
-		{field: &a.scm, flag: "scm", prompt: "Source control system", choices: scmModes, fallback: "github",
-			usage: "github (a GitHub App, GitHub.com or GitHub Enterprise Server) or gitlab (a self-managed GitLab or GitLab.com; the tenant is one top-level group)"},
+		{field: &a.scm, flag: "scm", prompt: "Source control system", choices: scmModes, fallback: scmGitHub,
+			usage: "github (a GitHub App on GitHub.com), github-enterprise (a GitHub App on GitHub Enterprise Server), gitlab (a self-managed GitLab or GitLab.com; " +
+				"the tenant is one top-level group) or bitbucket-datacenter (Bitbucket Data Center or Server; an admin connects it in the web app after the install)"},
 		{field: &a.sandboxDNSIP, flag: "sandbox-dns-ip", prompt: "Fixed ClusterIP of the sandbox DNS resolver (empty: the cluster assigns one)", optional: true,
 			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes"},
 		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
@@ -233,28 +286,48 @@ func (a *answers) questions() []question {
 		qs = append(qs, question{field: &a.tlsIssuer, flag: "tls-issuer", prompt: "cert-manager ClusterIssuer"})
 	}
 
-	qs = append(qs, question{field: &a.identityMode, flag: "identity-mode", prompt: "Sign-in", choices: identityModes, fallback: "dex",
-		usage: "dex (people sign in with GitHub or GitLab through Dex) or oidc (your OIDC issuer)"})
-	if a.identityMode == "oidc" {
+	identityDefault := "dex"
+	if a.scm == scmBitbucketDataCenter {
+		identityDefault = "oidc"
+	}
+	qs = append(qs, question{field: &a.identityMode, flag: "identity-mode", prompt: "Sign-in", choices: identityModes, fallback: identityDefault,
+		usage: "dex (people sign in with GitHub or GitLab through Dex) or oidc (your OIDC issuer; the only choice with bitbucket-datacenter)"})
+	switch {
+	case a.identityMode == "oidc":
 		qs = append(qs,
 			question{field: &a.oidcIssuer, flag: "oidc-issuer", prompt: "OIDC issuer URL"},
 			question{field: &a.oidcClientID, flag: "oidc-client-id", prompt: "OIDC client id", fallback: "nullify"})
-	} else if a.scm == "gitlab" {
+	case a.scm == scmGitLab:
 		qs = append(qs, question{field: &a.gitlabSigninClientID, flag: "gitlab-signin-client-id", prompt: "Client id of the GitLab OAuth application for sign-in (Dex)"})
-	} else {
+	case a.githubApp():
 		qs = append(qs, question{field: &a.dexGitHubOrg, flag: "dex-github-org", prompt: "GitHub organization whose members may sign in"})
 	}
 
-	if a.scm == "gitlab" {
+	switch a.scm {
+	case scmBitbucketDataCenter:
+		qs = append(qs,
+			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "Workspace id of the tenant: a stable id that you choose (letters, digits and dashes; the tenant is Bitbucket-<id>)"},
+			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Display name of the tenant (empty: the workspace id)", optional: true},
+			question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "Private CIDRs of the Bitbucket Data Center server, comma-separated (RFC 1918, /16 or narrower)",
+				usage: "CIDRs of the GitHub Enterprise Server or Bitbucket Data Center server, comma-separated (Bitbucket Data Center: RFC 1918, /16 or narrower)"},
+			question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true,
+				usage: "PEM file of the CA that signed the GitHub Enterprise Server or Bitbucket Data Center certificate"},
+		)
+	case scmGitLab:
 		qs = append(qs,
 			question{field: &a.gitlabBaseURL, flag: "gitlab-base-url", prompt: "GitLab URL (https; the external_url of GitLab)"},
 			question{field: &a.gitlabGroupID, flag: "gitlab-group-id", prompt: "Numeric id of the top-level GitLab group (the tenant)"},
 			question{field: &a.gitlabGroupName, flag: "gitlab-group-name", prompt: "Path of the top-level GitLab group"},
 			question{field: &a.gitlabOAuthClientID, flag: "gitlab-oauth-client-id", prompt: "Client id of the GitLab OAuth application of the connect flow (empty: the token path only)", optional: true},
 		)
-	} else {
+	default:
+		baseURL := question{field: &a.githubBaseURL, flag: "github-base-url", prompt: "GitHub URL", fallback: githubCom,
+			usage: "GitHub Enterprise Server URL (https origin; --scm github-enterprise)"}
+		if a.scm == scmGitHubEnterprise {
+			baseURL.prompt, baseURL.fallback = "GitHub Enterprise Server URL (https origin)", ""
+		}
 		qs = append(qs,
-			question{field: &a.githubBaseURL, flag: "github-base-url", prompt: "GitHub URL", fallback: "https://github.com", usage: "GitHub URL; set for GitHub Enterprise Server"},
+			baseURL,
 			question{field: &a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
 			question{field: &a.githubAppSlug, flag: "github-app-slug", prompt: "GitHub App slug (the name in its URL)", optional: true},
 			question{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id"},
@@ -262,6 +335,11 @@ func (a *answers) questions() []question {
 			question{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
 			question{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (empty until the App is installed)", optional: true},
 		)
+		if a.scm == scmGitHubEnterprise {
+			qs = append(qs,
+				question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "CIDRs of GitHub Enterprise Server, comma-separated (empty: on a public address)", optional: !a.airgapped()},
+				question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true})
+		}
 	}
 	qs = append(qs,
 		question{field: &a.adminEmail, flag: "admin-email", prompt: "Email of the first administrator"},
@@ -348,6 +426,8 @@ type secretItem struct {
 	generate bool
 	// env names the variable that the printed kubectl command reads.
 	env string
+	// path is the local file of a file key without a flag.
+	path string
 }
 
 // secretSpec is a Secret (or the ConfigMap of a CA) that the values file
@@ -386,7 +466,8 @@ var secretFlags = []struct{ flag, usage string }{
 // the source of each key. Nullify generates the values it owns.
 func (a *answers) secrets() []secretSpec {
 	var specs []secretSpec
-	if a.scm == "gitlab" {
+	switch {
+	case a.scm == scmGitLab:
 		specs = append(specs, secretSpec{name: gitlabSCMSecret, keys: []secretItem{
 			{key: "token", flag: "gitlab-token", prompt: "GitLab access token", env: "GITLAB_TOKEN"},
 			{key: "webhook-secret", generate: true},
@@ -396,7 +477,7 @@ func (a *answers) secrets() []secretSpec {
 				{key: "client-secret", flag: "gitlab-client-secret", prompt: "secret of the GitLab OAuth application of the connect flow", env: "GITLAB_CLIENT_SECRET"},
 			}})
 		}
-	} else {
+	case a.githubApp():
 		specs = append(specs, secretSpec{name: githubAppSecret, keys: []secretItem{
 			{key: "private-key", flag: "github-private-key", prompt: "GitHub App private key PEM file", file: true},
 			{key: "webhook-secret", flag: "github-webhook-secret", prompt: "GitHub App webhook secret"},
@@ -406,12 +487,17 @@ func (a *answers) secrets() []secretSpec {
 	switch {
 	case a.identityMode == "oidc":
 		specs = append(specs, secretSpec{name: oidcSecret, keys: []secretItem{{key: "client-secret", flag: "oidc-client-secret", prompt: "OIDC client secret"}}})
-	case a.scm == "gitlab":
+	case a.scm == scmGitLab:
 		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{
 			{key: "GITLAB_CLIENT_SECRET", flag: "gitlab-signin-client-secret", prompt: "secret of the GitLab OAuth application for sign-in", env: "GITLAB_SIGNIN_CLIENT_SECRET"},
 		}})
-	default:
+	case a.scm == scmGitHubEnterprise:
+		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{{key: "GHES_CLIENT_SECRET", flag: "github-client-secret", prompt: "GitHub App client secret"}}})
+	case a.githubApp():
 		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{{key: "GITHUB_CLIENT_SECRET", flag: "github-client-secret", prompt: "GitHub App client secret"}}})
+	}
+	if a.privateServer() && a.scmCAFile != "" {
+		specs = append(specs, secretSpec{name: a.scmCAConfigMap(), configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.scmCAFile}}})
 	}
 	var aiKeys []secretItem
 	for _, provider := range a.aiProviderList() {
@@ -446,7 +532,7 @@ func (a *answers) secrets() []secretSpec {
 			role("vulndb-readonly-password", "postgres-vulndb-readonly-password", "password of the vulnerability database readonly role"),
 		}})
 		if a.postgresCAFile != "" {
-			specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true}}})
+			specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.postgresCAFile}}})
 		}
 	}
 	if a.external(a.storeMode) {
@@ -557,7 +643,8 @@ func (a *answers) collect(p *prompter) error {
 	if len(missing) > 0 {
 		hint := ""
 		if slices.ContainsFunc(missing, func(flag string) bool { return strings.HasPrefix(flag, "--github-") || flag == "--dex-github-org" }) {
-			hint = ". The questions write a GitHub install by default. For GitLab, pass --scm gitlab. For Bitbucket or Azure DevOps, write the values by hand " +
+			hint = ". The questions write a GitHub.com install by default. For GitLab, pass --scm gitlab; for GitHub Enterprise Server, --scm github-enterprise; " +
+				"for Bitbucket Data Center, --scm bitbucket-datacenter. For Bitbucket Cloud or Azure DevOps, write the values by hand " +
 				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f <values> --apply"
 		}
 		return fmt.Errorf("%w: set %s%s", ErrInvalidOption, strings.Join(missing, ", "), hint)
@@ -626,9 +713,14 @@ func (a *answers) validateObjectStoreCIDRs() error {
 	return nil
 }
 
-// refuseMixedSourceControl refuses the flags of the other source control
-// system than --scm names.
+// refuseMixedSourceControl refuses the flags of another source control
+// system than --scm names, and Bitbucket Cloud, which the questions do not
+// write.
 func (a *answers) refuseMixedSourceControl() error {
+	if a.scm == "bitbucket" || a.scm == "bitbucket-cloud" {
+		return fmt.Errorf("%w: --scm %s: the questions do not write Bitbucket Cloud, and an air-gapped install cannot use it. "+
+			"For Bitbucket Data Center, pass --scm bitbucket-datacenter. For Bitbucket Cloud, write advanced.scm.bitbucket by hand (the source control guide)", ErrInvalidOption, a.scm)
+	}
 	github := map[string]string{
 		"github-base-url": a.githubBaseURL, "github-app-id": a.githubAppID, "github-app-slug": a.githubAppSlug, "github-client-id": a.githubClientID,
 		"github-owner-id": a.githubOwnerID, "github-owner-type": a.githubOwnerType, "github-installation-id": a.githubInstallationID, "dex-github-org": a.dexGitHubOrg,
@@ -643,20 +735,97 @@ func (a *answers) refuseMixedSourceControl() error {
 	for _, flag := range []string{"gitlab-token", "gitlab-client-secret", "gitlab-signin-client-secret"} {
 		gitlab[flag] = *a.secretInput(flag)
 	}
-	other, flags := "GitLab", gitlab
-	if a.scm == "gitlab" {
-		other, flags = "GitHub", github
+	families := []struct {
+		name    string
+		flags   map[string]string
+		allowed bool
+	}{
+		{"GitHub", github, a.githubApp()},
+		{"GitLab", gitlab, a.scm == scmGitLab},
+		{"Bitbucket Data Center", map[string]string{"bitbucket-workspace-id": a.bitbucketWorkspaceID, "bitbucket-workspace-name": a.bitbucketWorkspaceName},
+			a.scm == scmBitbucketDataCenter},
+		{"private server", map[string]string{"scm-cidrs": a.scmCIDRs, "scm-ca-file": a.scmCAFile}, a.privateServer()},
 	}
-	var set []string
-	for flag, value := range flags {
-		if value != "" {
-			set = append(set, "--"+flag)
+	for _, family := range families {
+		if family.allowed {
+			continue
+		}
+		var set []string
+		for flag, value := range family.flags {
+			if value != "" {
+				set = append(set, "--"+flag)
+			}
+		}
+		if len(set) > 0 {
+			slices.Sort(set)
+			return fmt.Errorf("%w: %s set %s flags, but --scm is %s: one install uses one source control system. Remove the flags, or change --scm",
+				ErrInvalidOption, strings.Join(set, ", "), family.name, firstNonEmpty(a.scm, scmGitHub))
 		}
 	}
-	if len(set) > 0 {
-		slices.Sort(set)
-		return fmt.Errorf("%w: %s set %s flags, but --scm is %s: one install uses one source control system. Remove the flags, or change --scm",
-			ErrInvalidOption, strings.Join(set, ", "), other, firstNonEmpty(a.scm, "github"))
+	return nil
+}
+
+// validatePrivateServer checks the answers of GitHub Enterprise Server and
+// Bitbucket Data Center, and normalizes the server CIDRs.
+func (a *answers) validatePrivateServer() error {
+	if a.scm == scmGitHubEnterprise {
+		parsed, err := url.Parse(a.githubBaseURL)
+		switch {
+		case err != nil || parsed.Host == "" || parsed.User != nil || strings.TrimSuffix(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "":
+			return fmt.Errorf("%w: --github-base-url %q is not an https origin (want https://github.example.com)", ErrInvalidOption, a.githubBaseURL)
+		case parsed.Scheme != "https":
+			return fmt.Errorf("%w: --github-base-url %q must be https: Nullify sends the App credentials to it", ErrInvalidOption, a.githubBaseURL)
+		case parsed.Hostname() == "github.com" || parsed.Hostname() == "www.github.com":
+			return fmt.Errorf("%w: --github-base-url %q is GitHub.com: use --scm github", ErrInvalidOption, a.githubBaseURL)
+		}
+		a.githubBaseURL = "https://" + parsed.Host
+	}
+	if a.scm == scmBitbucketDataCenter {
+		if a.identityMode != "oidc" {
+			return fmt.Errorf("%w: --scm bitbucket-datacenter has no Dex sign-in: use --identity-mode oidc", ErrInvalidOption)
+		}
+		if !bitbucketWorkspaceIDPattern.MatchString(a.bitbucketWorkspaceID) {
+			return fmt.Errorf("%w: --bitbucket-workspace-id %q (letters, digits and dashes)", ErrInvalidOption, a.bitbucketWorkspaceID)
+		}
+	}
+
+	var cidrs []string
+	for _, cidr := range strings.Split(a.scmCIDRs, ",") {
+		if cidr = strings.TrimSpace(cidr); cidr == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil || prefix.Addr().Is4In6() {
+			return fmt.Errorf("%w: --scm-cidrs contains an invalid CIDR %q", ErrInvalidOption, cidr)
+		}
+		if prefix.Bits() == 0 {
+			return fmt.Errorf("%w: --scm-cidrs requires a nonzero prefix for %q", ErrInvalidOption, cidr)
+		}
+		if a.scm == scmBitbucketDataCenter && (!prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || prefix.Bits() < 16) {
+			return fmt.Errorf("%w: --scm-cidrs %q: Bitbucket Data Center takes private (RFC 1918) IPv4 ranges of /16 or narrower", ErrInvalidOption, cidr)
+		}
+		cidrs = append(cidrs, prefix.Masked().String())
+	}
+	if a.privateServer() && a.airgapped() && len(cidrs) == 0 {
+		return fmt.Errorf("%w: an air-gapped install reaches the source control server only at its addresses: set --scm-cidrs", ErrInvalidOption)
+	}
+	a.scmCIDRs = strings.Join(cidrs, ",")
+	return nil
+}
+
+// refuseSaaSSourceControl refuses GitHub.com and GitLab.com on an air-gapped
+// install, as the chart does.
+func (a *answers) refuseSaaSSourceControl() error {
+	if !a.airgapped() {
+		return nil
+	}
+	if a.scm == "" || a.scm == scmGitHub {
+		return fmt.Errorf("%w: an air-gapped install needs a source control server inside your network, and GitHub.com is on the internet: "+
+			"use --scm github-enterprise, gitlab (self-managed) or bitbucket-datacenter", ErrInvalidOption)
+	}
+	if a.scm == scmGitLab && a.gitlabHost() == "gitlab.com" {
+		return fmt.Errorf("%w: an air-gapped install needs a source control server inside your network, and GitLab.com is on the internet: "+
+			"set --gitlab-base-url to your GitLab self-managed server", ErrInvalidOption)
 	}
 	return nil
 }
@@ -685,10 +854,19 @@ func (a *answers) validate() error {
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: "+format, append([]any{ErrInvalidOption}, args...)...)
 	}
-	if a.scm == "gitlab" {
+	if a.scm == scmGitLab {
 		if err := a.validateGitLab(); err != nil {
 			return err
 		}
+	}
+	if a.scm == scmGitHub && strings.TrimSuffix(a.githubBaseURL, "/") != githubCom {
+		return invalid("--github-base-url %q is not GitHub.com: for GitHub Enterprise Server, pass --scm github-enterprise", a.githubBaseURL)
+	}
+	if err := a.validatePrivateServer(); err != nil {
+		return err
+	}
+	if err := a.refuseSaaSSourceControl(); err != nil {
+		return err
 	}
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
@@ -859,17 +1037,30 @@ func (a *answers) values() map[string]any {
 	case a.certManager:
 		advanced["temporal"] = map[string]any{"bundled": map[string]any{"tls": map[string]any{"certificates": "certManager"}}}
 	}
-	if a.scm == "gitlab" {
+	if a.scm == scmGitLab {
 		a.gitlabAdvanced(advanced)
 	}
 	if a.profile != "minimal" {
 		advanced["backup"] = map[string]any{"enabled": true}
 	}
-	if len(a.objectStoreCIDRs) > 0 {
-		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = a.objectStoreCIDRs
-	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
 	advanced["networkPolicy"] = networkPolicy
+	sandboxCIDRs := slices.Clone(a.objectStoreCIDRs)
+	if a.privateServer() {
+		serverCIDRs := a.serverCIDRs()
+		sandboxCIDRs = append(sandboxCIDRs, serverCIDRs...)
+		if a.scmCAFile != "" {
+			advanced["trust"] = map[string]any{"caConfigMap": a.scmCAConfigMap()}
+		}
+		if a.scm == scmBitbucketDataCenter {
+			a.bitbucketDataCenterAdvanced(advanced, serverCIDRs)
+		} else if len(serverCIDRs) > 0 {
+			networkPolicy["allowedEgressCIDRs"] = serverCIDRs
+		}
+	}
+	if sandboxCIDRs = uniqueCIDRs(sandboxCIDRs); len(sandboxCIDRs) > 0 {
+		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = sandboxCIDRs
+	}
 	if a.profile == "airgapped" {
 		values["billing"] = map[string]any{"mode": "offline"}
 		advanced["airGapped"] = true
@@ -883,6 +1074,37 @@ func (a *answers) values() map[string]any {
 		}
 	}
 	return values
+}
+
+// uniqueCIDRs drops the repeated CIDRs and keeps the order.
+func uniqueCIDRs(cidrs []string) []string {
+	var unique []string
+	for _, cidr := range cidrs {
+		if !slices.Contains(unique, cidr) {
+			unique = append(unique, cidr)
+		}
+	}
+	return unique
+}
+
+// serverCIDRs are the CIDRs of the source control server.
+func (a *answers) serverCIDRs() []string {
+	if a.scmCIDRs == "" {
+		return nil
+	}
+	return strings.Split(a.scmCIDRs, ",")
+}
+
+// bitbucketDataCenterAdvanced adds the tenant and the private ranges of a
+// Bitbucket Data Center server to advanced. The chart holds no Bitbucket
+// credential: an admin connects the server in the web app.
+func (a *answers) bitbucketDataCenterAdvanced(advanced map[string]any, cidrs []string) {
+	workspace := map[string]any{"workspaceId": a.bitbucketWorkspaceID}
+	if a.bitbucketWorkspaceName != "" {
+		workspace["workspaceName"] = a.bitbucketWorkspaceName
+	}
+	advanced["tenant"] = map[string]any{"provider": "Bitbucket", "bitbucket": workspace}
+	advanced["scm"] = map[string]any{"bitbucketDataCenter": map[string]any{"privateCIDRs": cidrs}}
 }
 
 // gitlabAdvanced adds the tenant, the token path and the connect flow of
@@ -947,7 +1169,7 @@ func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
 		return map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
 	}
-	if a.scm == "gitlab" {
+	if a.scm == scmGitLab {
 		return map[string]any{"mode": "dex", "dex": map[string]any{
 			"connectorSecret": dexConnectorSecret,
 			"connectors": []any{map[string]any{"type": "gitlab", "id": "gitlab", "name": "GitLab", "config": map[string]any{
@@ -963,17 +1185,23 @@ func (a *answers) identityValues() map[string]any {
 		"clientSecret": "$GITHUB_CLIENT_SECRET",
 		"orgs":         []any{map[string]any{"name": a.dexGitHubOrg}},
 	}
-	if a.githubBaseURL != "https://github.com" {
-		config["hostName"] = strings.TrimPrefix(strings.TrimPrefix(a.githubBaseURL, "https://"), "http://")
+	connector := map[string]any{"type": "github", "id": "github", "name": "GitHub", "config": config}
+	if a.scm == scmGitHubEnterprise {
+		connector["id"], connector["name"] = "ghes", "GitHub Enterprise"
+		config["clientSecret"] = "$GHES_CLIENT_SECRET"
+		config["hostName"] = strings.TrimPrefix(a.githubBaseURL, "https://")
+		if a.scmCAFile != "" {
+			config["rootCA"] = scmCAMountPath
+		}
 	}
 	return map[string]any{"mode": "dex", "dex": map[string]any{
 		"connectorSecret": dexConnectorSecret,
-		"connectors":      []any{map[string]any{"type": "github", "id": "github", "name": "GitHub", "config": config}},
+		"connectors":      []any{connector},
 	}}
 }
 
 func (a *answers) githubValues() map[string]any {
-	if a.scm == "gitlab" {
+	if !a.githubApp() {
 		return map[string]any{"enabled": false}
 	}
 	github := map[string]any{
@@ -983,7 +1211,7 @@ func (a *answers) githubValues() map[string]any {
 		"ownerId":        a.githubOwnerID,
 		"ownerType":      a.githubOwnerType,
 	}
-	if a.githubBaseURL != "https://github.com" {
+	if a.scm == scmGitHubEnterprise {
 		github["baseURL"] = a.githubBaseURL
 	}
 	if a.githubAppSlug != "" {
@@ -1107,7 +1335,7 @@ func (a *answers) nextSteps() string {
 			case spec.tls:
 				sources = append(sources, "--"+strings.TrimPrefix(key.key, "tls.")+"=<"+key.prompt+">")
 			case key.file && key.flag == "":
-				sources = append(sources, "--from-file="+key.key+"="+a.postgresCAFile)
+				sources = append(sources, "--from-file="+key.key+"="+key.path)
 			case key.file:
 				sources = append(sources, "--from-file="+key.key+"=<"+key.prompt+">")
 			case key.generate:
@@ -1131,8 +1359,11 @@ func (a *answers) nextSteps() string {
 		lines = append(lines, "  kubectl -n nullify apply -f "+a.keysSecret+"   # the wrapping key; keep a copy offline")
 	}
 	app := "https://" + a.domain
-	if a.scm == "gitlab" {
+	switch a.scm {
+	case scmGitLab:
 		return strings.Join(append(lines, a.gitlabSteps(app)...), "\n") + "\n"
+	case scmBitbucketDataCenter:
+		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
 	}
 	webhook := "webhook URL " + app + "/webhooks/github/webhook"
 	if a.webhooks == "relay" {
@@ -1140,7 +1371,24 @@ func (a *answers) nextSteps() string {
 	}
 	lines = append(lines,
 		"GitHub App: "+webhook+", callback URLs "+app+"/api/auth/oidc/callback"+a.dexCallback()+".")
+	if a.scm == scmGitHubEnterprise {
+		lines = append(lines, "GitHub Enterprise Server must trust the CA of "+app+" to deliver webhooks. Source control guide: GitHub, Trust, in both directions.")
+	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// bitbucketDataCenterSteps are the steps after the install of a Bitbucket
+// Data Center tenant.
+func (a *answers) bitbucketDataCenterSteps(app string) []string {
+	hook := "direct webhooks go to " + app + "/api/core/bitbucket-datacenter/webhook"
+	if a.webhooks == "relay" {
+		hook = "choose relay for the connection: the relay polls the server"
+	}
+	return []string{
+		"Bitbucket Data Center: after the install, sign in as " + a.adminEmail + " and connect the server in the web app (Settings, Connectors, Source control connections) " +
+			"with its https URL, an HTTP access token and the project keys; " + hook + ".",
+		"Bitbucket must trust the CA of " + app + " to deliver webhooks. Source control guide: Bitbucket, Trust, in both directions.",
+	}
 }
 
 // gitlabSteps are the steps in GitLab and the notes on trust and egress that
@@ -1248,7 +1496,7 @@ func (a *answers) secretData(spec secretSpec) (map[string]string, error) {
 			data[key.key] = hex.EncodeToString(random)
 			continue
 		}
-		input := a.postgresCAFile
+		input := key.path
 		if key.flag != "" {
 			input = *a.secretInput(key.flag)
 		}
@@ -1322,8 +1570,10 @@ func (a *answers) allQuestions() []question {
 	all = append(all, a.questions()...)
 	a.ingressClass = "haproxy"
 	all = append(all, a.questions()...)
-	a.scm = "gitlab"
-	all = append(all, a.questions()...)
+	for _, scm := range []string{scmGitLab, scmGitHubEnterprise, scmBitbucketDataCenter} {
+		a.scm = scm
+		all = append(all, a.questions()...)
+	}
 	*a = saved
 	return all
 }

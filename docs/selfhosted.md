@@ -207,7 +207,7 @@ The request body is
 
 | Command | What it does |
 | --- | --- |
-| `config init [--values-output <file>] [--object-store-cidr <cidr>]...` | Writes a values file from the install questions. On the airgapped profile with an external object store (no public egress), it asks for the CIDRs of the object store and writes them to `advanced.jobs.sandboxAllowedEgressCIDRs`, so the sandbox guests can reach it; `--object-store-cidr` gives them without a terminal: repeat the flag or separate the CIDRs with commas; each must be a CIDR with a nonzero prefix. With no CIDR it stops with the message of the chart. The install wizard asks the same question. |
+| `config init [--values-output <file>] [--object-store-cidr <cidr>]...` | Writes a values file from the install questions. On the airgapped profile with an external object store (no public egress), it asks for the CIDRs of the object store and writes them to `advanced.jobs.sandboxAllowedEgressCIDRs`, so the sandbox guests can reach it; `--object-store-cidr` gives them without a terminal: repeat the flag or separate the CIDRs with commas; each must be a CIDR with a nonzero prefix. With no CIDR it stops with the message of the chart. The install wizard asks the same question. `--scm` is `github` (GitHub.com), `github-enterprise` (GitHub Enterprise Server: `--github-base-url`, the server CIDRs `--scm-cidrs` and the CA file `--scm-ca-file`), `gitlab` or `bitbucket-datacenter` (`--bitbucket-workspace-id`, `--bitbucket-workspace-name`, the private ranges `--scm-cidrs` and `--scm-ca-file`; OIDC sign-in; an admin connects the server in the web app after the install). These two write the values of the chart examples `values-github-enterprise.example.yaml` and `values-bitbucket-datacenter.example.yaml`. An airgapped profile, an air-gapped install profile or an air-gapped licence (`--license`) refuses GitHub.com, GitLab.com and Bitbucket Cloud. |
 | `secrets init [-f] [--apply]` | Makes the install keys and the Secrets of the bundled services; never changes a key that exists. Without `--apply` it prints the Secrets it would make or change. |
 | `config validate [-f] [--set]` | Checks the values against the licence and renders the chart. |
 | `config render [-f] [--set]` | Prints the rendered manifests. |
@@ -217,7 +217,7 @@ The request body is
 
 | Command | What it does |
 | --- | --- |
-| `doctor [--in-cluster]` | Checks the cluster and dependencies. |
+| `doctor [--in-cluster]` | Checks the cluster and dependencies. A Bitbucket tenant without `advanced.scm.bitbucket.enabled` is on Bitbucket Data Center, and doctor never probes `bitbucket.org`. |
 | `health [--watch <interval>]` | Checks migrations and services. `--watch` runs the checks again at each interval, and prints one JSON line for each run with `--output json`. |
 | `diagnose [--since] [--log-lines]` | Pods with problems, the end of their previous log (with secrets removed) and warning events. |
 | `test --smoke` | Runs the Helm smoke test. |

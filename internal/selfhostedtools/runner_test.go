@@ -24,8 +24,8 @@ type fakeCluster struct {
 	status   string // status output; empty: the default
 	// installed makes the dry run of install fail as on an installed release.
 	installed bool
-	failWith error
-	logLines int
+	failWith  error
+	logLines  int
 	// block, when set, holds each apply until it is closed.
 	block chan struct{}
 	// applyCtxErr is the error of the command context when an apply ended.
