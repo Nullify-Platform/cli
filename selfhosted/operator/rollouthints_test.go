@@ -77,3 +77,24 @@ func TestWatchRolloutShowsCrashAndImport(t *testing.T) {
 	require.Contains(t, text, "0 of 2 workloads ready: waiting for deployment/nullify-api 0/1 ready, 1 updated; deployment/nullify-vuln-database 0/1 ready, 1 updated (vuln-database is ready after the first vulnerability data import: osv-advisories, running for ")
 	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "nullify-worker-1")
 }
+
+func TestBusyReleaseError(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		deployed string
+		want     string
+	}{
+		{name: "a helm command runs now", deployed: "2026-12-16T11:40:00Z", want: "another setup, upgrade or helm command is changing release nullify now. It ends within the helm wait (45m0s)"},
+		{name: "a stopped helm command", deployed: "2026-12-16T10:00:00Z", want: "revision 7 of release nullify is pending-upgrade since 2026-12-16T10:00:00Z, longer than the helm wait (45m0s), so no helm command can still end it"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm * status nullify --output json", out: `{"version":7,"info":{"status":"pending-upgrade","last_deployed":"` + tt.deployed + `"}}`}})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			err := busyReleaseError(t.Context(), k, "45m", now)
+			require.ErrorIs(t, err, ErrHelmPending)
+			require.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
