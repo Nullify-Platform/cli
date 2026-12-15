@@ -57,6 +57,9 @@ func orgInputsFor(host, flag, source string) auth.OrgInputs {
 		GitOwner:         lib.DetectOwnerFromGit(),
 	}
 	in.Stored = auth.StoredPick(host)
+	if managedSettings.Present() {
+		in.DefaultOrg = managedSettings.Defaults.Org
+	}
 	return in
 }
 

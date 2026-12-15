@@ -1289,6 +1289,11 @@ nullify selfhosted version				active
 nullify selfhosted vulndata				active
 nullify selfhosted vulndata import	<bundle>		apply,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
+nullify session			server	active
+nullify session attach	<name>			active
+nullify session list				active
+nullify session new	<name>		agent,detach,dir	active
+nullify session stop	<name>		yes	active
 nullify status				active
 nullify threat				active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active

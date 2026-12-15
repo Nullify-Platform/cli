@@ -266,3 +266,30 @@ func TestPackageGateway(t *testing.T) {
 		require.Error(t, s.validate())
 	}
 }
+
+func TestManagedDefaults(t *testing.T) {
+	s, err := build([]rawFile{
+		{"base", []byte(`{"defaults":{"host":"acme.nullify.ai","org":"acme","backend":"codex","permissionMode":"plan"}}`)},
+		{"fragment", []byte(`{"defaults":{"backend":"claude-code"},"backend":"websocket"}`)},
+	})
+	require.NoError(t, err)
+	require.Empty(t, s.Unknown)
+	require.Equal(t, Defaults{Host: "acme.nullify.ai", Org: "acme", Backend: "claude-code", PermissionMode: "plan"}, s.Defaults)
+	require.NoError(t, s.Locked("host"))
+	require.ErrorIs(t, s.Locked("backend"), ErrLocked)
+	require.Equal(t, "fragment", s.Origin("backend"))
+	require.Equal(t, "base", s.Origin("defaults.org"))
+
+	for _, tt := range []string{
+		`{"defaults":{"host":"http://bad host"}}`,
+		`{"defaults":{"permissionMode":"acceptEdits"}}`,
+		`{"defaults":{"backend":"invalid"}}`,
+		`{"backend":null}`, `{"backend":""}`, `{"backend":"adapter"}`,
+		`{"backend":"codex","requiredGuardrails":{"packagePolicy":true}}`,
+	} {
+		t.Run(tt, func(t *testing.T) {
+			_, err := build([]rawFile{{"policy", []byte(tt)}})
+			require.ErrorIs(t, err, ErrInvalid)
+		})
+	}
+}

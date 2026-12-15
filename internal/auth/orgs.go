@@ -248,6 +248,7 @@ type OrgPick struct {
 
 // OrgInputs are the ways a command can name its org, in precedence order.
 type OrgInputs struct {
+	DefaultOrg string
 	// Flag is --org, or a caller's equivalent (an MCP tool's org argument).
 	Flag string
 	// FlagSource names Flag in errors, e.g. "--org".
@@ -357,6 +358,10 @@ func ResolveOrgReason(host string, list OrgList, in OrgInputs) (Org, string, err
 		return Org{}, "", &ErrOrgNotChosen{Host: host, Orgs: list.Orgs, Unavailable: in.Stored}
 	}
 
+	if in.DefaultOrg != "" {
+		o, err := findOrg(host, list, in.DefaultOrg, "defaults.org", false)
+		return o, "defaults.org", err
+	}
 	switch len(list.Orgs) {
 	case 0:
 		return Org{}, "", noOrgs(host, list)

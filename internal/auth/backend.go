@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -9,16 +10,16 @@ import (
 // BackendConfig reads the user configuration, defaulting older installations
 // to the hosted WebSocket backend. Invalid selections fail closed.
 func BackendConfig() (*Config, error) {
-	cfg, err := LoadConfig()
-	if errors.Is(err, os.ErrNotExist) {
-		cfg, err = &Config{}, nil
-	}
+	return ResolveBackend("", "")
+}
+
+// ResolveBackend applies the device requirement, user selection and device default in that order.
+func ResolveBackend(required, fallback string) (*Config, error) {
+	cfg, err := configForUpdate()
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Backend == "" {
-		cfg.Backend = "websocket"
-	}
+	cfg.Backend = cmp.Or(required, cfg.Backend, fallback, "websocket")
 	return cfg, ValidateBackend(cfg.Backend, cfg.Adapter)
 }
 

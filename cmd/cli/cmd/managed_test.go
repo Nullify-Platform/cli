@@ -180,3 +180,51 @@ func TestPrintTurnsAlwaysDeclareLocalTools(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedChatDefaults(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("NULLIFY_HOST", "")
+	oldSettings, oldHost := managedSettings, host
+	t.Cleanup(func() { managedSettings, host = oldSettings, oldHost })
+	host = ""
+	managedSettings = &managed.Settings{Files: []string{"policy"}, Defaults: managed.Defaults{Host: "acme.nullify.ai", Backend: "codex"}}
+	h, err := resolveHostE(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "acme.nullify.ai", h)
+	cmd := backendCommand("codex")
+	cfg, err := interactiveBackend()
+	require.NoError(t, err)
+	require.Equal(t, "codex", cfg.Backend)
+	_, err = cmd.Run(t.Context(), "claude-code")
+	require.NoError(t, err)
+	managedSettings.RequiredGuardrails.PackagePolicy = true
+	cfg, err = interactiveBackend()
+	require.NoError(t, err)
+	require.Equal(t, "websocket", cfg.Backend)
+	managedSettings.RequiredGuardrails.PackagePolicy = false
+	managedSettings.Backend = "websocket"
+	cfg, err = interactiveBackend()
+	require.NoError(t, err)
+	require.Equal(t, "websocket", cfg.Backend)
+	managedSettings.Backend = ""
+	cfg, err = interactiveBackend()
+	require.NoError(t, err)
+	require.Equal(t, "claude-code", cfg.Backend)
+}
+
+func TestSessionPolicy(t *testing.T) {
+	previous := managedSettings
+	t.Cleanup(func() { managedSettings = previous })
+	managedSettings = &managed.Settings{Files: []string{"policy"}, AllowedSessionServers: []string{"builder"}}
+	for _, server := range []string{"local", "other", "builder"} {
+		cmd := sessionCommand()
+		cmd.SetArgs([]string{"--server", server, "stop", "example"})
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		err := cmd.ExecuteContext(t.Context())
+		if server == "builder" {
+			require.ErrorContains(t, err, "--yes")
+		} else {
+			require.ErrorContains(t, err, "allowedSessionServers")
+		}
+	}
+}

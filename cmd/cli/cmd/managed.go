@@ -183,14 +183,15 @@ func managedPermissions(settings *managed.Settings) permissions.Managed {
 	}
 	p := settings.Permissions
 	return permissions.Managed{
-		File:        settings.Origin("permissions"),
-		Allow:       p.Allow,
-		Ask:         p.Ask,
-		Deny:        p.Deny,
-		DefaultMode: permissions.Mode(p.DefaultMode),
-		RulesOnly:   settings.AllowManagedPermissionRulesOnly,
-		NoBypass:    settings.NoBypass(),
-		Locked:      settings.Locked,
+		File:            settings.Origin("permissions"),
+		Allow:           p.Allow,
+		Ask:             p.Ask,
+		Deny:            p.Deny,
+		DefaultMode:     permissions.Mode(p.DefaultMode),
+		RecommendedMode: permissions.Mode(settings.Defaults.PermissionMode),
+		RulesOnly:       settings.AllowManagedPermissionRulesOnly,
+		NoBypass:        settings.NoBypass(),
+		Locked:          settings.Locked,
 	}
 }
 

@@ -314,13 +314,7 @@ var switchCmd = &cobra.Command{
 			return fmt.Errorf("invalid host %q, %s: %w", switchHost, hostFormats, err)
 		}
 
-		cfg, err := auth.LoadConfig()
-		if err != nil {
-			cfg = &auth.Config{}
-		}
-		cfg.Host = sanitizedHost
-
-		if err := auth.SaveConfig(cfg); err != nil {
+		if err := auth.SelectHost(sanitizedHost); err != nil {
 			return fmt.Errorf("failed to save config: %w", err)
 		}
 
@@ -486,5 +480,10 @@ func resolveHostForAuth() (string, error) {
 		}
 	}
 
+	if errors.Is(err, os.ErrNotExist) || err == nil && cfg.Host == "" {
+		if managedSettings.Present() && managedSettings.Defaults.Host != "" {
+			return lib.SanitizeNullifyHost(managedSettings.Defaults.Host)
+		}
+	}
 	return "", fmt.Errorf("no host configured. Use --host, set NULLIFY_HOST or run 'nullify auth login'")
 }

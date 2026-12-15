@@ -228,10 +228,31 @@ func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 	return m.reopen(msg.general.ChatID, false, true)
 }
 
-// newChatStarted opens the chat that /clear started.
+func (m *model) refreshChatLocation() {
+	if session, ok := m.session.(interface {
+		ChatLocation() (modelID, modelName, host string)
+	}); ok {
+		id, name, host := session.ChatLocation()
+		m.opts.ModelID, m.opts.Host = id, host
+		found := false
+		for _, opt := range m.opts.Models {
+			if opt.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.opts.Models = append(m.opts.Models, chat.ModelOption{ID: id, Name: name})
+		}
+	}
+}
+
 // newChatStarted opens the new chat of /clear or of a model, see Options.ChatForModel. An empty chat id keeps the chat.
 func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 	m.startingChat = false
+	if msg.chatID == "" || msg.err != nil {
+		m.refreshChatLocation()
+	}
 	if msg.err != nil {
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
 	}
@@ -422,6 +443,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	}
 
 	m.session = msg.session
+	m.refreshChatLocation()
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected
 	m.state = newState(m.session)
@@ -613,15 +635,21 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 	lines := []string{
 		"Nullify CLI     " + m.opts.Version,
 		"Instance        " + m.opts.Host,
-		"Organisation    " + m.opts.Org + " (" + m.opts.TenantID + ")",
-		"Chat            " + title + " · " + m.chatID,
-		"Connection      " + connection,
-		"Chat model      " + m.modelLabel(),
-		"Local tools     " + local,
-		"Mode            " + modeName(m.mode()),
-		"Folder          " + homeRelative(m.opts.Cwd),
-		"Log file        " + homeRelative(m.opts.LogPath),
 	}
+	if m.opts.Org != "" || m.opts.TenantID != "" {
+		lines = append(lines, "Organisation    "+m.opts.Org+" ("+m.opts.TenantID+")")
+	}
+	lines = append(lines,
+		"Chat            "+title+" · "+m.chatID,
+		"Connection      "+connection,
+		"Chat model      "+m.modelLabel(),
+	)
+	if isAgent(m.session) {
+		lines = append(lines, "Tools           Managed by the coding agent", "Client folder   "+homeRelative(m.opts.Cwd))
+	} else {
+		lines = append(lines, "Local tools     "+local, "Mode            "+modeName(m.mode()), "Folder          "+homeRelative(m.opts.Cwd))
+	}
+	lines = append(lines, "Log file        "+homeRelative(m.opts.LogPath))
 	if m.opts.Backend != "" {
 		lines = append(lines, "Backend         "+m.opts.Backend+" (provider default model)")
 	}
@@ -629,6 +657,9 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 }
 
 func runPermissions(m model, _ string) (model, tea.Cmd) {
+	if isAgent(m.session) {
+		return m, m.println("The coding agent manages its tools and permissions. Review approval requests in this chat.")
+	}
 	if m.opts.Local.Engine == nil || !m.localOn {
 		return m, m.println("Local tools are off: " + m.offText() + ".")
 	}

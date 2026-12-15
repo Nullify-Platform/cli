@@ -222,3 +222,22 @@ func TestAnyHostSkipsAnUnusableOrgOnAnotherTenant(t *testing.T) {
 		t.Fatalf("err = %v, want gamma-org reported as not ready", err)
 	}
 }
+
+func TestDefaultOrg(t *testing.T) {
+	for _, tc := range []struct {
+		in   OrgInputs
+		want string
+	}{
+		{OrgInputs{DefaultOrg: acmePay.ID}, acmePay.ID},
+		{OrgInputs{DefaultOrg: acmePay.ID, Flag: acmeWeb.Name}, acmeWeb.ID},
+		{OrgInputs{DefaultOrg: acmePay.ID, EnvOrg: acmeWeb.Name}, acmeWeb.ID},
+	} {
+		got, err := ResolveOrg(tenantAPI, twoOrgs(), tc.in)
+		if err != nil || got.ID != tc.want {
+			t.Fatalf("ResolveOrg = %q, %v, want %q", got.ID, err, tc.want)
+		}
+	}
+	if _, err := ResolveOrg(tenantAPI, twoOrgs(), OrgInputs{DefaultOrg: "not-a-member"}); err == nil {
+		t.Fatal("accepted an inaccessible default organization")
+	}
+}

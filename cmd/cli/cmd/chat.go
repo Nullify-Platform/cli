@@ -489,7 +489,7 @@ func chatLogPath() (string, error) {
 }
 
 func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
-	cfg, err := auth.BackendConfig()
+	cfg, err := interactiveBackend()
 	if err != nil {
 		return fmt.Errorf("load chat backend: %w", err)
 	}

@@ -5,6 +5,7 @@
 # ///
 """Exercise backend selection and the real CLI bridge with inert local data."""
 
+import argparse
 import asyncio
 import json
 import os
@@ -41,6 +42,30 @@ print("Fixture defensive read succeeded; unknown tool denied.")
 '''
 
 
+PROVIDER = r"""
+import json, os, sys
+from pathlib import Path
+assert not os.getenv("NULLIFY_TOKEN")
+prompt = sys.stdin.read()
+assert "synthetic question" in prompt
+assert os.getenv("NULLIFY_AGENT_MCP_TOKEN")
+if Path(sys.argv[0]).name == "claude":
+    assert "-p" in sys.argv and "--strict-mcp-config" in sys.argv
+    assert os.getenv("CLAUDE_CONFIG_DIR").endswith("/subscriptions/claude/work-claude")
+    assert not os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
+    if "simulate quota" in prompt:
+        print(json.dumps({"type":"result","is_error":True,"api_error_status":429,
+                          "result":"private provider diagnostic"}))
+        sys.exit(1)
+    print(json.dumps({"type":"result","result":"Claude Code fixture answered"}))
+else:
+    assert sys.argv[1] == "exec" and "--ephemeral" in sys.argv
+    assert os.getenv("CODEX_HOME").endswith("/work-codex")
+    print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"Codex fixture answered"}}))
+    print(json.dumps({"type":"turn.completed"}))
+"""
+
+
 class BackendFixture(Fixture):
     def __init__(self):
         super().__init__()
@@ -58,7 +83,7 @@ class BackendFixture(Fixture):
         return await super().handle(req)
 
 
-async def exercise(browser, output):
+async def exercise(browser, output, binary):
     fixture = BackendFixture()
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", fixture.handle)
@@ -70,7 +95,6 @@ async def exercise(browser, output):
         env.update(await start_fixture(runner, home))
         project = home / "project"
         (project / "bin").mkdir(parents=True)
-        binary = Path("bin/cli").resolve()
         (project / "bin/cli").symlink_to(binary)
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=project, env=env, check=True)
         adapter = home / "adapter.py"
@@ -121,6 +145,33 @@ async def exercise(browser, output):
             assert b"Two waiting items" in stdout
             assert len(fixture.sent) == 1 and fixture.reads == 1
 
+            profiles = home / ".nullify/subscriptions"
+            for directory in (profiles, profiles / "claude", profiles / "claude/work-claude"):
+                directory.mkdir(mode=0o700)
+            (profiles / "claude/.active").write_text("work-claude\n")
+            env.update(PATH=str(project / "bin") + os.pathsep + env["PATH"],
+                       CLAUDE_CODE_OAUTH_TOKEN="ambient", CODEX_HOME=str(home / "work-codex"))
+            for name, exe, answer in (("claude-code", "claude", "Claude Code"), ("codex", "codex", "Codex")):
+                provider = project / "bin" / exe
+                provider.write_text("#!" + sys.executable + "\n" + PROVIDER)
+                provider.chmod(0o700)
+                await t.submit("/backend " + name)
+                await t.expect("Saved backend: " + name)
+                await t.close()
+                t = Terminal(await browser.new_page(), output)
+                await t.start(project, env, 110, 35)
+                await t.expect("● connected")
+                await t.submit("synthetic question")
+                await t.expect(answer + " fixture answered")
+                assert len(fixture.sent) == 1
+                await t.shot("backend-" + name)
+                if name == "claude-code":
+                    await t.submit("simulate quota")
+                    view = await t.expect("HTTP 429")
+                    assert "private provider diagnostic" not in view
+                    assert len(fixture.sent) == 1
+                    await t.shot("backend-rate-limit")
+
             await t.submit("/backend websocket")
             await t.expect("Saved backend: websocket")
             await t.close()
@@ -144,7 +195,9 @@ async def exercise(browser, output):
 
 
 async def main():
-    assert Path("bin/cli").is_file(), "Run make build first"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", type=Path, default=Path("bin/cli"))
+    binary = parser.parse_args().binary.resolve(strict=True)
     assert (XTERM / "lib/xterm.js").is_file(), "Install xterm per test-cli-tui SKILL.md"
     output = Path(tempfile.mkdtemp(prefix="backend-", dir="bin/tui"))
     async with async_playwright() as pw:
@@ -153,7 +206,7 @@ async def main():
             executable_path=chrome if chrome.exists() else None
         )
         try:
-            await exercise(browser, output)
+            await exercise(browser, output, binary)
         finally:
             await browser.close()
     print(f"PASS backend selection, restart, defensive bridge and headless fallback: {output}")

@@ -161,7 +161,8 @@ type Managed struct {
 	File             string
 	Allow, Ask, Deny []string
 	// DefaultMode is the mode at start. The --permission-mode flag must agree with it.
-	DefaultMode Mode
+	DefaultMode     Mode
+	RecommendedMode Mode
 	// RulesOnly ignores the rules of the user, project and local settings, and an approval never stores a rule.
 	RulesOnly bool
 	// NoBypass turns off acceptEdits, the mode that skips approval.

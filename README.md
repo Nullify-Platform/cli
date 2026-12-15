@@ -206,7 +206,7 @@ The default agent backend is Nullify's hosted WebSocket service. Use **`/backend
 to list backends, or `/backend claude-code`, `/backend codex`, or `/backend adapter`
 to save a choice in `~/.nullify/config.json`. Exit and start a new interactive
 chat to activate it. `/backend websocket` restores the default. Older configs
-keep using WebSocket; **`-p` always uses WebSocket**, regardless of this setting.
+use WebSocket unless [managed policy](docs/managed-settings.md) selects a backend. **`-p` always uses WebSocket**, regardless of this setting.
 
 External backends use your separately installed and authenticated provider CLI
 to answer, with a dedicated allowlist of defensive Nullify reads. Prompts and
@@ -214,6 +214,10 @@ retrieved findings go to that provider. They have no local coding tools, hosted
 chat history or model picker in this mode. See [agent backend setup, adapter
 contract and limitations](docs/agent-backends.md). The hosted chat behavior
 described below remains the default.
+
+For a native coding terminal, use `nullify session new work --agent codex`
+or add `--server builder` to work on a machine you manage. See
+[SSH setup, reattachment and session policy](docs/agent-backends.md#native-coding-sessions).
 
 ```bash
 nullify                                         # open the chat

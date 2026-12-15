@@ -263,6 +263,9 @@ func resolveHostE(ctx context.Context) (string, error) {
 		return sanitized, nil
 	}
 
+	if managedSettings.Present() && managedSettings.Defaults.Host != "" {
+		return lib.SanitizeNullifyHost(managedSettings.Defaults.Host)
+	}
 	return "", authError("%w. Run 'nullify auth login' for app.nullify.ai or 'nullify init' to choose a different address.", errNoHost)
 }
 

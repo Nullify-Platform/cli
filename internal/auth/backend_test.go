@@ -82,3 +82,41 @@ func TestConcurrentBackendSelectionAndLoginPreserveBothChanges(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Config{Host: "other.nullify.ai", Backend: "adapter", Adapter: adapter}, cfg)
 }
+
+func TestBackendPrecedenceAndHostChange(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := ResolveBackend("", "codex")
+	require.NoError(t, err)
+	require.Equal(t, "codex", cfg.Backend)
+	_, err = LoadConfig()
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, SelectBackend("claude-code"))
+	require.NoError(t, SelectHost("acme.nullify.ai"))
+	cfg, err = ResolveBackend("websocket", "codex")
+	require.NoError(t, err)
+	require.Equal(t, "websocket", cfg.Backend)
+	cfg, err = ResolveBackend("", "codex")
+	require.NoError(t, err)
+	require.Equal(t, Config{Host: "acme.nullify.ai", Backend: "claude-code"}, *cfg)
+}
+
+func TestOrgRecommendation(t *testing.T) {
+	a := Org{Name: "a", Key: "githubOwnerId", ID: "1"}
+	b := Org{Name: "b", Key: "githubOwnerId", ID: "2"}
+	list := OrgList{Orgs: []Org{a, b}}
+	for _, tt := range []struct {
+		name string
+		in   OrgInputs
+		want Org
+	}{
+		{"default", OrgInputs{DefaultOrg: "a"}, a},
+		{"saved", OrgInputs{DefaultOrg: "a", Stored: &OrgPick{Key: b.Key, ID: b.ID}}, b},
+		{"flag", OrgInputs{DefaultOrg: "a", Flag: "b"}, b},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveOrg("acme.nullify.ai", list, tt.in)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

@@ -5,6 +5,13 @@ a compatible local adapter can instead run the agent loop for interactive
 customer chat. Nullify still signs in, resolves the organization and performs
 the authorized API reads. The external CLI supplies the answer.
 
+The CLI uses an explicit `CLAUDE_CONFIG_DIR` or `CODEX_HOME` first. Otherwise,
+it uses the selected Nullify subscription profile on the execution machine,
+then the provider's default login if no named profile is selected. A missing
+selected profile stops startup. Restart chat to apply a different selection.
+For HTTP 429, check the active account and its usage in Claude Code before
+retrying. Nullify never switches accounts and replays the prompt automatically.
+
 ## Select a backend
 
 Start `nullify` or `nullify chat`, then enter:
@@ -23,7 +30,7 @@ command help and the welcome shortcuts. Valid names are `websocket`,
 are rejected without changing the saved selection.
 
 The existing `~/.nullify/config.json` holds the selection. A missing `backend`
-means `websocket`. Login and organization changes preserve backend settings.
+uses the managed default when available, then `websocket`. A [managed requirement](managed-settings.md) overrides a saved value. Login and organization changes preserve backend settings.
 To recover from an unavailable provider without opening a chat, edit `backend`
 to `websocket` in that file. Malformed configuration is reported, not replaced.
 
@@ -173,3 +180,33 @@ draft PR. Inspecting help or passing the adapter fixture does not by itself
 establish live Claude Code or Codex compatibility. Live customer tenant reads,
 cross-platform process cleanup and provider version drift require separate
 validation.
+
+## Native coding sessions
+
+Use `nullify session` to work directly with a coding agent in tmux. These
+sessions use the provider's native tools and permissions. The chat bridge,
+its read-only tools and `/backend` do not apply. Install tmux and sign in to
+the provider on the execution host. For SSH, install the matching Nullify CLI
+on that host too and verify `ssh -o BatchMode=yes builder nullify session --help`.
+The remote checkout and provider credentials stay there.
+
+```sh
+nullify session new docs --agent claude-code
+nullify session new tests --server builder --agent codex --dir /srv/project --detach
+nullify session list --server builder
+nullify session attach tests --server builder
+nullify session stop tests --server builder --yes
+```
+
+Detach with Ctrl+B then D. The SSH client retries interrupted attachment
+without creating another session. An agent exit, host reboot or explicit stop
+ends that terminal. Closing the client leaves the tmux session running.
+The CLI uses the per-user tmux server `nullify-cli` with no custom tmux
+configuration. Managed devices require [explicit approval of destinations](managed-settings.md).
+
+Use `uv run --script scripts/session-replay.py` with the same xterm setup to
+test native sessions. It runs real tmux with a private socket, two fixture
+providers and a local stand-in for SSH. It verifies a checkout with spaces in
+its path, per-session profiles, safeguards against stopping the wrong session
+and the same provider process answering after reconnection. Use `--binary`
+to test another build. No provider login or network connection is required.
