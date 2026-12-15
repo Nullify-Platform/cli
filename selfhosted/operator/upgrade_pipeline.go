@@ -427,7 +427,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 	}
 
-	if o.noBackup && !o.noMaintenance && !o.resume {
+	confirmNoBackup, err := o.confirmsNoBackup(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	if confirmNoBackup {
 		if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Upgrade release %s without a backup: when a migration fails, only your provider snapshots can return the data", k.release)); err != nil {
 			return err
 		}
@@ -1063,4 +1067,22 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), j.save(ctx, k, u.now()), releaseLease(ctx, k, holder))
 	}
 	return false, nil
+}
+
+// confirmsNoBackup reports whether an upgrade without a backup needs the
+// release name. An upgrade under the maintenance lock always needs it. With
+// --no-maintenance only a change of the chart version needs it, because a new
+// chart runs migrations. A chart version that is not known needs it.
+func (o upgradeOptions) confirmsNoBackup(ctx context.Context, k *kube, values *chartValues) (bool, error) {
+	if !o.noBackup || o.resume {
+		return false, nil
+	}
+	if !o.noMaintenance || values.chartVersion == "" {
+		return true, nil
+	}
+	installed, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return false, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	return installed.Version != values.chartVersion, nil
 }

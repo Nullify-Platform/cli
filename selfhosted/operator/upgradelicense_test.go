@@ -85,7 +85,7 @@ func TestUpgradeWithValuesFilesKeepsTheLicenceSettings(t *testing.T) {
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
 			root.SetErr(new(bytes.Buffer))
-			root.SetArgs([]string{"selfhosted", "upgrade", "--apply", "--yes", "--no-backup", "--no-maintenance", "--skip-verify", "--skip-preflight",
+			root.SetArgs([]string{"selfhosted", "upgrade", "--apply", "--yes", "--confirm-release", "nullify", "--no-backup", "--no-maintenance", "--skip-verify", "--skip-preflight",
 				"--kube-context", "prod", "--chart", "/chart", "-f", values})
 
 			require.NoError(t, root.Execute())
