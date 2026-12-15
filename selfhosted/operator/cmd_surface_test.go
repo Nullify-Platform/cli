@@ -686,7 +686,7 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	require.True(t, plan.Purge)
 	require.Contains(t, plan.Deletes[len(plan.Deletes)-1], "recipe-sandbox")
 	for _, call := range loggedCalls(t, calls) {
-		require.NotContains(t, call, "uninstall")
+		require.NotContains(t, call, " uninstall ")
 		require.NotContains(t, call, "delete")
 	}
 

@@ -215,7 +215,7 @@ func TestCommand(t *testing.T) {
 	runHolder(t, "me@host/run-1")
 	statusCalls := func(global string) []string {
 		return []string{
-			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --all --filter ^nullify$ --output json",
+			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get metadata nullify --output json",
 			"kubectl " + global + " --namespace nullify get deployment,statefulset,daemonset,job,cronjob " + selector + " --output=wide",
 			"kubectl " + global + " get pods --all-namespaces " + selector + " --output=custom-columns=" + podColumns,
@@ -247,12 +247,12 @@ func TestCommand(t *testing.T) {
 		{name: "status of an unreachable cluster names the way out", dir: noCheckout,
 			args:      []string{"status", "--kube-context", "gone"},
 			responses: []response{{match: "helm*list*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: context \"gone\" does not exist"}},
-			wantCalls: []string{"helm --kube-context gone --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantCalls: []string{"helm --kube-context gone --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"},
 			wantErr:   ErrContextNotFound},
 		{name: "status of an absent release says it is not installed", dir: noCheckout,
 			args:      []string{"status", "--kube-context", "prod"},
 			responses: []response{{match: "helm*list*", out: "[]"}},
-			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"},
 			wantErr:   ErrReleaseMissing},
 		{name: "status of a failed release identifies the recovery target and fails", dir: noCheckout,
 			args:      []string{"status", "--kube-context", "prod"},
@@ -272,7 +272,7 @@ func TestCommand(t *testing.T) {
 			want: "PASS  helm\nPASS  kubectl\nFAIL  cluster reachable: kubectl cannot reach the cluster: command failed: kubectl version: exit 1: error: context \"gone\" does not exist " +
 				"(fix: kubectl config get-contexts lists the contexts; pass --kube-context or --kubeconfig, and check the VPN and the credentials)\n",
 			wantCalls: []string{
-				"helm --kube-context gone --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context gone --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm version --short",
 				"kubectl version --client --output=yaml",
 				"kubectl --context gone version --output=json",
@@ -283,7 +283,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}, {match: "helm*get metadata*", out: deployed},
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.1.9"},`, 1)}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -299,7 +299,7 @@ func TestCommand(t *testing.T) {
 				"dry run: secrets init would create Secret nullify-generated with 25 generated keys\n" +
 				"dry run: the preflight was skipped (--skip-preflight)\n",
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -315,7 +315,7 @@ func TestCommand(t *testing.T) {
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, nil)}},
 			wantOutput: []string{"dry run: secrets init would update the keep annotation and release labels on Secret nullify-generated"},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -329,7 +329,7 @@ func TestCommand(t *testing.T) {
 				{match: "helm*get values*", out: "{}"}, {match: "kubectl*get configmap*", out: operator},
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -344,7 +344,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}, {match: "helm*get metadata*", out: deployed},
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.1.9"},`, 1)}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -382,26 +382,26 @@ func TestCommand(t *testing.T) {
 		{name: "install refuses an installed release", dir: noCheckout,
 			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "--skip-preflight"},
 			responses: []response{{match: "helm*list*", out: installed}},
-			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"},
 			wantErr:   ErrReleaseExists},
 		{name: "the install wizard names every missing answer", dir: noCheckout,
 			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "--domain", "acme.example", "--tls-issuer", "letsencrypt", "--dex-github-org", "acme"},
 			responses: []response{{match: "helm*list*", out: "[]"}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod get crd certificates.cert-manager.io -o name",
 			},
 			wantErr: ErrInvalidOption},
 		{name: "install refuses --create-secrets with values files", dir: noCheckout,
 			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/values.yaml", "--create-secrets"},
 			responses: []response{{match: "helm*list*", out: "[]"}},
-			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantCalls: []string{"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"},
 			wantErr:   ErrInvalidOption},
 		{name: "install with values files stops when the chart does not render", dir: noCheckout,
 			args:      []string{"install", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*install*", exit: 1}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify install nullify /chart --values /tmp/values.yaml --dry-run=client --output json",
 			},
 			wantErr: ErrCommand},
@@ -409,14 +409,14 @@ func TestCommand(t *testing.T) {
 			args: []string{"uninstall", "--purge", "--apply", "--kube-context", "prod", "--chart", "{chart}"}, stdin: "other\n",
 			responses:  []response{{match: "helm*list*", out: "[]"}},
 			wantStderr: "Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and vulnerability data volumes and the namespaces of its Jobs and nullify-recipe-sandbox. Data encrypted under the deleted keys cannot be read again. Type the release name (nullify) to continue: ",
-			wantCalls:  []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
+			wantCalls:  []string{"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"},
 			wantErr:    ErrNotConfirmed},
 		{name: "purge runs the chart's purge script on the selected context", dir: noCheckout,
 			args:      []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--kube-context", "prod", "--chart", "{chart}"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"}},
 			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n",
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
@@ -430,7 +430,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*config view*", out: "kind: Config\n"}},
 			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data scan-jobs context prod config kind: Config\n",
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod config view --minify --flatten --context prod",
@@ -442,7 +442,7 @@ func TestCommand(t *testing.T) {
 				{match: "helm*upgrade*--wait*", exit: 1}},
 			wantStderr: "the upgrade did not finish. Review the Helm history and migration Job logs for release \"nullify\" in namespace \"nullify\" on context \"prod\". Migrations are forward only.",
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -462,7 +462,7 @@ func TestCommand(t *testing.T) {
 				{match: "helm*--dry-run=client*", out: plannedExternal}, {match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}},
 			want: "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
 			wantCalls: append([]string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -480,7 +480,7 @@ func TestCommand(t *testing.T) {
 				{match: "helm*--dry-run=client*", out: plannedExternal}, {match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}},
 			want: "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
 			wantCalls: append([]string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
@@ -521,7 +521,7 @@ func TestCommand(t *testing.T) {
 			args:      []string{"restore", "--apply", "--stamp", "20261130T023000Z", "--yes", "--confirm-release", "nullify", "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.1.9\n"}},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
 			},
@@ -537,7 +537,7 @@ func TestCommand(t *testing.T) {
 				{match: "kubectl*apply*", exit: 1},
 			},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
@@ -557,7 +557,7 @@ func TestCommand(t *testing.T) {
 				{match: "kubectl*get lease*", out: "", next: leaseJSON(t, "me@host/run-1", time.Now())},
 			},
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --dry-run=client --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
@@ -579,7 +579,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`}},
 			want:      "release nullify removed; the generated Secrets, PVCs and the Job namespace are kept (--purge deletes them)\n",
 			wantCalls: []string{
-				"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
@@ -764,4 +764,17 @@ func TestLogsComponents(t *testing.T) {
 			require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), tt.wantCall)
 		})
 	}
+}
+
+func TestReleaseInstalledWorksWithHelm4(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm * list --all *", exit: 1, stderr: "Error: unknown flag: --all"},
+		{match: "helm * list *", out: `[{"name":"nullify","status":"pending-upgrade"}]`},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	installed, err := k.releaseInstalled(t.Context())
+
+	require.NoError(t, err)
+	require.True(t, installed)
 }
