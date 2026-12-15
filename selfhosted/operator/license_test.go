@@ -305,9 +305,11 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 		status      int
 		registry    string
 		dockerAuth  string
+		newer       string
 		wantErr     error
 		wantCalls   []string
 		wantWritten string
+		wantNotice  string
 	}{
 		{
 			name:   "first install creates release namespace and writes its credential",
@@ -391,6 +393,7 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 					"registry":           "registry.example.test",
 					"expires_at":         now.Add(time.Hour),
 					"docker_config_json": `{"auths":{"registry.example.test":` + auth + `}}`,
+					"newer_license_id":   tt.newer,
 				})
 			}))
 			defer server.Close()
@@ -407,6 +410,11 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
 			require.Contains(t, stdout.String(), tt.wantWritten)
 			require.NotContains(t, stdout.String()+stderr.String(), "docker_config_json")
+			if tt.wantNotice != "" {
+				require.Contains(t, stderr.String(), tt.wantNotice)
+			} else {
+				require.NotContains(t, stderr.String(), "newer licence")
+			}
 		})
 	}
 }

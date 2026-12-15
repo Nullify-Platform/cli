@@ -391,6 +391,9 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 	if err != nil {
 		return err
 	}
+	if credential.NewerLicenseID != "" {
+		_, _ = fmt.Fprintln(k.stderr, registrycred.NewerLicenseNotice(credential.NewerLicenseID))
+	}
 
 	if !exists {
 		if err := ensureNamespace(ctx, k); err != nil {

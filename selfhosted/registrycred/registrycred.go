@@ -57,6 +57,15 @@ type Credential struct {
 	// DockerConfigJSON is the .dockerconfigjson document of an image pull
 	// secret for Registry.
 	DockerConfigJSON []byte
+	// NewerLicenseID names the current licence of the installation when the
+	// licence that was sent is older. It is empty otherwise.
+	NewerLicenseID string
+}
+
+// NewerLicenseNotice is the line that tells the operator to install the
+// newer licence newerLicenseID.
+func NewerLicenseNotice(newerLicenseID string) string {
+	return fmt.Sprintf("a newer licence exists; install it (licence %s). Nullify refuses the older licence 7 days after the newer one starts.", newerLicenseID)
 }
 
 // Client calls the token service.
@@ -98,6 +107,7 @@ type tokenResponse struct {
 	Registry         string    `json:"registry"`
 	ExpiresAt        time.Time `json:"expires_at"`
 	DockerConfigJSON string    `json:"docker_config_json"`
+	NewerLicenseID   string    `json:"newer_license_id"`
 }
 
 type errorResponse struct {
@@ -215,7 +225,7 @@ func (c Client) credential(token tokenResponse) (Credential, error) {
 	if !auth.valid() {
 		return Credential{}, fmt.Errorf("%w: docker_config_json must hold a username and password for %s", ErrTokenService, token.Registry)
 	}
-	return Credential{Registry: token.Registry, ExpiresAt: token.ExpiresAt.UTC(), DockerConfigJSON: []byte(token.DockerConfigJSON)}, nil
+	return Credential{Registry: token.Registry, ExpiresAt: token.ExpiresAt.UTC(), DockerConfigJSON: []byte(token.DockerConfigJSON), NewerLicenseID: token.NewerLicenseID}, nil
 }
 
 // SecretData returns the data and annotations of the image pull secret of

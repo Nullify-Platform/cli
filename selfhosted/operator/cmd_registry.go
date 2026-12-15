@@ -207,6 +207,9 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 	if err != nil {
 		return plan, fmt.Errorf("check the registry login: %w", err)
 	}
+	if token.NewerLicenseID != "" {
+		_, _ = fmt.Fprintln(k.stderr, registrycred.NewerLicenseNotice(token.NewerLicenseID))
+	}
 	data, annotations := credential.SecretData()
 	for _, namespace := range namespaces {
 		if namespace != k.namespace {

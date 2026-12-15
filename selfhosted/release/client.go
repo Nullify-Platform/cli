@@ -115,6 +115,9 @@ type RegistryToken struct {
 	Password         string    `json:"password"`
 	ExpiresAt        time.Time `json:"expires_at"`
 	DockerConfigJSON string    `json:"docker_config_json"`
+	// NewerLicenseID names the current licence of the installation when the
+	// licence that was sent is older.
+	NewerLicenseID string `json:"newer_license_id,omitempty"`
 }
 
 // Releases calls POST /v1/releases.
