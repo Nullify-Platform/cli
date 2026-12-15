@@ -441,8 +441,26 @@ func (e *engineImpl) evaluate(req Request) (Decision, bool, *linkQuery) {
 	case ToolRead, ToolEdit:
 		d, autoEdit := e.evaluatePaths(req)
 		return d, autoEdit, nil
+	case ToolSelfhosted:
+		return e.evaluateSelfhosted(req), false, nil
 	default:
 		return Decision{Behavior: Deny, Reason: "Unknown tool.", Source: SourceNullify}, false, nil
+	}
+}
+
+// reasonSelfhostedChange is the approval reason of a selfhosted change.
+const reasonSelfhostedChange = "This changes your self-hosted Nullify installation."
+
+// evaluateSelfhosted decides a selfhosted request. A read runs without asking. A change always asks, because no rule
+// or mode allows it, and plan mode denies it.
+func (e *engineImpl) evaluateSelfhosted(req Request) Decision {
+	switch {
+	case !req.Change:
+		return Decision{Behavior: Allow, Source: SourceNullify}
+	case e.mode() == ModePlan:
+		return Decision{Behavior: Deny, Reason: planMessage, Source: SourceNullify}
+	default:
+		return Decision{Behavior: Ask, Reason: reasonSelfhostedChange, Source: SourceNullify}
 	}
 }
 

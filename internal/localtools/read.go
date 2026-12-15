@@ -46,7 +46,7 @@ func (t *readTool) request(x *executorImpl, raw json.RawMessage) (permissions.Re
 		Paths: []permissions.Access{{Requested: t.requested, Resolved: t.resolved}}}, nil
 }
 
-func (t *readTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+func (t *readTool) prepare(_ context.Context, x *executorImpl, _ permissions.Decision) (preparedCall, error) {
 	display := x.displayPath(t.requested)
 	return preparedCall{
 		preview: Preview{Kind: PreviewRead, Title: "Read file", Subject: display, Label: "Read(" + display + ")"},

@@ -31,9 +31,10 @@ func checkMCPBinary(ctx context.Context, bin string, snapshot []climcp.ToolEntry
 	return checkMCP(ctx, c, snapshot, token, timeout)
 }
 
-// checkMCP checks that the server serves every tool in snapshot, and calls
-// every tool that both the server and snapshot mark read-only and that needs
-// no argument.
+// checkMCP checks that the server serves every tool of the all set in
+// snapshot, and calls every tool that both the server and snapshot mark
+// read-only and that needs no argument. The tools of the selfhosted sets are
+// not in the all set: they act on a cluster, not on the API.
 func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry, token string, timeout time.Duration) ([]Result, error) {
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -55,6 +56,9 @@ func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry
 	}
 	var results []Result
 	for _, want := range snapshot {
+		if !inAllSet(want) {
+			continue
+		}
 		if _, ok := served[want.Name]; !ok {
 			results = append(results, Result{Name: want.Name, Kind: kindMCPSurface, Status: statusFail, Error: "in the tool snapshot but not served"})
 		}
@@ -73,6 +77,12 @@ func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry
 		results = append(results, callTool(ctx, c, t.Name, token, timeout))
 	}
 	return results, nil
+}
+
+// inAllSet reports whether the all tool set, which the check serves, has the
+// tool. An entry with no tool sets counts as in it.
+func inAllSet(e climcp.ToolEntry) bool {
+	return len(e.Sets) == 0 || slices.Contains(e.Sets, string(climcp.ToolSetAll))
 }
 
 func listTools(ctx context.Context, c *client.Client) ([]mcpgo.Tool, error) {

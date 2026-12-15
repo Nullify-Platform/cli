@@ -35,6 +35,7 @@ import (
 	"github.com/nullify-platform/cli/internal/review"
 	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/nullify-platform/cli/internal/seccmd"
+	"github.com/nullify-platform/cli/internal/selfhostedtools"
 	"github.com/nullify-platform/cli/internal/terminal"
 	"github.com/nullify-platform/cli/internal/tui"
 )
@@ -412,9 +413,9 @@ func (l localSetup) mode() permissions.Mode {
 // prepareLocalTools decides whether the chat offers local tools. Any reason to turn them off leaves the chat
 // working without them and says why. With local tools off, the setup still declares the read-only tools, because
 // the server reads a turn without local tools as a turn from another surface; each call to them gets a refusal and
-// nothing runs.
-func prepareLocalTools(ctx context.Context, general chat.General, cwd string, mode permissions.Mode, interactive bool) localSetup {
-	setup := prepareLocalToolsOn(ctx, general, cwd, mode, interactive)
+// nothing runs. A chat with a self-hosted install also gets the selfhosted tool, which operates that install.
+func prepareLocalTools(ctx context.Context, general chat.General, host, cwd string, mode permissions.Mode, interactive bool) localSetup {
+	setup := prepareLocalToolsOn(ctx, general, host, cwd, mode, interactive)
 	if setup.executor == nil {
 		env := localtools.Env{Cwd: cwd, OS: runtime.GOOS, Arch: runtime.GOARCH}
 		for _, d := range localtools.ReadOnlyDefinitions(env) {
@@ -424,7 +425,7 @@ func prepareLocalTools(ctx context.Context, general chat.General, cwd string, mo
 	return setup
 }
 
-func prepareLocalToolsOn(ctx context.Context, general chat.General, cwd string, mode permissions.Mode, interactive bool) localSetup {
+func prepareLocalToolsOn(ctx context.Context, general chat.General, host, cwd string, mode permissions.Mode, interactive bool) localSetup {
 	if usesMachineToken() {
 		return localSetup{offReason: "an API token is in use, so only chat is available"}
 	}
@@ -450,6 +451,9 @@ func prepareLocalToolsOn(ctx context.Context, general chat.General, cwd string, 
 		return localSetup{offReason: "your permission settings could not be read: " + chat.SafeLine(err.Error())}
 	}
 	env := localtools.Env{Root: status.Root, Cwd: cwd, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH}
+	if instance.IsSelfHosted(host) {
+		env.Selfhosted = selfhostedtools.NewRunner(selfhostedCommand)
+	}
 
 	setup := localSetup{executor: localtools.NewExecutor(engine, env), engine: engine, root: status.Root, home: home}
 	for _, d := range localtools.Definitions(env) {
@@ -545,7 +549,7 @@ func connectChat(ctx context.Context, prompt string, opts chatOptions, mode perm
 	if err != nil {
 		return tui.Options{}, usageError("%w", err)
 	}
-	local := prepareLocalTools(ctx, setup.general, cwd, mode, true)
+	local := prepareLocalTools(ctx, setup.general, setup.auth.DataHost, cwd, mode, true)
 	folder, recent := chatFolder(repo, cwd), recentChats()
 
 	opened, err := chooseChat(ctx, setup.rest, setup.general, recent, folder, opts)
@@ -662,7 +666,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 	if err != nil {
 		return usageError("%w", err)
 	}
-	local := prepareLocalTools(ctx, setup.general, cwd, mode, false)
+	local := prepareLocalTools(ctx, setup.general, setup.auth.DataHost, cwd, mode, false)
 	repo := chat.ReadRepo(cwd)
 	folder, recent := chatFolder(repo, cwd), recentChats()
 

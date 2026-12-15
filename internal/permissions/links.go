@@ -77,7 +77,7 @@ func (s *linkScans) clear() {
 
 // clearIfChanges clears the results when req can change files: a shell command, an edit or a write.
 func (s *linkScans) clearIfChanges(req Request) {
-	if req.Tool == ToolBash || req.Tool == ToolEdit || slices.ContainsFunc(req.Paths, func(a Access) bool { return a.Write }) {
+	if req.Tool == ToolBash || req.Tool == ToolEdit || req.Change || slices.ContainsFunc(req.Paths, func(a Access) bool { return a.Write }) {
 		s.clear()
 	}
 }

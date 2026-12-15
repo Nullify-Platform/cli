@@ -205,8 +205,14 @@ func init() {
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
 	commands.RegisterScanFileCommand(secretsCmd)
-	rootCmd.AddCommand(deployment.NewCommand(func() (string, string) { return nullifyToken, githubToken }))
+	rootCmd.AddCommand(selfhostedCommand())
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
+}
+
+// selfhostedCommand returns nullify selfhosted with the token flags of the
+// root command.
+func selfhostedCommand() *cobra.Command {
+	return deployment.NewCommand(func() (string, string) { return nullifyToken, githubToken })
 }
 
 // Root returns the root command, with every subcommand registered.

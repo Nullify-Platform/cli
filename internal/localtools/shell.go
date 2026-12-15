@@ -48,7 +48,7 @@ func (t *shellTool) request(_ *executorImpl, raw json.RawMessage) (permissions.R
 	return permissions.Request{Tool: permissions.ToolBash, Command: t.in.Command}, nil
 }
 
-func (t *shellTool) prepare(x *executorImpl, _ permissions.Decision) (preparedCall, error) {
+func (t *shellTool) prepare(_ context.Context, x *executorImpl, _ permissions.Decision) (preparedCall, error) {
 	oneLine := displaySafe(strings.TrimSpace(t.in.Command), false)
 	return preparedCall{
 		preview: Preview{

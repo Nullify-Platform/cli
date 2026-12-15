@@ -134,7 +134,7 @@ func TestAllMCPWriteToolsAgainstPinnedSpec(t *testing.T) {
 		covered[strings.Split(result.Name, "/")[0]] = true
 	}
 	for _, entry := range snapshot {
-		if entry.Annotation == "destructive" {
+		if entry.Annotation == "destructive" && inAllSet(entry) {
 			require.True(t, covered[entry.Name], entry.Name)
 		}
 	}
