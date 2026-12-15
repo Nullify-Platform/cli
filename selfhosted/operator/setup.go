@@ -664,6 +664,7 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	last := ""
+	shown := map[string]bool{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -678,6 +679,12 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 		line := fmt.Sprintf("  %d of %d workloads ready", len(list.Items)-len(waiting), len(list.Items))
 		if len(waiting) > 0 && len(waiting) <= 3 {
 			line += ": waiting for " + strings.Join(waiting, "; ")
+		}
+		if len(waiting) > 0 {
+			note := rolloutNotes(ctx, k, out, shown, time.Now())
+			if strings.Contains(strings.Join(waiting, " "), "vuln-database") {
+				line += note
+			}
 		}
 		if line != last {
 			_, _ = fmt.Fprintln(out, line)
