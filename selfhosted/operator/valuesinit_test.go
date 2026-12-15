@@ -18,11 +18,13 @@ var profileAnswers = map[string]answers{
 	"minimal": {
 		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
+		webhookAllowFrom: "10.0.128.0/23",
 	},
 	"production": {
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example",
 		postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
+		webhookAllowFrom: "10.0.128.0/23",
 	},
 	"gitlab": {
 		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", scm: "gitlab",
@@ -481,7 +483,7 @@ func TestGitLabValuesCommand(t *testing.T) {
 		{name: "relay webhooks have no token path hook", args: flags("--webhooks", "relay"),
 			wantOut:    []string{"the token path gets no webhook in relay mode"},
 			notWantOut: []string{"/api/core/gitlab/webhook"}},
-		{name: "gitlab.com needs no trust note", args: flags("--gitlab-base-url", "https://gitlab.com", "--webhook-ingress-class", "nginx-public"),
+		{name: "gitlab.com needs no trust note", args: flags("--gitlab-base-url", "https://gitlab.com", "--webhook-ingress-class", "nginx-public", "--webhook-allow-from", "10.0.128.0/23"),
 			notWantOut: []string{"private CA"}},
 		{name: "http base URL", args: flags("--gitlab-base-url", "http://gitlab.acme.example"), wantErr: "must be https"},
 		{name: "empty group id", args: flags("--gitlab-group-id", ""), wantErr: "--gitlab-group-id"},
