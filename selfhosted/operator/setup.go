@@ -79,11 +79,17 @@ type setupRun struct {
 	releaseExists bool
 	testTimeout   string
 	cleanup       []func()
+
+	masterUser, masterPassword string
+	// bootstrap is the PostgreSQL master user that the bootstrap Job of the
+	// chart uses during the install; nil without --postgres-master-password.
+	bootstrap *postgresBootstrap
 }
 
 func setupCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
 	var apply bool
+	var masterUser, masterPassword string
 	testTimeout := "10m"
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -107,7 +113,7 @@ func setupCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout}
+			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword}
 			defer run.close()
 			err := run.run(cmd.Context())
 			setData(cmd.OutOrStdout(), run.result)
@@ -119,6 +125,9 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
+	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external PostgreSQL with token sign-in, for --postgres-master-password (default postgres)")
+	f.StringVar(&masterPassword, "postgres-master-password", "",
+		"master password of an external PostgreSQL with token sign-in (rdsIam, cloudSqlIam, azureAd): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
 	return cmd
 }
 
@@ -350,6 +359,16 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		}
 		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup, or the key in your -f values files) and run setup again; nothing changed", err)
 	}
+	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
+		return err
+	}
+	if r.bootstrap != nil {
+		withJob := options
+		withJob.set = append(slices.Clone(options.set), postgresBootstrapValue+"="+postgresBootstrapSecret(r.k.release))
+		if _, err := plannedRelease(ctx, r.k, withJob, r.releaseExists); err != nil {
+			return fmt.Errorf("the chart refuses the PostgreSQL bootstrap (--postgres-master-password): %w", err)
+		}
+	}
 	r.result.ChartVersion = r.values.chartVersion
 	r.result.Endpoints = endpoints(r.values, a)
 	r.result.URL = r.values.facts.PublicURL["app"]
@@ -538,6 +557,9 @@ func (r *setupRun) summary() {
 	if !r.s.offline(r.lic.claims) && values.Advanced.Images.PullCredentials.Enabled {
 		creates = append(creates, "image pull Secret "+firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry")))
 	}
+	if r.bootstrap != nil {
+		creates = append(creates, fmt.Sprintf("Secret %s with the PostgreSQL master user %s, for the bootstrap Job of the install only (setup deletes it after the install)", postgresBootstrapSecret(k.release), r.bootstrap.user))
+	}
 	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
 	r.result.Creates = creates
 
@@ -698,6 +720,21 @@ func (r *setupRun) install(ctx context.Context) error {
 	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, chartDescriptionArgs(o.chart)...)
 	args = append(args, o.helmValues()...)
+	if r.bootstrap != nil {
+		bootstrapArgs, err := r.bootstrap.create(ctx, k)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := r.bootstrap.remove(context.WithoutCancel(ctx), k); err != nil {
+				r.say("  %v", err)
+				return
+			}
+			r.say("  deleted Secret %s: the release keeps no access as the PostgreSQL master user", postgresBootstrapSecret(k.release))
+		}()
+		args = append(args, bootstrapArgs...)
+		r.say("  the bootstrap Job makes the databases, roles, IAM grants and extensions as PostgreSQL user %s before the migrations", r.bootstrap.user)
+	}
 	r.say("  installing release %s (chart %s); helm waits up to %s for every workload", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
 	watchCtx, stopWatch := context.WithCancel(ctx)

@@ -122,6 +122,7 @@ type chartValues struct {
 				VulnDatabase string `json:"vulnDatabase"`
 				Temporal     string `json:"temporal"`
 			} `json:"hosts"`
+			Auth             string `json:"auth"`
 			CAConfigMap      string `json:"caConfigMap"`
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
