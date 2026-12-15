@@ -64,3 +64,27 @@ var ErrSecretIncomplete = errors.New("secret is incomplete")
 // ErrTestInstall is returned by bootstrap and test on a test-profile release
 // when the build has no TestInstallRunner.
 var ErrTestInstall = errors.New("this release is a test install (install.testInstall): use the developer tooling that installed it")
+
+// ErrMaintenanceLocked is returned when another operator holds the
+// maintenance Lease of the release.
+var ErrMaintenanceLocked = errors.New("another operation holds the maintenance lock of the release")
+
+// ErrNoJournal is returned by a --resume when the release has no maintenance
+// journal of an unfinished operation.
+var ErrNoJournal = errors.New("no unfinished operation to resume")
+
+// ErrMigrationUnsupported is returned when the chart cannot render its
+// migration Job with another schema-runner command.
+var ErrMigrationUnsupported = errors.New("the chart has no advanced.migrations.command value")
+
+// ErrMigrationRunning is returned when a migration Job of the release is
+// active.
+var ErrMigrationRunning = errors.New("a migration Job of the release is running")
+
+// ErrVersionMismatch is returned when the release reports another version
+// than the upgrade target after the upgrade.
+var ErrVersionMismatch = errors.New("the release reports another version than the target")
+
+// ErrNoChecksums is returned for a backup directory without checksums, which
+// a CLI before checksums wrote.
+var ErrNoChecksums = errors.New("the backup has no checksums file")

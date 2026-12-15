@@ -131,12 +131,13 @@ func TestPublishBackupMovesManifestLast(t *testing.T) {
 	staging, _, err := stageBackup(output)
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(staging, "databases"), 0o700))
-	for _, name := range []string{"values.yaml", secretsFile, "release.json"} {
+	for _, name := range []string{"values.yaml", secretsFile, checksumsFile, "release.json"} {
 		require.NoError(t, os.WriteFile(filepath.Join(staging, name), []byte(name), 0o600))
 	}
 
 	require.ErrorContains(t, publishBackup(output, staging), "publish backup buckets.json")
 	require.NoFileExists(t, filepath.Join(output, "release.json"))
+	require.NoFileExists(t, filepath.Join(output, checksumsFile))
 	require.NoFileExists(t, filepath.Join(output, "values.yaml"))
 	require.FileExists(t, filepath.Join(staging, "values.yaml"))
 
@@ -185,7 +186,8 @@ func TestUpgradeRejectsTokenDatabaseBackupBeforePlanning(t *testing.T) {
 	})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
 
-	err := upgrade(t.Context(), k, releaseOptions{chart: chartSource{ref: "/chart"}, backupDir: "backup"}, backupOptions{})
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: "/chart"}, backupDir: "backup"}}
+	err := runUpgrade(t.Context(), k, strings.NewReader(""), o, nil)
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "--backup-skip-databases")
