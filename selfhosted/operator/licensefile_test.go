@@ -51,6 +51,12 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{"billing": map[string]any{"mode": "offline"}}},
 		{name: "connected with the gateway", claims: LicenseClaims{Connectivity: "connected", BillingModes: []string{"remote"}, CloudURL: "https://billing.example.com", AISource: aiSourceGateway},
 			want: map[string]any{"billing": map[string]any{"mode": "remote", "cloud": map[string]any{"url": "https://billing.example.com"}}, "ai": map[string]any{"mode": "nullifyGateway"}}},
+		{name: "region sets the region and leaves the URL empty", claims: LicenseClaims{Region: "eu"},
+			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "eu", "url": ""}}}},
+		{name: "licence v4 profile", claims: LicenseClaims{Region: "us", Deployment: &LicenseDeployment{Connectivity: "airgapped"}},
+			want: map[string]any{"billing": map[string]any{"mode": "offline", "cloud": map[string]any{"region": "us", "url": ""}}}},
+		{name: "legacy cloud URL is the AU region", claims: LicenseClaims{CloudURL: "https://billing.nullify.ai"},
+			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "au", "url": ""}}}},
 		{name: "own keys leave the AI mode to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},
 			want: map[string]any{}},
 		{name: "one AI mode", claims: LicenseClaims{AIModes: []string{"customerGateway"}},
@@ -59,13 +65,16 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, licenseValues(licenseSettings(tt.claims)))
+			settings, err := licenseSettings(tt.claims)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, licenseValues(settings))
 		})
 	}
 }
 
 func TestCheckLicenseSettings(t *testing.T) {
-	settings := licenseSettings(LicenseClaims{BillingModes: []string{"remote"}, AISource: aiSourceGateway})
+	settings, err := licenseSettings(LicenseClaims{BillingModes: []string{"remote"}, AISource: aiSourceGateway})
+	require.NoError(t, err)
 	dir := t.TempDir()
 	write := func(name, content string) string {
 		path := filepath.Join(dir, name)
@@ -77,10 +86,34 @@ func TestCheckLicenseSettings(t *testing.T) {
 	unrelated := write("unrelated.yaml", "domain: nullify.example.com\nai:\n  enabled: true\n")
 
 	require.NoError(t, checkLicenseSettings(settings, []string{same, unrelated}, []string{"domain=x"}))
-	err := checkLicenseSettings(settings, []string{other}, []string{"ai.mode=byo"})
+	err = checkLicenseSettings(settings, []string{other}, []string{"ai.mode=byo"})
 	require.ErrorIs(t, err, ErrLicenseConflict)
 	require.ErrorContains(t, err, `--set sets ai.mode to "byo"`)
 	require.ErrorContains(t, err, other+` sets billing.mode to "offline"`)
+}
+
+func TestLicenseRegionConflicts(t *testing.T) {
+	_, err := licenseSettings(LicenseClaims{Region: "eu", CloudURL: "https://billing.us.nullify.ai"})
+	require.ErrorIs(t, err, ErrLicenseInvalid)
+
+	settings, err := licenseSettings(LicenseClaims{Region: "eu"})
+	require.NoError(t, err)
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	same := write("same.yaml", "billing:\n  cloud:\n    region: eu\n    url: https://billing.eu.nullify.ai/\n")
+	otherRegion := write("region.yaml", "billing:\n  cloud:\n    region: us\n")
+	otherURL := write("url.yaml", "billing:\n  cloud:\n    url: https://billing.us.nullify.ai\n")
+
+	require.NoError(t, checkLicenseSettings(settings, []string{same}, nil))
+	err = checkLicenseSettings(settings, []string{otherRegion, otherURL}, []string{"billing.cloud.region=au"})
+	require.ErrorIs(t, err, ErrLicenseConflict)
+	require.ErrorContains(t, err, `sets billing.cloud.region to "us"`)
+	require.ErrorContains(t, err, `sets billing.cloud.url to "https://billing.us.nullify.ai"`)
+	require.ErrorContains(t, err, `--set sets billing.cloud.region to "au"`)
 }
 
 func TestPrepareInstallLicense(t *testing.T) {

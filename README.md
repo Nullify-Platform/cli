@@ -460,12 +460,25 @@ nullify selfhosted status --kube-context prod
 nullify selfhosted doctor --kube-context prod --in-cluster
 nullify selfhosted health --kube-context prod
 nullify selfhosted test --kube-context prod
-nullify selfhosted support-bundle --kube-context prod --summary-only
+nullify selfhosted support-bundle --kube-context prod
 ```
 
-`install --license` reads `nullify-license.json`, the licence file from Nullify. The licence sets the connectivity, billing and AI settings of the release. If a values file or `--set` gives one of these settings a different value, the install stops and names the conflict. The install writes the file to the Secret `<release>-license` and checks the licence in the cluster after the release starts. To renew, run `nullify selfhosted license install <file>`.
+To keep the settings of each install, add a profile once and select it. The commands then use its context, namespace, release, API host and licence:
 
-`info` prints the configured products, API address and AI and billing modes as JSON. `doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The licence check and the usage export (`license usage-export`) run as Jobs with the api image of the release. A support bundle contains release state and recent logs, with Secret values removed; `--summary-only` writes aggregate Pod health counts only. Review the local archive before you share it.
+```sh
+nullify selfhosted install add prod --kube-context prod --host https://nullify.example.com/api \
+  --license nullify-license.json --use
+nullify selfhosted status
+nullify selfhosted version
+nullify selfhosted update check
+nullify selfhosted update notes --from 1.2.0
+```
+
+`--output json` prints one JSON envelope (schema `nullify.selfhosted/v1`) for scripts and tools. Commands that change the cluster only preview the change unless you add `--apply`. [docs/selfhosted.md](docs/selfhosted.md) lists every command, the install profiles, the air-gapped workflow (`bundle import`, `images mirror`, `vulndata import`) and the JSON fields.
+
+`install --license` reads `nullify-license.json`, the licence file from Nullify. It logs in to the Nullify registry with the licence credential, then pulls and verifies the signed chart of the newest licensed release, unless you pass `--chart`. The licence sets the connectivity, region, billing and AI settings of the release. If a values file or `--set` gives one of these settings a different value, the install stops and names the conflict. The install writes the file to the Secret `<release>-license` and checks the licence in the cluster after the release starts. To renew, run `nullify selfhosted license install <file>`.
+
+`info` prints the configured products, API address and AI and billing modes as JSON. `doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The licence check and the usage export (`license usage-export`) run as Jobs with the api image of the release. By default a support bundle contains aggregate Pod health counts only; `--full` adds release state and recent logs, with Secret values removed. Review the local archive before you share it.
 
 To upgrade a release, follow the release notes and verify the chart and images. Back up object storage and your own Secrets. Migrations are forward only. Schedule a maintenance window and take a database snapshot before you apply changes.
 
@@ -478,7 +491,7 @@ nullify selfhosted upgrade --kube-context prod --chart "$CHART" --version 1.2.3 
 
 For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the upgrade reuses your installed values. Use `-f` once per local replacement values file.
 
-The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before you take recovery action. `update` is the same command as `upgrade`.
+The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before you take recovery action. `update` with no subcommand is the earlier name of `upgrade`; `update check` and `update notes` list new releases and their notes.
 
 ### Multiple Instances
 

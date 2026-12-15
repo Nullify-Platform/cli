@@ -1,0 +1,248 @@
+# Self-hosted operations: `nullify selfhosted`
+
+`nullify selfhosted` installs and operates a self-hosted Nullify release on
+Kubernetes. `nullify k8s` and `nullify self-hosted` are the same command.
+
+The commands use three access planes:
+
+| Plane | Access | Used by |
+| --- | --- | --- |
+| API | An API token for `--host` (`nullify auth login --host ...`, or `NULLIFY_TOKEN`) and `GET /admin/install`, which needs `config:read` | `status`, `version`, `vulndata status` |
+| Cluster | Your Kubernetes credentials, through `kubectl` and `helm` | install, upgrade, health and most other commands |
+| Distribution | The credential in the licence file (`nullify-license.json`) | `update`, `release download`, `registry`, `install --license` |
+
+The API plane is optional. When `--host` is not set or the API does not
+answer, `status`, `version` and `vulndata status` read the cluster.
+
+## Global flags
+
+All commands of the group take these flags:
+
+| Flag | Meaning |
+| --- | --- |
+| `--install <name>` | The install profile to use. Default: `$NULLIFY_SELFHOSTED_INSTALL`, else the current profile. |
+| `--kube-context`, `--kubeconfig`, `--namespace`, `--release` | The cluster, the namespace (default `nullify`) and the Helm release (default `nullify`). |
+| `--host <url>` | The API address of the install, for example `https://nullify.example.com/api`. |
+| `--license <file>` | The licence file. |
+| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address of the licence region. |
+| `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
+| `--yes` | Do not ask for confirmation. |
+
+A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
+Then the profile.
+
+Commands that change the cluster preview the change and change nothing,
+unless you add `--apply`.
+
+## Install profiles
+
+A profile stores the settings of one install in
+`~/.nullify/selfhosted/installs.yaml` (mode 0600).
+
+```sh
+nullify selfhosted install add prod --kube-context prod --host https://nullify.example.com/api \
+  --license ./nullify-license.json --use
+nullify selfhosted install add lab --kube-context lab --connectivity airgapped --region eu
+nullify selfhosted install list
+nullify selfhosted install use lab
+nullify selfhosted install remove lab
+```
+
+`install add` reads the region and the connectivity from the licence. It
+refuses a `--region` or `--connectivity` that is different from the licence.
+
+When the selected profile is air-gapped:
+
+- The CLI does not update itself. This is the same as
+  `NULLIFY_DISABLE_AUTOUPDATE=1`.
+- The commands that call the distribution service (`release download`,
+  `registry login`, `registry pull-secret refresh`, `update check` without the
+  cache) stop before they make a call.
+- `update check` and `update notes` read the cache that `bundle import` fills.
+
+## Regions
+
+The licence region selects the Nullify addresses. The install never calls
+another region.
+
+| Region | Billing and AI gateway | Distribution |
+| --- | --- | --- |
+| `au` | `https://billing.au.nullify.ai` | `https://distribution.au.nullify.ai` |
+| `eu` | `https://billing.eu.nullify.ai` | `https://distribution.eu.nullify.ai` |
+| `us` | `https://billing.us.nullify.ai` | `https://distribution.us.nullify.ai` |
+
+`--dist-url` or the profile can set another distribution address.
+
+## Commands
+
+### Install and status
+
+| Command | What it does |
+| --- | --- |
+| `bootstrap` | Checks the first-run path after the install, and prints the webhook URL, redirect URIs and next steps. |
+| `install --license <file>` | Logs in to the registry with the licence credential, pulls the signed chart of the newest licensed release by digest, verifies it and installs it. The licence sets the connectivity, billing (including `billing.cloud.region`), and AI settings. The install stops when a values file or `--set` gives one of these settings another value. `--chart` uses your chart instead. For an air-gapped licence, the install uses the chart that `bundle import` cached. |
+| `status [--plane auto\|api\|cluster]` | The install state from `GET /admin/install`: release, licence, limits, modes, usage reports, updates, vulnerability data, migrations and maintenance. Falls back to the cluster. |
+| `version` | The CLI version, the installed version, the facts schema and a verdict (see below). |
+| `info` | The products, API address and modes. Stops when `--host` names another install than the cluster. |
+| `uninstall [--keep-data] [--purge --confirm-release <release>] --apply` | Without `--apply`, prints what it would delete and keep. `--purge` also deletes the data and needs `--confirm-release` with the release name. |
+
+`version` verdicts:
+
+| Verdict | Meaning |
+| --- | --- |
+| `ok` | The CLI supports the installed release, and no newer release is cached. |
+| `update-available` | The cached index has a newer release. |
+| `cli-update-required` | The installed release needs a newer CLI. |
+| `unsupported-facts` | The release writes a facts schema that this CLI does not read. Update the CLI. |
+| `unknown` | The CLI cannot read the installed version. |
+
+### Releases and updates
+
+| Command | What it does |
+| --- | --- |
+| `update check [--offline] [--installed <version>]` | Lists the licensed releases newer than the installed release from the signed release index. |
+| `update notes [--from <v>] [--to <v>] [--offline]` | The release notes, required actions and value changes of each release in the range. |
+| `release download <version> [--bundle] [--dir <dir>] [--no-chart]` | Downloads and verifies `release.json`, its signature, the notes and the chart. `--bundle` downloads the offline bundle. |
+| `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
+| `bundle import <tar> [--sha256 <hex>] [--signature <sig>]` | Verifies an offline bundle and puts it in the release cache. |
+| `images list [--release <v>]` | The images and the chart of a release, by digest. |
+| `images mirror --release <v> --to <registry> [--apply]` | Copies the images of a release, with their signatures, to your registry. |
+
+### Registry
+
+| Command | What it does |
+| --- | --- |
+| `registry login [--tool helm\|docker\|none]` | Gets a short-lived registry token with the licence credential and logs in `helm` or `docker`. The password goes through standard input. |
+| `registry status` | Checks the pull Secret of the release. |
+| `registry pull-secret refresh [--apply]` | Writes a new pull Secret to the release and jobs namespaces. |
+
+### Licence
+
+| Command | What it does |
+| --- | --- |
+| `license public-key` | The public key of the install. |
+| `license request [--customer <name>]` | Prints a licence request token: the install id and its public key, signed with the install key. Send the token to Nullify to get a licence for this install. |
+| `license install <file>` | Installs a renewed licence. |
+| `license usage export [--from] [--to] [--file]` | Runs the usage export Job in the cluster and writes the signed usage report. |
+
+The licence request token is `nlr1.` and the base64url (no padding) of this
+JSON document:
+
+```json
+{
+  "format": "nullify-license-request/v1",
+  "key_id": "install",
+  "payload": "<base64url of the request body>",
+  "signature": "<base64url Ed25519 signature of format + NUL + body>"
+}
+```
+
+The request body is
+`{"install_id", "install_public_key", "customer", "created_at", "nonce"}`.
+`install_public_key` is standard base64. A token is valid for 30 days.
+
+### Configuration
+
+| Command | What it does |
+| --- | --- |
+| `config init` | Writes a values file. Same as `values init`. |
+| `config validate [-f] [--set]` | Checks the values against the licence and renders the chart. |
+| `config render [-f] [--set]` | Prints the rendered manifests. |
+| `config diff [-f] [--set] [--show]` | Compares the objects and values of an upgrade with the installed release. |
+
+### Health and diagnosis
+
+| Command | What it does |
+| --- | --- |
+| `doctor [--in-cluster]` | Checks the cluster and dependencies. |
+| `health [--watch <interval>]` | Checks migrations and services. `--watch` runs the checks again at each interval, and prints one JSON line for each run with `--output json`. |
+| `diagnose [--since] [--log-lines]` | Pods with problems, the end of their previous log (with secrets removed) and warning events. |
+| `test --smoke` | Runs the Helm smoke test. |
+| `logs <component> [--tail <1..2000>] [--since <duration>]` | The logs of one component. |
+| `events [--since] [--warnings]` | The events of the release and jobs namespaces. |
+| `rollout status [--timeout]` | Waits for the workloads of the release. |
+| `certs status` | Checks the certificates of the release. |
+| `support-bundle [--full] [--file]` | Writes Pod health counts only. `--full` adds release state and recent logs, with Secret values removed. Review the archive before you share it. |
+
+### Vulnerability data
+
+| Command | What it does |
+| --- | --- |
+| `vulndata status` | The age of each vulnerability data source. The matcher refuses data older than 48 hours. |
+| `vulndata import <bundle> --descriptor <id.json> [--signature] [--apply]` | For air-gapped installs. See below. |
+
+`vulndata import` checks the bundle against its descriptor and the release key
+signature (default `<bundle>.sig`). The descriptor is:
+
+```json
+{"format": "nullify-vuln-data/v1", "id": "vdb-...", "builtAt": "...", "sha256": "<hex SHA-256 of the bundle>"}
+```
+
+The release must set `advanced.vulnDatabase.toolData.source: bundle`, with
+`bundleBucket` and `bundlePrefix`. Extract the bundle to that bucket and
+prefix with your object store tools. Then run the command again with
+`--apply`: a Job of the release checks that the object store holds the bundle
+of that id and sets the runtime bundle version. The `vulndb-bundle` CronJob
+imports it at its next run. No `helm upgrade` is necessary, and the cluster
+never calls Nullify.
+
+## JSON output
+
+With `--output json`, each command prints one JSON document to standard
+output: the envelope. Errors are in the envelope too, and the exit code is not
+zero. Scripts and tools must read only the fields below. New fields can be
+added; the CLI does not remove or rename fields while the schema stays
+`nullify.selfhosted/v1`.
+
+```json
+{
+  "schema": "nullify.selfhosted/v1",
+  "command": "selfhosted update check",
+  "ok": true,
+  "error": "",
+  "checks": [{"check": "pods", "status": "PASS", "detail": "...", "fix": "..."}],
+  "data": {},
+  "output": ["..."],
+  "truncated": false
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | Always `nullify.selfhosted/v1`. |
+| `command` | The command path, from `selfhosted`. |
+| `ok` | `false` when the command failed. |
+| `error` | The error message when `ok` is `false`. |
+| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL` or `SKIP`. |
+| `data` | The result of the command (see below). |
+| `output` | The text lines of a command that has no structured result. |
+| `truncated` | `true` when the CLI cut `output` at 1 MiB. |
+
+`health --watch` with `--output json` prints one envelope on each line.
+
+The `data` of each command:
+
+| Command | `data` |
+| --- | --- |
+| `install list` | `{"current", "installs": [{"name", "host", "kubeContext", "kubeconfig", "namespace", "release", "license", "region", "distUrl", "connectivity"}]}` |
+| `status` | `{"release", "namespace", "revision", "version", "chartVersion", "licenseId", "migrationVersion", "maintenance", "plane": "api"\|"cluster", "install": <GET /admin/install>, "apiError", "cluster"}`. The fields from `release` to `maintenance` hold no time and change only when the release changes; a field is absent when that plane does not know it (the API gives no revision or chart version; the cluster gives no migration or maintenance state). |
+| `version` | `{"cli", "installed", "source", "factsSchema", "releaseManifestSHA256", "latest", "verdict", "problems"}` |
+| `update check` | `{"source": "distribution"\|"cache", "installed", "latest", "available": [<index entry>], "securityFix", "unsupported", "registry"}` |
+| `update notes` | `{"from", "to", "releases": [{"version", "securityFix", "minUpgradeFrom", "requiredActions", "newValues", "removedValues", "notes"}]}` |
+| `release download`, `release verify` | `{"version", "dir", "chart", "bundle", "keyFingerprint"}` |
+| `bundle import` | `{"version", "dir", "indexStored", "indexNote"}` |
+| `images list`, `images mirror` | `{"version", "target", "applied", "images": [{"kind", "name", "path", "digest", "tag", "signatures"}]}` |
+| `registry login` | `{"registry", "expiresAt", "tool"}` |
+| `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied"}` |
+| `license request` | `{"token", "installId", "installPublicKey", "customer", "createdAt"}` |
+| `config render` | `{"manifest"}` |
+| `config diff` | `{"added", "removed", "changed", "values"}` |
+| `diagnose` | `{"pods": [{"namespace", "pod", "component", "reasons", "log"}], "events": [<event>]}` |
+| `events` | `[{"namespace", "type", "reason", "object", "message", "count", "lastSeen"}]` |
+| `uninstall` (preview) | `{"release", "namespace", "installed", "purge", "deletes", "keeps"}` |
+| `vulndata status` | `{"status", "sources": [{"name", "healthy", "dataAge", "error"}], "error"}` from the API; the cluster check uses `checks` |
+| `vulndata import` | `{"id", "builtAt", "sha256", "keyFingerprint", "bucket", "prefix", "applied", "jobLog", "location"}` |
+| `support-bundle` | `{"file", "full"}` |
+
+A command that prints JSON in text mode (for example `info`) puts that JSON
+in `data`.

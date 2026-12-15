@@ -205,7 +205,7 @@ func init() {
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
 	commands.RegisterScanFileCommand(secretsCmd)
-	rootCmd.AddCommand(deployment.NewCommand())
+	rootCmd.AddCommand(deployment.NewCommand(func() (string, string) { return nullifyToken, githubToken }))
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
 }
 

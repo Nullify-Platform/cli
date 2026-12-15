@@ -476,7 +476,7 @@ func TestGitLabValuesCommand(t *testing.T) {
 			root.AddCommand(New(Options{}))
 			root.SetOut(&out)
 			root.SetErr(&bytes.Buffer{})
-			root.SetArgs(append([]string{"selfhosted", "values", "init", "--output", output}, tt.args...))
+			root.SetArgs(append([]string{"selfhosted", "values", "init", "--values-output", output}, tt.args...))
 
 			err := root.Execute()
 

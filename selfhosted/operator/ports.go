@@ -37,6 +37,16 @@ type Options struct {
 	TestInstall TestInstallRunner
 	// Extra are more subcommands of the group.
 	Extra []*cobra.Command
+	// CLIVersion is the version of the CLI, for the version skew checks.
+	// Empty is a development build.
+	CLIVersion string
+	// API returns the API address and token of an install host for the
+	// commands that read GET /admin/install. Nil uses https://<host> and
+	// $NULLIFY_TOKEN.
+	API APICredentials
+	// Distribution changes how the commands reach the distribution service
+	// and the registries. Nil uses the defaults.
+	Distribution *DistributionOptions
 }
 
 // LicenseAuthority checks a signed licence against the trusted licence keys.
