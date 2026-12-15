@@ -34,6 +34,7 @@ var profileAnswers = map[string]answers{
 		postgresHost: "db.acme.internal", postgresCAFile: "/etc/acme/db-ca.pem", storeProvider: "s3Compatible", storeEndpoint: "https://ceph.acme.internal",
 		bucketPrefix: "acme", aiBaseURL: "https://llm.acme.internal/v1", aiModelSpec: "sonnet-5.5:3:15", modelStandard: "sonnet-5.5",
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", vulndbBundleVersion: "2026-11-30", temporalAddress: "temporal-frontend.temporal.svc:7233",
+		objectStoreCIDRs: []string{"10.20.0.0/24"},
 	},
 }
 
@@ -235,6 +236,16 @@ func TestValuesInitRefuses(t *testing.T) {
 		{name: "mapped IPv4 in hex", profile: "minimal", change: func(a *answers) { a.kubeAPICIDRs = "0:0:0:0:0:ffff:c000:201/128" }, wantErr: ErrInvalidOption},
 		{name: "invalid API CIDR", profile: "production", change: func(a *answers) { a.kubeAPICIDRs = "10.96.0.1/32,bad" }, wantErr: ErrInvalidOption},
 		{name: "airgapped needs the API server addresses", profile: "airgapped", change: func(a *answers) { a.kubeAPICIDRs = "" }, wantErr: ErrInvalidOption},
+		{name: "airgapped needs the object store CIDRs", profile: "airgapped", change: func(a *answers) { a.objectStoreCIDRs = nil }, wantErr: ErrInvalidOption},
+		{name: "an s3Compatible store with public egress needs no CIDRs", profile: "production", change: func(a *answers) {
+			a.storeProvider, a.storeEndpoint, a.storePathStyle = "s3Compatible", "https://ceph.acme.example", "true"
+		}},
+		{name: "airgapped s3 needs the object store CIDRs", profile: "airgapped", change: func(a *answers) {
+			a.storeProvider, a.storeEndpoint, a.storeRegion, a.objectStoreCIDRs = "s3", "", "eu-west-1", nil
+		}, wantErr: ErrInvalidOption},
+		{name: "object store CIDRs are CIDRs", profile: "airgapped", change: func(a *answers) { a.objectStoreCIDRs = []string{"10.20.0.1"} }, wantErr: ErrInvalidOption},
+		{name: "object store CIDRs need a nonzero prefix", profile: "airgapped", change: func(a *answers) { a.objectStoreCIDRs = []string{"0.0.0.0/0"} }, wantErr: ErrInvalidOption},
+		{name: "an internal object store needs no CIDRs", profile: "airgapped", change: func(a *answers) { a.storeMode, a.objectStoreCIDRs = "internal", nil }},
 		{name: "a model outside the catalog", profile: "minimal", change: func(a *answers) { a.modelLarge = "kimi-k3" }, wantErr: ErrInvalidOption},
 		{name: "a gateway model needs prices", profile: "airgapped", change: func(a *answers) { a.aiModelSpec = "sonnet-5.5" }, wantErr: ErrInvalidOption},
 		{name: "a gateway model that is not claude or glm", profile: "airgapped", change: func(a *answers) {
@@ -476,7 +487,7 @@ func TestGitLabValuesCommand(t *testing.T) {
 			root.AddCommand(New(Options{}))
 			root.SetOut(&out)
 			root.SetErr(&bytes.Buffer{})
-			root.SetArgs(append([]string{"selfhosted", "values", "init", "--values-output", output}, tt.args...))
+			root.SetArgs(append([]string{"selfhosted", "config", "init", "--values-output", output}, tt.args...))
 
 			err := root.Execute()
 
@@ -524,4 +535,51 @@ func chartDir(t *testing.T) string {
 		t.Skip("NULLIFY_CHART_DIR names no chart directory")
 	}
 	return dir
+}
+
+func TestObjectStoreCIDRs(t *testing.T) {
+	run := func(t *testing.T, args ...string) (string, error) {
+		t.Helper()
+		output := filepath.Join(t.TempDir(), "values.yaml")
+		root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+		root.AddCommand(New(Options{}))
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		a := profileAnswers["airgapped"]
+		flags := []string{"selfhosted", "config", "init", "--values-output", output,
+			"--platform", a.platform, "--sandbox-dns-ip", a.sandboxDNSIP, "--profile", a.profile, "--domain", a.domain, "--tls-mode", a.tlsMode,
+			"--identity-mode", a.identityMode, "--oidc-issuer", a.oidcIssuer, "--github-base-url", a.githubBaseURL, "--github-app-id", a.githubAppID,
+			"--github-client-id", a.githubClientID, "--github-owner-id", a.githubOwnerID, "--admin-email", a.adminEmail, "--postgres-host", a.postgresHost,
+			"--postgres-ca-file", a.postgresCAFile, "--object-store-provider", a.storeProvider, "--object-store-endpoint", a.storeEndpoint,
+			"--bucket-prefix", a.bucketPrefix, "--ai-base-url", a.aiBaseURL, "--ai-model", a.aiModelSpec, "--model-standard", a.modelStandard,
+			"--kube-api-cidrs", a.kubeAPICIDRs, "--vulndb-bundle-version", a.vulndbBundleVersion, "--temporal-address", a.temporalAddress}
+		root.SetArgs(append(flags, args...))
+		if err := root.Execute(); err != nil {
+			return "", err
+		}
+		written, err := os.ReadFile(output)
+		require.NoError(t, err)
+		return string(written), nil
+	}
+
+	t.Run("the repeatable flag writes the sandbox egress CIDRs", func(t *testing.T) {
+		written, err := run(t, "--object-store-cidr", "10.20.0.7/24", "--object-store-cidr", "10.21.0.0/24,fd00::/64")
+		require.NoError(t, err)
+		var values struct {
+			Advanced struct {
+				Jobs struct {
+					SandboxAllowedEgressCIDRs []string `yaml:"sandboxAllowedEgressCIDRs"`
+				} `yaml:"jobs"`
+			} `yaml:"advanced"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(written), &values))
+		require.Equal(t, []string{"10.20.0.0/24", "10.21.0.0/24", "fd00::/64"}, values.Advanced.Jobs.SandboxAllowedEgressCIDRs)
+	})
+
+	t.Run("no CIDR is refused with the message of the chart", func(t *testing.T) {
+		_, err := run(t)
+		require.ErrorIs(t, err, ErrInvalidOption)
+		require.ErrorContains(t, err, "sandbox guests cannot reach the object store https://ceph.acme.internal: no public egress and no address for it: "+
+			"set advanced.sandbox.proxy.cidrs or advanced.jobs.sandboxAllowedEgressCIDRs (--object-store-cidr)")
+	})
 }

@@ -143,6 +143,9 @@ type answers struct {
 	sandboxRuntimeClass  string
 	temporalAddress      string
 	kubeAPICIDRs         string
+	// objectStoreCIDRs are the CIDRs of an external object store that the
+	// sandbox guests reach when the release has no public egress.
+	objectStoreCIDRs []string
 	imageRegistry        string
 	sbomImageMirror      string
 	vulndbBundleVersion  string
@@ -546,15 +549,81 @@ func (a *answers) collect(p *prompter) error {
 			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, q.flag, *q.field, strings.Join(q.choices, ", "))
 		}
 	}
+	if len(missing) == 0 {
+		if err := a.askObjectStoreCIDRs(p); err != nil {
+			return err
+		}
+	}
 	if len(missing) > 0 {
 		hint := ""
 		if slices.ContainsFunc(missing, func(flag string) bool { return strings.HasPrefix(flag, "--github-") || flag == "--dex-github-org" }) {
 			hint = ". The questions write a GitHub install by default. For GitLab, pass --scm gitlab. For Bitbucket or Azure DevOps, write the values by hand " +
-				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f"
+				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f <values> --apply"
 		}
 		return fmt.Errorf("%w: set %s%s", ErrInvalidOption, strings.Join(missing, ", "), hint)
 	}
 	return a.validate()
+}
+
+// needsObjectStoreCIDRs reports an external object store on the airgapped
+// profile: the sandbox guests have no public egress and reach the store
+// only at its CIDRs.
+func (a *answers) needsObjectStoreCIDRs() bool {
+	return a.profile == "airgapped" && a.external(a.storeMode)
+}
+
+// objectStoreEndpoint is the address of the external object store, as the
+// chart names it.
+func (a *answers) objectStoreEndpoint() string {
+	if a.storeEndpoint != "" {
+		return strings.TrimSuffix(a.storeEndpoint, "/")
+	}
+	return "https://s3." + a.storeRegion + ".amazonaws.com"
+}
+
+// askObjectStoreCIDRs asks for the CIDRs of the object store on a terminal
+// when the store needs them and no --object-store-cidr gave them.
+func (a *answers) askObjectStoreCIDRs(p *prompter) error {
+	if !a.needsObjectStoreCIDRs() || len(a.objectStoreCIDRs) > 0 || p == nil {
+		return nil
+	}
+	answer, err := p.ask(question{flag: "object-store-cidr", prompt: "CIDRs of the object store " + a.objectStoreEndpoint() +
+		", comma-separated (the sandbox guests have no public egress and reach it only at these addresses)"})
+	if err != nil {
+		return err
+	}
+	if answer != "" {
+		a.objectStoreCIDRs = []string{answer}
+	}
+	return nil
+}
+
+// validateObjectStoreCIDRs refuses an external object store without public
+// egress and without CIDRs, with the message of the chart, and normalizes
+// the CIDRs.
+func (a *answers) validateObjectStoreCIDRs() error {
+	var cidrs []string
+	for _, value := range a.objectStoreCIDRs {
+		for _, cidr := range strings.Split(value, ",") {
+			if cidr = strings.TrimSpace(cidr); cidr == "" {
+				continue
+			}
+			prefix, err := netip.ParsePrefix(cidr)
+			if err != nil || prefix.Addr().Is4In6() {
+				return fmt.Errorf("%w: --object-store-cidr contains an invalid CIDR %q", ErrInvalidOption, cidr)
+			}
+			if prefix.Bits() == 0 {
+				return fmt.Errorf("%w: --object-store-cidr requires a nonzero prefix for %q", ErrInvalidOption, cidr)
+			}
+			cidrs = append(cidrs, prefix.Masked().String())
+		}
+	}
+	a.objectStoreCIDRs = cidrs
+	if a.needsObjectStoreCIDRs() && len(cidrs) == 0 {
+		return fmt.Errorf("%w: sandbox guests cannot reach the object store %s: no public egress and no address for it: "+
+			"set advanced.sandbox.proxy.cidrs or advanced.jobs.sandboxAllowedEgressCIDRs (--object-store-cidr)", ErrInvalidOption, a.objectStoreEndpoint())
+	}
+	return nil
 }
 
 // refuseMixedSourceControl refuses the flags of the other source control
@@ -655,6 +724,9 @@ func (a *answers) validate() error {
 		cidrs[i] = prefix.Masked().String()
 	}
 	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+	if err := a.validateObjectStoreCIDRs(); err != nil {
+		return err
+	}
 
 	for _, cidr := range strings.Split(a.ingressPeerCIDRs, ",") {
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(cidr)); a.ingressPeerCIDRs != "" && err != nil {
@@ -792,6 +864,9 @@ func (a *answers) values() map[string]any {
 	}
 	if a.profile != "minimal" {
 		advanced["backup"] = map[string]any{"enabled": true}
+	}
+	if len(a.objectStoreCIDRs) > 0 {
+		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = a.objectStoreCIDRs
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
 	advanced["networkPolicy"] = networkPolicy
@@ -1020,8 +1095,8 @@ func valuesInit(p *prompter, out io.Writer, a *answers) error {
 // the values file; nullify selfhosted install --create-secrets runs the same steps.
 func (a *answers) nextSteps() string {
 	lines := []string{
-		"Create the namespace and these Secrets (or run nullify selfhosted install --create-secrets), then nullify selfhosted secrets init -f " + a.output +
-			" (the install keys; nullify selfhosted install runs it too) and nullify selfhosted doctor -f " + a.output + ":",
+		"Create the namespace and these Secrets (or run nullify selfhosted install --create-secrets --apply), then nullify selfhosted secrets init -f " + a.output +
+			" --apply (the install keys; nullify selfhosted install runs it too) and nullify selfhosted doctor -f " + a.output + ":",
 		"  kubectl create namespace nullify",
 		"  kubectl label namespace nullify pod-security.kubernetes.io/enforce=restricted",
 	}
@@ -1227,6 +1302,10 @@ func answerFlags(f *pflag.FlagSet, a *answers) {
 			usage += ": " + strings.Join(q.choices, ", ")
 		}
 		f.StringVar(q.field, q.flag, "", usage)
+	}
+	if f.Lookup("object-store-cidr") == nil {
+		f.StringArrayVar(&a.objectStoreCIDRs, "object-store-cidr", nil, "CIDR of the object store that the sandbox guests reach when there is no public egress (airgapped profile with an external store); "+
+			"repeat the flag or separate with commas")
 	}
 }
 

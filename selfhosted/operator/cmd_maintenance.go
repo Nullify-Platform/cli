@@ -141,7 +141,6 @@ func withJournal(ctx context.Context, k *kube, result journalResult) journalResu
 
 func upgradeCommand(s *settings) *cobra.Command {
 	o := upgradeOptions{}
-	var dryRun bool
 	var source sourceFlags
 	cmd := &cobra.Command{
 		Use:   "upgrade",
@@ -164,7 +163,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted upgrade --resume --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := o.validate(s, dryRun); err != nil {
+			if err := o.validate(s); err != nil {
 				return err
 			}
 			k, err := s.kube(cmd)
@@ -199,7 +198,6 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage, for the backup before the upgrade")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
-	f.BoolVar(&dryRun, "dry-run", false, "preview only (the default without --apply); exits 1 when secrets init or the preflight would stop the upgrade")
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "with --backup-dir, save Secrets and values only")
 	f.StringVar(&o.backup.recipient, "backup-recipient", "", "with --backup-dir, the certificate (PEM) the key Secrets are encrypted to")
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
@@ -208,10 +206,8 @@ func upgradeCommand(s *settings) *cobra.Command {
 }
 
 // validate refuses flag combinations that upgrade does not accept.
-func (o *upgradeOptions) validate(s *settings, dryRun bool) error {
+func (o *upgradeOptions) validate(s *settings) error {
 	switch {
-	case o.apply && dryRun:
-		return fmt.Errorf("%w: give one of --apply and --dry-run", ErrInvalidOption)
 	case o.resume && !o.apply:
 		return fmt.Errorf("%w: --resume needs --apply", ErrInvalidOption)
 	case o.resume && (o.to != "" || len(s.values) > 0 || len(o.release.set) > 0 || o.release.backupDir != ""):

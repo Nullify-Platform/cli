@@ -34,33 +34,7 @@ type usageExportOptions struct {
 
 func licenseCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "license", Short: "Work with the licence of an installed release"}
-	o := usageExportOptions{}
-	export := &cobra.Command{
-		Use:   "usage-export",
-		Short: "Write a signed bundle of the AI usage and the scans of the release, to send to Nullify",
-		Long: "usage-export sums the AI usage of the release per UTC day, tenant, agent class, model, provider and payer,\n" +
-			"and counts its scans per UTC day, tenant and scan type, over [--from, --to). A Job of the release signs the result\n" +
-			"with the install key, which must be the key that the licence names, and the CLI writes the nullify-usage/v2 bundle\n" +
-			"to --output. The bundle holds counts and cost only, never code, findings or prompts. Send the file to Nullify; it\n" +
-			"works offline.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			k, err := s.kube(cmd)
-			if err != nil {
-				return err
-			}
-			return usageExport(cmd.Context(), k, o, time.Now())
-		},
-	}
-	f := export.Flags()
-	f.StringVar(&o.from, "from", "", "first UTC day, YYYY-MM-DD (default the first day of the previous month)")
-	f.StringVar(&o.to, "to", "", "UTC day after the last day, YYYY-MM-DD (default the first day of this month)")
-	f.StringVarP(&o.output, "file", "o", "nullify-usage.json", "bundle file to write")
-	_ = f.MarkShorthandDeprecated("file", "use --file")
-	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file under "+licenseSecretKey+" (default <release>-license)")
-	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default <release>-generated)")
-	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
-	cmd.AddCommand(export, licenseInstallCommand(s), licenseShowCommand(s), licensePublicKeyCommand(s), pullSecretCommand(s))
+	cmd.AddCommand(licenseInstallCommand(s), licenseShowCommand(s), licensePublicKeyCommand(s), pullSecretCommand(s))
 	return cmd
 }
 
@@ -210,7 +184,7 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	generatedSecret := firstNonEmpty(o.generatedSecret, name(k.release, "generated"))
 	installID, err := secretValue(ctx, k, generatedSecret, "install-id")
 	if err != nil {
-		return fmt.Errorf("read the install id (run nullify selfhosted secrets init first): %w", err)
+		return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
 	}
 	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
 	if err != nil {
@@ -258,6 +232,7 @@ func installedCredential(ctx context.Context, k *kube, secretName string) string
 }
 
 type pullSecretOptions struct {
+	apply           bool
 	tokenServiceURL string
 	registry        string
 	licenseFile     string
@@ -274,7 +249,11 @@ func pullSecretCommand(s *settings) *cobra.Command {
 		Long: "pull-secret exchanges --license-file or the installed licence for an image pull credential.\n" +
 			"With --license-file, it creates the release namespace if needed. Run it again after install\n" +
 			"to write the Secret in the Job namespace. The CronJob refreshes both Secrets on its schedule.\n" +
-			"Run this command again if the CronJob cannot pull its image after a credential expires.",
+			"Run this command again if the CronJob cannot pull its image after a credential expires.\n" +
+			"Without --apply it reads the licence and prints the namespace and Secrets it would write; it gets no\n" +
+			"credential and writes nothing.",
+		Example: "  nullify selfhosted license pull-secret --license-file " + LicenseFileName + " --token-service-url https://token.example.com\n" +
+			"  nullify selfhosted license pull-secret --license-file " + LicenseFileName + " --token-service-url https://token.example.com --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -290,6 +269,7 @@ func pullSecretCommand(s *settings) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
+	f.BoolVar(&o.apply, "apply", false, "get the credential and write the Secrets (default: preview only)")
 	f.StringVar(&o.tokenServiceURL, "token-service-url", "", "https URL of the Nullify token service (advanced.images.pullCredentials.tokenServiceURL)")
 	f.StringVar(&o.registry, "registry", "", "Expected registry host, including its port if used, without any repository path")
 	f.StringVar(&o.licenseFile, "license-file", "", "licence file (default license.json of --license-secret)")
@@ -297,6 +277,17 @@ func pullSecretCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.secret, "secret", "", "image pull secret (default <release>-registry, advanced.images.pullCredentials.secretName)")
 	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "Job namespace of the release (default <namespace>-jobs, advanced.jobs.namespace)")
 	return cmd
+}
+
+// LicensePullSecretPlan is the data of license pull-secret without --apply.
+type LicensePullSecretPlan struct {
+	Apply           bool     `json:"apply"`
+	LicenseID       string   `json:"licenseId,omitempty"`
+	CreateNamespace bool     `json:"createNamespace"`
+	Secrets         []string `json:"secrets"`
+	// Skipped are the namespaces that do not exist, so that no Secret is
+	// written there.
+	Skipped []string `json:"skipped"`
 }
 
 func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client registrycred.Client) error {
@@ -321,6 +312,15 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 	if err != nil {
 		return err
 	}
+	secretName := firstNonEmpty(o.secret, name(k.release, "registry"))
+	namespaces := []string{k.namespace}
+	jobsNamespace := firstNonEmpty(o.jobsNamespace, k.namespace+"-jobs")
+	if jobsNamespace != k.namespace {
+		namespaces = append(namespaces, jobsNamespace)
+	}
+	if !o.apply {
+		return previewPullSecret(ctx, k, bundle, !exists, secretName, namespaces)
+	}
 
 	client.Credential = bundle.Credential
 	credential, err := client.Exchange(ctx, bundle.License)
@@ -335,12 +335,6 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 	}
 
 	data, annotations := credential.SecretData()
-	secretName := firstNonEmpty(o.secret, name(k.release, "registry"))
-	namespaces := []string{k.namespace}
-	jobsNamespace := firstNonEmpty(o.jobsNamespace, k.namespace+"-jobs")
-	if jobsNamespace != k.namespace {
-		namespaces = append(namespaces, jobsNamespace)
-	}
 	for _, namespace := range namespaces {
 		if namespace != k.namespace {
 			exists, err := namespaceExists(ctx, k, namespace)
@@ -357,6 +351,36 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 		}
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s/%s for %s, expires %s\n", namespace, secretName, credential.Registry, credential.ExpiresAt.Format(time.RFC3339))
 	}
+	return nil
+}
+
+// previewPullSecret prints the namespace and the Secrets that license
+// pull-secret --apply would write. It gets no credential and changes nothing.
+func previewPullSecret(ctx context.Context, k *kube, bundle LicenseBundle, createNamespace bool, secretName string, namespaces []string) error {
+	plan := LicensePullSecretPlan{CreateNamespace: createNamespace, Secrets: []string{}, Skipped: []string{}}
+	if claims, err := bundle.claims(); err == nil {
+		plan.LicenseID = claims.ID
+	}
+	if createNamespace {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would create namespace %s\n", k.namespace)
+	}
+	for _, namespace := range namespaces {
+		if namespace != k.namespace {
+			exists, err := namespaceExists(ctx, k, namespace)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				plan.Skipped = append(plan.Skipped, namespace)
+				_, _ = fmt.Fprintf(k.stdout, "dry run: namespace %s does not exist yet; no Secret there\n", namespace)
+				continue
+			}
+		}
+		plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would write image pull Secret %s/%s\n", namespace, secretName)
+	}
+	setData(k.stdout, plan)
+	_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to get the credential and write the Secrets")
 	return nil
 }
 

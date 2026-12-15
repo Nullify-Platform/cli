@@ -29,7 +29,6 @@ const (
 
 var commandsWithoutAutoUpdate = map[string]bool{
 	"update":                        true,
-	"k8s":                           true,
 	"selfhosted":                    true,
 	"version":                       true,
 	"completion":                    true,

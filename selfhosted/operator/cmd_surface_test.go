@@ -645,7 +645,7 @@ func TestSupportBundleFlags(t *testing.T) {
 	_, _, err := runSelfhosted(t, Options{}, "support-bundle", "--since", "1h")
 	require.ErrorIs(t, err, ErrInvalidOption)
 	_, _, err = runSelfhosted(t, Options{}, "support-bundle", "--full", "--summary-only")
-	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "unknown flag: --summary-only")
 }
 
 // vulnDataTar writes a tar with files and returns its path.
@@ -836,13 +836,30 @@ func TestLogsFlags(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidOption)
 }
 
-func TestDeprecatedFileShorthand(t *testing.T) {
+func TestFileFlagsHaveNoShorthand(t *testing.T) {
 	testHome(t)
-	_, _, err := runSelfhosted(t, Options{}, "support-bundle", "-o", "x.tgz", "--since", "1h")
-	require.ErrorIs(t, err, ErrInvalidOption, "-o still names the file")
-	bundle, _, err := New(Options{}).Find([]string{"support-bundle"})
+	_, _, err := runSelfhosted(t, Options{}, "support-bundle", "-o", "x.tgz")
+	require.ErrorContains(t, err, "unknown shorthand flag: 'o'")
+	group := New(Options{})
+	for path, flag := range map[string]string{"install": "values-output", "config init": "values-output", "support-bundle": "file", "license usage export": "file"} {
+		cmd, _, err := group.Find(strings.Fields(path))
+		require.NoError(t, err, path)
+		require.Empty(t, cmd.Flags().Lookup(flag).Shorthand, "%s --%s", path, flag)
+	}
+}
+
+func TestLegacyCommandsAreGone(t *testing.T) {
+	group := New(Options{})
+	for _, path := range []string{"values init", "license usage-export"} {
+		cmd, _, err := group.Find(strings.Fields(path))
+		require.True(t, err != nil || cmd.Name() != strings.Fields(path)[len(strings.Fields(path))-1], path)
+	}
+	update, _, err := group.Find([]string{"update"})
 	require.NoError(t, err)
-	require.Equal(t, "use --file", bundle.Flags().Lookup("file").ShorthandDeprecated)
+	require.False(t, update.Runnable(), "update with no subcommand no longer runs upgrade")
+	upgrade, _, err := group.Find([]string{"upgrade"})
+	require.NoError(t, err)
+	require.Nil(t, upgrade.Flags().Lookup("dry-run"))
 }
 
 func TestNoCommandHidesAGlobalFlag(t *testing.T) {

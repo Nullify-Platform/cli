@@ -67,6 +67,10 @@ type Action struct {
 	// Local is set for an action of the runner itself. It runs no command
 	// and takes no target parameters.
 	Local bool
+	// NewRelease is set for a write that makes a release that does not
+	// exist yet. Its plan takes the facts from the data of its own dry run,
+	// which must say that the release is not installed.
+	NewRelease bool
 }
 
 // NeedsApproval reports whether the user must approve the action before it
@@ -140,6 +144,12 @@ var actions = []Action{
 		Params: []Param{{Name: "file", Kind: KindString, Required: true, Path: LocalPath, Description: "Path of the licence file, for example nullify-license.json."}}},
 	{Name: "maintenance_on", Command: []string{"maintenance", "on"}, Write: true, Journaled: true, Description: "Turn maintenance mode on: stop new scans and drain running work."},
 	{Name: "maintenance_off", Command: []string{"maintenance", "off"}, Write: true, Journaled: true, Description: "Turn maintenance mode off and resume work."},
+	{Name: "install", Command: []string{"install"}, Write: true, NewRelease: true, Description: "Install a new release from the signed chart that the licence allows. The release must not exist. Makes the namespace and the Secrets, installs the release and runs the smoke test.",
+		Params: []Param{
+			{Name: "license", Flag: "--license", Kind: KindString, Required: true, Path: LocalPath, Description: "Licence bundle file, for example nullify-license.json."},
+			{Name: "values", Flag: "--values", Kind: KindString, Required: true, Path: LocalPath, Description: "Values file of the release, for example from nullify selfhosted config init."},
+			{Name: "version", Flag: "--version", Kind: KindString, Description: "Release version to install. Default: the newest release that the licence allows."},
+		}},
 	{Name: "pull_secret_refresh", Command: []string{"registry", "pull-secret", "refresh"}, Write: true, Description: "Renew the image pull secret from the licence credential."},
 }
 

@@ -68,7 +68,7 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 			generated := firstNonEmpty(secret, name(k.release, "generated"))
 			installID, err := secretValue(cmd.Context(), k, generated, "install-id")
 			if err != nil {
-				return fmt.Errorf("read the install id (run nullify selfhosted secrets init first): %w", err)
+				return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
 			}
 			key, err := readUsageSigningKey(cmd.Context(), k, generated, keyName)
 			if err != nil {
@@ -139,7 +139,7 @@ func licenseUsageExportCommand(s *settings) *cobra.Command {
 		Long: "export runs the usage-export Job of the release, which sums the AI usage and counts the scans over\n" +
 			"[--from, --to) and signs the result with the install key, and writes the nullify-usage/v2 bundle to --file.\n" +
 			"The bundle holds counts and cost only, never code, findings or prompts. An air-gapped install sends the\n" +
-			"file to Nullify; it is the same command as nullify selfhosted license usage-export.",
+			"file to Nullify.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -155,8 +155,7 @@ func licenseUsageExportCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&o.from, "from", "", "first UTC day, YYYY-MM-DD (default the first day of the previous month)")
 	f.StringVar(&o.to, "to", "", "UTC day after the last day, YYYY-MM-DD (default the first day of this month)")
-	f.StringVarP(&o.output, "file", "o", "nullify-usage.json", "bundle file to write")
-	_ = f.MarkShorthandDeprecated("file", "use --file")
+	f.StringVar(&o.output, "file", "nullify-usage.json", "bundle file to write")
 	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file under "+licenseSecretKey+" (default <release>-license)")
 	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default <release>-generated)")
 	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")

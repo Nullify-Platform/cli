@@ -1223,7 +1223,7 @@ nullify selfhosted certs				active
 nullify selfhosted certs status				active
 nullify selfhosted config				active
 nullify selfhosted config diff			set,show	active
-nullify selfhosted config init			admin-email,ai-base-url,ai-model,ai-providers,bucket-prefix,dex-github-org,domain,features,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-installation-id,github-owner-id,github-owner-type,gitlab-base-url,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,identity-mode,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,keys-secret,kube-api-cidrs,model-large,model-small,model-standard,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,observability-mode,oidc-client-id,oidc-issuer,otlp-endpoint,platform,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-ssl-mode,profile,sandbox-dns-ip,sandbox-runtime-class,sbom-image-mirror,scm,temporal-address,tls-issuer,tls-mode,values-output,vulndb-bundle-version,webhooks	active
+nullify selfhosted config init			admin-email,ai-base-url,ai-model,ai-providers,bucket-prefix,dex-github-org,domain,features,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-installation-id,github-owner-id,github-owner-type,gitlab-base-url,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,identity-mode,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,keys-secret,kube-api-cidrs,model-large,model-small,model-standard,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,observability-mode,oidc-client-id,oidc-issuer,otlp-endpoint,platform,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-ssl-mode,profile,sandbox-dns-ip,sandbox-runtime-class,sbom-image-mirror,scm,temporal-address,tls-issuer,tls-mode,values-output,vulndb-bundle-version,webhooks	active
 nullify selfhosted config render			set	active
 nullify selfhosted config validate			set	active
 nullify selfhosted diagnose			log-lines,since	active
@@ -1234,7 +1234,7 @@ nullify selfhosted images				active
 nullify selfhosted images list			release	active
 nullify selfhosted images mirror			apply,insecure,release,to	active
 nullify selfhosted info				active
-nullify selfhosted install			admin-email,ai-base-url,ai-gateway-api-key,ai-model,ai-providers,anthropic-api-key,bucket-prefix,create-secrets,dex-github-org,domain,features,fireworks-api-key,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-client-secret,github-installation-id,github-owner-id,github-owner-type,github-private-key,github-webhook-secret,gitlab-base-url,gitlab-client-secret,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,gitlab-signin-client-secret,gitlab-token,identity-mode,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,kube-api-cidrs,model-large,model-small,model-standard,object-store-access-key-id,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,object-store-secret-access-key,observability-mode,oidc-client-id,oidc-client-secret,oidc-issuer,otlp-endpoint,platform,postgres-app-password,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-password,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-readonly-password,postgres-ssl-mode,postgres-vulndb-app-password,postgres-vulndb-readonly-password,profile,sandbox-dns-ip,sandbox-runtime-class,sbom-image-mirror,scm,set,skip-preflight,temporal-address,test-timeout,tls-cert,tls-issuer,tls-key,tls-mode,values-output,vulndb-bundle-version,webhooks	active
+nullify selfhosted install			admin-email,ai-base-url,ai-gateway-api-key,ai-model,ai-providers,anthropic-api-key,apply,bucket-prefix,create-secrets,dex-github-org,domain,features,fireworks-api-key,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-client-secret,github-installation-id,github-owner-id,github-owner-type,github-private-key,github-webhook-secret,gitlab-base-url,gitlab-client-secret,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,gitlab-signin-client-secret,gitlab-token,identity-mode,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,kube-api-cidrs,model-large,model-small,model-standard,object-store-access-key-id,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,object-store-secret-access-key,observability-mode,oidc-client-id,oidc-client-secret,oidc-issuer,otlp-endpoint,platform,postgres-app-password,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-password,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-readonly-password,postgres-ssl-mode,postgres-vulndb-app-password,postgres-vulndb-readonly-password,profile,sandbox-dns-ip,sandbox-runtime-class,sbom-image-mirror,scm,set,skip-preflight,temporal-address,test-timeout,tls-cert,tls-issuer,tls-key,tls-mode,values-output,vulndb-bundle-version,webhooks	active
 nullify selfhosted install add	<name>		connectivity,region,replace,use	active
 nullify selfhosted install list				active
 nullify selfhosted install remove	<name>			active
@@ -1242,12 +1242,11 @@ nullify selfhosted install use	<name>			active
 nullify selfhosted license				active
 nullify selfhosted license install	<nullify-license.json>		apply,generated-secret,secret,signing-key,signing-secret	active
 nullify selfhosted license public-key			signing-key,signing-secret	active
-nullify selfhosted license pull-secret			jobs-namespace,license-file,license-secret,registry,secret,token-service-url	active
+nullify selfhosted license pull-secret			apply,jobs-namespace,license-file,license-secret,registry,secret,token-service-url	active
 nullify selfhosted license request			customer,signing-key,signing-secret	active
 nullify selfhosted license show	[<nullify-license.json>]			active
 nullify selfhosted license usage				active
 nullify selfhosted license usage export			file,from,license-secret,signing-key,signing-secret,to	active
-nullify selfhosted license usage-export			file,from,license-secret,signing-key,signing-secret,to	active
 nullify selfhosted logs	<component> [-- kubectl logs flags...]		since,tail	active
 nullify selfhosted maintenance				active
 nullify selfhosted maintenance off			apply,force	active
@@ -1271,17 +1270,15 @@ nullify selfhosted rollback			apply,backup	active
 nullify selfhosted rollout				active
 nullify selfhosted rollout status			timeout	active
 nullify selfhosted secrets				active
-nullify selfhosted secrets init				active
+nullify selfhosted secrets init			apply	active
 nullify selfhosted status			plane	active
-nullify selfhosted support-bundle			file,full,since,summary-only	active
+nullify selfhosted support-bundle			file,full,since	active
 nullify selfhosted test			smoke,test-timeout	active
 nullify selfhosted uninstall			apply,confirm-release,delete-namespace,jobs-namespace,keep-data,purge	active
-nullify selfhosted update			allow-downgrade,apply,backup-dir,backup-recipient,backup-skip-databases,dry-run,no-backup,no-maintenance,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
+nullify selfhosted update				active
 nullify selfhosted update check			installed,offline	active
 nullify selfhosted update notes			from,offline,to	active
-nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-recipient,backup-skip-databases,dry-run,no-backup,no-maintenance,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
-nullify selfhosted values				active
-nullify selfhosted values init			admin-email,ai-base-url,ai-model,ai-providers,bucket-prefix,dex-github-org,domain,features,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-installation-id,github-owner-id,github-owner-type,gitlab-base-url,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,identity-mode,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,keys-secret,kube-api-cidrs,model-large,model-small,model-standard,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,observability-mode,oidc-client-id,oidc-issuer,otlp-endpoint,platform,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-ssl-mode,profile,sandbox-dns-ip,sandbox-runtime-class,sbom-image-mirror,scm,temporal-address,tls-issuer,tls-mode,values-output,vulndb-bundle-version,webhooks	active
+nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-recipient,backup-skip-databases,no-backup,no-maintenance,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
 nullify selfhosted vulndata import	<bundle>		apply,descriptor,descriptor-signature,release-version,signature	active

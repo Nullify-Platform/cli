@@ -22,8 +22,9 @@ var (
 	// ErrNotConfirmed is returned when an apply has no confirmation.
 	ErrNotConfirmed = errors.New("apply needs confirm set to true")
 	// ErrNoFacts is returned when the status output has none of the facts
-	// that identify the installed release.
-	ErrNoFacts = errors.New("the status output does not identify the installed release")
+	// that identify the installed release, or when the dry run of a new
+	// release does not say that the release is absent.
+	ErrNoFacts = errors.New("the status or dry run output does not identify the release")
 	// ErrCommandFailed is returned when the command returns an error.
 	ErrCommandFailed = errors.New("selfhosted command failed")
 	// ErrPlanMismatch is returned when the action or the arguments of an

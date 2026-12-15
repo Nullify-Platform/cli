@@ -77,20 +77,15 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	return k, nil
 }
 
-// clusterWriteCommands are the commands without --apply that change the
-// cluster, as paths below the group.
-var clusterWriteCommands = []string{"install", "secrets init", "license pull-secret"}
-
 // changesCluster reports a command that changes the cluster: --apply or
-// --drain-workers is set, or the command always writes.
+// --drain-workers is set.
 func (s *settings) changesCluster(cmd *cobra.Command) bool {
 	for _, flag := range []string{"apply", "drain-workers"} {
 		if f := cmd.Flags().Lookup(flag); f != nil && f.Value.String() == "true" {
 			return true
 		}
 	}
-	_, path, _ := strings.Cut(s.commandName(cmd), " ")
-	return slices.Contains(clusterWriteCommands, path)
+	return false
 }
 
 func (s *settings) timeoutValue() string {
@@ -143,10 +138,11 @@ the Helm chart, with helm and kubectl on PATH. It uses the kubeconfig context of
 needs --kube-context, $K8S_CONTEXT or an install profile with a kube context,
 and stops when --host names another install than the release.
 
-Commands: install (the wizard, or -f values and --license), values init, secrets
+Commands: install (the wizard, or -f values and --license), config init, secrets
 init, doctor, health, bootstrap, test, status, info, logs, upgrade, backup,
-restore, support-bundle, license, uninstall. The chart is --chart, else the
-recorded chart source of the installed release.
+restore, support-bundle, license, uninstall. Every command that changes the
+cluster prints a preview and writes nothing without --apply. The chart is
+--chart, else the recorded chart source of the installed release.
 
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
@@ -162,7 +158,6 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	addGlobalFlags(cmd, s)
 
 	cmd.AddCommand(
-		valuesCommand(s),
 		secretsCommand(s),
 		doctorCommand(s),
 		healthCommand(s),
@@ -182,31 +177,6 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	cmd.AddCommand(maintenanceCommands(s)...)
 	cmd.AddCommand(opts.Extra...)
 	registerSurface(cmd, s)
-	return cmd
-}
-
-func valuesCommand(s *settings) *cobra.Command {
-	cmd := &cobra.Command{Use: "values", Short: "Write values files for the chart"}
-	a := &answers{catalog: s.opts.Catalog}
-	initCmd := &cobra.Command{
-		Use:   "init",
-		Short: "Write a values file from the install questions, without installing",
-		Long: "init asks the platform (eks, gke, aks or onprem) and the other questions of nullify selfhosted install (on a\n" +
-			"terminal; a flag answers each one) for a minimal\n" +
-			"(internal PostgreSQL and object store), production (your PostgreSQL and object store) or airgapped\n" +
-			"install, writes the values file and prints the Secrets to create before nullify selfhosted doctor and install.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return valuesInit(newPrompter(cmd.InOrStdin(), cmd.OutOrStdout()), cmd.OutOrStdout(), a)
-		},
-	}
-	f := initCmd.Flags()
-	f.StringVarP(&a.output, "values-output", "o", "nullify-values.yaml", "values file to write")
-	_ = f.MarkShorthandDeprecated("values-output", "use --values-output")
-	f.BoolVar(&a.force, "force", false, "overwrite the values file")
-	f.StringVar(&a.keysSecret, "keys-secret", "", "also write a Secret manifest with a new wrapping key to this file and use it")
-	answerFlags(f, a)
-	cmd.AddCommand(initCmd)
 	return cmd
 }
 
@@ -332,23 +302,27 @@ func (s *settings) releaseOptions(cmd *cobra.Command, o releaseOptions, existing
 func installCommand(s *settings) *cobra.Command {
 	o := releaseOptions{}
 	a := &answers{catalog: s.opts.Catalog}
+	var apply bool
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Ask the install questions, write the values file, create the Secrets and install the release",
-		Long: "install without -f asks the install questions on a terminal (a flag answers each one), writes the values\n" +
-			"file (--output) and, with --create-secrets, creates the Secrets it names: random values for what Nullify\n" +
-			"owns, your input for the rest (GitHub App, AI keys, OIDC client, database and object store credentials).\n" +
-			"With -f it uses those files. Then it renders the chart, runs nullify selfhosted secrets init and the doctor\n" +
-			"preflight, installs the release,\n" +
-			"waits for it and runs helm test. A secret flag takes a value, file:<path> or env:<variable>.\n" +
+		Short: "Preview an install of the release, or install it with --apply",
+		Long: "install without -f asks the install questions on a terminal (a flag answers each one). With --apply it writes\n" +
+			"the values file (--values-output) and, with --create-secrets, creates the Secrets it names: random values for\n" +
+			"what Nullify owns, your input for the rest (GitHub App, AI keys, OIDC client, database and object store\n" +
+			"credentials). With -f it uses those files. Then it renders the chart, runs nullify selfhosted secrets init and\n" +
+			"the doctor preflight, installs the release, waits for it and runs helm test. A secret flag takes a value,\n" +
+			"file:<path> or env:<variable>.\n" +
 			"--license " + LicenseFileName + " writes the licence bundle to the Secret <release>-license and sets the\n" +
 			"values that the licence decides (billing mode, region and origin, AI mode). Values that conflict with the\n" +
 			"licence stop the install. Without --chart it logs in to the registry with the licence credential, pulls the\n" +
 			"signed chart of the release (--version, default the newest release the licence allows) by digest and checks\n" +
 			"it against the signed release.json. After the install, the release verifies the licence.\n" +
+			"Without --apply, install renders the chart and prints the namespace and Secrets it would write and the\n" +
+			"preflight verdict; it writes nothing.\n" +
 			"The subcommands use, add, list and remove keep the install profiles of ~/.nullify/selfhosted/installs.yaml.",
-		Example: "  nullify selfhosted install --license " + LicenseFileName + " -f values.yaml",
-		Args:    cobra.NoArgs,
+		Example: "  nullify selfhosted install --license " + LicenseFileName + " -f values.yaml\n" +
+			"  nullify selfhosted install --license " + LicenseFileName + " -f values.yaml --apply",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
 			if err != nil {
@@ -371,14 +345,20 @@ func installCommand(s *settings) *cobra.Command {
 				return err
 			}
 			options.license = lic
-			return install(cmd.Context(), k, newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), options, a)
+			p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
+			if !apply {
+				plan, err := previewInstall(cmd.Context(), k, p, options, a)
+				setData(k.stdout, plan)
+				return err
+			}
+			return install(cmd.Context(), k, p, options, a)
 		},
 	}
 	releaseFlags(cmd, &o)
 	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "install the release (default: preview only)")
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout")
-	f.StringVarP(&a.output, "values-output", "o", "nullify-values.yaml", "without -f: the values file to write")
-	_ = f.MarkShorthandDeprecated("values-output", "use --values-output")
+	f.StringVar(&a.output, "values-output", "nullify-values.yaml", "without -f: the values file to write")
 	f.BoolVar(&a.force, "force", false, "overwrite the values file")
 	f.BoolVar(&a.createSecrets, "create-secrets", false, "with the wizard (no -f), create the Secrets the written values file names that do not exist")
 	answerFlags(f, a)
@@ -653,7 +633,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 
 func supportBundleCommand(s *settings) *cobra.Command {
 	var output, since string
-	var summaryOnly, full bool
+	var full bool
 	cmd := &cobra.Command{
 		Use:   "support-bundle",
 		Short: "Write a tar.gz for Nullify support: pod health counts, or with --full the release state and redacted logs",
@@ -662,9 +642,6 @@ func supportBundleCommand(s *settings) *cobra.Command {
 			"credentials redacted and no Secret data. Read the bundle before you send it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if full && summaryOnly {
-				return fmt.Errorf("%w: give one of --full and --summary-only", ErrInvalidOption)
-			}
 			if !full && cmd.Flags().Changed("since") {
 				return fmt.Errorf("%w: --since needs --full", ErrInvalidOption)
 			}
@@ -681,10 +658,8 @@ func supportBundleCommand(s *settings) *cobra.Command {
 			return emit(cmd, map[string]any{"file": output, "full": full}, func(io.Writer) error { return nil })
 		},
 	}
-	cmd.Flags().StringVarP(&output, "file", "o", "", "bundle file (default nullify-support-<timestamp>.tar.gz)")
-	_ = cmd.Flags().MarkShorthandDeprecated("file", "use --file")
+	cmd.Flags().StringVar(&output, "file", "", "bundle file (default nullify-support-<timestamp>.tar.gz)")
 	cmd.Flags().StringVar(&since, "since", "2h", "with --full, the log window of each pod")
 	cmd.Flags().BoolVar(&full, "full", false, "also write the release state, the objects and the redacted logs of each pod")
-	cmd.Flags().BoolVar(&summaryOnly, "summary-only", false, "write only the aggregate pod health counts (the default)")
 	return cmd
 }

@@ -769,7 +769,7 @@ func (u *upgradeRun) record(name, state, detail string) error {
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
-	created, err := printSecretsPlan(ctx, u.k, u.values)
+	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil)
 	if err != nil {
 		return err
 	}
@@ -778,7 +778,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	preflight(ctx, u.k, u.values, r)
 	checked := &report{out: u.k.stdout, table: true}
 	for _, result := range r.results {
-		if result.status == statusFail && result.fix == "nullify selfhosted secrets init" {
+		if result.status == statusFail && result.fix == secretsInitFix {
 			result.status = statusWarn
 			result.detail += " (secrets init adds it after the backup)"
 		}

@@ -270,6 +270,14 @@ func jsonOutput(cmd *cobra.Command) (*jsonSink, bool) {
 	return sink, ok
 }
 
+// setData sets the data of the JSON envelope when w is the standard output
+// of a command with --output json.
+func setData(w io.Writer, data any) {
+	if sink, ok := w.(*jsonSink); ok {
+		sink.data, sink.hasData = data, true
+	}
+}
+
 // emit gives the result of a command: the data in the JSON envelope, or the
 // text that text prints.
 func emit(cmd *cobra.Command, data any, text func(w io.Writer) error) error {

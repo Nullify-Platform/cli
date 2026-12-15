@@ -315,7 +315,7 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			k := &kube{namespace: "nullify", release: "fixture", stdout: &stdout, stderr: &stderr}
 
-			err := writePullSecret(t.Context(), k, pullSecretOptions{licenseFile: file, jobsNamespace: tt.jobsNS}, client)
+			err := writePullSecret(t.Context(), k, pullSecretOptions{apply: true, licenseFile: file, jobsNamespace: tt.jobsNS}, client)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.JSONEq(t, `{"license":`+string(bundle.License)+`}`, string(sent), "only the signed licence goes to the token service")
 			require.NotContains(t, string(sent), "credential-canary")
@@ -325,6 +325,29 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			require.NotContains(t, stdout.String()+stderr.String(), "docker_config_json")
 		})
 	}
+}
+
+func TestPullSecretPreviewGetsNoCredentialAndWritesNothing(t *testing.T) {
+	calls := fakeTools(t, []response{{match: "kubectl get namespace nullify-jobs --ignore-not-found -o name", out: ""}})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a preview calls the token service")
+	}))
+	defer server.Close()
+	client := registrycred.Client{HTTP: server.Client(), BaseURL: server.URL}
+	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1"}, "credential-canary")
+	var stdout bytes.Buffer
+	k := &kube{namespace: "nullify", release: "fixture", stdout: &stdout, stderr: &bytes.Buffer{}}
+
+	require.NoError(t, writePullSecret(t.Context(), k, pullSecretOptions{licenseFile: file}, client))
+
+	require.Equal(t, []string{
+		"kubectl get namespace nullify --ignore-not-found -o name",
+		"kubectl get namespace nullify-jobs --ignore-not-found -o name",
+	}, loggedCalls(t, calls))
+	require.Contains(t, stdout.String(), "dry run: would create namespace nullify\n")
+	require.Contains(t, stdout.String(), "dry run: would write image pull Secret nullify/fixture-registry\n")
+	require.Contains(t, stdout.String(), "Run the same command with --apply")
+	require.NotContains(t, stdout.String(), "credential-canary")
 }
 
 // readAll returns the bytes of r, or nil when r fails.

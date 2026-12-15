@@ -29,7 +29,7 @@ func TestAutoUpdateApplies(t *testing.T) {
 		{name: "turned off", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{selfupdate.DisableEnv: "1"}, want: false},
 		{name: "empty opt-out variable", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{selfupdate.DisableEnv: ""}, want: false},
 		{name: "CI", command: "findings", releaseBuild: true, interactive: true, env: map[string]string{"CI": "true"}, want: false},
-		{name: "cluster operations stay offline", command: "k8s", releaseBuild: true, interactive: true, want: false},
+		{name: "cluster operations stay offline", command: "selfhosted", releaseBuild: true, interactive: true, want: false},
 		{name: "update itself", command: "update", releaseBuild: true, interactive: true, want: false},
 		{name: "version", command: "version", releaseBuild: true, interactive: true, want: false},
 		{name: "shell completion request", command: cobra.ShellCompRequestCmd, releaseBuild: true, interactive: true, want: false},

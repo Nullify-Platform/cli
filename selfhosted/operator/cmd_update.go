@@ -29,13 +29,13 @@ type UpdateCheck struct {
 }
 
 func updateCommand(s *settings) *cobra.Command {
-	cmd := upgradeCommand(s)
-	cmd.Use = "update"
-	cmd.Short = "Check for new releases and read their release notes (with no subcommand, the earlier name of upgrade)"
-	cmd.Long = "update check and update notes read the signed release index of the distribution service with the licence\n" +
-		"credential, or the cached index with --offline and on an air-gapped install. update with no subcommand is the\n" +
-		"earlier name of nullify selfhosted upgrade and takes the same flags; use upgrade.\n\n" + cmd.Long
-	cmd.Example = ""
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Check for new releases and read their release notes",
+		Long: "update check and update notes read the signed release index of the distribution service with the licence\n" +
+			"credential, or the cached index with --offline and on an air-gapped install. nullify selfhosted upgrade\n" +
+			"installs a release.",
+	}
 	cmd.AddCommand(updateCheckCommand(s), updateNotesCommand(s))
 	return cmd
 }

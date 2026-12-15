@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCommandKeepsTheK8sCommands keeps every command and flag of the earlier
-// `nullify k8s` group under its names.
-func TestCommandKeepsTheK8sCommands(t *testing.T) {
+// TestCommandNamesAndAliases checks that selfhosted, k8s and self-hosted name
+// the same command group, with the target flags on the group.
+func TestCommandNamesAndAliases(t *testing.T) {
 	root := &cobra.Command{Use: "nullify"}
 	root.AddCommand(NewCommand(func() (string, string) { return "", "" }))
 
@@ -23,22 +23,18 @@ func TestCommandKeepsTheK8sCommands(t *testing.T) {
 	}
 
 	for command, flags := range map[string][]string{
-		"info":           nil,
-		"doctor":         {"in-cluster"},
-		"status":         nil,
-		"health":         nil,
-		"test":           {"smoke"},
-		"support-bundle": {"summary-only"},
-		"update":         {"apply", "backup-dir", "backup-recipient", "backup-skip-databases", "chart", "values"},
-		"upgrade":        {"apply", "backup-dir", "backup-recipient", "backup-skip-databases", "chart", "values"},
-		"install":        {"license"},
-		"license":        nil,
+		"upgrade": {"apply", "to", "backup-dir", "backup-recipient"},
+		"install": {"apply", "license", "values"},
 	} {
 		cmd, _, err := root.Find([]string{"k8s", command})
 		require.NoError(t, err, command)
-		require.NotEqual(t, "selfhosted", cmd.Name(), command)
+		require.Equal(t, command, cmd.Name())
 		for _, flag := range flags {
 			require.NotNil(t, cmd.Flag(flag), "%s --%s", command, flag)
 		}
 	}
+
+	update, _, err := root.Find([]string{"selfhosted", "update"})
+	require.NoError(t, err)
+	require.False(t, update.Runnable(), "update has only the check and notes subcommands")
 }

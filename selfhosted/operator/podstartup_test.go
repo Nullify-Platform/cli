@@ -104,7 +104,7 @@ func TestImagePullAdvice(t *testing.T) {
 		name, image, managed, want string
 	}{
 		{name: "managed ECR takes precedence", image: ecr + "/nullify/api:1.2.0", managed: ecr,
-			want: "check the managed pull Secret in the Pod's namespace and rerun nullify selfhosted license pull-secret if it has expired; check that the image tag or digest exists"},
+			want: "check the managed pull Secret in the Pod's namespace and rerun nullify selfhosted license pull-secret --apply if it has expired; check that the image tag or digest exists"},
 		{name: "direct ECR", image: ecr + "/nullify/api:1.2.0",
 			want: "check the node IAM role or Fargate pod execution role, the ECR repository grant, region and image digest; if using a Docker registry Secret, check its credentials"},
 		{name: "different private registry", image: "another.example.com/nullify/api:1.2.0", managed: ecr, want: imagePullFix},

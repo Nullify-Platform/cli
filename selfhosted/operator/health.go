@@ -328,7 +328,7 @@ func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now
 		secretType, expiration, _ := strings.Cut(strings.TrimSpace(string(out)), "|")
 		expiresAt, parseErr := time.Parse(time.RFC3339, expiration)
 		result := checkResult{check: check, status: statusFail,
-			fix: "run nullify selfhosted license pull-secret with the release's registry settings"}
+			fix: "run nullify selfhosted license pull-secret --apply with the release's registry settings"}
 		switch {
 		case secretType == "":
 			result.detail = ref + " is missing"

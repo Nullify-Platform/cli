@@ -78,7 +78,7 @@ func TestCheckRolloutWarnsWhenAlloyHasNoEligibleNodes(t *testing.T) {
 func TestCheckPullCredentials(t *testing.T) {
 	now := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 	const success = "kubernetes.io/dockerconfigjson|2026-12-09T06:45:00Z"
-	const fix = "run nullify selfhosted license pull-secret with the release's registry settings"
+	const fix = "run nullify selfhosted license pull-secret --apply with the release's registry settings"
 	const inRelease = "image pull credentials (nullify)"
 	const inJobs = "image pull credentials (nullify-jobs)"
 	tests := []struct {

@@ -22,6 +22,8 @@ import (
 type fakeCluster struct {
 	revision int
 	status   string // status output; empty: the default
+	// installed makes the dry run of install fail as on an installed release.
+	installed bool
 	failWith error
 	logLines int
 	// block, when set, holds each apply until it is closed.
@@ -105,6 +107,11 @@ func (f *fakeCluster) handler(a Action) func(cmd *cobra.Command, args []string) 
 			data = fmt.Sprintf(`{"release":"nullify","namespace":"nullify","revision":%d,"version":"1.41.0","password":"hunter2"}`, f.revision)
 		case a.Name == "maintenance_status":
 			data = `{"journal":{"operation":"maintenance","state":"held","steps":[]}}`
+		case a.Name == "install" && !apply && f.installed:
+			writeEnvelope(cmd, false, "release nullify exists", "", nil)
+			return errors.New("release nullify exists")
+		case a.Name == "install" && !apply:
+			data = `{"apply":false,"installed":false,"release":"nullify","namespace":"nullify","chartVersion":"1.42.0","licenseId":"lic-9"}`
 		case a.Name == "logs":
 			for i := range f.logLines {
 				lines = append(lines, fmt.Sprintf("line %05d of the api log", i))
@@ -692,4 +699,46 @@ func TestJournalState(t *testing.T) {
 			require.Equal(t, tt.wantNote, note)
 		})
 	}
+}
+
+func TestInstallPlanTakesItsFactsFromTheDryRun(t *testing.T) {
+	f := &fakeCluster{}
+	r := newTestRunner(f.newCommand)
+	ctx := context.Background()
+	dir := t.TempDir()
+	license, values := filepath.Join(dir, "nullify-license.json"), filepath.Join(dir, "values.yaml")
+	require.NoError(t, os.WriteFile(license, []byte("{}"), 0o600))
+	require.NoError(t, os.WriteFile(values, []byte("platform: eks\n"), 0o600))
+	args := Args{"license": license, "values": values}
+
+	plan, err := r.Plan(ctx, "install", args)
+	require.NoError(t, err)
+	require.Equal(t, "Runs nullify selfhosted install --kube-context=test --license="+license+" --values="+values+" --apply --yes "+
+		"on the installation with release nullify, namespace nullify, chartVersion 1.42.0, licenseId lic-9.", plan.Summary)
+	require.Equal(t, []string{"install apply=false yes=false args=[]"}, f.calls, "the plan reads no status and runs one dry run")
+
+	out, err := r.Apply(ctx, applyOf(plan))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"applied":"install"}`, dataOf(t, out))
+	require.Equal(t, "install apply=true yes=true args=[]", f.calls[len(f.calls)-1])
+
+	plan, err = r.Plan(ctx, "install", args)
+	require.NoError(t, err)
+	f.installed = true
+	_, err = r.Apply(ctx, applyOf(plan))
+	require.ErrorIs(t, err, ErrCommandFailed, "an apply refuses a release that was installed after the plan")
+	require.NotContains(t, f.calls[len(f.calls)-1], "apply=true")
+
+	f.installed = false
+	r = newTestRunner(func() *cobra.Command {
+		cmd := f.newCommand()
+		install, _, _ := cmd.Find([]string{"install"})
+		install.RunE = func(cmd *cobra.Command, _ []string) error {
+			writeEnvelope(cmd, true, "", `{"installed":true,"chartVersion":"1.42.0"}`, nil)
+			return nil
+		}
+		return cmd
+	})
+	_, err = r.Plan(ctx, "install", args)
+	require.ErrorIs(t, err, ErrNoFacts, "a dry run that does not say the release is absent gives no plan")
 }

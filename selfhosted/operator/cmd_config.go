@@ -40,7 +40,7 @@ func configInitCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Write a values file from the install questions (the same as values init)",
+		Short: "Write a values file from the install questions",
 		Long: "init asks the install questions on a terminal (a flag answers each one) for a minimal, production or\n" +
 			"airgapped install, writes the values file and prints the Secrets to create before nullify selfhosted doctor\n" +
 			"and install.",
@@ -50,8 +50,7 @@ func configInitCommand(s *settings) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVarP(&a.output, "values-output", "o", "nullify-values.yaml", "values file to write")
-	_ = f.MarkShorthandDeprecated("values-output", "use --values-output")
+	f.StringVar(&a.output, "values-output", "nullify-values.yaml", "values file to write")
 	f.BoolVar(&a.force, "force", false, "overwrite the values file")
 	f.StringVar(&a.keysSecret, "keys-secret", "", "also write a Secret manifest with a new wrapping key to this file and use it")
 	answerFlags(f, a)

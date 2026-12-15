@@ -46,6 +46,10 @@ var factKeys = []string{"release", "namespace", "revision", "version", "chartVer
 // The release and the namespace only repeat the target of the command.
 var identifyingFacts = []string{"revision", "version", "chartVersion", "licenseId"}
 
+// installedFact is the field of the dry run data of a NewRelease action that
+// tells whether the release is installed.
+const installedFact = "installed"
+
 // envelope is the JSON that a selfhosted command prints with --output json.
 type envelope struct {
 	Schema string          `json:"schema"`
@@ -174,19 +178,23 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 		return Plan{}, err
 	}
 
-	id, facts, err := r.planID(ctx, a, args, argv)
+	id, facts, dryRun, err := r.planID(ctx, a, args, argv)
 	if err != nil {
 		return Plan{}, err
 	}
-	preview, err := r.exec(ctx, a, argv)
-	if err != nil {
-		return Plan{}, err
+	preview := dryRun
+	if preview == nil {
+		out, err := r.exec(ctx, a, argv)
+		if err != nil {
+			return Plan{}, err
+		}
+		preview = &out
 	}
 
 	expires := r.now().Add(planTTL)
 	r.store(id, storedPlan{action: a, args: args, argv: argv, expires: expires})
 	apply := display(applyArgv(argv))
-	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: preview}, nil
+	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: *preview}, nil
 }
 
 // withKubeContext returns args with kube_context set, so that the plan and
@@ -262,7 +270,7 @@ func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error
 		return nil, fmt.Errorf("%w: the plan runs %s", ErrPlanMismatch, display(p.argv))
 	}
 
-	current, _, err := r.planID(ctx, p.action, p.args, p.argv)
+	current, _, _, err := r.planID(ctx, p.action, p.args, p.argv)
 	if err != nil {
 		return nil, err
 	}
@@ -304,14 +312,25 @@ func (r *Runner) take(id string) (storedPlan, bool) {
 	return p, ok && r.now().Before(p.expires)
 }
 
-func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, map[string]json.RawMessage, error) {
+// planID returns the id of a plan and the facts that it binds. For a
+// NewRelease action it also returns the output of the dry run that gave the
+// facts.
+func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, map[string]json.RawMessage, *Output, error) {
 	paths, err := pathDigests(a, args)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	facts, err := r.facts(ctx, args)
+	var facts map[string]json.RawMessage
+	var dryRun *Output
+	if a.NewRelease {
+		var out Output
+		out, facts, err = r.newReleaseFacts(ctx, a, argv)
+		dryRun = &out
+	} else {
+		facts, err = r.facts(ctx, args)
+	}
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	data, err := json.Marshal(struct {
 		Action string                     `json:"action"`
@@ -320,10 +339,30 @@ func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string)
 		Facts  map[string]json.RawMessage `json:"facts"`
 	}{a.Name, argv, paths, facts})
 	if err != nil {
-		return "", nil, fmt.Errorf("encode plan: %w", err)
+		return "", nil, nil, fmt.Errorf("encode plan: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:16]), facts, nil
+	return hex.EncodeToString(sum[:16]), facts, dryRun, nil
+}
+
+// newReleaseFacts runs the dry run of a NewRelease action and returns its
+// output and the facts of its data. The data must say that the release is
+// not installed and give at least one identifying fact.
+func (r *Runner) newReleaseFacts(ctx context.Context, a Action, argv []string) (Output, map[string]json.RawMessage, error) {
+	out, e, err := r.run(ctx, a, argv, &capture{})
+	if err != nil {
+		return Output{}, nil, err
+	}
+	facts, err := factsOf(e.Data)
+	if err != nil {
+		return Output{}, nil, err
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(e.Data, &fields)
+	if strings.TrimSpace(string(fields[installedFact])) != "false" {
+		return Output{}, nil, ErrNoFacts
+	}
+	return out, facts, nil
 }
 
 // summary states the command of a plan and the facts of the installation
@@ -351,8 +390,14 @@ func (r *Runner) facts(ctx context.Context, args Args) (map[string]json.RawMessa
 		return nil, err
 	}
 
+	return factsOf(e.Data)
+}
+
+// factsOf returns the facts of the data of an envelope. The data must give
+// at least one of identifyingFacts.
+func factsOf(data json.RawMessage) (map[string]json.RawMessage, error) {
 	var fields map[string]json.RawMessage
-	if len(e.Data) == 0 || json.Unmarshal(e.Data, &fields) != nil {
+	if len(data) == 0 || json.Unmarshal(data, &fields) != nil {
 		return nil, ErrNoFacts
 	}
 	facts := map[string]json.RawMessage{}

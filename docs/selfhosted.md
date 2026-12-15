@@ -31,19 +31,26 @@ All commands of the group take these flags:
 A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
 Then the profile.
 
-A command that changes the cluster (`--apply`, `install`, `secrets init`,
-`license pull-secret`, `doctor --drain-workers`) needs an explicit context:
+A command that changes the cluster (any command with `--apply`, and
+`doctor --drain-workers`) needs an explicit context:
 `--kube-context`, `K8S_CONTEXT` or a profile with a kube context. It does not
 use the current context of the kubeconfig. With `--host`, it also stops when
 the release serves another API address. Commands that only read use the
 current context when you give none.
 
-Commands that change the cluster preview the change and change nothing,
-unless you add `--apply`. With `--yes` no command asks a question: a command
+Every command that changes the cluster previews the change and writes
+nothing, unless you add `--apply`. This includes `install`, `secrets init` and
+`license pull-secret`. With `--yes` no command asks a question: a command
 that needs a confirmation that `--yes` cannot give (`uninstall --purge`,
 `restore --secrets-only --force`) stops instead, unless `--confirm-release`
-names the release. Three commands that make a new install run at once:
-`install`, `secrets init` and `license pull-secret`.
+names the release.
+
+To install, preview first, then apply:
+
+```sh
+nullify selfhosted install --license nullify-license.json -f values.yaml
+nullify selfhosted install --license nullify-license.json -f values.yaml --apply
+```
 
 ## Install profiles
 
@@ -91,7 +98,7 @@ another region.
 | Command | What it does |
 | --- | --- |
 | `bootstrap` | Checks the first-run path after the install, and prints the webhook URL, redirect URIs and next steps. |
-| `install --license <file>` | Logs in to the registry with the licence credential, pulls the signed chart of the newest licensed release by digest, verifies it and installs it. The licence sets the connectivity, billing (including `billing.cloud.region`), and AI settings. The install stops when a values file or `--set` gives one of these settings another value. `--chart` uses your chart instead. For an air-gapped licence, the install uses the chart that `bundle import` cached. |
+| `install --license <file> [-f <values>] [--apply]` | Logs in to the registry with the licence credential, pulls the signed chart of the newest licensed release by digest, verifies it and, with `--apply`, installs it. Without `--apply` it renders the chart and prints the namespace and Secrets it would write and the preflight verdict; it writes nothing (the wizard writes its values to a temporary file). The licence sets the connectivity, billing (including `billing.cloud.region`), and AI settings. The install stops when a values file or `--set` gives one of these settings another value. `--chart` uses your chart instead. For an air-gapped licence, the install uses the chart that `bundle import` cached. |
 | `status [--plane auto\|api\|cluster]` | The install state from `GET /admin/install`: release, licence, limits, modes, usage reports, updates, vulnerability data, migrations and maintenance. Falls back to the cluster. |
 | `version` | The CLI version, the installed version, the facts schema and a verdict (see below). |
 | `info` | The products, API address and modes. Stops when `--host` names another install than the cluster. |
@@ -177,6 +184,7 @@ release cache that `bundle import` fills is used.
 | `license request [--customer <name>]` | Prints a licence request token: the install id and its public key, signed with the install key. Send the token to Nullify to get a licence for this install. |
 | `license show [<file>]` | The fields of a licence file, or of the installed licence, without a check of the signature. |
 | `license install <file> [--apply]` | Checks a new or renewed licence in the cluster and writes it to the licence Secret. A renewal without a credential keeps the installed credential. |
+| `license pull-secret [--license-file <file>] --token-service-url <url> [--apply]` | Exchanges the licence for an image pull credential and writes the pull Secret. Without `--apply` it gets no credential and prints the Secrets it would write. |
 | `license usage export [--from] [--to] [--file]` | Runs the usage export Job in the cluster and writes the signed usage report. |
 
 The licence request token is `nlr1.` and the base64url (no padding) of this
@@ -199,7 +207,8 @@ The request body is
 
 | Command | What it does |
 | --- | --- |
-| `config init` | Writes a values file. Same as `values init`. |
+| `config init [--values-output <file>] [--object-store-cidr <cidr>]...` | Writes a values file from the install questions. On the airgapped profile with an external object store (no public egress), it asks for the CIDRs of the object store and writes them to `advanced.jobs.sandboxAllowedEgressCIDRs`, so the sandbox guests can reach it; `--object-store-cidr` gives them without a terminal: repeat the flag or separate the CIDRs with commas; each must be a CIDR with a nonzero prefix. With no CIDR it stops with the message of the chart. The install wizard asks the same question. |
+| `secrets init [-f] [--apply]` | Makes the install keys and the Secrets of the bundled services; never changes a key that exists. Without `--apply` it prints the Secrets it would make or change. |
 | `config validate [-f] [--set]` | Checks the values against the licence and renders the chart. |
 | `config render [-f] [--set]` | Prints the rendered manifests. |
 | `config diff [-f] [--set] [--show]` | Compares the objects and values of an upgrade with the installed release. |
@@ -312,6 +321,9 @@ The `data` of each command:
 | `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup"}` |
 | `license show` | `{"verified": false, "hasCredential", "license"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
+| `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"fail"\|"skipped"}` |
+| `secrets init` (preview) | `{"apply", "namespace", "createNamespace", "secrets"}` |
+| `license pull-secret` (preview) | `{"apply", "licenseId", "createNamespace", "secrets", "skipped"}` |
 
 A command that prints JSON in text mode (for example `info`) puts that JSON
 in `data`.
@@ -330,6 +342,14 @@ command without `--apply` and returns a `summary` and its `args`; the apply
 repeats the `action` and the `args` of the plan, so the approval dialog shows
 what runs, and runs it once with `--apply --yes`, only while the facts and the
 local files are unchanged.
+
+The `install` action makes a release that does not exist yet, so it has no
+`status` facts. Its plan is bound to the `data` of its own dry run instead,
+which must say `"installed": false` and give `chartVersion` or `licenseId`.
+The apply runs the dry run again and stops when the release now exists, the
+chart version changed or the licence or values file changed. It takes
+`license`, `values` and `version`; it does not take `--chart`, so it installs
+only the signed chart that the licence allows.
 
 A plan needs `kube_context`, `K8S_CONTEXT` or an install profile with a kube
 context, and puts that context in its `args`, so the apply changes the same

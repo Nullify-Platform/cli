@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -41,49 +43,130 @@ func (o releaseOptions) helmValues() []string {
 	return args
 }
 
+// InstallPlan is the data of nullify selfhosted install without --apply.
+// Installed is always false: install refuses a release that exists. The
+// fields release, namespace, chartVersion and licenseId identify the
+// planned release.
+type InstallPlan struct {
+	Apply           bool     `json:"apply"`
+	Installed       bool     `json:"installed"`
+	Release         string   `json:"release"`
+	Namespace       string   `json:"namespace"`
+	Chart           string   `json:"chart"`
+	ChartVersion    string   `json:"chartVersion,omitempty"`
+	LicenseID       string   `json:"licenseId,omitempty"`
+	ValuesFile      string   `json:"valuesFile,omitempty"`
+	CreateNamespace bool     `json:"createNamespace"`
+	Secrets         []string `json:"secrets"`
+	Preflight       string   `json:"preflight"`
+}
+
+// installRun is one run of install: the inputs and the values of the
+// planned release.
+type installRun struct {
+	k      *kube
+	o      releaseOptions
+	a      *answers
+	values *chartValues
+	// retryHint tells what to do with the values file that the wizard wrote.
+	retryHint string
+	cleanup   func()
+}
+
+// prepareInstall checks that the release does not exist, asks the wizard
+// questions when there are no -f files and renders the chart with the
+// values. With apply it writes the values file of the wizard; without apply
+// it writes the values to a private temporary file. It changes nothing in
+// the cluster.
+func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers, apply bool) (*installRun, error) {
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if installed {
+		return nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseExists, k.release, k.namespace)
+	}
+	if a.createSecrets && len(o.values) > 0 {
+		return nil, fmt.Errorf("%w: --create-secrets works only with the wizard (no -f); with your own values files, create the Secrets they name first (README, Secrets)", ErrInvalidOption)
+	}
+
+	run := &installRun{k: k, o: o, a: a, cleanup: func() {}}
+	if len(o.values) == 0 {
+		if err := run.wizard(ctx, p, apply); err != nil {
+			run.cleanup()
+			return nil, err
+		}
+	}
+	if o.license != nil {
+		removeLicenseValues, err := prepareInstallLicense(k, &run.o)
+		if err != nil {
+			run.cleanup()
+			return nil, fmt.Errorf("%w%s", err, run.retryHint)
+		}
+		removeValues := run.cleanup
+		run.cleanup = func() { removeLicenseValues(); removeValues() }
+	}
+	if run.values, err = plannedRelease(ctx, k, run.o, false); err != nil {
+		run.cleanup()
+		return nil, fmt.Errorf("%w%s", err, run.retryHint)
+	}
+	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+		run.cleanup()
+		return nil, err
+	}
+	return run, nil
+}
+
+// wizard asks the install questions and writes the values file. Without
+// apply the values file goes to a private temporary folder, and the file
+// that --values-output names must not exist unless --force is set.
+func (r *installRun) wizard(ctx context.Context, p *prompter, apply bool) error {
+	if !r.a.force {
+		if _, err := os.Stat(r.a.output); err == nil {
+			return fmt.Errorf("%w: %s (--force overwrites it)", ErrOutputExists, r.a.output)
+		}
+	}
+	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
+		r.a.certManager = true
+	}
+	if err := r.a.collect(p); err != nil {
+		return err
+	}
+	if apply {
+		r.retryHint = wizardRetryHint(r.a.output)
+		if err := r.a.writeValues(); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(r.k.stderr, "nullify selfhosted: wrote %s\n", r.a.output)
+		r.o.values = []string{r.a.output}
+		return nil
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-install-values-")
+	if err != nil {
+		return fmt.Errorf("create the preview values file: %w", err)
+	}
+	r.cleanup = func() { _ = os.RemoveAll(dir) }
+	preview := *r.a
+	preview.output, preview.force = filepath.Join(dir, "values.yaml"), true
+	if err := preview.writeValues(); err != nil {
+		return err
+	}
+	r.o.values = []string{preview.output}
+	return nil
+}
+
 // install installs a new release from the chart. Without -f files it asks
 // the wizard questions and writes the values file first; with
 // --create-secrets it also creates the Secrets that file names.
 func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers) error {
-	installed, err := k.releaseInstalled(ctx)
+	run, err := prepareInstall(ctx, k, p, o, a, true)
 	if err != nil {
 		return err
 	}
-	if installed {
-		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseExists, k.release, k.namespace)
-	}
-	if a.createSecrets && len(o.values) > 0 {
-		return fmt.Errorf("%w: --create-secrets works only with the wizard (no -f); with your own values files, create the Secrets they name first (README, Secrets)", ErrInvalidOption)
-	}
-	retryHint := ""
-	if len(o.values) == 0 {
-		retryHint = wizardRetryHint(a.output)
-		if _, err := k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
-			a.certManager = true
-		}
-		if err := a.collect(p); err != nil {
-			return err
-		}
-		if err := a.writeValues(); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: wrote %s\n", a.output)
-		o.values = []string{a.output}
-	}
-	if o.license != nil {
-		cleanup, err := prepareInstallLicense(k, &o)
-		if err != nil {
-			return fmt.Errorf("%w%s", err, retryHint)
-		}
-		defer cleanup()
-	}
-	values, err := plannedRelease(ctx, k, o, false)
-	if err != nil {
-		return fmt.Errorf("%w%s", err, retryHint)
-	}
-	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
-		return err
-	}
+	defer run.cleanup()
+	o, values, retryHint := run.o, run.values, run.retryHint
+
 	if err := ensureNamespace(ctx, k); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
 	}
@@ -129,12 +212,82 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	return nil
 }
 
+// previewInstall prints what install --apply would do and changes nothing:
+// the chart, the namespace, the Secrets that the wizard, the licence and
+// secrets init write, and the preflight verdict. The preflight reads the
+// cluster before install makes the namespace and the Secrets, so a failed
+// check fails the preview only when install would make nothing first.
+func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers) (InstallPlan, error) {
+	run, err := prepareInstall(ctx, k, p, o, a, false)
+	if err != nil {
+		return InstallPlan{}, err
+	}
+	defer run.cleanup()
+
+	plan := InstallPlan{Release: k.release, Namespace: k.namespace, Chart: run.o.chart.ref, ChartVersion: run.values.chartVersion, Secrets: []string{}}
+	_, _ = fmt.Fprintf(k.stdout, "dry run: would install release %s in namespace %s from chart %s (%s); the chart renders\n",
+		k.release, k.namespace, firstNonEmpty(plan.ChartVersion, "unknown"), plan.Chart)
+	if len(o.values) == 0 {
+		plan.ValuesFile = a.output
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would write the values file %s\n", a.output)
+	}
+	exists, err := namespaceExists(ctx, k, k.namespace)
+	if err != nil {
+		return InstallPlan{}, err
+	}
+	if !exists {
+		plan.CreateNamespace = true
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would create namespace %s\n", k.namespace)
+	}
+	var pending []string
+	if a.createSecrets {
+		for _, spec := range a.secrets() {
+			pending = append(pending, spec.name)
+			plan.Secrets = append(plan.Secrets, spec.name)
+			_, _ = fmt.Fprintf(k.stdout, "dry run: would create %s unless it exists\n", spec.name)
+		}
+	}
+	if lic := run.o.license; lic != nil {
+		plan.LicenseID = lic.claims.ID
+		plan.Secrets = append(plan.Secrets, lic.secret)
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would write licence %s to Secret %s\n", lic.claims.ID, lic.secret)
+	}
+
+	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending)
+	plan.Secrets = append(plan.Secrets, initialized...)
+	makesFirst := plan.CreateNamespace || len(plan.Secrets) > 0
+
+	plan.Preflight = "skipped"
+	var preflightErr error
+	if run.o.skipPreflight {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")
+	} else {
+		r := &report{out: k.stdout}
+		preflight(ctx, k, run.values, r)
+		plan.Preflight = "pass"
+		if err := r.result(); err != nil {
+			plan.Preflight = "fail"
+			if makesFirst {
+				_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight read the cluster before install makes the namespace and the Secrets; install --apply runs it again after them")
+			} else {
+				preflightErr = fmt.Errorf("preflight: %w (resolve the failed checks before retrying)", err)
+			}
+		}
+	}
+	if err := errors.Join(secretsErr, preflightErr); err != nil {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: the install would stop here; nothing changed")
+		return plan, err
+	}
+	_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to install")
+	return plan, nil
+}
+
 // wizardRetryHint tells what to do when the install stops after the wizard
 // wrote the values file: the same command refuses to overwrite that file, and
 // --create-secrets does not work with -f.
 func wizardRetryHint(output string) string {
 	return fmt.Sprintf(". The wizard wrote %s: to ask again, run the same command with --force (Secrets that exist are kept); "+
-		"to keep the file, edit it, create the Secrets it names and run nullify selfhosted install -f %s", output, output)
+		"to keep the file, edit it, create the Secrets it names and run nullify selfhosted install -f %s --apply", output, output)
 }
 
 // upgradeArgs are the arguments of helm upgrade. Without values files the
@@ -243,7 +396,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 	_, _ = fmt.Fprintf(k.stdout, "dry run: release %s would upgrade from chart %s to chart %s (%s); the chart renders\n",
 		k.release, firstNonEmpty(installed.Version, "unknown"), firstNonEmpty(values.chartVersion, "unknown"), o.chart.ref)
 
-	created, secretsErr := printSecretsPlan(ctx, k, values)
+	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil)
 	if o.skipPreflight {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")
 		if secretsErr != nil {
@@ -270,21 +423,26 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 }
 
 // printSecretsPlan prints the changes that secrets init would make before the
-// upgrade. It returns the number of Secrets that secrets init would create,
-// and the error that would stop the upgrade.
-func printSecretsPlan(ctx context.Context, k *kube, values *chartValues) (int, error) {
-	changes, incomplete, err := planSecretsInit(ctx, k, values)
+// install or upgrade. It returns the names of the Secrets that secrets init
+// would create or change, the number it would create, and the error that
+// would stop the install or upgrade.
+func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending []string) ([]string, int, error) {
+	changes, incomplete, err := planSecretsInit(ctx, k, values, pending)
 	if errors.Is(err, ErrSecretIncomplete) {
 		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %v\n", err)
-		return 0, err
+		return nil, 0, err
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(k.stdout, "dry run: could not read the Secrets of the release: %v\n", err)
-		return 0, fmt.Errorf("secrets init: %w", err)
+		return nil, 0, fmt.Errorf("secrets init: %w", err)
 	}
 
+	var names []string
 	created := 0
 	for _, change := range changes {
+		if change.pending() {
+			names = append(names, change.plan.name)
+		}
 		switch {
 		case !change.found:
 			created++
@@ -299,9 +457,9 @@ func printSecretsPlan(ctx context.Context, k *kube, values *chartValues) (int, e
 		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %s\n", problem)
 	}
 	if len(incomplete) > 0 {
-		return created, fmt.Errorf("%w: %s", ErrSecretIncomplete, strings.Join(incomplete, "; "))
+		return names, created, fmt.Errorf("%w: %s", ErrSecretIncomplete, strings.Join(incomplete, "; "))
 	}
-	return created, printReadonlyURLPlan(ctx, k, values, changes)
+	return names, created, printReadonlyURLPlan(ctx, k, values, changes)
 }
 
 // printReadonlyURLPlan prints the write of the read-only URL Secret that

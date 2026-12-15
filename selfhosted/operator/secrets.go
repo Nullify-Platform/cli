@@ -684,8 +684,10 @@ func (c secretChange) pending() bool {
 
 // planSecretsInit reads the Secrets of the release and returns the changes
 // that secrets init makes to the owned Secrets, and the problems of every
-// Secret that secrets init cannot fix. It changes nothing.
-func planSecretsInit(ctx context.Context, k *kube, values *chartValues) ([]secretChange, []string, error) {
+// Secret that secrets init cannot fix. A Secret of the values in pending is
+// one that the command makes before secrets init, so its absence is no
+// problem. It changes nothing.
+func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending []string) ([]secretChange, []string, error) {
 	var changes []secretChange
 	var incomplete []string
 	for _, plan := range secretPlans(values, k.release, k.namespace) {
@@ -696,6 +698,7 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues) ([]secre
 
 		if !plan.owned {
 			switch problems := plan.problems(data); {
+			case !found && slices.Contains(pending, plan.name):
 			case !found:
 				incomplete = append(incomplete, fmt.Sprintf("%s names Secret %s, which does not exist (keys %s)", plan.option, plan.name, strings.Join(plan.keys(), ", ")))
 			case len(problems) > 0:
@@ -725,7 +728,7 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues) ([]secre
 // the keys an owned Secret lacks and keeps every key that exists. It checks
 // the Secrets that the values name and fails when one lacks a key.
 func initSecrets(ctx context.Context, k *kube, values *chartValues) error {
-	changes, incomplete, err := planSecretsInit(ctx, k, values)
+	changes, incomplete, err := planSecretsInit(ctx, k, values, nil)
 	if err != nil {
 		return err
 	}
@@ -768,6 +771,9 @@ func secretLabels(release string) map[string]string {
 // cliManager is the app.kubernetes.io/managed-by label of the Secrets and
 // ConfigMaps that the CLI makes, apart from those that helm manages.
 const cliManager = "nullify-cli"
+
+// secretsInitFix is the fix of a check that secrets init --apply resolves.
+const secretsInitFix = "nullify selfhosted secrets init --apply"
 
 // needsPatch reports whether an owned Secret of release lacks keys, the keep
 // annotation or a label of secretLabels.
@@ -859,10 +865,10 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 		case err != nil:
 			r.fail(check, err.Error())
 		case !found && plan.owned:
-			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: "nullify selfhosted secrets init"})
+			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: secretsInitFix})
 		case !found:
 		case len(plan.problems(data)) > 0:
-			fix := "nullify selfhosted secrets init"
+			fix := secretsInitFix
 			if !plan.owned {
 				fix = "add the keys to Secret " + plan.name
 			}
@@ -893,7 +899,8 @@ func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command
 
 func secretsCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "secrets", Short: "Make the Secrets that the release reads"}
-	cmd.AddCommand(&cobra.Command{
+	var apply bool
+	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Make the install keys and the bundled service credentials once; never change a key that exists",
 		Long: "secrets init makes <release>-generated (the service token, encryption, wrapping and signing keys, the\n" +
@@ -902,7 +909,10 @@ func secretsCommand(s *settings) *cobra.Command {
 			"changes a key that exists, and marks each Secret helm.sh/resource-policy keep. A Secret that the values\n" +
 			"name is yours: secrets init only checks its keys. It then writes <release>-postgres-readonly (key url),\n" +
 			"the NULLIFY_POSTGRES_READONLY_URL of the read-only role for nullify context on an operator machine.\n" +
-			"nullify selfhosted install and upgrade run it first.",
+			"nullify selfhosted install and upgrade run it first. Without --apply it prints the Secrets it would make or\n" +
+			"change and writes nothing.",
+		Example: "  nullify selfhosted secrets init -f values.yaml\n" +
+			"  nullify selfhosted secrets init -f values.yaml --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -917,11 +927,48 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
 				return err
 			}
+			if !apply {
+				return previewSecretsInit(cmd, k, values)
+			}
 			if err := ensureNamespace(ctx, k); err != nil {
 				return err
 			}
 			return initSecrets(ctx, k, values)
 		},
-	})
+	}
+	initCmd.Flags().BoolVar(&apply, "apply", false, "make the Secrets (default: preview only)")
+	cmd.AddCommand(initCmd)
 	return cmd
+}
+
+// SecretsInitPlan is the data of secrets init without --apply.
+type SecretsInitPlan struct {
+	Apply           bool     `json:"apply"`
+	Namespace       string   `json:"namespace"`
+	CreateNamespace bool     `json:"createNamespace"`
+	Secrets         []string `json:"secrets"`
+}
+
+// previewSecretsInit prints the Secrets that secrets init --apply would make
+// or change, and fails when secrets init would refuse. It changes nothing.
+func previewSecretsInit(cmd *cobra.Command, k *kube, values *chartValues) error {
+	ctx := cmd.Context()
+	plan := SecretsInitPlan{Namespace: k.namespace, Secrets: []string{}}
+	exists, err := namespaceExists(ctx, k, k.namespace)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		plan.CreateNamespace = true
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would create namespace %s\n", k.namespace)
+	}
+	names, _, err := printSecretsPlan(ctx, k, values, nil)
+	plan.Secrets = append(plan.Secrets, names...)
+	setData(k.stdout, plan)
+	if err != nil {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: secrets init would stop here; nothing changed")
+		return err
+	}
+	_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to make the Secrets")
+	return nil
 }

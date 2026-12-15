@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -399,9 +400,9 @@ func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
 		args      []string
 		responses []response
 	}{
-		{name: "install", args: []string{"install", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
+		{name: "install", args: []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
-		{name: "secrets init", args: []string{"secrets", "init", "--chart", "/chart", "-f", "/tmp/values.yaml"},
+		{name: "secrets init", args: []string{"secrets", "init", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
 		{name: "uninstall", args: []string{"uninstall", "--apply"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}}},
@@ -460,7 +461,9 @@ func TestWritesNeedAnExplicitKubeContext(t *testing.T) {
 		wantErr error
 	}{
 		{name: "a write on the current context is refused", args: []string{"maintenance", "on", "--apply"}, wantErr: ErrNoKubeContext},
-		{name: "a write of a command without --apply is refused", args: []string{"secrets", "init"}, wantErr: ErrNoKubeContext},
+		{name: "secrets init --apply on the current context is refused", args: []string{"secrets", "init", "--apply"}, wantErr: ErrNoKubeContext},
+		{name: "install --apply on the current context is refused", args: []string{"install", "--apply", "-f", "/tmp/values.yaml"}, wantErr: ErrNoKubeContext},
+		{name: "license pull-secret --apply on the current context is refused", args: []string{"license", "pull-secret", "--apply"}, wantErr: ErrNoKubeContext},
 		{name: "a read on the current context runs", args: []string{"maintenance", "status"}},
 		{name: "a preview on the current context runs", args: []string{"maintenance", "on"}},
 		{name: "a write with $K8S_CONTEXT runs", args: []string{"maintenance", "on", "--apply"}, env: "prod", wantErr: ErrUnfinishedJournal},
@@ -521,4 +524,40 @@ func TestUpgradeResumeFinishesAStoppedBackup(t *testing.T) {
 	j, _ := lastJournal(t, calls)
 	require.Equal(t, journalDone, j.State)
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=done", "secrets=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
+}
+
+func TestInstallAndSecretsInitPreviewWriteNothing(t *testing.T) {
+	testHome(t)
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "install", args: []string{"install", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
+			want: []string{`"installed":false`, `"createNamespace":true`, `"nullify-generated"`, `"preflight":"skipped"`, "Run the same command with --apply to install"}},
+		{name: "secrets init", args: []string{"secrets", "init", "--chart", "/chart", "-f", "/tmp/values.yaml"},
+			want: []string{`"createNamespace":true`, `"nullify-generated"`, "Run the same command with --apply to make the Secrets"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("K8S_CONTEXT", "")
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*config current-context*", out: "prod\n"},
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*--dry-run=client*", out: plannedExternal},
+			})
+
+			out, _, err := runSelfhosted(t, Options{}, append(tt.args, "--output", "json")...)
+
+			require.NoError(t, err, out)
+			e := decodeEnvelope(t, out)
+			require.True(t, e.OK)
+			raw, err := json.Marshal(e)
+			require.NoError(t, err)
+			for _, want := range tt.want {
+				require.Contains(t, string(raw), want)
+			}
+			requireNoWrites(t, calls)
+		})
+	}
 }

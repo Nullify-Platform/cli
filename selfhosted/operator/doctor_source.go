@@ -293,7 +293,7 @@ func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) 
 	_, generated, _, err := readSecret(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated")))
 	installID := strings.TrimSpace(string(generated["install-id"]))
 	if err != nil || installID == "" {
-		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: "nullify selfhosted secrets init"})
+		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix})
 		return
 	}
 	signed, err := signedLicenseOf(raw)
