@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Run-control inputs and help match the supported `stop` action; retired approval and steering fields are removed, and capability responses describe stopping only. The API spec and generated commands are refreshed.
+
 - Compatibility checks reject body fields in closed empty object schemas, use the same executable across phases when its path contains symlinks, and support a relative temporary directory.
 
 ### Added

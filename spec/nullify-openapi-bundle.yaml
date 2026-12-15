@@ -18254,8 +18254,8 @@ paths:
     get:
       description: >-
         Per-tenant settings governing what the autonomous manager agent may do: the set of blocked manager action types
-        / group aliases (PULL_REQUESTS / TICKETS / MESSAGING) plus freeform ground rules and opt-in automatic threat
-        investigations (default off). Separate from ticket auto-create settings. Returns the stored set (empty =
+        / group aliases (PULL_REQUESTS / TICKETS / MESSAGING) plus freeform ground rules and automatic threat
+        investigations (default on). Separate from ticket auto-create settings. Returns the stored set (empty =
         everything enabled for an unconfigured tenant action types) plus a read-only install status per class; the agent
         acts on an action only when it is not blocked AND its integration is installed.
       parameters:
@@ -23488,6 +23488,12 @@ paths:
           name: after
           schema:
             type: string
+        - description: return only findings from the latest import of the current connection and scope
+          in: query
+          name: current
+          schema:
+            description: return only findings from the latest import of the current connection and scope
+            type: boolean
         - in: path
           name: provider
           required: true
@@ -81481,9 +81487,10 @@ paths:
   /dast/pentest/scans/{scanId}/report/external/pdf:
     get:
       description: >-
-        Returns a presigned URL to download the summary PDF report of a completed pentest scan: findings, severities and
-        statuses without the captured evidence behind them. Scans published before this edition existed have none and
-        return not found
+        Returns a presigned URL for the summary PDF with findings, severities and statuses. The summary omits captured
+        evidence. If the published report lists no summary, this endpoint returns HTTP 404. For older reports saved
+        before Nullify recorded the PDF list, a request queues document generation and returns HTTP 404 with code
+        PENTEST_REPORT_NOT_PUBLISHED. Retry later.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -81600,8 +81607,10 @@ paths:
   /dast/pentest/scans/{scanId}/report/pdf:
     get:
       description: >-
-        Returns a presigned URL to download the customer report of a completed pentest scan: findings, evidence and
-        remediation. A scan with no customer report returns not found
+        Returns a presigned URL for the customer report PDF with findings, evidence and remediation. If the published
+        report lists no customer PDF, this endpoint returns HTTP 404. For older reports saved before Nullify recorded
+        the PDF list, a request queues document generation and returns HTTP 404 with code PENTEST_REPORT_NOT_PUBLISHED.
+        Retry later.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -97438,6 +97447,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
       summary: Override Check Run
   /orchestrator/codereviews:
     get:
@@ -98649,6 +98664,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
       summary: Start Onboarding
   /orchestrator/onboarding/status:
     get:
@@ -99657,9 +99678,7 @@ paths:
       summary: Get Repository Scan
   /orchestrator/runs/{kind}/{runId}/control:
     post:
-      description: >-
-        Stop, steer, approve or deny a running agent. Records a control row in the run's stream; the agent answers with
-        a control.ack event.
+      description: Stop a running agent. Records a control row in the run's stream; the agent answers with a control.ack event.
       parameters:
         - description: The Azure organization ID
           in: query
@@ -108556,6 +108575,1019 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Internal Server Error
       summary: Get SCA Events
+  /sca/external-sboms/products:
+    get:
+      description: >-
+        Lists the vendor software the tenant tracks, in name order, one page at a time. Vendor SBOM products belong to
+        the whole tenant: a caller limited to teams sees none and can change none.
+      parameters:
+        - description: Page size, 1 to 200; 50 when omitted. 0 is refused
+          in: query
+          name: limit
+          schema:
+            description: Page size, 1 to 200; 50 when omitted. 0 is refused
+            nullable: true
+            type: integer
+        - description: Products to skip, in name order
+          in: query
+          name: offset
+          schema:
+            description: Products to skip, in name order
+            nullable: true
+            type: integer
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetSCAExternalSBOMProductsOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: List Vendor SBOM Products
+    post:
+      description: >-
+        Starts tracking a piece of vendor software, so that the SBOM its vendor supplies can be uploaded for it. Returns
+        409 when another product of the tenant has the name, ignoring case. The product records the caller that created
+        it, from the authenticated identity and never the request body. Vendor SBOM products belong to the whole tenant:
+        a caller limited to teams sees none and can change none.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsPostSCAExternalSBOMProductInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsPostSCAExternalSBOMProductOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Conflict
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Create a Vendor SBOM Product
+  /sca/external-sboms/products/{productId}:
+    get:
+      description: >-
+        Returns one piece of vendor software the tenant tracks. Vendor SBOM products belong to the whole tenant: a
+        caller limited to teams sees none and can change none.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetSCAExternalSBOMProductOutput'
+          description: OK
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Get a Vendor SBOM Product
+  /sca/external-sboms/products/{productId}/components:
+    get:
+      description: >-
+        Returns the product's current SBOM and one page of the components it lists, in name then version order. The SBOM
+        and the page are read together, so a page is never of an SBOM a later upload replaced; the SBOM can still change
+        between two pages, which shows as a different upload id. A product with no completed upload has no current SBOM
+        and no components. A page can hold fewer components than its limit when they would not fit in one response, so
+        read the next page from nextOffset, which is absent after the last page. Vendor SBOM products belong to the
+        whole tenant: a caller limited to teams sees none and can change none.
+      parameters:
+        - description: Page size, 1 to 200; 50 when omitted. 0 is refused
+          in: query
+          name: limit
+          schema:
+            description: Page size, 1 to 200; 50 when omitted. 0 is refused
+            nullable: true
+            type: integer
+        - description: Components to skip, in name then version order
+          in: query
+          name: offset
+          schema:
+            description: Components to skip, in name then version order
+            nullable: true
+            type: integer
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetSCAExternalSBOMComponentsOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: List the Components of a Vendor SBOM Product
+  /sca/external-sboms/products/{productId}/uploads:
+    get:
+      description: >-
+        Lists the SBOM files uploaded for the product, newest first, one page at a time: those still processing, the
+        current SBOM, the ones it superseded and the ones refused. Vendor SBOM products belong to the whole tenant: a
+        caller limited to teams sees none and can change none.
+      parameters:
+        - description: Page size, 1 to 200; 50 when omitted. 0 is refused
+          in: query
+          name: limit
+          schema:
+            description: Page size, 1 to 200; 50 when omitted. 0 is refused
+            nullable: true
+            type: integer
+        - description: Uploads to skip, newest first
+          in: query
+          name: offset
+          schema:
+            description: Uploads to skip, newest first
+            nullable: true
+            type: integer
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetSCAExternalSBOMUploadsOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: List a Vendor SBOM Product's Uploads
+    post:
+      description: >-
+        Returns a link that accepts the SBOM file in one PUT of exactly the stated size, carrying the returned headers,
+        for 15 minutes. Call the finish route once the PUT has succeeded. Returns 429 while the product has five uploads
+        that are not finished, and 503 when the file store cannot be reached. The upload records the caller that started
+        it, from the authenticated identity and never the request body. Vendor SBOM products belong to the whole tenant:
+        a caller limited to teams sees none and can change none.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsPostSCAExternalSBOMUploadInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsPostSCAExternalSBOMUploadOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Too Many Requests
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Start a Vendor SBOM Upload
+  /sca/external-sboms/products/{productId}/uploads/{uploadId}:
+    get:
+      description: >-
+        Returns one SBOM file uploaded for the product and its outcome. Vendor SBOM products belong to the whole tenant:
+        a caller limited to teams sees none and can change none.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: uploadId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetSCAExternalSBOMUploadOutput'
+          description: OK
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Get a Vendor SBOM Upload
+  /sca/external-sboms/products/{productId}/uploads/{uploadId}/finish:
+    post:
+      description: >-
+        Reads the file sent to the upload's link and records the outcome: complete, which makes it the product's current
+        SBOM, or failed with the reason the file was refused. A refused file is a recorded outcome, not an error. An
+        upload has one outcome, so a repeated call returns it. Returns 412 when no file has reached the link, and 503
+        when the file store cannot be reached. Vendor SBOM products belong to the whole tenant: a caller limited to
+        teams sees none and can change none.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored
+            record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's
+              stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: productId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: uploadId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsPostSCAExternalSBOMUploadFinishOutput'
+          description: OK
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Precondition Failed
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Finish a Vendor SBOM Upload
   /sca/repositories:
     get:
       description: >-
@@ -128444,8 +129476,27 @@ components:
             $ref: '#/components/schemas/EndpointsTenantCapabilityView'
           nullable: true
           type: array
+        staffOnly:
+          description: >-
+            The value in force of each staff-only capability the dashboard reads to show or hide a view. The tenant
+            cannot change them; every other staff-only capability is left out.
+          items:
+            $ref: '#/components/schemas/EndpointsTenantCapabilityValue'
+          nullable: true
+          type: array
       required:
         - capabilities
+        - staffOnly
+      type: object
+    EndpointsTenantCapabilityValue:
+      properties:
+        capability:
+          type: string
+        enabled:
+          type: boolean
+      required:
+        - capability
+        - enabled
       type: object
     EndpointsTenantCapabilityView:
       properties:
@@ -135210,16 +136261,27 @@ components:
           type: array
         description:
           type: string
+        epssProbability:
+          nullable: true
+          type: number
+        exploitAvailable:
+          nullable: true
+          type: boolean
         filePath:
           type: string
         firstDetectedAt:
           format: date-time
+          type: string
+        fixedVersion:
           type: string
         freshness:
           type: string
         id:
           type: string
         imageEvidence:
+          type: boolean
+        knownExploited:
+          nullable: true
           type: boolean
         observedAt:
           format: date-time
@@ -135243,6 +136305,9 @@ components:
           type: boolean
         ruleId:
           type: string
+        runtimeValidated:
+          nullable: true
+          type: boolean
         severity:
           type: string
         source:
@@ -160879,6 +161944,8 @@ components:
           type: string
         reason:
           type: string
+        reasonCode:
+          type: string
         source:
           type: string
         title:
@@ -160990,8 +162057,14 @@ components:
           type: string
         owner:
           type: string
+        proofRevision:
+          type: string
         reference:
           nullable: true
+          type: string
+        replayNote:
+          type: string
+        replayReasonCode:
           type: string
         severity:
           $ref: '#/components/schemas/ModelsSeverity'
@@ -161723,6 +162796,15 @@ components:
         - time
         - budget
         - other
+        - drained
+        - cancelled
+        - breaker
+        - error
+        - interrupted
+        - unknown
+        - replan_quiet
+        - replan_budget
+        - replan_nothing_left
       type: string
     ModelsPentestCoverageUnit:
       enum:
@@ -162553,6 +163635,27 @@ components:
         - stageIncomplete
         - attempts
       type: object
+    ModelsPentestOutageRequest:
+      properties:
+        answer:
+          type: string
+        method:
+          type: string
+        path:
+          type: string
+        sentAt:
+          format: date-time
+          type: string
+        stage:
+          type: string
+        suspect:
+          type: boolean
+      required:
+        - method
+        - path
+        - sentAt
+        - answer
+      type: object
     ModelsPentestPhaseUsageMetrics:
       properties:
         cacheHitCost:
@@ -162943,6 +164046,10 @@ components:
           type: integer
         success:
           type: integer
+        targetOutages:
+          items:
+            $ref: '#/components/schemas/ModelsPentestTargetOutage'
+          type: array
         timeout:
           type: integer
         total:
@@ -162970,6 +164077,8 @@ components:
         before:
           type: string
         class:
+          type: string
+        group:
           type: string
         id:
           type: string
@@ -163510,6 +164619,37 @@ components:
         - not_reached
         - config_changed
       type: string
+    ModelsPentestTargetOutage:
+      properties:
+        before:
+          items:
+            $ref: '#/components/schemas/ModelsPentestOutageRequest'
+          nullable: true
+          type: array
+        host:
+          type: string
+        recoveredAt:
+          format: date-time
+          nullable: true
+          type: string
+        resendsRefused:
+          type: integer
+        signals:
+          items:
+            type: string
+          nullable: true
+          type: array
+        startedAt:
+          format: date-time
+          type: string
+        stoppedTesting:
+          type: boolean
+      required:
+        - host
+        - startedAt
+        - signals
+        - before
+      type: object
     ModelsPentestToolsResult:
       properties:
         findings:
@@ -166954,6 +168094,11 @@ components:
           type: string
         localTools:
           type: boolean
+        models:
+          items:
+            $ref: '#/components/schemas/ModelchoiceOption'
+          nullable: true
+          type: array
         newChats:
           type: boolean
         reviewMode:
@@ -167418,6 +168563,15 @@ components:
           type: string
         withdrawn:
           type: boolean
+      type: object
+    ModelchoiceOption:
+      properties:
+        default:
+          type: boolean
+        id:
+          type: string
+        name:
+          type: string
       type: object
     ModelsActionItemKind:
       enum:
@@ -170686,10 +171840,6 @@ components:
       type: object
     EndpointsGetRunControlCapabilitiesOutput:
       properties:
-        approve:
-          type: boolean
-        steer:
-          type: boolean
         stop:
           description: The generic control path can stop this run
           type: boolean
@@ -170700,8 +171850,6 @@ components:
           type: string
       required:
         - stop
-        - steer
-        - approve
         - stopVia
       type: object
     EndpointsListPullRequestExemptionsOutput:
@@ -171131,21 +172279,11 @@ components:
           description: What to do to the run
           enum:
             - stop
-            - steer
-            - approve
-            - deny
-          type: string
-        approvalId:
-          description: The approval.requested id an approve or deny answers
           type: string
         idempotencyKey:
           description: Client-generated key; a retry with the same key records one control row
           maxLength: 64
           minLength: 8
-          type: string
-        message:
-          description: Steering instruction, sent to the agent as a user message
-          maxLength: 2000
           type: string
       required:
         - action
@@ -173577,6 +174715,69 @@ components:
         - numItems
         - nextToken
       type: object
+    EndpointsGetSCAExternalSBOMComponentsOutput:
+      properties:
+        components:
+          items:
+            $ref: '#/components/schemas/EndpointsSCAExternalSBOMComponent'
+          nullable: true
+          type: array
+        nextOffset:
+          description: >-
+            The offset of the next page; absent after the last page. A page can hold fewer components than its limit
+            when they would not fit in one response
+          nullable: true
+          type: integer
+        totalCount:
+          description: Every component of the current SBOM, on any page
+          type: integer
+        upload:
+          $ref: '#/components/schemas/EndpointsSCAExternalSBOMUpload'
+      required:
+        - components
+        - totalCount
+      type: object
+    EndpointsGetSCAExternalSBOMProductOutput:
+      properties:
+        product:
+          $ref: '#/components/schemas/EndpointsSCAExternalSBOMProduct'
+      required:
+        - product
+      type: object
+    EndpointsGetSCAExternalSBOMProductsOutput:
+      properties:
+        products:
+          items:
+            $ref: '#/components/schemas/EndpointsSCAExternalSBOMProduct'
+          nullable: true
+          type: array
+        totalCount:
+          description: Every product of the tenant, on any page
+          type: integer
+      required:
+        - products
+        - totalCount
+      type: object
+    EndpointsGetSCAExternalSBOMUploadOutput:
+      properties:
+        upload:
+          $ref: '#/components/schemas/EndpointsSCAExternalSBOMUpload'
+      required:
+        - upload
+      type: object
+    EndpointsGetSCAExternalSBOMUploadsOutput:
+      properties:
+        totalCount:
+          description: Every upload of the product, on any page
+          type: integer
+        uploads:
+          items:
+            $ref: '#/components/schemas/EndpointsSCAExternalSBOMUpload'
+          type: array
+      required:
+        - uploads
+        - totalCount
+      type: object
     EndpointsGetSCARepositoriesOutput:
       properties:
         nextToken:
@@ -173934,6 +175135,77 @@ components:
       required:
         - autoFixState
       type: object
+    EndpointsPostSCAExternalSBOMProductInput:
+      properties:
+        exposure:
+          description: Defaults to unknown
+          enum:
+            - internet_facing
+            - internal
+            - unknown
+          type: string
+        name:
+          description: Unique among the tenant's products, ignoring case; at most 256 characters
+          type: string
+        vendor:
+          description: At most 256 characters
+          type: string
+      required:
+        - name
+      type: object
+    EndpointsPostSCAExternalSBOMProductOutput:
+      properties:
+        product:
+          $ref: '#/components/schemas/EndpointsSCAExternalSBOMProduct'
+      required:
+        - product
+      type: object
+    EndpointsPostSCAExternalSBOMUploadFinishOutput:
+      properties:
+        upload:
+          $ref: '#/components/schemas/EndpointsSCAExternalSBOMUpload'
+      required:
+        - upload
+      type: object
+    EndpointsPostSCAExternalSBOMUploadInput:
+      properties:
+        fileName:
+          description: The name of the file, with no path; at most 512 characters
+          type: string
+        sizeBytes:
+          description: The exact size of the file, 1 byte to 20 MB
+          format: int64
+          type: integer
+      required:
+        - fileName
+        - sizeBytes
+      type: object
+    EndpointsPostSCAExternalSBOMUploadOutput:
+      properties:
+        expiresInSeconds:
+          type: integer
+        headers:
+          additionalProperties:
+            type: string
+          description: Headers the PUT must carry, exactly as given
+          nullable: true
+          type: object
+        sizeBytes:
+          description: The PUT must carry exactly this many bytes
+          format: int64
+          type: integer
+        uploadId:
+          type: string
+        url:
+          description: Send the file here in one PUT
+          type: string
+      required:
+        - uploadId
+        - url
+        - headers
+        - sizeBytes
+        - expiresInSeconds
+      type: object
     EndpointsPostUnallowListSCAContainerFindingBatchInput:
       properties:
         findingIds:
@@ -174011,6 +175283,132 @@ components:
         unallowlistReason:
           maxLength: 2000
           type: string
+      type: object
+    EndpointsSCAExternalSBOMComponent:
+      properties:
+        cpe:
+          type: string
+        id:
+          type: string
+        identityGap:
+          description: Why the component has no package identity to match vulnerabilities on; empty when it has one
+          type: string
+        licenses:
+          items:
+            type: string
+          nullable: true
+          type: array
+        name:
+          type: string
+        purl:
+          type: string
+        type:
+          type: string
+        version:
+          type: string
+      required:
+        - id
+        - name
+        - licenses
+      type: object
+    EndpointsSCAExternalSBOMProduct:
+      properties:
+        createdAt:
+          format: date-time
+          type: string
+        createdBy:
+          description: >-
+            The caller that created the product: a user's canonical id, or API or GitHubActions for a service-account or
+            GitHub Actions token
+          type: string
+        exposure:
+          enum:
+            - internet_facing
+            - internal
+            - unknown
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+        vendor:
+          type: string
+      required:
+        - id
+        - name
+        - exposure
+        - createdBy
+        - createdAt
+        - updatedAt
+      type: object
+    EndpointsSCAExternalSBOMUpload:
+      properties:
+        componentCount:
+          nullable: true
+          type: integer
+        createdAt:
+          format: date-time
+          type: string
+        current:
+          description: Whether this is the product's current SBOM
+          type: boolean
+        failureReason:
+          description: Why a failed upload's file was refused
+          type: string
+        fileName:
+          type: string
+        format:
+          type: string
+        id:
+          type: string
+        productId:
+          type: string
+        productVersion:
+          description: The product version the SBOM states
+          type: string
+        sha256:
+          type: string
+        sizeBytes:
+          format: int64
+          type: integer
+        specVersion:
+          type: string
+        status:
+          description: processing until the upload is finished; failed when the file was refused
+          enum:
+            - processing
+            - complete
+            - failed
+          type: string
+        supersededAt:
+          format: date-time
+          nullable: true
+          type: string
+        unidentifiedComponentCount:
+          description: Components with no package identity to match vulnerabilities on
+          nullable: true
+          type: integer
+        updatedAt:
+          format: date-time
+          type: string
+        uploadedBy:
+          description: >-
+            The caller that started the upload: a user's canonical id, or API or GitHubActions for a service-account or
+            GitHub Actions token
+          type: string
+      required:
+        - id
+        - productId
+        - fileName
+        - sizeBytes
+        - status
+        - current
+        - uploadedBy
+        - createdAt
+        - updatedAt
       type: object
     EndpointsSCAThreatFeedAffectedPackage:
       properties:

@@ -833,7 +833,11 @@ func bodyHelpText(ep Endpoint, r *modelRegistry) string {
 		part += ")"
 		parts = append(parts, part)
 	}
-	return "Request body (JSON) fields: " + strings.Join(parts, ", ") + "." + usage
+	guidance := ""
+	if ep.Path == "/orchestrator/runs/{kind}/{runId}/control" && ep.Method == "POST" {
+		guidance = "\n\nOnly stop is supported; approve, deny and steer are no longer supported."
+	}
+	return "Request body (JSON) fields: " + strings.Join(parts, ", ") + "." + guidance + usage
 }
 
 // jsonTypeHint returns a short JSON-style type label for a SchemaRef, suitable

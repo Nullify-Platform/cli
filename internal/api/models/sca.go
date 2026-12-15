@@ -144,6 +144,31 @@ type EndpointsGetSCAEventsOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGetSCAExternalSBOMComponentsOutput struct {
+	Components []EndpointsSCAExternalSBOMComponent `json:"components,omitempty"`
+	NextOffset *int `json:"nextOffset,omitempty"`
+	TotalCount int `json:"totalCount"`
+	Upload *EndpointsSCAExternalSBOMUpload `json:"upload,omitempty"`
+}
+
+type EndpointsGetSCAExternalSBOMProductOutput struct {
+	Product EndpointsSCAExternalSBOMProduct `json:"product"`
+}
+
+type EndpointsGetSCAExternalSBOMProductsOutput struct {
+	Products []EndpointsSCAExternalSBOMProduct `json:"products,omitempty"`
+	TotalCount int `json:"totalCount"`
+}
+
+type EndpointsGetSCAExternalSBOMUploadOutput struct {
+	Upload EndpointsSCAExternalSBOMUpload `json:"upload"`
+}
+
+type EndpointsGetSCAExternalSBOMUploadsOutput struct {
+	TotalCount int `json:"totalCount"`
+	Uploads []EndpointsSCAExternalSBOMUpload `json:"uploads"`
+}
+
 type EndpointsGetSCARepositoriesOutput struct {
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
@@ -299,6 +324,33 @@ type EndpointsPostSCADependencyFindingFixOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsPostSCAExternalSBOMProductInput struct {
+	Exposure *string `json:"exposure,omitempty"`
+	Name string `json:"name"`
+	Vendor *string `json:"vendor,omitempty"`
+}
+
+type EndpointsPostSCAExternalSBOMProductOutput struct {
+	Product EndpointsSCAExternalSBOMProduct `json:"product"`
+}
+
+type EndpointsPostSCAExternalSBOMUploadFinishOutput struct {
+	Upload EndpointsSCAExternalSBOMUpload `json:"upload"`
+}
+
+type EndpointsPostSCAExternalSBOMUploadInput struct {
+	FileName string `json:"fileName"`
+	SizeBytes int64 `json:"sizeBytes"`
+}
+
+type EndpointsPostSCAExternalSBOMUploadOutput struct {
+	ExpiresInSeconds int `json:"expiresInSeconds"`
+	Headers map[string]string `json:"headers,omitempty"`
+	SizeBytes int64 `json:"sizeBytes"`
+	UploadID string `json:"uploadId"`
+	URL string `json:"url"`
+}
+
 type EndpointsPostUnallowListSCAContainerFindingBatchInput struct {
 	FindingIds []string `json:"findingIds,omitempty"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
@@ -325,6 +377,47 @@ type EndpointsPostUnallowlistSCAContainerFindingInput struct {
 
 type EndpointsPostUnallowlistSCADependencyFindingInput struct {
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
+}
+
+type EndpointsSCAExternalSBOMComponent struct {
+	Cpe *string `json:"cpe,omitempty"`
+	ID string `json:"id"`
+	IdentityGap *string `json:"identityGap,omitempty"`
+	Licenses []string `json:"licenses,omitempty"`
+	Name string `json:"name"`
+	Purl *string `json:"purl,omitempty"`
+	Type *string `json:"type,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsSCAExternalSBOMProduct struct {
+	CreatedAt string `json:"createdAt"`
+	CreatedBy string `json:"createdBy"`
+	Exposure string `json:"exposure"`
+	ID string `json:"id"`
+	Name string `json:"name"`
+	UpdatedAt string `json:"updatedAt"`
+	Vendor *string `json:"vendor,omitempty"`
+}
+
+type EndpointsSCAExternalSBOMUpload struct {
+	ComponentCount *int `json:"componentCount,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	Current bool `json:"current"`
+	FailureReason *string `json:"failureReason,omitempty"`
+	FileName string `json:"fileName"`
+	Format *string `json:"format,omitempty"`
+	ID string `json:"id"`
+	ProductID string `json:"productId"`
+	ProductVersion *string `json:"productVersion,omitempty"`
+	Sha256 *string `json:"sha256,omitempty"`
+	SizeBytes int64 `json:"sizeBytes"`
+	SpecVersion *string `json:"specVersion,omitempty"`
+	Status string `json:"status"`
+	SupersededAt *string `json:"supersededAt,omitempty"`
+	UnidentifiedComponentCount *int `json:"unidentifiedComponentCount,omitempty"`
+	UpdatedAt string `json:"updatedAt"`
+	UploadedBy string `json:"uploadedBy"`
 }
 
 type EndpointsSCAThreatFeedAffectedPackage struct {

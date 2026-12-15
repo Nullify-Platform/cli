@@ -8623,6 +8623,7 @@ func (c *Client) ListAdminScannersNative(ctx context.Context, in ListAdminScanne
 type ListAdminScannersProviderFindingsInput struct {
 	Provider string `path:"provider" json:"-"`
 	After *string `url:"after,omitempty" json:"-"`
+	Current *bool `url:"current,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	models.RequestScope
 }
@@ -8642,6 +8643,9 @@ func (c *Client) ListAdminScannersProviderFindings(ctx context.Context, in ListA
 	}
 	if in.After != nil {
 		query.Set("after", string(*in.After))
+	}
+	if in.Current != nil {
+		query.Set("current", strconv.FormatBool(*in.Current))
 	}
 	in.RequestScope.AddTo(query)
 

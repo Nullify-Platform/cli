@@ -334,8 +334,6 @@ type EndpointsGetRetriageActivityOutput struct {
 }
 
 type EndpointsGetRunControlCapabilitiesOutput struct {
-	Approve bool `json:"approve"`
-	Steer bool `json:"steer"`
 	Stop bool `json:"stop"`
 	StopVia string `json:"stopVia"`
 }
@@ -508,9 +506,7 @@ type EndpointsPostRetriageFindingsOutput struct {
 
 type EndpointsPostRunControlInput struct {
 	Action string `json:"action"`
-	ApprovalID *string `json:"approvalId,omitempty"`
 	IdempotencyKey string `json:"idempotencyKey"`
-	Message *string `json:"message,omitempty"`
 }
 
 type EndpointsPostRunControlOutput struct {

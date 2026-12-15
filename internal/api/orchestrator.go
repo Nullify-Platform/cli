@@ -1183,9 +1183,7 @@ type CreateOrchestratorRunsKindRunIdControlInput struct {
 	RunID string `path:"runId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Action string `json:"action"`
-	ApprovalID *string `json:"approvalId,omitempty"`
 	IdempotencyKey string `json:"idempotencyKey"`
-	Message *string `json:"message,omitempty"`
 	models.RequestScope
 }
 
@@ -1212,14 +1210,10 @@ func (c *Client) CreateOrchestratorRunsKindRunIdControl(ctx context.Context, in 
 
 	bodyBytes, err := json.Marshal(struct {
 		Action string `json:"action"`
-		ApprovalID *string `json:"approvalId,omitempty"`
 		IdempotencyKey string `json:"idempotencyKey"`
-		Message *string `json:"message,omitempty"`
 	}{
 		Action: in.Action,
-		ApprovalID: in.ApprovalID,
 		IdempotencyKey: in.IdempotencyKey,
-		Message: in.Message,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)

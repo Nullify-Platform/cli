@@ -2298,6 +2298,361 @@ func (c *Client) ListScaEvents(ctx context.Context, in ListScaEventsInput) (*mod
 	return &out, nil
 }
 
+// ListScaExternalSbomsProductsInput is the input for ListScaExternalSbomsProducts — List Vendor SBOM Products.
+type ListScaExternalSbomsProductsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Offset *int `url:"offset,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListScaExternalSbomsProducts - List Vendor SBOM Products
+// GET /sca/external-sboms/products
+func (c *Client) ListScaExternalSbomsProducts(ctx context.Context, in ListScaExternalSbomsProductsInput) (*models.EndpointsGetSCAExternalSBOMProductsOutput, error) {
+	path := "/sca/external-sboms/products"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSCAExternalSBOMProductsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateScaExternalSbomsProductsInput is the input for CreateScaExternalSbomsProducts — Create a Vendor SBOM Product.
+type CreateScaExternalSbomsProductsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Exposure *string `json:"exposure,omitempty"`
+	Name string `json:"name"`
+	Vendor *string `json:"vendor,omitempty"`
+	models.RequestScope
+}
+
+// CreateScaExternalSbomsProducts - Create a Vendor SBOM Product
+// POST /sca/external-sboms/products
+func (c *Client) CreateScaExternalSbomsProducts(ctx context.Context, in CreateScaExternalSbomsProductsInput) (*models.EndpointsPostSCAExternalSBOMProductOutput, error) {
+	path := "/sca/external-sboms/products"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Exposure *string `json:"exposure,omitempty"`
+		Name string `json:"name"`
+		Vendor *string `json:"vendor,omitempty"`
+	}{
+		Exposure: in.Exposure,
+		Name: in.Name,
+		Vendor: in.Vendor,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostSCAExternalSBOMProductOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetScaExternalSbomsProductsProductIdInput is the input for GetScaExternalSbomsProductsProductId — Get a Vendor SBOM Product.
+type GetScaExternalSbomsProductsProductIdInput struct {
+	ProductID string `path:"productId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetScaExternalSbomsProductsProductId - Get a Vendor SBOM Product
+// GET /sca/external-sboms/products/{productId}
+func (c *Client) GetScaExternalSbomsProductsProductId(ctx context.Context, in GetScaExternalSbomsProductsProductIdInput) (*models.EndpointsGetSCAExternalSBOMProductOutput, error) {
+	path := "/sca/external-sboms/products/{productId}"
+	path = strings.Replace(path, "{productId}", url.PathEscape(in.ProductID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSCAExternalSBOMProductOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListScaExternalSbomsProductsProductIdComponentsInput is the input for ListScaExternalSbomsProductsProductIdComponents — List the Components of a Vendor SBOM Product.
+type ListScaExternalSbomsProductsProductIdComponentsInput struct {
+	ProductID string `path:"productId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Offset *int `url:"offset,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListScaExternalSbomsProductsProductIdComponents - List the Components of a Vendor SBOM Product
+// GET /sca/external-sboms/products/{productId}/components
+func (c *Client) ListScaExternalSbomsProductsProductIdComponents(ctx context.Context, in ListScaExternalSbomsProductsProductIdComponentsInput) (*models.EndpointsGetSCAExternalSBOMComponentsOutput, error) {
+	path := "/sca/external-sboms/products/{productId}/components"
+	path = strings.Replace(path, "{productId}", url.PathEscape(in.ProductID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSCAExternalSBOMComponentsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListScaExternalSbomsProductsProductIdUploadsInput is the input for ListScaExternalSbomsProductsProductIdUploads — List a Vendor SBOM Product's Uploads.
+type ListScaExternalSbomsProductsProductIdUploadsInput struct {
+	ProductID string `path:"productId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Offset *int `url:"offset,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListScaExternalSbomsProductsProductIdUploads - List a Vendor SBOM Product's Uploads
+// GET /sca/external-sboms/products/{productId}/uploads
+func (c *Client) ListScaExternalSbomsProductsProductIdUploads(ctx context.Context, in ListScaExternalSbomsProductsProductIdUploadsInput) (*models.EndpointsGetSCAExternalSBOMUploadsOutput, error) {
+	path := "/sca/external-sboms/products/{productId}/uploads"
+	path = strings.Replace(path, "{productId}", url.PathEscape(in.ProductID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSCAExternalSBOMUploadsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateScaExternalSbomsProductsProductIdUploadsInput is the input for CreateScaExternalSbomsProductsProductIdUploads — Start a Vendor SBOM Upload.
+type CreateScaExternalSbomsProductsProductIdUploadsInput struct {
+	ProductID string `path:"productId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	FileName string `json:"fileName"`
+	SizeBytes int64 `json:"sizeBytes"`
+	models.RequestScope
+}
+
+// CreateScaExternalSbomsProductsProductIdUploads - Start a Vendor SBOM Upload
+// POST /sca/external-sboms/products/{productId}/uploads
+func (c *Client) CreateScaExternalSbomsProductsProductIdUploads(ctx context.Context, in CreateScaExternalSbomsProductsProductIdUploadsInput) (*models.EndpointsPostSCAExternalSBOMUploadOutput, error) {
+	path := "/sca/external-sboms/products/{productId}/uploads"
+	path = strings.Replace(path, "{productId}", url.PathEscape(in.ProductID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		FileName string `json:"fileName"`
+		SizeBytes int64 `json:"sizeBytes"`
+	}{
+		FileName: in.FileName,
+		SizeBytes: in.SizeBytes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostSCAExternalSBOMUploadOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetScaExternalSbomsProductsProductIdUploadsUploadIdInput is the input for GetScaExternalSbomsProductsProductIdUploadsUploadId — Get a Vendor SBOM Upload.
+type GetScaExternalSbomsProductsProductIdUploadsUploadIdInput struct {
+	ProductID string `path:"productId" json:"-"`
+	UploadID string `path:"uploadId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetScaExternalSbomsProductsProductIdUploadsUploadId - Get a Vendor SBOM Upload
+// GET /sca/external-sboms/products/{productId}/uploads/{uploadId}
+func (c *Client) GetScaExternalSbomsProductsProductIdUploadsUploadId(ctx context.Context, in GetScaExternalSbomsProductsProductIdUploadsUploadIdInput) (*models.EndpointsGetSCAExternalSBOMUploadOutput, error) {
+	path := "/sca/external-sboms/products/{productId}/uploads/{uploadId}"
+	path = strings.Replace(path, "{productId}", url.PathEscape(in.ProductID), 1)
+	path = strings.Replace(path, "{uploadId}", url.PathEscape(in.UploadID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSCAExternalSBOMUploadOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinishInput is the input for CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinish — Finish a Vendor SBOM Upload.
+type CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinishInput struct {
+	ProductID string `path:"productId" json:"-"`
+	UploadID string `path:"uploadId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinish - Finish a Vendor SBOM Upload
+// POST /sca/external-sboms/products/{productId}/uploads/{uploadId}/finish
+func (c *Client) CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinish(ctx context.Context, in CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinishInput) (*models.EndpointsPostSCAExternalSBOMUploadFinishOutput, error) {
+	path := "/sca/external-sboms/products/{productId}/uploads/{uploadId}/finish"
+	path = strings.Replace(path, "{productId}", url.PathEscape(in.ProductID), 1)
+	path = strings.Replace(path, "{uploadId}", url.PathEscape(in.UploadID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostSCAExternalSBOMUploadFinishOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListScaRepositoriesInput is the input for ListScaRepositories — Get Repository Stats.
 type ListScaRepositoriesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`

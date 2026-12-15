@@ -589,6 +589,11 @@ GET /sca/dependencies/findings/{}/triage/activity	sca	get-dependencies-findings-
 GET /sca/dependencies/findings/{}/triage/status	sca	get-dependencies-findings-triage-status
 GET /sca/dependencies/findings/{}/users	sca	get-dependencies-findings-users
 GET /sca/events	sca	list-events
+GET /sca/external-sboms/products	sca	list-products
+GET /sca/external-sboms/products/{}	sca	get-products
+GET /sca/external-sboms/products/{}/components	sca	get-components
+GET /sca/external-sboms/products/{}/uploads	sca	get-external-sboms-products-uploads
+GET /sca/external-sboms/products/{}/uploads/{}	sca	get-external-sboms-products-uploads-2
 GET /sca/repositories	sca	list-repositories
 GET /sca/repositories/{}	sca	get-repositories
 GET /sca/repositories/{}/sbom	sca	get-sbom
@@ -981,6 +986,9 @@ POST /sca/dependencies/findings/{}/allowlist	sca	create-dependencies-findings-al
 POST /sca/dependencies/findings/{}/autofix/fix	sca	create-dependencies-findings-autofix-fix-by-id
 POST /sca/dependencies/findings/{}/ticket	sca	create-dependencies-findings-ticket-by-id
 POST /sca/dependencies/findings/{}/unallowlist	sca	create-dependencies-findings-unallowlist-by-id
+POST /sca/external-sboms/products	sca	create-products
+POST /sca/external-sboms/products/{}/uploads	sca	create-uploads-by-id
+POST /sca/external-sboms/products/{}/uploads/{}/finish	sca	create-finish-by-id
 POST /scpm/containers/analyze	scpm	create-containers-analyze
 POST /scpm/dependencies/analyze	scpm	create-dependencies-analyze
 POST /scpm/dependencies/query/batch	scpm	create-batch

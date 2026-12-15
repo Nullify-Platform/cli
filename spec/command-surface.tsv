@@ -159,7 +159,7 @@ nullify api admin get-identity	<providerID> <providerUserID>	GET /admin/users/id
 nullify api admin get-install	<providerId> <capability>	GET /admin/integrations/{providerId}/{capability}/install	github-installation-id	active
 nullify api admin get-raw	<provider> <id>	GET /admin/scanners/{provider}/findings/{id}/raw	github-installation-id	active
 nullify api admin get-runs	<kind> <id>	GET /admin/runs/{kind}/{id}	github-installation-id	active
-nullify api admin get-scanners-findings	<provider>	GET /admin/scanners/{provider}/findings	after,github-installation-id	active
+nullify api admin get-scanners-findings	<provider>	GET /admin/scanners/{provider}/findings	after,current,github-installation-id	active
 nullify api admin get-team	<teamID>	GET /admin/team/{teamID}	github-installation-id	active
 nullify api admin get-tickets	<ticketId>	GET /admin/ticketing/tickets/{ticketId}	github-installation-id	active
 nullify api admin get-user	<userID>	GET /admin/user/{userID}	github-installation-id	active
@@ -919,8 +919,12 @@ nullify api sca create-dependencies-findings-autofix-fix-by-id	<findingId>	POST 
 nullify api sca create-dependencies-findings-ticket-by-id	<findingId>	POST /sca/dependencies/findings/{findingId}/ticket	data,data-file,github-installation-id	active
 nullify api sca create-dependencies-findings-unallowlist		POST /sca/dependencies/findings/unallowlist	data,data-file,github-installation-id	active
 nullify api sca create-dependencies-findings-unallowlist-by-id	<findingId>	POST /sca/dependencies/findings/{findingId}/unallowlist	data,data-file,github-installation-id	active
+nullify api sca create-finish-by-id	<productId> <uploadId>	POST /sca/external-sboms/products/{productId}/uploads/{uploadId}/finish	github-installation-id	active
+nullify api sca create-products		POST /sca/external-sboms/products	data,data-file,github-installation-id	active
+nullify api sca create-uploads-by-id	<productId>	POST /sca/external-sboms/products/{productId}/uploads	data,data-file,github-installation-id	active
 nullify api sca delete-containers-findings-ticket	<findingId>	DELETE /sca/containers/findings/{findingId}/ticket	github-installation-id	active
 nullify api sca delete-dependencies-findings-ticket	<findingId>	DELETE /sca/dependencies/findings/{findingId}/ticket	github-installation-id	active
+nullify api sca get-components	<productId>	GET /sca/external-sboms/products/{productId}/components	github-installation-id,limit,offset	active
 nullify api sca get-containers-findings	<findingId>	GET /sca/containers/findings/{findingId}	github-installation-id	active
 nullify api sca get-containers-findings-autofix-activity	<findingId>	GET /sca/containers/findings/{findingId}/autofix/activity	github-installation-id,limit,since-id	active
 nullify api sca get-containers-findings-autofix-state	<findingId>	GET /sca/containers/findings/{findingId}/autofix/state	github-installation-id	active
@@ -940,8 +944,11 @@ nullify api sca get-dependencies-findings-triage-activity	<findingId>	GET /sca/d
 nullify api sca get-dependencies-findings-triage-status	<findingId>	GET /sca/dependencies/findings/{findingId}/triage/status	github-installation-id	active
 nullify api sca get-dependencies-findings-users	<findingId>	GET /sca/dependencies/findings/{findingId}/users	github-installation-id,source-owner-only	active
 nullify api sca get-diff	<findingId>	GET /sca/dependencies/findings/{findingId}/autofix/cache/diff	github-installation-id,pull-request-number	active
+nullify api sca get-external-sboms-products-uploads	<productId>	GET /sca/external-sboms/products/{productId}/uploads	github-installation-id,limit,offset	active
+nullify api sca get-external-sboms-products-uploads-2	<productId> <uploadId>	GET /sca/external-sboms/products/{productId}/uploads/{uploadId}	github-installation-id	active
 nullify api sca get-findings	<cveId>	GET /sca/vulnerabilities/{cveId}/findings	branch,file-owner-name,github-installation-id,is-resolved,limit,offset,type	active
 nullify api sca get-packages	<cveId>	GET /sca/vulnerabilities/{cveId}/packages	github-installation-id	active
+nullify api sca get-products	<productId>	GET /sca/external-sboms/products/{productId}	github-installation-id	active
 nullify api sca get-repositories	<repositoryId>	GET /sca/repositories/{repositoryId}	github-installation-id	active
 nullify api sca get-threat-feed	<threatId>	GET /sca/threat-feed/{threatId}	github-installation-id	active
 nullify api sca get-vulnerabilities	<cveId>	GET /sca/vulnerabilities/{cveId}	github-installation-id	active
@@ -952,6 +959,7 @@ nullify api sca list-dependencies-findings		GET /sca/dependencies/findings	auto-
 nullify api sca list-dependencies-findings-detailed		GET /sca/dependencies/findings/detailed	branch,file-owner-name,github-installation-id,has-multiple-versions,is-allowlisted,is-false-positive,is-fixed,is-resolved,limit,next-token,package,repository-id,sort,sort-by,workflow	active
 nullify api sca list-dependencies-findings-preview		GET /sca/dependencies/findings/preview	auto-fix-state,branch,file-owner-name,github-installation-id,has-multiple-versions,is-allowlisted,is-false-positive,is-fixed,is-resolved,limit,next-token,package,sort,sort-by,workflow	active
 nullify api sca list-events		GET /sca/events	event-type,file-owner-name,finding-id,from-time,github-installation-id,limit,next-token,sort	active
+nullify api sca list-products		GET /sca/external-sboms/products	github-installation-id,limit,offset	active
 nullify api sca list-repositories		GET /sca/repositories	github-installation-id,limit,next-token	active
 nullify api sca list-scan-runs		GET /sca/scan-runs	from,github-installation-id,limit,offset,repository-id,scan-type,sort,to	active
 nullify api sca list-threat-feed		GET /sca/threat-feed	cve-id,ecosystem,github-installation-id,limit,offset,severity	active
