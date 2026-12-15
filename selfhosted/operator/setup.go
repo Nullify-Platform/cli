@@ -125,9 +125,9 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
-	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external PostgreSQL with token sign-in, for --postgres-master-password (default postgres)")
+	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
 	f.StringVar(&masterPassword, "postgres-master-password", "",
-		"master password of an external PostgreSQL with token sign-in (rdsIam, cloudSqlIam, azureAd): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
+		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
 	return cmd
 }
 

@@ -11,6 +11,7 @@ import (
 func tokenAuthValues(auth string) *chartValues {
 	values := &chartValues{}
 	values.PostgreSQL.Mode, values.PostgreSQL.External.Auth = "external", auth
+	values.PostgreSQL.External.OwnerUser = "nullify_owner"
 	return values
 }
 
@@ -25,9 +26,18 @@ func TestNewPostgresBootstrap(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &postgresBootstrap{user: "postgres", password: "s3cret"}, b)
 
-	b, err = newPostgresBootstrap("admin", "env:MASTER_PASSWORD", tokenAuthValues("cloudSqlIam"))
+	b, err = newPostgresBootstrap("admin", "env:MASTER_PASSWORD", tokenAuthValues("rdsIam"))
 	require.NoError(t, err)
 	require.Equal(t, "admin", b.user)
+
+	_, err = newPostgresBootstrap("", "env:MASTER_PASSWORD", tokenAuthValues("cloudSqlIam"))
+	require.ErrorIs(t, err, ErrInvalidOption, "the chart makes the roles only on RDS and Aurora")
+
+	ownerIsMaster := tokenAuthValues("rdsIam")
+	ownerIsMaster.PostgreSQL.External.OwnerUser = ""
+	_, err = newPostgresBootstrap("", "env:MASTER_PASSWORD", ownerIsMaster)
+	require.ErrorIs(t, err, ErrInvalidOption, "rds_iam on the master user stops its password sign-in")
+	require.ErrorContains(t, err, "the master user postgres is also the owner role")
 
 	_, err = newPostgresBootstrap("", "env:MASTER_PASSWORD", tokenAuthValues("password"))
 	require.ErrorIs(t, err, ErrInvalidOption)

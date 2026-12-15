@@ -126,6 +126,7 @@ type chartValues struct {
 			CAConfigMap      string `json:"caConfigMap"`
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
+			OwnerUser        string `json:"ownerUser"`
 		} `json:"external"`
 	} `json:"postgresql"`
 	ObjectStore struct {

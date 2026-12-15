@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 )
 
 // postgresBootstrapValue is the chart value that names the Secret with the
@@ -12,11 +11,6 @@ import (
 // makes the databases, the roles, the IAM grants and the extensions before
 // the migrations.
 const postgresBootstrapValue = "postgresql.external.bootstrap.masterSecret"
-
-// postgresTokenAuths are the postgresql.external.auth values whose
-// workloads sign in with a cloud token, so the chart does not provision the
-// databases with the owner role.
-var postgresTokenAuths = []string{"rdsIam", "cloudSqlIam", "azureAd"}
 
 // postgresBootstrap is the master user that setup gives to the bootstrap
 // Job of the chart for one install.
@@ -36,15 +30,20 @@ func newPostgresBootstrap(user, passwordInput string, values *chartValues) (*pos
 	if passwordInput == "" {
 		return nil, nil
 	}
-	if values.PostgreSQL.Mode != "external" || !slices.Contains(postgresTokenAuths, values.PostgreSQL.External.Auth) {
-		return nil, fmt.Errorf("%w: --postgres-master-password is only for an external PostgreSQL with token sign-in (postgresql.external.auth rdsIam, cloudSqlIam or azureAd); with password sign-in, the owner role provisions the databases",
+	if values.PostgreSQL.Mode != "external" || values.PostgreSQL.External.Auth != "rdsIam" {
+		return nil, fmt.Errorf("%w: --postgres-master-password is only for an external RDS or Aurora PostgreSQL with IAM sign-in (postgresql.external.auth rdsIam); with password sign-in, the owner role provisions the databases",
 			ErrInvalidOption)
+	}
+	user = firstNonEmpty(user, "postgres")
+	if owner := firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres"); user == owner {
+		return nil, fmt.Errorf("%w: the master user %s is also the owner role (postgresql.external.ownerUser). The bootstrap Job grants rds_iam to the owner role, which would stop the password sign-in of the master user. Set postgresql.external.ownerUser to another role, for example nullify_owner, or give the master user with --postgres-master-user",
+			ErrInvalidOption, user)
 	}
 	password, err := resolveSecret(passwordInput, false)
 	if err != nil {
 		return nil, fmt.Errorf("--postgres-master-password: %w", err)
 	}
-	return &postgresBootstrap{user: firstNonEmpty(user, "postgres"), password: password}, nil
+	return &postgresBootstrap{user: user, password: password}, nil
 }
 
 // create writes the Secret of the master user and returns the helm
