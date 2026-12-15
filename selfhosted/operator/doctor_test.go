@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -378,4 +379,18 @@ func TestDoctorAIProviders(t *testing.T) {
 			require.Equal(t, tt.failure, r.results[0].check)
 		})
 	}
+}
+
+func TestCheckStorageNamesTheEKSClassOfTheModule(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl * get storageclass gp3 --ignore-not-found --output=name"}})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	values := decodeJSON[chartValues](t, `{"platform":"eks","postgresql":{"mode":"internal"}}`)
+	r := &report{table: true}
+
+	checkStorage(t.Context(), k, &values, r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusFail, r.results[0].status)
+	require.Equal(t, "storageclass gp3 does not exist", r.results[0].detail)
+	require.Contains(t, r.results[0].fix, "terraform output -raw storage_class_manifest | kubectl apply -f -")
 }

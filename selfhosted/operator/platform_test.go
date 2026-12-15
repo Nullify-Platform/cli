@@ -10,7 +10,7 @@ func TestPlatformPresetsResolveLikeTheChart(t *testing.T) {
 	tests := []struct {
 		platform, ingress, storage, sandbox string
 	}{
-		{platform: "eks", ingress: "alb", storage: "gp2", sandbox: "gvisor"},
+		{platform: "eks", ingress: "alb", storage: "gp3", sandbox: "gvisor"},
 		{platform: "gke", ingress: "gce-internal", storage: "standard-rwo", sandbox: "gvisor"},
 		{platform: "aks", ingress: "nginx-internal", storage: "managed-csi", sandbox: "kata-vm-isolation"},
 		{platform: "oke", ingress: "native-ic-ingress-class", storage: "oci-bv", sandbox: "gvisor"},

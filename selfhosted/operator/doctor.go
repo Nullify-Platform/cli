@@ -545,6 +545,8 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 	if class := values.storageClass(); class != "" {
 		if exists(ctx, k, r, "advanced.storageClassName", "storageclass", class, false) {
 			r.pass("storage class", class+" exists")
+		} else if preset, ok := presetOf(values.Platform); ok && values.Advanced.StorageClassName == "" && preset.storageSetup != "" {
+			r.results[len(r.results)-1].fix = preset.storageSetup
 		}
 		return
 	}

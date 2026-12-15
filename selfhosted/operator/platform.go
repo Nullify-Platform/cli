@@ -24,6 +24,7 @@ type platformPreset struct {
 	identity       bool
 	vmRuntime      bool
 	sandboxSetup   string
+	storageSetup   string
 	recipeRuntimes string
 }
 
@@ -31,10 +32,12 @@ type platformPreset struct {
 // that values init offers them.
 var platformPresets = []platformPreset{
 	{
-		name: "eks", ingressClass: "alb", storageClass: "gp2", sandboxClass: "gvisor", identity: true, vmRuntime: true,
-		internalLB:     awsLoadBalancer("internal"),
-		publicLB:       awsLoadBalancer("internet-facing"),
-		sandboxSetup:   "add the gVisor node group and runtimeclass-gvisor.yaml of the Nullify Terraform module for eks",
+		name: "eks", ingressClass: "alb", storageClass: "gp3", sandboxClass: "gvisor", identity: true, vmRuntime: true,
+		internalLB:   awsLoadBalancer("internal"),
+		publicLB:     awsLoadBalancer("internet-facing"),
+		sandboxSetup: "add the gVisor node group and runtimeclass-gvisor.yaml of the Nullify Terraform module for eks",
+		storageSetup: "EKS makes no gp3 class: apply the one of the Nullify Terraform module for eks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
+			"or set advanced.storageClassName to a class of your cluster",
 		recipeRuntimes: "Kata Containers on a metal node group (enable_kata_metal of the Nullify Terraform module for eks)",
 	},
 	{
