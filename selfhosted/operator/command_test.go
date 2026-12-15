@@ -248,7 +248,7 @@ func TestCommand(t *testing.T) {
 			args:      []string{"status", "--kube-context", "gone"},
 			responses: []response{{match: "helm*list*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: context \"gone\" does not exist"}},
 			wantCalls: []string{"helm --kube-context gone --namespace nullify list --all --filter ^nullify$ --output json"},
-			wantErr:   ErrClusterUnreachable},
+			wantErr:   ErrContextNotFound},
 		{name: "status of an absent release says it is not installed", dir: noCheckout,
 			args:      []string{"status", "--kube-context", "prod"},
 			responses: []response{{match: "helm*list*", out: "[]"}},

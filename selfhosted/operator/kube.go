@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -165,9 +166,16 @@ func (k *kube) releaseInstalled(ctx context.Context) (bool, error) {
 
 // unreachable adds the way out to the error of a call that could not reach
 // the cluster. Other errors pass unchanged.
+// missingContext matches the kubectl and helm error for a context that the
+// kubeconfig does not have.
+var missingContext = regexp.MustCompile(`context "[^"]*" does not exist`)
+
 func unreachable(err error) error {
 	text := err.Error()
-	for _, sign := range []string{"cluster unreachable", "Unable to connect to the server", "context was not found", "context does not exist", "no such host", "i/o timeout"} {
+	if strings.Contains(text, "context was not found") || missingContext.MatchString(text) {
+		return fmt.Errorf("%w (%w)", err, ErrContextNotFound)
+	}
+	for _, sign := range []string{"cluster unreachable", "Unable to connect to the server", "no such host", "i/o timeout", "context deadline exceeded", "Client.Timeout"} {
 		if strings.Contains(text, sign) {
 			return fmt.Errorf("%w (%w)", err, ErrClusterUnreachable)
 		}

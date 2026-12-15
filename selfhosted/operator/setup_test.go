@@ -307,12 +307,12 @@ func TestSetupNeedsConfirmedContext(t *testing.T) {
 
 func TestClusterGuard(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --output jsonpath={.metadata.uid}", out: "uid-of-staging"}})
+	calls := fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --request-timeout 30s --output jsonpath={.metadata.uid}", out: "uid-of-staging"}})
 	_, _, err := runSelfhosted(t, Options{}, "install", "add", "prod", "--kube-context", "prod")
 	require.NoError(t, err)
-	require.Contains(t, loggedCalls(t, calls), "kubectl --context prod get namespace kube-system --output jsonpath={.metadata.uid}")
+	require.Contains(t, loggedCalls(t, calls), "kubectl --context prod get namespace kube-system --request-timeout 30s --output jsonpath={.metadata.uid}")
 
-	fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --output jsonpath={.metadata.uid}", out: "uid-of-another-cluster"}})
+	fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --request-timeout 30s --output jsonpath={.metadata.uid}", out: "uid-of-another-cluster"}})
 	_, _, err = runSelfhosted(t, Options{}, "status")
 	require.ErrorIs(t, err, ErrClusterMismatch)
 }

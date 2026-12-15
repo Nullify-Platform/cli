@@ -86,7 +86,7 @@ func openshiftAPI(ctx context.Context, k *kube) bool {
 
 // clusterID returns the UID of the kube-system namespace.
 func clusterID(ctx context.Context, k *kube) (string, error) {
-	out, err := k.kubectl(ctx, "get", "namespace", "kube-system", "--output", "jsonpath={.metadata.uid}")
+	out, err := k.kubectl(ctx, "get", "namespace", "kube-system", "--request-timeout", "30s", "--output", "jsonpath={.metadata.uid}")
 	if err != nil {
 		return "", fmt.Errorf("read the identity of the cluster of context %s (namespace kube-system): %w", k.context, unreachable(err))
 	}

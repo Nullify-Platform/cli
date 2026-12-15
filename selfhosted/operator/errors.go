@@ -19,6 +19,10 @@ var ErrReleaseExists = errors.New("release is already installed; use nullify sel
 // cluster of the selected context.
 var ErrClusterUnreachable = errors.New("cluster is unreachable: kubectl config get-contexts lists the contexts; pass --kube-context or --kubeconfig, and check the VPN and the credentials")
 
+// ErrContextNotFound is returned when the kubeconfig has no context of the
+// selected name.
+var ErrContextNotFound = errors.New("the kubeconfig has no context of that name: kubectl config get-contexts lists the contexts; pass --kube-context with one of them, or --kubeconfig with the file that has it")
+
 // ErrDowngrade is returned by upgrade when the chart is older than the
 // installed chart.
 var ErrDowngrade = errors.New("chart is older than the installed chart")
