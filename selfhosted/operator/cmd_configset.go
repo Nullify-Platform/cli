@@ -346,6 +346,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return fmt.Errorf("the chart refuses the new values: %w. Nothing changed", err)
 	}
+	if err := refuseChartChange(ctx, k, plan); err != nil {
+		return err
+	}
 	manifest, err := k.helm(ctx, "get", "manifest", k.release)
 	if err != nil {
 		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
@@ -446,6 +449,22 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
+	return nil
+}
+
+// refuseChartChange refuses a configuration change whose chart has another
+// version than the installed release. A new chart runs migrations, and the
+// rollback of a failed configuration change would then run older code on the
+// new schema with no backup.
+func refuseChartChange(ctx context.Context, k *kube, plan *helmPlan) error {
+	installed, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	if planned := plan.Chart.Metadata.Version; planned != installed.Version {
+		return fmt.Errorf("%w: --chart is chart %s, but release %s runs chart %s. A configuration change keeps the chart version. Nothing changed. "+
+			"Change the chart with nullify selfhosted upgrade", ErrInvalidOption, firstNonEmpty(planned, "unknown"), k.release, installed.Version)
+	}
 	return nil
 }
 

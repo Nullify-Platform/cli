@@ -23,6 +23,7 @@
 - `nullify selfhosted restore --from` refuses the backup of another release, as `--secrets-only` and `rollback` do. Before, it loaded that release's data and key Secrets into the selected release.
 - `nullify selfhosted uninstall --purge --delete-namespace` names the release namespace in the preview and the confirmation, and refuses to delete it while it holds another Helm release or a Pod that is not of the release. `--delete-namespace` without `--purge` is refused; before, it was ignored.
 - `nullify selfhosted upgrade --apply --no-backup --no-maintenance` to another chart version needs `--confirm-release` (or the typed release name), as `--no-backup` alone does. Before, `--yes` was enough to run migrations with no backup.
+- `nullify selfhosted config set --chart` refuses a chart of another version than the installed release. A configuration change rolls back on failure, which is safe only when no migration ran.
 - Compatibility checks reject body fields in closed empty object schemas, use the same executable across phases when its path contains symlinks, and support a relative temporary directory.
 
 ### Added
