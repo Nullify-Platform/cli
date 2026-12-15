@@ -17,11 +17,11 @@ import (
 var profileAnswers = map[string]answers{
 	"minimal": {
 		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
-		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
+		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
 	},
 	"production": {
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
-		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.example",
+		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example",
 		postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
 	},
 	"gitlab": {
@@ -31,7 +31,7 @@ var profileAnswers = map[string]answers{
 	},
 	"airgapped": {
 		platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "airgapped", domain: "nullify.acme.internal", tlsMode: "upstream", identityMode: "oidc", oidcIssuer: "https://sso.acme.internal",
-		scm: "github-enterprise", scmCIDRs: "10.20.0.20/32", githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.internal",
+		scm: "github-enterprise", scmCIDRs: "10.20.0.20/32", githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.internal",
 		postgresHost: "db.acme.internal", postgresCAFile: "/etc/acme/db-ca.pem", storeProvider: "s3Compatible", storeEndpoint: "https://ceph.acme.internal",
 		bucketPrefix: "acme", aiBaseURL: "https://llm.acme.internal/v1", aiModelSpec: "sonnet-5.5:3:15", modelStandard: "sonnet-5.5",
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", vulndbBundleVersion: "2026-11-30", temporalAddress: "temporal-frontend.temporal.svc:7233",
@@ -561,7 +561,7 @@ func TestObjectStoreCIDRs(t *testing.T) {
 		flags := []string{"selfhosted", "config", "init", "--values-output", output,
 			"--platform", a.platform, "--sandbox-dns-ip", a.sandboxDNSIP, "--profile", a.profile, "--domain", a.domain, "--tls-mode", a.tlsMode,
 			"--identity-mode", a.identityMode, "--oidc-issuer", a.oidcIssuer, "--scm", a.scm, "--scm-cidrs", a.scmCIDRs, "--github-base-url", a.githubBaseURL, "--github-app-id", a.githubAppID,
-			"--github-client-id", a.githubClientID, "--github-owner-id", a.githubOwnerID, "--admin-email", a.adminEmail, "--postgres-host", a.postgresHost,
+			"--github-client-id", a.githubClientID, "--github-owner-id", a.githubOwnerID, "--github-installation-id", a.githubInstallationID, "--admin-email", a.adminEmail, "--postgres-host", a.postgresHost,
 			"--postgres-ca-file", a.postgresCAFile, "--object-store-provider", a.storeProvider, "--object-store-endpoint", a.storeEndpoint,
 			"--bucket-prefix", a.bucketPrefix, "--ai-base-url", a.aiBaseURL, "--ai-model", a.aiModelSpec, "--model-standard", a.modelStandard,
 			"--kube-api-cidrs", a.kubeAPICIDRs, "--vulndb-bundle-version", a.vulndbBundleVersion, "--temporal-address", a.temporalAddress}

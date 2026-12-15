@@ -338,7 +338,8 @@ func (a *answers) questions() []question {
 			question{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id"},
 			question{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
 			question{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
-			question{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (empty until the App is installed)", optional: true},
+			question{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (install the App on the organization first; the id ends its settings URL, .../settings/installations/<id>)",
+				usage: "GitHub App installation id: install the App on the organization first; the id ends the URL of its settings page (.../settings/installations/<id>). The release does not start without it"},
 		)
 		if a.scm == scmGitHubEnterprise {
 			qs = append(qs,
