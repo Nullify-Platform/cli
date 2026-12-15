@@ -1,0 +1,79 @@
+package release
+
+import (
+	"strings"
+)
+
+// ImageKind says what an ImageRef is.
+type ImageKind string
+
+// Kinds of release artifacts in the registry.
+const (
+	KindFirstParty ImageKind = "first-party"
+	KindThirdParty ImageKind = "third-party"
+	KindChart      ImageKind = "chart"
+)
+
+// ImageRef is one OCI artifact of a release, by its path in the release registry.
+type ImageRef struct {
+	Kind ImageKind
+	// Name is the image name, or the upstream reference of a third-party image.
+	Name string
+	// Path is the repository path without the registry host, for example nullify/api. A mirror keeps it under
+	// its prefix.
+	Path   string
+	Digest string
+	// Tag is the tag that the release registry gives the artifact.
+	Tag string
+}
+
+// ImageList returns every image and the chart of the release, by their paths in the release registry.
+func (m *Manifest) ImageList() []ImageRef {
+	refs := make([]ImageRef, 0, len(m.Images)+len(m.ThirdParty)+1)
+	for _, image := range m.Images {
+		refs = append(refs, ImageRef{Kind: KindFirstParty, Name: image.Name, Path: "nullify/" + image.Name, Digest: image.Digest, Tag: m.Version})
+	}
+	for _, image := range m.ThirdParty {
+		path, tag := m.thirdPartyTarget(image)
+		_, digest, _ := strings.Cut(image.Source, "@")
+		refs = append(refs, ImageRef{Kind: KindThirdParty, Name: image.Source, Path: path, Digest: digest, Tag: tag})
+	}
+	refs = append(refs, ImageRef{Kind: KindChart, Name: "nullify", Path: m.chartPath(), Digest: m.Chart.Digest, Tag: m.Version})
+	return refs
+}
+
+// thirdPartyTarget returns the repository path and tag of the copy of a third-party image, as the release
+// pipeline names them: the upstream tag when the source has one, otherwise pinned-<digest hex>.
+func (m *Manifest) thirdPartyTarget(image ThirdParty) (string, string) {
+	source, digest, _ := strings.Cut(image.Source, "@")
+	repository := image.Mirror
+	tag := "pinned-" + strings.TrimPrefix(digest, "sha256:")
+
+	lastSlash := strings.LastIndex(source, "/")
+	if i := strings.LastIndex(source, ":"); i > lastSlash {
+		tag = source[i+1:]
+		repository = strings.TrimSuffix(repository, ":"+tag)
+	}
+	if len(tag) > 128 {
+		tag = tag[:128]
+	}
+	return m.stripRegistry(repository), tag
+}
+
+func (m *Manifest) chartPath() string {
+	return m.stripRegistry(strings.TrimPrefix(m.Chart.Reference, "oci://"))
+}
+
+// stripRegistry removes the registry host from a repository.
+func (m *Manifest) stripRegistry(repository string) string {
+	if m.Registries.Distribution != "" {
+		if rest, ok := strings.CutPrefix(repository, m.Registries.Distribution+"/"); ok {
+			return rest
+		}
+	}
+	first, rest, ok := strings.Cut(repository, "/")
+	if ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
+		return rest
+	}
+	return repository
+}

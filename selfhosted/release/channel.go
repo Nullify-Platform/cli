@@ -1,0 +1,281 @@
+package release
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Channel finds, downloads and verifies releases through the distribution service and caches them.
+type Channel struct {
+	Client *Client
+	Cache  *Cache
+	Keys   KeySet
+	// Now returns the time to check key validity. Nil means time.Now.
+	Now func() time.Time
+	// Registry turns a registry token into a registry. Nil means RegistryFromToken.
+	Registry func(RegistryToken) Registry
+}
+
+// Releases is the result of an update check.
+type Releases struct {
+	// Index holds only the releases that the licence may use.
+	Index *Index
+	// Registry is the registry host that serves them.
+	Registry string
+}
+
+// Downloaded is a release that is verified and cached.
+type Downloaded struct {
+	Manifest *Manifest
+	// Dir is the cache directory of the release.
+	Dir string
+}
+
+// Check gets the signed release index, refuses one older than the cached index, caches it and returns the
+// releases that the licence may use.
+func (c *Channel) Check(ctx context.Context) (Releases, error) {
+	signed, err := c.Client.Releases(ctx)
+	if err != nil {
+		return Releases{}, err
+	}
+	index, err := c.Cache.StoreIndex(c.Keys, c.now(), signed.Index, signed.Signature)
+	if err != nil {
+		return Releases{}, err
+	}
+	return Releases{Index: index.Filter(signed.Entitled), Registry: signed.Registry}, nil
+}
+
+// CheckOffline returns the cached release index without a network call.
+func (c *Channel) CheckOffline() (*Index, error) {
+	return c.Cache.Index(c.Keys, c.now())
+}
+
+// Download gets release.json of version and, for schema 3, its release notes, catalog and migrations bundle.
+// It checks release.json against the signed index and its own signature and every file against
+// release.json, then caches them.
+func (c *Channel) Download(ctx context.Context, version string) (*Downloaded, error) {
+	releases, err := c.Check(ctx)
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := releases.Index.Entry(version)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrNotEntitled, version)
+	}
+
+	files, err := c.fetch(ctx, version, []Artifact{ArtifactRelease}, ManifestFile, ManifestSignatureFile)
+	if err != nil {
+		return nil, err
+	}
+	raw, sig := files[ManifestFile], files[ManifestSignatureFile]
+	if got := sha256Hex(raw); got != entry.ReleaseJSONSHA256 {
+		return nil, fmt.Errorf("%w: release.json sha256 %s, the index pins %s", ErrDigestMismatch, got, entry.ReleaseJSONSHA256)
+	}
+	m, err := VerifyManifest(c.Keys, c.now(), raw, sig)
+	if err != nil {
+		return nil, err
+	}
+	if m.Version != version {
+		return nil, fmt.Errorf("%w: release.json of %s names version %s", ErrInvalidManifest, version, m.Version)
+	}
+
+	extra, err := c.fetchPinned(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	for name, data := range extra {
+		if _, err := c.Cache.WriteFile(version, name, data); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := c.Cache.WriteFile(version, ManifestSignatureFile, sig); err != nil {
+		return nil, err
+	}
+	if _, err := c.Cache.WriteFile(version, ManifestFile, raw); err != nil {
+		return nil, err
+	}
+
+	dir, err := c.Cache.Dir(version)
+	if err != nil {
+		return nil, err
+	}
+	return &Downloaded{Manifest: m, Dir: dir}, nil
+}
+
+// FetchChart pulls the chart of m by digest with a fresh registry token, checks it and caches it. It returns
+// the path of the chart archive.
+func (c *Channel) FetchChart(ctx context.Context, m *Manifest) (string, error) {
+	token, err := c.Client.RegistryToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	toRegistry := c.Registry
+	if toRegistry == nil {
+		toRegistry = RegistryFromToken
+	}
+
+	archive, err := PullChart(ctx, m, toRegistry(token))
+	if err != nil {
+		return "", err
+	}
+	return c.Cache.WriteFile(m.Version, ChartArchiveName(m.Version), archive)
+}
+
+// DownloadBundle streams the offline bundle of version, its SHA-256 file and its signature into dir. It
+// checks the SHA-256 and the signature before it returns the bundle path. Use the bundle package to import it.
+func (c *Channel) DownloadBundle(ctx context.Context, version, dir string) (string, error) {
+	if !ValidVersion(version) {
+		return "", fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, version)
+	}
+	name := "nullify-" + version + "-offline.tar"
+	downloads, err := c.Client.Downloads(ctx, version, ArtifactBundle)
+	if err != nil {
+		return "", err
+	}
+	links := byName(downloads)
+	for _, want := range []string{name, name + ".sha256", name + ".sig"} {
+		if _, ok := links[want]; !ok {
+			return "", fmt.Errorf("%w: %s", ErrNotPublished, want)
+		}
+	}
+
+	sumFile, err := c.Client.Fetch(ctx, links[name+".sha256"])
+	if err != nil {
+		return "", err
+	}
+	sig, err := c.Client.Fetch(ctx, links[name+".sig"])
+	if err != nil {
+		return "", err
+	}
+	want, err := ParseSHA256File(sumFile)
+	if err != nil {
+		return "", err
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create %s: %w", dir, err)
+	}
+	path := filepath.Join(dir, name)
+	part, err := os.CreateTemp(dir, "."+name+".*")
+	if err != nil {
+		return "", fmt.Errorf("create %s: %w", path, err)
+	}
+	defer os.Remove(part.Name())
+	sum, err := c.Client.FetchTo(ctx, links[name], part)
+	if closeErr := part.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", err
+	}
+
+	if sum != want {
+		return "", fmt.Errorf("%w: %s sha256 %x, the .sha256 file says %x", ErrDigestMismatch, name, sum, want)
+	}
+	if _, err := VerifyDigest(c.Keys, c.now(), sum, sig); err != nil {
+		return "", fmt.Errorf("verify %s: %w", name, err)
+	}
+	if err := os.Rename(part.Name(), path); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.WriteFile(path+".sha256", sumFile, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path+".sig", sig, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// fetchPinned downloads the schema 3 files that m pins and checks each against its SHA-256.
+func (c *Channel) fetchPinned(ctx context.Context, m *Manifest) (map[string][]byte, error) {
+	pinned := map[Artifact]*File{ArtifactNotes: m.Notes, ArtifactCatalog: m.Catalog, ArtifactMigrations: m.Migrations}
+	var artifacts []Artifact
+	var names []string
+	for _, artifact := range []Artifact{ArtifactNotes, ArtifactCatalog, ArtifactMigrations} {
+		if file := pinned[artifact]; file != nil {
+			artifacts = append(artifacts, artifact)
+			names = append(names, file.File)
+		}
+	}
+	if len(artifacts) == 0 {
+		return nil, nil
+	}
+
+	files, err := c.fetch(ctx, m.Version, artifacts, names...)
+	if err != nil {
+		return nil, err
+	}
+	for _, artifact := range artifacts {
+		file := pinned[artifact]
+		if got := sha256Hex(files[file.File]); got != file.SHA256 {
+			return nil, fmt.Errorf("%w: %s sha256 %s, release.json pins %s", ErrDigestMismatch, file.File, got, file.SHA256)
+		}
+	}
+	return files, nil
+}
+
+// fetch downloads the files names of artifacts of version into memory.
+func (c *Channel) fetch(ctx context.Context, version string, artifacts []Artifact, names ...string) (map[string][]byte, error) {
+	downloads, err := c.Client.Downloads(ctx, version, artifacts...)
+	if err != nil {
+		return nil, err
+	}
+	links := byName(downloads)
+
+	files := make(map[string][]byte, len(names))
+	for _, name := range names {
+		link, ok := links[name]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s of %s", ErrNotPublished, name, version)
+		}
+		data, err := c.Client.Fetch(ctx, link)
+		if err != nil {
+			return nil, err
+		}
+		files[name] = data
+	}
+	return files, nil
+}
+
+func (c *Channel) now() time.Time {
+	if c.Now == nil {
+		return time.Now()
+	}
+	return c.Now()
+}
+
+// ParseSHA256File reads the first digest of a sha256sum file.
+func ParseSHA256File(raw []byte) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 {
+		return sum, errors.New("the sha256 file is empty")
+	}
+	decoded, err := hex.DecodeString(fields[0])
+	if err != nil || len(decoded) != sha256.Size {
+		return sum, fmt.Errorf("the sha256 file does not start with a SHA-256: %q", fields[0])
+	}
+	copy(sum[:], decoded)
+	return sum, nil
+}
+
+func byName(downloads []Download) map[string]Download {
+	links := make(map[string]Download, len(downloads))
+	for _, d := range downloads {
+		links[d.Name] = d
+	}
+	return links
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

@@ -1,0 +1,273 @@
+package bundle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// Annotations that `cosign save` writes on the entries of its OCI layout.
+const (
+	cosignKindAnnotation = "kind"
+	cosignImage          = "dev.cosignproject.cosign/image"
+	cosignImageIndex     = "dev.cosignproject.cosign/imageIndex"
+	cosignSignatures     = "dev.cosignproject.cosign/sigs"
+	cosignAttestations   = "dev.cosignproject.cosign/atts"
+)
+
+// signatureSuffixes are the cosign tag suffixes of signatures and attestations.
+var signatureSuffixes = []string{".sig", ".att"}
+
+// Target is the private registry and the path prefix that receive a mirror.
+type Target struct {
+	Registry release.Registry
+	// Prefix is the repository path under which the release paths go, for example mirror/nullify-release.
+	// Empty puts them at the registry root.
+	Prefix string
+}
+
+// Mirrored is one artifact that a mirror copied.
+type Mirrored struct {
+	Path   string
+	Digest string
+	Tag    string
+	// Signatures counts the signature and attestation manifests copied with it.
+	Signatures int
+}
+
+// MirrorRelease copies every image and the chart of m, with their cosign signatures and attestations, from
+// the release registry to the target. Each copy keeps its digest.
+func MirrorRelease(ctx context.Context, m *release.Manifest, from release.Registry, to Target) ([]Mirrored, error) {
+	var out []Mirrored
+	for _, ref := range m.ImageList() {
+		mirrored, err := mirrorRemote(ctx, ref, from, to)
+		if err != nil {
+			return out, fmt.Errorf("mirror %s: %w", ref.Path, err)
+		}
+		out = append(out, mirrored)
+	}
+	return out, nil
+}
+
+// MirrorBundle copies every OCI layout under images/ of an imported bundle, with its signatures and
+// attestations, to the target. It checks each image against the digest that m pins for its path.
+func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Target) ([]Mirrored, error) {
+	pins := map[string]release.ImageRef{}
+	for _, ref := range m.ImageList() {
+		pins[ref.Path] = ref
+	}
+
+	images := filepath.Join(dir, "images")
+	var out []Mirrored
+	err := filepath.WalkDir(images, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		if _, err := os.Stat(filepath.Join(p, "oci-layout")); err != nil {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(images, p)
+		if err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("%w: image directory %s", ErrUnsafeEntry, p)
+		}
+		repoPath := filepath.ToSlash(rel)
+		mirrored, err := mirrorLayout(ctx, p, repoPath, pins[repoPath], m.Version, to)
+		if err != nil {
+			return fmt.Errorf("mirror %s: %w", repoPath, err)
+		}
+		out = append(out, mirrored)
+		return filepath.SkipDir
+	})
+	if err != nil {
+		return out, err
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: no OCI layout under %s", ErrBadBundle, images)
+	}
+	return out, nil
+}
+
+// mirrorRemote copies one artifact by digest from the release registry and then its signatures.
+func mirrorRemote(ctx context.Context, ref release.ImageRef, from release.Registry, to Target) (Mirrored, error) {
+	source, err := from.Repository(ref.Path)
+	if err != nil {
+		return Mirrored{}, err
+	}
+	target, err := to.repository(ref.Path)
+	if err != nil {
+		return Mirrored{}, err
+	}
+
+	desc, err := remote.Get(source.Digest(ref.Digest), from.RemoteOptions(ctx)...)
+	if err != nil {
+		return Mirrored{}, err
+	}
+	children, err := writeDescriptor(ctx, desc, target, ref.Tag, to.Registry)
+	if err != nil {
+		return Mirrored{}, err
+	}
+
+	copied := 0
+	for _, digest := range append([]v1.Hash{desc.Digest}, children...) {
+		for _, suffix := range signatureSuffixes {
+			tag := signatureTag(digest, suffix)
+			signature, err := remote.Image(source.Tag(tag), from.RemoteOptions(ctx)...)
+			if isNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return Mirrored{}, fmt.Errorf("read %s: %w", tag, err)
+			}
+			if err := remote.Write(target.Tag(tag), signature, to.Registry.RemoteOptions(ctx)...); err != nil {
+				return Mirrored{}, fmt.Errorf("write %s: %w", tag, err)
+			}
+			copied++
+		}
+	}
+	return Mirrored{Path: ref.Path, Digest: desc.Digest.String(), Tag: ref.Tag, Signatures: copied}, nil
+}
+
+// writeDescriptor writes an image or an image index to target under tag and returns the digests of the
+// manifests of an index.
+func writeDescriptor(ctx context.Context, desc *remote.Descriptor, target name.Repository, tag string, registry release.Registry) ([]v1.Hash, error) {
+	if desc.MediaType.IsIndex() {
+		index, err := desc.ImageIndex()
+		if err != nil {
+			return nil, err
+		}
+		return writeIndex(ctx, index, target, tag, registry)
+	}
+	image, err := desc.Image()
+	if err != nil {
+		return nil, err
+	}
+	return nil, remote.Write(target.Tag(tag), image, registry.RemoteOptions(ctx)...)
+}
+
+func writeIndex(ctx context.Context, index v1.ImageIndex, target name.Repository, tag string, registry release.Registry) ([]v1.Hash, error) {
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return nil, err
+	}
+	if err := remote.WriteIndex(target.Tag(tag), index, registry.RemoteOptions(ctx)...); err != nil {
+		return nil, err
+	}
+	children := make([]v1.Hash, 0, len(manifest.Manifests))
+	for _, child := range manifest.Manifests {
+		children = append(children, child.Digest)
+	}
+	return children, nil
+}
+
+// mirrorLayout copies one `cosign save` OCI layout: the image or image index, then its signatures and
+// attestations under the cosign tags of its digest.
+func mirrorLayout(ctx context.Context, dir, repoPath string, pin release.ImageRef, version string, to Target) (Mirrored, error) {
+	layoutPath, err := layout.FromPath(dir)
+	if err != nil {
+		return Mirrored{}, err
+	}
+	index, err := layoutPath.ImageIndex()
+	if err != nil {
+		return Mirrored{}, err
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return Mirrored{}, err
+	}
+	target, err := to.repository(repoPath)
+	if err != nil {
+		return Mirrored{}, err
+	}
+
+	var main *v1.Descriptor
+	var signatures []v1.Descriptor
+	for i, desc := range manifest.Manifests {
+		switch desc.Annotations[cosignKindAnnotation] {
+		case cosignImage, cosignImageIndex:
+			if main != nil {
+				return Mirrored{}, fmt.Errorf("%w: %s has more than one image", ErrBadBundle, repoPath)
+			}
+			main = &manifest.Manifests[i]
+		case cosignSignatures, cosignAttestations:
+			signatures = append(signatures, desc)
+		}
+	}
+	if main == nil {
+		return Mirrored{}, fmt.Errorf("%w: %s has no image", ErrBadBundle, repoPath)
+	}
+	if pin.Digest != "" && main.Digest.String() != pin.Digest {
+		return Mirrored{}, fmt.Errorf("%w: %s is %s in the bundle, release.json pins %s", release.ErrDigestMismatch, repoPath, main.Digest, pin.Digest)
+	}
+
+	tag := pin.Tag
+	if tag == "" {
+		tag = version
+	}
+	if main.Annotations[cosignKindAnnotation] == cosignImageIndex {
+		child, err := index.ImageIndex(main.Digest)
+		if err != nil {
+			return Mirrored{}, err
+		}
+		if _, err := writeIndex(ctx, child, target, tag, to.Registry); err != nil {
+			return Mirrored{}, err
+		}
+	} else {
+		image, err := index.Image(main.Digest)
+		if err != nil {
+			return Mirrored{}, err
+		}
+		if err := remote.Write(target.Tag(tag), image, to.Registry.RemoteOptions(ctx)...); err != nil {
+			return Mirrored{}, err
+		}
+	}
+
+	for _, desc := range signatures {
+		suffix := ".sig"
+		if desc.Annotations[cosignKindAnnotation] == cosignAttestations {
+			suffix = ".att"
+		}
+		image, err := index.Image(desc.Digest)
+		if err != nil {
+			return Mirrored{}, err
+		}
+		if err := remote.Write(target.Tag(signatureTag(main.Digest, suffix)), image, to.Registry.RemoteOptions(ctx)...); err != nil {
+			return Mirrored{}, err
+		}
+	}
+	return Mirrored{Path: repoPath, Digest: main.Digest.String(), Tag: tag, Signatures: len(signatures)}, nil
+}
+
+func (t Target) repository(repoPath string) (name.Repository, error) {
+	return t.Registry.Repository(path.Join(strings.Trim(t.Prefix, "/"), repoPath))
+}
+
+// signatureTag is the cosign tag of the signature or attestation of digest: sha256-<hex><suffix>.
+func signatureTag(digest v1.Hash, suffix string) string {
+	return digest.Algorithm + "-" + digest.Hex + suffix
+}
+
+func isNotFound(err error) bool {
+	var terr *transport.Error
+	return errors.As(err, &terr) && terr.StatusCode == http.StatusNotFound
+}
