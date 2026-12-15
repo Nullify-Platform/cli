@@ -55,6 +55,13 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "eu", "url": ""}}}},
 		{name: "licence v4 profile", claims: LicenseClaims{Region: "us", Deployment: &LicenseDeployment{Connectivity: "airgapped"}},
 			want: map[string]any{"billing": map[string]any{"mode": "offline", "cloud": map[string]any{"region": "us", "url": ""}}}},
+		{name: "a test stack URL clears the region", claims: LicenseClaims{Region: "au", Deployment: &LicenseDeployment{Connectivity: "connected", Region: "au",
+			ServiceURLs: &struct {
+				Billing      string `json:"billing,omitempty"`
+				Distribution string `json:"distribution,omitempty"`
+				AIGateway    string `json:"ai_gateway,omitempty"`
+			}{Billing: "https://billing.test.example"}, StaffTestStack: true}},
+			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "", "url": "https://billing.test.example"}}}},
 		{name: "legacy cloud URL is the AU region", claims: LicenseClaims{CloudURL: "https://billing.nullify.ai"},
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "au", "url": ""}}}},
 		{name: "own keys leave the AI mode to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},

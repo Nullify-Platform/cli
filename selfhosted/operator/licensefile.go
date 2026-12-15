@@ -244,7 +244,10 @@ const (
 )
 
 // licenseSettings returns the chart values that the claims decide: the
-// billing mode, the billing region and origin, and the AI mode.
+// billing mode, the billing region and origin, and the AI mode. The chart
+// accepts billing.cloud.region or billing.cloud.url, not both: a licence
+// whose billing URL is not the origin of its region (a Nullify test stack)
+// sets the URL and clears the region.
 func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 	var settings []licenseSetting
 	switch {
@@ -260,15 +263,17 @@ func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
 	default:
-		if endpoints.Region != "" {
-			settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "region"}, value: string(endpoints.Region)})
-		}
 		regional, isRegional := region.Lookup(endpoints.Region)
 		if isRegional && region.SameOrigin(endpoints.BillingURL, regional.BillingURL) {
-			settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "url"}, value: "",
-				same: func(v string) bool { return region.SameOrigin(v, regional.BillingURL) }})
+			settings = append(settings,
+				licenseSetting{path: []string{"billing", "cloud", "region"}, value: string(endpoints.Region)},
+				licenseSetting{path: []string{"billing", "cloud", "url"}, value: "",
+					same: func(v string) bool { return region.SameOrigin(v, regional.BillingURL) }})
 		} else {
 			url := endpoints.BillingURL
+			if endpoints.Region != "" {
+				settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "region"}, value: ""})
+			}
 			settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "url"}, value: url,
 				same: func(v string) bool { return region.SameOrigin(v, url) }})
 		}
