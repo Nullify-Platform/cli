@@ -29,13 +29,24 @@ func (s *settings) releaseKeys() (release.KeySet, error) {
 	}
 	set, err := trust.ReleaseKeys()
 	if err != nil {
-		return nil, fmt.Errorf("%w; until the CLI embeds the release key, pass --chart with a chart you checked", err)
+		return nil, noReleaseKeyError(err, s.chart)
 	}
 	keys := make(release.Keys, 0, len(set))
 	for _, key := range set {
 		keys = append(keys, release.Key{PublicKey: key.PublicKey, Fingerprint: key.Fingerprint, NotBefore: key.NotBefore, NotAfter: key.NotAfter})
 	}
 	return keys, nil
+}
+
+// noReleaseKeyError adds to err what the operator can do without a release
+// signing key. --chart replaces the signed release for the commands that
+// install a chart. It does not replace the signed release index, so when the
+// command already has --chart, the hint does not ask for it again.
+func noReleaseKeyError(err error, chart string) error {
+	if chart != "" {
+		return fmt.Errorf("%w; this command reads the signed release index, and --chart does not replace it", err)
+	}
+	return fmt.Errorf("%w; until the CLI embeds the release key, pass --chart with a chart you checked", err)
 }
 
 // releaseCache returns the release cache.
