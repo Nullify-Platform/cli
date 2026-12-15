@@ -54,12 +54,34 @@ func ParseIndex(raw []byte) (*Index, error) {
 	return &index, nil
 }
 
-// VerifyIndex checks the signature of index.json with set at the time at and decodes it.
-func VerifyIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, error) {
-	if _, err := VerifyBlob(set, at, raw, sig); err != nil {
+// MaxClockSkew is how far after the current time a signed index may be generated. A later index is refused,
+// because the cache would then refuse every index until that time.
+const MaxClockSkew = 7 * 24 * time.Hour
+
+// VerifyIndex decodes index.json and checks its signature with the keys of set that were valid at its signed
+// generatedAt, so a key that retires later keeps the indexes it signed. now is the current time: an index
+// generated more than MaxClockSkew after now is refused.
+func VerifyIndex(set KeySet, now time.Time, raw, sig []byte) (*Index, error) {
+	index, err := ParseIndex(raw)
+	if err != nil {
+		return nil, err
+	}
+	if index.GeneratedAt.After(now.Add(MaxClockSkew)) {
+		return nil, fmt.Errorf("%w: index.json is generated at %s, after the current time %s; check the clock",
+			ErrInvalidManifest, index.GeneratedAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	}
+	if _, err := VerifyBlob(set, index.GeneratedAt, raw, sig); err != nil {
 		return nil, fmt.Errorf("verify index.json: %w", err)
 	}
-	return ParseIndex(raw)
+	return index, nil
+}
+
+// publishedAt returns the signed publication time of the entry, or fallback when the index gives none.
+func (e IndexEntry) publishedAt(fallback time.Time) time.Time {
+	if e.PublishedAt.IsZero() {
+		return fallback
+	}
+	return e.PublishedAt
 }
 
 // Latest returns the newest release of the index.

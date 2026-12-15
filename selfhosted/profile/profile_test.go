@@ -67,20 +67,73 @@ func TestLoadRefusesInvalidProfiles(t *testing.T) {
 }
 
 func TestSelectedAirgapped(t *testing.T) {
+	tests := []struct {
+		name    string
+		store   string // installs.yaml; empty: no file
+		env     string
+		install string
+		want    bool
+	}{
+		{name: "no store", want: false},
+		{name: "current profile online", store: "current: online\ninstalls:\n- name: online\n- name: offline\n  connectivity: airgapped\n", want: false},
+		{name: "environment selects offline", store: "current: online\ninstalls:\n- name: online\n- name: offline\n  connectivity: airgapped\n", env: "offline", want: true},
+		{name: "flag wins over the environment", store: "current: online\ninstalls:\n- name: online\n- name: offline\n  connectivity: airgapped\n", env: "online", install: "offline", want: true},
+		{name: "flag selects online", store: "current: offline\ninstalls:\n- name: online\n- name: offline\n  connectivity: airgapped\n", install: "online", want: false},
+		{name: "unknown profile fails closed", store: "installs:\n- name: online\n", install: "missing", want: true},
+		{name: "unreadable store fails closed", store: "installs: [", want: true},
+		{name: "invalid profile fails closed", store: "installs:\n- name: x\n  region: mars\n", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useStore(t, tt.store, tt.env)
+
+			require.Equal(t, tt.want, profile.SelectedAirgapped(tt.install))
+		})
+	}
+}
+
+// useStore points the default store at a new home with installs.yaml store,
+// or with no file when store is empty, and sets $NULLIFY_SELFHOSTED_INSTALL
+// to env.
+func useStore(t *testing.T, store, env string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv(profile.EnvInstall, "")
-	require.False(t, profile.SelectedAirgapped())
-
-	store, err := profile.Default()
+	t.Setenv(profile.EnvInstall, env)
+	path, err := profile.DefaultPath()
 	require.NoError(t, err)
-	f := &profile.File{}
-	require.NoError(t, f.Put(profile.Install{Name: "online"}, false))
-	require.NoError(t, f.Put(profile.Install{Name: "offline", Connectivity: profile.Airgapped}, false))
-	require.NoError(t, store.Save(f))
-	require.False(t, profile.SelectedAirgapped())
+	if store == "" {
+		return
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(store), 0o600))
+}
 
-	t.Setenv(profile.EnvInstall, "offline")
-	require.True(t, profile.SelectedAirgapped())
+func TestSelectedKubeContext(t *testing.T) {
+	store := "current: a\ninstalls:\n- name: a\n  kubeContext: ctx-a\n- name: b\n  kubeContext: ctx-b\n- name: c\n"
+	tests := []struct {
+		name    string
+		store   string
+		env     string
+		install string
+		want    string
+		wantErr error
+	}{
+		{name: "no store"},
+		{name: "current profile", store: store, want: "ctx-a"},
+		{name: "environment", store: store, env: "b", want: "ctx-b"},
+		{name: "flag wins over the environment", store: store, env: "b", install: "a", want: "ctx-a"},
+		{name: "profile without a context", store: store, install: "c"},
+		{name: "unknown profile", store: store, install: "missing", wantErr: profile.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useStore(t, tt.store, tt.env)
+
+			got, err := profile.SelectedKubeContext(tt.install)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

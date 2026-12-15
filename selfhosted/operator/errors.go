@@ -111,3 +111,8 @@ var ErrUnverifiedChart = errors.New("the chart of the journal is not verified")
 // ErrNoKubeContext is returned when a command that changes the cluster runs
 // without an explicit kubeconfig context.
 var ErrNoKubeContext = errors.New("a command that changes the cluster needs an explicit kubeconfig context")
+
+// ErrVulnDataUnconfirmed is returned when the import request Job does not
+// confirm that the object store holds the content of the verified
+// vulnerability data bundle.
+var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content of the vulnerability data bundle")

@@ -63,13 +63,16 @@ func MirrorRelease(ctx context.Context, m *release.Manifest, from release.Regist
 	return out, nil
 }
 
-// MirrorBundle copies every OCI layout under images/ of an imported bundle, with its signatures and
-// attestations, to the target. It checks each image against the digest that m pins for its path.
+// MirrorBundle copies the OCI layouts under images/ of an imported bundle, with their signatures and
+// attestations, to the target. It copies exactly the images that m pins: it refuses a layout that m does not
+// pin or whose digest differs, and fails when a first-party or third-party image of m has no layout. The
+// chart layout is optional, because the bundle also carries the chart archive.
 func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Target) ([]Mirrored, error) {
 	pins := map[string]release.ImageRef{}
 	for _, ref := range m.ImageList() {
 		pins[ref.Path] = ref
 	}
+	mirroredPaths := map[string]bool{}
 
 	images := filepath.Join(dir, "images")
 	var out []Mirrored
@@ -92,11 +95,16 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Targe
 			return fmt.Errorf("%w: image directory %s", ErrUnsafeEntry, p)
 		}
 		repoPath := filepath.ToSlash(rel)
-		mirrored, err := mirrorLayout(ctx, p, repoPath, pins[repoPath], m.Version, to)
+		pin, ok := pins[repoPath]
+		if !ok {
+			return fmt.Errorf("%w: the image layout %s is not in release.json", ErrBadBundle, repoPath)
+		}
+		mirrored, err := mirrorLayout(ctx, p, repoPath, pin, m.Version, to)
 		if err != nil {
 			return fmt.Errorf("mirror %s: %w", repoPath, err)
 		}
 		out = append(out, mirrored)
+		mirroredPaths[repoPath] = true
 		return filepath.SkipDir
 	})
 	if err != nil {
@@ -104,6 +112,16 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Targe
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w: no OCI layout under %s", ErrBadBundle, images)
+	}
+
+	var missing []string
+	for _, ref := range m.ImageList() {
+		if ref.Kind != release.KindChart && !mirroredPaths[ref.Path] {
+			missing = append(missing, ref.Path)
+		}
+	}
+	if len(missing) > 0 {
+		return out, fmt.Errorf("%w: the bundle has no image layout for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
 	}
 	return out, nil
 }
@@ -216,7 +234,7 @@ func mirrorLayout(ctx context.Context, dir, repoPath string, pin release.ImageRe
 	if main == nil {
 		return Mirrored{}, fmt.Errorf("%w: %s has no image", ErrBadBundle, repoPath)
 	}
-	if pin.Digest != "" && main.Digest.String() != pin.Digest {
+	if main.Digest.String() != pin.Digest {
 		return Mirrored{}, fmt.Errorf("%w: %s is %s in the bundle, release.json pins %s", release.ErrDigestMismatch, repoPath, main.Digest, pin.Digest)
 	}
 

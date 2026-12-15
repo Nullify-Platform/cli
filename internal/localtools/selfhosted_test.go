@@ -28,13 +28,14 @@ func (f *fakeSelfhosted) Plan(_ context.Context, name string, args selfhostedtoo
 	if f.planErr != nil {
 		return selfhostedtools.Plan{}, f.planErr
 	}
-	return selfhostedtools.Plan{ID: "p1", Action: name, Apply: "nullify selfhosted upgrade --to=1.42.0 --apply --yes",
+	return selfhostedtools.Plan{ID: "p1", Action: name, Args: args, Apply: "nullify selfhosted upgrade --to=1.42.0 --apply --yes",
+		Summary: "Runs nullify selfhosted upgrade --to=1.42.0 --apply --yes on the installation with revision 7.",
 		Preview: selfhostedtools.Output{Result: json.RawMessage(`{"dryRun":true,"to":"1.42.0"}`)}}, nil
 }
 
-func (f *fakeSelfhosted) Apply(_ context.Context, id string, confirm bool) (selfhostedtools.Output, error) {
-	f.calls = append(f.calls, "apply "+id)
-	if !confirm {
+func (f *fakeSelfhosted) Apply(_ context.Context, req selfhostedtools.ApplyRequest) (selfhostedtools.Output, error) {
+	f.calls = append(f.calls, "apply "+req.PlanID+" "+req.Action+" "+req.Args["version"].(string))
+	if !req.Confirm {
 		return selfhostedtools.Output{}, selfhostedtools.ErrNotConfirmed
 	}
 	return selfhostedtools.Output{Command: "nullify selfhosted upgrade --to=1.42.0 --apply --yes --output json",
@@ -46,7 +47,12 @@ const upgradeInput = `{"action":"upgrade","args":{"version":"1.42.0"}}`
 var upgradePreview = Preview{Kind: PreviewShell, Title: "Change the self-hosted installation",
 	Subject:     "nullify selfhosted upgrade --to=1.42.0 --apply --yes",
 	Description: "Upgrade the installation to a version. Takes a backup first.",
-	Body:        "{\n  \"dryRun\": true,\n  \"to\": \"1.42.0\"\n}", Label: "Selfhosted(upgrade)"}
+	Body: "Runs nullify selfhosted upgrade --to=1.42.0 --apply --yes on the installation with revision 7.\n\n" +
+		"{\n  \"dryRun\": true,\n  \"to\": \"1.42.0\"\n}", Label: "Selfhosted(upgrade)"}
+
+var healthPreview = Preview{Kind: PreviewShell, Title: "Create temporary objects in the self-hosted cluster", Subject: "health",
+	Body:  "Health of each component and dependency. Creates a temporary toolbox Pod that probes the database, the buckets and Temporal.",
+	Label: "Selfhosted(health)"}
 
 func TestSelfhostedTool(t *testing.T) {
 	tests := []struct {
@@ -78,7 +84,7 @@ func TestSelfhostedTool(t *testing.T) {
 			answer:      Answer{Allow: true},
 			want:        Result{Output: `{"command":"nullify selfhosted upgrade --to=1.42.0 --apply --yes --output json","result":{"applied":"upgrade"}}`, Outcome: OutcomeOK, Summary: "Ran upgrade", Ran: true},
 			wantPrompts: []Preview{upgradePreview},
-			wantCalls:   []string{"plan upgrade 1.42.0", "apply p1"},
+			wantCalls:   []string{"plan upgrade 1.42.0", "apply p1 upgrade 1.42.0"},
 		},
 		{
 			name:        "change asks in accept edits mode",
@@ -93,6 +99,28 @@ func TestSelfhostedTool(t *testing.T) {
 			name:  "plan mode denies a change",
 			mode:  permissions.ModePlan,
 			input: upgradeInput,
+			want: Result{Output: "Permission denied: The user is in plan mode. You can read and search files, but you cannot change files or run commands. Describe your plan instead; the user will switch modes to let you carry it out. Do not retry; ask the user if this is needed.",
+				Outcome: OutcomeDenied, Summary: "Denied: The user is in plan mode. You can read and search files, but you cannot…"},
+		},
+		{
+			name:        "probe asks before it creates objects",
+			input:       `{"action":"health"}`,
+			answer:      Answer{Allow: true},
+			want:        Result{Output: `{"command":"nullify selfhosted status --output json","result":{"version":"1.41.0"}}`, Outcome: OutcomeOK, Summary: "Read health", Ran: true},
+			wantPrompts: []Preview{healthPreview},
+			wantCalls:   []string{"read health"},
+		},
+		{
+			name:        "declined probe creates nothing",
+			input:       `{"action":"doctor"}`,
+			answer:      Answer{Allow: false},
+			want:        Result{Output: "The user declined this action.", Outcome: OutcomeDenied, Summary: "Declined"},
+			wantPrompts: []Preview{{Kind: PreviewShell, Title: "Create temporary objects in the self-hosted cluster", Subject: "doctor", Body: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, and a toolbox Pod.", Label: "Selfhosted(doctor)"}},
+		},
+		{
+			name:  "plan mode denies a probe",
+			mode:  permissions.ModePlan,
+			input: `{"action":"migrate_plan","args":{"version":"1.42.0"}}`,
 			want: Result{Output: "Permission denied: The user is in plan mode. You can read and search files, but you cannot change files or run commands. Describe your plan instead; the user will switch modes to let you carry it out. Do not retry; ask the user if this is needed.",
 				Outcome: OutcomeDenied, Summary: "Denied: The user is in plan mode. You can read and search files, but you cannot…"},
 		},

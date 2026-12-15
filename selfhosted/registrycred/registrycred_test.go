@@ -104,6 +104,33 @@ func TestExchange(t *testing.T) {
 	}
 }
 
+func TestExchangeSendsTheCredentialAsABearerToken(t *testing.T) {
+	config := `{"auths":{"` + registry + `":{"username":"AWS","password":"token"}}}`
+	tests := []struct {
+		name       string
+		credential string
+		want       string
+	}{
+		{name: "credential", credential: "install-credential", want: "Bearer install-credential"},
+		{name: "no credential"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Get("Authorization")
+				_, _ = w.Write([]byte(`{"registry":"` + registry + `","expires_at":"2026-12-05T11:00:00Z","docker_config_json":` + quote(config) + `}`))
+			}))
+			t.Cleanup(server.Close)
+			client := Client{HTTP: server.Client(), BaseURL: server.URL, Now: func() time.Time { return now }, Credential: tt.credential}
+
+			_, err := client.Exchange(t.Context(), []byte(licenseFile))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestExchangeDoesNotFollowARedirect(t *testing.T) {
 	tests := []struct {
 		name   string

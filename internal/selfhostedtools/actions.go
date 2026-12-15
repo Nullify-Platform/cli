@@ -24,6 +24,17 @@ const (
 	KindInt
 )
 
+// PathKind says whether a parameter names a path on this computer.
+type PathKind int
+
+const (
+	// NotAPath is a value that is not a local path.
+	NotAPath PathKind = iota
+	// LocalPath is a file or a folder on this computer. A plan binds the
+	// content of the path, so an apply refuses a path that changed.
+	LocalPath
+)
+
 // Param is one argument of an action. Flag is the command flag that gets
 // the value; an empty Flag makes the value a positional argument.
 type Param struct {
@@ -33,6 +44,7 @@ type Param struct {
 	Required    bool
 	Min, Max    int
 	Description string
+	Path        PathKind
 }
 
 // Action is one operation on a self-hosted installation. Command is the
@@ -45,6 +57,22 @@ type Action struct {
 	Params      []Param
 	// KeepTail keeps the end of a long output instead of the start.
 	KeepTail bool
+	// CreatesObjects is set for a read that creates temporary Pods, Jobs or
+	// Secrets in the cluster, for example a health probe. It changes no
+	// setting of the installation, but it needs the approval of the user.
+	CreatesObjects bool
+	// Journaled is set for a write that records its steps in the
+	// maintenance journal of the release.
+	Journaled bool
+	// Local is set for an action of the runner itself. It runs no command
+	// and takes no target parameters.
+	Local bool
+}
+
+// NeedsApproval reports whether the user must approve the action before it
+// runs: a write, or a read that creates objects in the cluster.
+func (a Action) NeedsApproval() bool {
+	return a.Write || a.CreatesObjects
 }
 
 // maxValueBytes is the longest string value of a parameter.
@@ -53,7 +81,7 @@ const maxValueBytes = 512
 // targetParams select the installation. Every action takes them.
 var targetParams = []Param{
 	{Name: "install", Flag: "--install", Description: "Name of a saved installation profile. Default: the current profile."},
-	{Name: "kube_context", Flag: "--kube-context", Description: "Kubeconfig context of the cluster. Default: the current context."},
+	{Name: "kube_context", Flag: "--kube-context", Description: "Kubeconfig context of the cluster. Reads default to the current context. A plan needs this, K8S_CONTEXT or an install profile with a kube context, and binds the context to the plan."},
 	{Name: "namespace", Flag: "--namespace", Description: "Namespace of the release. Default: nullify."},
 	{Name: "release", Flag: "--release", Description: "Helm release name. Default: nullify."},
 }
@@ -67,15 +95,15 @@ var actions = []Action{
 		Params: []Param{{Name: "offline", Flag: "--offline", Kind: KindBool, Description: "Use the cached release index only."}}},
 	{Name: "update_notes", Command: []string{"update", "notes"}, Description: "Release notes between the installed version and a target version.",
 		Params: []Param{versionParam}},
-	{Name: "doctor", Command: []string{"doctor"}, Description: "Configuration and prerequisite checks, with the fix for each failure."},
-	{Name: "health", Command: []string{"health"}, Description: "Health of each component and dependency."},
-	{Name: "diagnose", Command: []string{"diagnose"}, Description: "Probable causes of a failing installation."},
+	{Name: "doctor", Command: []string{"doctor"}, CreatesObjects: true, Description: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, and a toolbox Pod."},
+	{Name: "health", Command: []string{"health"}, CreatesObjects: true, Description: "Health of each component and dependency. Creates a temporary toolbox Pod that probes the database, the buckets and Temporal."},
+	{Name: "diagnose", Command: []string{"diagnose"}, CreatesObjects: true, Description: "Probable causes of a failing installation. Runs the health checks, which create a temporary toolbox Pod."},
 	{Name: "license_show", Command: []string{"license", "show"}, Description: "Licence of the installation, or of a licence file: products, limits, expiry and grace. The signature is not checked.",
-		Params: []Param{{Name: "file", Kind: KindString, Description: "Path of a licence file to read instead of the installed licence."}}},
-	{Name: "migrate_plan", Command: []string{"migrate", "plan"}, Description: "Database migrations that an upgrade to a version would run.",
+		Params: []Param{{Name: "file", Kind: KindString, Path: LocalPath, Description: "Path of a licence file to read instead of the installed licence."}}},
+	{Name: "migrate_plan", Command: []string{"migrate", "plan"}, CreatesObjects: true, Description: "Database migrations that an upgrade to a version would run. Creates a temporary Job with the image of the target version.",
 		Params: []Param{versionParam}},
 	{Name: "backup_list", Command: []string{"backup", "list"}, Description: "Backups in a folder on this computer, newest first.",
-		Params: []Param{{Name: "dir", Kind: KindString, Required: true, Description: "Folder that holds the backups."}}},
+		Params: []Param{{Name: "dir", Kind: KindString, Required: true, Path: LocalPath, Description: "Folder that holds the backups."}}},
 	{Name: "logs", Command: []string{"logs"}, KeepTail: true, Description: "Recent logs of one component, with credentials masked.",
 		Params: []Param{
 			{Name: "component", Kind: KindString, Required: true, Description: "Component name, for example api or pipelineworker."},
@@ -85,31 +113,33 @@ var actions = []Action{
 	{Name: "events", Command: []string{"events"}, KeepTail: true, Description: "Recent Kubernetes events of the release."},
 	{Name: "certs_status", Command: []string{"certs", "status"}, Description: "TLS certificates of the installation and when they expire."},
 	{Name: "vulndata_status", Command: []string{"vulndata", "status"}, Description: "Age and version of the vulnerability data."},
-	{Name: "maintenance_status", Command: []string{"maintenance", "status"}, Description: "Whether maintenance mode is on, and who holds it."},
+	{Name: "maintenance_status", Command: []string{"maintenance", "status"}, Description: "Whether maintenance mode is on, who holds it, and the state (running, held, failed, interrupted, aborted or done) and steps of the upgrade or maintenance journal in the cluster."},
+	{Name: "apply_status", Local: true, Description: "Progress, result and maintenance journal state of a change that this assistant session started. A long change, such as an upgrade, keeps running after the apply returns.",
+		Params: []Param{{Name: "operation_id", Kind: KindString, Description: "The operation_id that the apply returned. Default: the newest change."}}},
 
-	{Name: "upgrade", Command: []string{"upgrade"}, Write: true, Description: "Upgrade the installation to a version. Takes a backup first.",
+	{Name: "upgrade", Command: []string{"upgrade"}, Write: true, Journaled: true, Description: "Upgrade the installation to a version. Takes a backup first.",
 		Params: []Param{
 			{Name: "version", Flag: "--to", Kind: KindString, Required: true, Description: versionParam.Description},
-			{Name: "backup_dir", Flag: "--backup-dir", Kind: KindString, Required: true, Description: "Empty folder on this computer for the backup taken before the upgrade."},
-			{Name: "backup_recipient", Flag: "--backup-recipient", Kind: KindString, Required: true, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
+			{Name: "backup_dir", Flag: "--backup-dir", Kind: KindString, Required: true, Path: LocalPath, Description: "Empty folder on this computer for the backup taken before the upgrade."},
+			{Name: "backup_recipient", Flag: "--backup-recipient", Kind: KindString, Required: true, Path: LocalPath, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
 		}},
-	{Name: "migrate_up", Command: []string{"migrate", "up"}, Write: true, Description: "Run the pending database migrations of the installed version."},
+	{Name: "migrate_up", Command: []string{"migrate", "up"}, Write: true, Journaled: true, Description: "Run the pending database migrations of the installed version."},
 	{Name: "backup_create", Command: []string{"backup", "create"}, Write: true, Description: "Back up the databases and configuration of the installation.",
 		Params: []Param{
-			{Name: "dir", Flag: "--dir", Kind: KindString, Required: true, Description: "Folder on this computer for the backup. Must be empty or absent."},
-			{Name: "recipient", Flag: "--recipient", Kind: KindString, Required: true, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
+			{Name: "dir", Flag: "--dir", Kind: KindString, Required: true, Path: LocalPath, Description: "Folder on this computer for the backup. Must be empty or absent."},
+			{Name: "recipient", Flag: "--recipient", Kind: KindString, Required: true, Path: LocalPath, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
 		}},
 	{Name: "restore", Command: []string{"restore"}, Write: true, Description: "Restore the installation from a backup.",
 		Params: []Param{
-			{Name: "from", Flag: "--from", Kind: KindString, Required: true, Description: "Backup folder to restore from."},
-			{Name: "secrets_key", Flag: "--secrets-key", Kind: KindString, Required: true, Description: "Private key (PEM) of the certificate that the backup was encrypted to."},
+			{Name: "from", Flag: "--from", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder to restore from."},
+			{Name: "secrets_key", Flag: "--secrets-key", Kind: KindString, Required: true, Path: LocalPath, Description: "Private key (PEM) of the certificate that the backup was encrypted to."},
 		}},
-	{Name: "rollback", Command: []string{"rollback"}, Write: true, Description: "Return the installation to the version and data of a backup taken before an upgrade.",
-		Params: []Param{{Name: "backup", Flag: "--backup", Kind: KindString, Required: true, Description: "Backup folder of the upgrade to undo."}}},
+	{Name: "rollback", Command: []string{"rollback"}, Write: true, Journaled: true, Description: "Return the installation to the version and data of a backup taken before an upgrade.",
+		Params: []Param{{Name: "backup", Flag: "--backup", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder of the upgrade to undo."}}},
 	{Name: "license_install", Command: []string{"license", "install"}, Write: true, Description: "Install a new or renewed licence file.",
-		Params: []Param{{Name: "file", Kind: KindString, Required: true, Description: "Path of the licence file, for example nullify-license.json."}}},
-	{Name: "maintenance_on", Command: []string{"maintenance", "on"}, Write: true, Description: "Turn maintenance mode on: stop new scans and drain running work."},
-	{Name: "maintenance_off", Command: []string{"maintenance", "off"}, Write: true, Description: "Turn maintenance mode off and resume work."},
+		Params: []Param{{Name: "file", Kind: KindString, Required: true, Path: LocalPath, Description: "Path of the licence file, for example nullify-license.json."}}},
+	{Name: "maintenance_on", Command: []string{"maintenance", "on"}, Write: true, Journaled: true, Description: "Turn maintenance mode on: stop new scans and drain running work."},
+	{Name: "maintenance_off", Command: []string{"maintenance", "off"}, Write: true, Journaled: true, Description: "Turn maintenance mode off and resume work."},
 	{Name: "pull_secret_refresh", Command: []string{"registry", "pull-secret", "refresh"}, Write: true, Description: "Renew the image pull secret from the licence credential."},
 }
 
@@ -129,8 +159,11 @@ func Lookup(name string) (Action, bool) {
 }
 
 // AllParams returns the parameters of the action, the target parameters
-// first.
+// first. A local action has no target parameters.
 func (a Action) AllParams() []Param {
+	if a.Local {
+		return append([]Param(nil), a.Params...)
+	}
 	return append(append([]Param(nil), targetParams...), a.Params...)
 }
 

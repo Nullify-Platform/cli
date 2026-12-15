@@ -352,3 +352,27 @@ func TestImportRefusesWrongTopDirectory(t *testing.T) {
 	_, err := Import(context.Background(), f.write(t, t.TempDir(), entries), release.Keys{f.signer.key}, release.NewCache(t.TempDir()), Options{})
 	require.ErrorIs(t, err, ErrBadBundle)
 }
+
+func TestImportChecksTheKeyAtThePublicationTime(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		published time.Time
+		wantErr   error
+	}{
+		{name: "published while the key was valid", published: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
+		{name: "published after the key retired", published: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), wantErr: release.ErrNoTrustedKeys},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, tt.published)
+			key := f.signer.key
+			key.NotBefore = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			key.NotAfter = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+			_, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{key}, release.NewCache(t.TempDir()),
+				Options{Now: func() time.Time { return now }})
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}

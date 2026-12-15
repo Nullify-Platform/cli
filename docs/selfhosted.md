@@ -223,10 +223,13 @@ The request body is
 | Command | What it does |
 | --- | --- |
 | `vulndata status` | The age of each vulnerability data source. The matcher refuses data older than 48 hours. |
-| `vulndata import <bundle> --descriptor <id.json> [--signature] [--apply]` | For air-gapped installs. See below. |
+| `vulndata import <bundle> (--descriptor <id.json> \| --release-version <version>) [--signature] [--descriptor-signature] [--apply]` | For air-gapped installs. See below. |
 
-`vulndata import` checks the bundle against its descriptor and the release key
-signature (default `<bundle>.sig`). The descriptor is:
+`vulndata import` checks the bundle against its release key signature (default
+`<bundle>.sig`). The id and the SHA-256 of the bundle come from a signed
+document: `release.json` of `--release-version` in the release cache, or the
+descriptor with its release key signature (`--descriptor-signature`, default
+`<descriptor>.sig`). An unsigned descriptor is refused. The descriptor is:
 
 ```json
 {"format": "nullify-vuln-data/v1", "id": "vdb-...", "builtAt": "...", "sha256": "<hex SHA-256 of the bundle>"}
@@ -235,10 +238,12 @@ signature (default `<bundle>.sig`). The descriptor is:
 The release must set `advanced.vulnDatabase.toolData.source: bundle`, with
 `bundleBucket` and `bundlePrefix`. Extract the bundle to that bucket and
 prefix with your object store tools. Then run the command again with
-`--apply`: a Job of the release checks that the object store holds the bundle
-of that id and sets the runtime bundle version. The `vulndb-bundle` CronJob
-imports it at its next run. No `helm upgrade` is necessary, and the cluster
-never calls Nullify.
+`--apply`: a Job of the release computes the content digest of the objects
+under the prefix (the SHA-256 of a `sha256sum` listing of the files, sorted by
+path), and the command refuses the import unless it equals the digest of the
+verified bundle. Then the Job sets the runtime bundle version, and the
+`vulndb-bundle` CronJob imports it at its next run. No `helm upgrade` is
+necessary, and the cluster never calls Nullify.
 
 ## JSON output
 
@@ -295,7 +300,7 @@ The `data` of each command:
 | `events` | `[{"namespace", "type", "reason", "object", "message", "count", "lastSeen"}]` |
 | `uninstall` (preview) | `{"release", "namespace", "installed", "purge", "deletes", "keeps"}` |
 | `vulndata status` | `{"status", "sources": [{"name", "healthy", "dataAge", "error"}], "error"}` from the API; the cluster check uses `checks` |
-| `vulndata import` | `{"id", "builtAt", "sha256", "keyFingerprint", "bucket", "prefix", "applied", "jobLog", "location"}` |
+| `vulndata import` | `{"id", "builtAt", "sha256", "contentSHA256", "source", "keyFingerprint", "bucket", "prefix", "applied", "jobLog", "location"}` |
 | `support-bundle` | `{"file", "full"}` |
 | `upgrade`, `rollback` | `{"apply", "to", "steps", "journal"}` |
 | `migrate plan`, `migrate status`, `migrate up` | `{"command", "apply", "chart", "job", "key", "output"}` |
@@ -318,6 +323,28 @@ in `data`.
 the CLI process with `--output json`. They read the envelope: `ok: false` is a
 failure, and the plan of a change is bound to the `status` facts from `release`
 to `maintenance` in `data`. A fact that the status does not give is left out,
-but `revision`, `version`, `chartVersion` or `licenseId` must be present. A
-plan runs the command without `--apply`; the apply runs it once with
-`--apply --yes`, and only while the facts are unchanged.
+but `revision`, `version`, `chartVersion` or `licenseId` must be present. The
+plan is also bound to the content of every local file and folder argument
+(licence file, backup folder, certificate, private key). A plan runs the
+command without `--apply` and returns a `summary` and its `args`; the apply
+repeats the `action` and the `args` of the plan, so the approval dialog shows
+what runs, and runs it once with `--apply --yes`, only while the facts and the
+local files are unchanged.
+
+A plan needs `kube_context`, `K8S_CONTEXT` or an install profile with a kube
+context, and puts that context in its `args`, so the apply changes the same
+cluster when the current context or the profile changes later.
+
+An apply runs on its own context with a 6 hour limit: cancelling the tool
+call, or an MCP client timeout, does not stop helm or pg_dump in the middle of
+a step. When the change takes longer than 45 seconds, the apply returns
+`running: true` and an `operation_id`. `apply_status` (`selfhosted_apply_status`
+in MCP) returns its state, the end of its progress output, its result, and for
+an upgrade, migration, rollback or maintenance switch the `maintenance status`
+journal of the cluster, with its state (`running`, `held`, `failed`,
+`interrupted`, `aborted` or `done`) and what that state means. The journal stays in the cluster after the CLI process
+ends.
+
+`health`, `doctor`, `diagnose` and `migrate_plan` create temporary Pods, Jobs
+or Secrets in the cluster. MCP gives them no read-only hint, and the chat asks
+before it runs them and does not run them in plan mode.

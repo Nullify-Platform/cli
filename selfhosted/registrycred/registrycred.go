@@ -68,6 +68,9 @@ type Client struct {
 	ExpectedRegistry string
 	// Now returns the current time.
 	Now func() time.Time
+	// Credential is the install credential of the licence bundle. Exchange
+	// sends it only as a bearer token to BaseURL, never in the body.
+	Credential string
 }
 
 // New returns a Client of the token service at baseURL. It refuses a base
@@ -146,6 +149,9 @@ func (c Client) Exchange(ctx context.Context, licenseFile []byte) (Credential, e
 		return Credential{}, fmt.Errorf("%w: %w", ErrTokenService, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.Credential != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Credential)
+	}
 	client := *c.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
@@ -177,6 +183,14 @@ func (c Client) Exchange(ctx context.Context, licenseFile []byte) (Credential, e
 		return Credential{}, fmt.Errorf("%w: decode the response: %w", ErrTokenService, err)
 	}
 	return c.credential(token)
+}
+
+// Check validates a registry login that another service issued, by the rules
+// that Exchange applies to the answer of the token service: a registry host,
+// the expected registry when c sets one, an expiry after now, and a docker
+// config with the login of that registry only.
+func (c Client) Check(registry string, expiresAt time.Time, dockerConfigJSON string) (Credential, error) {
+	return c.credential(tokenResponse{Registry: registry, ExpiresAt: expiresAt, DockerConfigJSON: dockerConfigJSON})
 }
 
 func (c Client) credential(token tokenResponse) (Credential, error) {

@@ -154,3 +154,28 @@ func TestMirrorBundleRefusesUnpinnedDigest(t *testing.T) {
 	_, err = MirrorBundle(context.Background(), imported.Dir, &m, Target{Registry: newRegistry(t)})
 	require.ErrorIs(t, err, release.ErrDigestMismatch)
 }
+
+func TestMirrorBundleCopiesExactlyThePinnedImages(t *testing.T) {
+	tests := []struct {
+		name   string
+		images func(pinned release.Image) []release.Image
+	}{
+		{name: "layout that release.json does not pin", images: func(release.Image) []release.Image { return nil }},
+		{name: "pinned image without a layout", images: func(pinned release.Image) []release.Image {
+			return []release.Image{pinned, {Name: "worker", Digest: "sha256:" + strings.Repeat("ab", 32)}}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, time.Now())
+			cache := release.NewCache(t.TempDir())
+			imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+			require.NoError(t, err)
+			m := *imported.Manifest
+			m.Images = tt.images(imported.Manifest.Images[0])
+
+			_, err = MirrorBundle(context.Background(), imported.Dir, &m, Target{Registry: newRegistry(t)})
+			require.ErrorIs(t, err, ErrBadBundle)
+		})
+	}
+}

@@ -1284,7 +1284,7 @@ nullify selfhosted values				active
 nullify selfhosted values init			admin-email,ai-base-url,ai-model,ai-providers,bucket-prefix,dex-github-org,domain,features,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-installation-id,github-owner-id,github-owner-type,gitlab-base-url,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,identity-mode,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,keys-secret,kube-api-cidrs,model-large,model-small,model-standard,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,observability-mode,oidc-client-id,oidc-issuer,otlp-endpoint,platform,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-ssl-mode,profile,sandbox-dns-ip,sandbox-runtime-class,sbom-image-mirror,scm,temporal-address,tls-issuer,tls-mode,values-output,vulndb-bundle-version,webhooks	active
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
-nullify selfhosted vulndata import	<bundle>		apply,descriptor,signature	active
+nullify selfhosted vulndata import	<bundle>		apply,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
 nullify status				active
 nullify threat				active

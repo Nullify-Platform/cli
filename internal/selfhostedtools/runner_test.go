@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +24,19 @@ type fakeCluster struct {
 	status   string // status output; empty: the default
 	failWith error
 	logLines int
-	calls    []string
+	// block, when set, holds each apply until it is closed.
+	block chan struct{}
+	// applyCtxErr is the error of the command context when an apply ended.
+	applyCtxErr error
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *fakeCluster) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
 }
 
 func (f *fakeCluster) newCommand() *cobra.Command {
@@ -31,6 +46,9 @@ func (f *fakeCluster) newCommand() *cobra.Command {
 		group.PersistentFlags().String(strings.TrimPrefix(p.Flag, "--"), "", "")
 	}
 	for _, a := range Actions() {
+		if a.Local {
+			continue
+		}
 		parent := group
 		for _, name := range a.Command[:len(a.Command)-1] {
 			parent = child(parent, name)
@@ -70,7 +88,7 @@ func (f *fakeCluster) handler(a Action) func(cmd *cobra.Command, args []string) 
 		}
 		apply, _ := cmd.Flags().GetBool("apply")
 		yes, _ := cmd.Flags().GetBool("yes")
-		f.calls = append(f.calls, fmt.Sprintf("%s apply=%t yes=%t args=%v", a.Name, apply, yes, args))
+		f.record(fmt.Sprintf("%s apply=%t yes=%t args=%v", a.Name, apply, yes, args))
 
 		var data string
 		var lines []string
@@ -85,11 +103,18 @@ func (f *fakeCluster) handler(a Action) func(cmd *cobra.Command, args []string) 
 			lines = []string{f.status}
 		case a.Name == "status":
 			data = fmt.Sprintf(`{"release":"nullify","namespace":"nullify","revision":%d,"version":"1.41.0","password":"hunter2"}`, f.revision)
+		case a.Name == "maintenance_status":
+			data = `{"journal":{"operation":"maintenance","state":"held","steps":[]}}`
 		case a.Name == "logs":
 			for i := range f.logLines {
 				lines = append(lines, fmt.Sprintf("line %05d of the api log", i))
 			}
 		case a.Write && apply:
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "step backup: token=hunter2")
+			if f.block != nil {
+				<-f.block
+			}
+			f.applyCtxErr = cmd.Context().Err()
 			f.revision++
 			data = fmt.Sprintf(`{"applied":%q}`, a.Name)
 		case a.Write:
@@ -129,7 +154,7 @@ func dataOf(t *testing.T, out Output) string {
 
 func TestReadRunsTheCommandWithJSONOutput(t *testing.T) {
 	f := &fakeCluster{revision: 3}
-	r := NewRunner(f.newCommand)
+	r := newTestRunner(f.newCommand)
 
 	out, err := r.Read(context.Background(), "status", Args{"namespace": "prod"})
 	require.ErrorIs(t, err, nil)
@@ -140,7 +165,7 @@ func TestReadRunsTheCommandWithJSONOutput(t *testing.T) {
 
 func TestReadLogsKeepsTheEnd(t *testing.T) {
 	f := &fakeCluster{logLines: 5000}
-	r := NewRunner(f.newCommand)
+	r := newTestRunner(f.newCommand)
 
 	out, err := r.Read(context.Background(), "logs", Args{"component": "api", "tail": float64(2000)})
 	require.ErrorIs(t, err, nil)
@@ -171,7 +196,7 @@ func TestReadRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeCluster{}
-			_, err := NewRunner(f.newCommand).Read(context.Background(), tt.action, tt.args)
+			_, err := newTestRunner(f.newCommand).Read(context.Background(), tt.action, tt.args)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Empty(t, f.calls)
 		})
@@ -204,22 +229,27 @@ func TestArgv(t *testing.T) {
 	}
 }
 
+// applyOf returns the confirmed apply of plan.
+func applyOf(plan Plan) ApplyRequest {
+	return ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true}
+}
+
 func upgradeArgs(version string) Args {
 	return Args{"version": version, "backup_dir": "backup", "backup_recipient": "cert.pem"}
 }
 
 func TestPlanThenApply(t *testing.T) {
 	f := &fakeCluster{revision: 7}
-	r := NewRunner(f.newCommand)
+	r := newTestRunner(f.newCommand)
 	ctx := context.Background()
 
 	plan, err := r.Plan(ctx, "upgrade", upgradeArgs("1.42.0"))
 	require.ErrorIs(t, err, nil)
 	require.Len(t, plan.ID, 32)
-	require.Equal(t, "nullify selfhosted upgrade --to=1.42.0 --backup-dir=backup --backup-recipient=cert.pem --apply --yes", plan.Apply)
+	require.Equal(t, "nullify selfhosted upgrade --kube-context=test --to=1.42.0 --backup-dir=backup --backup-recipient=cert.pem --apply --yes", plan.Apply)
 	require.JSONEq(t, `{"dryRun":true,"action":"upgrade","steps":["backup","helm upgrade"]}`, dataOf(t, plan.Preview))
 
-	out, err := r.Apply(ctx, plan.ID, true)
+	out, err := r.Apply(ctx, applyOf(plan))
 	require.ErrorIs(t, err, nil)
 	require.JSONEq(t, `{"applied":"upgrade"}`, dataOf(t, out))
 	require.Equal(t, []string{
@@ -229,13 +259,13 @@ func TestPlanThenApply(t *testing.T) {
 		"upgrade apply=true yes=true args=[]",
 	}, f.calls)
 
-	_, err = r.Apply(ctx, plan.ID, true)
+	_, err = r.Apply(ctx, applyOf(plan))
 	require.ErrorIs(t, err, ErrUnknownPlan)
 }
 
 func TestPlanIDDependsOnActionArgsAndFacts(t *testing.T) {
 	f := &fakeCluster{revision: 1}
-	r := NewRunner(f.newCommand)
+	r := newTestRunner(f.newCommand)
 	ctx := context.Background()
 
 	a, err := r.Plan(ctx, "upgrade", upgradeArgs("1.42.0"))
@@ -271,7 +301,7 @@ func TestApplyRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeCluster{revision: 1}
-			r := NewRunner(f.newCommand)
+			r := newTestRunner(f.newCommand)
 			plan, err := r.Plan(context.Background(), "maintenance_on", nil)
 			require.ErrorIs(t, err, nil)
 			if tt.change != nil {
@@ -282,7 +312,7 @@ func TestApplyRefusals(t *testing.T) {
 				id = tt.id(plan)
 			}
 
-			_, err = r.Apply(context.Background(), id, tt.confirm)
+			_, err = r.Apply(context.Background(), ApplyRequest{PlanID: id, Action: plan.Action, Args: plan.Args, Confirm: tt.confirm})
 			require.ErrorIs(t, err, tt.wantErr)
 			require.NotContains(t, f.calls, "maintenance_on apply=true yes=true args=[]")
 		})
@@ -307,7 +337,7 @@ func TestPlanRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeCluster{status: tt.status}
-			_, err := NewRunner(f.newCommand).Plan(context.Background(), tt.action, tt.args)
+			_, err := newTestRunner(f.newCommand).Plan(context.Background(), tt.action, tt.args)
 			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
@@ -316,7 +346,7 @@ func TestPlanRefusals(t *testing.T) {
 func TestCommandFailureIsRedacted(t *testing.T) {
 	f := &fakeCluster{failWith: errors.New("release not found")}
 
-	_, err := NewRunner(f.newCommand).Read(context.Background(), "health", nil)
+	_, err := newTestRunner(f.newCommand).Read(context.Background(), "health", nil)
 	require.ErrorIs(t, err, ErrCommandFailed)
 	require.True(t, strings.HasPrefix(err.Error(), "selfhosted command failed: release not found\n{"), err.Error())
 	require.True(t, strings.HasSuffix(err.Error(), "\nhelm said: password=[REDACTED]"), err.Error())
@@ -325,11 +355,11 @@ func TestCommandFailureIsRedacted(t *testing.T) {
 
 func TestPlanAcceptsAStatusWithoutOptionalFacts(t *testing.T) {
 	f := &fakeCluster{status: `{"release":"nullify","namespace":"nullify","revision":4}`}
-	r := NewRunner(f.newCommand)
+	r := newTestRunner(f.newCommand)
 
 	plan, err := r.Plan(context.Background(), "maintenance_on", nil)
 	require.ErrorIs(t, err, nil)
-	_, err = r.Apply(context.Background(), plan.ID, true)
+	_, err = r.Apply(context.Background(), applyOf(plan))
 	require.ErrorIs(t, err, nil)
 }
 
@@ -344,7 +374,7 @@ func TestOKFalseIsAFailure(t *testing.T) {
 		return group
 	}
 
-	_, err := NewRunner(newCommand).Read(context.Background(), "health", nil)
+	_, err := newTestRunner(newCommand).Read(context.Background(), "health", nil)
 	require.ErrorIs(t, err, ErrCommandFailed)
 	require.ErrorContains(t, err, "2 checks failed")
 }
@@ -361,7 +391,7 @@ func TestOutputWithoutTheEnvelopeIsAFailure(t *testing.T) {
 			return group
 		}
 
-		_, err := NewRunner(newCommand).Read(context.Background(), "status", nil)
+		_, err := newTestRunner(newCommand).Read(context.Background(), "status", nil)
 		require.ErrorIs(t, err, ErrCommandFailed, printed)
 	}
 }
@@ -374,7 +404,7 @@ func TestCommandPanicIsAnError(t *testing.T) {
 		return group
 	}
 
-	_, err := NewRunner(newCommand).Read(context.Background(), "health", nil)
+	_, err := newTestRunner(newCommand).Read(context.Background(), "health", nil)
 	require.ErrorIs(t, err, ErrCommandFailed)
 }
 
@@ -396,5 +426,270 @@ func TestActionNamesAreUnique(t *testing.T) {
 	for _, a := range Actions() {
 		require.False(t, seen[a.Name], a.Name)
 		seen[a.Name] = true
+	}
+}
+
+func TestApplyRefusesAnotherActionOrArgs(t *testing.T) {
+	tests := []struct {
+		name   string
+		action string
+		args   Args
+	}{
+		{name: "other action", action: "migrate_up", args: upgradeArgs("1.42.0")},
+		{name: "other version", action: "upgrade", args: upgradeArgs("1.43.0")},
+		{name: "other target", action: "upgrade", args: Args{"version": "1.42.0", "backup_dir": "backup", "backup_recipient": "cert.pem", "namespace": "other"}},
+		{name: "no args", action: "upgrade"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCluster{revision: 1}
+			r := newTestRunner(f.newCommand)
+			plan, err := r.Plan(context.Background(), "upgrade", upgradeArgs("1.42.0"))
+			require.ErrorIs(t, err, nil)
+
+			_, err = r.Apply(context.Background(), ApplyRequest{PlanID: plan.ID, Action: tt.action, Args: tt.args, Confirm: true})
+			require.ErrorIs(t, err, ErrPlanMismatch)
+			_, err = r.Apply(context.Background(), applyOf(plan))
+			require.ErrorIs(t, err, ErrUnknownPlan, "a mismatch drops the plan")
+			require.NotContains(t, f.calls, "upgrade apply=true yes=true args=[]")
+		})
+	}
+}
+
+func TestPlanSummaryNamesTheCommandAndTheInstallation(t *testing.T) {
+	f := &fakeCluster{revision: 7}
+	plan, err := newTestRunner(f.newCommand).Plan(context.Background(), "upgrade", upgradeArgs("1.42.0"))
+	require.ErrorIs(t, err, nil)
+	require.Equal(t, "Runs nullify selfhosted upgrade --kube-context=test --to=1.42.0 --backup-dir=backup --backup-recipient=cert.pem --apply --yes "+
+		"on the installation with release nullify, namespace nullify, revision 7, version 1.41.0.", plan.Summary)
+	want := upgradeArgs("1.42.0")
+	want["kube_context"] = "test"
+	require.Equal(t, want, plan.Args)
+}
+
+func TestPlanBindsTheContentOfLocalPaths(t *testing.T) {
+	tests := []struct {
+		name   string
+		action string
+		args   func(dir string) Args
+		change func(t *testing.T, dir string)
+	}{
+		{name: "licence file content", action: "license_install",
+			args:   func(dir string) Args { return Args{"file": filepath.Join(dir, "license.json")} },
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "license.json"), "renewed") }},
+		{name: "file in the backup folder", action: "rollback",
+			args:   func(dir string) Args { return Args{"backup": filepath.Join(dir, "backup")} },
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "backup", "db.dump"), "other") }},
+		{name: "new file in the backup folder", action: "restore",
+			args: func(dir string) Args {
+				return Args{"from": filepath.Join(dir, "backup"), "secrets_key": filepath.Join(dir, "key.pem")}
+			},
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "backup", "extra"), "x") }},
+		{name: "private key", action: "restore",
+			args: func(dir string) Args {
+				return Args{"from": filepath.Join(dir, "backup"), "secrets_key": filepath.Join(dir, "key.pem")}
+			},
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "key.pem"), "other key") }},
+		{name: "recipient made after the plan", action: "backup_create",
+			args: func(dir string) Args {
+				return Args{"dir": filepath.Join(dir, "new"), "recipient": filepath.Join(dir, "missing.pem")}
+			},
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "missing.pem"), "cert") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "license.json"), "licence")
+			write(t, filepath.Join(dir, "key.pem"), "key")
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "backup"), 0o700))
+			write(t, filepath.Join(dir, "backup", "db.dump"), "dump")
+			f := &fakeCluster{revision: 1}
+			r := newTestRunner(f.newCommand)
+			plan, err := r.Plan(context.Background(), tt.action, tt.args(dir))
+			require.ErrorIs(t, err, nil)
+
+			tt.change(t, dir)
+			_, err = r.Apply(context.Background(), applyOf(plan))
+			require.ErrorIs(t, err, ErrStalePlan)
+			require.NotContains(t, f.calls, tt.action+" apply=true yes=true args=[]")
+		})
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func TestPathDigest(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a"), "one")
+	require.NoError(t, os.Symlink("a", filepath.Join(dir, "link")))
+
+	absent, err := pathDigest(filepath.Join(dir, "none"))
+	require.ErrorIs(t, err, nil)
+	require.Equal(t, pathAbsent, absent)
+	first, err := pathDigest(dir)
+	require.ErrorIs(t, err, nil)
+	require.Len(t, first, 64)
+
+	write(t, filepath.Join(dir, "a"), "two")
+	second, err := pathDigest(dir)
+	require.ErrorIs(t, err, nil)
+	require.NotEqual(t, first, second)
+
+	require.NoError(t, os.Remove(filepath.Join(dir, "link")))
+	require.NoError(t, os.Symlink("b", filepath.Join(dir, "link")))
+	third, err := pathDigest(dir)
+	require.ErrorIs(t, err, nil)
+	require.NotEqual(t, second, third, "a link is bound by its target name, not followed")
+}
+
+func TestApplyKeepsRunningAfterTheCallIsCancelled(t *testing.T) {
+	f := &fakeCluster{revision: 1, block: make(chan struct{})}
+	r := newTestRunner(f.newCommand)
+	plan, err := r.Plan(context.Background(), "upgrade", upgradeArgs("1.42.0"))
+	require.ErrorIs(t, err, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out, err := r.Apply(ctx, applyOf(plan))
+	require.ErrorIs(t, err, nil)
+	require.True(t, out.Running)
+	require.Len(t, out.OperationID, 16)
+	require.Contains(t, out.Text, "apply_status with operation_id "+out.OperationID)
+	require.Contains(t, out.Text, "maintenance_status shows the journal")
+
+	other, err := r.Plan(context.Background(), "maintenance_off", nil)
+	require.ErrorIs(t, err, nil)
+	_, err = r.Apply(context.Background(), applyOf(other))
+	require.ErrorIs(t, err, ErrApplyRunning)
+
+	require.Eventually(t, func() bool { return applyStatus(t, r, out.OperationID).Progress != "" }, 10*time.Second, 10*time.Millisecond)
+	running := applyStatus(t, r, out.OperationID)
+	require.Equal(t, stateRunning, running.State)
+	require.Equal(t, "step backup: token=[REDACTED]\n", running.Progress)
+	require.Nil(t, running.Result)
+	require.NotNil(t, running.Journal, running.JournalError)
+	require.Equal(t, "nullify selfhosted maintenance status --kube-context=test --output json", running.Journal.Command)
+	require.Equal(t, "held", running.JournalState)
+	require.Contains(t, running.JournalNote, "holds the maintenance lock")
+
+	close(f.block)
+	require.Eventually(t, func() bool { return applyStatus(t, r, "").State == stateSucceeded }, 10*time.Second, 10*time.Millisecond)
+	done := applyStatus(t, r, "")
+	require.Equal(t, out.OperationID, done.OperationID)
+	require.NotNil(t, done.FinishedAt)
+	require.JSONEq(t, `{"applied":"upgrade"}`, dataOf(t, *done.Result))
+	require.ErrorIs(t, f.applyCtxErr, nil, "the cancel of the call does not reach the command")
+}
+
+func TestApplyReturnsTheResultOfAShortChange(t *testing.T) {
+	f := &fakeCluster{revision: 1}
+	r := newTestRunner(f.newCommand)
+	plan, err := r.Plan(context.Background(), "maintenance_on", nil)
+	require.ErrorIs(t, err, nil)
+
+	out, err := r.Apply(context.Background(), applyOf(plan))
+	require.ErrorIs(t, err, nil)
+	require.False(t, out.Running)
+	require.Equal(t, out.OperationID, applyStatus(t, r, out.OperationID).OperationID)
+	require.JSONEq(t, `{"applied":"maintenance_on"}`, dataOf(t, out))
+}
+
+func TestApplyStatusOfAnUnknownOperation(t *testing.T) {
+	f := &fakeCluster{}
+	_, err := newTestRunner(f.newCommand).Read(context.Background(), "apply_status", Args{"operation_id": "0123"})
+	require.ErrorIs(t, err, ErrUnknownOperation)
+	_, err = newTestRunner(f.newCommand).Read(context.Background(), "apply_status", Args{"namespace": "x"})
+	require.ErrorIs(t, err, ErrInvalidArgs, "a local action takes no target")
+	require.Empty(t, f.calls)
+}
+
+func applyStatus(t *testing.T, r *Runner, id string) OperationStatus {
+	t.Helper()
+	args := Args{}
+	if id != "" {
+		args["operation_id"] = id
+	}
+	out, err := r.Read(context.Background(), "apply_status", args)
+	require.ErrorIs(t, err, nil)
+	var status OperationStatus
+	require.NoError(t, json.Unmarshal(out.Result, &status))
+	return status
+}
+
+func TestProbesNeedApproval(t *testing.T) {
+	var probes []string
+	for _, a := range Actions() {
+		if a.CreatesObjects {
+			probes = append(probes, a.Name)
+			require.True(t, a.NeedsApproval(), a.Name)
+			require.False(t, a.Write, a.Name)
+		}
+	}
+	require.Equal(t, []string{"doctor", "health", "diagnose", "migrate_plan"}, probes)
+}
+
+func TestCleanKeepsHarmlessFields(t *testing.T) {
+	require.JSONEq(t, `{"hasCredential":true,"secretName":"nullify-license","credential":"[REDACTED]"}`,
+		clean(`{"hasCredential":true,"secretName":"nullify-license","credential":"private-canary"}`))
+}
+
+// newTestRunner returns a runner whose plans without kube_context use the
+// context "test".
+func newTestRunner(newCommand NewCommand) *Runner {
+	r := NewRunner(newCommand)
+	r.kubeContext = func(string) (string, error) { return "test", nil }
+	return r
+}
+
+func TestPlanPinsTheKubeContext(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        Args
+		kubeContext string
+		wantApply   string
+		wantErr     error
+	}{
+		{name: "argument", args: Args{"kube_context": "prod"}, kubeContext: "other",
+			wantApply: "nullify selfhosted maintenance on --kube-context=prod --apply --yes"},
+		{name: "profile or environment", args: Args{}, kubeContext: "from-profile",
+			wantApply: "nullify selfhosted maintenance on --kube-context=from-profile --apply --yes"},
+		{name: "none", args: Args{}, wantErr: ErrNoKubeContext},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCluster{revision: 7}
+			r := NewRunner(f.newCommand)
+			r.kubeContext = func(string) (string, error) { return tt.kubeContext, nil }
+
+			plan, err := r.Plan(context.Background(), "maintenance_on", tt.args)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantApply, plan.Apply)
+		})
+	}
+}
+
+func TestJournalState(t *testing.T) {
+	tests := []struct {
+		name      string
+		result    string
+		wantState string
+		wantNote  string
+	}{
+		{name: "held", result: `{"data":{"journal":{"state":"held"}}}`, wantState: "held", wantNote: journalNotes["held"]},
+		{name: "interrupted", result: `{"data":{"journal":{"state":"interrupted"}}}`, wantState: "interrupted", wantNote: journalNotes["interrupted"]},
+		{name: "aborted", result: `{"data":{"journal":{"state":"aborted"}}}`, wantState: "aborted", wantNote: journalNotes["aborted"]},
+		{name: "unknown state", result: `{"data":{"journal":{"state":"new"}}}`, wantState: "new"},
+		{name: "no journal", result: `{"data":{}}`},
+		{name: "not JSON", result: `x`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state, note := journalState(json.RawMessage(tt.result))
+			require.Equal(t, tt.wantState, state)
+			require.Equal(t, tt.wantNote, note)
+		})
 	}
 }

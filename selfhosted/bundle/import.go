@@ -54,7 +54,7 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 	if opts.Now != nil {
 		now = opts.Now
 	}
-	sum, err := checkBundle(bundlePath, keys, now(), opts)
+	sum, bundleKey, err := checkBundle(bundlePath, keys, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -73,9 +73,12 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 		return nil, err
 	}
 
-	imported, err := checkContent(staging, version, keys, now())
+	imported, signedAt, err := checkContent(staging, version, keys, now())
 	if err != nil {
 		return nil, err
+	}
+	if err := release.CheckKeyTime(bundleKey, signedAt); err != nil {
+		return nil, fmt.Errorf("verify the bundle: %w", err)
 	}
 	index, err := storeIndex(staging, keys, now(), cache)
 	switch {
@@ -94,8 +97,10 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 	return imported, nil
 }
 
-// checkBundle checks the bundle against its sha256sum file and its signature and returns its SHA-256.
-func checkBundle(bundlePath string, keys release.KeySet, at time.Time, opts Options) ([sha256.Size]byte, error) {
+// checkBundle checks the bundle against its sha256sum file and its signature and returns its SHA-256 and the
+// key that signed it. The signed time of the bundle is the publication time of its release, which only the
+// content gives, so the caller checks that the key was valid then.
+func checkBundle(bundlePath string, keys release.KeySet, opts Options) ([sha256.Size]byte, release.Key, error) {
 	var sum [sha256.Size]byte
 	sumPath, sigPath := opts.SHA256File, opts.SignatureFile
 	if sumPath == "" {
@@ -107,35 +112,36 @@ func checkBundle(bundlePath string, keys release.KeySet, at time.Time, opts Opti
 
 	sumFile, err := os.ReadFile(sumPath)
 	if err != nil {
-		return sum, fmt.Errorf("read the bundle sha256 file: %w", err)
+		return sum, release.Key{}, fmt.Errorf("read the bundle sha256 file: %w", err)
 	}
 	want, err := release.ParseSHA256File(sumFile)
 	if err != nil {
-		return sum, err
+		return sum, release.Key{}, err
 	}
 	sig, err := os.ReadFile(sigPath)
 	if err != nil {
-		return sum, fmt.Errorf("read the bundle signature: %w", err)
+		return sum, release.Key{}, fmt.Errorf("read the bundle signature: %w", err)
 	}
 
 	file, err := os.Open(bundlePath)
 	if err != nil {
-		return sum, fmt.Errorf("open the bundle: %w", err)
+		return sum, release.Key{}, fmt.Errorf("open the bundle: %w", err)
 	}
 	defer file.Close()
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, file); err != nil {
-		return sum, fmt.Errorf("read the bundle: %w", err)
+		return sum, release.Key{}, fmt.Errorf("read the bundle: %w", err)
 	}
 	copy(sum[:], hasher.Sum(nil))
 
 	if sum != want {
-		return sum, fmt.Errorf("%w: the bundle sha256 is %x, the sha256 file says %x", release.ErrDigestMismatch, sum, want)
+		return sum, release.Key{}, fmt.Errorf("%w: the bundle sha256 is %x, the sha256 file says %x", release.ErrDigestMismatch, sum, want)
 	}
-	if _, err := release.VerifyDigest(keys, at, sum, sig); err != nil {
-		return sum, fmt.Errorf("verify the bundle: %w", err)
+	key, err := release.VerifyDigestUntimed(keys, sum, sig)
+	if err != nil {
+		return sum, release.Key{}, fmt.Errorf("verify the bundle: %w", err)
 	}
-	return sum, nil
+	return sum, key, nil
 }
 
 // extract writes the bundle entries into dir and returns the release version from the top directory name
@@ -274,30 +280,36 @@ func drain(file io.Reader, hasher hash.Hash) error {
 	return nil
 }
 
-// checkContent checks release.json of the extracted bundle and the files that it pins.
-func checkContent(dir, version string, keys release.KeySet, at time.Time) (*Imported, error) {
+// checkContent checks release.json of the extracted bundle and the files that it pins. It returns the signed
+// publication time of the release: publishedAt of release.json, else of the entry of the bundle index that
+// pins release.json, else now.
+func checkContent(dir, version string, keys release.KeySet, now time.Time) (*Imported, time.Time, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, release.ManifestFile))
 	if err != nil {
-		return nil, fmt.Errorf("%w: no release.json: %w", ErrBadBundle, err)
+		return nil, time.Time{}, fmt.Errorf("%w: no release.json: %w", ErrBadBundle, err)
 	}
 	sig, err := os.ReadFile(filepath.Join(dir, release.ManifestSignatureFile))
 	if err != nil {
-		return nil, fmt.Errorf("%w: no release.json.sig: %w", ErrBadBundle, err)
+		return nil, time.Time{}, fmt.Errorf("%w: no release.json.sig: %w", ErrBadBundle, err)
 	}
-	m, err := release.VerifyManifest(keys, at, raw, sig)
+	signedAt := indexPublishedAt(dir, version, raw, keys, now)
+	m, err := release.VerifyManifest(keys, signedAt, raw, sig)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
+	}
+	if !m.PublishedAt.IsZero() {
+		signedAt = m.PublishedAt
 	}
 	if m.Version != version {
-		return nil, fmt.Errorf("%w: the bundle of %s holds release.json of %s", ErrBadBundle, version, m.Version)
+		return nil, time.Time{}, fmt.Errorf("%w: the bundle of %s holds release.json of %s", ErrBadBundle, version, m.Version)
 	}
 
 	archive, err := os.ReadFile(filepath.Join(dir, release.ChartArchiveName(version)))
 	if err != nil {
-		return nil, fmt.Errorf("%w: no chart archive: %w", ErrBadBundle, err)
+		return nil, time.Time{}, fmt.Errorf("%w: no chart archive: %w", ErrBadBundle, err)
 	}
 	if err := release.CheckChartArchive(m, archive); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	pinned := []release.File{}
@@ -311,10 +323,32 @@ func checkContent(dir, version string, keys release.KeySet, at time.Time) (*Impo
 	}
 	for _, file := range pinned {
 		if err := checkOptionalFile(dir, file); err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 	}
-	return &Imported{Version: version, Manifest: m}, nil
+	return &Imported{Version: version, Manifest: m}, signedAt, nil
+}
+
+// indexPublishedAt returns the publication time that the verified bundle index gives the release.json raw of
+// version, or now when the bundle has no index or the index does not pin raw.
+func indexPublishedAt(dir, version string, raw []byte, keys release.KeySet, now time.Time) time.Time {
+	indexRaw, err := os.ReadFile(filepath.Join(dir, indexFile))
+	if err != nil {
+		return now
+	}
+	sig, err := os.ReadFile(filepath.Join(dir, indexSignatureFile))
+	if err != nil {
+		return now
+	}
+	index, err := release.VerifyIndex(keys, now, indexRaw, sig)
+	if err != nil {
+		return now
+	}
+	entry, ok := index.Entry(version)
+	if !ok || entry.PublishedAt.IsZero() || entry.ReleaseJSONSHA256 != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+		return now
+	}
+	return entry.PublishedAt
 }
 
 // checkOptionalFile checks a pinned file when the bundle has it.

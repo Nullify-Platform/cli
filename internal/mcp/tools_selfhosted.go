@@ -51,31 +51,59 @@ func NewSelfhostedServer(toolSet ToolSet, runner *selfhostedtools.Runner) *serve
 	return s
 }
 
-// registerSelfhostedTools adds one read-only tool for each read action.
+// registerSelfhostedTools adds one tool for each read action that runs a
+// command. A read that creates temporary objects in the cluster has no
+// read-only hint, so the client asks the user first.
 func registerSelfhostedTools(s *server.MCPServer, runner *selfhostedtools.Runner) {
 	for _, a := range selfhostedtools.Actions() {
-		if a.Write {
+		if a.Write || a.Local {
 			continue
 		}
-		tool := readOnlyTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description+" Reads the self-hosted Nullify installation; changes nothing."))
-		setParams(&tool, a.AllParams())
-		s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			if runner == nil {
-				return toolError(errNoSelfhostedRunner), nil
-			}
-			return selfhostedResult(runner.Read(ctx, a.Name, req.GetArguments()))
-		})
+		addSelfhostedRead(s, runner, a)
 	}
 }
 
+func addSelfhostedRead(s *server.MCPServer, runner *selfhostedtools.Runner, a selfhostedtools.Action) {
+	var tool mcp.Tool
+	switch {
+	case a.CreatesObjects:
+		tool = probeTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description+" Changes no setting of the self-hosted Nullify installation; deletes the temporary objects when it ends."))
+	case a.Local:
+		tool = readOnlyTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description))
+	default:
+		tool = readOnlyTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description+" Reads the self-hosted Nullify installation; changes nothing."))
+	}
+	setParams(&tool, a.AllParams())
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if runner == nil {
+			return toolError(errNoSelfhostedRunner), nil
+		}
+		return selfhostedResult(runner.Read(ctx, a.Name, req.GetArguments()))
+	})
+}
+
+// probeTool builds a tool that creates temporary objects and changes no
+// setting: it has no read-only hint and no destructive hint.
+func probeTool(name string, options ...mcp.ToolOption) mcp.Tool {
+	return mcp.NewTool(name, append(options, mcp.WithReadOnlyHintAnnotation(false), mcp.WithDestructiveHintAnnotation(false))...)
+}
+
 // registerSelfhostedWriteTools adds the two steps of a change: a plan, which
-// shows the dry run, and the apply of that plan.
+// shows the dry run, and the apply of that plan. It also adds the local
+// reads, such as the status of a change that an apply started.
 func registerSelfhostedWriteTools(s *server.MCPServer, runner *selfhostedtools.Runner) {
+	for _, a := range selfhostedtools.Actions() {
+		if a.Local {
+			addSelfhostedRead(s, runner, a)
+		}
+	}
+
 	writes := selfhostedtools.Names(true)
 	s.AddTool(readOnlyTool(selfhostedPlanTool,
 		mcp.WithDescription("Plan a change to the self-hosted Nullify installation. Runs the dry run of the action and "+
-			"returns a plan_id and a preview of what would change. Nothing changes. Show the preview to the user, "+
-			"then call selfhosted_apply with the plan_id only if the user agrees. A plan expires after 10 minutes."),
+			"returns a plan_id, a summary and a preview of what would change. Nothing changes. Show the summary and the "+
+			"preview to the user, then call selfhosted_apply with the plan_id, the action and the args of the plan only "+
+			"if the user agrees. A plan expires after 10 minutes."),
 		mcp.WithString("action", mcp.Required(), mcp.Enum(writes...), mcp.Description("The change to plan.")),
 		mcp.WithObject("args", mcp.Description(selfhostedtools.ArgsHelp(writes)))),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -91,16 +119,30 @@ func registerSelfhostedWriteTools(s *server.MCPServer, runner *selfhostedtools.R
 
 	s.AddTool(writeTool(selfhostedApplyTool,
 		mcp.WithDescription("Apply a plan from selfhosted_plan to the self-hosted Nullify installation. Call it only "+
-			"after the user agreed to the preview. It refuses a plan that is unknown, expired or already applied, and "+
-			"a plan made before the installation changed; then make a new plan."),
+			"after the user agreed to the preview. Repeat the action and the args of the plan exactly, so the approval "+
+			"dialog shows what runs. It refuses a plan that is unknown, expired or already applied, an action or args "+
+			"that differ from the plan, and a plan made before the installation or a local file changed; then make a "+
+			"new plan. A long change keeps running after this call returns with running set: read "+
+			"selfhosted_apply_status with the operation_id. Cancelling the call does not stop the change."),
 		mcp.WithString("plan_id", mcp.Required(), mcp.Description("The plan_id that selfhosted_plan returned.")),
+		mcp.WithString("action", mcp.Required(), mcp.Enum(writes...), mcp.Description("The action of the plan.")),
+		mcp.WithObject("args", mcp.Description("The args of the plan, unchanged.")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true: the user agreed to the preview."))),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if runner == nil {
 				return toolError(errNoSelfhostedRunner), nil
 			}
+			args, err := objectArg(req.GetArguments(), "args")
+			if err != nil {
+				return toolError(err), nil
+			}
 			confirm, _ := req.GetArguments()["confirm"].(bool)
-			return selfhostedResult(runner.Apply(ctx, getStringArg(req.GetArguments(), "plan_id"), confirm))
+			return selfhostedResult(runner.Apply(ctx, selfhostedtools.ApplyRequest{
+				PlanID:  getStringArg(req.GetArguments(), "plan_id"),
+				Action:  getStringArg(req.GetArguments(), "action"),
+				Args:    args,
+				Confirm: confirm,
+			}))
 		})
 }
 

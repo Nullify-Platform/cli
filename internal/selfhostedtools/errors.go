@@ -14,6 +14,9 @@ var (
 	// ErrUnknownPlan is returned for a plan id that this process did not make,
 	// that was applied already or that expired.
 	ErrUnknownPlan = errors.New("unknown or expired plan; make a new plan")
+	// ErrNoKubeContext is returned for a change with no explicit kube
+	// context.
+	ErrNoKubeContext = errors.New("a change needs an explicit kube context: pass kube_context, set K8S_CONTEXT, or select an install profile with a kube context (nullify selfhosted install add)")
 	// ErrStalePlan is returned when the installation changed after the plan.
 	ErrStalePlan = errors.New("the installation changed after the plan; make a new plan")
 	// ErrNotConfirmed is returned when an apply has no confirmation.
@@ -23,6 +26,15 @@ var (
 	ErrNoFacts = errors.New("the status output does not identify the installed release")
 	// ErrCommandFailed is returned when the command returns an error.
 	ErrCommandFailed = errors.New("selfhosted command failed")
+	// ErrPlanMismatch is returned when the action or the arguments of an
+	// apply are not those of the plan. The plan is dropped.
+	ErrPlanMismatch = errors.New("the action and args of the apply are not those of the plan; make a new plan")
+	// ErrApplyRunning is returned when an apply starts while another apply
+	// of this process still runs.
+	ErrApplyRunning = errors.New("another change is still running; read apply_status")
+	// ErrUnknownOperation is returned for an operation id that this process
+	// did not start.
+	ErrUnknownOperation = errors.New("this process started no such change; maintenance_status shows the journal of an upgrade in the cluster")
 )
 
 var (

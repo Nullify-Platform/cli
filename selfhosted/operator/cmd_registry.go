@@ -145,8 +145,10 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 			}
 			secretName := firstNonEmpty(secret, name(k.release, "registry"))
 			jobs := jobsNamespace
+			var values *chartValues
 			if jobs == "" {
-				if values, _, err := installedValues(cmd.Context(), k); err == nil {
+				if v, _, err := installedValues(cmd.Context(), k); err == nil {
+					values = v
 					jobs = values.jobsNamespace(k.namespace)
 					secretName = firstNonEmpty(secret, values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
 				} else {
@@ -172,9 +174,16 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			credential := registrycred.Credential{Registry: token.Registry, ExpiresAt: token.ExpiresAt, DockerConfigJSON: []byte(token.DockerConfigJSON)}
-			if token.DockerConfigJSON == "" {
-				return fmt.Errorf("%w: the registry login has no docker config", ErrCommand)
+			if values == nil {
+				values, _, _ = installedValues(cmd.Context(), k)
+			}
+			checker := registrycred.Client{Now: s.now}
+			if values != nil {
+				checker.ExpectedRegistry = values.managedPullRegistry()
+			}
+			credential, err := checker.Check(token.Registry, token.ExpiresAt, token.DockerConfigJSON)
+			if err != nil {
+				return fmt.Errorf("check the registry login: %w", err)
 			}
 			data, annotations := credential.SecretData()
 			plan.Secrets = []string{}

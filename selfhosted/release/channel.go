@@ -78,7 +78,7 @@ func (c *Channel) Download(ctx context.Context, version string) (*Downloaded, er
 	if got := sha256Hex(raw); got != entry.ReleaseJSONSHA256 {
 		return nil, fmt.Errorf("%w: release.json sha256 %s, the index pins %s", ErrDigestMismatch, got, entry.ReleaseJSONSHA256)
 	}
-	m, err := VerifyManifest(c.Keys, c.now(), raw, sig)
+	m, err := VerifyManifest(c.Keys, entry.publishedAt(c.now()), raw, sig)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,11 @@ func (c *Channel) DownloadBundle(ctx context.Context, version, dir string) (stri
 	if sum != want {
 		return "", fmt.Errorf("%w: %s sha256 %x, the .sha256 file says %x", ErrDigestMismatch, name, sum, want)
 	}
-	if _, err := VerifyDigest(c.Keys, c.now(), sum, sig); err != nil {
+	key, err := VerifyDigestUntimed(c.Keys, sum, sig)
+	if err != nil {
+		return "", fmt.Errorf("verify %s: %w", name, err)
+	}
+	if err := CheckKeyTime(key, c.publishedAt(version)); err != nil {
 		return "", fmt.Errorf("verify %s: %w", name, err)
 	}
 	if err := os.Rename(part.Name(), path); err != nil {
@@ -243,6 +247,20 @@ func (c *Channel) fetch(ctx context.Context, version string, artifacts []Artifac
 		files[name] = data
 	}
 	return files, nil
+}
+
+// publishedAt returns the signed publication time of version in the cached index, or the current time when
+// the cache does not have it.
+func (c *Channel) publishedAt(version string) time.Time {
+	index, err := c.Cache.Index(c.Keys, c.now())
+	if err != nil {
+		return c.now()
+	}
+	entry, ok := index.Entry(version)
+	if !ok {
+		return c.now()
+	}
+	return entry.publishedAt(c.now())
 }
 
 func (c *Channel) now() time.Time {

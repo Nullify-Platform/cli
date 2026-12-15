@@ -112,15 +112,15 @@ func (c LicenseClaims) serviceURL(pick func(billing, distribution, gateway strin
 }
 
 // Endpoints returns the Nullify endpoints of the licence from its region and
-// cloud URL claims. It returns region.ErrNoRegion for a licence with neither.
+// cloud URL claims, for the chart settings that the licence decides. It
+// returns region.ErrNoRegion for a licence with neither. The distribution
+// address is always that of the region table: the CLI sends the licence
+// credential to it, so a licence field never sets it (see distributionURL).
 func (c LicenseClaims) Endpoints() (region.Endpoints, error) {
 	billing := firstNonEmpty(c.serviceURL(func(b, _, _ string) string { return b }), c.CloudURL)
 	endpoints, err := region.Resolve(c.RegionValue(), billing)
 	if err != nil {
 		return region.Endpoints{}, err
-	}
-	if distribution := c.serviceURL(func(_, d, _ string) string { return d }); distribution != "" {
-		endpoints.DistributionURL = distribution
 	}
 	if gateway := c.serviceURL(func(_, _, g string) string { return g }); gateway != "" {
 		endpoints.GatewayURL = gateway

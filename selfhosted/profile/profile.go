@@ -241,18 +241,54 @@ func (s *Store) Save(f *File) error {
 	return nil
 }
 
-// SelectedAirgapped reports whether the profile of $NULLIFY_SELFHOSTED_INSTALL,
-// else the current profile, is air-gapped. A missing or unreadable store is not
-// air-gapped.
-func SelectedAirgapped() bool {
+// SelectedAirgapped reports whether the selected profile is air-gapped: the
+// profile install (the --install flag), else $NULLIFY_SELFHOSTED_INSTALL, else
+// the current profile. A missing store and no selected profile are not
+// air-gapped. It fails closed: a store that cannot be read and a named profile
+// that the store does not have count as air-gapped, so the CLI does not call
+// out from an install it cannot identify.
+func SelectedAirgapped(install string) bool {
 	store, err := Default()
 	if err != nil {
-		return false
+		return true
 	}
 	f, err := store.Load()
 	if err != nil {
-		return false
+		return true
 	}
-	p, ok, err := f.Select(os.Getenv(EnvInstall))
-	return err == nil && ok && p.Airgapped()
+	p, ok, err := f.Select(firstNonEmpty(install, os.Getenv(EnvInstall)))
+	if err != nil {
+		return true
+	}
+	return ok && p.Airgapped()
+}
+
+// SelectedKubeContext returns the kube context of the selected profile: the
+// profile install, else $NULLIFY_SELFHOSTED_INSTALL, else the current
+// profile. It returns "" when no profile is selected or the profile has no
+// kube context, and an error when the store cannot be read or does not have
+// the named profile.
+func SelectedKubeContext(install string) (string, error) {
+	store, err := Default()
+	if err != nil {
+		return "", err
+	}
+	f, err := store.Load()
+	if err != nil {
+		return "", err
+	}
+	p, _, err := f.Select(firstNonEmpty(install, os.Getenv(EnvInstall)))
+	if err != nil {
+		return "", err
+	}
+	return p.KubeContext, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

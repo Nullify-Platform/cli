@@ -317,8 +317,13 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 	if err != nil {
 		return fmt.Errorf("read the licence: %w", err)
 	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return err
+	}
 
-	credential, err := client.Exchange(ctx, raw)
+	client.Credential = bundle.Credential
+	credential, err := client.Exchange(ctx, bundle.License)
 	if err != nil {
 		return err
 	}
