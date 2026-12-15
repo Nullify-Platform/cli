@@ -193,7 +193,11 @@ unfinished journal and names the command that continues or ends it.
 A failure or a signal (Ctrl-C, SIGTERM) before `helm upgrade` starts the
 workloads again with the replicas and CronJob states from before the stop,
 closes the journal as `aborted` (it cannot resume; run the upgrade again) and
-frees the lock.
+frees the lock. This cleanup prints each Deployment that it waits for, and
+waits at most 10 minutes (or `--timeout`, when it is shorter) for all of them
+together. A second Ctrl-C stops the cleanup at once: the release can then be
+partly stopped and keep the lock, and `maintenance status`, then
+`maintenance off --apply --force`, end it.
 
 When `helm upgrade` or the checks after it fail, `upgrade --apply` rolls back
 by itself:

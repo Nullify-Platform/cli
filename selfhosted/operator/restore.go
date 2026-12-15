@@ -117,8 +117,10 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
-	cleanup := context.WithoutCancel(ctx)
-	err = runHeld(ctx, k, holder, operationRestore, func(ctx context.Context) error {
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	err = runHeld(sig, k, holder, operationRestore, func(ctx context.Context) error {
 		return restoreData(ctx, k, o, installed, installArgs, values, secrets, present, load)
 	})
 	return finishRestore(cleanup, k, holder, j, err)

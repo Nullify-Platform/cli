@@ -279,12 +279,17 @@ func TestHoldLease(t *testing.T) {
 // interruptNow makes every operation of the test see a signal at once.
 func interruptNow(t *testing.T) {
 	t.Helper()
+	signals := make(chan os.Signal, 1)
+	signals <- os.Interrupt
+	replaceSignals(t, signals)
+}
+
+// replaceSignals makes the operations of the test receive the signals of
+// the channel.
+func replaceSignals(t *testing.T, signals chan os.Signal) {
+	t.Helper()
 	saved := notifySignals
-	notifySignals = func(ctx context.Context) (context.Context, context.CancelFunc) {
-		ctx, cancel := context.WithCancel(ctx)
-		cancel()
-		return ctx, cancel
-	}
+	notifySignals = func() (<-chan os.Signal, func()) { return signals, func() {} }
 	t.Cleanup(func() { notifySignals = saved })
 }
 

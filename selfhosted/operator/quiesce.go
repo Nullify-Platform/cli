@@ -150,8 +150,9 @@ func quiesce(ctx context.Context, k *kube, values *chartValues, timeout string) 
 	return stopWorkloads(ctx, k, values, timeout, nil)
 }
 
-// resumeWorkloads gives each stopped Deployment its replicas back and resumes
-// the suspended CronJobs.
+// resumeWorkloads gives each stopped Deployment its replicas back, waits at
+// most timeout for all of them to be ready, and resumes the suspended
+// CronJobs.
 func resumeWorkloads(ctx context.Context, k *kube, timeout string) error {
 	if err := startDeployments(ctx, k, timeout, nil); err != nil {
 		return err
@@ -398,12 +399,46 @@ func startDeployments(ctx context.Context, k *kube, timeout string, only []strin
 		}
 		started = append(started, "deployment/"+item.Metadata.Name)
 	}
-	for _, deployment := range started {
-		if _, err := k.kubectlIn(ctx, "rollout", "status", deployment, "--timeout="+timeout); err != nil {
+	return waitRollouts(ctx, k, started, timeout)
+}
+
+// waitRollouts waits until each Deployment is ready, and prints the progress.
+// timeout is the limit for all the Deployments together, not for each.
+func waitRollouts(ctx context.Context, k *kube, deployments []string, timeout string) error {
+	if len(deployments) == 0 {
+		return nil
+	}
+	limit, err := time.ParseDuration(timeout)
+	if err != nil {
+		return fmt.Errorf("%w: timeout %q: %w", ErrInvalidOption, timeout, err)
+	}
+	deadline := time.Now().Add(limit)
+	for i, deployment := range deployments {
+		wait := timeout
+		if i > 0 {
+			left := time.Until(deadline).Round(time.Second)
+			if left <= 0 {
+				return fmt.Errorf("%w: %d Deployments, from %s on, were not ready within %s; they start without the CLI: nullify selfhosted health shows them",
+					ErrTimeout, len(deployments)-i, deployment, timeout)
+			}
+			wait = left.String()
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for %s to be ready (%d of %d, up to %s)\n", deployment, i+1, len(deployments), wait)
+		if _, err := k.kubectlIn(ctx, "rollout", "status", deployment, "--timeout="+wait); err != nil {
 			return fmt.Errorf("start %s: %w", deployment, err)
 		}
 	}
 	return nil
+}
+
+// cleanupTimeout returns the limit of the rollout wait in the cleanup after a
+// failed or interrupted operation: timeout, at most cleanupRolloutLimit.
+func cleanupTimeout(timeout string) string {
+	limit, err := time.ParseDuration(timeout)
+	if err != nil || limit <= cleanupRolloutLimit {
+		return timeout
+	}
+	return cleanupRolloutLimit.String()
 }
 
 // finished reports a Job that completed or failed. A Job with no active Pod

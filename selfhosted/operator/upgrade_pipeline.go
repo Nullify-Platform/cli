@@ -9,12 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
@@ -463,29 +461,27 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return err
 	}
 
-	return u.finish(u.cleanup, holder, runHeld(ctx, k, holder, operationUpgrade, u.run))
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	u.cleanup = sig.cleanup
+	return u.finish(u.cleanup, holder, runHeld(sig, k, holder, operationUpgrade, u.run))
 }
 
 // runHeld runs an operation that holds the maintenance Lease: it renews the
-// Lease while run runs, and stops run on SIGINT or SIGTERM. The error of an
-// interrupted run is ErrInterrupted; the error of a run that lost the Lease
-// is ErrLeaseLost.
-func runHeld(ctx context.Context, k *kube, holder, operation string, run func(context.Context) error) error {
-	signalCtx, stopSignals := notifySignals(ctx)
-	defer stopSignals()
-	runCtx, stopLease := holdLease(signalCtx, k, holder, operation)
+// Lease while run runs, and the first signal of sig stops run. The error of
+// an interrupted or cancelled run is ErrInterrupted; the error of a run that
+// lost the Lease is ErrLeaseLost. The caller cleans up on sig.cleanup.
+func runHeld(sig *heldSignals, k *kube, holder, operation string, run func(context.Context) error) error {
+	runCtx, stopLease := holdLease(sig.run, k, holder, operation)
 	err := run(runCtx)
 	err = errors.Join(err, stopLease())
-	if err != nil && signalCtx.Err() != nil && !errors.Is(err, ErrLeaseLost) {
+	if err != nil && sig.run.Err() != nil && !errors.Is(err, ErrLeaseLost) {
 		err = errors.Join(ErrInterrupted, err)
+		if sig.interrupted() {
+			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now puts the release back as the journal requires. Press Ctrl-C again to stop at once")
+		}
 	}
 	return err
-}
-
-// notifySignals returns a context that SIGINT or SIGTERM cancels, and the
-// function that stops catching them. Tests replace it.
-var notifySignals = func(ctx context.Context) (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 }
 
 // steps names the steps that an apply runs.
@@ -951,7 +947,7 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
 		var resumeErr error
 		if !u.o.noMaintenance && (failed == stepQuiesce || j.finished(stepQuiesce)) {
-			resumeErr = resumeWorkloads(ctx, k, u.o.release.timeout)
+			resumeErr = resumeWorkloads(ctx, k, cleanupTimeout(u.o.release.timeout))
 		}
 		j.State = journalAborted
 		if resumeErr != nil {
@@ -1015,7 +1011,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		return false, nil
 	}
 	if j.FromRevision > 0 && revision <= j.FromRevision {
-		resumeErr := resumeWorkloads(ctx, k, u.o.release.timeout)
+		resumeErr := resumeWorkloads(ctx, k, cleanupTimeout(u.o.release.timeout))
 		if resumeErr != nil {
 			return false, nil
 		}

@@ -29,15 +29,17 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string) error {
 		return err
 	}
 
-	cleanup := context.WithoutCancel(ctx)
-	err = runHeld(ctx, k, holder, operationMaintenance, func(ctx context.Context) error { return quiesce(ctx, k, values, timeout) })
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	err = runHeld(sig, k, holder, operationMaintenance, func(ctx context.Context) error { return quiesce(ctx, k, values, timeout) })
 	if errors.Is(err, ErrLeaseLost) {
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
 	}
 	if err != nil {
 		j.record(stepQuiesce, stepFailed, err.Error(), time.Now())
 		j.Error = err.Error()
-		if resumeErr := resumeWorkloads(cleanup, k, timeout); resumeErr != nil {
+		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(timeout)); resumeErr != nil {
 			j.State = journalHeld
 			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run nullify selfhosted maintenance off --apply", resumeErr, k.release),
 				j.save(cleanup, k, time.Now()))
@@ -95,8 +97,10 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 		return err
 	}
 
-	cleanup := context.WithoutCancel(ctx)
-	err = runHeld(ctx, k, holder, j.Operation, func(ctx context.Context) error { return resumeWorkloads(ctx, k, timeout) })
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	err = runHeld(sig, k, holder, j.Operation, func(ctx context.Context) error { return resumeWorkloads(ctx, k, timeout) })
 	if errors.Is(err, ErrLeaseLost) {
 		return err
 	}

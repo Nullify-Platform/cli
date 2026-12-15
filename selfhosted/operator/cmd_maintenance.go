@@ -462,11 +462,13 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		if _, err := acquireLease(ctx, k, holder, operationMigrate, time.Now(), ""); err != nil {
 			return err
 		}
-		runErr := runHeld(ctx, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
+		sig := catchSignals(ctx, k.stderr)
+		defer sig.stop()
+		runErr := runHeld(sig, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 		if errors.Is(runErr, ErrLeaseLost) {
 			return runErr
 		}
-		return errors.Join(runErr, releaseLease(context.WithoutCancel(ctx), k, holder))
+		return errors.Join(runErr, releaseLease(sig.cleanup, k, holder))
 	}
 
 	j, err := resumableJournal(ctx, k, operationUpgrade)
@@ -481,8 +483,10 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
-	cleanup := context.WithoutCancel(ctx)
-	runErr := runHeld(ctx, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	runErr := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 	if errors.Is(runErr, ErrLeaseLost) {
 		return runErr
 	}

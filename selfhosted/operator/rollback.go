@@ -132,8 +132,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 
-	cleanup := context.WithoutCancel(ctx)
-	err = runHeld(ctx, k, holder, operationRollback, func(ctx context.Context) error {
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
 		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision.Revision, o)
 	})
 	switch {
@@ -141,7 +143,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
 	case err != nil && j.failedStep() == stepQuiesce:
 		j.Error = err.Error()
-		if resumeErr := resumeWorkloads(cleanup, k, o.timeout); resumeErr != nil {
+		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
 			j.State = journalFailed
 			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run the rollback again, or nullify selfhosted maintenance off --apply --force", resumeErr, k.release),
 				j.save(cleanup, k, time.Now()))

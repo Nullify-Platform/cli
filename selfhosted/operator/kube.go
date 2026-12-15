@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // kube runs kubectl and helm against one kubeconfig context, namespace and
@@ -196,10 +197,15 @@ func stream(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, what
 	return streamEnv(ctx, stdin, stdout, stderr, mergeEnvironment(nil, nil), what, name, args...)
 }
 
+// commandWaitDelay is how long a command whose context ends can keep its
+// output open before the CLI stops to wait for it.
+const commandWaitDelay = 5 * time.Second
+
 // streamEnv runs a command with the given environment; nil keeps the
 // environment of this process.
 func streamEnv(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, env []string, what, name string, args ...string) error {
 	command := exec.CommandContext(ctx, name, args...)
+	command.WaitDelay = commandWaitDelay
 	command.Env = env
 	command.Stdin = stdin
 	command.Stdout = stdout
