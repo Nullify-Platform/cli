@@ -399,6 +399,13 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if err != nil {
 		return err
 	}
+	if pinned, err := pinStorageClass(ctx, k, &o.release, values); err != nil {
+		return err
+	} else if pinned != "" {
+		if values, err = plannedRelease(ctx, k, o.release, true); err != nil {
+			return err
+		}
+	}
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
 		return err
 	}
