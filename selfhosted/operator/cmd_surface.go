@@ -240,7 +240,7 @@ func (j *jsonSink) addCheck(result checkResult) {
 }
 
 func (j *jsonSink) envelope(command string, err error) Envelope {
-	e := Envelope{Schema: EnvelopeSchema, Command: command, OK: err == nil, Checks: j.checks, Truncated: j.truncated}
+	e := Envelope{Schema: EnvelopeSchema, Command: command, OK: err == nil || isOutcome(err), Checks: j.checks, Truncated: j.truncated}
 	if err != nil {
 		e.Error = err.Error()
 	}

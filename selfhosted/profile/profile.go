@@ -41,6 +41,9 @@ type Install struct {
 	// Connectivity is connected or airgapped. An air-gapped profile makes
 	// no network call to Nullify and turns off the self-update of the CLI.
 	Connectivity string `yaml:"connectivity,omitempty" json:"connectivity,omitempty"`
+	// ClusterID is the UID of the kube-system namespace of the cluster of
+	// the install. The commands refuse a context of another cluster.
+	ClusterID string `yaml:"clusterId,omitempty" json:"clusterId,omitempty"`
 }
 
 // Airgapped reports whether the install has no connection to Nullify.

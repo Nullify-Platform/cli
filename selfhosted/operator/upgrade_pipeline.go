@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -48,9 +49,13 @@ type upgradeOptions struct {
 	noBackup      bool
 	noMaintenance bool
 	skipVerify    bool
-	yes           bool
-	testTimeout   string
-	cliVersion    string
+	// noRollback keeps a failed upgrade in maintenance mode instead of the
+	// automatic rollback.
+	noRollback     bool
+	yes            bool
+	confirmRelease string
+	testTimeout    string
+	cliVersion     string
 }
 
 // releaseSource gives releases whose signatures and digests are checked.
@@ -297,6 +302,7 @@ func printReleaseNotes(ctx context.Context, out io.Writer, src releaseSource, in
 type upgradeRun struct {
 	k       *kube
 	o       upgradeOptions
+	in      io.Reader
 	values  *chartValues
 	journal *journal
 	want    string
@@ -408,7 +414,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 	}
 
-	if !o.yes {
+	if o.noBackup && !o.noMaintenance && !o.resume {
+		if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Upgrade release %s without a backup: when a migration fails, only your provider snapshots can return the data", k.release)); err != nil {
+			return err
+		}
+	} else if !o.yes {
 		_, _ = fmt.Fprintf(k.stdout, "Upgrade release %s in namespace %s to chart %s (%s): %s. Type the release name (%s) to continue: ",
 			k.release, k.namespace, firstNonEmpty(values.chartVersion, "unknown"), firstNonEmpty(j.Chart, o.release.chart.ref), strings.Join(o.steps(), ", "), k.release)
 		if err := confirm(in, k.release); err != nil {
@@ -416,7 +426,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 	}
 
-	u := &upgradeRun{k: k, o: o, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
+	u := &upgradeRun{k: k, o: o, in: in, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
 		if err := checkLeaseFree(ctx, k, u.now()); err != nil {
 			return err
@@ -436,10 +446,16 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if err != nil {
 			return errors.Join(err, releaseLease(u.cleanup, k, holder))
 		}
+		revision, err := currentRevision(ctx, k)
+		if err != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: %v; a failed upgrade cannot roll helm back without a backup\n", err)
+		}
+		installedFacts, _ := readVersionFacts(ctx, k)
 		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
 			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
 			Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient, SkipDatabases: o.backup.skipDatabases,
-			NoBackup: o.noBackup, SkipVerify: o.skipVerify, StartedAt: u.now().UTC()}
+			NoBackup: o.noBackup, SkipVerify: o.skipVerify, FromRevision: revision, MigrationKey: installedFacts.MigrationKey,
+			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}
 	j.Holder, j.State, j.Error = holder, journalRunning, ""
 	u.journal = j
@@ -702,7 +718,31 @@ func (u *upgradeRun) backup(ctx context.Context) error {
 			return err
 		}
 	}
-	return backup(ctx, u.k, u.o.backup)
+	if err := backup(ctx, u.k, u.o.backup); err != nil {
+		return err
+	}
+	return verifyUpgradeBackup(ctx, u.k, u.o.backup)
+}
+
+// verifyUpgradeBackup checks the backup before the upgrade: its checksums
+// and, when it has databases, that pg_restore reads every dump. The upgrade
+// does not start on a backup that it cannot verify.
+func verifyUpgradeBackup(ctx context.Context, k *kube, o backupOptions) error {
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: verifying the backup in %s\n", o.output)
+	var err error
+	if o.skipDatabases {
+		err = verifyChecksums(o.output)
+	} else {
+		var out strings.Builder
+		err = verifyBackup(ctx, k, o.output, &out)
+		if err != nil {
+			_, _ = fmt.Fprint(k.stderr, out.String())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w. The upgrade did not start. Check the storage of the backup directory, move it away and run the upgrade again", ErrBackupUnverified, o.output, err)
+	}
+	return nil
 }
 
 // resumeBackupDir prepares the backup directory of a resumed backup step. It
@@ -774,7 +814,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		return err
 	}
 
-	r := &report{out: u.k.stdout, table: true}
+	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
 	checked := &report{out: u.k.stdout, table: true}
 	for _, result := range r.results {
@@ -918,7 +958,23 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		}
 		saveErr := j.save(ctx, k, u.now())
 		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before. The journal is closed: run the upgrade again, without --resume", runErr, k.release), saveErr, releaseLease(ctx, k, holder))
-	case stepUpgrade:
+	case stepUpgrade, stepCheck:
+		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
+			if handled, err := u.autoRollback(ctx, holder, runErr); handled {
+				return err
+			}
+		}
+		return u.keepLock(ctx, failed, interrupted, runErr)
+	default:
+		return u.keepLock(ctx, failed, interrupted, runErr)
+	}
+}
+
+// keepLock records a failed upgrade that keeps the release in maintenance
+// mode and the maintenance lock, and tells how to continue.
+func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bool, runErr error) error {
+	k, j := u.k, u.journal
+	if failed == stepUpgrade {
 		hint := "fix the cause, run nullify selfhosted migrate up --resume --apply when the migrations failed, then nullify selfhosted upgrade --resume --apply"
 		if interrupted {
 			hint = "helm may report the release as pending-upgrade; nullify selfhosted upgrade --resume --apply checks that first and tells how to clear it"
@@ -927,14 +983,67 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 			hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
 		}
 		return errors.Join(fmt.Errorf("%w; the release stays in maintenance mode: %s", runErr, hint), j.save(ctx, k, u.now()))
-	default:
-		hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
-		if interrupted {
-			hint = "run nullify selfhosted upgrade --resume --apply to continue"
-		}
-		if j.BackupDir != "" && failed == stepCheck {
-			hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
-		}
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", runErr, hint), j.save(ctx, k, u.now()))
 	}
+	hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
+	if interrupted {
+		hint = "run nullify selfhosted upgrade --resume --apply to continue"
+	}
+	if j.BackupDir != "" && failed == stepCheck {
+		hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
+	}
+	return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", runErr, hint), j.save(ctx, k, u.now()))
+}
+
+// autoRollback undoes an upgrade whose helm upgrade or checks failed, and
+// reports whether it handled the failure:
+//   - helm made no new revision: nothing changed; the workloads start again.
+//   - a backup with databases: rollback restores the databases and rolls
+//     helm back to the revision of the backup.
+//   - no such backup, and the target chart has the migration key of the
+//     installed chart (no migration ran): helm rolls back to the revision
+//     before the upgrade.
+//
+// In other cases, it does not handle the failure: the release keeps the
+// maintenance lock, because only a backup can return data that a migration
+// changed.
+func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr error) (bool, error) {
+	k, j := u.k, u.journal
+	revision, err := currentRevision(ctx, k)
+	if err != nil {
+		return false, nil
+	}
+	if j.FromRevision > 0 && revision <= j.FromRevision {
+		resumeErr := resumeWorkloads(ctx, k, u.o.release.timeout)
+		if resumeErr != nil {
+			return false, nil
+		}
+		j.State = journalAborted
+		return true, errors.Join(fmt.Errorf("%w; helm made no new revision, so release %s runs as before. The journal is closed: fix the cause and run the upgrade again", runErr, k.release),
+			j.save(ctx, k, u.now()), releaseLease(ctx, k, holder))
+	}
+
+	switch {
+	case j.BackupDir != "" && !j.SkipDatabases:
+		if err := j.save(ctx, k, u.now()); err != nil {
+			return false, nil
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart)\n", runErr, j.BackupDir)
+		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmRelease: k.release}); err != nil {
+			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s --apply again when the cause is fixed", err, j.BackupDir))
+		}
+		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
+			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))
+	case j.FromRevision > 0 && j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey:
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: no migration ran; rolling helm back to revision %d\n", runErr, j.FromRevision)
+		if err := k.helmStream(ctx, "rollback", k.release, strconv.Itoa(j.FromRevision), "--wait", "--wait-for-jobs", "--timeout", u.o.release.timeout); err != nil {
+			return false, nil
+		}
+		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {
+			return false, nil
+		}
+		j.State, j.RolledBack = journalAborted, "helm"
+		return true, errors.Join(fmt.Errorf("%w to revision %d: %w. Release %s runs %s again. Fix the cause, then run the upgrade again",
+			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), j.save(ctx, k, u.now()), releaseLease(ctx, k, holder))
+	}
+	return false, nil
 }

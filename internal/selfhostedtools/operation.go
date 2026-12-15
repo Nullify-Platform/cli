@@ -108,7 +108,7 @@ func journalState(result json.RawMessage) (string, string) {
 // launch starts the change of p on a context that the cancel of ctx does
 // not reach, bounded by applyTimeout.
 func (r *Runner) launch(ctx context.Context, p storedPlan) *operation {
-	argv := applyArgv(p.argv)
+	argv := applyArgv(p.argv, p.confirm...)
 	op := &operation{
 		id:      newOperationID(),
 		action:  p.action,

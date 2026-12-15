@@ -47,6 +47,9 @@ type Options struct {
 	// Distribution changes how the commands reach the distribution service
 	// and the registries. Nil uses the defaults.
 	Distribution *DistributionOptions
+	// Network makes the network checks of setup from this machine. Nil uses
+	// the resolver and the network of this machine.
+	Network NetworkProber
 }
 
 // LicenseAuthority checks a signed licence against the trusted licence keys.

@@ -480,6 +480,19 @@ A host outside `nullify.ai` must use `https`. Without a path, or with the path `
 
 `nullify selfhosted` installs and operates a self-hosted release on Kubernetes. `nullify k8s` and `nullify self-hosted` are the same command. Install `kubectl` and `helm` on your PATH. Access comes from your Kubernetes credentials; an API login is not necessary. Set `--kube-context` (or `K8S_CONTEXT`, or an install profile) to select the cluster; a command that changes the cluster refuses to run on the current kubeconfig context without one. The release and namespace both default to `nullify`; set `--release` and `--namespace` for other installations. To use the same context and identity for both tools, the CLI ignores Helm's `HELM_KUBE*` and `HELM_NAMESPACE` overrides, and it does not give Nullify or GitHub tokens to `helm` or `kubectl`.
 
+For a first install, `setup` needs only the licence file. It confirms the context by name, detects the platform, asks only what it cannot detect, checks DNS, TLS, the registry pull and your database and object store before it changes anything, and with `--apply` installs, verifies and prints the URL. It is safe to run again: a setup that stopped continues from the failed step.
+
+```sh
+nullify selfhosted setup --license nullify-license.json
+nullify selfhosted setup --license nullify-license.json --apply
+nullify selfhosted config set observability.mode=otlp observability.otlp.endpoint=https://otlp.example.com --apply
+nullify selfhosted upgrade --check
+nullify selfhosted upgrade --apply
+nullify selfhosted doctor --fix --apply
+```
+
+`install` stays for your own values files:
+
 ```sh
 nullify selfhosted install --kube-context prod --license nullify-license.json -f values.yaml
 nullify selfhosted install --kube-context prod --license nullify-license.json -f values.yaml --apply
@@ -508,7 +521,7 @@ nullify selfhosted update notes --from 1.2.0
 
 `info` prints the configured products, API address and AI and billing modes as JSON. `doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The licence check and the usage export (`license usage export`) run as Jobs with the api image of the release. By default a support bundle contains aggregate Pod health counts only; `--full` adds release state and recent logs, with Secret values removed. Review the local archive before you share it.
 
-To upgrade a release, read the release notes. Back up object storage and your own Secrets. Migrations are forward only. `upgrade --to` finds the release in the signed release index, verifies its `release.json` and chart, and prints the notes and required actions of each release in between. With `--apply` it holds a maintenance lock, records each step in a journal, stops the workloads, backs up the release, upgrades it, checks it and starts the workloads again. If it stops after `helm upgrade`, run `upgrade --resume --apply`, or `rollback --backup <dir> --apply` to go back to the backup.
+To upgrade a release, read the release notes. Back up object storage and your own Secrets. Migrations are forward only. `upgrade` without `--to` picks the next release that the upgrade rules allow; `upgrade --check` exits 10 when one is available. `upgrade --to` finds the release in the signed release index, verifies its `release.json` and chart, and prints the notes and required actions of each release in between. With `--apply` it holds a maintenance lock, records each step in a journal, stops the workloads, backs up the release, upgrades it, checks it and starts the workloads again. It verifies the backup before helm runs. When `helm upgrade` or the checks fail, it rolls back by itself: it restores the backup and the earlier helm revision, or, without a backup of the databases, rolls helm back only when no migration ran. Otherwise the release stays in maintenance mode: run `upgrade --resume --apply`, or `rollback --backup <dir> --apply` to go back to the backup.
 
 ```sh
 nullify selfhosted upgrade --to 1.4.0
@@ -526,7 +539,7 @@ nullify selfhosted upgrade --kube-context prod --chart "$CHART" --version 1.2.3 
 
 For an offline release, point `--chart` at your local chart directory or archive and omit `--version`. Mirror the images first. By default the upgrade reuses your installed values. Use `-f` once per local replacement values file.
 
-The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. `backup`, `restore`, `rollback`, `migrate up`, `maintenance on|off` and `license install` also preview without `--apply`, and no command asks a question with `--yes`. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. If any check fails, the upgrade stays applied. Inspect `status` and `doctor` before you take recovery action. `update` with no subcommand is the earlier name of `upgrade`; `update check` and `update notes` list new releases and their notes.
+The first command previews the upgrade. With `--apply`, the CLI backs up the release before Helm upgrades it. `backup`, `restore`, `rollback`, `migrate up`, `maintenance on|off` and `license install` also preview without `--apply`, and no command asks a question with `--yes`. Use an empty directory on encrypted storage. The PEM certificate encrypts the key Secrets. Database dumps are unencrypted. For cloud-token database authentication take provider snapshots and pass `--backup-skip-databases`. After the upgrade, the CLI runs health checks and a smoke test. Without `--backup-dir`, the backup goes to a new folder under `~/.nullify/selfhosted/installs/`, encrypted to the certificate that `setup` made. `update` with no subcommand is the earlier name of `upgrade`; `update check` and `update notes` list new releases and their notes.
 
 ### Multiple Instances
 

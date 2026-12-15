@@ -257,6 +257,7 @@ type node struct {
 	Spec struct {
 		Unschedulable bool    `json:"unschedulable"`
 		Taints        []taint `json:"taints"`
+		ProviderID    string  `json:"providerID"`
 	} `json:"spec"`
 	Status struct {
 		Allocatable map[string]string `json:"allocatable"`

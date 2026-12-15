@@ -5,6 +5,7 @@ package operator
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -64,6 +65,9 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	}
 	k.context = name
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: context %s, namespace %s, release %s\n", k.context, k.namespace, k.release)
+	if err := s.checkCluster(cmd, k); err != nil {
+		return nil, err
+	}
 	if writes && s.g.host != "" {
 		info, err := releaseInfo(cmd.Context(), k)
 		if err != nil {
@@ -75,6 +79,27 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		}
 	}
 	return k, nil
+}
+
+// checkCluster refuses the context of the selected install profile when it
+// now points at another cluster than the one that the profile records. A
+// profile records its cluster when setup makes it, or when install add
+// reads it. A cluster identity that cannot be read is a warning.
+func (s *settings) checkCluster(cmd *cobra.Command, k *kube) error {
+	want := s.g.profile.ClusterID
+	if !s.g.hasProfile || want == "" || k.context != s.g.profile.KubeContext || cmd.Annotations[annotationProfile] == profileSkip {
+		return nil
+	}
+	got, err := clusterID(cmd.Context(), k)
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: cannot check that context %s is the cluster of install profile %s: %v\n", k.context, s.g.profile.Name, err)
+		return nil
+	}
+	if got != want {
+		return fmt.Errorf("%w: context %s points to cluster %s, but install profile %s is on cluster %s. Nothing changed. Select the context of that install with --kube-context, "+
+			"or another install with --install (nullify selfhosted install list shows them)", ErrClusterMismatch, k.context, got, s.g.profile.Name, want)
+	}
+	return nil
 }
 
 // changesCluster reports a command that changes the cluster: --apply or
@@ -158,6 +183,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	addGlobalFlags(cmd, s)
 
 	cmd.AddCommand(
+		setupCommand(s),
 		secretsCommand(s),
 		doctorCommand(s),
 		healthCommand(s),
@@ -181,7 +207,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 }
 
 func doctorCommand(s *settings) *cobra.Command {
-	var inCluster, drain bool
+	var inCluster, drain, fix, apply bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check that the cluster can run the release, and the health of an installed release",
@@ -191,10 +217,19 @@ func doctorCommand(s *settings) *cobra.Command {
 			"value and that every Secret of nullify selfhosted secrets init has its keys. On an installed release it also checks\n" +
 			"the release, workloads (with those of the features the values turn on), migrations and wrapping key. --in-cluster also probes the dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
-			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.",
+			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
+			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
+			"no workload and lose no data: new image pull Secrets, the licence Secret from a newer --license file, and the\n" +
+			"Secrets that secrets init makes. It prints the other fixes (a pending helm revision, a stale maintenance lock).",
+		Example: "  nullify selfhosted doctor\n" +
+			"  nullify selfhosted doctor --fix\n" +
+			"  nullify selfhosted doctor --fix --apply --license " + LicenseFileName,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if apply && !fix {
+				return fmt.Errorf("%w: --apply needs --fix", ErrInvalidOption)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
@@ -242,9 +277,22 @@ func doctorCommand(s *settings) *cobra.Command {
 					drainWorkers(ctx, k, values, r)
 				}
 			}
-			return r.result()
+			if !fix {
+				return r.result()
+			}
+			r.flush()
+			fixes, fixErr := s.doctorFixes(ctx, k, values, r, apply)
+			if err := emit(cmd, fixes, func(w io.Writer) error { printFixes(w, fixes, apply); return nil }); err != nil {
+				return err
+			}
+			if fixErr != nil || !apply {
+				return errors.Join(fixErr, r.result())
+			}
+			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
+	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
 	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
@@ -500,10 +548,11 @@ func restoreCommand(s *settings) *cobra.Command {
 			"Both suspend the CronJobs, stop the Deployments, Jobs and an in-cluster Temporal that keeps its data in\n" +
 			"PostgreSQL, restore, upgrade the release so the migrations bring the schema forward, and put the\n" +
 			"CronJobs and replicas back. After a failed restore the workloads stay stopped: run restore again.\n" +
-			"Without --apply, restore only reads the backup and prints what it would restore. --secrets-only --force\n" +
-			"replaces keys: it needs --confirm-release with the release name, or the name typed on a terminal.",
+			"Without --apply, restore only reads the backup and prints what it would restore. A restore of the databases\n" +
+			"and --secrets-only --force replace data: they need --confirm-release with the release name, or the name\n" +
+			"typed on a terminal; --yes does not confirm them.",
 		Example: "  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem\n" +
-			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --apply --yes",
+			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -529,8 +578,8 @@ func restoreCommand(s *settings) *cobra.Command {
 			o.timeout = s.timeoutValue()
 			o.yes = s.g.yes
 			o.confirmed = confirmRelease == k.release
-			if o.secretsOnly && o.force && !o.confirmed && o.yes {
-				return fmt.Errorf("%w: --secrets-only --force needs --confirm-release %s; --yes does not confirm a key replacement", ErrInvalidOption, k.release)
+			if (!o.secretsOnly || o.force) && !o.confirmed && o.yes {
+				return fmt.Errorf("%w. A restore replaces data: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
 			}
 			return restore(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
@@ -542,7 +591,7 @@ func restoreCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
 	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
 	f.BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
-	f.StringVar(&confirmRelease, "confirm-release", "", "with --secrets-only --force, the release name, to confirm the key replacement without a prompt")
+	confirmReleaseFlag(f, &confirmRelease)
 	return cmd
 }
 
@@ -590,10 +639,10 @@ func uninstallCommand(s *settings) *cobra.Command {
 		Short: "Uninstall the release; --purge also deletes the kept Secrets, volumes and namespaces",
 		Long: "uninstall without --apply prints what it would delete and changes nothing. With --apply it removes the\n" +
 			"release and keeps the generated Secrets, the volumes and the Job namespace (--keep-data, the default), so a\n" +
-			"new install with the same values finds its data. --purge --apply also deletes them; it needs\n" +
-			"--confirm-release with the release name, or the name typed on a terminal. Data encrypted under the deleted\n" +
-			"keys cannot be read again.",
-		Example: "  nullify selfhosted uninstall --apply\n" +
+			"new install with the same values finds its data. --purge --apply also deletes them. Every uninstall --apply\n" +
+			"needs --confirm-release with the release name, or the name typed on a terminal; --yes does not confirm it.\n" +
+			"Data encrypted under the deleted keys of a purge cannot be read again.",
+		Example: "  nullify selfhosted uninstall --confirm-release nullify --apply\n" +
 			"  nullify selfhosted uninstall --purge --confirm-release nullify --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -610,15 +659,15 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if !apply {
 				return previewUninstall(cmd, k, o.purge)
 			}
+			if s.g.yes && confirmRelease == "" {
+				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
+			}
 			if o.purge {
 				if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
 					return err
 				}
-				o.yes = confirmRelease == k.release
-				if !o.yes && s.g.yes {
-					return fmt.Errorf("%w: --purge needs --confirm-release %s; --yes does not confirm a purge", ErrInvalidOption, k.release)
-				}
 			}
+			o.yes, o.confirmRelease = s.g.yes, confirmRelease
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}
@@ -626,7 +675,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 	f.BoolVar(&apply, "apply", false, "uninstall (default: print what would be deleted)")
 	f.BoolVar(&keepData, "keep-data", false, "keep the generated Secrets, volumes and the Job namespace (the default without --purge)")
 	f.BoolVar(&o.purge, "purge", false, "also delete the generated Secrets, PVCs, the Job namespace and the recipe sandbox namespace")
-	f.StringVar(&confirmRelease, "confirm-release", "", "with --purge, the release name, to confirm the deletion of its data without a prompt")
+	confirmReleaseFlag(f, &confirmRelease)
 	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "with --purge, the Job namespace of a release that is not installed, when the chart did not make it")
 	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace")
 	return cmd

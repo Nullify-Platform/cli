@@ -637,7 +637,7 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	_, _, err = runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--purge", "--confirm-release", "other", "--apply")
 	require.ErrorIs(t, err, ErrInvalidOption)
 	_, _, err = runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--purge", "--yes", "--apply", "--chart", "./chart")
-	require.ErrorContains(t, err, "--purge needs --confirm-release nullify")
+	require.ErrorIs(t, err, ErrNotConfirmable)
 }
 
 func TestSupportBundleFlags(t *testing.T) {

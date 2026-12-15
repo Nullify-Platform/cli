@@ -14,10 +14,11 @@ import (
 
 // rollbackOptions are the inputs of nullify selfhosted rollback.
 type rollbackOptions struct {
-	backupDir string
-	timeout   string
-	apply     bool
-	yes       bool
+	backupDir      string
+	timeout        string
+	apply          bool
+	yes            bool
+	confirmRelease string
 }
 
 // helmRevision is one revision of helm history.
@@ -108,11 +109,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to roll back")
 		return nil
 	}
-	if !o.yes {
-		_, _ = fmt.Fprintf(k.stdout, "The data written since the backup is lost. Type the release name (%s) to continue: ", k.release)
-		if err := confirm(in, k.release); err != nil {
-			return err
-		}
+	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Rollback replaces the databases of release %s with the backup of %s: the data written since the backup is lost",
+		k.release, manifest.CreatedAt.Format(time.RFC3339))); err != nil {
+		return err
 	}
 
 	prior, err := readJournal(ctx, k)

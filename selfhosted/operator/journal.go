@@ -60,20 +60,30 @@ type journal struct {
 	ChartSHA256  string `json:"chartSHA256,omitempty"`
 	// ChartVerified is true when the chart is the archive of release To
 	// that the CLI checked against the signed release.json.
-	ChartVerified bool          `json:"chartVerified,omitempty"`
-	Values        []string      `json:"values,omitempty"`
-	ValuesSHA256  []string      `json:"valuesSHA256,omitempty"`
-	Set           []string      `json:"set,omitempty"`
-	BackupDir     string        `json:"backupDir,omitempty"`
-	Recipient     string        `json:"recipient,omitempty"`
-	SkipDatabases bool          `json:"skipDatabases,omitempty"`
-	NoBackup      bool          `json:"noBackup,omitempty"`
-	SkipVerify    bool          `json:"skipVerify,omitempty"`
-	State         string        `json:"state"`
-	Error         string        `json:"error,omitempty"`
-	Steps         []journalStep `json:"steps"`
-	StartedAt     time.Time     `json:"startedAt"`
-	UpdatedAt     time.Time     `json:"updatedAt"`
+	ChartVerified bool     `json:"chartVerified,omitempty"`
+	Values        []string `json:"values,omitempty"`
+	ValuesSHA256  []string `json:"valuesSHA256,omitempty"`
+	Set           []string `json:"set,omitempty"`
+	BackupDir     string   `json:"backupDir,omitempty"`
+	Recipient     string   `json:"recipient,omitempty"`
+	SkipDatabases bool     `json:"skipDatabases,omitempty"`
+	NoBackup      bool     `json:"noBackup,omitempty"`
+	SkipVerify    bool     `json:"skipVerify,omitempty"`
+	// FromRevision is the helm revision of the release before the upgrade.
+	FromRevision int `json:"fromRevision,omitempty"`
+	// MigrationKey and TargetMigrationKey are the migration keys of the
+	// installed and the target chart. When they are equal, the upgrade runs
+	// no migration and a helm rollback is safe.
+	MigrationKey       string `json:"migrationKey,omitempty"`
+	TargetMigrationKey string `json:"targetMigrationKey,omitempty"`
+	// RolledBack tells how a failed upgrade was undone: backup (databases
+	// and chart) or helm (chart only).
+	RolledBack string        `json:"rolledBack,omitempty"`
+	State      string        `json:"state"`
+	Error      string        `json:"error,omitempty"`
+	Steps      []journalStep `json:"steps"`
+	StartedAt  time.Time     `json:"startedAt"`
+	UpdatedAt  time.Time     `json:"updatedAt"`
 }
 
 // journalStep is one finished step of a journal.

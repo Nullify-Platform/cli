@@ -71,6 +71,9 @@ type Action struct {
 	// exist yet. Its plan takes the facts from the data of its own dry run,
 	// which must say that the release is not installed.
 	NewRelease bool
+	// ConfirmRelease is set for a write that cannot be undone. Its apply
+	// passes --confirm-release with the release of the approved plan.
+	ConfirmRelease bool
 }
 
 // NeedsApproval reports whether the user must approve the action before it
@@ -121,11 +124,11 @@ var actions = []Action{
 	{Name: "apply_status", Local: true, Description: "Progress, result and maintenance journal state of a change that this assistant session started. A long change, such as an upgrade, keeps running after the apply returns.",
 		Params: []Param{{Name: "operation_id", Kind: KindString, Description: "The operation_id that the apply returned. Default: the newest change."}}},
 
-	{Name: "upgrade", Command: []string{"upgrade"}, Write: true, Journaled: true, Description: "Upgrade the installation to a version. Takes a backup first.",
+	{Name: "upgrade", Command: []string{"upgrade"}, Write: true, Journaled: true, Description: "Upgrade the installation to a version. Takes and verifies a backup first. When the upgrade or its checks fail, it rolls back to the backup by itself.",
 		Params: []Param{
 			{Name: "version", Flag: "--to", Kind: KindString, Required: true, Description: versionParam.Description},
-			{Name: "backup_dir", Flag: "--backup-dir", Kind: KindString, Required: true, Path: LocalPath, Description: "Empty folder on this computer for the backup taken before the upgrade."},
-			{Name: "backup_recipient", Flag: "--backup-recipient", Kind: KindString, Required: true, Path: LocalPath, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
+			{Name: "backup_dir", Flag: "--backup-dir", Kind: KindString, Path: LocalPath, Description: "Empty folder on this computer for the backup taken before the upgrade. Default: a new folder under ~/.nullify/selfhosted/installs."},
+			{Name: "backup_recipient", Flag: "--backup-recipient", Kind: KindString, Path: LocalPath, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to. Default: the backup certificate that setup made."},
 		}},
 	{Name: "migrate_up", Command: []string{"migrate", "up"}, Write: true, Journaled: true, Description: "Run the pending database migrations of the installed version."},
 	{Name: "backup_create", Command: []string{"backup", "create"}, Write: true, Description: "Back up the databases and configuration of the installation.",
@@ -133,12 +136,12 @@ var actions = []Action{
 			{Name: "dir", Flag: "--dir", Kind: KindString, Required: true, Path: LocalPath, Description: "Folder on this computer for the backup. Must be empty or absent."},
 			{Name: "recipient", Flag: "--recipient", Kind: KindString, Required: true, Path: LocalPath, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
 		}},
-	{Name: "restore", Command: []string{"restore"}, Write: true, Description: "Restore the installation from a backup.",
+	{Name: "restore", Command: []string{"restore"}, Write: true, ConfirmRelease: true, Description: "Restore the installation from a backup. Replaces the databases: the data written since the backup is lost.",
 		Params: []Param{
 			{Name: "from", Flag: "--from", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder to restore from."},
 			{Name: "secrets_key", Flag: "--secrets-key", Kind: KindString, Required: true, Path: LocalPath, Description: "Private key (PEM) of the certificate that the backup was encrypted to."},
 		}},
-	{Name: "rollback", Command: []string{"rollback"}, Write: true, Journaled: true, Description: "Return the installation to the version and data of a backup taken before an upgrade.",
+	{Name: "rollback", Command: []string{"rollback"}, Write: true, Journaled: true, ConfirmRelease: true, Description: "Return the installation to the version and data of a backup taken before an upgrade. The data written since the backup is lost.",
 		Params: []Param{{Name: "backup", Flag: "--backup", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder of the upgrade to undo."}}},
 	{Name: "license_install", Command: []string{"license", "install"}, Write: true, Description: "Install a new or renewed licence file.",
 		Params: []Param{{Name: "file", Kind: KindString, Required: true, Path: LocalPath, Description: "Path of the licence file, for example nullify-license.json."}}},
@@ -150,6 +153,13 @@ var actions = []Action{
 			{Name: "values", Flag: "--values", Kind: KindString, Required: true, Path: LocalPath, Description: "Values file of the release, for example from nullify selfhosted config init."},
 			{Name: "version", Flag: "--version", Kind: KindString, Description: "Release version to install. Default: the newest release that the licence allows."},
 		}},
+	{Name: "setup", Command: []string{"setup"}, Write: true, NewRelease: true, Description: "Set up a new installation from the licence file and a values file: check the cluster, the connections, DNS, TLS and the registry, then make the namespace and the Secrets, install the release and verify it. Asks no questions. A setup that stopped continues from the failed step.",
+		Params: []Param{
+			{Name: "license", Flag: "--license", Kind: KindString, Required: true, Path: LocalPath, Description: "Licence bundle file, for example nullify-license.json."},
+			{Name: "values", Flag: "--values", Kind: KindString, Required: true, Path: LocalPath, Description: "Values file of the release, for example from nullify selfhosted config init."},
+		}},
+	{Name: "config_set", Command: []string{"config", "set"}, Write: true, Description: "Change one setting of the installation. Checks it against the licence and the chart, shows the change, upgrades the release with the new value and rolls back when the upgrade fails.",
+		Params: []Param{{Name: "setting", Kind: KindString, Required: true, Description: "The setting as key=value, for example ingress.className=nginx. The value is YAML."}}},
 	{Name: "pull_secret_refresh", Command: []string{"registry", "pull-secret", "refresh"}, Write: true, Description: "Renew the image pull secret from the licence credential."},
 }
 

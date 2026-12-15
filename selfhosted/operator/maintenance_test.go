@@ -241,7 +241,7 @@ func TestMaintenanceUnlock(t *testing.T) {
 		require.NotRegexp(t, ` (patch|delete|create|apply|replace) `, call)
 	}
 
-	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--apply", "--yes", "--kube-context", "prod"})
+	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
 	require.NoError(t, root.Execute())
 	got := loggedCalls(t, calls)
 	require.Contains(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found")
@@ -499,7 +499,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get secret nullify-generated*", exit: 1, stderr: "forbidden"}))
 	src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
-	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
 
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
 
@@ -539,7 +539,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	// The migration hook fails: the release stays in maintenance mode.
 	first := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, first, response{match: "helm*upgrade nullify " + upgradeCall, exit: 1, stderr: "pre-upgrade hooks failed"}))
-	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, skipVerify: true, cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", skipVerify: true, cliVersion: "0.44.0"}
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 	require.ErrorIs(t, err, ErrCommand)
 	require.ErrorContains(t, err, "migrate up --resume --apply")
@@ -767,7 +767,7 @@ func TestRollback(t *testing.T) {
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
 			root.SetErr(new(bytes.Buffer))
-			root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--kube-context", "prod"})
+			root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
 
 			err := root.Execute()
 
@@ -924,7 +924,7 @@ func TestUpgradeFlagsRefuseUnsafeCombinations(t *testing.T) {
 		{name: "resume with a new target", args: []string{"upgrade", "--resume", "--apply", "--to", "1.3.0"}},
 		{name: "resume without the journal", args: []string{"upgrade", "--resume", "--apply", "--no-maintenance"}},
 		{name: "a release and a chart", args: []string{"upgrade", "--to", "1.3.0", "--chart", "/chart"}},
-		{name: "apply without a backup choice", args: []string{"upgrade", "--to", "1.3.0", "--apply"}},
+		{name: "a backup and no backup", args: []string{"upgrade", "--to", "1.3.0", "--apply", "--backup-dir", "/backup", "--no-backup"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

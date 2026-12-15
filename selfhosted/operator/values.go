@@ -62,7 +62,15 @@ type chartValues struct {
 	Platform string `json:"platform"`
 	Domain   string `json:"domain"`
 	Webhooks string `json:"webhooks"`
-	TLS      struct {
+	Exposure struct {
+		AllowPublicApp bool `json:"allowPublicApp"`
+		Webhooks       struct {
+			// Public is auto, true or false.
+			Public any    `json:"public"`
+			Host   string `json:"host"`
+		} `json:"webhooks"`
+	} `json:"exposure"`
+	TLS struct {
 		Mode              string `json:"mode"`
 		CertManagerIssuer string `json:"certManagerIssuer"`
 		SecretName        string `json:"secretName"`
@@ -335,8 +343,21 @@ type advancedValues struct {
 		SandboxAllowedEgressCIDRs []string `json:"sandboxAllowedEgressCIDRs"`
 		Sandbox                   struct {
 			RuntimeClassName string `json:"runtimeClassName"`
+			RuntimeClassKind string `json:"runtimeClassKind"`
 		} `json:"sandbox"`
 	} `json:"jobs"`
+	StorageClassName string `json:"storageClassName"`
+	WorkloadIdentity struct {
+		AWS struct {
+			RoleArn string `json:"roleArn"`
+		} `json:"aws"`
+		GCP struct {
+			ServiceAccount string `json:"serviceAccount"`
+		} `json:"gcp"`
+		Azure struct {
+			ClientID string `json:"clientId"`
+		} `json:"azure"`
+	} `json:"workloadIdentity"`
 	Sandbox struct {
 		Runtime string `json:"runtime"`
 		Recipe  struct {

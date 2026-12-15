@@ -46,7 +46,7 @@ const upgradeInput = `{"action":"upgrade","args":{"version":"1.42.0"}}`
 
 var upgradePreview = Preview{Kind: PreviewShell, Title: "Change the self-hosted installation",
 	Subject:     "nullify selfhosted upgrade --to=1.42.0 --apply --yes",
-	Description: "Upgrade the installation to a version. Takes a backup first.",
+	Description: "Upgrade the installation to a version. Takes and verifies a backup first. When the upgrade or its checks fail, it rolls back to the backup by itself.",
 	Body: "Runs nullify selfhosted upgrade --to=1.42.0 --apply --yes on the installation with revision 7.\n\n" +
 		"{\n  \"dryRun\": true,\n  \"to\": \"1.42.0\"\n}", Label: "Selfhosted(upgrade)"}
 

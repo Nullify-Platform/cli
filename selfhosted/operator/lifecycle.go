@@ -521,6 +521,7 @@ type uninstallOptions struct {
 	deleteNamespace bool
 	jobsNamespace   string
 	yes             bool
+	confirmRelease  string
 }
 
 // uninstall removes the release. With purge it also deletes what the chart
@@ -543,13 +544,14 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 		jobsNamespace = values.jobsNamespace(k.namespace)
 	}
-	if o.purge && !o.yes {
-		_, _ = fmt.Fprintf(k.stdout, "Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
+	what := fmt.Sprintf("Uninstall removes release %s and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
+	if o.purge {
+		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
 			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
-			"read again. Type the release name (%s) to continue: ", jobsNamespace, k.namespace, k.release)
-		if err := confirm(in, k.release); err != nil {
-			return err
-		}
+			"read again", jobsNamespace, k.namespace)
+	}
+	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, what); err != nil {
+		return err
 	}
 
 	release, err := lockUninstall(ctx, k, installed)

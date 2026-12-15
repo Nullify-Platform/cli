@@ -20,9 +20,6 @@ import (
 // (Chart.yaml kubeVersion).
 const minimumMinor = 30
 
-// platforms are the values of platform.
-var platforms = []string{"eks", "gke", "aks", "onprem"}
-
 // minimumHelm is the lowest Helm version that has helm get metadata and helm
 // upgrade --reset-then-reuse-values.
 const (
@@ -67,6 +64,8 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkReferences(ctx, k, values, r)
 	checkSecretPlans(ctx, k, values, r)
 	checkIdentity(values, r)
+	checkPlatformIdentity(values, r)
+	checkLoadBalancers(ctx, k, values, r)
 	checkSourceControl(ctx, values, r)
 	checkLicense(ctx, k, values, r)
 	checkCapacity(ctx, k, values, r)
@@ -543,6 +542,12 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 	if !needsVolume {
 		return
 	}
+	if class := values.storageClass(); class != "" {
+		if exists(ctx, k, r, "advanced.storageClassName", "storageclass", class, false) {
+			r.pass("storage class", class+" exists")
+		}
+		return
+	}
 	out, err := k.kubectl(ctx, "get", "storageclass", "--output=jsonpath={range .items[*]}{.metadata.name}={.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}")
 	if err != nil {
 		r.fail("storage class", err.Error())
@@ -558,8 +563,9 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 }
 
 func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *report) {
+	sandboxClass, sandboxOption := values.sandboxRuntimeClass()
 	classes := []struct{ option, name string }{
-		{"advanced.jobs.sandbox.runtimeClassName", values.Advanced.Jobs.Sandbox.RuntimeClassName},
+		{sandboxOption, sandboxClass},
 		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName},
 		{"advanced.sandbox.recipe.runtimeClassName", values.Advanced.Sandbox.Recipe.RuntimeClassName},
 	}
@@ -567,18 +573,64 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 		if class.name == "" {
 			continue
 		}
-		if exists(ctx, k, r, class.option, "runtimeclass", class.name, false) {
-			r.pass(class.option, "RuntimeClass "+class.name+" exists")
+		handler, err := k.kubectl(ctx, "get", "runtimeclass", class.name, "--ignore-not-found", "--output=jsonpath={.handler}")
+		switch {
+		case err != nil:
+			r.fail(class.option, err.Error())
+		case len(handler) == 0:
+			fix := missingObjectFix(class.option, "runtimeclass", class.name, "")
+			if preset, ok := presetOf(values.Platform); ok && class.name == sandboxClass {
+				fix = preset.sandboxSetup
+			}
+			r.add(checkResult{check: class.option, status: statusFail, detail: "RuntimeClass " + class.name + " does not exist", fix: fix})
+		default:
+			r.add(runtimeClassHandlerResult(class.option, class.name, string(handler)))
 		}
 	}
 	if values.Advanced.Sandbox.Recipe.RuntimeClassName == "" {
-		r.warn("advanced.sandbox.recipe.runtimeClassName", "empty: recipe sandboxes are off (needs a VM runtime class such as kata-fc)")
+		r.add(recipeRuntimeResult(values.Platform))
+	}
+}
+
+// checkPlatformIdentity checks the cloud identity values against the platform.
+func checkPlatformIdentity(values *chartValues, r *report) {
+	for _, result := range identityResults(values) {
+		r.add(result)
+	}
+}
+
+// checkLoadBalancers checks the scope of each Service of type LoadBalancer of
+// the release against the internal annotations of the platform.
+func checkLoadBalancers(ctx context.Context, k *kube, values *chartValues, r *report) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name        string            `json:"name"`
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+			Spec struct {
+				Type string `json:"type"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, "service", "--selector", releaseSelector(k.release)); err != nil {
+		r.fail("load balancers", err.Error())
+		return
+	}
+	var services []releaseLoadBalancer
+	for _, item := range list.Items {
+		if item.Spec.Type == "LoadBalancer" {
+			services = append(services, releaseLoadBalancer{name: item.Metadata.Name, annotations: item.Metadata.Annotations})
+		}
+	}
+	for _, result := range loadBalancerResults(values.Platform, services) {
+		r.add(result)
 	}
 }
 
 func checkIngress(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if values.Ingress.Mode == "ingress" && values.Ingress.ClassName != "" && exists(ctx, k, r, "ingress.className", "ingressclass", values.Ingress.ClassName, false) {
-		r.pass("ingress.className", "IngressClass "+values.Ingress.ClassName+" exists")
+	if class := values.ingressClass(); values.Ingress.Mode == "ingress" && class != "" && exists(ctx, k, r, "ingress.className", "ingressclass", class, false) {
+		r.pass("ingress.className", "IngressClass "+class+" exists")
 	}
 	if issuer := values.TLS.CertManagerIssuer; values.routed() && values.TLS.Mode == "certManager" {
 		if issuer == "" {

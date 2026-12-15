@@ -24,8 +24,8 @@ type checkResult struct {
 }
 
 // report prints one PASS, WARN, FAIL or SKIP line per check and counts
-// failures. A table report keeps the results and prints them as one table
-// with a fix column at flush.
+// failures. Every report keeps the results. A table report prints them as
+// one table with a fix column at flush.
 type report struct {
 	out     io.Writer
 	table   bool
@@ -53,12 +53,12 @@ func (r *report) add(result checkResult) {
 	if result.status == statusFail {
 		r.failed++
 	}
+	r.results = append(r.results, result)
 	if sink, ok := r.out.(*jsonSink); ok {
 		sink.addCheck(result)
 		return
 	}
 	if r.table {
-		r.results = append(r.results, result)
 		return
 	}
 	line := result.status + "  " + result.check

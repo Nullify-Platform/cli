@@ -46,8 +46,9 @@ func TestCheckPlatform(t *testing.T) {
 	}{
 		{platform: "eks", want: checkResult{check: "platform", status: statusPass, detail: "eks"}},
 		{platform: "onprem", want: checkResult{check: "platform", status: statusPass, detail: "onprem"}},
-		{platform: "", want: checkResult{check: "platform", status: statusFail, detail: `"" is not one of eks, gke, aks, onprem`, fix: "set platform in the values file"}},
-		{platform: "openshift", want: checkResult{check: "platform", status: statusFail, detail: `"openshift" is not one of eks, gke, aks, onprem`, fix: "set platform in the values file"}},
+		{platform: "openshift", want: checkResult{check: "platform", status: statusPass, detail: "openshift"}},
+		{platform: "", want: checkResult{check: "platform", status: statusFail, detail: `"" is not one of eks, gke, aks, oke, iks, ack, openshift, onprem`, fix: "set platform in the values file"}},
+		{platform: "rancher", want: checkResult{check: "platform", status: statusFail, detail: `"rancher" is not one of eks, gke, aks, oke, iks, ack, openshift, onprem`, fix: "set platform in the values file"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.platform, func(t *testing.T) {

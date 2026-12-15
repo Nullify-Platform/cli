@@ -142,27 +142,42 @@ func withJournal(ctx context.Context, k *kube, result journalResult) journalResu
 func upgradeCommand(s *settings) *cobra.Command {
 	o := upgradeOptions{}
 	var source sourceFlags
+	var check bool
 	cmd := &cobra.Command{
 		Use:   "upgrade",
-		Short: "Preview an upgrade of the release, or apply it in maintenance mode with a backup and checks",
-		Long: "upgrade --to X finds release X in the signed release index, checks the signature of its release.json, the\n" +
-			"chart digest and the chart archive sha256, refuses a release that needs a newer CLI, an unknown facts schema,\n" +
-			"an upgrade from a release older than its minUpgradeFrom or a downgrade below the rollbackSafeTo of the\n" +
-			"installed release, and prints the release notes and required actions of every release in between.\n" +
-			"Without --apply it then prints the changes of secrets init and the preflight verdict; it changes nothing.\n" +
+		Short: "Upgrade the release to the next release of the licence, with a backup, checks and an automatic rollback",
+		Long: "upgrade without --to picks the newest release that the licence and the upgrade rules allow from the\n" +
+			"installed one (minUpgradeFrom of each release), and prints the path when the newest release needs more\n" +
+			"than one upgrade. --to X picks release X. upgrade finds the release in the signed release index, checks\n" +
+			"the signature of its release.json, the chart digest and the chart archive sha256, refuses a release that\n" +
+			"needs a newer CLI, an unknown facts schema, an upgrade from a release older than its minUpgradeFrom or a\n" +
+			"downgrade below the rollbackSafeTo of the installed release, and prints the release notes and required\n" +
+			"actions of every release in between. Without --apply it then prints the changes of secrets init and the\n" +
+			"preflight verdict; it changes nothing. --check only compares the installed release with the index, for\n" +
+			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available.\n" +
 			"With --apply it takes the maintenance lock (Lease <release>-maintenance), records each step in the journal\n" +
 			"(ConfigMap <release>-maintenance) and runs: preflight (secrets init plan, doctor, migrate plan), maintenance\n" +
-			"mode (stop the workloads, suspend the CronJobs), backup into --backup-dir, secrets init, helm upgrade of the\n" +
-			"verified chart archive (the migration hook runs first), health checks, smoke test and version check, and\n" +
-			"resume. A failure before helm upgrade starts the workloads again. A failure from helm upgrade on keeps the\n" +
-			"release in maintenance mode: fix the cause and run upgrade --resume --apply (migrate up --resume --apply\n" +
-			"when the migrations failed), or rollback --backup <dir> --apply. --chart instead of --to upgrades to a chart\n" +
-			"that the CLI does not verify.",
-		Example: "  nullify selfhosted upgrade --to 1.4.0 --dist-url https://dist.example.com\n" +
+			"mode (stop the workloads, suspend the CronJobs), backup, backup verification, secrets init, helm upgrade of\n" +
+			"the verified chart archive (the migration hook runs first), health checks, smoke test and version check, and\n" +
+			"resume. The backup goes to --backup-dir, else to a new directory under ~/.nullify/selfhosted/installs,\n" +
+			"encrypted to --backup-recipient, else to the backup certificate that setup made. The upgrade does not start\n" +
+			"when the backup cannot be verified.\n" +
+			"A failure before helm upgrade starts the workloads again. When helm upgrade or the checks fail, upgrade rolls\n" +
+			"back by itself: with a backup of the databases it restores the databases and rolls helm back to the revision\n" +
+			"before the upgrade (nullify selfhosted rollback); without one it rolls helm back only when the target chart\n" +
+			"has the migration key of the installed chart, so no migration ran. In other cases, and with --no-rollback,\n" +
+			"the release stays in maintenance mode: fix the cause and run upgrade --resume --apply, or rollback --backup\n" +
+			"<dir> --apply. --chart instead of --to upgrades to a chart that the CLI does not verify.",
+		Example: "  nullify selfhosted upgrade --check\n" +
+			"  nullify selfhosted upgrade\n" +
+			"  nullify selfhosted upgrade --apply\n" +
 			"  nullify selfhosted upgrade --to 1.4.0 --apply --backup-dir ./backup-1.3.2 --backup-recipient ./cert.pem\n" +
 			"  nullify selfhosted upgrade --resume --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if check {
+				return s.upgradeCheck(cmd, &source)
+			}
 			if err := o.validate(s); err != nil {
 				return err
 			}
@@ -177,32 +192,80 @@ func upgradeCommand(s *settings) *cobra.Command {
 			o.cliVersion = cmd.Root().Version
 			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
+				ctx := cmd.Context()
 				var src releaseSource
-				if o.to != "" || o.resume {
-					if src, err = source.source(cmd.Context(), s, k); err != nil {
+				if o.to != "" || o.resume || s.chart == "" {
+					if src, err = source.source(ctx, s, k); err != nil {
 						return nil, err
 					}
 				}
-				err := runUpgrade(cmd.Context(), k, cmd.InOrStdin(), o, src)
-				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
+				if o.to == "" && s.chart == "" && !o.resume {
+					next, err := checkUpgrade(ctx, k, src)
+					if err != nil {
+						return nil, err
+					}
+					if !jsonMode(cmd) {
+						next.print(k.stdout)
+					}
+					if next.UpToDate {
+						return next, nil
+					}
+					o.to = next.Next
+				}
+				if o.apply && !o.resume && !o.noBackup && (o.release.backupDir == "" || o.backup.recipient == "") {
+					from, _ := installedVersion(ctx, k)
+					if err := defaultBackup(ctx, k, &o, from, o.to); err != nil {
+						return nil, err
+					}
+				}
+				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
+				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
 			})
 		},
 	}
 	releaseFlags(cmd, &o.release)
 	f := cmd.Flags()
-	f.StringVar(&o.to, "to", "", "release version to upgrade to, from the signed release index")
+	f.StringVar(&o.to, "to", "", "release version to upgrade to (default the newest release that the upgrade rules allow)")
+	f.BoolVar(&check, "check", false, "only report whether an upgrade is available (exit code "+fmt.Sprint(ExitUpdateAvailable)+" when one is)")
 	f.BoolVar(&o.apply, "apply", false, "upgrade the release (default: preview only)")
 	f.BoolVar(&o.resume, "resume", false, "with --apply, continue the unfinished upgrade of the maintenance journal (it verifies the release again; an upgrade from --chart needs the same --chart again)")
-	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first)")
-	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock and journal")
+	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first; needs --confirm-release with --yes)")
+	f.BoolVar(&o.noRollback, "no-rollback", false, "with --apply, keep a failed upgrade in maintenance mode instead of the automatic rollback")
+	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock, journal and automatic rollback")
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
-	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage, for the backup before the upgrade")
+	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
-	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "with --backup-dir, save Secrets and values only")
-	f.StringVar(&o.backup.recipient, "backup-recipient", "", "with --backup-dir, the certificate (PEM) the key Secrets are encrypted to")
+	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
+	f.StringVar(&o.backup.recipient, "backup-recipient", "", "the certificate (PEM) the key Secrets of the backup are encrypted to (default the certificate that setup made)")
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
+	confirmReleaseFlag(f, &o.confirmRelease)
 	source.add(f)
 	return cmd
+}
+
+// upgradeCheck reports whether a newer release of the licence is available.
+// It returns an outcome error with exit code ExitUpdateAvailable when one is.
+func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
+	k, err := s.kube(cmd)
+	if err != nil {
+		return err
+	}
+	src, err := source.source(cmd.Context(), s, k)
+	if err != nil {
+		return err
+	}
+	check, err := checkUpgrade(cmd.Context(), k, src)
+	if err != nil {
+		return err
+	}
+	if err := emit(cmd, check, func(w io.Writer) error { check.print(w); return nil }); err != nil {
+		return err
+	}
+	if check.UpToDate {
+		return nil
+	}
+	cmd.SilenceErrors = true
+	return &outcomeError{code: ExitUpdateAvailable, err: fmt.Errorf("release %s is available (installed %s)", check.Next, check.Installed)}
 }
 
 // validate refuses flag combinations that upgrade does not accept.
@@ -216,8 +279,6 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: --resume needs the journal that --no-maintenance does not write", ErrInvalidOption)
 	case o.to != "" && s.chart != "":
 		return fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
-	case o.apply && !o.resume && !o.noBackup && (o.release.backupDir == "" || o.backup.recipient == ""):
-		return fmt.Errorf("%w: --apply needs --backup-dir and --backup-recipient, or --no-backup when you have provider snapshots", ErrInvalidOption)
 	case o.noBackup && o.release.backupDir != "":
 		return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
 	}
@@ -470,6 +531,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.backupDir, "backup", "", "backup directory that nullify selfhosted upgrade or backup wrote")
 	cmd.Flags().BoolVar(&o.apply, "apply", false, "roll back (default: preview only)")
+	confirmReleaseFlag(cmd.Flags(), &o.confirmRelease)
 	return cmd
 }
 
@@ -537,6 +599,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 	}
 
 	var unlockForce, unlockApply bool
+	var unlockConfirm string
 	unlock := &cobra.Command{
 		Use:   "unlock",
 		Short: "Remove the maintenance lock of an operation that no longer runs",
@@ -550,12 +613,13 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				return err
 			}
 			return withResult(cmd, k, func() (any, error) {
-				return nil, maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockApply, s.g.yes)
+				return nil, maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockApply, s.g.yes, unlockConfirm)
 			})
 		},
 	}
 	unlock.Flags().BoolVar(&unlockForce, "force", false, "remove the lock whoever holds it")
 	unlock.Flags().BoolVar(&unlockApply, "apply", false, "remove the lock (default: preview only)")
+	confirmReleaseFlag(unlock.Flags(), &unlockConfirm)
 	cmd.AddCommand(on, off, statusCmd, unlock)
 	return cmd
 }

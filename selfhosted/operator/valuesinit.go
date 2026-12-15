@@ -52,22 +52,24 @@ var (
 	scmModes         = []string{scmGitHub, scmGitHubEnterprise, scmGitLab, scmBitbucketDataCenter}
 	dependencyModes  = []string{"internal", "external"}
 	postgresSSLModes = []string{"verify-full", "verify-ca", "require"}
-	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure"}
+	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure", "oci", "ibm", "alibaba"}
 	storeProviders   = []string{"s3", "s3Compatible"}
 	booleans         = []string{"true", "false"}
 
 	// knownIngressClasses are the classes whose controller Pods the chart
 	// admits without ingress.allowFrom.
-	knownIngressClasses = []string{"nginx", "traefik", "webapprouting.kubernetes.azure.com"}
+	knownIngressClasses = []string{"nginx", "nginx-internal", "traefik", "webapprouting.kubernetes.azure.com", "openshift-default"}
 	observeModes        = []string{"bundled", "otlp", "off"}
 
-	// platformIngressClasses is the ingress class the chart takes for each
-	// platform when ingress.className is empty.
-	platformIngressClasses = map[string]string{"eks": "alb", "gke": "gce", "aks": "webapprouting.kubernetes.azure.com", "onprem": "nginx"}
+	// platformPublicClasses is the internet-facing class of the webhook
+	// ingress (exposure.webhooks) that the chart takes for each platform
+	// when exposure.webhooks.className is empty. Other platforms need the
+	// class.
+	platformPublicClasses = map[string]string{"eks": "alb", "gke": "gce", "aks": "nginx-public", "iks": "public-iks-k8s-nginx", "openshift": "openshift-public"}
 
 	// cloudIngressClasses are the classes of cloud load balancers that send
 	// traffic straight to Pod IPs; ingress.allowFrom needs their ranges.
-	cloudIngressClasses = []string{"alb", "gce", "azure-application-gateway"}
+	cloudIngressClasses = []string{"alb", "gce", "gce-internal", "azure-application-gateway"}
 
 	// aiProviderTypeOf maps the --ai-providers names to the ai.providers types.
 	aiProviderTypeOf = map[string]string{"anthropic": "anthropic", "fireworks": "fireworks", "openaiCompatible": "openai-compatible"}
@@ -105,6 +107,8 @@ type answers struct {
 
 	platform     string
 	webhooks     string
+	webhookHost  string
+	webhookClass string
 	sandboxDNSIP string
 	// certManager is true when the wizard finds the cert-manager Certificate
 	// API in the cluster: then cert-manager issues the certificates of the
@@ -247,7 +251,7 @@ func (a *answers) questions() []question {
 
 	qs := []question{
 		{field: &a.platform, flag: "platform", prompt: "Platform of the cluster", choices: platforms,
-			usage: "eks, gke, aks or onprem: the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
+			usage: "eks, gke, aks, oke, iks, ack, openshift or onprem (nullify selfhosted setup detects it): the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
 		{field: &a.scm, flag: "scm", prompt: "Source control system", choices: scmModes, fallback: scmGitHub,
 			usage: "github (a GitHub App on GitHub.com), github-enterprise (a GitHub App on GitHub Enterprise Server), gitlab (a self-managed GitLab or GitLab.com; " +
 				"the tenant is one top-level group) or bitbucket-datacenter (Bitbucket Data Center or Server; an admin connects it in the web app after the install)"},
@@ -257,7 +261,8 @@ func (a *answers) questions() []question {
 			usage: "minimal (internal PostgreSQL and object store), production (your PostgreSQL and object store) or airgapped"},
 		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
 		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: "direct",
-			usage: "direct (the git servers reach https://<domain>/webhooks/...) or relay (they cannot: the install reads the GitHub deliveries and the changes of each relay connection itself)"},
+			usage: "direct (the git servers send webhooks to the install; GitHub.com and GitLab.com reach a public webhook ingress of its own, --webhook-host) " +
+				"or relay (they cannot: the install reads the GitHub deliveries and the changes of each relay connection itself, and nothing is public)"},
 		{field: &a.ingressMode, flag: "ingress-mode", prompt: "Routing", choices: ingressModes, fallback: "ingress", usage: "ingress (an Ingress) or gateway (Gateway API HTTPRoutes)"},
 	}
 	tlsDefault := "certManager"
@@ -269,7 +274,7 @@ func (a *answers) questions() []question {
 			question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
 	} else {
-		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: platformIngressClasses[a.platform]})
+		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: presetIngressClass(a.platform)})
 		switch {
 		case slices.Contains(knownIngressClasses, a.ingressClass):
 		case slices.Contains(cloudIngressClasses, a.ingressClass):
@@ -352,8 +357,8 @@ func (a *answers) questions() []question {
 			question{field: &a.postgresHost, flag: "postgres-host", prompt: "PostgreSQL host"},
 			question{field: &a.postgresPort, flag: "postgres-port", prompt: "PostgreSQL port", fallback: "5432"},
 			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: postgresSSLModes, fallback: "verify-full"},
-			question{field: &a.postgresCAFile, flag: "postgres-ca-file", prompt: "PEM file of the PostgreSQL server CA (cloudsql and alloydb: the instance server CA; empty uses the bundled CA of rds, aurora and azure)",
-				optional: a.postgresProvider != "cloudsql" && a.postgresProvider != "alloydb"},
+			question{field: &a.postgresCAFile, flag: "postgres-ca-file", prompt: "PEM file of the PostgreSQL server CA (cloudsql, alloydb, oci, ibm and alibaba: the CA of the server; empty uses the bundled CA of rds, aurora and azure)",
+				optional: !slices.Contains([]string{"cloudsql", "alloydb", "oci", "ibm", "alibaba"}, a.postgresProvider)},
 			question{field: &a.postgresOwnerUser, flag: "postgres-owner-user", prompt: "PostgreSQL owner role", fallback: "postgres"},
 			question{field: &a.postgresProvision, flag: "postgres-provision", prompt: "Owner role creates the databases, roles and extensions", choices: booleans, fallback: "true"},
 		)
@@ -363,12 +368,12 @@ func (a *answers) questions() []question {
 		usage: "internal (MinIO in the release) or external (Amazon S3 or an S3-compatible store)"})
 	if a.external(a.storeMode) {
 		qs = append(qs,
-			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: "s3"},
-			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region", fallback: "us-east-1"})
+			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform)},
+			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region (oke: the OCI region; iks: the COS region; ack: the region id such as cn-hangzhou)", fallback: "us-east-1"})
 		if a.storeProvider == "s3Compatible" {
 			qs = append(qs,
-				question{field: &a.storeEndpoint, flag: "object-store-endpoint", prompt: "Object store endpoint URL"},
-				question{field: &a.storePathStyle, flag: "object-store-path-style", prompt: "Path-style addressing", choices: booleans, fallback: "true"})
+				question{field: &a.storeEndpoint, flag: "object-store-endpoint", prompt: "Object store endpoint URL" + storeEndpointHint(a.platform)},
+				question{field: &a.storePathStyle, flag: "object-store-path-style", prompt: "Path-style addressing", choices: booleans, fallback: storePathStyleDefault(a.platform)})
 		}
 		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix (bucket names are global on S3: use your own)"})
 	} else {
@@ -410,10 +415,39 @@ func (a *answers) questions() []question {
 			question{field: &a.vulndbBundleVersion, flag: "vulndb-bundle-version", prompt: "Version of the offline vulnerability data bundle"},
 			question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", prompt: "Registry mirror host[:port] for container image SBOMs (empty turns container scanning off)", optional: true})
 	}
+	if a.saasWebhooks() {
+		qs = append(qs, question{field: &a.webhookHost, flag: "webhook-host", prompt: "Public DNS name of the webhook ingress, the only address on the internet",
+			fallback: webhookHostDefault(a.domain),
+			usage:    "public DNS name of the webhook ingress (exposure.webhooks.host), for example hooks.example.com: the only public address, for the webhooks of GitHub.com or GitLab.com; every other address stays private"})
+		if platformPublicClasses[a.platform] == "" {
+			qs = append(qs, question{field: &a.webhookClass, flag: "webhook-ingress-class", prompt: "IngressClass of your internet-facing ingress controller, for the webhook ingress",
+				usage: "IngressClass of the internet-facing controller for the webhook ingress (exposure.webhooks.className); eks, gke, aks, iks and openshift have a default"})
+		}
+	}
 	if a.createSecrets {
 		qs = append(qs, a.secretQuestions()...)
 	}
 	return qs
+}
+
+func webhookHostDefault(domain string) string {
+	if domain == "" {
+		return ""
+	}
+	return "hooks." + domain
+}
+
+// exposureValues returns the exposure values: the public webhook ingress
+// when source control on the internet sends webhooks direct.
+func (a *answers) exposureValues() map[string]any {
+	if !a.saasWebhooks() || a.webhookHost == "" {
+		return nil
+	}
+	webhooks := map[string]any{"host": a.webhookHost}
+	if a.webhookClass != "" {
+		webhooks["className"] = a.webhookClass
+	}
+	return map[string]any{"webhooks": webhooks}
 }
 
 // secretItem is one key of a Secret or ConfigMap that the values name.
@@ -1073,6 +1107,9 @@ func (a *answers) values() map[string]any {
 			advanced["sbom"] = map[string]any{"imageMirror": map[string]any{"host": a.sbomImageMirror}}
 		}
 	}
+	if exposure := a.exposureValues(); exposure != nil {
+		values["exposure"] = exposure
+	}
 	return values
 }
 
@@ -1159,7 +1196,7 @@ func (a *answers) ingressValues() map[string]any {
 		ingress["gateway"] = map[string]any{"parentRefs": []any{parent}}
 		return ingress
 	}
-	if a.ingressClass != platformIngressClasses[a.platform] {
+	if a.ingressClass != presetIngressClass(a.platform) {
 		ingress["className"] = a.ingressClass
 	}
 	return ingress
@@ -1365,7 +1402,7 @@ func (a *answers) nextSteps() string {
 	case scmBitbucketDataCenter:
 		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
 	}
-	webhook := "webhook URL " + app + "/webhooks/github/webhook"
+	webhook := "webhook URL " + a.webhookOrigin(app) + "/webhooks/github/webhook"
 	if a.webhooks == "relay" {
 		webhook = "no webhook URL (webhooks relay reads the deliveries from the GitHub API)"
 	}
@@ -1406,7 +1443,7 @@ func (a *answers) gitlabSteps(app string) []string {
 			"write_repository, confidential. Its id is --gitlab-oauth-client-id; its secret goes in Secret "+gitlabOAuthSecret+". "+
 			"After the install, an Owner of group "+a.gitlabGroupName+" opens Settings, Connectors, GitLab in the web app and authorizes it.")
 	}
-	hook := "GitLab webhook (token path) on each project of group " + a.gitlabGroupName + ", or on the group with GitLab Premium or Ultimate: URL " + app + "/api/core/gitlab/webhook, secret token = the value of key webhook-secret: " +
+	hook := "GitLab webhook (token path) on each project of group " + a.gitlabGroupName + ", or on the group with GitLab Premium or Ultimate: URL " + a.webhookOrigin(app) + "/api/core/gitlab/webhook, secret token = the value of key webhook-secret: " +
 		"kubectl -n nullify get secret " + gitlabSCMSecret + " -o jsonpath='{.data.webhook-secret}' | base64 -d"
 	if a.webhooks == "relay" {
 		hook = "Webhooks relay reads only the connections of the connect flow: the token path gets no webhook in relay mode."
@@ -1421,6 +1458,15 @@ func (a *answers) gitlabSteps(app string) []string {
 			"GitLab must trust the CA of "+app+" to deliver webhooks. Source control guide: Trust, in both directions.")
 	}
 	return steps
+}
+
+// webhookOrigin is the origin that source control sends webhooks to: the
+// public webhook ingress, else the app.
+func (a *answers) webhookOrigin(app string) string {
+	if a.exposureValues() != nil {
+		return "https://" + a.webhookHost
+	}
+	return app
 }
 
 func (a *answers) gitlabHost() string {
@@ -1570,6 +1616,8 @@ func (a *answers) allQuestions() []question {
 	all = append(all, a.questions()...)
 	a.ingressClass = "haproxy"
 	all = append(all, a.questions()...)
+	a.platform, a.profile = "onprem", "minimal"
+	all = append(all, a.questions()...)
 	for _, scm := range []string{scmGitLab, scmGitHubEnterprise, scmBitbucketDataCenter} {
 		a.scm = scm
 		all = append(all, a.questions()...)
@@ -1583,4 +1631,43 @@ func secretInputFlags(f *pflag.FlagSet, a *answers) {
 	for _, input := range secretFlags {
 		f.StringVar(a.secretInput(input.flag), input.flag, "", input.usage+" (a value, file:<path> or env:<variable>)")
 	}
+}
+
+// presetIngressClass is the IngressClass that the chart takes for the
+// platform when ingress.className is empty.
+func presetIngressClass(platform string) string {
+	preset, _ := presetOf(platform)
+	return preset.ingressClass
+}
+
+// storeProviderDefault is the object store provider that the questions
+// offer first: s3Compatible on the platforms whose store has an
+// S3-compatible API with access keys (OCI Object Storage, IBM Cloud Object
+// Storage, OSS and the OpenShift Data Foundation store), s3 elsewhere.
+func storeProviderDefault(platform string) string {
+	if slices.Contains([]string{"oke", "iks", "ack", "openshift"}, platform) {
+		return "s3Compatible"
+	}
+	return "s3"
+}
+
+// storePathStyleDefault is false on ack: OSS refuses path-style requests.
+func storePathStyleDefault(platform string) string {
+	if platform == "ack" {
+		return "false"
+	}
+	return "true"
+}
+
+// storeEndpointHint is the form of the S3-compatible endpoint of the platform.
+func storeEndpointHint(platform string) string {
+	switch platform {
+	case "oke":
+		return " (https://<namespace>.compat.objectstorage.<region>.oci.customer-oci.com)"
+	case "iks":
+		return " (https://s3.direct.<region>.cloud-object-storage.appdomain.cloud)"
+	case "ack":
+		return " (https://s3.oss-<region>-internal.aliyuncs.com)"
+	}
+	return ""
 }

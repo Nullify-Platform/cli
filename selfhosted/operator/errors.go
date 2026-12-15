@@ -116,3 +116,28 @@ var ErrNoKubeContext = errors.New("a command that changes the cluster needs an e
 // confirm that the object store holds the content of the verified
 // vulnerability data bundle.
 var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content of the vulnerability data bundle")
+
+// ErrChartRefuses is returned when the values break a rule that the chart
+// refuses. The message is the message of the chart.
+var ErrChartRefuses = errors.New("the chart refuses these values")
+
+// ErrClusterMismatch is returned when the kubeconfig context points to
+// another cluster than the one that the install profile or the setup state
+// records.
+var ErrClusterMismatch = errors.New("the context points to another cluster than the install")
+
+// ErrRolledBack is returned when an upgrade or a configuration change failed
+// and the CLI put the release back to the state from before it.
+var ErrRolledBack = errors.New("the change failed and the release was rolled back")
+
+// ErrBackupUnverified is returned when the backup before an upgrade cannot
+// be verified. The upgrade does not start.
+var ErrBackupUnverified = errors.New("the backup could not be verified")
+
+// ErrSetupIncomplete is returned when setup stops at a step. Running setup
+// again continues from that step.
+var ErrSetupIncomplete = errors.New("setup did not finish")
+
+// ErrNotConfirmable is returned when a destructive command runs without a
+// terminal and without --confirm-release: --yes does not confirm it.
+var ErrNotConfirmable = errors.New("this change cannot be undone: it needs the release name")

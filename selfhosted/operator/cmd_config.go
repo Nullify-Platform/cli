@@ -30,9 +30,10 @@ type ConfigDiff struct {
 func configCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Write, check, render and compare the values of the release",
+		Short: "Show and change the settings of the release, or write, check, render and compare values files",
 	}
-	cmd.AddCommand(configInitCommand(s), configValidateCommand(s), configRenderCommand(s), configDiffCommand(s))
+	cmd.AddCommand(configShowCommand(s), configSetCommand(s), configUnsetCommand(s),
+		configInitCommand(s), configValidateCommand(s), configRenderCommand(s), configDiffCommand(s))
 	return cmd
 }
 

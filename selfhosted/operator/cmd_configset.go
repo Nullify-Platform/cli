@@ -1,0 +1,504 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+)
+
+// ConfigShow is the data of config show.
+type ConfigShow struct {
+	// Source is setup (the values that setup keeps in the cluster) or
+	// release (the values of the release, which setup did not make).
+	Source string         `json:"source"`
+	Key    string         `json:"key,omitempty"`
+	Values map[string]any `json:"values"`
+}
+
+// ConfigChange is the data of config set and config unset.
+type ConfigChange struct {
+	Apply   bool       `json:"apply"`
+	Changes []string   `json:"changes"`
+	Diff    ConfigDiff `json:"diff"`
+	// Revision is the helm revision after the change, with apply.
+	Revision   int  `json:"revision,omitempty"`
+	RolledBack bool `json:"rolledBack,omitempty"`
+}
+
+func configShowCommand(s *settings) *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "show [key]",
+		Short: "Print the settings of the release from the cluster (no local values file needed)",
+		Long: "show prints the values that you set on the release: those that setup keeps in the Secret <release>-setup,\n" +
+			"else those of the release. A key such as ingress.className prints only that setting. --all adds the\n" +
+			"defaults of the chart.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			show := ConfigShow{Source: "setup"}
+			if all {
+				show.Source = "release"
+				_, show.Values, err = installedValues(cmd.Context(), k)
+			} else {
+				show.Values, show.Source, err = currentValues(cmd.Context(), k)
+			}
+			if err != nil {
+				return err
+			}
+			var selected any = show.Values
+			if len(args) == 1 {
+				show.Key = args[0]
+				value, ok := (valueTree{show.Values}).get(args[0])
+				if !ok {
+					return fmt.Errorf("%w: %s is not set (nullify selfhosted config show --all lists the defaults of the chart too)", ErrInvalidOption, args[0])
+				}
+				selected = value
+			}
+			return emit(cmd, show, func(w io.Writer) error {
+				raw, err := yaml.Marshal(selected)
+				if err != nil {
+					return fmt.Errorf("encode the values: %w", err)
+				}
+				_, err = w.Write(raw)
+				return err
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "also print the defaults of the chart")
+	return cmd
+}
+
+// configChangeOptions are the flags of config set and config unset.
+type configChangeOptions struct {
+	apply       bool
+	show        bool
+	testTimeout string
+}
+
+func configSetCommand(s *settings) *cobra.Command {
+	o := configChangeOptions{}
+	cmd := &cobra.Command{
+		Use:   "set <key>=<value>...",
+		Short: "Change settings of the release safely: check, show the change, and with --apply upgrade with a rollback on failure",
+		Long: "set changes settings of the installed release. A value is YAML: true, 3, \"text\", [a, b] or {k: v}.\n" +
+			"It refuses a setting that the licence decides and the combinations that the chart refuses, with the message\n" +
+			"of the chart, then renders the chart with the new values (which checks them against its schema) and shows\n" +
+			"the settings and the Kubernetes objects that change. With --apply it runs the upgrade pipeline on the\n" +
+			"installed chart (preflight, secrets init, helm upgrade, health and smoke checks) and keeps the new values in\n" +
+			"the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change: the\n" +
+			"chart version stays the same, so no migration runs and the rollback is safe.",
+		Example: "  nullify selfhosted config set observability.mode=otlp observability.otlp.endpoint=https://otlp.example.com\n" +
+			"  nullify selfhosted config set features.dast=true --apply",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			changes := map[string]any{}
+			var order []string
+			for _, arg := range args {
+				key, raw, ok := strings.Cut(arg, "=")
+				if !ok || !validKey(key) {
+					return fmt.Errorf("%w: %q: use <key>=<value>, for example ingress.className=nginx", ErrInvalidOption, arg)
+				}
+				var value any
+				if err := yaml.Unmarshal([]byte(raw), &value); err != nil {
+					return fmt.Errorf("%w: the value of %s is not YAML: %w", ErrInvalidOption, key, err)
+				}
+				if raw == "" {
+					value = ""
+				}
+				changes[key] = normalizeYAML(value)
+				order = append(order, key)
+			}
+			return s.changeConfig(cmd, o, order, func(values map[string]any) {
+				for _, key := range order {
+					setPath(values, key, changes[key])
+				}
+			}, false)
+		},
+	}
+	o.flags(cmd)
+	return cmd
+}
+
+func configUnsetCommand(s *settings) *cobra.Command {
+	o := configChangeOptions{}
+	cmd := &cobra.Command{
+		Use:   "unset <key>...",
+		Short: "Return settings of the release to the defaults of the chart, safely (see config set)",
+		Example: "  nullify selfhosted config unset ingress.className\n" +
+			"  nullify selfhosted config unset ingress.className --apply",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, key := range args {
+				if !validKey(key) {
+					return fmt.Errorf("%w: %q is not a key such as ingress.className", ErrInvalidOption, key)
+				}
+			}
+			return s.changeConfig(cmd, o, args, func(values map[string]any) {
+				for _, key := range args {
+					unsetPath(values, key)
+				}
+			}, true)
+		},
+	}
+	o.flags(cmd)
+	return cmd
+}
+
+func (o *configChangeOptions) flags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.BoolVar(&o.apply, "apply", false, "upgrade the release with the new values (default: check and show the change only)")
+	f.BoolVar(&o.show, "show", false, "print the changed lines of each changed object")
+	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
+}
+
+func validKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, part := range strings.Split(key, ".") {
+		if part == "" || strings.ContainsAny(part, " =[]") {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeYAML turns the maps of a YAML value into map[string]any.
+func normalizeYAML(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			v[key] = normalizeYAML(child)
+		}
+		return v
+	case []any:
+		for i, child := range v {
+			v[i] = normalizeYAML(child)
+		}
+		return v
+	}
+	return value
+}
+
+func setPath(values map[string]any, key string, value any) {
+	parts := strings.Split(key, ".")
+	current := values
+	for _, part := range parts[:len(parts)-1] {
+		next, ok := current[part].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			current[part] = next
+		}
+		current = next
+	}
+	current[parts[len(parts)-1]] = value
+}
+
+func unsetPath(values map[string]any, key string) {
+	parts := strings.Split(key, ".")
+	current := values
+	for _, part := range parts[:len(parts)-1] {
+		next, ok := current[part].(map[string]any)
+		if !ok {
+			return
+		}
+		current = next
+	}
+	delete(current, parts[len(parts)-1])
+}
+
+// currentValues returns the values that the operator set on the release:
+// those of the setup state, else those of the release.
+func currentValues(ctx context.Context, k *kube) (map[string]any, string, error) {
+	state, err := readSetupState(ctx, k)
+	if err != nil {
+		return nil, "", err
+	}
+	raw, source := []byte(nil), "setup"
+	if state != nil && len(state.values) > 0 {
+		raw = state.values
+	} else {
+		source = "release"
+		if raw, err = userValues(ctx, k); err != nil {
+			return nil, "", err
+		}
+	}
+	values := map[string]any{}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		return nil, "", fmt.Errorf("decode the values of release %s: %w", k.release, err)
+	}
+	return values, source, nil
+}
+
+// copyValues returns a deep copy of values.
+func copyValues(values map[string]any) (map[string]any, error) {
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return nil, fmt.Errorf("copy the values: %w", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("copy the values: %w", err)
+	}
+	return out, nil
+}
+
+// changeConfig changes the values of the installed release: it refuses
+// settings of the licence and the combinations that the chart refuses,
+// renders the installed chart with the new values, prints the change and,
+// with apply, upgrades the release and rolls helm back when the upgrade or
+// its checks fail.
+func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys []string, change func(map[string]any), unset bool) error {
+	ctx := cmd.Context()
+	k, err := s.kube(cmd)
+	if err != nil {
+		return err
+	}
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return fmt.Errorf("%w: %s in namespace %s. Set up the release first: nullify selfhosted setup --license %s", ErrReleaseMissing, k.release, k.namespace, LicenseFileName)
+	}
+	if err := refuseLicenseKeys(ctx, s, k, keys); err != nil {
+		return err
+	}
+
+	current, source, err := currentValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	next, err := copyValues(current)
+	if err != nil {
+		return err
+	}
+	change(next)
+	if !unset {
+		_, computed, err := installedValues(ctx, k)
+		if err != nil {
+			return err
+		}
+		change(computed)
+		if err := refuseChartRules(computed); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-config-")
+	if err != nil {
+		return fmt.Errorf("create the values file: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	file := filepath.Join(dir, "values.yaml")
+	raw, err := yaml.Marshal(next)
+	if err != nil {
+		return fmt.Errorf("encode the values: %w", err)
+	}
+	if err := writePrivate(file, raw); err != nil {
+		return err
+	}
+
+	chart, cleanup, err := s.installedChart(cmd, k)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	options := releaseOptions{chart: chart, values: []string{file}, timeout: s.timeoutValue()}
+	plan, err := dryRun(ctx, k, options.upgradeArgs(k.release)...)
+	if err != nil {
+		return fmt.Errorf("the chart refuses the new values: %w. Nothing changed", err)
+	}
+	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	if err != nil {
+		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+	}
+	before, err := manifestObjects(manifest)
+	if err != nil {
+		return err
+	}
+	after, err := manifestObjects([]byte(plan.Manifest))
+	if err != nil {
+		return err
+	}
+	result := ConfigChange{Apply: o.apply, Changes: keys, Diff: diffObjects(before, after)}
+	result.Diff.Values = diffValues("", current, next)
+	out := cmd.OutOrStdout()
+	if !jsonMode(cmd) {
+		if err := printConfigDiff(out, result.Diff, before, after, o.show); err != nil {
+			return err
+		}
+	}
+	if len(result.Diff.Values) == 0 && len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) == 0 {
+		setData(out, result)
+		_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
+		return nil
+	}
+	if !o.apply {
+		setData(out, result)
+		_, _ = fmt.Fprintln(out, "Preview only: nothing changed. Run the same command with --apply to upgrade the release with the new values.")
+		return nil
+	}
+
+	before0, err := currentRevision(ctx, k)
+	if err != nil {
+		return err
+	}
+	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion}
+	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
+	if runErr != nil {
+		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
+		setData(out, result)
+		if errors.Is(runErr, ErrNotConfirmed) {
+			return runErr
+		}
+		if err != nil {
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run helm rollback %s %d --namespace %s, then nullify selfhosted health", before0, err, k.release, before0, k.namespace))
+		}
+		if result.RolledBack {
+			return fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change. Fix the cause and run the same command again",
+				ErrRolledBack, runErr, k.release, before0)
+		}
+		return runErr
+	}
+
+	state, err := readSetupState(ctx, k)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		state = &setupState{OwnValues: true, Context: k.context}
+		if state.ClusterID, err = clusterID(ctx, k); err != nil {
+			return err
+		}
+	}
+	if source == "setup" {
+		state.previous = state.values
+	}
+	state.values = raw
+	if err := state.save(ctx, k); err != nil {
+		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
+	}
+	result.Revision, _ = currentRevision(ctx, k)
+	setData(out, result)
+	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
+	return nil
+}
+
+// refuseLicenseKeys refuses a key that the licence of the release decides.
+func refuseLicenseKeys(ctx context.Context, s *settings, k *kube, keys []string) error {
+	raw, err := licenseFile(ctx, s.g.license, k)
+	if err != nil {
+		return nil
+	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return nil
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return nil
+	}
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return nil
+	}
+	for _, key := range keys {
+		for _, setting := range settings {
+			option := setting.option()
+			if key == option || strings.HasPrefix(option, key+".") || strings.HasPrefix(key, option+".") {
+				return fmt.Errorf("%w: %s comes from the licence %s and cannot be changed here. Nothing changed. A renewed licence changes it: nullify selfhosted license install <file> --apply",
+					ErrLicenseConflict, key, claims.ID)
+			}
+		}
+	}
+	return nil
+}
+
+// installedChart returns the chart of the installed release: --chart, else
+// the signed chart of the installed version from the licence, else the
+// recorded chart source. cleanup removes a private chart copy.
+func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
+	ctx := cmd.Context()
+	if s.chart != "" {
+		return chartSource{ref: s.chart, version: s.version}, func() {}, nil
+	}
+	raw, err := licenseFile(ctx, s.g.license, k)
+	if err != nil {
+		chart, err := resolveInstalledChart(ctx, k, "", "")
+		return chart, func() {}, err
+	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return chartSource{}, nil, err
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return chartSource{}, nil, err
+	}
+	metadata, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	version := metadata.Version
+	saved := s.version
+	s.version = version
+	err = s.licensedChart(cmd, &installLicenseFile{bundle: bundle, claims: claims})
+	s.version = saved
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("get the signed chart %s of the installed release: %w", version, err)
+	}
+	chart := chartSource{ref: s.chart}
+	s.chart = ""
+	cleanup := func() {}
+	if s.removeChart != nil {
+		cleanup, s.removeChart = s.removeChart, nil
+	}
+	return chart, cleanup, nil
+}
+
+// currentRevision returns the helm revision of the release.
+func currentRevision(ctx context.Context, k *kube) (int, error) {
+	out, err := k.helm(ctx, "status", k.release, "--output", "json")
+	if err != nil {
+		return 0, fmt.Errorf("read the helm status of release %s: %w", k.release, unreachable(err))
+	}
+	var state struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(out, &state); err != nil {
+		return 0, fmt.Errorf("decode helm status: %w", err)
+	}
+	return state.Version, nil
+}
+
+// rollbackConfig rolls helm back to revision when a configuration change
+// made a newer revision. The chart version did not change, so no migration
+// ran and the rollback is safe. It reports whether it rolled back.
+func rollbackConfig(ctx context.Context, k *kube, revision int, timeout string) (bool, error) {
+	now, err := currentRevision(ctx, k)
+	if err != nil {
+		return false, err
+	}
+	if now <= revision {
+		return false, nil
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the change failed; rolling release %s back to revision %d\n", k.release, revision)
+	if err := k.helmStream(ctx, "rollback", k.release, strconv.Itoa(revision), "--wait", "--wait-for-jobs", "--timeout", timeout); err != nil {
+		return false, err
+	}
+	return true, nil
+}

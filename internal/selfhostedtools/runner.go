@@ -109,6 +109,9 @@ type storedPlan struct {
 	args    Args
 	argv    []string
 	expires time.Time
+	// confirm are the flags that confirm a change that cannot be undone:
+	// the approval of the plan stands in for the typed release name.
+	confirm []string
 }
 
 // Runner runs the selfhosted commands in this process. It is safe for
@@ -192,8 +195,9 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 	}
 
 	expires := r.now().Add(planTTL)
-	r.store(id, storedPlan{action: a, args: args, argv: argv, expires: expires})
-	apply := display(applyArgv(argv))
+	confirm := confirmArgs(a, args, facts)
+	r.store(id, storedPlan{action: a, args: args, argv: argv, expires: expires, confirm: confirm})
+	apply := display(applyArgv(argv, confirm...))
 	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: *preview}, nil
 }
 
@@ -506,8 +510,26 @@ func execute(ctx context.Context, root *cobra.Command) (err error) {
 	return root.ExecuteContext(ctx)
 }
 
-func applyArgv(argv []string) []string {
-	return append(append([]string(nil), argv...), "--apply", "--yes")
+func applyArgv(argv []string, extra ...string) []string {
+	return append(append(append([]string(nil), argv...), "--apply", "--yes"), extra...)
+}
+
+// confirmArgs returns --confirm-release with the release of the plan for an
+// action that cannot be undone. The user approves the plan, which names the
+// release, so the apply does not ask for the name again.
+func confirmArgs(a Action, args Args, facts map[string]json.RawMessage) []string {
+	if !a.ConfirmRelease {
+		return nil
+	}
+	release := "nullify"
+	if name, _ := args["release"].(string); name != "" {
+		release = name
+	}
+	var fact string
+	if json.Unmarshal(facts["release"], &fact) == nil && fact != "" {
+		release = fact
+	}
+	return []string{"--confirm-release=" + release}
 }
 
 // clean masks credentials: first the fields and labels that the selfhosted

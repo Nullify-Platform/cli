@@ -169,7 +169,7 @@ func (s maintenanceState) print(out io.Writer) {
 // maintenanceUnlock deletes the Lease of the release whoever holds it, and
 // marks a running journal as failed. The workloads stay as they are.
 // Without apply it only prints the lock that it would remove.
-func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bool) error {
+func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bool, confirmRelease string) error {
 	lease, err := readLease(ctx, k)
 	if err != nil {
 		return err
@@ -182,12 +182,9 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		_, _ = fmt.Fprintf(k.stdout, "dry run: would remove the maintenance lock of release %s: %s. Add --apply\n", k.release, lease.describe())
 		return nil
 	}
-	if !yes {
-		_, _ = fmt.Fprintf(k.stdout, "Remove the maintenance lock of release %s: %s. Do this only when that operation no longer runs. Type the release name (%s) to continue: ",
-			k.release, lease.describe(), k.release)
-		if err := confirm(in, k.release); err != nil {
-			return err
-		}
+	if err := confirmDestructive(k, in, yes, confirmRelease, fmt.Sprintf("Remove the maintenance lock of release %s: %s. Do this only when that operation no longer runs",
+		k.release, lease.describe())); err != nil {
+		return err
 	}
 	if err := deleteLease(ctx, k); err != nil {
 		return err

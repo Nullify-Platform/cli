@@ -1,0 +1,378 @@
+package operator
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"io/fs"
+	"math/big"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+func nodeWith(providerID string, labels ...string) node {
+	var n node
+	n.Spec.ProviderID = providerID
+	n.Metadata.Labels = map[string]string{}
+	for _, label := range labels {
+		n.Metadata.Labels[label] = "x"
+	}
+	return n
+}
+
+func TestPlatformOf(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		node          node
+		platform      string
+		cloud         string
+		wantNoCloudOK bool
+	}{
+		{name: "eks", node: nodeWith("aws:///us-east-1a/i-1", "eks.amazonaws.com/nodegroup"), platform: "eks", cloud: "aws"},
+		{name: "self-managed on aws", node: nodeWith("aws:///us-east-1a/i-1"), platform: "onprem", cloud: "aws"},
+		{name: "gke", node: nodeWith("gce://project/zone/vm", "cloud.google.com/gke-nodepool"), platform: "gke", cloud: "gcp"},
+		{name: "aks", node: nodeWith("azure:///subscriptions/x", "kubernetes.azure.com/agentpool"), platform: "aks", cloud: "azure"},
+		{name: "oke", node: nodeWith("oci://ocid1.instance", "oci.oraclecloud.com/fault-domain"), platform: "oke", cloud: "oci"},
+		{name: "iks", node: nodeWith("ibm://account///zone/id", "ibm-cloud.kubernetes.io/worker-id"), platform: "iks", cloud: "ibm"},
+		{name: "ack", node: nodeWith("alicloud://cn-hangzhou.i-1", "alibabacloud.com/nodepool-id"), platform: "ack", cloud: "alibaba"},
+		{name: "openshift on aws", node: nodeWith("aws:///us-east-1a/i-1", "node.openshift.io/os_id"), platform: "openshift", cloud: "aws"},
+		{name: "kind", node: nodeWith("kind://docker/kind/kind-control-plane"), platform: "onprem", cloud: ""},
+		{name: "bare metal", node: nodeWith(""), platform: "onprem", cloud: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			platform, cloud := platformOf(nodeList{Items: []node{tt.node}})
+			require.Equal(t, tt.platform, platform)
+			require.Equal(t, tt.cloud, cloud)
+		})
+	}
+}
+
+func TestLoadBalancerInternal(t *testing.T) {
+	lb := func(annotations map[string]string, ips ...string) loadBalancerService {
+		var s loadBalancerService
+		s.Metadata.Annotations = annotations
+		for _, ip := range ips {
+			s.Status.LoadBalancer.Ingress = append(s.Status.LoadBalancer.Ingress, struct {
+				IP       string `json:"ip"`
+				Hostname string `json:"hostname"`
+			}{IP: ip})
+		}
+		return s
+	}
+	require.True(t, lb(map[string]string{"networking.gke.io/load-balancer-type": "Internal"}).internal())
+	require.True(t, lb(map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}).internal())
+	require.True(t, lb(nil, "10.0.0.5").internal())
+	require.False(t, lb(nil, "203.0.113.9").internal())
+	require.False(t, lb(nil).internal())
+}
+
+func TestChartRules(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		values map[string]any
+		want   string
+	}{
+		{name: "accepted", values: map[string]any{"tls": map[string]any{"mode": "certManager", "certManagerIssuer": "letsencrypt"}}},
+		{name: "cert-manager without issuer", values: map[string]any{"ingress": map[string]any{"mode": "ingress"}, "tls": map[string]any{"mode": "certManager"}}, want: "tls.mode=certManager needs tls.certManagerIssuer"},
+		{name: "network policy off", values: map[string]any{"advanced": map[string]any{"networkPolicy": map[string]any{"enabled": false}}}, want: "advanced.networkPolicy.enabled=false is not supported"},
+		{name: "grace period", values: map[string]any{"advanced": map[string]any{"pipelineworker": map[string]any{"terminationGracePeriodSeconds": 30}}}, want: "at least 990"},
+		{name: "postgres auth", values: map[string]any{"postgresql": map[string]any{"mode": "external", "external": map[string]any{"host": "db", "auth": "cloudSqlIam"}}},
+			want: "postgresql.external.auth=cloudSqlIam is not supported yet"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := refuseChartRules(withAdmin(tt.values))
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrChartRefuses)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+// TestChartRulesMatchTheChart checks that each message of chartRules is a
+// message of the chart. NULLIFY_CHART_DIR names the chart directory.
+func TestChartRulesMatchTheChart(t *testing.T) {
+	dir := os.Getenv("NULLIFY_CHART_DIR")
+	if dir == "" {
+		t.Skip("NULLIFY_CHART_DIR is not set")
+	}
+	var templates strings.Builder
+	err := filepath.WalkDir(filepath.Join(dir, "templates"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		templates.Write(raw)
+		return err
+	})
+	require.NoError(t, err)
+	verb := regexp.MustCompile(`%[sdvq]`)
+	for _, rule := range chartRules {
+		head := verb.Split(rule.format, -1)[0]
+		require.Contains(t, templates.String(), head, "the chart has no refusal %q", rule.format)
+	}
+}
+
+func TestConfirmDestructive(t *testing.T) {
+	k := &kube{release: "acme", stderr: &bytes.Buffer{}}
+	require.NoError(t, confirmDestructive(k, strings.NewReader(""), true, "acme", "Purge"))
+	require.ErrorIs(t, confirmDestructive(k, strings.NewReader(""), true, "other", "Purge"), ErrInvalidOption)
+	err := confirmDestructive(k, strings.NewReader(""), true, "", "Purge")
+	require.ErrorIs(t, err, ErrNotConfirmable)
+	require.ErrorContains(t, err, "--confirm-release acme")
+	require.NoError(t, confirmDestructive(k, strings.NewReader("acme\n"), false, "", "Purge"))
+	require.ErrorIs(t, confirmDestructive(k, strings.NewReader("nullify\n"), false, "", "Purge"), ErrNotConfirmed)
+}
+
+func TestUpgradePath(t *testing.T) {
+	index := &release.Index{Releases: []release.IndexEntry{
+		{Version: "1.0.0"},
+		{Version: "1.1.0"},
+		{Version: "1.2.0", MinUpgradeFrom: "1.1.0"},
+		{Version: "2.0.0", MinUpgradeFrom: "1.2.0", SecurityFix: true},
+	}}
+	require.Equal(t, []string{"1.1.0", "1.2.0", "2.0.0"}, upgradePath(index, "1.0.0"))
+	require.Equal(t, []string{"1.2.0", "2.0.0"}, upgradePath(index, "1.1.0"))
+	require.Equal(t, []string{"2.0.0"}, upgradePath(index, "1.2.0"))
+	require.Empty(t, upgradePath(index, "2.0.0"))
+}
+
+func TestOutcomeError(t *testing.T) {
+	err := error(&outcomeError{code: ExitUpdateAvailable, err: errors.New("release 2.0.0 is available")})
+	require.True(t, isOutcome(err))
+	require.False(t, isOutcome(errors.New("x")))
+	var coded interface{ ExitCode() int }
+	require.ErrorAs(t, err, &coded)
+	require.Equal(t, ExitUpdateAvailable, coded.ExitCode())
+
+	sink := &jsonSink{}
+	require.True(t, sink.envelope("selfhosted upgrade", err).OK)
+	require.False(t, sink.envelope("selfhosted upgrade", errors.New("x")).OK)
+}
+
+func testCertificate(t *testing.T, hosts []string, notBefore, notAfter time.Time) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: hosts[0]}, DNSNames: hosts, NotBefore: notBefore, NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestCertificateFileResult(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	wildcard := testCertificate(t, []string{"*.example.com", "example.com"}, now.AddDate(0, -1, 0), now.AddDate(1, 0, 0))
+	require.Equal(t, statusPass, certificateFileResult(wildcard, []string{"example.com", "dex.example.com"}, now).status)
+
+	other := certificateFileResult(wildcard, []string{"nullify.acme.test"}, now)
+	require.Equal(t, statusFail, other.status)
+	require.Contains(t, other.detail, "nullify.acme.test")
+
+	soon := testCertificate(t, []string{"example.com"}, now.AddDate(0, -1, 0), now.AddDate(0, 0, 5))
+	require.Equal(t, statusWarn, certificateFileResult(soon, []string{"example.com"}, now).status)
+
+	expired := testCertificate(t, []string{"example.com"}, now.AddDate(-1, 0, 0), now.AddDate(0, 0, -1))
+	require.Equal(t, statusFail, certificateFileResult(expired, []string{"example.com"}, now).status)
+
+	require.Equal(t, statusFail, certificateFileResult([]byte("not pem"), nil, now).status)
+}
+
+func TestSetupStateAnswers(t *testing.T) {
+	a := &answers{platform: "gke", scm: scmGitLab, gitlabBaseURL: "https://gitlab.example.com", domain: "nullify.example.com", profile: "production",
+		webhooks: "direct", objectStoreCIDRs: []string{"10.1.0.0/16"}}
+	state := &setupState{}
+	state.saveAnswers(a)
+	require.Equal(t, "gke", state.Answers["platform"])
+	require.Equal(t, "https://gitlab.example.com", state.Answers["gitlab-base-url"])
+	for flag := range state.Answers {
+		for _, secret := range secretFlags {
+			require.NotEqual(t, secret.flag, flag, "saveAnswers kept a secret input")
+		}
+	}
+
+	restored := &answers{domain: "other.example.com"}
+	state.restoreAnswers(restored)
+	require.Equal(t, "gke", restored.platform)
+	require.Equal(t, scmGitLab, restored.scm)
+	require.Equal(t, "https://gitlab.example.com", restored.gitlabBaseURL)
+	require.Equal(t, "other.example.com", restored.domain, "a flag of this run wins over the earlier answer")
+	require.Equal(t, []string{"10.1.0.0/16"}, restored.objectStoreCIDRs)
+}
+
+func TestWebhookExposure(t *testing.T) {
+	github := &answers{scm: scmGitHub, webhooks: "direct", domain: "nullify.example.com", platform: "eks"}
+	var asked []string
+	for _, q := range github.questions() {
+		asked = append(asked, q.flag)
+	}
+	require.Contains(t, asked, "webhook-host")
+	require.NotContains(t, asked, "webhook-ingress-class", "eks has a public class")
+
+	github.webhookHost = "hooks.nullify.example.com"
+	require.Equal(t, map[string]any{"webhooks": map[string]any{"host": "hooks.nullify.example.com"}}, github.values()["exposure"])
+	require.Equal(t, "https://hooks.nullify.example.com", github.webhookOrigin("https://nullify.example.com"))
+
+	relay := &answers{scm: scmGitHub, webhooks: "relay", domain: "nullify.example.com", webhookHost: "hooks.nullify.example.com"}
+	require.Nil(t, relay.values()["exposure"])
+
+	server := &answers{scm: scmGitHubEnterprise, githubBaseURL: "https://github.example.com", webhooks: "direct", platform: "onprem"}
+	for _, q := range server.questions() {
+		require.NotEqual(t, "webhook-host", q.flag, "a server in your network needs no public ingress")
+	}
+
+	onprem := &answers{scm: scmGitHub, webhooks: "direct", platform: "onprem"}
+	asked = nil
+	for _, q := range onprem.questions() {
+		asked = append(asked, q.flag)
+	}
+	require.Contains(t, asked, "webhook-ingress-class")
+}
+
+func TestEndpoints(t *testing.T) {
+	values := &chartValues{}
+	values.facts.PublicURL = map[string]string{"app": "https://nullify.example.com", "dex": "https://dex.nullify.example.com"}
+	list := endpoints(values, &answers{scm: scmGitHub, webhooks: "relay"})
+	require.Len(t, list, 2)
+	for _, e := range list {
+		require.Equal(t, exposurePrivate, e.Exposure)
+	}
+
+	values.Exposure.Webhooks.Host = "hooks.nullify.example.com"
+	values.Exposure.Webhooks.Public = "auto"
+	list = endpoints(values, &answers{scm: scmGitHub, webhooks: "direct"})
+	require.Len(t, list, 3)
+	require.Equal(t, SetupEndpoint{Name: "webhooks", URL: "https://hooks.nullify.example.com", Exposure: exposurePublic,
+		Detail: "only the webhook paths, for the source control service on the internet; every other path is 404"}, list[2])
+	require.Equal(t, exposurePrivate, list[0].Exposure)
+}
+
+func TestConfigPaths(t *testing.T) {
+	values := map[string]any{"ingress": map[string]any{"className": "nginx"}}
+	setPath(values, "observability.otlp.endpoint", "https://otlp.example.com")
+	setPath(values, "ingress.mode", "ingress")
+	require.Equal(t, map[string]any{
+		"ingress":       map[string]any{"className": "nginx", "mode": "ingress"},
+		"observability": map[string]any{"otlp": map[string]any{"endpoint": "https://otlp.example.com"}},
+	}, values)
+	unsetPath(values, "ingress.className")
+	unsetPath(values, "missing.key")
+	require.Equal(t, map[string]any{"mode": "ingress"}, values["ingress"])
+
+	require.True(t, validKey("features.dast"))
+	require.False(t, validKey(""))
+	require.False(t, validKey("features..dast"))
+	require.False(t, validKey("a b"))
+}
+
+func TestBackupRecipient(t *testing.T) {
+	dir := t.TempDir()
+	cert, keyPath, err := newBackupRecipient(dir, "acme", time.Now())
+	require.NoError(t, err)
+	block, _ := pem.Decode(cert)
+	require.NotNil(t, block)
+	_, err = x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	info, err := os.Stat(keyPath)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	_, _, err = newBackupRecipient(dir, "acme", time.Now())
+	require.ErrorIs(t, err, ErrOutputExists, "setup never replaces a backup key")
+}
+
+func TestSetupNeedsConfirmedContext(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "kubectl config current-context", out: "prod-cluster\n"}})
+	license := writeLicenseFile(t, LicenseClaims{})
+	_, _, err := runSelfhosted(t, Options{}, "setup", "--license", license)
+	require.ErrorIs(t, err, ErrNoKubeContext)
+	require.ErrorContains(t, err, "--kube-context prod-cluster")
+}
+
+func TestClusterGuard(t *testing.T) {
+	testHome(t)
+	calls := fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --output jsonpath={.metadata.uid}", out: "uid-of-staging"}})
+	_, _, err := runSelfhosted(t, Options{}, "install", "add", "prod", "--kube-context", "prod")
+	require.NoError(t, err)
+	require.Contains(t, loggedCalls(t, calls), "kubectl --context prod get namespace kube-system --output jsonpath={.metadata.uid}")
+
+	fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --output jsonpath={.metadata.uid}", out: "uid-of-another-cluster"}})
+	_, _, err = runSelfhosted(t, Options{}, "status")
+	require.ErrorIs(t, err, ErrClusterMismatch)
+}
+
+func TestOpenShiftAPI(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl api-versions", out: "apps/v1\nroute.openshift.io/v1\nv1\n"}})
+	require.True(t, openshiftAPI(t.Context(), &kube{stderr: &bytes.Buffer{}}))
+
+	fakeTools(t, []response{{match: "kubectl api-versions", out: "apps/v1\nv1\n"}})
+	require.False(t, openshiftAPI(t.Context(), &kube{stderr: &bytes.Buffer{}}))
+}
+
+func TestPlatformChartRules(t *testing.T) {
+	store := func(platform string, external map[string]any) map[string]any {
+		return map[string]any{"platform": platform, "objectStore": map[string]any{"mode": "external", "external": external}}
+	}
+	for _, tt := range []struct {
+		name   string
+		values map[string]any
+		want   string
+	}{
+		{name: "store identity on oke", values: store("oke", map[string]any{"auth": "workloadIdentity"}),
+			want: "objectStore.external.auth=workloadIdentity needs AWS, GCP or Azure workload identity: on oke"},
+		{name: "store identity on eks", values: store("eks", map[string]any{"auth": "workloadIdentity", "provider": "s3", "region": "us-east-1"})},
+		{name: "rds iam on ack", values: map[string]any{"platform": "ack", "postgresql": map[string]any{"mode": "external", "external": map[string]any{"host": "db", "auth": "rdsIam"}}},
+			want: "postgresql.external.auth=rdsIam needs AWS workload identity: on ack use auth: password"},
+		{name: "oss path style", values: store("ack", map[string]any{"provider": "s3Compatible", "endpoint": "https://s3.oss-cn-hangzhou-internal.aliyuncs.com", "pathStyle": true, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": "s"}}),
+			want: "pathStyle must be false for Alibaba Cloud OSS"},
+		{name: "oci virtual hosted", values: store("oke", map[string]any{"provider": "s3Compatible", "endpoint": "https://ns.compat.objectstorage.us-ashburn-1.oci.customer-oci.com", "region": "us-ashburn-1", "pathStyle": false, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": "s"}}),
+			want: "pathStyle must be true for the OCI Object Storage endpoint"},
+		{name: "oci region", values: store("oke", map[string]any{"provider": "s3Compatible", "endpoint": "https://ns.compat.objectstorage.us-ashburn-1.oci.customer-oci.com", "region": "us-phoenix-1", "pathStyle": true, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": "s"}}),
+			want: "objectStore.external.region must be the OCI region of the endpoint ns.compat.objectstorage.us-ashburn-1.oci.customer-oci.com (now us-phoenix-1)"},
+		{name: "ai identity on iks", values: map[string]any{"platform": "iks", "ai": map[string]any{"providers": []any{map[string]any{"type": "bedrock", "auth": map[string]any{"workloadIdentity": true}}}}},
+			want: "ai.providers: the bedrock provider uses auth.workloadIdentity, which needs platform eks, gke or aks: use apiKeySecret or credentialsSecret on iks"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := refuseChartRules(withAdmin(tt.values))
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrChartRefuses)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestStoreDefaultsOfPlatform(t *testing.T) {
+	require.Equal(t, "s3Compatible", storeProviderDefault("oke"))
+	require.Equal(t, "s3", storeProviderDefault("eks"))
+	require.Equal(t, "false", storePathStyleDefault("ack"))
+	require.Equal(t, "true", storePathStyleDefault("iks"))
+	require.Contains(t, storeEndpointHint("oke"), "compat.objectstorage")
+	require.Equal(t, "native-ic-ingress-class", presetIngressClass("oke"))
+}
+
+// withAdmin adds admin.email, which the chart needs for every install.
+func withAdmin(values map[string]any) map[string]any {
+	if _, ok := values["admin"]; !ok {
+		values["admin"] = map[string]any{"email": "admin@acme.example"}
+	}
+	return values
+}

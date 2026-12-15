@@ -73,7 +73,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 				strings.Join(manifest.Databases, ", "), k.release, k.namespace, manifest.CreatedAt.Format("2006-01-02 15:04 MST"), manifest.Revision)
 		}
 	}
-	if !o.confirmed && (!o.yes || (o.secretsOnly && o.force)) {
+	if !o.confirmed && (!o.yes || !o.secretsOnly || o.force) {
 		_, _ = fmt.Fprintf(k.stdout, "%s Type the release name (%s) to continue: ", question, k.release)
 		if err := confirm(in, k.release); err != nil {
 			return err

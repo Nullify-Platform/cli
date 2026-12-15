@@ -170,40 +170,12 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				})
 			}
 
-			token, err := s.registryToken(cmd.Context(), k)
-			if err != nil {
-				return err
-			}
 			if values == nil {
 				values, _, _ = installedValues(cmd.Context(), k)
 			}
-			checker := registrycred.Client{Now: s.now}
-			if values != nil {
-				checker.ExpectedRegistry = values.managedPullRegistry()
+			if plan, err = s.writePullSecrets(cmd.Context(), k, values, secretName, namespaces); err != nil {
+				return err
 			}
-			credential, err := checker.Check(token.Registry, token.ExpiresAt, token.DockerConfigJSON)
-			if err != nil {
-				return fmt.Errorf("check the registry login: %w", err)
-			}
-			data, annotations := credential.SecretData()
-			plan.Secrets = []string{}
-			for _, namespace := range namespaces {
-				if namespace != k.namespace {
-					exists, err := namespaceExists(cmd.Context(), k, namespace)
-					if err != nil {
-						return err
-					}
-					if !exists {
-						_, _ = fmt.Fprintf(k.stderr, "namespace %s does not exist yet; skipped\n", namespace)
-						continue
-					}
-				}
-				if err := writeSecret(cmd.Context(), k, namespace, secretName, registrycred.SecretType, data, annotations); err != nil {
-					return err
-				}
-				plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
-			}
-			plan.Applied, plan.Registry, plan.ExpiresAt = true, token.Registry, token.ExpiresAt
 			return emit(cmd, plan, func(w io.Writer) error {
 				_, err := fmt.Fprintf(w, "wrote %s for %s, expires %s\n", strings.Join(plan.Secrets, " and "), plan.Registry, plan.ExpiresAt.UTC().Format(time.RFC3339))
 				return err
@@ -216,6 +188,44 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 	f.StringVar(&jobsNamespace, "jobs-namespace", "", "Job namespace of the release (default the release's)")
 	cmd.AddCommand(refresh)
 	return cmd
+}
+
+// writePullSecrets gets a registry login with the licence credential, checks
+// it and writes it to the image pull Secret secretName of each namespace that
+// exists. The release namespace must exist.
+func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartValues, secretName string, namespaces []string) (PullSecretPlan, error) {
+	plan := PullSecretPlan{Secrets: []string{}}
+	token, err := s.registryToken(ctx, k)
+	if err != nil {
+		return plan, err
+	}
+	checker := registrycred.Client{Now: s.now}
+	if values != nil {
+		checker.ExpectedRegistry = values.managedPullRegistry()
+	}
+	credential, err := checker.Check(token.Registry, token.ExpiresAt, token.DockerConfigJSON)
+	if err != nil {
+		return plan, fmt.Errorf("check the registry login: %w", err)
+	}
+	data, annotations := credential.SecretData()
+	for _, namespace := range namespaces {
+		if namespace != k.namespace {
+			exists, err := namespaceExists(ctx, k, namespace)
+			if err != nil {
+				return plan, err
+			}
+			if !exists {
+				_, _ = fmt.Fprintf(k.stderr, "namespace %s does not exist yet; skipped\n", namespace)
+				continue
+			}
+		}
+		if err := writeSecret(ctx, k, namespace, secretName, registrycred.SecretType, data, annotations); err != nil {
+			return plan, err
+		}
+		plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
+	}
+	plan.Applied, plan.Registry, plan.ExpiresAt = true, token.Registry, token.ExpiresAt
+	return plan, nil
 }
 
 // registryToken gets a registry login with the licence credential of

@@ -65,7 +65,9 @@ func profileAddCommand(s *settings) *cobra.Command {
 		Long: "add saves the profile in ~/.nullify/selfhosted/installs.yaml. Every nullify selfhosted command uses the\n" +
 			"profile of --install, else $" + profile.EnvInstall + ", else the current profile, for the flags that are not given.\n" +
 			"With --license, the region and the connectivity come from the licence. An air-gapped profile makes no call to\n" +
-			"Nullify and turns off the self-update of the CLI.",
+			"Nullify and turns off the self-update of the CLI. add records the identity of the cluster of --kube-context\n" +
+			"(the uid of namespace kube-system) when it can read it: later commands refuse to run when the context points\n" +
+			"at another cluster.",
 		Example: "  nullify selfhosted install add prod --kube-context prod --host https://nullify.example.com/api --license ./" + LicenseFileName,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -86,6 +88,10 @@ func profileAddCommand(s *settings) *cobra.Command {
 				if _, err := apiBaseURL(p.Host); err != nil {
 					return err
 				}
+			}
+			if p.KubeContext != "" && p.ClusterID == "" && requireTools("kubectl") == nil {
+				k := &kube{context: p.KubeContext, kubeconfig: p.Kubeconfig, stdout: io.Discard, stderr: io.Discard, opts: s.opts}
+				p.ClusterID, _ = clusterID(cmd.Context(), k)
 			}
 
 			store, f, err := loadProfiles()

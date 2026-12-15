@@ -132,7 +132,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 
 	t.Run("upgrade", func(t *testing.T) {
 		calls := fakeToolsWithInput(t, upgradeResponses(t, "me@host/run-1", response{match: "kubectl*get configmap nullify-maintenance*", out: failedUpgrade}))
-		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, cliVersion: "0.44.0"}
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
 
 		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -163,7 +163,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true})
+		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		requireNoWrites(t, calls)
@@ -177,7 +177,7 @@ func TestUpgradePartialStopRestoresTheWorkloads(t *testing.T) {
 		response{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`, next: stopped},
 		response{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"nullify-api-7d9"}}]}`},
 	))
-	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
 
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -290,7 +290,7 @@ func TestUpgradeInterrupted(t *testing.T) {
 		holder := runHolder(t, "me@host/run-1")
 		interruptNow(t)
 		calls := fakeToolsWithInput(t, upgradeResponses(t, holder))
-		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, cliVersion: "0.44.0"}
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
 
 		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -342,7 +342,7 @@ func TestRollbackRequiresChecksums(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, checksumsFile)))
 	calls := fakeToolsWithInput(t, nil)
 
-	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true})
+	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
 
 	require.ErrorIs(t, err, ErrNoChecksums)
 	require.Empty(t, loggedCalls(t, calls))
@@ -404,10 +404,10 @@ func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
 		{name: "secrets init", args: []string{"secrets", "init", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
-		{name: "uninstall", args: []string{"uninstall", "--apply"},
+		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", "nullify"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}}},
 		{name: "a restore of the key Secrets", args: []string{"restore", "--apply", "--yes", "--secrets-only", "--from", "{backup}", "--secrets-key", "{backup-key}"}},
-		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
+		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", "nullify", "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: plannedRestore}}},
 	}
 	for _, tt := range tests {
