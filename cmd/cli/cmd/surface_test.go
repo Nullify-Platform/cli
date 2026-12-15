@@ -56,10 +56,29 @@ func TestRemovedFlagsStayRemoved(t *testing.T) {
 			cmd, remaining, err := rootCmd.Find(strings.Fields(path))
 			require.NoError(t, err)
 			require.Empty(t, remaining)
-			require.Equal(t, removed.Command, cmd.CommandPath())
+			require.Equal(t, cmd.CommandPath(), canonicalPath(t, removed.Command, cmd))
 			require.Nil(t, cmd.Flag(removed.Flag))
 		})
 	}
+}
+
+// canonicalPath returns the command path of a decision that can name a
+// command through an alias. Each word must be the name or an alias of the
+// command at the same depth of the chain from the root to cmd.
+func canonicalPath(t *testing.T, path string, cmd *cobra.Command) string {
+	t.Helper()
+	var chain []*cobra.Command
+	for c := cmd; c != nil; c = c.Parent() {
+		chain = append([]*cobra.Command{c}, chain...)
+	}
+	words := strings.Fields(path)
+	require.Len(t, words, len(chain), path)
+	names := make([]string, len(words))
+	for i, word := range words {
+		require.True(t, word == chain[i].Name() || slices.Contains(chain[i].Aliases, word), "%q is no name or alias of %q", word, chain[i].CommandPath())
+		names[i] = chain[i].Name()
+	}
+	return strings.Join(names, " ")
 }
 
 func TestMovedCommandsCallTheNewRoute(t *testing.T) {
