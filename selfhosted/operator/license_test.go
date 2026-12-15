@@ -140,27 +140,50 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 		wantCalls      []string
 		wantOutput     string
 		wantCredential string
+		installedList  string
+		listFile       string
+		wantList       string
 		wantErr        error
 	}{
 		{name: "matching key replaces the licence", publicKey: encodePublicKey(installPublic), credential: "new-credential",
-			wantCalls: []string{getGenerated, getGenerated, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
+			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
 		{name: "mismatched key leaves the licence untouched", publicKey: encodePublicKey(otherPublic), credential: "new-credential",
 			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
 		{name: "explicit custom Secret and key", publicKey: encodePublicKey(installPublic), credential: "new-credential",
 			args:      []string{"--signing-secret", "custom-key", "--signing-key", "private.pem"},
-			wantCalls: []string{getGenerated, getCustom, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
+			wantCalls: []string{getGenerated, getCustom, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
 		{name: "renewal keeps the installed credential",
 			wantCalls: []string{getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "installed-credential"},
+		{name: "a new licence keeps the installed revocation list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			installedList: `{"format":"nullify-revocations/v1","payload":"installed"}`,
+			wantCalls:     []string{getGenerated, getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential",
+			wantList: `{"format":"nullify-revocations/v1","payload":"installed"}`},
+		{name: "--revocations replaces the installed list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			installedList: `{"format":"nullify-revocations/v1","payload":"installed"}`, listFile: `{"format":"nullify-revocations/v1","payload":"new"}`,
+			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential",
+			wantList: `{"format":"nullify-revocations/v1","payload":"new"}`},
+		{name: "--revocations refuses a file that is not a revocation list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			listFile: `{"format":"nullify-license/v4"}`, wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInvalid},
 		{name: "a licence of another install leaves the licence untouched", credential: "new-credential", verifyErr: ErrLicenseWrongInstall,
 			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			file, bundle := licenseBundleFile(t, claims, tt.credential)
+			installedData := map[string][]byte{licenseSecretKey: installedRaw}
+			if tt.installedList != "" {
+				installedData[revocationsSecretKey] = []byte(tt.installedList)
+			}
+			args := tt.args
+			if tt.listFile != "" {
+				listPath := filepath.Join(t.TempDir(), "revocations.json")
+				require.NoError(t, os.WriteFile(listPath, []byte(tt.listFile), 0o600))
+				args = append(args, "--revocations", listPath)
+			}
 			calls := fakeTools(t, []response{
 				{match: getGenerated, out: encodeSecret(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})},
 				{match: getCustom, out: encodeSecret(map[string][]byte{"private.pem": pem})},
-				{match: readLicence, out: encodeSecret(map[string][]byte{licenseSecretKey: installedRaw})},
+				{match: readLicence, out: encodeSecret(installedData)},
 				{match: getLicence, out: "secret/nullify-license\n"},
 				{match: replace},
 			})
@@ -170,7 +193,7 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			cmd.SetArgs(append([]string{file, "--apply"}, tt.args...))
+			cmd.SetArgs(append([]string{file, "--apply"}, args...))
 
 			err = cmd.ExecuteContext(t.Context())
 
@@ -190,6 +213,7 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tt.wantCredential, got.Credential)
 				require.JSONEq(t, string(bundle.License), string(got.License))
+				require.Equal(t, tt.wantList, string(manifest.Data[revocationsSecretKey]))
 			}
 		})
 	}

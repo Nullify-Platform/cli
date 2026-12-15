@@ -93,6 +93,11 @@ func writeInstallLicense(ctx context.Context, k *kube, lic *installLicenseFile) 
 	if err != nil {
 		return err
 	}
+	_, installed, _, err := readSecret(ctx, k, lic.secret)
+	if err != nil {
+		return err
+	}
+	keepRevocations(data, installed)
 	if err := writeSecret(ctx, k, k.namespace, lic.secret, "Opaque", data, nil); err != nil {
 		return err
 	}
