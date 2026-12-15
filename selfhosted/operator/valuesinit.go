@@ -1709,6 +1709,34 @@ func resolveSecret(input string, file bool) (string, error) {
 	return input, nil
 }
 
+// answersUsedWithValues are the answer flags that setup still reads when
+// the values come from -f files: they pick the platform and the profile,
+// and they name the next steps.
+var answersUsedWithValues = []string{"platform", "profile", "admin-email", "scm"}
+
+// answerFlagsIgnoredWithValues returns the answer and secret flags on the
+// command line that setup does not use when the values come from -f files.
+func answerFlagsIgnoredWithValues(f *pflag.FlagSet, a *answers) []string {
+	var ignored []string
+	seen := map[string]bool{}
+	for _, q := range a.allQuestions() {
+		if seen[q.flag] || slices.Contains(answersUsedWithValues, q.flag) {
+			continue
+		}
+		seen[q.flag] = true
+		if flag := f.Lookup(q.flag); flag != nil && flag.Changed {
+			ignored = append(ignored, q.flag)
+		}
+	}
+	for _, input := range secretFlags {
+		if flag := f.Lookup(input.flag); flag != nil && flag.Changed && !seen[input.flag] {
+			seen[input.flag] = true
+			ignored = append(ignored, input.flag)
+		}
+	}
+	return ignored
+}
+
 // answerFlags adds a flag for every answer that values init and the install
 // wizard share.
 func answerFlags(f *pflag.FlagSet, a *answers) {

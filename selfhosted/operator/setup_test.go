@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
@@ -375,4 +376,16 @@ func withAdmin(values map[string]any) map[string]any {
 		values["admin"] = map[string]any{"email": "admin@acme.example"}
 	}
 	return values
+}
+
+func TestAnswerFlagsIgnoredWithValues(t *testing.T) {
+	a := &answers{}
+	f := pflag.NewFlagSet("setup", pflag.ContinueOnError)
+	answerFlags(f, a)
+	secretInputFlags(f, a)
+
+	require.NoError(t, f.Parse([]string{"--platform", "eks", "--admin-email", "a@example.com", "--ai-providers", "fireworks",
+		"--fireworks-api-key", "env:KEY", "--domain", "nullify.example.com", "--github-private-key", "file:app.pem"}))
+
+	require.Equal(t, []string{"domain", "ai-providers", "github-private-key", "fireworks-api-key"}, answerFlagsIgnoredWithValues(f, a))
 }

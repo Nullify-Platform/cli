@@ -306,6 +306,12 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		a.profile = "airgapped"
 	}
 	ownValues := len(s.values) > 0
+	if ownValues {
+		if ignored := answerFlagsIgnoredWithValues(r.cmd.Flags(), a); len(ignored) > 0 {
+			return fmt.Errorf("%w: setup reads no answers when you give values files with -f, so it would not use --%s. Put these settings in your values files and create their Secrets (nullify selfhosted config init with the same flags writes the values and prints the Secrets), or run setup without -f",
+				ErrInvalidOption, strings.Join(ignored, ", --"))
+		}
+	}
 	if r.state != nil {
 		if r.state.OwnValues && !ownValues {
 			return fmt.Errorf("%w: the setup that started earlier used your values files: pass the same -f files again", ErrInvalidOption)
