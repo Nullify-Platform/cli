@@ -71,6 +71,7 @@ func TestVendorTokenShapesAreMasked(t *testing.T) {
 		{"stripe restricted key", "using " + "rk_" + "live_" + alnum(24), "rk_" + "live_" + alnum(24)},
 		{"stripe test secret key", "using " + "sk_" + "test_" + alnum(24), "sk_" + "test_" + alnum(24)},
 		{"gitlab personal access token", "clone with " + "glpat-" + alnum(20), "glpat-" + alnum(20)},
+		{"fireworks api key", "call fireworks failed: key " + "fw_" + alnum(22) + " rejected", "fw_" + alnum(22)},
 		{"npm token", "//registry.npmjs.org/:_authToken " + "npm_" + alnum(36), "npm_" + alnum(36)},
 		{"google api key", "maps key " + "AIza" + alnum(35), "AIza" + alnum(35)},
 		{"slack webhook url", "posting to https://hooks.slack.com/services/T0000/B0000/" + alnum(24), alnum(24)},
