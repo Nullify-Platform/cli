@@ -830,7 +830,8 @@ func TestRenderMigrationStatusJob(t *testing.T) {
 
 // chartMigrationPlan is the helm dry run of the chart with
 // advanced.migrations.command=status. testdata/chart-migrate-status-jobs.yaml
-// holds the Jobs of helm template of the chart with values-test.yaml.
+// holds three Jobs of helm template of the chart with values-test.yaml: the
+// status Job, the Job with the migration key and a Job of another component.
 func chartMigrationPlan(t *testing.T) string {
 	t.Helper()
 	manifest, err := os.ReadFile(filepath.Join("testdata", "chart-migrate-status-jobs.yaml"))
