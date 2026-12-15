@@ -1,0 +1,405 @@
+package operator
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+
+	"gopkg.in/yaml.v3"
+)
+
+// secretKey matches values keys that hold a credential. secretRefKey matches
+// the chart options that only name a Secret, which are kept.
+var (
+	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$)`)
+	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret)$`)
+)
+
+// jsonStringPair matches a JSON string member anywhere in a line, such as a
+// field of a console log entry. escapedJSONStringPair matches the same member
+// in JSON that is a string inside other text, such as body={\"key\":\"value\"}.
+// envPassword matches an environment variable whose name ends in PASS,
+// PASSWORD or PASSWD, such as PGPASSWORD, which the shared rule finds only
+// after a "_" or "-". sqlPassword matches the quoted password literal of a
+// SQL role statement that PostgreSQL logs when the statement fails.
+// sqlDollarPassword matches the start of a dollar-quoted password literal.
+var (
+	jsonStringPair        = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"(\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	escapedJSONStringPair = regexp.MustCompile(`\\"((?:[^"\\]|\\[^"\\]|\\\\(?:\\.|[^\\]))*)\\"(\s*:\s*)\\"(?:[^"\\]|\\[^"\\]|\\\\(?:\\.|[^\\]))*\\"`)
+	envPassword           = regexp.MustCompile(`(\b(?:[A-Za-z0-9]*(?i:pass(?:word|wd))|[A-Z0-9_]*PASS)\b\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
+	sqlPassword           = regexp.MustCompile(`(?im)(\bPASSWORD\s+)(?:E'(?:[^'\\\n]|\\.|'')*(?:'|$)|'(?:[^'\n]|'')*(?:'|$))`)
+	sqlDollarPassword     = regexp.MustCompile(`(?i)\bPASSWORD\s+(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)`)
+)
+
+// inlineSecretValues are the advanced values maps whose entries are
+// credentials.
+var inlineSecretValues = []string{"secretParams", "secrets"}
+
+const redacted = "REDACTED"
+
+func supportBundle(ctx context.Context, k *kube, output, since string, summaryOnly bool) error {
+	if _, err := os.Stat(output); err == nil {
+		return fmt.Errorf("%w: %s", ErrOutputExists, output)
+	}
+	var summary []byte
+	if summaryOnly {
+		data, err := releaseHealthSummary(ctx, k)
+		if err != nil {
+			return err
+		}
+		summary = data
+	}
+
+	file, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", output, err)
+	}
+	gz := gzip.NewWriter(file)
+	archive := tar.NewWriter(gz)
+	b := &bundle{k: k, archive: archive}
+
+	var collectErr error
+	if summaryOnly {
+		b.add("summary.json", summary)
+		collectErr = b.writeErr
+	} else {
+		b.collect(ctx, since)
+		collectErr = b.writeFailures()
+	}
+
+	if err := errors.Join(collectErr, archive.Close(), gz.Close(), file.Close()); err != nil {
+		return fmt.Errorf("write support bundle %s: %w", output, err)
+	}
+	if summaryOnly {
+		_, _ = fmt.Fprintf(k.stdout, "wrote %s (pod health counts only)\n", output)
+		return nil
+	}
+	_, _ = fmt.Fprintf(k.stdout, "wrote %s (%d files, %d collection errors listed in errors.txt)\n", output, b.files, len(b.failures))
+	return nil
+}
+
+type summaryContainerState struct {
+	Terminated *struct {
+		Reason string `json:"reason"`
+	} `json:"terminated"`
+}
+
+type summaryContainer struct {
+	Restarts  uint32                `json:"restartCount"`
+	State     summaryContainerState `json:"state"`
+	LastState summaryContainerState `json:"lastState"`
+}
+
+type podHealthSummary struct {
+	Ready    uint64 `json:"readyPods"`
+	NotReady uint64 `json:"notReadyPods"`
+	Failed   uint64 `json:"failedPods"`
+	Restarts uint64 `json:"containerRestarts"`
+	OOM      uint64 `json:"oomKilledContainers"`
+}
+
+func (s *podHealthSummary) countContainers(containers []summaryContainer) {
+	for _, c := range containers {
+		s.Restarts += uint64(c.Restarts)
+		current, previous := c.State.Terminated, c.LastState.Terminated
+		if (current != nil && current.Reason == "OOMKilled") || (previous != nil && previous.Reason == "OOMKilled") {
+			s.OOM++
+		}
+	}
+}
+
+func releaseHealthSummary(ctx context.Context, k *kube) ([]byte, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Status struct {
+				Phase      string             `json:"phase"`
+				Conditions []podCondition     `json:"conditions"`
+				Init       []summaryContainer `json:"initContainerStatuses"`
+				Containers []summaryContainer `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, "pods", "--selector", releaseSelector(k.release)); err != nil {
+		return nil, fmt.Errorf("read release pod status: %w", err)
+	}
+
+	var summary podHealthSummary
+	for _, p := range list.Items {
+		if p.Metadata.Labels["app.kubernetes.io/instance"] != k.release {
+			continue
+		}
+		summary.countContainers(p.Status.Init)
+		summary.countContainers(p.Status.Containers)
+		switch p.Status.Phase {
+		case "Succeeded":
+			continue
+		case "Failed":
+			summary.Failed++
+		default:
+			ready := slices.ContainsFunc(p.Status.Conditions, func(c podCondition) bool { return c.Type == "Ready" && c.Status == "True" })
+			if ready {
+				summary.Ready++
+			} else {
+				summary.NotReady++
+			}
+		}
+	}
+	return json.MarshalIndent(summary, "", "  ")
+}
+
+type bundle struct {
+	k        *kube
+	archive  *tar.Writer
+	files    int
+	failures []string
+	writeErr error
+}
+
+func (b *bundle) collect(ctx context.Context, since string) {
+	k := b.k
+	b.kubectl(ctx, "cluster/version.json", "version", "--output=json")
+	b.kubectl(ctx, "cluster/nodes.txt", "get", "nodes", "--output=wide")
+	b.kubectl(ctx, "cluster/nodes-describe.txt", "describe", "nodes")
+	b.kubectl(ctx, "cluster/storageclasses.txt", "get", "storageclass,runtimeclass,ingressclass", "--output=wide")
+	b.kubectl(ctx, "cluster/kube-system-pods.txt", "get", "pods", "--namespace", "kube-system", "--output=wide")
+
+	b.helm(ctx, "helm/status.txt", "status", k.release)
+	b.helm(ctx, "helm/history.txt", "history", k.release)
+	if values, err := k.helm(ctx, "get", "values", k.release, "--output", "json"); err != nil {
+		b.fail("helm/values.yaml", err)
+	} else {
+		b.add("helm/values.yaml", redactValues(values))
+	}
+
+	values, _, err := installedValues(ctx, k)
+	jobsNamespace := k.namespace + "-jobs"
+	if err == nil {
+		jobsNamespace = values.jobsNamespace(k.namespace)
+	}
+	for _, namespace := range []string{k.namespace, jobsNamespace, k.namespace + "-recipe-sandbox"} {
+		dir := "namespaces/" + namespace + "/"
+		b.kubectl(ctx, dir+"resources.txt", "get", "all,ingress,networkpolicy,pvc,configmap,serviceaccount,role,rolebinding,resourcequota,limitrange", "--namespace", namespace, "--output=wide")
+		b.kubectl(ctx, dir+"secret-names.txt", "get", "secret", "--namespace", namespace, "--output=name")
+		b.kubectl(ctx, dir+"events.txt", "get", "events", "--namespace", namespace, "--sort-by=.lastTimestamp")
+		b.kubectl(ctx, dir+"networkpolicies.yaml", "get", "networkpolicy", "--namespace", namespace, "--output=yaml")
+		b.podDetails(ctx, namespace, dir, since)
+	}
+	b.kubectl(ctx, "namespaces/"+k.namespace+"/config.yaml", "get", "configmap", name(k.release, "config"), "--namespace", k.namespace, "--output=yaml")
+}
+
+// podDetails adds the description of every pod that is not ready and the
+// recent logs of every pod.
+func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
+	out, err := b.k.kubectl(ctx, "get", "pods", "--namespace", namespace, "--output=json")
+	if err != nil {
+		b.fail(dir+"pods", err)
+		return
+	}
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status struct {
+				Phase      string `json:"phase"`
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &pods); err != nil {
+		b.fail(dir+"pods", err)
+		return
+	}
+	for _, pod := range pods.Items {
+		ready := pod.Status.Phase == "Succeeded"
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == "Ready" && condition.Status == "True" {
+				ready = true
+			}
+		}
+		if !ready {
+			b.kubectl(ctx, dir+"describe/"+pod.Metadata.Name+".txt", "describe", "pod", pod.Metadata.Name, "--namespace", namespace)
+		}
+		b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
+	}
+}
+
+func (b *bundle) kubectl(ctx context.Context, path string, args ...string) {
+	out, err := b.k.kubectl(ctx, args...)
+	if err != nil {
+		b.fail(path, err)
+		if len(out) == 0 {
+			return
+		}
+	}
+	b.add(path, redactBundleOutput(out))
+}
+
+func (b *bundle) helm(ctx context.Context, path string, args ...string) {
+	out, err := b.k.helm(ctx, args...)
+	if err != nil {
+		b.fail(path, err)
+		return
+	}
+	b.add(path, redactBundleOutput(out))
+}
+
+func (b *bundle) fail(path string, err error) {
+	b.failures = append(b.failures, path+": "+err.Error())
+}
+
+func (b *bundle) add(path string, data []byte) {
+	if b.writeErr != nil {
+		return
+	}
+	header := &tar.Header{Name: "nullify-support/" + path, Mode: 0o600, Size: int64(len(data)), ModTime: time.Now()}
+	if err := b.archive.WriteHeader(header); err != nil {
+		b.writeErr = err
+		return
+	}
+	if _, err := b.archive.Write(data); err != nil {
+		b.writeErr = err
+		return
+	}
+	b.files++
+}
+
+func (b *bundle) writeFailures() error {
+	b.add("errors.txt", redactBundleOutput([]byte(strings.Join(b.failures, "\n")+"\n")))
+	return b.writeErr
+}
+
+func redactBundleOutput(data []byte) []byte {
+	return []byte(redactEmbeddedCredentials(string(redactLogLines(data))))
+}
+
+// redactEmbeddedCredentials masks the credentials that redact.Text
+// does not find: a JSON member with a credential name inside other text, an
+// environment variable such as PGPASSWORD, and a SQL password literal.
+func redactEmbeddedCredentials(text string) string {
+	text = redactJSONPairs(text, escapedJSONStringPair, `\"`)
+	text = redactJSONPairs(text, jsonStringPair, `"`)
+	text = envPassword.ReplaceAllString(text, "${1}[REDACTED]")
+	text = sqlPassword.ReplaceAllString(text, "${1}'[REDACTED]'")
+	return redactDollarQuotedPasswords(text)
+}
+
+// redactJSONPairs replaces the value of each member that pattern matches and
+// that has a credential name. The pattern captures the key and the separator.
+func redactJSONPairs(text string, pattern *regexp.Regexp, quote string) string {
+	return pattern.ReplaceAllStringFunc(text, func(pair string) string {
+		match := pattern.FindStringSubmatch(pair)
+		if !redact.SensitiveKey(match[1]) {
+			return pair
+		}
+		return quote + match[1] + quote + match[2] + quote + "[REDACTED]" + quote
+	})
+}
+
+// redactDollarQuotedPasswords masks a password literal such as $$x$$ or
+// $tag$x$tag$. A literal with no closing tag is masked to the end of the line.
+func redactDollarQuotedPasswords(text string) string {
+	var output strings.Builder
+	for {
+		match := sqlDollarPassword.FindStringSubmatchIndex(text)
+		if match == nil {
+			output.WriteString(text)
+			return output.String()
+		}
+		tag := text[match[2]:match[3]]
+		output.WriteString(text[:match[3]] + "[REDACTED]")
+		rest := text[match[3]:]
+
+		if end := strings.Index(rest, tag); end >= 0 {
+			output.WriteString(tag)
+			text = rest[end+len(tag):]
+			continue
+		}
+		if end := strings.IndexByte(rest, '\n'); end >= 0 {
+			text = rest[end:]
+			continue
+		}
+		return output.String()
+	}
+}
+
+func redactLogLines(data []byte) []byte {
+	text := redact.Text(string(data))
+	if !strings.Contains(text, "[pod/") {
+		return []byte(text)
+	}
+
+	var output strings.Builder
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		prefix, entry, found := strings.Cut(line, "] ")
+		if found && strings.HasPrefix(prefix, "[pod/") && strings.HasPrefix(entry, "{") {
+			payload, newline := strings.CutSuffix(entry, "\n")
+			output.WriteString(prefix + "] " + redact.Text(payload))
+			if newline {
+				output.WriteByte('\n')
+			}
+			continue
+		}
+		output.WriteString(line)
+	}
+	return []byte(output.String())
+}
+
+func redactValues(data []byte) []byte {
+	var values map[string]any
+	if err := json.Unmarshal(data, &values); err != nil {
+		return []byte("values could not be decoded and are left out\n")
+	}
+	advanced, _ := values["advanced"].(map[string]any)
+	for _, key := range inlineSecretValues {
+		if section, ok := advanced[key].(map[string]any); ok {
+			if inline, ok := section["values"].(map[string]any); ok {
+				for name := range inline {
+					inline[name] = redacted
+				}
+			}
+		}
+	}
+	out, err := yaml.Marshal(redactValue(values, ""))
+	if err != nil {
+		return []byte("values could not be encoded and are left out\n")
+	}
+	return out
+}
+
+func redactValue(value any, key string) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for name, item := range typed {
+			typed[name] = redactValue(item, name)
+		}
+		return typed
+	case []any:
+		for i, item := range typed {
+			typed[i] = redactValue(item, key)
+		}
+		return typed
+	case string:
+		if typed != "" && secretKey.MatchString(key) && !secretRefKey.MatchString(key) {
+			return redacted
+		}
+		return redact.Text(typed)
+	}
+	return value
+}

@@ -1,0 +1,273 @@
+package operator
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nullify-platform/cli/selfhosted/profile"
+	"github.com/nullify-platform/cli/selfhosted/region"
+	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
+)
+
+// now returns the time of the release checks.
+func (s *settings) now() time.Time {
+	if d := s.opts.Distribution; d != nil && d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+// releaseKeys returns the trusted release signing keys.
+func (s *settings) releaseKeys() (release.KeySet, error) {
+	if d := s.opts.Distribution; d != nil && d.Keys != nil {
+		return d.Keys, nil
+	}
+	set, err := trust.ReleaseKeys()
+	if err != nil {
+		return nil, noReleaseKeyError(err, s.chart)
+	}
+	keys := make(release.Keys, 0, len(set))
+	for _, key := range set {
+		keys = append(keys, release.Key{PublicKey: key.PublicKey, Fingerprint: key.Fingerprint, NotBefore: key.NotBefore, NotAfter: key.NotAfter})
+	}
+	return keys, nil
+}
+
+// noReleaseKeyError adds to err what the operator can do without a release
+// signing key. --chart replaces the signed release for the commands that
+// install a chart. It does not replace the signed release index, so when the
+// command already has --chart, the hint does not ask for it again.
+func noReleaseKeyError(err error, chart string) error {
+	if chart != "" {
+		return fmt.Errorf("%w; this command reads the signed release index, and --chart does not replace it", err)
+	}
+	return fmt.Errorf("%w; until the CLI embeds the release key, pass --chart with a chart you checked", err)
+}
+
+// releaseCache returns the release cache.
+func (s *settings) releaseCache() (*release.Cache, error) {
+	if d := s.opts.Distribution; d != nil && d.CacheDir != "" {
+		return release.NewCache(d.CacheDir), nil
+	}
+	dir, err := release.DefaultCacheDir()
+	if err != nil {
+		return nil, err
+	}
+	return release.NewCache(dir), nil
+}
+
+// licenseClaims reads the licence file of --license or of the profile.
+func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
+	if s.g.license == "" {
+		return LicenseBundle{}, LicenseClaims{}, fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
+	}
+	bundle, err := readLicenseBundle(s.g.license)
+	if err != nil {
+		return LicenseBundle{}, LicenseClaims{}, err
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return LicenseBundle{}, LicenseClaims{}, err
+	}
+	return bundle, claims, nil
+}
+
+// offline reports whether the install never calls Nullify: an air-gapped
+// profile or an air-gapped licence.
+func (s *settings) offline(claims LicenseClaims) bool {
+	return s.airgapped() || claims.ConnectivityValue() == profile.Airgapped
+}
+
+// distributionURL returns the address of the distribution service that gets
+// the licence credential: --dist-url or the profile's, else the address of the
+// region table for the licence region, else for the profile region. It never
+// takes an address from a licence field: the CLI does not verify the licence
+// signature, so a changed licence file must not send the credential to
+// another host.
+func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
+	if s.g.distURL != "" {
+		return s.g.distURL, nil
+	}
+	if name := claims.RegionValue(); name != "" {
+		r, err := region.Parse(name)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+		}
+		e, _ := region.Lookup(r)
+		return e.DistributionURL, nil
+	}
+	if s.g.hasProfile && s.g.profile.Region != "" {
+		if e, ok := region.Lookup(region.Region(s.g.profile.Region)); ok {
+			return e.DistributionURL, nil
+		}
+	}
+	return "", fmt.Errorf("%w: the licence names no region; pass --dist-url or set distURL in the install profile", ErrInvalidOption)
+}
+
+// channel returns the release channel of the licence. It refuses an
+// air-gapped install profile, which never calls Nullify. An air-gapped licence
+// may use it from a connected machine, to download the offline bundle.
+func (s *settings) channel() (*release.Channel, LicenseClaims, error) {
+	bundle, claims, err := s.licenseClaims()
+	if err != nil {
+		return nil, LicenseClaims{}, err
+	}
+	ch, err := s.channelFor(bundle, claims)
+	return ch, claims, err
+}
+
+// channelFor returns the release channel of a licence bundle.
+func (s *settings) channelFor(bundle LicenseBundle, claims LicenseClaims) (*release.Channel, error) {
+	client, err := s.distributionClient(bundle, claims)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return nil, err
+	}
+	cache, err := s.releaseCache()
+	if err != nil {
+		return nil, err
+	}
+	return &release.Channel{Client: client, Cache: cache, Keys: keys, Now: s.now, Registry: s.distributionOptions().Registry}, nil
+}
+
+// distributionClient returns a client of the distribution service that
+// authenticates with the credential of the licence bundle.
+func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims) (*release.Client, error) {
+	if s.airgapped() {
+		return nil, errAirgapped
+	}
+	address, err := s.distributionURL(claims)
+	if err != nil {
+		return nil, err
+	}
+	if bundle.Credential == "" {
+		return nil, fmt.Errorf("%w: %s has no credential; use the licence file that Nullify sent", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
+	}
+	return release.NewClient(address, release.Credentials{License: bundle.License, Credential: bundle.Credential}, s.distributionOptions().HTTPClient)
+}
+
+func (s *settings) distributionOptions() DistributionOptions {
+	if s.opts.Distribution == nil {
+		return DistributionOptions{}
+	}
+	return *s.opts.Distribution
+}
+
+// cachedRelease returns the cached and verified release.json of version, or
+// of the newest cached release when version is empty.
+func (s *settings) cachedRelease(version string) (*release.Manifest, *release.Cache, error) {
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return nil, nil, err
+	}
+	cache, err := s.releaseCache()
+	if err != nil {
+		return nil, nil, err
+	}
+	if version == "" {
+		index, err := cache.Index(keys, s.now())
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the cached release index (run nullify selfhosted update check or bundle import): %w", err)
+		}
+		latest, ok := index.Latest()
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: the cached release index is empty", release.ErrNotCached)
+		}
+		version = latest.Version
+	}
+	m, err := cache.Manifest(keys, s.now(), version)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, cache, nil
+}
+
+// licensedChart sets --chart to the signed chart of the licence: pulled by
+// digest from the registry with the licence credential, or from the release
+// cache of an imported offline bundle on an air-gapped install. helm reads a
+// private copy of the verified archive, which s.removeChart removes. A
+// --chart that the user gives wins.
+func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) error {
+	stderr := cmd.ErrOrStderr()
+	if s.chart != "" {
+		_, _ = fmt.Fprintf(stderr, "nullify selfhosted: --chart %s is not checked against a signed release.json\n", s.chart)
+		return nil
+	}
+
+	var path, version, sum string
+	if s.offline(lic.claims) {
+		m, cache, err := s.cachedRelease(s.version)
+		if err != nil {
+			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
+		}
+		archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
+		if err != nil {
+			return err
+		}
+		if err := release.CheckChartArchive(m, archive); err != nil {
+			return err
+		}
+		dir, err := cache.Dir(m.Version)
+		if err != nil {
+			return err
+		}
+		path, version, sum = filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version, m.Chart.ArchiveSHA256
+	} else {
+		var err error
+		if path, version, sum, err = s.pullChart(cmd.Context(), s.version); err != nil {
+			return err
+		}
+	}
+	private, _, remove, err := privateChart(path, sum)
+	if err != nil {
+		return err
+	}
+	s.removeChart = remove
+	path = private
+
+	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", path, version)
+	s.chart, s.version = path, ""
+	return nil
+}
+
+// pullChart downloads release.json of version (default the newest release
+// that the licence allows), checks it, checks that this CLI can operate the
+// release, and pulls its chart by digest. It returns the chart archive, the
+// version and the archive sha256 that release.json pins.
+func (s *settings) pullChart(ctx context.Context, version string) (string, string, string, error) {
+	ch, _, err := s.channel()
+	if err != nil {
+		return "", "", "", err
+	}
+	if version == "" {
+		releases, err := ch.Check(ctx)
+		if err != nil {
+			return "", "", "", err
+		}
+		latest, ok := releases.Index.Latest()
+		if !ok {
+			return "", "", "", fmt.Errorf("%w: the licence allows no release", release.ErrNotEntitled)
+		}
+		version = latest.Version
+	}
+	downloaded, err := ch.Download(ctx, version)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
+		return "", "", "", err
+	}
+	path, err := ch.FetchChart(ctx, downloaded.Manifest)
+	if err != nil {
+		return "", "", "", err
+	}
+	return path, version, downloaded.Manifest.Chart.ArchiveSHA256, nil
+}

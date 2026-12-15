@@ -1,0 +1,379 @@
+package operator
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"maps"
+	"regexp"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestSecretPlans(t *testing.T) {
+	type planSummary struct {
+		Name, Option, Type string
+		Owned              bool
+		Keys               []string
+	}
+	generatedKeyNames := []string{
+		"service-auth-token", "sandbox-guest-key", "task-token-key", "job-token-key", "integrations-encryption-key", "package-registry-encryption-key",
+		"cloud-connections-encryption-key", "threat-destinations-encryption-key", "oidc-client-secret", "vulndb-operator-verify",
+		"vulndb-research-verify", "vulndb-analyzer-write-verify", "vulndb-discovery-leads-verify", "wrapping-key-k1",
+		"gitmirror-signing-scope-key", "gitmirror-signing-key", "finding-feedback-signing-keys", "service-account-jwt-key", "github-actions-jwt-key", "ai-gateway-private.pem",
+		"ai-gateway-public.pem", "recipes-registry-private.pem", "recipes-registry-public.pem", "install-id", "usage-signing-key.pem",
+	}
+	generated := planSummary{Name: "acme-generated", Type: "Opaque", Owned: true, Keys: generatedKeyNames}
+	tests := []struct {
+		name   string
+		values string
+		want   []planSummary
+	}{
+		{name: "external services need the install keys only",
+			values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"}}`,
+			want:   []planSummary{generated}},
+		{name: "bundled services and per-workload roles",
+			values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"internal","internal":{"tls":{"enabled":true}}},"observability":{"mode":"bundled"},
+				"advanced":{"postgresql":{"roles":{"workloads":{"pkgfirewall":"nullify_pkgfirewall","api":"nullify_api","jobs":""}}}}}`,
+			want: []planSummary{generated,
+				{Name: "acme-postgresql", Type: "Opaque", Owned: true, Keys: []string{"owner-password", "app-password", "readonly-password", "vulndb-app-password",
+					"vulndb-readonly-password", "temporal-password", "nullify_api-password", "nullify_pkgfirewall-password"}},
+				{Name: "acme-minio", Type: "Opaque", Owned: true, Keys: []string{"access-key-id", "secret-access-key"}},
+				{Name: "acme-minio-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt"}},
+				{Name: "acme-grafana", Type: "Opaque", Owned: true, Keys: []string{"admin-user", "admin-password"}},
+			}},
+		{name: "the git mirror runtime parameter writer role gets a password",
+			values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
+				"advanced":{"gitmirror":{"enabled":true},"postgresql":{"roles":{"runtimeParamWriter":"nullify_params_writer","workloads":{"api":"nullify_api"}}}}}`,
+			want: []planSummary{generated,
+				{Name: "acme-postgresql", Type: "Opaque", Owned: true, Keys: []string{"owner-password", "app-password", "readonly-password", "vulndb-app-password",
+					"vulndb-readonly-password", "temporal-password", "nullify_api-password", "nullify_params_writer-password"}},
+			}},
+		{name: "bundled Temporal with certificates from secrets init",
+			values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
+				"advanced":{"temporal":{"mode":"bundled","bundled":{"tls":{"enabled":true,"certificates":"secrets"}}}}}`,
+			want: []planSummary{generated,
+				{Name: "acme-temporal-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt", "ca.key", "client.crt", "client.key"}},
+			}},
+		{name: "bundled Temporal with certificates from cert-manager",
+			values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
+				"advanced":{"temporal":{"mode":"bundled","bundled":{"tls":{"enabled":true,"certificates":"certManager"}}}}}`,
+			want: []planSummary{generated}},
+		{name: "Secrets that the values name are checked, not made",
+			values: `{"postgresql":{"mode":"cloudnativepg","cloudnativepg":{"existingSecret":"corp-pg"}},"objectStore":{"mode":"internal","internal":{"existingSecret":"corp-minio","tls":{"enabled":false}}},
+				"observability":{"mode":"bundled"},"advanced":{"secrets":{"generatedSecret":"corp-keys"},"observability":{"bundled":{"grafana":{"adminSecret":"corp-grafana"}}}}}`,
+			want: []planSummary{
+				{Name: "corp-keys", Option: "advanced.secrets.generatedSecret", Type: "Opaque", Keys: generatedKeyNames},
+				{Name: "corp-pg", Option: "postgresql.cloudnativepg.existingSecret", Type: "Opaque", Keys: []string{"owner-password", "username", "password", "app-password", "readonly-password", "vulndb-app-password",
+					"vulndb-readonly-password", "temporal-password"}},
+				{Name: "corp-minio", Option: "objectStore.internal.existingSecret", Type: "Opaque", Keys: []string{"access-key-id", "secret-access-key"}},
+				{Name: "corp-grafana", Option: "advanced.observability.bundled.grafana.adminSecret", Type: "Opaque", Keys: []string{"admin-user", "admin-password"}},
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+
+			var got []planSummary
+			for _, plan := range secretPlans(values, "acme", "nullify") {
+				got = append(got, planSummary{Name: plan.name, Option: plan.option, Type: plan.secretType, Owned: plan.owned, Keys: plan.keys()})
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSecretPlanMissing(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	privatePEM, err := encodePrivateKeyPEM(private)
+	require.NoError(t, err)
+
+	minio := secretPlan{name: "acme-minio-tls", groups: []keyGroup{
+		minioCertificate([]string{"acme-minio"}),
+		randomKey("access-key-id", 20, alphanumeric),
+	}}
+	gateway := secretPlan{name: "acme-generated", groups: []keyGroup{ed25519Pair("ai-gateway-private.pem", "ai-gateway-public.pem")}}
+	registry := secretPlan{name: "acme-generated", groups: []keyGroup{rsaPair("recipes-registry-private.pem", "recipes-registry-public.pem")}}
+	rsaPrivate, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	rsaPrivatePEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaPrivate)})
+	tests := []struct {
+		name      string
+		plan      secretPlan
+		existing  map[string][]byte
+		wantAdded []string
+		wantErr   error
+	}{
+		{name: "an empty Secret gets every key", plan: minio, existing: map[string][]byte{},
+			wantAdded: []string{"access-key-id", "ca.crt", "tls.crt", "tls.key"}},
+		{name: "existing keys are kept", plan: minio,
+			existing:  map[string][]byte{"access-key-id": []byte("KEEP"), "tls.crt": []byte("a"), "tls.key": []byte("b"), "ca.crt": []byte("c")},
+			wantAdded: []string{}},
+		{name: "a partial certificate is not completed", plan: minio,
+			existing: map[string][]byte{"tls.crt": []byte("a")}, wantAdded: []string{}, wantErr: ErrSecretIncomplete},
+		{name: "an existing private key gets its public half", plan: gateway,
+			existing: map[string][]byte{"ai-gateway-private.pem": privatePEM}, wantAdded: []string{"ai-gateway-public.pem"}},
+		{name: "a public key without its private key is not replaced", plan: gateway,
+			existing: map[string][]byte{"ai-gateway-public.pem": []byte("p")}, wantAdded: []string{}, wantErr: ErrSecretIncomplete},
+		{name: "an existing RSA private key gets its public half", plan: registry,
+			existing: map[string][]byte{"recipes-registry-private.pem": rsaPrivatePEM}, wantAdded: []string{"recipes-registry-public.pem"}},
+		{name: "an RSA public key without its private key is not replaced", plan: registry,
+			existing: map[string][]byte{"recipes-registry-public.pem": []byte("p")}, wantAdded: []string{}, wantErr: ErrSecretIncomplete},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			added, err := tt.plan.missing(tt.existing)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantAdded, sortedKeys(added))
+		})
+	}
+}
+
+func TestTemporalCertificatesChainToTheirCA(t *testing.T) {
+	names := temporalNames(&chartValues{}, "acme", "nullify")
+	data, err := temporalCertificates(names, "acme-temporal-client").make(map[string][]byte{})
+	require.ErrorIs(t, err, nil)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(data["ca.crt"]))
+	tests := []struct {
+		name    string
+		cert    string
+		dnsName string
+		usage   x509.ExtKeyUsage
+	}{
+		{name: "the clients reach the frontend", cert: "tls.crt", dnsName: "acme-temporal-frontend.nullify.svc", usage: x509.ExtKeyUsageServerAuth},
+		{name: "the services reach each other", cert: "tls.crt", dnsName: "acme-temporal-internode.nullify.svc", usage: x509.ExtKeyUsageServerAuth},
+		{name: "a service calls another service", cert: "tls.crt", usage: x509.ExtKeyUsageClientAuth},
+		{name: "a client calls the frontend", cert: "client.crt", usage: x509.ExtKeyUsageClientAuth},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			block, _ := pem.Decode(data[tt.cert])
+			cert, err := x509.ParseCertificate(block.Bytes)
+			require.ErrorIs(t, err, nil)
+
+			_, err = cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: tt.dnsName, KeyUsages: []x509.ExtKeyUsage{tt.usage}})
+
+			require.ErrorIs(t, err, nil)
+		})
+	}
+}
+
+func TestCloudNativePGOwnerCredentials(t *testing.T) {
+	values, err := decodeValues(mustMap(t, `{"postgresql":{"mode":"cloudnativepg"}}`))
+	require.NoError(t, err)
+	plan := secretPlans(values, "acme", "nullify")[1]
+	tests := []struct {
+		name         string
+		existing     map[string][]byte
+		wantAdded    []string
+		wantUsername string
+		wantProblems []string
+	}{
+		{name: "a new Secret holds one password twice", existing: map[string][]byte{},
+			wantAdded: []string{"app-password", "owner-password", "password", "readonly-password", "temporal-password", "username",
+				"vulndb-app-password", "vulndb-readonly-password"}, wantUsername: "nullify_owner"},
+		{name: "an existing owner password becomes the basic-auth password",
+			existing: map[string][]byte{"owner-password": []byte("owner"), "app-password": []byte("a"), "readonly-password": []byte("r"),
+				"vulndb-app-password": []byte("va"), "vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
+			wantAdded: []string{"password", "username"}, wantUsername: "nullify_owner"},
+		{name: "a password that differs is reported, not changed",
+			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("nullify_owner"), "password": []byte("other"),
+				"app-password": []byte("a"), "readonly-password": []byte("r"), "vulndb-app-password": []byte("va"),
+				"vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
+			wantAdded:    []string{},
+			wantProblems: []string{"the password key differs from the owner-password key: set password to the value of owner-password"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			added, err := plan.missing(tt.existing)
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantAdded, sortedKeys(added))
+			require.Equal(t, tt.wantUsername, string(added["username"]))
+
+			merged := map[string][]byte{}
+			maps.Copy(merged, tt.existing)
+			maps.Copy(merged, added)
+			require.Equal(t, tt.wantProblems, plan.problems(merged))
+		})
+	}
+}
+
+func TestSecretKeyFormats(t *testing.T) {
+	values, err := decodeValues(mustMap(t, `{"domain":"nullify.acme.example","postgresql":{"mode":"internal"},"objectStore":{"mode":"internal","internal":{"tls":{"enabled":true}}},
+		"observability":{"mode":"bundled"},"advanced":{"jobs":{"clusterDomain":"cluster.local"}}}`))
+	require.NoError(t, err)
+	data := map[string][]byte{}
+	for _, plan := range secretPlans(values, "acme", "nullify") {
+		added, err := plan.missing(map[string][]byte{})
+		require.NoError(t, err)
+		for key, value := range added {
+			data[plan.name+"/"+key] = value
+		}
+	}
+	alphanumericOf := func(length int) func([]byte) error {
+		pattern := regexp.MustCompile(fmt.Sprintf("^[A-Za-z0-9]{%d}$", length))
+		return func(value []byte) error {
+			return matches(pattern, value)
+		}
+	}
+	tests := []struct {
+		key   string
+		check func([]byte) error
+	}{
+		{key: "acme-generated/service-auth-token", check: alphanumericOf(48)},
+		{key: "acme-generated/job-token-key", check: alphanumericOf(48)},
+		{key: "acme-generated/sandbox-guest-key", check: func(value []byte) error { return matches(guestKeyPattern, value) }},
+		{key: "acme-generated/integrations-encryption-key", check: alphanumericOf(32)},
+		{key: "acme-generated/oidc-client-secret", check: alphanumericOf(40)},
+		{key: "acme-generated/wrapping-key-k1", check: func(value []byte) error {
+			return decodedLength(value, 32)
+		}},
+		{key: "acme-generated/gitmirror-signing-scope-key", check: func(value []byte) error {
+			return decodedLength(value, 32)
+		}},
+		{key: "acme-generated/gitmirror-signing-key", check: alphanumericOf(64)},
+		{key: "acme-generated/finding-feedback-signing-keys", check: func(value []byte) error {
+			var keys struct {
+				Current string            `json:"current"`
+				Keys    map[string]string `json:"keys"`
+			}
+			if err := json.Unmarshal(value, &keys); err != nil {
+				return err
+			}
+			return matches(regexp.MustCompile("^k1 [a-z0-9]{64}$"), []byte(keys.Current+" "+keys.Keys["k1"]))
+		}},
+		{key: "acme-generated/service-account-jwt-key", check: parseRSA},
+		{key: "acme-generated/github-actions-jwt-key", check: parseRSA},
+		{key: "acme-generated/ai-gateway-private.pem", check: func(value []byte) error {
+			_, err := parsePrivateKeyPEM(value)
+			return err
+		}},
+		{key: "acme-generated/ai-gateway-public.pem", check: func(value []byte) error {
+			block, _ := pem.Decode(value)
+			if block == nil || block.Type != "PUBLIC KEY" {
+				return fmt.Errorf("no PUBLIC KEY block")
+			}
+			_, err := x509.ParsePKIXPublicKey(block.Bytes)
+			return err
+		}},
+		{key: "acme-generated/recipes-registry-private.pem", check: parseRSA},
+		{key: "acme-generated/recipes-registry-public.pem", check: func(value []byte) error {
+			block, _ := pem.Decode(value)
+			if block == nil || block.Type != "PUBLIC KEY" {
+				return fmt.Errorf("no PUBLIC KEY block")
+			}
+			_, err := x509.ParsePKIXPublicKey(block.Bytes)
+			return err
+		}},
+		{key: "acme-generated/install-id", check: func(value []byte) error {
+			return matches(regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"), value)
+		}},
+		{key: "acme-generated/usage-signing-key.pem", check: func(value []byte) error {
+			_, err := parsePrivateKeyPEM(value)
+			return err
+		}},
+		{key: "acme-postgresql/readonly-password", check: alphanumericOf(32)},
+		{key: "acme-minio/access-key-id", check: alphanumericOf(20)},
+		{key: "acme-minio/secret-access-key", check: alphanumericOf(40)},
+		{key: "acme-minio-tls/tls.crt", check: func(value []byte) error {
+			return verifyMinio(value, data["acme-minio-tls/ca.crt"], []string{"acme-minio", "acme-minio.nullify", "acme-minio.nullify.svc",
+				"acme-minio.nullify.svc.cluster.local", "blob.nullify.acme.example"})
+		}},
+		{key: "acme-grafana/admin-user", check: func(value []byte) error { return matches(regexp.MustCompile("^admin$"), value) }},
+		{key: "acme-grafana/admin-password", check: alphanumericOf(32)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			require.NoError(t, tt.check(data[tt.key]))
+		})
+	}
+}
+
+func matches(pattern *regexp.Regexp, value []byte) error {
+	if !pattern.Match(value) {
+		return fmt.Errorf("%q does not match %s", value, pattern)
+	}
+	return nil
+}
+
+func decodedLength(value []byte, length int) error {
+	decoded, err := base64.StdEncoding.DecodeString(string(value))
+	if err != nil {
+		return err
+	}
+	if len(decoded) != length {
+		return fmt.Errorf("%d bytes, want %d", len(decoded), length)
+	}
+	return nil
+}
+
+func parseRSA(value []byte) error {
+	block, _ := pem.Decode(value)
+	if block == nil || block.Type != "RSA PRIVATE KEY" {
+		return fmt.Errorf("no RSA PRIVATE KEY block")
+	}
+	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err != nil {
+		return err
+	}
+	if key.N.BitLen() != 4096 {
+		return fmt.Errorf("%d bits, want 4096", key.N.BitLen())
+	}
+	return nil
+}
+
+func verifyMinio(certificate, ca []byte, names []string) error {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return fmt.Errorf("ca.crt holds no certificate")
+	}
+	block, _ := pem.Decode(certificate)
+	if block == nil {
+		return fmt.Errorf("tls.crt holds no certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	for _, dnsName := range names {
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: dnsName}); err != nil {
+			return fmt.Errorf("%s: %w", dnsName, err)
+		}
+	}
+	return nil
+}
+
+func TestNeedsPatch(t *testing.T) {
+	secret := func(labels map[string]string, keep string) clusterSecret {
+		var s clusterSecret
+		s.Metadata.Labels = labels
+		s.Metadata.Annotations = map[string]string{keepAnnotation: keep}
+		return s
+	}
+	tests := []struct {
+		name   string
+		secret clusterSecret
+		added  map[string][]byte
+		want   bool
+	}{
+		{name: "a complete Secret with the release labels", secret: secret(secretLabels("nullify"), "keep"), want: false},
+		{name: "a Secret of an older CLI with only the part-of label", secret: secret(map[string]string{"app.kubernetes.io/part-of": "nullify"}, "keep"), want: true},
+		{name: "a Secret with the labels of another release", secret: secret(secretLabels("other"), "keep"), want: true},
+		{name: "a Secret without the keep annotation", secret: secret(secretLabels("nullify"), ""), want: true},
+		{name: "a Secret that lacks a key", secret: secret(secretLabels("nullify"), "keep"), added: map[string][]byte{"k": []byte("v")}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, needsPatch(tt.secret, tt.added, "nullify"))
+		})
+	}
+}

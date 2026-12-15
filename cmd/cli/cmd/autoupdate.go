@@ -14,6 +14,7 @@ import (
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/selfupdate"
 	"github.com/nullify-platform/cli/internal/terminal"
+	"github.com/nullify-platform/cli/selfhosted/profile"
 	"github.com/spf13/cobra"
 )
 
@@ -29,7 +30,7 @@ const (
 var commandsWithoutAutoUpdate = map[string]bool{
 	"packages":                      true,
 	"update":                        true,
-	"k8s":                           true,
+	"selfhosted":                    true,
 	"version":                       true,
 	"completion":                    true,
 	"help":                          true,
@@ -43,7 +44,7 @@ var commandsWithoutAutoUpdate = map[string]bool{
 // background update reports its own failures as a notice.
 func autoUpdate(cmd *cobra.Command) {
 	interactive := terminal.IsInteractive(os.Stderr)
-	if !autoUpdateApplies(topLevelName(cmd), isReleaseBuild(), interactive, os.LookupEnv) {
+	if !autoUpdateApplies(topLevelName(cmd), isReleaseBuild(), interactive, os.LookupEnv) || profile.SelectedAirgapped(installFlag(cmd)) {
 		return
 	}
 	ctx := cmd.Context()
@@ -56,6 +57,16 @@ func autoUpdate(cmd *cobra.Command) {
 	if start {
 		startBackgroundUpdate(ctx)
 	}
+}
+
+// installFlag returns the --install flag of cmd, or an empty string when cmd
+// has no such flag.
+func installFlag(cmd *cobra.Command) string {
+	flag := cmd.Flags().Lookup("install")
+	if flag == nil {
+		return ""
+	}
+	return flag.Value.String()
 }
 
 // claimAutoUpdate prints and clears the pending notice, and reports whether

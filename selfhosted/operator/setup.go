@@ -1,0 +1,882 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/selfhosted/profile"
+)
+
+// SetupResult is the data of nullify selfhosted setup. Installed is true
+// only when the release exists and setup finished: a setup that stopped can
+// run again.
+type SetupResult struct {
+	Apply        bool              `json:"apply"`
+	Installed    bool              `json:"installed"`
+	Release      string            `json:"release"`
+	Namespace    string            `json:"namespace"`
+	Context      string            `json:"context"`
+	ClusterID    string            `json:"clusterId"`
+	Platform     string            `json:"platform"`
+	Cloud        string            `json:"cloud,omitempty"`
+	LicenseID    string            `json:"licenseId"`
+	Connectivity string            `json:"connectivity"`
+	Region       string            `json:"region,omitempty"`
+	ChartVersion string            `json:"chartVersion,omitempty"`
+	Endpoints    []SetupEndpoint   `json:"endpoints,omitempty"`
+	Creates      []string          `json:"creates,omitempty"`
+	Steps        map[string]string `json:"steps,omitempty"`
+	Resumed      bool              `json:"resumed,omitempty"`
+	URL          string            `json:"url,omitempty"`
+	BackupKey    string            `json:"backupKey,omitempty"`
+	Profile      string            `json:"profile,omitempty"`
+	NextSteps    []string          `json:"nextSteps,omitempty"`
+}
+
+// SetupEndpoint is one address of the install and who can reach it.
+type SetupEndpoint struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	// Exposure is private (your network only) or public (the internet).
+	Exposure string `json:"exposure"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// Exposure of an endpoint.
+const (
+	exposurePrivate = "private"
+	exposurePublic  = "public"
+)
+
+// setupRun is one run of setup.
+type setupRun struct {
+	cmd     *cobra.Command
+	s       *settings
+	k       *kube
+	a       *answers
+	p       *prompter
+	lic     *installLicenseFile
+	cluster detectedCluster
+	state   *setupState
+	options releaseOptions
+	values  *chartValues
+	result  SetupResult
+	apply   bool
+	// releaseExists is true when helm has a revision of the release, for
+	// example from a setup that stopped during the install.
+	releaseExists bool
+	testTimeout   string
+	cleanup       []func()
+}
+
+func setupCommand(s *settings) *cobra.Command {
+	a := &answers{catalog: s.opts.Catalog}
+	var apply bool
+	testTimeout := "10m"
+	cmd := &cobra.Command{
+		Use:   "setup",
+		Short: "Set up Nullify on a cluster from the licence file: detect, ask, check, install and verify (safe to run again)",
+		Long: "setup takes a new install from nothing to a healthy release. It detects the kubeconfig context and asks you to\n" +
+			"confirm it by name, detects the platform and the cloud of the cluster, reads the licence file (connectivity,\n" +
+			"region, products) and asks only what they do not answer: database and object store (in the cluster or your\n" +
+			"own), source control, domain and TLS, sign-in. A flag answers each question; without a terminal every\n" +
+			"answer needs its flag, or -f with your values files. Before it changes anything it tests the database and\n" +
+			"object store connections, runs the preflight (Kubernetes version, storage, RuntimeClass, node capacity, DNS,\n" +
+			"TLS certificate, egress to Nullify, registry pull with the licence credential, private load balancer, CIDRs)\n" +
+			"and renders the chart, then prints what it will create and who can reach each address.\n" +
+			"With --apply it creates the namespace and the Secrets, installs the release, waits for it, runs health and\n" +
+			"doctor, and prints the URL and the next steps. The answers and the values are kept in the cluster (Secret\n" +
+			"<release>-setup), so later commands (config set, upgrade) never need a values file, and a setup that stops\n" +
+			"continues from the step that failed when you run it again.",
+		Example: "  nullify selfhosted setup --license " + LicenseFileName + "\n" +
+			"  nullify selfhosted setup --license " + LicenseFileName + " --apply\n" +
+			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout}
+			defer run.close()
+			err := run.run(cmd.Context())
+			setData(cmd.OutOrStdout(), run.result)
+			return err
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "create the Secrets and install the release (default: check and preview only)")
+	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
+	answerFlags(f, a)
+	secretInputFlags(f, a)
+	return cmd
+}
+
+func (r *setupRun) close() {
+	for i := len(r.cleanup) - 1; i >= 0; i-- {
+		r.cleanup[i]()
+	}
+}
+
+func (r *setupRun) out() io.Writer { return r.cmd.OutOrStdout() }
+
+func (r *setupRun) say(format string, args ...any) {
+	_, _ = fmt.Fprintf(r.out(), format+"\n", args...)
+}
+
+// run runs setup: target, detection, answers, checks, preview and, with
+// apply, the steps.
+func (r *setupRun) run(ctx context.Context) error {
+	s := r.s
+	if s.g.license == "" {
+		return errNoLicense
+	}
+	lic, err := readInstallLicense(s.g.license)
+	if err != nil {
+		return fmt.Errorf("%w. Check that --license names the file that Nullify sent", err)
+	}
+	r.lic = lic
+	r.p = newPrompter(r.cmd.InOrStdin(), r.cmd.ErrOrStderr())
+	if err := r.confirmContext(ctx); err != nil {
+		return err
+	}
+	if r.k, err = s.kube(r.cmd); err != nil {
+		return err
+	}
+	if r.cluster, err = detectCluster(ctx, r.k); err != nil {
+		return err
+	}
+	r.result = SetupResult{Apply: r.apply, Release: r.k.release, Namespace: r.k.namespace, Context: r.k.context, ClusterID: r.cluster.ClusterID,
+		Platform: r.cluster.Platform, Cloud: r.cluster.Cloud, LicenseID: lic.claims.ID,
+		Connectivity: firstNonEmpty(lic.claims.ConnectivityValue(), "connected"), Region: lic.claims.RegionValue()}
+	r.say("Cluster: context %s, %d nodes, platform %s%s (cluster %s)", r.k.context, r.cluster.Nodes, r.cluster.Platform, cloudText(r.cluster.Cloud), r.cluster.ClusterID)
+	r.say("Licence: %s for %s, %s, region %s, products %s", lic.claims.ID, lic.claims.Customer, r.result.Connectivity,
+		firstNonEmpty(r.result.Region, "au"), strings.Join(lic.claims.Products, ", "))
+
+	if r.state, err = readSetupState(ctx, r.k); err != nil {
+		return err
+	}
+	if r.state != nil && r.state.ClusterID != "" && r.state.ClusterID != r.cluster.ClusterID {
+		return fmt.Errorf("%w: Secret %s records cluster %s, but context %s is cluster %s. Nothing changed. Delete the Secret only if you copied it from another cluster",
+			ErrClusterMismatch, setupSecretName(r.k.release), r.state.ClusterID, r.k.context, r.cluster.ClusterID)
+	}
+	if r.releaseExists, err = r.k.releaseInstalled(ctx); err != nil {
+		return err
+	}
+	switch {
+	case r.releaseExists && r.state == nil:
+		return r.adopt(ctx)
+	case r.releaseExists && r.state.Complete:
+		return r.alreadySetUp(ctx)
+	case r.state != nil:
+		r.result.Resumed = true
+		r.result.Steps = r.state.Steps
+		r.say("Setup of release %s started earlier%s; it continues from there", r.k.release, failedText(r.state))
+	}
+
+	if err := r.prepare(ctx); err != nil {
+		return err
+	}
+	if err := r.check(ctx); err != nil {
+		return err
+	}
+	r.summary()
+	if !r.apply {
+		r.say("\nPreview only: nothing changed. Run the same command with --apply to set up release %s.", r.k.release)
+		return nil
+	}
+	return r.steps(ctx)
+}
+
+func cloudText(cloud string) string {
+	if cloud == "" {
+		return ""
+	}
+	return " on " + cloud
+}
+
+func failedText(state *setupState) string {
+	if state.FailedStep == "" {
+		return ""
+	}
+	return fmt.Sprintf(" and stopped at step %s (%s)", state.FailedStep, state.Error)
+}
+
+// confirmContext detects the current context when no flag, variable or
+// profile names one, and asks the operator to type its name. Without a
+// terminal, or with --yes, the context must be named with --kube-context.
+func (r *setupRun) confirmContext(ctx context.Context) error {
+	s := r.s
+	if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
+		return nil
+	}
+	if err := requireTools("kubectl"); err != nil {
+		return err
+	}
+	probe := &kube{kubeconfig: s.kubeconfig, stdout: r.out(), stderr: r.cmd.ErrOrStderr(), opts: s.opts}
+	current, err := probe.contextName(ctx)
+	if err != nil || current == "" {
+		return fmt.Errorf("%w: kubectl has no current context. Pass --kube-context <context> (kubectl config get-contexts lists them)", ErrNoKubeContext)
+	}
+	if r.p == nil || s.g.yes {
+		return fmt.Errorf("%w: setup would use the current context %s. Confirm it with --kube-context %s, or name another context", ErrNoKubeContext, current, current)
+	}
+	_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "Set up Nullify on the cluster of context %s. Type the context name to confirm: ", current)
+	if err := confirm(r.cmd.InOrStdin(), current); err != nil {
+		return fmt.Errorf("%w: the context name was not typed; nothing changed. Pass --kube-context <context> to choose a context", err)
+	}
+	s.kubeContext = current
+	return nil
+}
+
+// adopt records a release that setup did not make, so that config and
+// upgrade can manage it. It changes no workload.
+func (r *setupRun) adopt(ctx context.Context) error {
+	r.say("Release %s is installed in namespace %s, and setup did not make it.", r.k.release, r.k.namespace)
+	if !r.apply {
+		r.say("Preview only: with --apply, setup records its values in Secret %s, so that nullify selfhosted config and upgrade manage it. It changes no workload.",
+			setupSecretName(r.k.release))
+		return nil
+	}
+	values, err := userValues(ctx, r.k)
+	if err != nil {
+		return err
+	}
+	state := &setupState{ClusterID: r.cluster.ClusterID, Context: r.k.context, Platform: r.cluster.Platform, Cloud: r.cluster.Cloud,
+		LicenseID: r.lic.claims.ID, Connectivity: r.result.Connectivity, Region: r.result.Region, OwnValues: true, Complete: true, values: values}
+	if metadata, err := readReleaseMetadata(ctx, r.k); err == nil {
+		state.ChartVersion = metadata.Version
+	}
+	for _, step := range setupSteps {
+		state.record(step, stepDone, "")
+	}
+	if err := state.save(ctx, r.k); err != nil {
+		return err
+	}
+	r.state = state
+	r.result.Installed, r.result.ChartVersion = true, state.ChartVersion
+	r.result.Profile = r.saveProfile()
+	r.say("Setup now manages release %s: nullify selfhosted config show prints its values; config set changes them; upgrade upgrades it.", r.k.release)
+	return nil
+}
+
+// alreadySetUp reports a release that setup finished. It changes nothing.
+func (r *setupRun) alreadySetUp(ctx context.Context) error {
+	r.result.Installed, r.result.ChartVersion, r.result.Steps = true, r.state.ChartVersion, r.state.Steps
+	if values, err := installedRelease(ctx, r.k); err == nil {
+		r.values = values
+		r.result.Endpoints = endpoints(values, nil)
+		r.result.URL = values.facts.PublicURL["app"]
+	}
+	r.result.Profile = r.saveProfileIf(r.apply)
+	r.result.NextSteps = []string{
+		"nullify selfhosted health",
+		"nullify selfhosted config set <key>=<value>",
+		"nullify selfhosted upgrade --check",
+	}
+	r.say("Release %s is set up (chart %s)%s. Nothing to do.", r.k.release, firstNonEmpty(r.state.ChartVersion, "unknown"), urlText(r.result.URL))
+	r.say("To change a setting: nullify selfhosted config set <key>=<value>. To upgrade: nullify selfhosted upgrade. To check health: nullify selfhosted health.")
+	return nil
+}
+
+func urlText(url string) string {
+	if url == "" {
+		return ""
+	}
+	return " at " + url
+}
+
+// prepare collects the answers, pulls and verifies the chart, and renders it
+// with the values and the settings of the licence. It changes nothing.
+func (r *setupRun) prepare(ctx context.Context) error {
+	s, a := r.s, r.a
+	a.licenseAirgapped = s.airgapped() || s.offline(r.lic.claims)
+	if a.platform == "" {
+		a.platform = r.cluster.Platform
+	}
+	if a.profile == "" && a.licenseAirgapped {
+		a.profile = "airgapped"
+	}
+	ownValues := len(s.values) > 0
+	if r.state != nil {
+		if r.state.OwnValues && !ownValues {
+			return fmt.Errorf("%w: the setup that started earlier used your values files: pass the same -f files again", ErrInvalidOption)
+		}
+		r.state.restoreAnswers(a)
+		if s.version == "" && r.state.ChartVersion != "" {
+			s.version = r.state.ChartVersion
+		}
+	}
+
+	valuesFiles := s.values
+	if !ownValues {
+		a.createSecrets = r.state == nil || !r.state.done(setupStepSecrets)
+		if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
+			a.certManager = true
+		}
+		if err := a.collect(r.p); err != nil {
+			return fmt.Errorf("%w. Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f", err)
+		}
+		dir, err := os.MkdirTemp("", "nullify-setup-")
+		if err != nil {
+			return fmt.Errorf("create the values file: %w", err)
+		}
+		r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+		written := *a
+		written.output, written.force = filepath.Join(dir, "values.yaml"), true
+		if err := written.writeValues(); err != nil {
+			return err
+		}
+		valuesFiles = []string{written.output}
+	}
+
+	if err := s.licensedChart(r.cmd, r.lic); err != nil {
+		return fmt.Errorf("get the signed chart: %w", err)
+	}
+	if s.removeChart != nil {
+		r.cleanup = append(r.cleanup, s.removeChart)
+	}
+	options, err := s.releaseOptions(r.cmd, releaseOptions{}, nil)
+	if err != nil {
+		return err
+	}
+	options.values, options.license, options.timeout = valuesFiles, r.lic, s.timeoutValue()
+	removeLicenseValues, err := prepareInstallLicense(r.k, &options)
+	if err != nil {
+		return err
+	}
+	r.cleanup = append(r.cleanup, removeLicenseValues)
+	r.options = options
+
+	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+		if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
+			return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. Wait until it ends (nullify selfhosted status shows the release), then run setup again; nothing changed", ErrHelmPending, r.k.release)
+		}
+		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup) and run setup again; nothing changed", err)
+	}
+	r.result.ChartVersion = r.values.chartVersion
+	r.result.Endpoints = endpoints(r.values, a)
+	r.result.URL = r.values.facts.PublicURL["app"]
+	return nil
+}
+
+// check runs the doctor preflight and the setup checks. A check that fails
+// stops setup before it changes anything. In a preview, a missing Secret
+// that setup makes is a warning.
+func (r *setupRun) check(ctx context.Context) error {
+	r.say("\nChecks:")
+	rep := &report{out: r.out(), table: true}
+	pending := map[string]bool{}
+	if r.a.createSecrets {
+		for _, spec := range r.a.secrets() {
+			pending[spec.name] = true
+		}
+	}
+	pending[r.lic.secret] = true
+	if r.values.Advanced.Images.PullCredentials.Enabled {
+		pending[firstNonEmpty(r.values.Advanced.Images.PullCredentials.SecretName, name(r.k.release, "registry"))] = true
+	}
+	all := &report{out: io.Discard, table: true}
+	preflight(ctx, r.k, r.values, all)
+	for _, result := range all.results {
+		if result.check == "license" {
+			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
+		}
+		if result.status == statusFail && (result.fix == secretsInitFix || namesPending(result, pending)) {
+			result.status, result.detail = statusWarn, result.detail+" (setup makes it)"
+		}
+		rep.add(result)
+	}
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
+	if len(r.s.values) > 0 {
+		c.a = nil
+	}
+	c.run(ctx, rep)
+	rep.flush()
+	if err := rep.result(); err != nil {
+		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
+	}
+	return nil
+}
+
+// namesPending reports a check result about a Secret or ConfigMap that setup
+// makes before the install.
+func namesPending(result checkResult, pending map[string]bool) bool {
+	for name := range pending {
+		if name != "" && (strings.Contains(result.detail, name) || strings.Contains(result.check, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// endpoints lists the addresses of the release and who can reach them.
+// Every address stays in your network, except the webhook ingress
+// (exposure.webhooks.host) when source control on the internet sends
+// webhooks direct. A chart without exposure values has one ingress: it is
+// public in that case.
+func endpoints(values *chartValues, a *answers) []SetupEndpoint {
+	var list []SetupEndpoint
+	webhookHost := values.Exposure.Webhooks.Host
+	if public, ok := values.Exposure.Webhooks.Public.(bool); ok && !public {
+		webhookHost = ""
+	}
+	for _, role := range sortedKeys(values.facts.PublicURL) {
+		url := values.facts.PublicURL[role]
+		if url == "" {
+			continue
+		}
+		e := SetupEndpoint{Name: role, URL: url, Exposure: exposurePrivate, Detail: "your network only"}
+		switch {
+		case values.Exposure.AllowPublicApp:
+			e.Exposure, e.Detail = exposurePublic, "exposure.allowPublicApp is true: the internet can reach it"
+		case webhookHost == "" && exposedRole(role, a):
+			e.Exposure, e.Detail = exposurePublic, "for the webhooks of the source control service on the internet"
+		}
+		list = append(list, e)
+	}
+	if webhookHost != "" {
+		list = append(list, SetupEndpoint{Name: "webhooks", URL: "https://" + webhookHost, Exposure: exposurePublic,
+			Detail: "only the webhook paths, for the source control service on the internet; every other path is 404"})
+	}
+	return list
+}
+
+// summary prints what setup --apply creates and who can reach each address.
+func (r *setupRun) summary() {
+	k, values := r.k, r.values
+	creates := []string{"namespace " + k.namespace}
+	if r.a.createSecrets && len(r.s.values) == 0 {
+		for _, spec := range r.a.secrets() {
+			creates = append(creates, "Secret "+spec.name)
+		}
+	}
+	creates = append(creates, "Secret "+r.lic.secret+" (licence)", "Secret "+setupSecretName(k.release)+" (setup answers and values)")
+	if !r.s.offline(r.lic.claims) && values.Advanced.Images.PullCredentials.Enabled {
+		creates = append(creates, "image pull Secret "+firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry")))
+	}
+	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
+	r.result.Creates = creates
+
+	r.say("\nSetup will create in context %s:", k.context)
+	for _, item := range creates {
+		r.say("  - %s", item)
+	}
+	r.say("\nAddresses:")
+	public := false
+	for _, e := range r.result.Endpoints {
+		r.say("  %-8s %-40s %s: %s", e.Name, e.URL, e.Exposure, e.Detail)
+		public = public || e.Exposure == exposurePublic
+	}
+	if !public {
+		r.say("  Nothing is public: the install is reachable only from your network.")
+	}
+	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
+}
+
+func dataPlace(mode string) string {
+	if mode == "external" {
+		return "is yours (managed)"
+	}
+	return "runs in the cluster"
+}
+
+func aiText(values *chartValues) string {
+	if !values.AI.Enabled {
+		return "is off"
+	}
+	types := values.aiProviderTypes()
+	if len(types) == 0 {
+		return "uses the Nullify AI gateway"
+	}
+	return "uses " + strings.Join(types, ", ")
+}
+
+// everyRunSteps run again in every setup --apply: the licence of --license
+// replaces the one of an earlier run, and verify checks the release as it is.
+var everyRunSteps = []string{setupStepLicense, setupStepVerify}
+
+// steps runs the steps of setup --apply that did not finish in an earlier
+// run, and records each step in the setup state.
+func (r *setupRun) steps(ctx context.Context) error {
+	k := r.k
+	if r.state == nil {
+		r.state = &setupState{}
+	}
+	state := r.state
+	state.ClusterID, state.Context, state.Platform, state.Cloud = r.cluster.ClusterID, k.context, r.a.platform, r.cluster.Cloud
+	state.LicenseID, state.Connectivity, state.Region = r.lic.claims.ID, r.result.Connectivity, r.result.Region
+	state.ChartVersion, state.OwnValues = r.values.chartVersion, len(r.s.values) > 0
+	if !state.OwnValues {
+		state.saveAnswers(r.a)
+	}
+	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+		return err
+	}
+
+	steps := []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{setupStepState, r.saveState},
+		{setupStepNamespace, func(ctx context.Context) error { return ensureNamespace(ctx, k) }},
+		{setupStepSecrets, func(ctx context.Context) error {
+			if !r.a.createSecrets || state.OwnValues {
+				return nil
+			}
+			return createSecrets(ctx, k, r.a)
+		}},
+		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.lic) }},
+		{setupStepPullSecret, r.pullSecret},
+		{setupStepSecretsInit, func(ctx context.Context) error { return initSecrets(ctx, k, r.values) }},
+		{setupStepPreflight, r.preflight},
+		{setupStepInstall, r.install},
+		{setupStepVerify, r.verify},
+	}
+	for i, step := range steps {
+		if state.done(step.name) && !slices.Contains(everyRunSteps, step.name) {
+			r.say("[%d/%d] %s: done in an earlier run", i+1, len(steps), step.name)
+			continue
+		}
+		r.say("[%d/%d] %s", i+1, len(steps), step.name)
+		if err := step.run(ctx); err != nil {
+			state.record(step.name, stepFailed, err.Error())
+			r.result.Steps = state.Steps
+			saveErr := state.save(context.WithoutCancel(ctx), k)
+			return errors.Join(fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step.name, err, step.name), saveErr)
+		}
+		state.record(step.name, stepDone, "")
+		r.result.Steps = state.Steps
+		if err := state.save(ctx, k); err != nil {
+			return err
+		}
+	}
+	return r.finish(ctx)
+}
+
+// saveState writes the setup state before the first change, with the
+// values of the release and the backup certificate, so that a setup that
+// stops can continue and later commands need no local file.
+func (r *setupRun) saveState(ctx context.Context) error {
+	merged := map[string]any{}
+	for _, file := range r.options.values {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", file, err)
+		}
+		var values map[string]any
+		if err := yaml.Unmarshal(raw, &values); err != nil {
+			return fmt.Errorf("decode %s: %w", file, err)
+		}
+		mergeValues(merged, values)
+	}
+	raw, err := yaml.Marshal(merged)
+	if err != nil {
+		return fmt.Errorf("encode the values: %w", err)
+	}
+	r.state.values = raw
+	if len(r.state.recipient) == 0 {
+		dir, err := installDir(r.k, r.cluster.ClusterID)
+		if err != nil {
+			return err
+		}
+		cert, keyPath, err := newBackupRecipient(dir, r.k.release, time.Now())
+		if err != nil {
+			return err
+		}
+		r.state.recipient, r.result.BackupKey = cert, keyPath
+		r.say("  wrote the backup key %s: copy it to safe storage now; a restore of a backup needs it", keyPath)
+	}
+	if err := ensureNamespace(ctx, r.k); err != nil {
+		return err
+	}
+	return r.state.save(ctx, r.k)
+}
+
+func (r *setupRun) pullSecret(ctx context.Context) error {
+	if r.s.offline(r.lic.claims) || !r.values.Advanced.Images.PullCredentials.Enabled {
+		return nil
+	}
+	secret := firstNonEmpty(r.values.Advanced.Images.PullCredentials.SecretName, name(r.k.release, "registry"))
+	namespaces := []string{r.k.namespace}
+	if jobs := r.values.jobsNamespace(r.k.namespace); jobs != r.k.namespace {
+		namespaces = append(namespaces, jobs)
+	}
+	_, err := r.s.writePullSecrets(ctx, r.k, r.values, secret, namespaces)
+	return err
+}
+
+func (r *setupRun) preflight(ctx context.Context) error {
+	rep := &report{out: r.out(), table: true}
+	preflight(ctx, r.k, r.values, rep)
+	rep.flush()
+	if err := rep.result(); err != nil {
+		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)
+	}
+	return nil
+}
+
+// install installs the release and shows the rollout while helm waits.
+func (r *setupRun) install(ctx context.Context) error {
+	k, o := r.k, r.options
+	if err := checkHelmNotPending(ctx, k); err != nil {
+		return err
+	}
+	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
+	args = append(args, chartDescriptionArgs(o.chart)...)
+	args = append(append(args, o.helmValues()...), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	r.say("  installing release %s (chart %s); helm waits up to %s for every workload", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
+
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	if !jsonMode(r.cmd) {
+		go func() {
+			defer close(done)
+			watchRollout(watchCtx, k, r.cmd.ErrOrStderr(), rolloutInterval)
+		}()
+	} else {
+		close(done)
+	}
+	err := k.helmStream(ctx, args...)
+	stopWatch()
+	<-done
+	if err != nil {
+		printMigrationLogs(ctx, k)
+		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
+	}
+	return nil
+}
+
+// rolloutInterval is how often setup shows the rollout during the install.
+var rolloutInterval = 15 * time.Second
+
+// watchRollout prints how many workloads of the release are ready, at each
+// interval, until ctx ends.
+func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	last := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		var list rolloutList
+		if err := k.getJSON(ctx, &list, "deployment,statefulset", "--selector", releaseSelector(k.release)); err != nil || len(list.Items) == 0 {
+			continue
+		}
+		waiting := rolloutProblems(list)
+		line := fmt.Sprintf("  %d of %d workloads ready", len(list.Items)-len(waiting), len(list.Items))
+		if len(waiting) > 0 && len(waiting) <= 3 {
+			line += ": waiting for " + strings.Join(waiting, "; ")
+		}
+		if line != last {
+			_, _ = fmt.Fprintln(out, line)
+			last = line
+		}
+	}
+}
+
+// verify checks the installed release: status, the smoke test, the licence
+// check of the release, health and doctor. DNS names that do not resolve yet
+// are warnings with the address to point them at.
+func (r *setupRun) verify(ctx context.Context) error {
+	k := r.k
+	if err := status(ctx, k); err != nil {
+		return err
+	}
+	if err := runHelmTest(ctx, k, r.testTimeout); err != nil {
+		return fmt.Errorf("%w: helm test: %w (nullify selfhosted health shows what is wrong)", ErrChecksFailed, err)
+	}
+	if err := verifyInstallLicense(ctx, k, r.lic); err != nil {
+		return err
+	}
+	if err := healthCheck(ctx, k); err != nil {
+		return fmt.Errorf("health: %w", err)
+	}
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return err
+	}
+	rep := &report{out: r.out(), table: true}
+	preflight(ctx, k, values, rep)
+	health(ctx, k, values, rep)
+	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
+	c.checkNames(ctx, &report{out: r.out()})
+	rep.flush()
+	if err := rep.result(); err != nil {
+		return fmt.Errorf("doctor: %w", err)
+	}
+	r.values = values
+	return nil
+}
+
+// finish records the end of setup, saves the install profile and prints the
+// URL and the next steps.
+func (r *setupRun) finish(ctx context.Context) error {
+	state := r.state
+	if values, err := userValues(ctx, r.k); err == nil {
+		state.values = values
+	}
+	state.Complete = true
+	if err := state.save(ctx, r.k); err != nil {
+		return err
+	}
+	r.result.Installed, r.result.Steps = true, state.Steps
+	r.result.Endpoints = endpoints(r.values, r.a)
+	r.result.URL = r.values.facts.PublicURL["app"]
+	r.result.Profile = r.saveProfile()
+	r.result.NextSteps = r.nextSteps()
+
+	r.say("\nNullify is installed%s.", urlText(r.result.URL))
+	if r.result.Profile != "" {
+		r.say("Install profile %s selects this cluster for the next commands.", r.result.Profile)
+	}
+	r.say("Next steps:")
+	for i, step := range r.result.NextSteps {
+		r.say("  %d. %s", i+1, step)
+	}
+	return nil
+}
+
+func (r *setupRun) nextSteps() []string {
+	var steps []string
+	if address := ingressAddress(r.cmd.Context(), r.k); address != "" {
+		var hosts []string
+		for _, e := range r.result.Endpoints {
+			hosts = append(hosts, hostOf(e.URL))
+		}
+		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(slices.Compact(hosts), ", "), address))
+	}
+	if r.a.adminEmail != "" {
+		steps = append(steps, fmt.Sprintf("Open %s and sign in as %s.", firstNonEmpty(r.result.URL, "the app"), r.a.adminEmail))
+	} else {
+		steps = append(steps, fmt.Sprintf("Open %s and sign in as an administrator.", firstNonEmpty(r.result.URL, "the app")))
+	}
+	switch {
+	case len(r.s.values) > 0:
+		steps = append(steps, "Connect your source control system (nullify selfhosted bootstrap prints the webhook URL and the redirect URIs).")
+	case r.a.scm == scmBitbucketDataCenter:
+		steps = append(steps, "Connect Bitbucket Data Center in the web app: Settings, Connectors, Source control connections.")
+	case r.a.scm == scmGitLab:
+		steps = append(steps, "Finish the GitLab connection: nullify selfhosted bootstrap prints the webhook URL and the steps.")
+	default:
+		steps = append(steps, "Install the GitHub App on your organization: nullify selfhosted bootstrap prints its webhook URL and callback URLs.")
+	}
+	if r.result.BackupKey != "" {
+		steps = append(steps, "Copy the backup key "+r.result.BackupKey+" to safe storage; restore needs it.")
+	}
+	return append(steps,
+		"Check the install at any time: nullify selfhosted health.",
+		"Change a setting: nullify selfhosted config set <key>=<value>. Upgrade: nullify selfhosted upgrade --check, then nullify selfhosted upgrade --apply.")
+}
+
+// ingressAddress returns the load balancer address of the Ingress objects of
+// the release, or empty.
+func ingressAddress(ctx context.Context, k *kube) string {
+	var list struct {
+		Items []struct {
+			Status struct {
+				LoadBalancer struct {
+					Ingress []struct {
+						IP       string `json:"ip"`
+						Hostname string `json:"hostname"`
+					} `json:"ingress"`
+				} `json:"loadBalancer"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, "ingress", "--selector", releaseSelector(k.release)); err != nil {
+		return ""
+	}
+	for _, item := range list.Items {
+		for _, address := range item.Status.LoadBalancer.Ingress {
+			if value := firstNonEmpty(address.IP, address.Hostname); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// userValues returns the values that the operator set on the release, as
+// YAML.
+func userValues(ctx context.Context, k *kube) ([]byte, error) {
+	out, err := k.helm(ctx, "get", "values", k.release, "--output", "json")
+	if err != nil {
+		return nil, fmt.Errorf("read the values of release %s: %w", k.release, err)
+	}
+	var values map[string]any
+	if err := json.Unmarshal(out, &values); err != nil {
+		return nil, fmt.Errorf("decode the values of release %s: %w", k.release, err)
+	}
+	raw, err := yaml.Marshal(values)
+	if err != nil {
+		return nil, fmt.Errorf("encode the values of release %s: %w", k.release, err)
+	}
+	return raw, nil
+}
+
+func (r *setupRun) saveProfileIf(apply bool) string {
+	if !apply {
+		return ""
+	}
+	return r.saveProfile()
+}
+
+var profileNameChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// saveProfile adds or updates the install profile of this install with the
+// context, the namespace, the release, the licence and the cluster, and
+// makes it the current profile. A profile of another cluster is kept.
+func (r *setupRun) saveProfile() string {
+	store, f, err := loadProfiles()
+	if err != nil {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
+		return ""
+	}
+	nameOf := strings.Trim(profileNameChars.ReplaceAllString(r.k.context, "-"), "-.")
+	switch {
+	case r.s.g.install != "":
+		nameOf = r.s.g.install
+	case r.s.g.hasProfile && r.s.g.profile.KubeContext == r.k.context:
+		nameOf = r.s.g.profile.Name
+	}
+	if existing, ok := f.Get(nameOf); ok && (existing.KubeContext != r.k.context || existing.ClusterID != "" && existing.ClusterID != r.cluster.ClusterID) {
+		nameOf += "-" + r.k.release
+	}
+	if len(nameOf) > 63 {
+		nameOf = nameOf[:63]
+	}
+	license, err := filepath.Abs(r.s.g.license)
+	if err != nil {
+		license = r.s.g.license
+	}
+	p := profile.Install{Name: nameOf, KubeContext: r.k.context, Kubeconfig: r.k.kubeconfig, Namespace: r.k.namespace, Release: r.k.release,
+		License: license, Region: r.lic.claims.RegionValue(), Connectivity: r.lic.claims.ConnectivityValue(), ClusterID: r.cluster.ClusterID}
+	if existing, ok := f.Get(nameOf); ok {
+		p.Host, p.DistURL = existing.Host, existing.DistURL
+	}
+	if r.s.g.host != "" {
+		p.Host = r.s.g.host
+	}
+	if err := f.Put(p, true); err != nil {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
+		return ""
+	}
+	f.Current = nameOf
+	if err := store.Save(f); err != nil {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
+		return ""
+	}
+	return nameOf
+}

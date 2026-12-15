@@ -1,0 +1,515 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nullify-platform/cli/selfhosted/registrycred"
+)
+
+// Keys of the Secrets that the usage export reads.
+const (
+	licenseSecretKey    = "license.json"
+	usageSigningKeyName = "usage-signing-key.pem"
+)
+
+type usageExportOptions struct {
+	from           string
+	to             string
+	output         string
+	licenseSecret  string
+	signingSecret  string
+	signingKeyName string
+}
+
+func licenseCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{Use: "license", Short: "Work with the licence of an installed release"}
+	cmd.AddCommand(licenseInstallCommand(s), licenseShowCommand(s), licensePublicKeyCommand(s), pullSecretCommand(s))
+	return cmd
+}
+
+func licensePublicKeyCommand(s *settings) *cobra.Command {
+	var secret, keyName string
+	cmd := &cobra.Command{
+		Use:          "public-key",
+		Short:        "Print the install public key for a licence request",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			key, err := readUsageSigningKey(cmd.Context(), k, secret, keyName)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintln(k.stdout, encodePublicKey(key.Public().(ed25519.PublicKey))); err != nil {
+				return fmt.Errorf("print the install public key: %w", err)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&secret, "signing-secret", "", "Secret with the install usage signing key (default <release>-generated)")
+	cmd.Flags().StringVar(&keyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
+	return cmd
+}
+
+type licenseInstallOptions struct {
+	secret          string
+	generatedSecret string
+	signingSecret   string
+	signingKeyName  string
+}
+
+func licenseInstallCommand(s *settings) *cobra.Command {
+	o := licenseInstallOptions{}
+	var apply bool
+	cmd := &cobra.Command{
+		Use:   "install <" + LicenseFileName + ">",
+		Short: "Check the licence file of the install and put it in the licence Secret of the release",
+		Long: "install reads the licence bundle (" + LicenseFileName + ") or a signed licence file, and a Job of the release\n" +
+			"checks the licence signature, the install id in --generated-secret and, when the licence names an install public\n" +
+			"key, its match to the usage signing key. Use --signing-secret and --signing-key to match custom\n" +
+			"billing.cloud.installKeySecret values. The command then writes the licence bundle to --secret under\n" +
+			licenseSecretKey + ". A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
+			"To request an install licence, send Nullify the install id and the output of nullify selfhosted license\n" +
+			"public-key. Read the install id with\n" +
+			"kubectl get secret <release>-generated -o jsonpath='{.data.install-id}' | base64 -d.\n" +
+			"Without --apply it only reads the licence file and prints the unverified licence and the Secret it would write.",
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			bundle, err := readLicenseBundle(args[0])
+			if err != nil {
+				return err
+			}
+			if !apply {
+				return previewLicenseInstall(cmd, k, o, bundle)
+			}
+			return installLicense(cmd.Context(), k, o, bundle)
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "verify the licence and write it to the Secret (default: preview only)")
+	f.StringVar(&o.secret, "secret", "", "Secret to write, the license.existingSecret value (default <release>-license)")
+	f.StringVar(&o.generatedSecret, "generated-secret", "", "Secret with install-id, the advanced.secrets.generatedSecret value (default <release>-generated)")
+	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key, billing.cloud.installKeySecret.name (default --generated-secret)")
+	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "Key in the signing Secret, billing.cloud.installKeySecret.key")
+	return cmd
+}
+
+func licenseShowCommand(s *settings) *cobra.Command {
+	return &cobra.Command{
+		Use:   "show [<" + LicenseFileName + ">]",
+		Short: "Print the fields of a licence file, or of the installed licence, as JSON, without a check of its signature",
+		Long: "show decodes the licence bundle or signed licence file and prints its fields. With no file it reads the\n" +
+			"licence Secret of the release. It does not check the signature: nullify selfhosted license install and\n" +
+			"doctor check it in the cluster.",
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var bundle LicenseBundle
+			var err error
+			if len(args) == 1 {
+				bundle, err = readLicenseBundle(args[0])
+			} else {
+				bundle, err = installedLicenseBundle(cmd, s)
+			}
+			if err != nil {
+				return err
+			}
+			claims, err := bundle.claims()
+			if err != nil {
+				return err
+			}
+			result := map[string]any{"verified": false, "hasCredential": bundle.Credential != "", "license": claims}
+			return emit(cmd, result, func(w io.Writer) error {
+				encoder := json.NewEncoder(w)
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(result)
+			})
+		},
+	}
+}
+
+// installedLicenseBundle reads the licence bundle of the licence Secret of the
+// release.
+func installedLicenseBundle(cmd *cobra.Command, s *settings) (LicenseBundle, error) {
+	k, err := s.kube(cmd)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	raw, err := licenseFile(cmd.Context(), "", k)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	return parseLicenseBundle(raw)
+}
+
+// previewLicenseInstall prints the licence of bundle and the Secret that
+// license install --apply would write. It reads no cluster state and changes
+// nothing.
+func previewLicenseInstall(cmd *cobra.Command, k *kube, o licenseInstallOptions, bundle LicenseBundle) error {
+	claims, err := bundle.claims()
+	if err != nil {
+		return err
+	}
+	secretName := firstNonEmpty(o.secret, name(k.release, "license"))
+	result := map[string]any{"apply": false, "secretName": secretName, "namespace": k.namespace, "hasCredential": bundle.Credential != "", "license": claims}
+	return emit(cmd, result, func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "dry run: would verify licence %s (customer %s, plan %s) in the cluster and write it to Secret %s in namespace %s. Add --apply\n",
+			claims.ID, claims.Customer, claims.Plan, secretName, k.namespace)
+		return err
+	})
+}
+
+// installLicense verifies the licence of bundle for the install and writes
+// the bundle to the licence Secret of the release.
+func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundle LicenseBundle) error {
+	generatedSecret := firstNonEmpty(o.generatedSecret, name(k.release, "generated"))
+	installID, err := secretValue(ctx, k, generatedSecret, "install-id")
+	if err != nil {
+		return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
+	}
+	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
+	if err != nil {
+		return fmt.Errorf("verify the licence file: %w", err)
+	}
+	if summary.InstallPublicKey != "" {
+		signingSecret := firstNonEmpty(o.signingSecret, generatedSecret)
+		key, err := readUsageSigningKey(ctx, k, signingSecret, o.signingKeyName)
+		if err != nil {
+			return fmt.Errorf("check the licence install key in Secret %s: %w", signingSecret, err)
+		}
+		if summary.InstallPublicKey != encodePublicKey(key.Public().(ed25519.PublicKey)) {
+			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license public-key", ErrLicenseInstallKey, summary.ID, signingSecret, o.signingKeyName)
+		}
+	}
+
+	secretName := firstNonEmpty(o.secret, name(k.release, "license"))
+	if bundle.Credential == "" {
+		bundle.Credential = installedCredential(ctx, k, secretName)
+	}
+	data, err := bundle.licenseSecretData()
+	if err != nil {
+		return err
+	}
+	if err := writeSecret(ctx, k, k.namespace, secretName, "Opaque", data, nil); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
+		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), secretName)
+	return nil
+}
+
+// installedCredential returns the credential of the licence bundle in the
+// Secret, or an empty string.
+func installedCredential(ctx context.Context, k *kube, secretName string) string {
+	_, data, found, err := readSecret(ctx, k, secretName)
+	if err != nil || !found {
+		return ""
+	}
+	installed, err := parseLicenseBundle(data[licenseSecretKey])
+	if err != nil {
+		return ""
+	}
+	return installed.Credential
+}
+
+type pullSecretOptions struct {
+	apply           bool
+	tokenServiceURL string
+	registry        string
+	licenseFile     string
+	licenseSecret   string
+	secret          string
+	jobsNamespace   string
+}
+
+func pullSecretCommand(s *settings) *cobra.Command {
+	o := pullSecretOptions{}
+	cmd := &cobra.Command{
+		Use:   "pull-secret",
+		Short: "Exchange the licence for a registry pull credential and write the image pull secret",
+		Long: "pull-secret exchanges --license-file or the installed licence for an image pull credential.\n" +
+			"With --license-file, it creates the release namespace if needed. Run it again after install\n" +
+			"to write the Secret in the Job namespace. The CronJob refreshes both Secrets on its schedule.\n" +
+			"Run this command again if the CronJob cannot pull its image after a credential expires.\n" +
+			"Without --apply it reads the licence and prints the namespace and Secrets it would write; it gets no\n" +
+			"credential and writes nothing.",
+		Example: "  nullify selfhosted license pull-secret --license-file " + LicenseFileName + " --token-service-url https://token.example.com\n" +
+			"  nullify selfhosted license pull-secret --license-file " + LicenseFileName + " --token-service-url https://token.example.com --apply",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			client, err := registrycred.New(o.tokenServiceURL)
+			if err != nil {
+				return fmt.Errorf("%w: --token-service-url: %w", ErrInvalidOption, err)
+			}
+			client.ExpectedRegistry = o.registry
+			return writePullSecret(cmd.Context(), k, o, client)
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVar(&o.apply, "apply", false, "get the credential and write the Secrets (default: preview only)")
+	f.StringVar(&o.tokenServiceURL, "token-service-url", "", "https URL of the Nullify token service (advanced.images.pullCredentials.tokenServiceURL)")
+	f.StringVar(&o.registry, "registry", "", "Expected registry host, including its port if used, without any repository path")
+	f.StringVar(&o.licenseFile, "license-file", "", "licence file (default license.json of --license-secret)")
+	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file (default <release>-license)")
+	f.StringVar(&o.secret, "secret", "", "image pull secret (default <release>-registry, advanced.images.pullCredentials.secretName)")
+	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "Job namespace of the release (default <namespace>-jobs, advanced.jobs.namespace)")
+	return cmd
+}
+
+// LicensePullSecretPlan is the data of license pull-secret without --apply.
+type LicensePullSecretPlan struct {
+	Apply           bool     `json:"apply"`
+	LicenseID       string   `json:"licenseId,omitempty"`
+	CreateNamespace bool     `json:"createNamespace"`
+	Secrets         []string `json:"secrets"`
+	// Skipped are the namespaces that do not exist, so that no Secret is
+	// written there.
+	Skipped []string `json:"skipped"`
+}
+
+func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client registrycred.Client) error {
+	exists, err := namespaceExists(ctx, k, k.namespace)
+	if err != nil {
+		return err
+	}
+	if !exists && o.licenseFile == "" {
+		return fmt.Errorf("%w: namespace %s is missing: pass --license-file to bootstrap its image pull Secret", ErrReleaseMissing, k.namespace)
+	}
+
+	var raw []byte
+	if o.licenseFile != "" {
+		raw, err = os.ReadFile(o.licenseFile)
+	} else {
+		raw, err = secretValue(ctx, k, firstNonEmpty(o.licenseSecret, name(k.release, "license")), licenseSecretKey)
+	}
+	if err != nil {
+		return fmt.Errorf("read the licence: %w", err)
+	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return err
+	}
+	secretName := firstNonEmpty(o.secret, name(k.release, "registry"))
+	namespaces := []string{k.namespace}
+	jobsNamespace := firstNonEmpty(o.jobsNamespace, k.namespace+"-jobs")
+	if jobsNamespace != k.namespace {
+		namespaces = append(namespaces, jobsNamespace)
+	}
+	if !o.apply {
+		return previewPullSecret(ctx, k, bundle, !exists, secretName, namespaces)
+	}
+
+	client.Credential = bundle.Credential
+	credential, err := client.Exchange(ctx, bundle.License)
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		if err := ensureNamespace(ctx, k); err != nil {
+			return err
+		}
+	}
+
+	data, annotations := credential.SecretData()
+	for _, namespace := range namespaces {
+		if namespace != k.namespace {
+			exists, err := namespaceExists(ctx, k, namespace)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				_, _ = fmt.Fprintf(k.stderr, "namespace %s does not exist yet: run pull-secret again after install to create its image pull Secret\n", namespace)
+				continue
+			}
+		}
+		if err := writeSecret(ctx, k, namespace, secretName, registrycred.SecretType, data, annotations); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(k.stdout, "wrote %s/%s for %s, expires %s\n", namespace, secretName, credential.Registry, credential.ExpiresAt.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// previewPullSecret prints the namespace and the Secrets that license
+// pull-secret --apply would write. It gets no credential and changes nothing.
+func previewPullSecret(ctx context.Context, k *kube, bundle LicenseBundle, createNamespace bool, secretName string, namespaces []string) error {
+	plan := LicensePullSecretPlan{CreateNamespace: createNamespace, Secrets: []string{}, Skipped: []string{}}
+	if claims, err := bundle.claims(); err == nil {
+		plan.LicenseID = claims.ID
+	}
+	if createNamespace {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would create namespace %s\n", k.namespace)
+	}
+	for _, namespace := range namespaces {
+		if namespace != k.namespace {
+			exists, err := namespaceExists(ctx, k, namespace)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				plan.Skipped = append(plan.Skipped, namespace)
+				_, _ = fmt.Fprintf(k.stdout, "dry run: namespace %s does not exist yet; no Secret there\n", namespace)
+				continue
+			}
+		}
+		plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would write image pull Secret %s/%s\n", namespace, secretName)
+	}
+	setData(k.stdout, plan)
+	_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to get the credential and write the Secrets")
+	return nil
+}
+
+func namespaceExists(ctx context.Context, k *kube, namespace string) (bool, error) {
+	out, err := k.kubectl(ctx, "get", "namespace", namespace, "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return false, fmt.Errorf("read namespace %s: %w", namespace, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
+// writeSecret creates the Secret, or replaces it when it exists, from
+// standard input, so no value reaches a command line or a last-applied
+// annotation.
+func writeSecret(ctx context.Context, k *kube, namespace, secretName, secretType string, data map[string][]byte, annotations map[string]string) error {
+	labels, keep := secretMetadata(k.release)
+	for key, value := range keep {
+		annotations = mergeAnnotation(annotations, key, value)
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": secretName, "namespace": namespace, "labels": labels, "annotations": annotations},
+		"type":       secretType,
+		"data":       encodeData(data),
+	})
+	if err != nil {
+		return fmt.Errorf("encode Secret %s: %w", secretName, err)
+	}
+
+	out, err := k.kubectl(ctx, "--namespace", namespace, "get", "secret", secretName, "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return fmt.Errorf("read Secret %s/%s: %w", namespace, secretName, err)
+	}
+	verb := "create"
+	if strings.TrimSpace(string(out)) != "" {
+		verb = "replace"
+	}
+	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl "+verb, "kubectl", k.kubectlArgs([]string{"--namespace", namespace, verb, "-f", "-"})...); err != nil {
+		return fmt.Errorf("%s Secret %s/%s: %w", verb, namespace, secretName, err)
+	}
+	return nil
+}
+
+func mergeAnnotation(annotations map[string]string, key, value string) map[string]string {
+	merged := make(map[string]string, len(annotations)+1)
+	for k, v := range annotations {
+		merged[k] = v
+	}
+	merged[key] = value
+	return merged
+}
+
+func usageExport(ctx context.Context, k *kube, o usageExportOptions, now time.Time) error {
+	from, to, err := usagePeriod(o.from, o.to, now)
+	if err != nil {
+		return err
+	}
+
+	report, summary, err := k.usageExporter().Export(ctx, UsageRequest{
+		From:           from,
+		To:             to,
+		LicenseSecret:  firstNonEmpty(o.licenseSecret, name(k.release, "license")),
+		SigningSecret:  firstNonEmpty(o.signingSecret, name(k.release, "generated")),
+		SigningKeyName: o.signingKeyName,
+	})
+	if err != nil {
+		return fmt.Errorf("export the usage of release %s: %w", k.release, err)
+	}
+	if err := os.WriteFile(o.output, report, 0o600); err != nil {
+		return fmt.Errorf("write the usage bundle: %w", err)
+	}
+	if charge := summary.PlatformMicrocredits; charge != nil {
+		_, _ = fmt.Fprintf(k.stdout, "wrote %s for licence %s, %s to %s, %d AI usage lines, %d scan lines, %d.%06d platform credits\n", o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines, *charge/1_000_000, *charge%1_000_000)
+		return nil
+	}
+	_, _ = fmt.Fprintf(k.stdout, "wrote %s: licence %s, %s to %s, %d AI usage lines, %d scan lines, US$%.2f\n",
+		o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines, float64(summary.TotalUSDMicros)/1e6)
+	return nil
+}
+
+// usagePeriod returns [from, to) from the flag values. The default is the previous calendar month.
+func usagePeriod(fromFlag, toFlag string, now time.Time) (time.Time, time.Time, error) {
+	thisMonth := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	from, to := thisMonth.AddDate(0, -1, 0), thisMonth
+
+	var err error
+	if fromFlag != "" {
+		if from, err = time.Parse(time.DateOnly, fromFlag); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("--from: %w", err)
+		}
+	}
+	if toFlag != "" {
+		if to, err = time.Parse(time.DateOnly, toFlag); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("--to: %w", err)
+		}
+	}
+	if !to.After(from) {
+		return time.Time{}, time.Time{}, fmt.Errorf("--to %s must be after --from %s", to.Format(time.DateOnly), from.Format(time.DateOnly))
+	}
+	return from, to, nil
+}
+
+func readUsageSigningKey(ctx context.Context, k *kube, secret, keyName string) (ed25519.PrivateKey, error) {
+	raw, err := secretValue(ctx, k, firstNonEmpty(secret, name(k.release, "generated")), keyName)
+	if err != nil {
+		return nil, err
+	}
+	key, err := parsePrivateKeyPEM(raw)
+	if err != nil {
+		return nil, fmt.Errorf("read the usage signing key: %w", err)
+	}
+	return key, nil
+}
+
+func secretValue(ctx context.Context, k *kube, secret, key string) ([]byte, error) {
+	var object struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := k.getJSON(ctx, &object, "secret", secret); err != nil {
+		return nil, fmt.Errorf("read Secret %s: %w", secret, err)
+	}
+	encoded, ok := object.Data[key]
+	if !ok {
+		return nil, fmt.Errorf("%w: Secret %s has no %s", ErrReleaseMissing, secret, key)
+	}
+	value, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode %s of Secret %s: %w", key, secret, err)
+	}
+	return value, nil
+}

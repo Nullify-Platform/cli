@@ -128,7 +128,7 @@ func checkMCPWrites(ctx context.Context, c *client.Client, snapshot []climcp.Too
 	var results []Result
 	halted := false
 	for _, entry := range snapshot {
-		if entry.Annotation != "destructive" {
+		if entry.Annotation != "destructive" || !inAllSet(entry) {
 			continue
 		}
 		tool, ok := served[entry.Name]

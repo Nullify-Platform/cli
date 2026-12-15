@@ -1,0 +1,162 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// ExitUpdateAvailable is the exit code of upgrade --check when a newer
+// release is available.
+const ExitUpdateAvailable = 10
+
+// outcomeError is a result that is not a failure, but that sets the exit
+// code, for example an update that is available. The JSON envelope of such
+// a result has ok true.
+type outcomeError struct {
+	err  error
+	code int
+}
+
+func (e *outcomeError) Error() string { return e.err.Error() }
+func (e *outcomeError) Unwrap() error { return e.err }
+
+// ExitCode returns the exit code of the outcome.
+func (e *outcomeError) ExitCode() int { return e.code }
+
+// isOutcome reports an outcome error.
+func isOutcome(err error) bool {
+	var outcome *outcomeError
+	return errors.As(err, &outcome)
+}
+
+// UpgradeCheck is the data of upgrade --check and of an upgrade without a
+// target.
+type UpgradeCheck struct {
+	Installed string `json:"installed"`
+	// Next is the release that upgrade without --to installs.
+	Next string `json:"next,omitempty"`
+	// Latest is the newest release of the licence.
+	Latest   string `json:"latest,omitempty"`
+	UpToDate bool   `json:"upToDate"`
+	// SecurityFix is true when a release after the installed one fixes a
+	// security problem.
+	SecurityFix bool `json:"securityFix"`
+	// Path lists the releases that take the install to Latest, one upgrade
+	// each, when an upgrade cannot go to Latest directly.
+	Path []string `json:"path,omitempty"`
+}
+
+// upgradePath returns the releases from installed to the newest release of
+// the index, one upgrade each: each step is the newest release whose
+// minUpgradeFrom allows an upgrade from the step before.
+func upgradePath(index *release.Index, installed string) []string {
+	var path []string
+	from := installed
+	for {
+		next := ""
+		for _, entry := range index.Releases {
+			if release.Compare(entry.Version, from) <= 0 {
+				continue
+			}
+			if entry.MinUpgradeFrom != "" && release.Compare(from, entry.MinUpgradeFrom) < 0 {
+				continue
+			}
+			if next == "" || release.Compare(entry.Version, next) > 0 {
+				next = entry.Version
+			}
+		}
+		if next == "" {
+			return path
+		}
+		path = append(path, next)
+		from = next
+	}
+}
+
+// checkUpgrade compares the installed release with the release index of the
+// licence.
+func checkUpgrade(ctx context.Context, k *kube, src releaseSource) (UpgradeCheck, error) {
+	installed, err := installedVersion(ctx, k)
+	if err != nil {
+		return UpgradeCheck{}, err
+	}
+	index, err := src.Index(ctx)
+	if err != nil {
+		return UpgradeCheck{}, fmt.Errorf("%w. On an air-gapped install, import the release bundle first: nullify selfhosted bundle import <nullify-<version>-offline.tar>", err)
+	}
+	check := UpgradeCheck{Installed: installed, UpToDate: true}
+	if latest, ok := index.Latest(); ok {
+		check.Latest = latest.Version
+	}
+	check.Path = upgradePath(index, installed)
+	if len(check.Path) > 0 {
+		check.Next, check.UpToDate = check.Path[0], false
+		for _, entry := range index.Between(installed, check.Path[len(check.Path)-1]) {
+			check.SecurityFix = check.SecurityFix || entry.SecurityFix
+		}
+	}
+	return check, nil
+}
+
+func (c UpgradeCheck) print(w io.Writer) {
+	if c.UpToDate {
+		_, _ = fmt.Fprintf(w, "Release %s is up to date (the newest release of the licence is %s).\n", c.Installed, firstNonEmpty(c.Latest, c.Installed))
+		return
+	}
+	security := ""
+	if c.SecurityFix {
+		security = " It includes security fixes."
+	}
+	_, _ = fmt.Fprintf(w, "Release %s is installed; release %s is available.%s\n", c.Installed, c.Next, security)
+	if len(c.Path) > 1 {
+		_, _ = fmt.Fprintf(w, "Release %s needs the upgrades %s, one at a time: nullify selfhosted upgrade --apply installs %s.\n",
+			c.Path[len(c.Path)-1], strings.Join(c.Path, ", then "), c.Next)
+		return
+	}
+	_, _ = fmt.Fprintln(w, "nullify selfhosted upgrade shows the release notes; nullify selfhosted upgrade --apply installs it.")
+}
+
+// defaultBackup sets the backup directory and the recipient of an upgrade
+// that names none: a new directory under ~/.nullify/selfhosted/installs and
+// the backup certificate that setup keeps in the cluster.
+func defaultBackup(ctx context.Context, k *kube, o *upgradeOptions, from, to string) error {
+	id, err := clusterID(ctx, k)
+	if err != nil {
+		return err
+	}
+	dir, err := installDir(k, id)
+	if err != nil {
+		return err
+	}
+	if o.backup.recipient == "" {
+		state, err := readSetupState(ctx, k)
+		if err != nil {
+			return err
+		}
+		if state == nil || len(state.recipient) == 0 {
+			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to: pass --backup-recipient <cert.pem> "+
+				"(the restore needs its private key), or --no-backup --confirm-release %s when you have provider snapshots", ErrInvalidOption, k.release)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+		path := filepath.Join(dir, "backup-recipient.pem")
+		if err := writePrivate(path, state.recipient); err != nil {
+			return err
+		}
+		o.backup.recipient = path
+	}
+	if o.release.backupDir == "" {
+		o.release.backupDir = filepath.Join(dir, "backups", fmt.Sprintf("%s-to-%s-%s", firstNonEmpty(from, "installed"), firstNonEmpty(to, "chart"), time.Now().UTC().Format("20060102T150405Z")))
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the backup before the upgrade goes to %s\n", o.release.backupDir)
+	}
+	return nil
+}

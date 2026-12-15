@@ -1,0 +1,200 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// rollbackOptions are the inputs of nullify selfhosted rollback.
+type rollbackOptions struct {
+	backupDir      string
+	timeout        string
+	apply          bool
+	yes            bool
+	confirmRelease string
+}
+
+// helmRevision is one revision of helm history.
+type helmRevision struct {
+	Revision   int    `json:"revision"`
+	Status     string `json:"status"`
+	Chart      string `json:"chart"`
+	AppVersion string `json:"app_version"`
+}
+
+// rollbackRevision returns the helm revision of the backup, after it checks
+// that the revision runs the chart of the backup.
+func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest) (helmRevision, error) {
+	if manifest.Revision == 0 {
+		return helmRevision{}, fmt.Errorf("%w: release.json of the backup records no helm revision", ErrInvalidBackup)
+	}
+	out, err := k.helm(ctx, "history", k.release, "--max", "256", "--output", "json")
+	if err != nil {
+		return helmRevision{}, fmt.Errorf("read the helm history of release %s: %w", k.release, err)
+	}
+	var history []helmRevision
+	if err := json.Unmarshal(out, &history); err != nil {
+		return helmRevision{}, fmt.Errorf("decode helm history: %w", err)
+	}
+	index := slices.IndexFunc(history, func(r helmRevision) bool { return r.Revision == manifest.Revision })
+	if index < 0 {
+		return helmRevision{}, fmt.Errorf("%w: helm keeps no revision %d of release %s (helm history --max); use nullify selfhosted restore --from with the chart of the backup", ErrInvalidBackup, manifest.Revision, k.release)
+	}
+	revision := history[index]
+	if manifest.ChartVersion != "" && !strings.HasSuffix(revision.Chart, "-"+manifest.ChartVersion) {
+		return helmRevision{}, fmt.Errorf("%w: helm revision %d runs chart %s, the backup was taken on chart %s", ErrInvalidBackup, revision.Revision, revision.Chart, manifest.ChartVersion)
+	}
+	if latest := history[len(history)-1]; latest.Revision <= revision.Revision {
+		return helmRevision{}, fmt.Errorf("%w: revision %d of the backup is the current revision of release %s; nothing to roll back", ErrInvalidOption, revision.Revision, k.release)
+	}
+	return revision, nil
+}
+
+// rollback reverts the data and the chart of the release to a backup that
+// nullify selfhosted upgrade took: it stops what writes to the databases,
+// restores the database dumps, rolls helm back to the revision of the backup
+// and starts the workloads again. It is the one path that takes the chart
+// back below the installed one, because it takes the data back too.
+func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) error {
+	manifest, err := readBackup(o.backupDir, false)
+	if err != nil {
+		return err
+	}
+	if manifest.Release != "" && (manifest.Release != k.release || manifest.Namespace != k.namespace) {
+		return fmt.Errorf("%w: the backup is of release %s in namespace %s, not %s in %s", ErrInvalidBackup, manifest.Release, manifest.Namespace, k.release, k.namespace)
+	}
+	if err := verifyChecksums(o.backupDir); err != nil {
+		if errors.Is(err, ErrNoChecksums) {
+			return fmt.Errorf("%w; rollback restores only a backup whose files it can check. Check the files yourself and use nullify selfhosted restore --from", err)
+		}
+		return err
+	}
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted restore --from", ErrReleaseMissing, k.release, k.namespace)
+	}
+	revision, err := rollbackRevision(ctx, k, manifest)
+	if err != nil {
+		return err
+	}
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return err
+	}
+	if values.facts.ReadonlyPostgres.TokenAuth {
+		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, then run helm rollback %s %d", ErrInvalidOption, k.release, revision.Revision)
+	}
+	if err := checkDatabaseLayout(values); err != nil {
+		return err
+	}
+	for _, database := range manifest.Databases {
+		if !slices.Contains(values.facts.Databases, database) {
+			return fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
+		}
+	}
+
+	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, replace the databases %s with the backup of %s, roll helm back to revision %d (chart %s), start the workloads\n",
+		k.release, strings.Join(manifest.Databases, ", "), manifest.CreatedAt.Format(time.RFC3339), revision.Revision, revision.Chart)
+	if !o.apply {
+		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to roll back")
+		return nil
+	}
+	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Rollback replaces the databases of release %s with the backup of %s: the data written since the backup is lost",
+		k.release, manifest.CreatedAt.Format(time.RFC3339))); err != nil {
+		return err
+	}
+
+	prior, err := readJournal(ctx, k)
+	if err != nil {
+		return err
+	}
+	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
+		return refuseUnfinished(ctx, k)
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
+		return err
+	}
+	from, _ := installedVersion(ctx, k)
+	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir,
+		State: journalRunning, StartedAt: time.Now().UTC()}
+	if err := j.save(ctx, k, time.Now()); err != nil {
+		return err
+	}
+
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
+		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision.Revision, o)
+	})
+	switch {
+	case errors.Is(err, ErrLeaseLost):
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
+	case err != nil && j.failedStep() == stepQuiesce:
+		j.Error = err.Error()
+		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
+			j.State = journalFailed
+			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run the rollback again, or nullify selfhosted maintenance off --apply --force", resumeErr, k.release),
+				j.save(cleanup, k, time.Now()))
+		}
+		j.State = journalAborted
+		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), releaseLease(cleanup, k, holder))
+	case err != nil:
+		j.State, j.Error = journalFailed, err.Error()
+		if errors.Is(err, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
+		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: fix the cause and run the rollback again", err), j.save(cleanup, k, time.Now()))
+	}
+	j.State = journalDone
+	if err := j.save(cleanup, k, time.Now()); err != nil {
+		return err
+	}
+	if err := releaseLease(cleanup, k, holder); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
+	return nil
+}
+
+// rollbackSteps runs the steps of a rollback on ctx and writes the journal
+// on cleanup, which a signal does not cancel.
+func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision int, o rollbackOptions) error {
+	steps := []struct {
+		name string
+		run  func() error
+	}{
+		{stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }},
+		{stepRestore, func() error { return restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases) }},
+		{stepRollback, func() error {
+			if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
+				return err
+			}
+			return k.helmStream(ctx, "rollback", k.release, strconv.Itoa(revision), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+		}},
+		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
+	}
+	for _, step := range steps {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s\n", step.name)
+		if err := step.run(); err != nil {
+			j.record(step.name, stepFailed, err.Error(), time.Now())
+			return fmt.Errorf("step %s: %w", step.name, err)
+		}
+		j.record(step.name, stepDone, "", time.Now())
+		if err := j.save(cleanup, k, time.Now()); err != nil {
+			return err
+		}
+	}
+	return nil
+}

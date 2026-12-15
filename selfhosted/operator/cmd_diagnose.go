@@ -1,0 +1,387 @@
+package operator
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+)
+
+// Event is one Kubernetes event of the release namespaces.
+type Event struct {
+	Namespace string    `json:"namespace"`
+	Type      string    `json:"type"`
+	Reason    string    `json:"reason"`
+	Object    string    `json:"object"`
+	Message   string    `json:"message"`
+	Count     int       `json:"count"`
+	LastSeen  time.Time `json:"lastSeen"`
+}
+
+type eventList struct {
+	Items []struct {
+		Metadata struct {
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		Type           string `json:"type"`
+		Reason         string `json:"reason"`
+		Message        string `json:"message"`
+		Count          int    `json:"count"`
+		LastTimestamp  string `json:"lastTimestamp"`
+		EventTime      string `json:"eventTime"`
+		InvolvedObject struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"involvedObject"`
+	} `json:"items"`
+}
+
+// PodProblem is a pod of the release that is not ready, with the end of the
+// log of its failing container.
+type PodProblem struct {
+	Namespace string   `json:"namespace"`
+	Pod       string   `json:"pod"`
+	Component string   `json:"component,omitempty"`
+	Reasons   []string `json:"reasons"`
+	// Log is the end of the log of the last failed run of the container,
+	// with credentials redacted.
+	Log []string `json:"log,omitempty"`
+}
+
+// Diagnosis is the data of diagnose. The health checks are the checks of
+// the envelope.
+type Diagnosis struct {
+	Pods   []PodProblem `json:"pods"`
+	Events []Event      `json:"events"`
+}
+
+func diagnoseCommand(s *settings) *cobra.Command {
+	since := time.Hour
+	logLines := 30
+	cmd := &cobra.Command{
+		Use:   "diagnose",
+		Short: "Run the health checks and explain each pod that is not ready, with recent warnings",
+		Long: "diagnose runs the checks of nullify selfhosted health, then lists each pod of the release that is not ready\n" +
+			"with its reasons and the end of the log of its last failed container run (credentials redacted), and the\n" +
+			"warning events of the release namespaces in --since. It changes nothing and exits 1 when a check fails.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			checksErr := healthCheck(cmd.Context(), k)
+
+			diagnosis := Diagnosis{Pods: []PodProblem{}, Events: []Event{}}
+			if pods, err := releasePods(cmd.Context(), k); err == nil {
+				diagnosis.Pods = podProblems(cmd.Context(), k, pods, logLines)
+			}
+			if events, err := releaseEvents(cmd.Context(), k, s.now().Add(-since), true); err == nil {
+				diagnosis.Events = events
+			}
+			if err := emit(cmd, diagnosis, func(w io.Writer) error { return printDiagnosis(w, diagnosis) }); err != nil {
+				return err
+			}
+			return checksErr
+		},
+	}
+	cmd.Flags().DurationVar(&since, "since", since, "window of the warning events")
+	cmd.Flags().IntVar(&logLines, "log-lines", logLines, "log lines of each failing container")
+	return cmd
+}
+
+// podProblems returns the pods that are not ready, with their reasons and the
+// end of the previous log of a restarting container.
+func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []PodProblem {
+	problems := []PodProblem{}
+	for _, p := range pods.Items {
+		if p.Status.Phase == "Succeeded" || podReady(p) {
+			continue
+		}
+		problem := PodProblem{Namespace: p.Metadata.Namespace, Pod: p.Metadata.Name, Component: p.Metadata.Labels["app.kubernetes.io/component"], Reasons: []string{}}
+		failing := ""
+		for _, status := range append(append([]containerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
+			if status.State.Waiting != nil {
+				problem.Reasons = append(problem.Reasons, status.Name+": "+strings.TrimSpace(status.State.Waiting.Reason+" "+status.State.Waiting.Message))
+				if status.LastState.Terminated != nil && failing == "" {
+					failing = status.Name
+				}
+			}
+		}
+		for _, condition := range p.Status.Conditions {
+			if condition.Status != "True" && condition.Message != "" {
+				problem.Reasons = append(problem.Reasons, condition.Type+": "+condition.Message)
+			}
+		}
+		if len(problem.Reasons) == 0 {
+			problem.Reasons = append(problem.Reasons, "phase "+p.Status.Phase)
+		}
+		if failing != "" && logLines > 0 {
+			out, err := k.in(p.Metadata.Namespace).kubectlIn(ctx, "logs", p.Metadata.Name, "-c", failing, "--previous", fmt.Sprintf("--tail=%d", logLines), "--limit-bytes=65536")
+			if err == nil {
+				problem.Log = strings.Split(strings.TrimSpace(redact.Text(string(out))), "\n")
+			}
+		}
+		problems = append(problems, problem)
+	}
+	return problems
+}
+
+func podReady(p pod) bool {
+	for _, condition := range p.Status.Conditions {
+		if condition.Type == "Ready" {
+			return condition.Status == "True"
+		}
+	}
+	return false
+}
+
+func printDiagnosis(w io.Writer, d Diagnosis) error {
+	_, _ = fmt.Fprintln(w)
+	if len(d.Pods) == 0 {
+		_, _ = fmt.Fprintln(w, "Every pod of the release is ready.")
+	}
+	for _, p := range d.Pods {
+		_, _ = fmt.Fprintf(w, "Pod %s/%s (%s) is not ready:\n", p.Namespace, p.Pod, firstNonEmpty(p.Component, "no component"))
+		for _, reason := range p.Reasons {
+			_, _ = fmt.Fprintf(w, "  - %s\n", reason)
+		}
+		for _, line := range p.Log {
+			_, _ = fmt.Fprintf(w, "    | %s\n", line)
+		}
+	}
+	if len(d.Events) > 0 {
+		_, _ = fmt.Fprintln(w, "\nWarning events:")
+		return printEvents(w, d.Events)
+	}
+	return nil
+}
+
+func eventsCommand(s *settings) *cobra.Command {
+	since := time.Hour
+	var warnings bool
+	cmd := &cobra.Command{
+		Use:   "events",
+		Short: "List the recent Kubernetes events of the release namespace and its Job namespace",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			events, err := releaseEvents(cmd.Context(), k, s.now().Add(-since), warnings)
+			if err != nil {
+				return err
+			}
+			return emit(cmd, events, func(w io.Writer) error { return printEvents(w, events) })
+		},
+	}
+	cmd.Flags().DurationVar(&since, "since", since, "only events seen in this window")
+	cmd.Flags().BoolVar(&warnings, "warnings", false, "only warning events")
+	return cmd
+}
+
+// releaseEvents reads the events of the release namespace and of its Job
+// namespace that were seen after since, newest last.
+func releaseEvents(ctx context.Context, k *kube, since time.Time, warningsOnly bool) ([]Event, error) {
+	namespaces := []string{k.namespace}
+	if jobs := jobsNamespaceOf(ctx, k); jobs != k.namespace {
+		namespaces = append(namespaces, jobs)
+	}
+	events := []Event{}
+	for i, namespace := range namespaces {
+		args := []string{"events"}
+		if warningsOnly {
+			args = append(args, "--field-selector", "type=Warning")
+		}
+		var list eventList
+		if err := k.in(namespace).getJSON(ctx, &list, args...); err != nil {
+			if i > 0 {
+				continue
+			}
+			return nil, err
+		}
+		for _, item := range list.Items {
+			seen, _ := time.Parse(time.RFC3339, firstNonEmpty(item.LastTimestamp, item.EventTime))
+			if !seen.IsZero() && seen.Before(since) {
+				continue
+			}
+			events = append(events, Event{
+				Namespace: item.Metadata.Namespace,
+				Type:      item.Type,
+				Reason:    item.Reason,
+				Object:    item.InvolvedObject.Kind + "/" + item.InvolvedObject.Name,
+				Message:   redact.Text(strings.TrimSpace(item.Message)),
+				Count:     item.Count,
+				LastSeen:  seen,
+			})
+		}
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].LastSeen.Before(events[j].LastSeen) })
+	return events, nil
+}
+
+func printEvents(w io.Writer, events []Event) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "LAST SEEN\tNAMESPACE\tTYPE\tREASON\tOBJECT\tMESSAGE")
+	for _, e := range events {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.LastSeen.UTC().Format(time.RFC3339), e.Namespace, e.Type, e.Reason, e.Object, cell(e.Message))
+	}
+	return tw.Flush()
+}
+
+func rolloutCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{Use: "rollout", Short: "Follow the rollout of the workloads of the release"}
+	timeout := 10 * time.Minute
+	status := &cobra.Command{
+		Use:   "status",
+		Short: "Wait until every Deployment, StatefulSet and DaemonSet of the release has rolled out",
+		Long: "status runs kubectl rollout status for each Deployment, StatefulSet and DaemonSet of the release, one\n" +
+			"after the other, and prints one check row each. It exits 1 when one does not roll out in --timeout.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			out, err := k.kubectlIn(cmd.Context(), "get", "deployment,statefulset,daemonset", "--selector", releaseSelector(k.release), "--output=name")
+			if err != nil {
+				return err
+			}
+			r := &report{out: cmd.OutOrStdout(), table: true}
+			defer r.flush()
+			workloads := strings.Fields(string(out))
+			if len(workloads) == 0 {
+				r.fail("rollout", "release "+k.release+" has no workloads in namespace "+k.namespace)
+			}
+			for _, workload := range workloads {
+				if _, err := k.kubectlIn(cmd.Context(), "rollout", "status", workload, "--timeout="+timeout.String()); err != nil {
+					r.add(checkResult{check: workload, status: statusFail, detail: err.Error(), fix: "nullify selfhosted diagnose"})
+					continue
+				}
+				r.pass(workload, "rolled out")
+			}
+			return r.result()
+		},
+	}
+	status.Flags().DurationVar(&timeout, "timeout", timeout, "wait this long for each workload")
+	cmd.AddCommand(status)
+	return cmd
+}
+
+func certsCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{Use: "certs", Short: "Check the certificates of the release"}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "status",
+		Short: "Check the expiry of the TLS certificates that the release serves and uses",
+		Long: "status reads the TLS Secrets that the values name (ingress, object store, Temporal, gitmirror and the\n" +
+			"other internal TLS) and fails a certificate that has expired, warns on one that expires in 30 days.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			values, err := installedRelease(cmd.Context(), k)
+			if err != nil {
+				return err
+			}
+			r := &report{out: cmd.OutOrStdout(), table: true}
+			defer r.flush()
+			checkCertificates(cmd.Context(), k, values, s.now(), r)
+			if len(r.results) == 0 && r.failed == 0 {
+				if _, ok := r.out.(*jsonSink); !ok {
+					r.skip("certificates", "the values name no TLS Secret")
+				}
+			}
+			return r.result()
+		},
+	})
+	return cmd
+}
+
+// watchHealth runs the health checks at each interval until the context
+// ends. With --output json it prints one envelope per run.
+func (s *settings) watchHealth(cmd *cobra.Command, k *kube, interval time.Duration) error {
+	ctx := cmd.Context()
+	sink, jsonMode := jsonOutput(cmd)
+	if jsonMode {
+		sink.streamed = true
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if jsonMode {
+			run := &jsonSink{}
+			k.stdout = run
+			err := healthCheck(ctx, k)
+			envelope := run.envelope(s.commandName(cmd), err)
+			envelope.Data = map[string]string{"checkedAt": s.now().UTC().Format(time.RFC3339)}
+			if err := writeEnvelope(sink.stdout, envelope); err != nil {
+				return err
+			}
+		} else {
+			_, _ = fmt.Fprintf(k.stdout, "\n%s\n", s.now().UTC().Format(time.RFC3339))
+			_ = healthCheck(ctx, k)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// UninstallPlan is the data of uninstall without --apply.
+type UninstallPlan struct {
+	Release   string   `json:"release"`
+	Namespace string   `json:"namespace"`
+	Installed bool     `json:"installed"`
+	Purge     bool     `json:"purge"`
+	Deletes   []string `json:"deletes"`
+	Keeps     []string `json:"keeps"`
+}
+
+// previewUninstall prints what uninstall --apply would delete and keep.
+func previewUninstall(cmd *cobra.Command, k *kube, purge bool) error {
+	installed, err := k.releaseInstalled(cmd.Context())
+	if err != nil {
+		return err
+	}
+	jobs := jobsNamespaceOf(cmd.Context(), k)
+	data := []string{"the generated Secrets (wrapping and encryption keys) of " + k.release, "the PersistentVolumeClaims (database, object store, vulnerability data)", "namespace " + jobs, "namespace " + k.namespace + "-recipe-sandbox"}
+	plan := UninstallPlan{Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
+	if installed {
+		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
+	}
+	if purge {
+		plan.Deletes = append(plan.Deletes, data...)
+	} else {
+		plan.Keeps = append(plan.Keeps, data...)
+	}
+	return emit(cmd, plan, func(w io.Writer) error {
+		if !installed && !purge {
+			_, err := fmt.Fprintf(w, "Release %s is not installed in namespace %s: nothing to uninstall.\n", k.release, k.namespace)
+			return err
+		}
+		_, _ = fmt.Fprintln(w, "uninstall --apply would delete:")
+		for _, item := range plan.Deletes {
+			_, _ = fmt.Fprintf(w, "  - %s\n", item)
+		}
+		if len(plan.Keeps) > 0 {
+			_, _ = fmt.Fprintln(w, "and keep:")
+			for _, item := range plan.Keeps {
+				_, _ = fmt.Fprintf(w, "  - %s\n", item)
+			}
+		}
+		_, err := fmt.Fprintln(w, "Preview only: nothing changed.")
+		return err
+	})
+}

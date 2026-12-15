@@ -33,7 +33,12 @@ func serveWithClientIO(ctx context.Context, apiClient *api.Client, toolSet ToolS
 
 // NewServer builds the MCP server: the tool set, list_organizations, an
 // optional org argument on every other tool, and the resources and prompts.
+// A selfhosted tool set gets the server of NewSelfhostedServer, without a
+// runner.
 func NewServer(apiClient *api.Client, toolSet ToolSet, orgs Orgs, defaults Defaults) *server.MCPServer {
+	if IsSelfhostedToolSet(toolSet) {
+		return NewSelfhostedServer(toolSet, nil)
+	}
 	s := server.NewMCPServer(
 		"Nullify",
 		logger.Version,

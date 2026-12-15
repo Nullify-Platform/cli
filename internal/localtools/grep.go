@@ -90,7 +90,7 @@ func (t *grepTool) request(x *executorImpl, raw json.RawMessage) (permissions.Re
 	return req, err
 }
 
-func (t *grepTool) prepare(x *executorImpl, d permissions.Decision) (preparedCall, error) {
+func (t *grepTool) prepare(_ context.Context, x *executorImpl, d permissions.Decision) (preparedCall, error) {
 	t.approved = d.Behavior == permissions.Ask
 	info, err := os.Stat(t.root.resolved)
 	if errors.Is(err, fs.ErrNotExist) {

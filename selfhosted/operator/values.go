@@ -1,0 +1,719 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// scalar is a values field that YAML may hold as a number or a string, such
+// as github.ownerId.
+type scalar string
+
+func (s *scalar) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*s = scalar(text)
+		return nil
+	}
+	if string(data) == "null" {
+		*s = ""
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return fmt.Errorf("decode scalar %s: %w", data, err)
+	}
+	*s = scalar(number.String())
+	return nil
+}
+
+type secretRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
+type namedRef struct {
+	Name string `json:"name"`
+}
+
+// aiProvider is one entry of ai.providers.
+type aiProvider struct {
+	Type    string `json:"type"`
+	BaseURL string `json:"baseURL"`
+	Region  string `json:"region"`
+	Auth    struct {
+		APIKeySecret      secretRef `json:"apiKeySecret"`
+		CredentialsSecret secretRef `json:"credentialsSecret"`
+		WorkloadIdentity  bool      `json:"workloadIdentity"`
+	} `json:"auth"`
+}
+
+// chartValues holds the chart values that the commands read: the computed
+// values of the installed release, or of the install or upgrade that helm
+// would run. What the chart derives from them is in facts.
+type chartValues struct {
+	Platform string `json:"platform"`
+	Domain   string `json:"domain"`
+	Webhooks string `json:"webhooks"`
+	Exposure struct {
+		AllowPublicApp bool `json:"allowPublicApp"`
+		Webhooks       struct {
+			// Public is auto, true or false.
+			Public any    `json:"public"`
+			Host   string `json:"host"`
+		} `json:"webhooks"`
+	} `json:"exposure"`
+	TLS struct {
+		Mode              string `json:"mode"`
+		CertManagerIssuer string `json:"certManagerIssuer"`
+		SecretName        string `json:"secretName"`
+	} `json:"tls"`
+	Ingress struct {
+		Mode      string            `json:"mode"`
+		ClassName string            `json:"className"`
+		Hosts     map[string]string `json:"hosts"`
+		AllowFrom []any             `json:"allowFrom"`
+	} `json:"ingress"`
+	Identity struct {
+		Mode               string     `json:"mode"`
+		IssuerURL          string     `json:"issuerURL"`
+		ClientSecretSecret string     `json:"clientSecretSecret"`
+		RoleMapping        []struct{} `json:"roleMapping"`
+		Dex                struct {
+			Connectors      []any  `json:"connectors"`
+			ConnectorSecret string `json:"connectorSecret"`
+		} `json:"dex"`
+	} `json:"identity"`
+	GitHub struct {
+		Enabled        bool   `json:"enabled"`
+		BaseURL        string `json:"baseURL"`
+		AppID          scalar `json:"appId"`
+		AppSlug        string `json:"appSlug"`
+		ClientID       string `json:"clientId"`
+		ExistingSecret string `json:"existingSecret"`
+		OwnerID        scalar `json:"ownerId"`
+		OwnerType      string `json:"ownerType"`
+		InstallationID scalar `json:"installationId"`
+	} `json:"github"`
+	Admin struct {
+		Email string `json:"email"`
+	} `json:"admin"`
+	PostgreSQL struct {
+		Mode     string `json:"mode"`
+		Internal struct {
+			ExistingSecret string `json:"existingSecret"`
+		} `json:"internal"`
+		CloudNativePG struct {
+			ExistingSecret string `json:"existingSecret"`
+		} `json:"cloudnativepg"`
+		External struct {
+			Hosts struct {
+				VulnDatabase string `json:"vulnDatabase"`
+				Temporal     string `json:"temporal"`
+			} `json:"hosts"`
+			CAConfigMap      string `json:"caConfigMap"`
+			ClientCertSecret string `json:"clientCertSecret"`
+			ExistingSecret   string `json:"existingSecret"`
+		} `json:"external"`
+	} `json:"postgresql"`
+	ObjectStore struct {
+		Mode     string `json:"mode"`
+		Internal struct {
+			ExistingSecret string `json:"existingSecret"`
+			TLS            struct {
+				Enabled        bool   `json:"enabled"`
+				ExistingSecret string `json:"existingSecret"`
+			} `json:"tls"`
+		} `json:"internal"`
+		External struct {
+			Auth      string `json:"auth"`
+			AccessKey struct {
+				ExistingSecret string `json:"existingSecret"`
+			} `json:"accessKey"`
+		} `json:"external"`
+	} `json:"objectStore"`
+	AI struct {
+		Enabled   bool         `json:"enabled"`
+		Providers []aiProvider `json:"providers"`
+	} `json:"ai"`
+	Observability struct {
+		Mode string `json:"mode"`
+		OTLP struct {
+			Endpoint      string `json:"endpoint"`
+			HeadersSecret string `json:"headersSecret"`
+			LogSelector   string `json:"logSelector"`
+		} `json:"otlp"`
+		Alerting struct {
+			Enabled bool `json:"enabled"`
+		} `json:"alerting"`
+	} `json:"observability"`
+	License struct {
+		ExistingSecret string `json:"existingSecret"`
+	} `json:"license"`
+	Features struct {
+		DAST            bool `json:"dast"`
+		PackageFirewall bool `json:"packageFirewall"`
+	} `json:"features"`
+	Advanced advancedValues `json:"advanced"`
+
+	facts chartFacts
+
+	// manifest is the rendered manifest of a planned release; an installed
+	// release has none.
+	manifest string
+
+	// chartVersion is the version of the chart of a planned release.
+	chartVersion string
+}
+
+// tenantEntry is one entry of advanced.tenants.
+type tenantEntry struct {
+	Provider             string `json:"provider"`
+	GitHubOwnerID        scalar `json:"githubOwnerId"`
+	GitLabGroupID        scalar `json:"gitlabGroupId"`
+	BitbucketWorkspaceID string `json:"bitbucketWorkspaceId"`
+	AzureOrganizationID  scalar `json:"azureOrganizationId"`
+	SignIn               struct {
+		Groups       []string `json:"groups"`
+		EmailDomains []string `json:"emailDomains"`
+	} `json:"signIn"`
+}
+
+// idOption returns the option that names the owner of the tenant, and its
+// value.
+func (t tenantEntry) idOption() (string, string) {
+	switch t.Provider {
+	case "GitHub":
+		return "githubOwnerId", string(t.GitHubOwnerID)
+	case "GitLab":
+		return "gitlabGroupId", string(t.GitLabGroupID)
+	case "Bitbucket":
+		return "bitbucketWorkspaceId", t.BitbucketWorkspaceID
+	case "Azure":
+		return "azureOrganizationId", string(t.AzureOrganizationID)
+	}
+	return "", ""
+}
+
+type advancedValues struct {
+	Images struct {
+		Registry        string `json:"registry"`
+		PullCredentials struct {
+			Enabled    bool   `json:"enabled"`
+			SecretName string `json:"secretName"`
+		} `json:"pullCredentials"`
+	} `json:"images"`
+	Install struct {
+		StackName   string `json:"stackName"`
+		TestInstall bool   `json:"testInstall"`
+	} `json:"install"`
+	Tenant struct {
+		Provider string `json:"provider"`
+		GitLab   struct {
+			GroupID scalar `json:"groupId"`
+		} `json:"gitlab"`
+		Bitbucket struct {
+			WorkspaceID string `json:"workspaceId"`
+		} `json:"bitbucket"`
+		AzureDevOps struct {
+			OrganizationID string `json:"organizationId"`
+		} `json:"azureDevOps"`
+	} `json:"tenant"`
+	Tenants []tenantEntry `json:"tenants"`
+	SCM     struct {
+		GitLab              scmProvider `json:"gitlab"`
+		Bitbucket           scmProvider `json:"bitbucket"`
+		AzureDevOps         scmProvider `json:"azureDevOps"`
+		BitbucketDataCenter struct {
+			PrivateCIDRs []string `json:"privateCIDRs"`
+		} `json:"bitbucketDataCenter"`
+		AzureDevOpsServer struct {
+			PrivateCIDRs []string `json:"privateCIDRs"`
+		} `json:"azureDevOpsServer"`
+	} `json:"scm"`
+	AIGateway struct {
+		SigningKeySecret string `json:"signingKeySecret"`
+	} `json:"aiGateway"`
+	PostgreSQL struct {
+		Databases struct {
+			App                string `json:"app"`
+			VulnDatabase       string `json:"vulnDatabase"`
+			Temporal           string `json:"temporal"`
+			TemporalVisibility string `json:"temporalVisibility"`
+		} `json:"databases"`
+		Roles struct {
+			Workloads          map[string]string `json:"workloads"`
+			RuntimeParamWriter string            `json:"runtimeParamWriter"`
+		} `json:"roles"`
+	} `json:"postgresql"`
+	EnvSecrets []string `json:"envSecrets"`
+	Params     struct {
+		ConfigMaps []namedRef `json:"configMaps"`
+	} `json:"params"`
+	SecretParams struct {
+		ExistingSecrets []namedRef `json:"existingSecrets"`
+	} `json:"secretParams"`
+	Secrets struct {
+		ExistingSecrets []namedRef `json:"existingSecrets"`
+		GeneratedSecret string     `json:"generatedSecret"`
+	} `json:"secrets"`
+	Keys struct {
+		ExistingSecret string `json:"existingSecret"`
+	} `json:"keys"`
+	Backup struct {
+		Enabled bool   `json:"enabled"`
+		Bucket  string `json:"bucket"`
+	} `json:"backup"`
+	Temporal struct {
+		Mode      string `json:"mode"`
+		Namespace string `json:"namespace"`
+		Bundled   struct {
+			TLS struct {
+				Enabled      bool   `json:"enabled"`
+				Certificates string `json:"certificates"`
+			} `json:"tls"`
+		} `json:"bundled"`
+		External struct {
+			Address         string `json:"address"`
+			TLSSecret       string `json:"tlsSecret"`
+			APIKeySecret    string `json:"apiKeySecret"`
+			CreateNamespace bool   `json:"createNamespace"`
+		} `json:"external"`
+	} `json:"temporal"`
+	Email struct {
+		Mode string `json:"mode"`
+		SMTP struct {
+			Host           string `json:"host"`
+			Port           scalar `json:"port"`
+			PasswordSecret string `json:"passwordSecret"`
+			CAConfigMap    string `json:"caConfigMap"`
+		} `json:"smtp"`
+	} `json:"email"`
+	Trust struct {
+		CAConfigMap string `json:"caConfigMap"`
+	} `json:"trust"`
+	Proxy struct {
+		HTTPSProxy string `json:"httpsProxy"`
+	} `json:"proxy"`
+	NetworkPolicy struct {
+		Enabled            bool     `json:"enabled"`
+		KubeAPICIDRs       []string `json:"kubeAPICIDRs"`
+		AllowedEgressCIDRs []string `json:"allowedEgressCIDRs"`
+	} `json:"networkPolicy"`
+	Integrations struct {
+		GitLab struct {
+			ClientID       string `json:"clientId"`
+			ExistingSecret string `json:"existingSecret"`
+		} `json:"gitlab"`
+	} `json:"integrations"`
+	Observability struct {
+		Bundled struct {
+			Grafana struct {
+				AdminSecret string `json:"adminSecret"`
+			} `json:"grafana"`
+		} `json:"bundled"`
+		Scrape struct {
+			KubeStateMetrics struct {
+				Enabled bool `json:"enabled"`
+			} `json:"kubeStateMetrics"`
+			Kubelet struct {
+				Enabled bool `json:"enabled"`
+			} `json:"kubelet"`
+		} `json:"scrape"`
+	} `json:"observability"`
+	DAST struct {
+		InboundMail struct {
+			Enabled bool `json:"enabled"`
+		} `json:"inboundMail"`
+	} `json:"dast"`
+	Gitmirror struct {
+		Enabled bool `json:"enabled"`
+	} `json:"gitmirror"`
+	Jobs struct {
+		Namespace                 string   `json:"namespace"`
+		ClusterDomain             string   `json:"clusterDomain"`
+		RuntimeClassName          string   `json:"runtimeClassName"`
+		SandboxAllowedEgressCIDRs []string `json:"sandboxAllowedEgressCIDRs"`
+		Sandbox                   struct {
+			RuntimeClassName string `json:"runtimeClassName"`
+			RuntimeClassKind string `json:"runtimeClassKind"`
+		} `json:"sandbox"`
+	} `json:"jobs"`
+	StorageClassName string `json:"storageClassName"`
+	WorkloadIdentity struct {
+		AWS struct {
+			RoleArn string `json:"roleArn"`
+		} `json:"aws"`
+		GCP struct {
+			ServiceAccount string `json:"serviceAccount"`
+		} `json:"gcp"`
+		Azure struct {
+			ClientID string `json:"clientId"`
+		} `json:"azure"`
+	} `json:"workloadIdentity"`
+	Sandbox struct {
+		Runtime string `json:"runtime"`
+		Recipe  struct {
+			RuntimeClassName string `json:"runtimeClassName"`
+		} `json:"recipe"`
+		DNS struct {
+			ClusterIP string `json:"clusterIP"`
+		} `json:"dns"`
+	} `json:"sandbox"`
+	VulnDatabase struct {
+		Enabled bool `json:"enabled"`
+	} `json:"vulnDatabase"`
+	Mocks struct {
+		Enabled bool `json:"enabled"`
+	} `json:"mocks"`
+}
+
+type scmProvider struct {
+	Enabled        bool   `json:"enabled"`
+	BaseURL        string `json:"baseURL"`
+	ExistingSecret string `json:"existingSecret"`
+}
+
+// installedValues reads the computed values of the installed release.
+func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any, error) {
+	out, err := k.helm(ctx, "get", "values", k.release, "--all", "--output", "json")
+	if err != nil {
+		return nil, nil, fmt.Errorf("read values of release %s: %w", k.release, err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, nil, fmt.Errorf("decode values of release %s: %w", k.release, err)
+	}
+	values, err := decodeValues(raw)
+	return values, raw, err
+}
+
+// chartFacts is what the chart derives from its values: facts.json of the
+// ConfigMap <release>-operator (templates/operator.yaml).
+type chartFacts struct {
+	Products               []string          `json:"products"`
+	BillingMode            string            `json:"billingMode"`
+	AIMode                 string            `json:"aiMode"`
+	BillingURL             string            `json:"billingURL"`
+	PublicURL              map[string]string `json:"publicURL"`
+	PostgresHost           string            `json:"postgresHost"`
+	PostgresEnv            []any             `json:"postgresEnv"`
+	PreflightEnv           []any             `json:"preflightEnv"`
+	SchemaRunnerImage      string            `json:"schemaRunnerImage"`
+	SchemaRunnerPullPolicy string            `json:"schemaRunnerPullPolicy"`
+	Databases              []string          `json:"databases"`
+	PostgresPasswords      struct {
+		Items map[string]string `json:"items"`
+	} `json:"postgresPasswords"`
+	Blob struct {
+		Endpoint  string            `json:"endpoint"`
+		Region    string            `json:"region"`
+		PathStyle bool              `json:"pathStyle"`
+		Secret    string            `json:"secret"`
+		TLSSecret string            `json:"tlsSecret"`
+		Buckets   map[string]string `json:"buckets"`
+	} `json:"blob"`
+	ReadonlyPostgres readonlyPostgresFact `json:"readonlyPostgres"`
+	TemporalAddress  string               `json:"temporalAddress"`
+	KeySecret        string               `json:"keySecret"`
+	GeneratedSecret  string               `json:"generatedSecret"`
+	MigrationKey     string               `json:"migrationKey"`
+}
+
+// manifestObject is the part of a rendered object or ConfigMap that the
+// commands read.
+type manifestObject struct {
+	Kind     string `json:"kind" yaml:"kind"`
+	Metadata struct {
+		Name   string            `json:"name" yaml:"name"`
+		Labels map[string]string `json:"labels" yaml:"labels"`
+	} `json:"metadata" yaml:"metadata"`
+	Data map[string]string `json:"data" yaml:"data"`
+}
+
+func (o manifestObject) facts() (chartFacts, error) {
+	var facts chartFacts
+	if err := json.Unmarshal([]byte(o.Data["facts.json"]), &facts); err != nil {
+		return chartFacts{}, fmt.Errorf("%w: decode facts.json of ConfigMap %s: %w", ErrCommand, o.Metadata.Name, err)
+	}
+	return facts, nil
+}
+
+// installedRelease reads the computed values and the facts of the installed
+// release.
+func installedRelease(ctx context.Context, k *kube) (*chartValues, error) {
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	var configMap manifestObject
+	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
+		return nil, fmt.Errorf("read the facts of release %s: %w", k.release, err)
+	}
+	values.facts, err = configMap.facts()
+	return values, err
+}
+
+// helmPlan is the release that helm would create, from a dry run.
+type helmPlan struct {
+	Manifest string         `json:"manifest"`
+	Config   map[string]any `json:"config"`
+	Chart    struct {
+		Metadata struct {
+			Version string `json:"version"`
+		} `json:"metadata"`
+		Values map[string]any `json:"values"`
+	} `json:"chart"`
+}
+
+// dryRun runs helm install or helm upgrade as a dry run with the arguments of
+// the real run, so the plan has exactly the values helm would apply. A client
+// dry run reads no Secrets of the cluster, which the wizard may create later.
+func dryRun(ctx context.Context, k *kube, args ...string) (*helmPlan, error) {
+	out, err := k.helm(ctx, append(args, "--dry-run=client", "--output", "json")...)
+	if err != nil {
+		return nil, fmt.Errorf("render the chart with the values: %w", err)
+	}
+	var plan helmPlan
+	if err := json.Unmarshal(out, &plan); err != nil {
+		return nil, fmt.Errorf("decode helm dry run: %w", err)
+	}
+	return &plan, nil
+}
+
+// values returns the computed values and the facts of the plan.
+func (p *helmPlan) values(release string) (*chartValues, error) {
+	merged := map[string]any{}
+	mergeValues(merged, p.Chart.Values)
+	mergeValues(merged, p.Config)
+	values, err := decodeValues(merged)
+	if err != nil {
+		return nil, err
+	}
+	document, err := p.document("ConfigMap", name(release, "operator"))
+	if err != nil {
+		return nil, err
+	}
+	var configMap manifestObject
+	if err := yaml.Unmarshal(document, &configMap); err != nil {
+		return nil, fmt.Errorf("decode rendered ConfigMap: %w", err)
+	}
+	values.facts, err = configMap.facts()
+	values.manifest = p.Manifest
+	values.chartVersion = p.Chart.Metadata.Version
+	return values, err
+}
+
+// document returns the rendered object with the kind and name.
+func (p *helmPlan) document(kind, objectName string) ([]byte, error) {
+	decoder := yaml.NewDecoder(strings.NewReader(p.Manifest))
+	for {
+		var node yaml.Node
+		if err := decoder.Decode(&node); errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%w: the chart renders no %s %s", ErrInvalidOption, kind, objectName)
+		} else if err != nil {
+			return nil, fmt.Errorf("decode rendered manifest: %w", err)
+		}
+		var object manifestObject
+		if err := node.Decode(&object); err != nil {
+			continue
+		}
+		if object.Kind == kind && object.Metadata.Name == objectName {
+			return yaml.Marshal(&node)
+		}
+	}
+}
+
+// mergeValues merges the overlay into base in helm's order: maps merge key by
+// key, every other value replaces, and null deletes.
+func mergeValues(base, overlay map[string]any) {
+	for key, value := range overlay {
+		if value == nil {
+			delete(base, key)
+			continue
+		}
+		next, isMap := value.(map[string]any)
+		current, wasMap := base[key].(map[string]any)
+		if isMap && wasMap {
+			mergeValues(current, next)
+			continue
+		}
+		base[key] = value
+	}
+}
+
+func decodeValues(raw map[string]any) (*chartValues, error) {
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("encode values: %w", err)
+	}
+	values := &chartValues{}
+	if err := json.Unmarshal(data, values); err != nil {
+		return nil, fmt.Errorf("decode values: %w", err)
+	}
+	return values, nil
+}
+
+// name is the chart's nullify.name: <release>-<component>, at most 63
+// characters.
+func name(release, component string) string {
+	full := release + "-" + component
+	if len(full) > 63 {
+		full = full[:63]
+	}
+	return strings.TrimSuffix(full, "-")
+}
+
+// routed reports whether ingress.mode puts routes in front of the release.
+func (v *chartValues) routed() bool {
+	return v.Ingress.Mode != "none"
+}
+
+func (v *chartValues) jobsNamespace(namespace string) string {
+	return firstNonEmpty(v.Advanced.Jobs.Namespace, namespace+"-jobs")
+}
+
+// tenantID is the tenant of the install: <provider>-<owner id>.
+func (v *chartValues) tenantID() string {
+	t := v.Advanced.Tenant
+	switch t.Provider {
+	case "GitLab":
+		return "GitLab-" + string(t.GitLab.GroupID)
+	case "Bitbucket":
+		return "Bitbucket-" + t.Bitbucket.WorkspaceID
+	case "Azure":
+		return "Azure-" + t.AzureDevOps.OrganizationID
+	}
+	return "GitHub-" + string(v.GitHub.OwnerID)
+}
+
+// temporalBundled reports a release that runs its own Temporal server.
+func (v *chartValues) temporalBundled() bool {
+	return v.Advanced.Temporal.Mode == "bundled"
+}
+
+// aiProviderTypes lists the type of each AI provider, the primary first.
+func (v *chartValues) aiProviderTypes() []string {
+	types := make([]string, 0, len(v.AI.Providers))
+	for _, provider := range v.AI.Providers {
+		types = append(types, provider.Type)
+	}
+	return types
+}
+
+func (v *chartValues) objectStoreInternal() bool {
+	return v.ObjectStore.Mode == "internal"
+}
+
+// blobWorkloadIdentity reports an external store that the workloads reach
+// with their ServiceAccount identity and no access keys.
+func (v *chartValues) blobWorkloadIdentity() bool {
+	return !v.objectStoreInternal() && v.ObjectStore.External.Auth == "workloadIdentity"
+}
+
+// appURL is the origin of the web app; the API is at <appURL>/api.
+func (v *chartValues) appURL() string {
+	origins := v.facts.PublicURL
+	if app := firstNonEmpty(origins["ui"], origins["app"]); app != "" {
+		return app
+	}
+
+	api := origins["api"]
+	if parsed, err := url.Parse(api); err == nil && parsed.Path == "/api" {
+		return strings.TrimSuffix(api, "/api")
+	}
+	return api
+}
+
+// referencedSecrets lists the Secrets the values name that the operator
+// supplies, by the option that names each one.
+func (v *chartValues) referencedSecrets() map[string]string {
+	a := v.Advanced
+	refs := map[string]string{
+		"advanced.keys.existingSecret":            a.Keys.ExistingSecret,
+		"advanced.secrets.generatedSecret":        a.Secrets.GeneratedSecret,
+		"advanced.temporal.external.tlsSecret":    a.Temporal.External.TLSSecret,
+		"advanced.temporal.external.apiKeySecret": a.Temporal.External.APIKeySecret,
+		"advanced.email.smtp.passwordSecret":      a.Email.SMTP.PasswordSecret,
+		"identity.clientSecretSecret":             v.Identity.ClientSecretSecret,
+		"identity.dex.connectorSecret":            v.Identity.Dex.ConnectorSecret,
+	}
+	if v.AI.Enabled {
+		refs["advanced.aiGateway.signingKeySecret"] = a.AIGateway.SigningKeySecret
+		for i, provider := range v.AI.Providers {
+			refs[fmt.Sprintf("ai.providers[%d].auth.apiKeySecret", i)] = provider.Auth.APIKeySecret.Name
+			refs[fmt.Sprintf("ai.providers[%d].auth.credentialsSecret", i)] = provider.Auth.CredentialsSecret.Name
+		}
+	}
+	if v.Observability.Mode == "otlp" {
+		refs["observability.otlp.headersSecret"] = v.Observability.OTLP.HeadersSecret
+	}
+	if v.TLS.Mode == "secret" && v.routed() {
+		refs["tls.secretName"] = v.TLS.SecretName
+	}
+	switch v.PostgreSQL.Mode {
+	case "internal":
+		refs["postgresql.internal.existingSecret"] = v.PostgreSQL.Internal.ExistingSecret
+	case "cloudnativepg":
+		refs["postgresql.cloudnativepg.existingSecret"] = v.PostgreSQL.CloudNativePG.ExistingSecret
+	default:
+		refs["postgresql.external.existingSecret"] = v.PostgreSQL.External.ExistingSecret
+		refs["postgresql.external.clientCertSecret"] = v.PostgreSQL.External.ClientCertSecret
+	}
+	refs["license.existingSecret"] = v.License.ExistingSecret
+	if v.objectStoreInternal() {
+		refs["objectStore.internal.existingSecret"] = v.ObjectStore.Internal.ExistingSecret
+		refs["objectStore.internal.tls.existingSecret"] = v.ObjectStore.Internal.TLS.ExistingSecret
+	} else if !v.blobWorkloadIdentity() {
+		refs["objectStore.external.accessKey.existingSecret"] = v.ObjectStore.External.AccessKey.ExistingSecret
+	}
+	if v.GitHub.Enabled {
+		refs["github.existingSecret"] = v.GitHub.ExistingSecret
+	}
+	for option, provider := range map[string]scmProvider{"advanced.scm.gitlab": a.SCM.GitLab, "advanced.scm.bitbucket": a.SCM.Bitbucket, "advanced.scm.azureDevOps": a.SCM.AzureDevOps} {
+		if provider.Enabled {
+			refs[option+".existingSecret"] = provider.ExistingSecret
+		}
+	}
+	refs["advanced.integrations.gitlab.existingSecret"] = a.Integrations.GitLab.ExistingSecret
+	for i, secret := range a.EnvSecrets {
+		refs[fmt.Sprintf("advanced.envSecrets[%d]", i)] = secret
+	}
+	for i, secret := range a.SecretParams.ExistingSecrets {
+		refs[fmt.Sprintf("advanced.secretParams.existingSecrets[%d]", i)] = secret.Name
+	}
+	for i, secret := range a.Secrets.ExistingSecrets {
+		refs[fmt.Sprintf("advanced.secrets.existingSecrets[%d]", i)] = secret.Name
+	}
+	return refs
+}
+
+// referencedConfigMaps lists the ConfigMaps the values name.
+func (v *chartValues) referencedConfigMaps() map[string]string {
+	refs := map[string]string{
+		"advanced.trust.caConfigMap":      v.Advanced.Trust.CAConfigMap,
+		"advanced.email.smtp.caConfigMap": v.Advanced.Email.SMTP.CAConfigMap,
+	}
+	if v.PostgreSQL.Mode == "external" {
+		refs["postgresql.external.caConfigMap"] = v.PostgreSQL.External.CAConfigMap
+	}
+	for i, configMap := range v.Advanced.Params.ConfigMaps {
+		refs[fmt.Sprintf("advanced.params.configMaps[%d]", i)] = configMap.Name
+	}
+	return refs
+}
+
+func (v *chartValues) managedPullRegistry() string {
+	if !v.Advanced.Images.PullCredentials.Enabled {
+		return ""
+	}
+	registry, _, _ := strings.Cut(v.Advanced.Images.Registry, "/")
+	return registry
+}

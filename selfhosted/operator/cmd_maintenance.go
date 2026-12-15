@@ -1,0 +1,772 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// maintenanceCommands are the commands that upgrade, migrate, roll back and
+// hold a release in maintenance mode, besides upgrade and backup.
+func maintenanceCommands(s *settings) []*cobra.Command {
+	return []*cobra.Command{migrateCommand(s), rollbackCommand(s), maintenanceCommand(s)}
+}
+
+// sourceFlags select where verified releases come from. The distribution
+// service address and the licence file come from the global --dist-url and
+// --license flags.
+type sourceFlags struct {
+	cacheDir string
+}
+
+func (f *sourceFlags) add(flags *pflag.FlagSet) {
+	flags.StringVar(&f.cacheDir, "release-cache", "", "local release cache (default ~/.nullify/selfhosted/releases)")
+}
+
+// source returns the verified release source. It reads the local release
+// cache and, on a connected install, the distribution service of --dist-url
+// or of the licence region. The licence file comes from --license, else from
+// the licence Secret of the release. Without a licence and without
+// --dist-url, only the local release cache is used.
+func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (releaseSource, error) {
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return nil, err
+	}
+	cache := release.NewCache(f.cacheDir)
+	if f.cacheDir == "" {
+		if cache, err = s.releaseCache(); err != nil {
+			return nil, err
+		}
+	}
+	src := &channelSource{cache: cache, keys: keys, now: s.now}
+	if s.airgapped() {
+		return src, nil
+	}
+
+	raw, err := licenseFile(ctx, s.g.license, k)
+	if err != nil {
+		if s.g.distURL == "" {
+			return src, nil
+		}
+		return nil, err
+	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return nil, err
+	}
+	if s.offline(claims) {
+		return src, nil
+	}
+	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {
+		return src, nil
+	}
+	if src.channel, err = s.channelFor(bundle, claims); err != nil {
+		return nil, err
+	}
+	src.channel.Cache = cache
+	return src, nil
+}
+
+// licenseFile returns the licence file at path, else the licence file of the
+// licence Secret of the release.
+func licenseFile(ctx context.Context, path string, k *kube) ([]byte, error) {
+	if path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read the licence file: %w", err)
+		}
+		return raw, nil
+	}
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
+	_, data, found, err := readSecret(ctx, k, secret)
+	if err != nil {
+		return nil, err
+	}
+	if !found || len(data[licenseSecretKey]) == 0 {
+		return nil, fmt.Errorf("%w: Secret %s has no %s; pass --license %s", ErrInvalidOption, secret, licenseSecretKey, LicenseFileName)
+	}
+	return data[licenseSecretKey], nil
+}
+
+// jsonMode reports a command that runs with --output json.
+func jsonMode(cmd *cobra.Command) bool {
+	_, ok := jsonOutput(cmd)
+	return ok
+}
+
+// withResult runs the body of a command. With --output json the result of
+// the body is the data of the JSON envelope. The command still fails on an
+// error.
+func withResult(cmd *cobra.Command, _ *kube, run func() (any, error)) error {
+	result, err := run()
+	if result != nil && jsonMode(cmd) {
+		_ = emit(cmd, result, nil)
+	}
+	return err
+}
+
+// journalResult is the result of a write that records a journal.
+type journalResult struct {
+	Apply   bool     `json:"apply"`
+	To      string   `json:"to,omitempty"`
+	Steps   []string `json:"steps,omitempty"`
+	Journal *journal `json:"journal,omitempty"`
+}
+
+// withJournal returns the journal of the release after a write with apply.
+func withJournal(ctx context.Context, k *kube, result journalResult) journalResult {
+	if result.Apply {
+		result.Journal, _ = readJournal(ctx, k)
+	}
+	return result
+}
+
+func upgradeCommand(s *settings) *cobra.Command {
+	o := upgradeOptions{}
+	var source sourceFlags
+	var check bool
+	cmd := &cobra.Command{
+		Use:   "upgrade",
+		Short: "Upgrade the release to the next release of the licence, with a backup, checks and an automatic rollback",
+		Long: "upgrade without --to picks the newest release that the licence and the upgrade rules allow from the\n" +
+			"installed one (minUpgradeFrom of each release), and prints the path when the newest release needs more\n" +
+			"than one upgrade. --to X picks release X. upgrade finds the release in the signed release index, checks\n" +
+			"the signature of its release.json, the chart digest and the chart archive sha256, refuses a release that\n" +
+			"needs a newer CLI, an unknown facts schema, an upgrade from a release older than its minUpgradeFrom or a\n" +
+			"downgrade below the rollbackSafeTo of the installed release, and prints the release notes and required\n" +
+			"actions of every release in between. Without --apply it then prints the changes of secrets init and the\n" +
+			"preflight verdict; it changes nothing. --check only compares the installed release with the index, for\n" +
+			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available.\n" +
+			"With --apply it takes the maintenance lock (Lease <release>-maintenance), records each step in the journal\n" +
+			"(ConfigMap <release>-maintenance) and runs: preflight (secrets init plan, doctor, migrate plan), maintenance\n" +
+			"mode (stop the workloads, suspend the CronJobs), backup, backup verification, secrets init, helm upgrade of\n" +
+			"the verified chart archive (the migration hook runs first), health checks, smoke test and version check, and\n" +
+			"resume. The backup goes to --backup-dir, else to a new directory under ~/.nullify/selfhosted/installs,\n" +
+			"encrypted to --backup-recipient, else to the backup certificate that setup made. The upgrade does not start\n" +
+			"when the backup cannot be verified.\n" +
+			"A failure before helm upgrade starts the workloads again. When helm upgrade or the checks fail, upgrade rolls\n" +
+			"back by itself: with a backup of the databases it restores the databases and rolls helm back to the revision\n" +
+			"before the upgrade (nullify selfhosted rollback); without one it rolls helm back only when the target chart\n" +
+			"has the migration key of the installed chart, so no migration ran. In other cases, and with --no-rollback,\n" +
+			"the release stays in maintenance mode: fix the cause and run upgrade --resume --apply, or rollback --backup\n" +
+			"<dir> --apply. --chart instead of --to upgrades to a chart that the CLI does not verify.",
+		Example: "  nullify selfhosted upgrade --check\n" +
+			"  nullify selfhosted upgrade\n" +
+			"  nullify selfhosted upgrade --apply\n" +
+			"  nullify selfhosted upgrade --to 1.4.0 --apply --backup-dir ./backup-1.3.2 --backup-recipient ./cert.pem\n" +
+			"  nullify selfhosted upgrade --resume --apply",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if check {
+				return s.upgradeCheck(cmd, &source)
+			}
+			if err := o.validate(s); err != nil {
+				return err
+			}
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			o.release.chart = chartSource{ref: s.chart, version: s.version}
+			o.release.values = s.values
+			o.release.timeout = s.timeoutValue()
+			o.backup.timeout = o.release.timeout
+			o.cliVersion = cmd.Root().Version
+			o.yes = s.g.yes
+			o.license = s.g.license
+			return withResult(cmd, k, func() (any, error) {
+				ctx := cmd.Context()
+				var src releaseSource
+				if o.to != "" || o.resume || s.chart == "" {
+					if src, err = source.source(ctx, s, k); err != nil {
+						return nil, err
+					}
+				}
+				if o.to == "" && s.chart == "" && !o.resume {
+					next, err := checkUpgrade(ctx, k, src)
+					if err != nil {
+						return nil, err
+					}
+					if !jsonMode(cmd) {
+						next.print(k.stdout)
+					}
+					if next.UpToDate {
+						return next, nil
+					}
+					o.to = next.Next
+				}
+				if o.apply && !o.resume && !o.noBackup && (o.release.backupDir == "" || o.backup.recipient == "") {
+					from, _ := installedVersion(ctx, k)
+					if err := defaultBackup(ctx, k, &o, from, o.to); err != nil {
+						return nil, err
+					}
+				}
+				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
+				switch {
+				case errors.Is(err, ErrRolledBack):
+					err = errors.Join(err, s.reapplyLicenseValues(cmd, k))
+				case err == nil && o.apply && (o.resume || len(s.values) > 0 || len(o.release.set) > 0):
+					err = recordReleaseValues(ctx, k)
+				}
+				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
+			})
+		},
+	}
+	releaseFlags(cmd, &o.release)
+	f := cmd.Flags()
+	f.StringVar(&o.to, "to", "", "release version to upgrade to (default the newest release that the upgrade rules allow)")
+	f.BoolVar(&check, "check", false, "only report whether an upgrade is available (exit code "+fmt.Sprint(ExitUpdateAvailable)+" when one is)")
+	f.BoolVar(&o.apply, "apply", false, "upgrade the release (default: preview only)")
+	f.BoolVar(&o.resume, "resume", false, "with --apply, continue the unfinished upgrade of the maintenance journal (it verifies the release again; an upgrade from --chart needs the same --chart again)")
+	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first; needs --confirm-release with --yes)")
+	f.BoolVar(&o.noRollback, "no-rollback", false, "with --apply, keep a failed upgrade in maintenance mode instead of the automatic rollback")
+	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock, journal and automatic rollback")
+	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
+	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
+	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
+	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
+	f.StringVar(&o.backup.recipient, "backup-recipient", "", "the certificate (PEM) the key Secrets of the backup are encrypted to (default the certificate that setup made)")
+	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
+	confirmReleaseFlag(f, &o.confirmRelease)
+	source.add(f)
+	return cmd
+}
+
+// upgradeCheck reports whether a newer release of the licence is available.
+// It returns an outcome error with exit code ExitUpdateAvailable when one is.
+func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
+	k, err := s.kube(cmd)
+	if err != nil {
+		return err
+	}
+	src, err := source.source(cmd.Context(), s, k)
+	if err != nil {
+		return err
+	}
+	check, err := checkUpgrade(cmd.Context(), k, src)
+	if err != nil {
+		return err
+	}
+	if err := emit(cmd, check, func(w io.Writer) error { check.print(w); return nil }); err != nil {
+		return err
+	}
+	if check.UpToDate {
+		return nil
+	}
+	cmd.SilenceErrors = true
+	return &outcomeError{code: ExitUpdateAvailable, err: fmt.Errorf("release %s is available (installed %s)", check.Next, check.Installed)}
+}
+
+// validate refuses flag combinations that upgrade does not accept.
+func (o *upgradeOptions) validate(s *settings) error {
+	switch {
+	case o.resume && !o.apply:
+		return fmt.Errorf("%w: --resume needs --apply", ErrInvalidOption)
+	case o.resume && (o.to != "" || len(s.values) > 0 || len(o.release.set) > 0 || o.release.backupDir != ""):
+		return fmt.Errorf("%w: --resume takes the target, values and backup of the journal; give none of --to, -f, --set and --backup-dir (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
+	case o.resume && o.noMaintenance:
+		return fmt.Errorf("%w: --resume needs the journal that --no-maintenance does not write", ErrInvalidOption)
+	case o.to != "" && s.chart != "":
+		return fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
+	case o.noBackup && o.release.backupDir != "":
+		return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
+	}
+	o.release.dryRun = !o.apply
+	return nil
+}
+
+// migrateResult is the result of a migrate command.
+type migrateResult struct {
+	Command string `json:"command"`
+	Apply   bool   `json:"apply"`
+	Chart   string `json:"chart"`
+	Job     string `json:"job,omitempty"`
+	Key     string `json:"key,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
+func migrateCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Show and run the database migrations of a chart with its schema-runner image",
+		Long: "migrate renders the migration Job of a chart with advanced.migrations.command (status or up) and runs it in\n" +
+			"the release namespace with the images of that chart. plan shows the migrations that the target chart applies,\n" +
+			"status those of the installed chart, and up --apply runs them, as the upgrade hook does. schema-runner holds\n" +
+			"an instance lock on each database, and migrate refuses to start while a migration Job of the release runs.",
+	}
+	statusRun := func(cmd *cobra.Command, to string, source *sourceFlags) error {
+		k, o, remove, err := migrateTarget(cmd, s, to, source, false)
+		if err != nil {
+			return err
+		}
+		defer remove()
+		return withResult(cmd, k, func() (any, error) {
+			var out strings.Builder
+			err := migratePlan(cmd.Context(), k, o, &out)
+			if !jsonMode(cmd) {
+				_, _ = fmt.Fprint(k.stdout, out.String())
+			}
+			return migrateResult{Command: migrateStatus, Chart: o.chart.ref, Output: out.String()}, err
+		})
+	}
+
+	var planTo string
+	var planSource sourceFlags
+	planCmd := &cobra.Command{
+		Use:   "plan",
+		Short: "Show the migrations that the target chart (--to or --chart) applies to the databases of the release",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return statusRun(cmd, planTo, &planSource) },
+	}
+	planCmd.Flags().StringVar(&planTo, "to", "", "release version of the target chart, from the signed release index")
+	planSource.add(planCmd.Flags())
+
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show the migration status of the databases against the installed chart",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return statusRun(cmd, "", nil) },
+	}
+
+	var upTo string
+	var upSource sourceFlags
+	var apply, resume bool
+	upCmd := &cobra.Command{
+		Use:   "up",
+		Short: "Run the migrations of a chart; --resume runs those of the unfinished upgrade",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if resume && (upTo != "" || len(s.values) > 0) {
+				return fmt.Errorf("%w: --resume takes the chart and values of the journal; give none of --to and -f (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
+			}
+			k, o, remove, err := migrateTarget(cmd, s, upTo, &upSource, resume)
+			if err != nil {
+				return err
+			}
+			defer remove()
+			return withResult(cmd, k, func() (any, error) {
+				result := migrateResult{Command: migrateUp, Apply: apply, Chart: o.chart.ref}
+				if !apply {
+					j, err := renderMigrationJob(cmd.Context(), k, o, migrateUp)
+					if err != nil {
+						return result, err
+					}
+					result.Job, result.Key = j.name, j.key
+					_, _ = fmt.Fprintf(k.stdout, "dry run: would run migration Job %s of key %s from chart %s. Add --apply to run it\n", j.name, firstNonEmpty(j.key, "unknown"), o.chart.ref)
+					return result, nil
+				}
+				return result, migrateUpApply(cmd.Context(), k, o, resume)
+			})
+		},
+	}
+	upCmd.Flags().StringVar(&upTo, "to", "", "release version of the chart, from the signed release index (default the installed chart)")
+	upCmd.Flags().BoolVar(&apply, "apply", false, "run the migrations (default: preview only)")
+	upCmd.Flags().BoolVar(&resume, "resume", false, "run the migrations of the unfinished upgrade of the maintenance journal")
+	upSource.add(upCmd.Flags())
+
+	cmd.AddCommand(planCmd, statusCmd, upCmd)
+	return cmd
+}
+
+// migrateTarget returns the cluster and the chart and values of a migrate
+// command (migrateChart), with the settings that the licence of the release
+// decides. The returned function removes the private copy of a verified
+// chart and the licence values file.
+func migrateTarget(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, func(), error) {
+	k, o, removeChart, err := migrateChart(cmd, s, to, source, resume)
+	if err != nil {
+		return k, o, removeChart, err
+	}
+	removeLicenseValues, err := addLicenseValues(cmd.Context(), k, s.g.license, &o, o.values)
+	if err != nil {
+		removeChart()
+		return nil, o, func() {}, err
+	}
+	return k, o, func() { removeLicenseValues(); removeChart() }, nil
+}
+
+// migrateChart returns the cluster and the chart and values of a migrate
+// command: the journal of the unfinished upgrade with resume, release to with
+// --to, --chart with -f, else the installed chart with the release values.
+// The returned function removes the private copy of a verified chart.
+func migrateChart(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, func(), error) {
+	ctx := cmd.Context()
+	none := func() {}
+	k, err := s.kube(cmd)
+	if err != nil {
+		return nil, releaseOptions{}, none, err
+	}
+	o := releaseOptions{values: s.values, timeout: s.timeoutValue()}
+	switch {
+	case resume:
+		j, err := resumableJournal(ctx, k, operationUpgrade)
+		if err != nil {
+			return nil, o, none, err
+		}
+		var src releaseSource
+		if j.ChartVerified {
+			if src, err = source.source(ctx, s, k); err != nil {
+				return nil, o, none, err
+			}
+		}
+		chart, err := resumeChart(ctx, k, j, src, cmd.Root().Version, s.chart, false)
+		if err != nil {
+			return nil, o, none, err
+		}
+		o.chart, o.values, o.set = chartSource{ref: chart.ref}, j.Values, j.Set
+		return k, o, chart.remove, nil
+	case to != "" && s.chart != "":
+		return nil, o, none, fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
+	case to != "":
+		src, err := source.source(ctx, s, k)
+		if err != nil {
+			return nil, o, none, err
+		}
+		target, err := resolveTarget(ctx, k, src, to, cmd.Root().Version)
+		if err != nil {
+			return nil, o, none, err
+		}
+		path, _, remove, err := privateChart(target.chart, target.sha256)
+		if err != nil {
+			return nil, o, none, err
+		}
+		o.chart = chartSource{ref: path}
+		return k, o, remove, nil
+	}
+	if o.chart, err = resolveInstalledChart(ctx, k, s.chart, s.version); err != nil {
+		return nil, o, none, err
+	}
+	return k, o, none, nil
+}
+
+// migrateUpApply runs the migrations under the maintenance Lease. Without
+// resume, it takes a free Lease and frees it after, or runs in an open
+// maintenance window and leaves its Lease as it is; it refuses any other
+// Lease. With resume, it takes over the Lease of the unfinished upgrade and
+// records the step in its journal.
+func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool) error {
+	holder := newHolder()
+	if !resume {
+		held, err := checkNoActiveRun(ctx, k, time.Now())
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			j, err := readJournal(ctx, k)
+			if err != nil {
+				return err
+			}
+			if j == nil || j.Operation != operationMaintenance || j.State != journalHeld {
+				return fmt.Errorf("%w: the maintenance lock belongs to the unfinished %s; run nullify selfhosted migrate up --resume --apply to migrate for it", ErrMaintenanceLocked, j.Operation)
+			}
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: running the migrations in the open maintenance window; the lock stays\n")
+			return migrateApply(ctx, k, o, k.stdout)
+		}
+		if err := refuseUnfinished(ctx, k); err != nil {
+			return err
+		}
+		if _, err := acquireLease(ctx, k, holder, operationMigrate, time.Now(), ""); err != nil {
+			return err
+		}
+		sig := catchSignals(ctx, k.stderr)
+		defer sig.stop()
+		runErr := runHeld(sig, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
+		if errors.Is(runErr, ErrLeaseLost) {
+			return runErr
+		}
+		return errors.Join(runErr, releaseLease(sig.cleanup, k, holder))
+	}
+
+	j, err := resumableJournal(ctx, k, operationUpgrade)
+	if err != nil {
+		return err
+	}
+	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
+		return err
+	}
+	previous := j.State
+	j.Holder, j.State = holder, journalRunning
+	if err := j.save(ctx, k, time.Now()); err != nil {
+		return err
+	}
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	runErr := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
+	if errors.Is(runErr, ErrLeaseLost) {
+		return runErr
+	}
+	j.State = previous
+	state, detail := stepDone, ""
+	if runErr != nil {
+		state, detail = stepFailed, runErr.Error()
+		if errors.Is(runErr, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
+	}
+	j.record(stepMigrate, state, detail, time.Now())
+	if err := errors.Join(runErr, j.save(cleanup, k, time.Now())); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(k.stdout, "continue the upgrade with nullify selfhosted upgrade --resume --apply")
+	return nil
+}
+
+func rollbackCommand(s *settings) *cobra.Command {
+	o := rollbackOptions{}
+	cmd := &cobra.Command{
+		Use:   "rollback",
+		Short: "Revert the data and the chart of the release to the backup that an upgrade took",
+		Long: "rollback --backup <dir> takes the maintenance lock, stops what writes to the databases, restores the database\n" +
+			"dumps of the backup, rolls helm back to the revision of the backup and starts the workloads again. It is the\n" +
+			"one way back to an older chart, because the data goes back too: the data written since the backup is lost.\n" +
+			"Restore the object store buckets of buckets.json with the store's own tooling if they changed.",
+		Example: "  nullify selfhosted rollback --backup ./backup-1.3.2 --apply",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if o.backupDir == "" {
+				return fmt.Errorf("%w: --backup is required", ErrInvalidOption)
+			}
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			o.timeout = s.timeoutValue()
+			o.yes = s.g.yes
+			return withResult(cmd, k, func() (any, error) {
+				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
+				if err == nil && o.apply {
+					err = s.reapplyLicenseValues(cmd, k)
+				}
+				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}), err
+			})
+		},
+	}
+	cmd.Flags().StringVar(&o.backupDir, "backup", "", "backup directory that nullify selfhosted upgrade or backup wrote")
+	cmd.Flags().BoolVar(&o.apply, "apply", false, "roll back (default: preview only)")
+	confirmReleaseFlag(cmd.Flags(), &o.confirmRelease)
+	return cmd
+}
+
+func maintenanceCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "maintenance",
+		Short: "Stop and start the workloads of the release, and show or remove its maintenance lock",
+		Long: "maintenance on --apply takes the maintenance lock (Lease <release>-maintenance), stops the Deployments, suspends\n" +
+			"the CronJobs and deletes the unfinished Jobs; off --apply starts them again and frees the lock. status shows the\n" +
+			"lock and the journal of the last upgrade, rollback or maintenance window. unlock --force removes the lock of an\n" +
+			"operation that no longer runs.",
+	}
+	switchCommand := func(use, short, preview string, run func(context.Context, *kube, string) error) *cobra.Command {
+		var apply bool
+		c := &cobra.Command{
+			Use:   use,
+			Short: short,
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				k, err := s.kube(cmd)
+				if err != nil {
+					return err
+				}
+				return withResult(cmd, k, func() (any, error) {
+					if !apply {
+						_, _ = fmt.Fprintf(k.stdout, "dry run: would %s of release %s. Add --apply\n", preview, k.release)
+					} else if err := run(cmd.Context(), k, s.timeoutValue()); err != nil {
+						return nil, err
+					}
+					state, err := readMaintenanceState(cmd.Context(), k)
+					return map[string]any{"apply": apply, "maintenance": state}, err
+				})
+			},
+		}
+		c.Flags().BoolVar(&apply, "apply", false, "make the change (default: preview only)")
+		return c
+	}
+	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
+		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs", maintenanceOn)
+	var offForce bool
+	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
+		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
+		func(ctx context.Context, k *kube, timeout string) error {
+			return maintenanceOff(ctx, k, timeout, offForce)
+		})
+	off.Flags().BoolVar(&offForce, "force", false, "also end an unfinished upgrade, rollback or restore, or a run that no longer runs, and take its lock")
+
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show the maintenance lock and the journal of the release",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			return withResult(cmd, k, func() (any, error) {
+				state, err := readMaintenanceState(cmd.Context(), k)
+				if err == nil && !jsonMode(cmd) {
+					state.print(k.stdout)
+				}
+				return state, err
+			})
+		},
+	}
+
+	var unlockForce, unlockApply bool
+	var unlockConfirm string
+	unlock := &cobra.Command{
+		Use:   "unlock",
+		Short: "Remove the maintenance lock of an operation that no longer runs",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !unlockForce {
+				return fmt.Errorf("%w: unlock needs --force; check with nullify selfhosted maintenance status that the holder no longer runs", ErrInvalidOption)
+			}
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			return withResult(cmd, k, func() (any, error) {
+				return nil, maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockApply, s.g.yes, unlockConfirm)
+			})
+		},
+	}
+	unlock.Flags().BoolVar(&unlockForce, "force", false, "remove the lock whoever holds it")
+	unlock.Flags().BoolVar(&unlockApply, "apply", false, "remove the lock (default: preview only)")
+	confirmReleaseFlag(unlock.Flags(), &unlockConfirm)
+	cmd.AddCommand(on, off, statusCmd, unlock)
+	return cmd
+}
+
+// backupResult is the result of backup create.
+type backupResult struct {
+	Apply    bool            `json:"apply"`
+	Dir      string          `json:"dir"`
+	Manifest *backupManifest `json:"manifest,omitempty"`
+}
+
+func backupCommand(s *settings) *cobra.Command {
+	o := backupOptions{}
+	var apply bool
+	flags := func(f *pflag.FlagSet) {
+		f.StringVar(&o.output, "dir", "", "backup directory (must be empty or absent)")
+		f.StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (the chart's export-secrets.sh)")
+		f.BoolVar(&o.skipDatabases, "skip-databases", false, "save values and Secrets only")
+		f.BoolVar(&o.inCluster, "in-cluster", false, "run the chart's backup CronJob once and wait for it")
+	}
+	run := func(cmd *cobra.Command, preview bool) error {
+		k, err := s.kube(cmd)
+		if err != nil {
+			return err
+		}
+		o.timeout = s.timeoutValue()
+		if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
+			return err
+		}
+		return withResult(cmd, k, func() (any, error) {
+			result := backupResult{Apply: !preview, Dir: o.output}
+			if preview {
+				if !o.inCluster {
+					if err := checkBackupTarget(cmd.Context(), o); err != nil {
+						return result, err
+					}
+				}
+				_, _ = fmt.Fprintf(k.stdout, "dry run: would back up release %s to %s. Add --apply\n", k.release, firstNonEmpty(o.output, "the backup CronJob"))
+				return result, nil
+			}
+			if err := backup(cmd.Context(), k, o); err != nil {
+				return result, err
+			}
+			if !o.inCluster {
+				if manifest, err := readBackup(o.output, true); err == nil {
+					result.Manifest = &manifest
+				}
+			}
+			return result, nil
+		})
+	}
+	long := "backup writes release.json, values.yaml, the key Secrets encrypted to --recipient (the chart's\n" +
+		"export-secrets.sh), buckets.json, a pg_dump of every database and checksums.sha256 to --dir.\n" +
+		"--in-cluster runs the chart's backup CronJob once instead."
+	cmd := &cobra.Command{
+		Use:   "backup",
+		Short: "Save the release values, Secrets and database dumps to a local directory (with --apply)",
+		Long:  long + "\nWithout --apply, backup and backup create only check the target and print what they would save.",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return run(cmd, !apply) },
+	}
+	flags(cmd.Flags())
+	cmd.Flags().BoolVar(&apply, "apply", false, "write the backup (default: preview only)")
+
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Save the release values, Secrets and database dumps to a local directory (with --apply)",
+		Long:  long,
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return run(cmd, !apply) },
+	}
+	flags(create.Flags())
+	create.Flags().BoolVar(&apply, "apply", false, "write the backup (default: preview only)")
+
+	list := &cobra.Command{
+		Use:   "list <dir>",
+		Short: "List the backups in a directory, newest first",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			backups, err := listBackups(args[0])
+			if err != nil {
+				return err
+			}
+			return emit(cmd, backups, func(w io.Writer) error { return printBackups(backups, args[0], w) })
+		},
+	}
+
+	var offline bool
+	verify := &cobra.Command{
+		Use:   "verify <dir>",
+		Short: "Check the files and checksums of a backup, and read each dump with pg_restore --list in a toolbox Pod",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			k := &kube{release: firstNonEmpty(s.release, "nullify"), stdout: cmd.OutOrStdout(), stderr: cmd.ErrOrStderr()}
+			if !offline {
+				var err error
+				if k, err = s.kube(cmd); err != nil {
+					return err
+				}
+			}
+			return withResult(cmd, k, func() (any, error) {
+				var out strings.Builder
+				cluster := k
+				if offline {
+					cluster = nil
+				}
+				err := verifyBackup(cmd.Context(), cluster, args[0], &out)
+				if !jsonMode(cmd) {
+					_, _ = fmt.Fprint(k.stdout, out.String())
+				}
+				return map[string]any{"dir": args[0], "report": out.String()}, err
+			})
+		},
+	}
+	verify.Flags().BoolVar(&offline, "offline", false, "check the files and checksums only, without a cluster")
+
+	cmd.AddCommand(create, list, verify)
+	return cmd
+}

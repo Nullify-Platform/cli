@@ -36,6 +36,8 @@ type Env struct {
 	// ReadOnly declares and runs only read, glob and grep. It is for 'nullify review', which the user names
 	// explicitly: it runs in a folder that is not trusted and under an API token, because it can change nothing.
 	ReadOnly bool
+	// Selfhosted runs the actions of the selfhosted tool. Nil does not declare the tool.
+	Selfhosted SelfhostedRunner
 }
 
 // Definitions returns the tools to declare for env. shell is not declared on Windows, and only read, glob and grep

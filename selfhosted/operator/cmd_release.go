@@ -1,0 +1,412 @@
+package operator
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/spf13/cobra"
+
+	offline "github.com/nullify-platform/cli/selfhosted/bundle"
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// ReleaseFiles is the data of release download and release verify: a
+// verified release in the release cache.
+type ReleaseFiles struct {
+	Version string `json:"version"`
+	Dir     string `json:"dir"`
+	// Chart is the verified chart archive, when the cache has it.
+	Chart string `json:"chart,omitempty"`
+	// Bundle is the offline bundle that release download --bundle wrote.
+	Bundle string `json:"bundle,omitempty"`
+	// KeyFingerprint is the release key that signed release.json.
+	KeyFingerprint string `json:"keyFingerprint"`
+}
+
+func releaseCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{Use: "release", Short: "Download and verify signed releases"}
+	cmd.AddCommand(releaseDownloadCommand(s), releaseVerifyCommand(s))
+	return cmd
+}
+
+func releaseDownloadCommand(s *settings) *cobra.Command {
+	var withBundle, noChart bool
+	var dir string
+	cmd := &cobra.Command{
+		Use:   "download <version>",
+		Short: "Download release.json, its notes and its chart, check their signatures and digests, and cache them",
+		Long: "download gets release.json of the version with the licence credential, checks it against the signed release\n" +
+			"index and the release key, gets the release notes, catalog and migrations bundle it pins, and pulls the chart\n" +
+			"by digest, into ~/.nullify/selfhosted/releases/<version>/. --bundle also downloads the offline bundle\n" +
+			"(air-gapped licences) into --dir, for nullify selfhosted bundle import on the air-gapped side.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			version := strings.TrimPrefix(args[0], "v")
+			ch, _, err := s.channel()
+			if err != nil {
+				return err
+			}
+			downloaded, err := ch.Download(cmd.Context(), version)
+			if err != nil {
+				return err
+			}
+			if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: %v\n", err)
+			}
+			result := ReleaseFiles{Version: version, Dir: downloaded.Dir, KeyFingerprint: downloaded.Manifest.Signing.KeyFingerprint}
+			if !noChart {
+				if result.Chart, err = ch.FetchChart(cmd.Context(), downloaded.Manifest); err != nil {
+					return err
+				}
+			}
+			if withBundle {
+				if result.Bundle, err = ch.DownloadBundle(cmd.Context(), version, dir); err != nil {
+					return err
+				}
+			}
+			return emit(cmd, result, func(w io.Writer) error { return printReleaseFiles(w, "downloaded and verified", result) })
+		},
+	}
+	cmd.Flags().BoolVar(&withBundle, "bundle", false, "also download the offline bundle with its SHA-256 and signature")
+	cmd.Flags().StringVar(&dir, "dir", ".", "with --bundle, the directory of the offline bundle")
+	cmd.Flags().BoolVar(&noChart, "no-chart", false, "do not pull the chart")
+	return cmd
+}
+
+func releaseVerifyCommand(s *settings) *cobra.Command {
+	var file, signature, chart string
+	cmd := &cobra.Command{
+		Use:   "verify [<version>]",
+		Short: "Check the signature of a cached release, or of release.json files, and the chart and pinned files",
+		Long: "verify <version> checks the cached release.json of the version against the release key, and the chart\n" +
+			"archive, release notes, catalog and migrations bundle in the cache against the digests it pins. --file,\n" +
+			"--signature and --chart check files from elsewhere, for example a copy that a colleague downloaded. It makes\n" +
+			"no network call.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			keys, err := s.releaseKeys()
+			if err != nil {
+				return err
+			}
+			if file != "" {
+				if len(args) > 0 {
+					return fmt.Errorf("%w: give a version or --file, not both", ErrInvalidOption)
+				}
+				result, err := verifyReleaseFiles(s, keys, file, firstNonEmpty(signature, file+".sig"), chart)
+				if err != nil {
+					return err
+				}
+				return emit(cmd, result, func(w io.Writer) error { return printReleaseFiles(w, "verified", result) })
+			}
+			if len(args) == 0 {
+				return fmt.Errorf("%w: give a version or --file", ErrInvalidOption)
+			}
+			m, cache, err := s.cachedRelease(strings.TrimPrefix(args[0], "v"))
+			if err != nil {
+				return err
+			}
+			dir, err := cache.Dir(m.Version)
+			if err != nil {
+				return err
+			}
+			result := ReleaseFiles{Version: m.Version, Dir: dir, KeyFingerprint: m.Signing.KeyFingerprint}
+			if archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version)); err == nil {
+				if err := release.CheckChartArchive(m, archive); err != nil {
+					return err
+				}
+				result.Chart = filepath.Join(dir, release.ChartArchiveName(m.Version))
+			} else if !errors.Is(err, release.ErrNotCached) {
+				return err
+			}
+			for _, pinned := range []*release.File{m.Notes, m.Catalog, m.Migrations} {
+				if pinned == nil {
+					continue
+				}
+				data, err := cache.ReadFile(m.Version, pinned.File)
+				if errors.Is(err, release.ErrNotCached) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if err := checkSHA256(pinned.File, data, pinned.SHA256); err != nil {
+					return err
+				}
+			}
+			return emit(cmd, result, func(w io.Writer) error { return printReleaseFiles(w, "verified", result) })
+		},
+	}
+	cmd.Flags().StringVar(&file, "file", "", "release.json to check instead of a cached release")
+	cmd.Flags().StringVar(&signature, "signature", "", "with --file, its cosign signature (default <file>.sig)")
+	cmd.Flags().StringVar(&chart, "chart", "", "with --file, the chart archive to check against chart.archiveSHA256")
+	return cmd
+}
+
+func verifyReleaseFiles(s *settings, keys release.KeySet, file, signature, chart string) (ReleaseFiles, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return ReleaseFiles{}, err
+	}
+	sig, err := os.ReadFile(signature)
+	if err != nil {
+		return ReleaseFiles{}, err
+	}
+	m, err := release.VerifyManifest(keys, s.now(), raw, sig)
+	if err != nil {
+		return ReleaseFiles{}, err
+	}
+	result := ReleaseFiles{Version: m.Version, Dir: filepath.Dir(file), KeyFingerprint: m.Signing.KeyFingerprint}
+	if chart != "" {
+		archive, err := os.ReadFile(chart)
+		if err != nil {
+			return ReleaseFiles{}, err
+		}
+		if err := release.CheckChartArchive(m, archive); err != nil {
+			return ReleaseFiles{}, err
+		}
+		result.Chart = chart
+	}
+	return result, nil
+}
+
+func checkSHA256(name string, data []byte, want string) error {
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return fmt.Errorf("%w: %s sha256 %s, release.json pins %s", release.ErrDigestMismatch, name, got, want)
+	}
+	return nil
+}
+
+func printReleaseFiles(w io.Writer, verb string, result ReleaseFiles) error {
+	_, _ = fmt.Fprintf(w, "release %s %s (key %s)\n  cache: %s\n", result.Version, verb, result.KeyFingerprint, result.Dir)
+	if result.Chart != "" {
+		_, _ = fmt.Fprintf(w, "  chart: %s\n", result.Chart)
+	}
+	if result.Bundle != "" {
+		_, _ = fmt.Fprintf(w, "  offline bundle: %s\n", result.Bundle)
+	}
+	return nil
+}
+
+// ImportedBundle is the data of bundle import.
+type ImportedBundle struct {
+	Version string `json:"version"`
+	Dir     string `json:"dir"`
+	// IndexStored is false when the cache kept a newer release index.
+	IndexStored bool   `json:"indexStored"`
+	IndexNote   string `json:"indexNote,omitempty"`
+}
+
+func bundleCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{Use: "bundle", Short: "Import offline bundles for air-gapped installs"}
+	var sumFile, sigFile string
+	importCmd := &cobra.Command{
+		Use:   "import <nullify-<version>-offline.tar>",
+		Short: "Check the SHA-256 and the signature of an offline bundle and extract it into the release cache",
+		Long: "import checks the bundle against <bundle>.sha256 and the release key signature <bundle>.sig before it reads\n" +
+			"the bundle, extracts it into ~/.nullify/selfhosted/releases/<version>/ (no links, absolute paths or ..), and\n" +
+			"checks release.json, the chart and every pinned file. Then nullify selfhosted images mirror copies its\n" +
+			"images, and install and upgrade use its chart.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			keys, err := s.releaseKeys()
+			if err != nil {
+				return err
+			}
+			cache, err := s.releaseCache()
+			if err != nil {
+				return err
+			}
+			imported, err := offline.Import(cmd.Context(), args[0], keys, cache, offline.Options{SHA256File: sumFile, SignatureFile: sigFile, Now: s.now})
+			if err != nil {
+				return err
+			}
+			result := ImportedBundle{Version: imported.Version, Dir: imported.Dir, IndexStored: imported.IndexNotStored == nil}
+			if imported.IndexNotStored != nil {
+				result.IndexNote = imported.IndexNotStored.Error()
+			}
+			return emit(cmd, result, func(w io.Writer) error {
+				_, _ = fmt.Fprintf(w, "imported release %s into %s\n", result.Version, result.Dir)
+				if result.IndexNote != "" {
+					_, _ = fmt.Fprintf(w, "kept the cached release index: %s\n", result.IndexNote)
+				}
+				_, err := fmt.Fprintf(w, "next: nullify selfhosted images mirror --release %s --to <registry> --apply\n", result.Version)
+				return err
+			})
+		},
+	}
+	importCmd.Flags().StringVar(&sumFile, "sha256", "", "sha256sum file of the bundle (default <bundle>.sha256)")
+	importCmd.Flags().StringVar(&sigFile, "signature", "", "cosign signature of the bundle (default <bundle>.sig)")
+	cmd.AddCommand(importCmd)
+	return cmd
+}
+
+// ImageRow is one OCI artifact of a release, for images list and images
+// mirror.
+type ImageRow struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Digest string `json:"digest"`
+	Tag    string `json:"tag"`
+	// Signatures counts the signatures and attestations that a mirror copied.
+	Signatures int `json:"signatures,omitempty"`
+}
+
+// ImageList is the data of images list and images mirror.
+type ImageList struct {
+	Version string     `json:"version"`
+	Target  string     `json:"target,omitempty"`
+	Applied bool       `json:"applied"`
+	Images  []ImageRow `json:"images"`
+}
+
+func imagesCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{Use: "images", Short: "List and mirror the images of a release"}
+	cmd.AddCommand(imagesListCommand(s), imagesMirrorCommand(s))
+	return cmd
+}
+
+func imagesListCommand(s *settings) *cobra.Command {
+	var version string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List every image and the chart of a cached release, with digests",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			m, _, err := s.cachedRelease(strings.TrimPrefix(version, "v"))
+			if err != nil {
+				return err
+			}
+			list := ImageList{Version: m.Version, Images: imageRows(m.ImageList())}
+			return emit(cmd, list, func(w io.Writer) error { return printImages(w, list) })
+		},
+	}
+	cmd.Flags().StringVar(&version, "release", "", "release version (default the newest cached release)")
+	return cmd
+}
+
+func imagesMirrorCommand(s *settings) *cobra.Command {
+	var version, to string
+	var apply, insecure bool
+	cmd := &cobra.Command{
+		Use:   "mirror",
+		Short: "Copy every image and the chart of a release, with signatures, to your registry",
+		Long: "mirror copies every image, image index and the chart of the release by digest, with their cosign signatures\n" +
+			"and attestations, to --to (a registry host with an optional path prefix). It reads an imported offline bundle\n" +
+			"when the cache has one, else the release registry with the licence credential. The target registry login\n" +
+			"comes from your Docker config (docker login). Without --apply it lists what it would copy.",
+		Example: "  nullify selfhosted images mirror --release 1.2.3 --to registry.example.com/nullify --apply",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if version == "" || to == "" {
+				return fmt.Errorf("%w: --release and --to are required", ErrInvalidOption)
+			}
+			m, cache, err := s.cachedRelease(strings.TrimPrefix(version, "v"))
+			if err != nil {
+				return err
+			}
+			host, prefix, _ := strings.Cut(strings.TrimSuffix(to, "/"), "/")
+			target := offline.Target{Prefix: prefix, Registry: release.Registry{Host: host, Insecure: insecure, Auth: keychainAuth(host)}}
+			list := ImageList{Version: m.Version, Target: to, Images: imageRows(m.ImageList())}
+			if !apply {
+				return emit(cmd, list, func(w io.Writer) error {
+					if err := printImages(w, list); err != nil {
+						return err
+					}
+					_, err := fmt.Fprintf(w, "Preview: add --apply to copy %d artifacts to %s.\n", len(list.Images), to)
+					return err
+				})
+			}
+
+			dir, err := cache.Dir(m.Version)
+			if err != nil {
+				return err
+			}
+			var mirrored []offline.Mirrored
+			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
+				mirrored, err = offline.MirrorBundle(cmd.Context(), dir, m, target)
+			} else {
+				ch, _, chErr := s.channel()
+				if chErr != nil {
+					return fmt.Errorf("the cache has no offline bundle images for %s and the release registry is not reachable: %w", m.Version, chErr)
+				}
+				token, tokenErr := ch.Client.RegistryToken(cmd.Context())
+				if tokenErr != nil {
+					return tokenErr
+				}
+				from := release.RegistryFromToken(token)
+				if ch.Registry != nil {
+					from = ch.Registry(token)
+				}
+				mirrored, err = offline.MirrorRelease(cmd.Context(), m, from, target)
+			}
+			list.Applied = err == nil
+			list.Images = mirroredRows(list.Images, mirrored)
+			if err != nil {
+				return err
+			}
+			return emit(cmd, list, func(w io.Writer) error { return printImages(w, list) })
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&version, "release", "", "release version to mirror (it must be in the release cache: release download or bundle import)")
+	f.StringVar(&to, "to", "", "target registry host and optional path prefix, for example registry.example.com/nullify")
+	f.BoolVar(&apply, "apply", false, "copy the artifacts (default: list them)")
+	f.BoolVar(&insecure, "insecure", false, "use plain HTTP to the target registry (only on a trusted local network)")
+	return cmd
+}
+
+// keychainAuth returns the login of the Docker config for host.
+func keychainAuth(host string) authn.Authenticator {
+	return keychainResource(host)
+}
+
+type keychainResource string
+
+func (r keychainResource) String() string      { return string(r) }
+func (r keychainResource) RegistryStr() string { return string(r) }
+
+func (r keychainResource) Authorization() (*authn.AuthConfig, error) {
+	auth, err := authn.DefaultKeychain.Resolve(r)
+	if err != nil {
+		return nil, err
+	}
+	return auth.Authorization()
+}
+
+func imageRows(refs []release.ImageRef) []ImageRow {
+	rows := make([]ImageRow, 0, len(refs))
+	for _, ref := range refs {
+		rows = append(rows, ImageRow{Kind: string(ref.Kind), Name: ref.Name, Path: ref.Path, Digest: ref.Digest, Tag: ref.Tag})
+	}
+	return rows
+}
+
+func mirroredRows(rows []ImageRow, mirrored []offline.Mirrored) []ImageRow {
+	signatures := map[string]int{}
+	for _, m := range mirrored {
+		signatures[m.Digest] = m.Signatures
+	}
+	for i := range rows {
+		rows[i].Signatures = signatures[rows[i].Digest]
+	}
+	return rows
+}
+
+func printImages(w io.Writer, list ImageList) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "KIND\tPATH\tTAG\tDIGEST")
+	for _, row := range list.Images {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", row.Kind, row.Path, row.Tag, row.Digest)
+	}
+	return tw.Flush()
+}

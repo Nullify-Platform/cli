@@ -13,6 +13,9 @@ import (
 // hooks. A check can refuse the call (stop is true), or make it ask the user by changing d.
 func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Request, d *permissions.Decision,
 	p preparedCall) (r Result, stop bool) {
+	if req.Tool == permissions.ToolSelfhosted && req.Change {
+		forceAsk(d, "")
+	}
 	if x.guards.Packages != nil {
 		if rep, ok := x.checkPackages(ctx, req, p); ok {
 			if r, blocked := x.applyPackageReport(rep, d); blocked {

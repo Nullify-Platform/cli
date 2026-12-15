@@ -1,0 +1,436 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+)
+
+// privateHostSuffixes are the name endings of hosts that resolve inside a
+// private network, whose certificates usually come from a private CA.
+var privateHostSuffixes = []string{".local", ".internal", ".lan", ".corp", ".home.arpa", ".intranet"}
+
+// lookupTimeout bounds the DNS lookup of a source control host.
+const lookupTimeout = 5 * time.Second
+
+// scmEndpoint is a source control server that the values enable.
+type scmEndpoint struct {
+	option  string
+	baseURL string
+}
+
+// scmEndpoints lists the enabled source control servers that the install
+// reaches over the network. Bitbucket Cloud is not in the list: its URL is
+// always https://bitbucket.org, a public host with a public certificate.
+func scmEndpoints(values *chartValues) []scmEndpoint {
+	var endpoints []scmEndpoint
+	for _, provider := range []struct {
+		option string
+		scm    scmProvider
+	}{
+		{"advanced.scm.gitlab", values.Advanced.SCM.GitLab},
+		{"advanced.scm.azureDevOps", values.Advanced.SCM.AzureDevOps},
+	} {
+		if provider.scm.Enabled && provider.scm.BaseURL != "" {
+			endpoints = append(endpoints, scmEndpoint{option: provider.option + ".baseURL", baseURL: provider.scm.BaseURL})
+		}
+	}
+	if values.GitHub.Enabled && values.GitHub.BaseURL != "" {
+		endpoints = append(endpoints, scmEndpoint{option: "github.baseURL", baseURL: values.GitHub.BaseURL})
+	}
+	return endpoints
+}
+
+// onPrivateNetwork reports whether the host is an address of a private range
+// or a name that only a private network resolves.
+func onPrivateNetwork(host string, addrs []netip.Addr) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast()
+	}
+	if !strings.Contains(host, ".") || slices.ContainsFunc(privateHostSuffixes, func(suffix string) bool { return strings.HasSuffix(host, suffix) }) {
+		return true
+	}
+	return slices.ContainsFunc(addrs, func(addr netip.Addr) bool { return addr.IsPrivate() })
+}
+
+// uncoveredAddresses returns the private addresses that no CIDR covers.
+func uncoveredAddresses(addrs []netip.Addr, cidrs []string) []netip.Addr {
+	var prefixes []netip.Prefix
+	for _, cidr := range cidrs {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	var uncovered []netip.Addr
+	for _, addr := range addrs {
+		if addr.IsPrivate() && !slices.ContainsFunc(prefixes, func(prefix netip.Prefix) bool { return prefix.Contains(addr) }) {
+			uncovered = append(uncovered, addr)
+		}
+	}
+	return uncovered
+}
+
+func addressList(addrs []netip.Addr) string {
+	names := make([]string, len(addrs))
+	for i, addr := range addrs {
+		names[i] = addr.String()
+	}
+	return strings.Join(names, ", ")
+}
+
+// resolveHost returns the addresses of a host: the host itself for an IP
+// literal, else the answer of this machine's resolver.
+func resolveHost(ctx context.Context, host string) ([]netip.Addr, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{addr}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	names, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var addrs []netip.Addr
+	for _, name := range names {
+		if addr, err := netip.ParseAddr(name); err == nil {
+			addrs = append(addrs, addr)
+		}
+	}
+	return addrs, nil
+}
+
+// checkSourceControl checks that the install can onboard a tenant with the
+// source control systems the values enable: one is enabled, the tenant names
+// an enabled one, the server certificate is trusted and the egress policies
+// reach a server on a private address.
+func checkSourceControl(ctx context.Context, values *chartValues, r *report) {
+	if values.Advanced.Install.TestInstall {
+		return
+	}
+	checkOnboarding(values, r)
+	for _, endpoint := range scmEndpoints(values) {
+		checkSourceEndpoint(ctx, values, endpoint, r)
+	}
+}
+
+// checkOnboarding checks that the install has a source control system and a
+// tenant of an enabled one.
+func checkOnboarding(values *chartValues, r *report) {
+	a := values.Advanced
+	dataCenter := bitbucketDataCenter(values)
+	enabled := map[string]bool{
+		"GitHub":    values.GitHub.Enabled,
+		"GitLab":    a.SCM.GitLab.Enabled,
+		"Bitbucket": a.SCM.Bitbucket.Enabled || dataCenter,
+		"Azure":     a.SCM.AzureDevOps.Enabled,
+	}
+	anyEnabled := false
+	for _, on := range enabled {
+		anyEnabled = anyEnabled || on
+	}
+	if !anyEnabled {
+		r.add(checkResult{check: "source control", status: statusFail, detail: "no source control system is enabled: nobody can onboard a tenant",
+			fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud) or a Bitbucket tenant (Bitbucket Data Center) " +
+				"(see the source control page of https://docs.nullify.ai/self-hosted)"})
+		return
+	}
+	if len(a.Tenants) > 0 {
+		checkTenants(a.Tenants, enabled, r)
+		return
+	}
+	provider := firstNonEmpty(a.Tenant.Provider, "GitHub")
+	if !enabled[provider] {
+		r.add(checkResult{check: "advanced.tenant.provider", status: statusFail, detail: provider + " is the tenant provider, but that source control system is not enabled",
+			fix: "enable it, or set advanced.tenant.provider to an enabled system"})
+		return
+	}
+	var ownerOption string
+	switch {
+	case provider == "GitLab" && a.Tenant.GitLab.GroupID == "":
+		ownerOption = "advanced.tenant.gitlab.groupId"
+	case provider == "Bitbucket" && a.Tenant.Bitbucket.WorkspaceID == "":
+		ownerOption = "advanced.tenant.bitbucket.workspaceId"
+	case provider == "Azure" && a.Tenant.AzureDevOps.OrganizationID == "":
+		ownerOption = "advanced.tenant.azureDevOps.organizationId"
+	}
+	if ownerOption != "" {
+		r.add(checkResult{check: ownerOption, status: statusFail, detail: "empty: the install has no tenant", fix: "set it to the id of your top-level group, workspace or organization"})
+		return
+	}
+	detail := "tenant " + values.tenantID()
+	if provider == "Bitbucket" && dataCenter {
+		detail += " on Bitbucket Data Center: connect the server in the web app (Settings, Connectors)"
+	}
+	r.pass("source control", detail)
+}
+
+// bitbucketDataCenter reports a Bitbucket tenant without Bitbucket Cloud: the
+// tenant is on Bitbucket Data Center, which needs no advanced.scm.bitbucket
+// values. An admin connects the server in the web app after the install.
+func bitbucketDataCenter(values *chartValues) bool {
+	a := values.Advanced
+	if a.SCM.Bitbucket.Enabled {
+		return false
+	}
+	if len(a.Tenants) > 0 {
+		return slices.ContainsFunc(a.Tenants, func(tenant tenantEntry) bool { return tenant.Provider == "Bitbucket" })
+	}
+	return a.Tenant.Provider == "Bitbucket"
+}
+
+// checkTenants checks each entry of advanced.tenants: an enabled provider, a
+// non-empty owner id and, with more than one tenant, a signIn rule.
+func checkTenants(tenants []tenantEntry, enabled map[string]bool, r *report) {
+	failed := false
+	for i, tenant := range tenants {
+		check := fmt.Sprintf("advanced.tenants[%d]", i)
+		option, id := tenant.idOption()
+		switch {
+		case option == "":
+			r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%q is not a tenant provider", tenant.Provider),
+				fix: "set provider to GitHub, GitLab, Bitbucket or Azure"})
+		case !enabled[tenant.Provider]:
+			r.add(checkResult{check: check, status: statusFail, detail: tenant.Provider + " is the provider of the tenant, but that source control system is not enabled",
+				fix: "enable it, or set provider to an enabled system"})
+		case id == "":
+			r.add(checkResult{check: check + "." + option, status: statusFail, detail: "empty: the tenant has no owner", fix: "set it to the id of your top-level group, workspace or organization"})
+		case len(tenants) > 1 && len(tenant.SignIn.Groups) == 0 && len(tenant.SignIn.EmailDomains) == 0:
+			r.add(checkResult{check: check + ".signIn", status: statusFail, detail: "missing: with more than one tenant, every tenant needs a rule for who may sign in",
+				fix: "set signIn.groups or signIn.emailDomains"})
+		default:
+			continue
+		}
+		failed = true
+	}
+	if !failed {
+		r.pass("source control", fmt.Sprintf("%d tenants", len(tenants)))
+	}
+}
+
+// checkSourceEndpoint checks one source control server: https, a trusted
+// certificate and egress to its private addresses.
+func checkSourceEndpoint(ctx context.Context, values *chartValues, endpoint scmEndpoint, r *report) {
+	parsed, err := url.Parse(endpoint.baseURL)
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		r.add(checkResult{check: endpoint.option, status: statusFail, detail: fmt.Sprintf("%q is not a URL", endpoint.baseURL), fix: "set an https URL with the host of the server"})
+		return
+	}
+	if parsed.Scheme != "https" {
+		r.add(checkResult{check: endpoint.option, status: statusFail, detail: endpoint.baseURL + " is not https: tokens and webhook secrets would cross the network in the clear",
+			fix: "serve the server over https and set its https URL"})
+		return
+	}
+	host := parsed.Hostname()
+	addrs, lookupErr := resolveHost(ctx, host)
+	private := onPrivateNetwork(host, addrs)
+	_, parseErr := netip.ParseAddr(host)
+	literal := parseErr == nil
+	if private && values.Advanced.Trust.CAConfigMap == "" {
+		r.add(checkResult{check: "advanced.trust.caConfigMap", status: statusWarn, detail: host + " is on a private network: its certificate usually comes from a private CA, which the install does not trust",
+			fix: "put the CA certificate in a ConfigMap with a ca.crt key and set advanced.trust.caConfigMap"})
+	}
+	if isClusterHost(host) {
+		r.pass(endpoint.option, host+" is a Service of the cluster")
+		return
+	}
+	if lookupErr != nil {
+		r.warn(endpoint.option, fmt.Sprintf("this machine cannot resolve %s (%v): check from the cluster that the release reaches it, and that its private address is in the egress CIDRs", host, lookupErr))
+		return
+	}
+	checkEgress(values, endpoint, host, addrs, !literal, r)
+}
+
+// isClusterHost reports whether the host is a Service of a cluster, which
+// the cluster Service peers of the egress policy admit.
+func isClusterHost(host string) bool {
+	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
+}
+
+// checkEgress checks that the egress CIDRs of the workloads and of the
+// sandbox Jobs cover the private addresses of a source control server. A
+// name that this machine resolves can differ from the answer inside the
+// cluster, so the result is a warning, and a failure for an IP literal.
+func checkEgress(values *chartValues, endpoint scmEndpoint, host string, addrs []netip.Addr, resolved bool, r *report) {
+	if !values.Advanced.NetworkPolicy.Enabled {
+		r.skip(endpoint.option+" egress", "advanced.networkPolicy.enabled is false: the release adds no egress policy, so the CIDR lists do not apply")
+		return
+	}
+	workloads := uncoveredAddresses(addrs, values.Advanced.NetworkPolicy.AllowedEgressCIDRs)
+	sandboxes := uncoveredAddresses(addrs, values.Advanced.Jobs.SandboxAllowedEgressCIDRs)
+	if len(workloads) == 0 && len(sandboxes) == 0 {
+		return
+	}
+	status := statusFail
+	if resolved {
+		status = statusWarn
+	}
+	var gaps []string
+	var fixes []string
+	if len(workloads) > 0 {
+		gaps = append(gaps, "advanced.networkPolicy.allowedEgressCIDRs lacks "+addressList(workloads))
+		fixes = append(fixes, "add "+addressList(workloads)+"/32 to advanced.networkPolicy.allowedEgressCIDRs")
+	}
+	if len(sandboxes) > 0 {
+		gaps = append(gaps, "advanced.jobs.sandboxAllowedEgressCIDRs lacks "+addressList(sandboxes))
+		fixes = append(fixes, "add it to advanced.jobs.sandboxAllowedEgressCIDRs (sandbox Jobs clone from it)")
+	}
+	r.add(checkResult{check: endpoint.option + " egress", status: status, detail: host + " is on a private address and the egress policies do not admit it: " + strings.Join(gaps, "; "),
+		fix: strings.Join(fixes, "; ")})
+}
+
+// checkLicense checks that the licence Secret holds a licence that this
+// install accepts: signed by a trusted key, naming the install id of the
+// release, and not past its grace period. The Secret itself is checked as a
+// reference.
+func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) {
+	if values.Advanced.Install.TestInstall {
+		return
+	}
+	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
+	_, data, found, err := readSecret(ctx, k, secret)
+	if err != nil {
+		r.fail("license", err.Error())
+		return
+	}
+	if !found && values.License.ExistingSecret != "" {
+		return
+	}
+	raw := data[licenseSecretKey]
+	if len(raw) == 0 {
+		detail := fmt.Sprintf("Secret %s has no %s: the install starts without a licence, but no agent run starts until you install one", secret, licenseSecretKey)
+		if !found {
+			detail = fmt.Sprintf("Secret %s does not exist: the install starts without a licence, but no agent run starts until you install one", secret)
+		}
+		r.add(checkResult{check: "license", status: statusWarn, detail: detail, fix: "nullify selfhosted license install <license.json> --apply"})
+		return
+	}
+	_, generated, _, err := readSecret(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated")))
+	installID := strings.TrimSpace(string(generated["install-id"]))
+	if err != nil || installID == "" {
+		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix})
+		return
+	}
+	signed, err := signedLicenseOf(raw)
+	if err != nil {
+		r.add(licenseResult(LicenseSummary{}, err, installID, time.Now()))
+		return
+	}
+	if k.opts.License == nil {
+		if installed, err := k.releaseInstalled(ctx); err != nil || !installed {
+			r.skip("license", "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then")
+			return
+		}
+	}
+	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: signed, Secret: secret, InstallID: installID, Deployment: deploymentOf(values)})
+	result := licenseResult(summary, err, installID, time.Now())
+	r.add(result)
+	if result.status != statusFail {
+		checkLicenseOptions(summary, values, r)
+	}
+}
+
+// deploymentOf returns the settings of the release that the licence must
+// allow.
+func deploymentOf(values *chartValues) Deployment {
+	return Deployment{
+		BillingMode: values.facts.BillingMode,
+		AIMode:      values.facts.AIMode,
+		BillingURL:  values.facts.BillingURL,
+		Products:    values.facts.Products,
+		Tenants:     len(values.Advanced.Tenants),
+	}
+}
+
+func licenseResult(lic LicenseSummary, err error, installID string, now time.Time) checkResult {
+	switch {
+	case errors.Is(err, ErrLicenseWrongInstall):
+		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("%v; the install id of this release is %s", err, installID),
+			fix: "send that install id to Nullify, then run nullify selfhosted license install <license.json> --apply with the licence you get"}
+	case errors.Is(err, ErrLicenseUntrusted):
+		return checkResult{check: "license", status: statusFail, detail: err.Error(),
+			fix: "the release does not trust the signer of the file: use a licence file that Nullify issued for install id " + installID}
+	case err != nil:
+		return checkResult{check: "license", status: statusFail, detail: err.Error(), fix: "run nullify selfhosted license install <license.json> --apply with a licence file that Nullify issued for install id " + installID}
+	case now.Before(lic.NotBefore):
+		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s starts on %s", lic.ID, lic.NotBefore.UTC().Format(time.RFC3339)), fix: "check the cluster clock and licence start date"}
+	case !now.Before(lic.GraceEndsAt):
+		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s expired on %s and its grace period ended: the install is read-only", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
+			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
+	case !now.Before(lic.ExpiresAt):
+		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expired on %s and runs in its grace period until %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly), lic.GraceEndsAt.Format(time.DateOnly)),
+			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
+	case lic.ExpiresAt.Sub(now) < certificateWarning:
+		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expires on %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
+			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
+	}
+	return checkResult{check: "license", status: statusPass, detail: fmt.Sprintf("licence %s names install %s and expires on %s", lic.ID, installID, lic.ExpiresAt.Format(time.DateOnly))}
+}
+
+// sourceSecretKey is a key that the chart reads from a Secret of a source
+// control system, by the option that names the Secret.
+type sourceSecretKey struct {
+	option string
+	secretRef
+}
+
+// sourceSecretKeys lists the keys of the source control Secrets that the
+// values name. The chart mounts each key, so a Pod does not start without it.
+func sourceSecretKeys(values *chartValues) []sourceSecretKey {
+	var keys []sourceSecretKey
+	if gitlab := values.Advanced.SCM.GitLab; gitlab.Enabled && gitlab.ExistingSecret != "" {
+		for _, key := range []string{"token", "webhook-secret"} {
+			keys = append(keys, sourceSecretKey{"advanced.scm.gitlab.existingSecret", secretRef{Name: gitlab.ExistingSecret, Key: key}})
+		}
+	}
+	if integration := values.Advanced.Integrations.GitLab; integration.ExistingSecret != "" {
+		keys = append(keys, sourceSecretKey{"advanced.integrations.gitlab.existingSecret", secretRef{Name: integration.ExistingSecret, Key: "client-secret"}})
+	}
+	return keys
+}
+
+// Billing and AI modes of the chart facts.
+const (
+	billingModeLocal   = "local"
+	billingModeRemote  = "remote"
+	billingModeOffline = "offline"
+	aiModeGateway      = "nullifyGateway"
+)
+
+func checkLicenseOptions(lic LicenseSummary, values *chartValues, r *report) {
+	facts := values.facts
+	if lic.TenantLimit > 0 && len(values.Advanced.Tenants) > lic.TenantLimit {
+		r.fail("license tenants", fmt.Sprintf("%d configured organizations exceed the licence limit of %d", len(values.Advanced.Tenants), lic.TenantLimit))
+	}
+	if facts.BillingMode == "" {
+		r.warn("license options", "this chart does not report its effective billing and product settings")
+		return
+	}
+
+	for _, problem := range lic.Problems {
+		r.fail(problem.Check, problem.Detail)
+	}
+	if facts.AIMode != aiModeGateway && lic.InstallPublicKey == "" {
+		switch facts.BillingMode {
+		case billingModeRemote:
+			r.fail("license signing", "remote billing requires the installation public key")
+		case billingModeLocal:
+			r.warn("license signing", "usage reporting requires the installation public key")
+		}
+	}
+
+	var excluded []string
+	for _, name := range facts.Products {
+		if !slices.Contains(lic.Products, name) {
+			excluded = append(excluded, name)
+		}
+	}
+	if len(excluded) > 0 {
+		r.warn("license products", "the licence excludes these enabled products: "+strings.Join(excluded, ", "))
+	}
+}
