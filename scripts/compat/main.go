@@ -15,6 +15,15 @@
 //	NULLIFY_HOST=<instance>.nullify.ai NULLIFY_TOKEN=<token> \
 //	  go run ./scripts/compat [--bin bin/cli] [--spec bundle.yaml] [--out report.json]
 //
+// With --fixtures and --spec, a JSON file supplies read-command arguments:
+//
+//	{"nullify api context get-project":{"args":["repo-id","project-id"],"flags":{"page-size":"1","prefer-url":"true"}}}
+//
+// Each key must name a read-only API command. Flags must be query parameters
+// in the bundle and local flags in the command snapshot. Global overrides
+// are refused. Missing fixtures retain the normal skip behavior. Fixture
+// values are not included in reports. MCP read arguments are not supported.
+//
 // The binary reads the host and token from the environment. The token is
 // never passed as an argument and never written to the report.
 package main
@@ -46,6 +55,7 @@ type config struct {
 	bin      string
 	surface  string
 	tools    string
+	fixtures string
 	spec     string
 	out      string
 	timeout  time.Duration
@@ -60,6 +70,7 @@ func main() {
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
 	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check all API command routes and write request shapes against; without it, writes are skipped")
+	flag.StringVar(&cfg.fixtures, "fixtures", "", "JSON file of read-command args and query flags; requires --spec")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -119,13 +130,21 @@ func run(ctx context.Context, cfg config) (Report, error) {
 		return Report{}, err
 	}
 
-	var shape *shapeChecker
-	var shapeHome string
+	var spec *apiSpec
 	if cfg.spec != "" {
-		spec, err := loadSpec(cfg.spec)
+		spec, err = loadSpec(cfg.spec)
 		if err != nil {
 			return Report{}, err
 		}
+	}
+	fixtures, err := loadReadFixtures(cfg.fixtures, surface, spec)
+	if err != nil {
+		return Report{}, err
+	}
+
+	var shape *shapeChecker
+	var shapeHome string
+	if cfg.spec != "" {
 		dir, err := os.MkdirTemp("", "nullify-compat-")
 		if err != nil {
 			return Report{}, err
@@ -144,7 +163,7 @@ func run(ctx context.Context, cfg config) (Report, error) {
 		shape = &shapeChecker{spec: spec, capture: capture, run: shapeRunner(cfg.bin, dir, capture.caFile)}
 	}
 
-	results := checkCommands(ctx, surface, execRunner(cfg.bin), shape, cfg.token, cfg.timeout, cfg.parallel)
+	results := checkCommands(ctx, surface, execRunner(cfg.bin), shape, cfg.token, cfg.timeout, cfg.parallel, fixtures)
 
 	toolResults, err := checkMCPBinary(ctx, cfg.bin, tools, cfg.token, cfg.timeout)
 	if err != nil {
