@@ -295,11 +295,12 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			})
 			now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 			var sent []byte
+			var authorization string
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != registrycred.TokenPath {
 					t.Error("unexpected registry credential request")
 				}
-				sent, _ = io.ReadAll(r.Body)
+				sent, authorization = readAll(r.Body), r.Header.Get("Authorization")
 				w.WriteHeader(tt.status)
 				auth := firstNonEmpty(tt.dockerAuth, `{"auth":"QVdTOnRva2Vu"}`)
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -318,9 +319,16 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			require.JSONEq(t, `{"license":`+string(bundle.License)+`}`, string(sent), "only the signed licence goes to the token service")
 			require.NotContains(t, string(sent), "credential-canary")
+			require.Equal(t, "Bearer credential-canary", authorization, "the credential goes only in the bearer header")
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
 			require.Contains(t, stdout.String(), tt.wantWritten)
 			require.NotContains(t, stdout.String()+stderr.String(), "docker_config_json")
 		})
 	}
+}
+
+// readAll returns the bytes of r, or nil when r fails.
+func readAll(r io.Reader) []byte {
+	b, _ := io.ReadAll(r)
+	return b
 }

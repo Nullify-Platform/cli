@@ -14,10 +14,10 @@ var (
 	// ErrUnknownPlan is returned for a plan id that this process did not make,
 	// that was applied already or that expired.
 	ErrUnknownPlan = errors.New("unknown or expired plan; make a new plan")
-	// ErrStalePlan is returned when the installation changed after the plan.
 	// ErrNoKubeContext is returned for a change with no explicit kube
 	// context.
 	ErrNoKubeContext = errors.New("a change needs an explicit kube context: pass kube_context, set K8S_CONTEXT, or select an install profile with a kube context (nullify selfhosted install add)")
+	// ErrStalePlan is returned when the installation changed after the plan.
 	ErrStalePlan = errors.New("the installation changed after the plan; make a new plan")
 	// ErrNotConfirmed is returned when an apply has no confirmation.
 	ErrNotConfirmed = errors.New("apply needs confirm set to true")
