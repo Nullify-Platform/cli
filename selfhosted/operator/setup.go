@@ -357,6 +357,9 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	r.options = options
 
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+		if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
+			return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. Wait until it ends (nullify selfhosted status shows the release), then run setup again; nothing changed", ErrHelmPending, r.k.release)
+		}
 		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup) and run setup again; nothing changed", err)
 	}
 	r.result.ChartVersion = r.values.chartVersion
