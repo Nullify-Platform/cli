@@ -86,6 +86,7 @@ type configChangeOptions struct {
 	apply       bool
 	show        bool
 	testTimeout string
+	ai          aiChange
 }
 
 func configSetCommand(s *settings) *cobra.Command {
@@ -101,9 +102,17 @@ func configSetCommand(s *settings) *cobra.Command {
 			"the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change: the\n" +
 			"chart version stays the same, so no migration runs and the rollback is safe.",
 		Example: "  nullify selfhosted config set observability.mode=otlp observability.otlp.endpoint=https://otlp.example.com\n" +
-			"  nullify selfhosted config set features.dast=true --apply",
-		Args: cobra.MinimumNArgs(1),
+			"  nullify selfhosted config set features.dast=true --apply\n" +
+			"  nullify selfhosted config set --ai-providers fireworks --fireworks-api-key env:FIREWORKS_API_KEY --apply\n" +
+			"  nullify selfhosted config set --fireworks-api-key file:new-key.txt --apply",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 && !o.ai.given() {
+				return fmt.Errorf("%w: give a <key>=<value>, --ai-providers or a provider key flag", ErrInvalidOption)
+			}
+			aiKeys, err := o.ai.resolve()
+			if err != nil {
+				return err
+			}
 			changes := map[string]any{}
 			var order []string
 			for _, arg := range args {
@@ -121,14 +130,16 @@ func configSetCommand(s *settings) *cobra.Command {
 				changes[key] = normalizeYAML(value)
 				order = append(order, key)
 			}
-			return s.changeConfig(cmd, o, order, func(values map[string]any) {
+			return s.changeConfig(cmd, o, append(order, aiKeys...), func(values map[string]any) {
 				for _, key := range order {
 					setPath(values, key, changes[key])
 				}
+				o.ai.change(values)
 			}, false)
 		},
 	}
 	o.flags(cmd)
+	o.ai.flags(cmd)
 	return cmd
 }
 
@@ -296,6 +307,14 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		if err := refuseChartRules(computed); err != nil {
 			return fmt.Errorf("%w. Nothing changed", err)
 		}
+		if missing := o.ai.missingAIKeys(ctx, k, computed); len(missing) > 0 {
+			var flags []string
+			for _, key := range missing {
+				flags = append(flags, keyFlag(key))
+			}
+			return fmt.Errorf("%w: the AI providers read %s from the Secret %s, which does not have them. Give %s. Nothing changed",
+				ErrInvalidOption, strings.Join(missing, ", "), aiSecret, strings.Join(flags, " and "))
+		}
 	}
 
 	dir, err := os.MkdirTemp("", "nullify-config-")
@@ -347,7 +366,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	if len(result.Diff.Values) == 0 && len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) == 0 {
+	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
+	if len(o.ai.keys) > 0 && !jsonMode(cmd) {
+		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
+	}
+	if !valuesChange && len(o.ai.keys) == 0 {
 		setData(out, result)
 		_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
 		return nil
@@ -355,6 +378,20 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if !o.apply {
 		setData(out, result)
 		_, _ = fmt.Fprintln(out, "Preview only: nothing changed. Run the same command with --apply to upgrade the release with the new values.")
+		return nil
+	}
+
+	if len(o.ai.keys) > 0 {
+		if err := o.ai.writeKeys(ctx, k); err != nil {
+			return err
+		}
+	}
+	if !valuesChange {
+		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
+			return err
+		}
+		setData(out, result)
+		_, _ = fmt.Fprintf(out, "Release %s reads the new keys.\n", k.release)
 		return nil
 	}
 
@@ -402,6 +439,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
 	}
 	result.Revision, _ = currentRevision(ctx, k)
+	if len(o.ai.keys) > 0 {
+		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
+			return err
+		}
+	}
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
 	return nil

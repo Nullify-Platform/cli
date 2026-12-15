@@ -358,7 +358,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
 		if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
-			return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. Wait until it ends (nullify selfhosted status shows the release), then run setup again; nothing changed", ErrHelmPending, r.k.release)
+			return busyReleaseError(ctx, r.k, options.timeout, r.s.now())
 		}
 		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup) and run setup again; nothing changed", err)
 	}
@@ -655,6 +655,31 @@ func (r *setupRun) install(ctx context.Context) error {
 	return nil
 }
 
+// busyReleaseError explains a release that helm reports as pending. A
+// pending revision older than the helm wait has no helm command that can
+// still end it: that command stopped (a lost connection to the cluster, a
+// killed process), and only a rollback frees the release.
+func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Time) error {
+	var state struct {
+		Version int `json:"version"`
+		Info    struct {
+			Status       string    `json:"status"`
+			LastDeployed time.Time `json:"last_deployed"`
+		} `json:"info"`
+	}
+	wait, err := time.ParseDuration(timeout)
+	if err != nil {
+		wait = 45 * time.Minute
+	}
+	out, err := k.helm(ctx, "status", k.release, "--output", "json")
+	if err == nil && json.Unmarshal(out, &state) == nil && !state.Info.LastDeployed.IsZero() && now.Sub(state.Info.LastDeployed) > wait+5*time.Minute {
+		return fmt.Errorf("%w: revision %d of release %s is %s since %s, longer than the helm wait (%s), so no helm command can still end it: the command that started it stopped "+
+			"(a lost connection to the cluster or a killed process). Find the last revision before %d with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run setup again",
+			ErrHelmPending, state.Version, k.release, state.Info.Status, state.Info.LastDeployed.UTC().Format(time.RFC3339), wait, state.Version, k.release, k.namespace, k.release, k.namespace)
+	}
+	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, wait)
+}
+
 // rolloutInterval is how often setup shows the rollout during the install.
 var rolloutInterval = 15 * time.Second
 
@@ -664,6 +689,7 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	last := ""
+	shown := map[string]bool{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -678,6 +704,12 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 		line := fmt.Sprintf("  %d of %d workloads ready", len(list.Items)-len(waiting), len(list.Items))
 		if len(waiting) > 0 && len(waiting) <= 3 {
 			line += ": waiting for " + strings.Join(waiting, "; ")
+		}
+		if len(waiting) > 0 {
+			note := rolloutNotes(ctx, k, out, shown, time.Now())
+			if strings.Contains(strings.Join(waiting, " "), "vuln-database") {
+				line += note
+			}
 		}
 		if line != last {
 			_, _ = fmt.Fprintln(out, line)

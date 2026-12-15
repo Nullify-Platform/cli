@@ -381,14 +381,18 @@ type podCondition struct {
 }
 
 type containerStatus struct {
-	Name  string `json:"name"`
-	Image string `json:"image"`
-	Ready bool   `json:"ready"`
-	State struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	Ready        bool   `json:"ready"`
+	RestartCount int    `json:"restartCount"`
+	State        struct {
 		Waiting *struct {
 			Reason  string `json:"reason"`
 			Message string `json:"message"`
 		} `json:"waiting"`
+		Running *struct {
+			StartedAt time.Time `json:"startedAt"`
+		} `json:"running"`
 	} `json:"state"`
 	LastState struct {
 		Terminated *struct {
