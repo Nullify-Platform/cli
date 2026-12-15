@@ -1,0 +1,181 @@
+package operator
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// licenseSecretJSON is a licence Secret with a bundle of the claims.
+func licenseSecretJSON(t *testing.T, claims LicenseClaims) string {
+	t.Helper()
+	raw, err := LicenseBundle{License: licenseDocument(t, claims), Credential: "token"}.encode()
+	require.NoError(t, err)
+	return secretJSON(t, map[string]string{licenseSecretKey: string(raw)})
+}
+
+// setupSecretJSON is a setup Secret with the stored values.
+func setupSecretJSON(t *testing.T, values string) string {
+	t.Helper()
+	return secretJSON(t, map[string]string{setupStateKey: `{"schema":1,"clusterId":"c-1","complete":true}`, setupValuesKey: values})
+}
+
+func secretJSON(t *testing.T, data map[string]string) string {
+	t.Helper()
+	encoded := map[string]string{}
+	for key, value := range data {
+		encoded[key] = base64.StdEncoding.EncodeToString([]byte(value))
+	}
+	raw, err := json.Marshal(map[string]any{"data": encoded})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// euGatewayLicense decides the billing mode, the EU region and the AI mode.
+var euGatewayLicense = LicenseClaims{ID: "lic-1", Customer: "acme", Region: "eu", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
+
+// valuesSeenHelm installs a helm that records the content of each values
+// file of a helm upgrade --wait in values.seen, before the CLI removes it.
+func valuesSeenHelm(t *testing.T, calls string) string {
+	t.Helper()
+	dir := filepath.Dir(calls)
+	script := "#!/usr/bin/env bash\n" +
+		"if [[ \"$*\" == *--wait* ]]; then prev=; for a in \"$@\"; do if [[ $prev == --values ]]; then cat \"$a\" >>\"$FAKE_DIR/values.seen\"; printf '\\n---\\n' >>\"$FAKE_DIR/values.seen\"; fi; prev=$a; done; fi\n" +
+		strings.TrimPrefix(fakeToolWithInput, "#!/usr/bin/env bash\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "helm"), []byte(script), 0o700))
+	return filepath.Join(dir, "values.seen")
+}
+
+func TestUpgradeWithValuesFilesKeepsTheLicenceSettings(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     string
+		secret    string
+		wantValue map[string]any
+	}{
+		{name: "the licence of the release Secret", secret: "nullify-license",
+			wantValue: map[string]any{"billing": map[string]any{"mode": "remote", "cloud": map[string]any{"region": "eu", "url": ""}},
+				"ai": map[string]any{"mode": "nullifyGateway"}, "license": map[string]any{"existingSecret": "nullify-license"}}},
+		{name: "the licence Secret that the setup Secret names", setup: "license:\n  existingSecret: acme-license\n", secret: "acme-license",
+			wantValue: map[string]any{"billing": map[string]any{"mode": "remote", "cloud": map[string]any{"region": "eu", "url": ""}},
+				"ai": map[string]any{"mode": "nullifyGateway"}, "license": map[string]any{"existingSecret": "acme-license"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(values, []byte("domain: a.example\n"), 0o600))
+			responses := []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}, {match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedExternal},
+				{match: "kubectl*get secret " + tt.secret + " *", out: licenseSecretJSON(t, euGatewayLicense)},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}}
+			if tt.setup != "" {
+				responses = append(responses, response{match: "kubectl*get secret nullify-setup*", out: setupSecretJSON(t, tt.setup)})
+			}
+			calls := fakeToolsWithInput(t, responses)
+			seen := valuesSeenHelm(t, calls)
+			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+			root.AddCommand(New(Options{}))
+			root.SetOut(new(bytes.Buffer))
+			root.SetErr(new(bytes.Buffer))
+			root.SetArgs([]string{"selfhosted", "upgrade", "--apply", "--yes", "--no-backup", "--no-maintenance", "--skip-verify", "--skip-preflight",
+				"--kube-context", "prod", "--chart", "/chart", "-f", values})
+
+			require.NoError(t, root.Execute())
+
+			var upgrade string
+			for _, call := range loggedCalls(t, calls) {
+				if strings.Contains(call, " upgrade ") && strings.Contains(call, "--wait") {
+					upgrade = call
+				}
+			}
+			require.Regexp(t, `upgrade nullify /chart --values `+values+` --values \S+/license-values\.yaml --wait`, upgrade)
+			raw, err := os.ReadFile(seen)
+			require.NoError(t, err)
+			documents := strings.Split(strings.TrimSpace(string(raw)), "\n---")
+			require.Len(t, documents, 3)
+			var got map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(documents[1]), &got))
+			require.Equal(t, tt.wantValue, got)
+		})
+	}
+}
+
+func TestAddLicenseValues(t *testing.T) {
+	tests := []struct {
+		name      string
+		values    string
+		set       []string
+		responses []response
+		wantFile  bool
+		wantErr   error
+	}{
+		{name: "a release without a licence Secret gets no licence values",
+			responses: []response{{match: "helm*get values*", out: "{}"}}},
+		{name: "a release with a licence Secret gets the licence values", values: "domain: a.example\n", wantFile: true,
+			responses: []response{{match: "helm*get values*", out: "{}"}, {match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}}},
+		{name: "a values file that sets another region is refused", values: "billing:\n  cloud:\n    region: us\n", wantErr: ErrLicenseConflict,
+			responses: []response{{match: "helm*get values*", out: "{}"}, {match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}}},
+		{name: "a --set of another AI mode is refused", set: []string{"ai.mode=byo"}, wantErr: ErrLicenseConflict,
+			responses: []response{{match: "helm*get values*", out: "{}"}, {match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, tt.responses)
+			o := releaseOptions{set: tt.set}
+			if tt.values != "" {
+				file := filepath.Join(t.TempDir(), "values.yaml")
+				require.NoError(t, os.WriteFile(file, []byte(tt.values), 0o600))
+				o.values = []string{file}
+			}
+
+			remove, err := addLicenseValues(t.Context(), testKube(), "", &o, o.values)
+			defer remove()
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantFile, o.licenseValues != "")
+		})
+	}
+}
+
+func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
+	tests := []struct {
+		name         string
+		computed     string
+		wantUpgrades int
+	}{
+		{name: "a revision without the licence settings is upgraded with them",
+			computed: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`, wantUpgrades: 1},
+		{name: "a revision with the licence settings is kept",
+			computed: `{"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"},"license":{"existingSecret":"nullify-license"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}})
+			s := &settings{chart: "/chart", timeout: "45m"}
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+
+			require.NoError(t, s.reapplyLicenseValues(cmd, testKube()))
+
+			var upgrades []string
+			for _, call := range loggedCalls(t, calls) {
+				if strings.Contains(call, " upgrade ") {
+					upgrades = append(upgrades, call)
+				}
+			}
+			require.Len(t, upgrades, tt.wantUpgrades)
+			for _, upgrade := range upgrades {
+				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --wait --wait-for-jobs --timeout 45m$`, upgrade)
+			}
+		})
+	}
+}

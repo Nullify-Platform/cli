@@ -54,6 +54,9 @@ type upgradeOptions struct {
 	confirmRelease string
 	testTimeout    string
 	cliVersion     string
+	// license is the --license file. Without it, the licence comes from the
+	// licence Secret of the release.
+	license string
 }
 
 // releaseSource gives releases whose signatures and digests are checked.
@@ -370,6 +373,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if o.release.chart, err = resolveInstalledChart(ctx, k, o.release.chart.ref, o.release.chart.version); err != nil {
 		return err
 	}
+	removeLicenseValues, err := addLicenseValues(ctx, k, o.license, &o.release, o.release.values)
+	if err != nil {
+		return err
+	}
+	defer removeLicenseValues()
 	if j == nil {
 		j = &journal{Chart: o.release.chart.ref}
 	}

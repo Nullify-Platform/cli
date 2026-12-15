@@ -191,6 +191,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			o.backup.timeout = o.release.timeout
 			o.cliVersion = cmd.Root().Version
 			o.yes = s.g.yes
+			o.license = s.g.license
 			return withResult(cmd, k, func() (any, error) {
 				ctx := cmd.Context()
 				var src releaseSource
@@ -219,6 +220,12 @@ func upgradeCommand(s *settings) *cobra.Command {
 					}
 				}
 				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
+				switch {
+				case errors.Is(err, ErrRolledBack):
+					err = errors.Join(err, s.reapplyLicenseValues(cmd, k))
+				case err == nil && o.apply && (o.resume || len(s.values) > 0 || len(o.release.set) > 0):
+					err = recordReleaseValues(ctx, k)
+				}
 				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
 			})
 		},
@@ -380,10 +387,27 @@ func migrateCommand(s *settings) *cobra.Command {
 }
 
 // migrateTarget returns the cluster and the chart and values of a migrate
+// command (migrateChart), with the settings that the licence of the release
+// decides. The returned function removes the private copy of a verified
+// chart and the licence values file.
+func migrateTarget(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, func(), error) {
+	k, o, removeChart, err := migrateChart(cmd, s, to, source, resume)
+	if err != nil {
+		return k, o, removeChart, err
+	}
+	removeLicenseValues, err := addLicenseValues(cmd.Context(), k, s.g.license, &o, o.values)
+	if err != nil {
+		removeChart()
+		return nil, o, func() {}, err
+	}
+	return k, o, func() { removeLicenseValues(); removeChart() }, nil
+}
+
+// migrateChart returns the cluster and the chart and values of a migrate
 // command: the journal of the unfinished upgrade with resume, release to with
 // --to, --chart with -f, else the installed chart with the release values.
 // The returned function removes the private copy of a verified chart.
-func migrateTarget(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, func(), error) {
+func migrateChart(cmd *cobra.Command, s *settings, to string, source *sourceFlags, resume bool) (*kube, releaseOptions, func(), error) {
 	ctx := cmd.Context()
 	none := func() {}
 	k, err := s.kube(cmd)
@@ -529,6 +553,9 @@ func rollbackCommand(s *settings) *cobra.Command {
 			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
+				if err == nil && o.apply {
+					err = s.reapplyLicenseValues(cmd, k)
+				}
 				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}), err
 			})
 		},

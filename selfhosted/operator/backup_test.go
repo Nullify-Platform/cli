@@ -191,7 +191,7 @@ func TestUpgradeRejectsTokenDatabaseBackupBeforePlanning(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "--backup-skip-databases")
-	require.Len(t, loggedCalls(t, calls), 3)
+	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "--dry-run")
 }
 
 func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {

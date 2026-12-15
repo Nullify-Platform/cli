@@ -148,6 +148,11 @@ func configDiffCommand(s *settings) *cobra.Command {
 				return err
 			}
 			o := releaseOptions{chart: chart, values: s.values, set: set}
+			removeLicenseValues, err := addLicenseValues(cmd.Context(), k, s.g.license, &o, o.values)
+			if err != nil {
+				return err
+			}
+			defer removeLicenseValues()
 			plan, err := dryRun(cmd.Context(), k, o.upgradeArgs(k.release)...)
 			if err != nil {
 				return err

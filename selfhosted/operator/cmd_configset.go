@@ -318,6 +318,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	defer cleanup()
 	options := releaseOptions{chart: chart, values: []string{file}, timeout: s.timeoutValue()}
+	removeLicenseValues, err := addLicenseValues(ctx, k, s.g.license, &options, nil)
+	if err != nil {
+		return err
+	}
+	defer removeLicenseValues()
 	plan, err := dryRun(ctx, k, options.upgradeArgs(k.release)...)
 	if err != nil {
 		return fmt.Errorf("the chart refuses the new values: %w. Nothing changed", err)
@@ -357,10 +362,14 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return err
 	}
-	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion}
+	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
+		var reapplyErr error
+		if result.RolledBack && err == nil {
+			reapplyErr = s.reapplyLicenseValues(cmd, k)
+		}
 		setData(out, result)
 		if errors.Is(runErr, ErrNotConfirmed) {
 			return runErr
@@ -369,8 +378,8 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run helm rollback %s %d --namespace %s, then nullify selfhosted health", before0, err, k.release, before0, k.namespace))
 		}
 		if result.RolledBack {
-			return fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change. Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, before0)
+			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change. Fix the cause and run the same command again",
+				ErrRolledBack, runErr, k.release, before0), reapplyErr)
 		}
 		return runErr
 	}

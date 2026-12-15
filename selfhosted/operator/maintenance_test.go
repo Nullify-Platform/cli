@@ -562,6 +562,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 		{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)},
 		{match: "kubectl*get job nullify-migrate -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
 		{match: "kubectl*get jobs*", out: `{"items":[]}`},
+		{match: "helm*get values*", out: "{}"},
 	}
 	calls = fakeToolsWithInput(t, migrateResponses)
 	var out bytes.Buffer

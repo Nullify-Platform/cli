@@ -30,12 +30,20 @@ type releaseOptions struct {
 	dryRun         bool
 
 	license *installLicenseFile
+	// licenseValues is the values file with the settings that the licence of
+	// the installed release decides (addLicenseValues). helm reads it after
+	// values, and an upgrade without values files still reuses the values of
+	// the release.
+	licenseValues string
 }
 
 func (o releaseOptions) helmValues() []string {
 	var args []string
 	for _, file := range o.values {
 		args = append(args, "--values", file)
+	}
+	if o.licenseValues != "" {
+		args = append(args, "--values", o.licenseValues)
 	}
 	for _, value := range o.set {
 		args = append(args, "--set", value)

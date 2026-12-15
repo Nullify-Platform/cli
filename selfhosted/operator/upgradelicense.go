@@ -1,0 +1,191 @@
+package operator
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+)
+
+var licenseSecretPath = []string{"license", "existingSecret"}
+
+// releaseLicenseSettings returns the chart values that the licence of the
+// installed release decides, and license.existingSecret. The licence comes
+// from path, else from the licence Secret of the release. The name of that
+// Secret comes from the values files, else from the stored values of the
+// setup Secret, else from the installed values, else it is
+// <release>-license. A release without a licence Secret has no such
+// settings: it returns nil.
+func releaseLicenseSettings(ctx context.Context, k *kube, path string, files []string) ([]licenseSetting, error) {
+	secret, err := licenseSecretName(ctx, k, files)
+	if err != nil {
+		return nil, err
+	}
+	var raw []byte
+	if path != "" {
+		if raw, err = os.ReadFile(path); err != nil {
+			return nil, fmt.Errorf("read the licence file: %w", err)
+		}
+	} else {
+		_, data, found, err := readSecret(ctx, k, secret)
+		if err != nil {
+			return nil, err
+		}
+		if !found || len(data[licenseSecretKey]) == 0 {
+			return nil, nil
+		}
+		raw = data[licenseSecretKey]
+	}
+
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return nil, err
+	}
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return nil, err
+	}
+	return append(settings, licenseSetting{path: licenseSecretPath, value: secret}), nil
+}
+
+// licenseSecretName returns the name of the licence Secret of the release.
+func licenseSecretName(ctx context.Context, k *kube, files []string) (string, error) {
+	if secret, ok := valuesSetting(files, licenseSecretPath); ok && secret != "" {
+		return secret, nil
+	}
+	state, err := readSetupState(ctx, k)
+	if err != nil {
+		return "", err
+	}
+	if state != nil && len(state.values) > 0 {
+		var stored map[string]any
+		if err := yaml.Unmarshal(state.values, &stored); err != nil {
+			return "", fmt.Errorf("decode %s of Secret %s: %w", setupValuesKey, setupSecretName(k.release), err)
+		}
+		if secret, ok := lookupValue(stored, licenseSecretPath); ok && secret != "" {
+			return secret, nil
+		}
+	}
+	installed, _, err := installedValues(ctx, k)
+	if err != nil {
+		return "", err
+	}
+	return firstNonEmpty(installed.License.ExistingSecret, name(k.release, "license")), nil
+}
+
+// addLicenseValues gives o the values file with the settings that the
+// licence of the release decides. helm reads it after the values files of
+// o, so every helm upgrade applies these settings again, whatever values
+// files it has. It refuses o.set and the files in checked when they set
+// one of these settings to another value. It returns the function that
+// removes the file.
+func addLicenseValues(ctx context.Context, k *kube, path string, o *releaseOptions, checked []string) (func(), error) {
+	none := func() {}
+	if o.licenseValues != "" {
+		return none, nil
+	}
+	settings, err := releaseLicenseSettings(ctx, k, path, o.values)
+	if err != nil || settings == nil {
+		return none, err
+	}
+	if err := checkLicenseSettings(settings, checked, o.set); err != nil {
+		return none, err
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-license-values-")
+	if err != nil {
+		return none, fmt.Errorf("create the licence values file: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	raw, err := yaml.Marshal(licenseValues(settings))
+	if err != nil {
+		cleanup()
+		return none, fmt.Errorf("encode the licence values: %w", err)
+	}
+	file := filepath.Join(dir, "license-values.yaml")
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		cleanup()
+		return none, fmt.Errorf("write the licence values file: %w", err)
+	}
+	o.licenseValues = file
+	return cleanup, nil
+}
+
+// licenseDrift returns the settings whose value in the computed values of
+// the release is not the value that the licence decides.
+func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
+	var drift []string
+	for _, setting := range settings {
+		value, _ := lookupValue(computed, setting.path)
+		if value != setting.value && (setting.same == nil || !setting.same(value)) {
+			drift = append(drift, setting.option())
+		}
+	}
+	return drift
+}
+
+// reapplyLicenseValues runs after helm rolled the release back to an earlier
+// revision. helm rollback restores the values of that revision as they were.
+// When they do not have the settings that the licence decides, it upgrades
+// the release on its installed chart with its values and these settings.
+func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
+	ctx := cmd.Context()
+	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
+	if err != nil || settings == nil {
+		return err
+	}
+	_, computed, err := installedValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	drift := licenseDrift(settings, computed)
+	if len(drift) == 0 {
+		return nil
+	}
+
+	fix := fmt.Sprintf("release %s runs a revision without the licence settings %s", k.release, strings.Join(drift, ", "))
+	chart, removeChart, err := s.installedChart(cmd, k)
+	if err != nil {
+		return fmt.Errorf("%s, and the chart of that revision is not available: %w. Run nullify selfhosted config set with any change, or nullify selfhosted upgrade --apply, to apply them", fix, err)
+	}
+	defer removeChart()
+	o := releaseOptions{chart: chart, timeout: s.timeoutValue()}
+	removeValues, err := addLicenseValues(ctx, k, s.g.license, &o, nil)
+	if err != nil {
+		return err
+	}
+	defer removeValues()
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s; upgrading it on the same chart to apply them\n", fix)
+	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(chart)...)
+	if err := k.helmStream(ctx, append(args, "--wait", "--wait-for-jobs", "--timeout", o.timeout)...); err != nil {
+		return fmt.Errorf("%s: apply them: %w", fix, err)
+	}
+	return nil
+}
+
+// recordReleaseValues stores the values of the release in the setup Secret
+// after an upgrade with values files or --set, so config set starts from
+// them. A release without a setup Secret keeps its values in helm only.
+func recordReleaseValues(ctx context.Context, k *kube) error {
+	state, err := readSetupState(ctx, k)
+	if err != nil || state == nil {
+		return err
+	}
+	raw, err := userValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	state.previous, state.values = state.values, raw
+	if err := state.save(ctx, k); err != nil {
+		return fmt.Errorf("release %s has the new values, but %w. nullify selfhosted config show reads the values of the setup Secret until a config set records them", k.release, err)
+	}
+	return nil
+}
