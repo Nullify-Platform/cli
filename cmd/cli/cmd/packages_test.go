@@ -190,14 +190,9 @@ func TestPackagesHook(t *testing.T) {
 		{name: "claude code: an edit whose text is not in the manifest cannot be checked", kind: hookClaudeCode,
 			input:   editManifest(`"a": "0.9.0"`, `"a": "github:evil/a"`),
 			wantOut: "could not check, the text that the edit replaces is not in the manifest as Nullify reads it", wantExit: ExitSuccess},
-		{name: "claude code: unreadable managed settings ask before an install", kind: hookClaudeCode, loadErr: unreadable,
-			input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"ask","permissionDecisionReason":"Nullify could not read your organisation's managed settings`,
-			wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
-		{name: "codex: unreadable managed settings refuse an install", kind: hookCodex, loadErr: unreadable,
-			input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"deny","permissionDecisionReason":"Nullify could not read your organisation's managed settings, and Codex cannot ask you`,
-			wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
-		{name: "cursor: unreadable managed settings ask before an install", kind: hookCursor, loadErr: unreadable,
-			input: cursor("npm install left-pad@1.3.0"), wantOut: `"permission":"ask"`, wantErr: "Packages cannot be checked against your policy", wantExit: ExitSuccess},
+		{name: "claude code: unreadable settings refuse installs", kind: hookClaudeCode, loadErr: unreadable, input: bash("npm install left-pad@1.3.0"), wantErr: "This install was refused", wantExit: hookBlockExit},
+		{name: "codex: unreadable settings refuse installs", kind: hookCodex, loadErr: unreadable, input: bash("npm install left-pad@1.3.0"), wantOut: `"permissionDecision":"deny"`, wantExit: ExitSuccess},
+		{name: "cursor: unreadable settings refuse installs", kind: hookCursor, loadErr: unreadable, input: cursor("npm install left-pad@1.3.0"), wantOut: `"permission":"deny"`, wantExit: ExitSuccess},
 		{name: "claude code: unreadable managed settings let a command that installs nothing run", kind: hookClaudeCode, loadErr: unreadable,
 			input: bash("go test ./..."), wantExit: ExitSuccess},
 		{name: "claude code: a CLI below the minimum version says so in the answer", kind: hookClaudeCode, notices: []string{tooOld},
@@ -239,6 +234,7 @@ func TestPackagesHookRefusesUnreadableCallsUnderManagedDeny(t *testing.T) {
 		input  io.Reader
 		reason string
 	}{
+		{name: "empty command", input: strings.NewReader(`{}`), reason: "missing tool or shell command"},
 		{name: "read fails", input: iotest.ErrReader(errors.New("read failed")), reason: "the hook call could not be read"},
 		{name: "oversize call with a valid JSON prefix", input: io.MultiReader(strings.NewReader("{}"), strings.NewReader(strings.Repeat(" ", maxHookInputBytes-2)), strings.NewReader("x")),
 			reason: "the hook call is over 8388608 bytes"},

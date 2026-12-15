@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.19.19
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.102.2
 	github.com/google/go-github/v85 v85.0.0
+	github.com/google/jsonschema-go v0.4.2
 	github.com/mark3labs/mcp-go v0.54.1
 	github.com/nullify-platform/cli/selfhosted v0.0.0
 	github.com/pelletier/go-toml/v2 v2.3.1
@@ -74,7 +75,6 @@ require (
 	github.com/google/certificate-transparency-go v1.3.3 // indirect
 	github.com/google/go-containerregistry v0.21.7 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
-	github.com/google/jsonschema-go v0.4.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect

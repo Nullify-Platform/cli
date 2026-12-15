@@ -120,11 +120,11 @@ func (r Report) HookGate(unavailable Unavailable) Gate {
 		switch {
 		case v.Ruling() == RulingDeny:
 			raise(GateDeny)
-		case v.Ruling() == RulingUnknown && unavailable == UnavailableDeny:
+		case v.Ruling() != RulingAllow && unavailable == UnavailableDeny:
 			raise(GateDeny)
-		case v.Ruling() == RulingUnknown && (v.Status == StatusUnverified || unavailable == UnavailableAsk):
+		case v.Ruling() != RulingAllow && (v.Status == StatusUnverified || unavailable == UnavailableAsk):
 			raise(GateAsk)
-		case v.Ruling() == RulingUnknown, v.Status == StatusNoPolicy:
+		case v.Ruling() != RulingAllow, v.Reason != "":
 			raise(GateWarn)
 		}
 	}
@@ -158,6 +158,9 @@ type ReportJSON struct {
 // JSON returns the report in its stable JSON shape.
 func (r Report) JSON() ReportJSON {
 	doc := ReportJSON{SchemaVersion: SchemaVersion, Verdict: r.Ruling(), Packages: []PackageJSON{}, Warnings: []string{}}
+	if r.DenyUnchecked && r.Outcome() == OutcomeBlocked {
+		doc.Verdict = RulingDeny
+	}
 	if r.NoPolicyNote {
 		doc.Warnings = append(doc.Warnings, noPolicyText)
 	}

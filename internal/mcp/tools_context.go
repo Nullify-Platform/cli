@@ -71,12 +71,13 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 
 	s.AddTool(
 		readOnlyTool("get_latest_sbom",
-			mcp.WithDescription("Get the latest CycloneDX SBOM for a repository."),
+			mcp.WithDescription("Get the newest SBOM revision metadata and a short-lived download URL for each repository project, without inline SBOM content. Use list_dependencies for dependency questions."),
 			mcp.WithString("repository_id", mcp.Required(), mcp.Description("Internal repository ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return wrapTyped(c.ListContextSbomsRepositoryRepositoryIdLatest(ctx, api.ListContextSbomsRepositoryRepositoryIdLatestInput{
 				RepositoryID: getStringArg(req.GetArguments(), "repository_id"),
+				PreferURL:    new(true),
 			}))
 		},
 	)

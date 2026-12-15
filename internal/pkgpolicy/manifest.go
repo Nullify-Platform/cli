@@ -28,6 +28,7 @@ type manifestKind int
 const (
 	notManifest manifestKind = iota
 	manifestPackageJSON
+	manifestNPMLock
 	manifestRequirements
 	manifestPyproject
 	manifestPipfile
@@ -42,6 +43,8 @@ var requirementsName = regexp.MustCompile(`^requirements.*\.txt$`)
 func kindOf(path string) manifestKind {
 	base := strings.ToLower(filepath.Base(path))
 	switch {
+	case base == "package-lock.json" || base == "npm-shrinkwrap.json":
+		return manifestNPMLock
 	case base == "package.json":
 		return manifestPackageJSON
 	case requirementsName.MatchString(base):
@@ -188,28 +191,35 @@ func ManifestChanges(path string, before, after []byte) ([]Package, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", errManifest, filepath.Base(path), err)
 	}
-	seen := map[string]bool{}
-	var out []Package
-	for _, p := range cur {
-		key := depKey(p)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if prev, ok := findDep(old, key); ok && prev.Spec == p.Spec && prev.Problem == p.Problem {
-			continue
-		}
-		out = append(out, p)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return depKey(out[i]) < depKey(out[j]) })
+	out := changedDependencies(old, cur)
 	if eco := manifestEcosystem[kind]; !slices.Equal(manifestSources(kind, eco, before), manifestSources(kind, eco, after)) {
 		out = append(out, Package{Ecosystem: eco, Name: sourceName(path), Problem: problemSourceChanged})
 	}
 	return out, nil
 }
 
+func changedDependencies(old, cur []Package) []Package {
+	keyOf := func(p Package) string {
+		return depKey(p) + "\x00" + p.Spec + "\x00" + p.Problem + "\x00" + p.gatewayHost
+	}
+	seen := map[string]bool{}
+	for _, p := range old {
+		seen[keyOf(p)] = true
+	}
+	var out []Package
+	for _, p := range cur {
+		key := keyOf(p)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, p)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return keyOf(out[i]) < keyOf(out[j]) })
+	return out
+}
+
 // manifestEcosystem is the ecosystem of the registry, index or channel of a manifest.
-var manifestEcosystem = map[manifestKind]Ecosystem{manifestPackageJSON: EcosystemNPM, manifestRequirements: EcosystemPyPI,
+var manifestEcosystem = map[manifestKind]Ecosystem{manifestNPMLock: EcosystemNPM, manifestPackageJSON: EcosystemNPM, manifestRequirements: EcosystemPyPI,
 	manifestPyproject: EcosystemPyPI, manifestPipfile: EcosystemPyPI, manifestEnvironment: EcosystemConda,
 	manifestGoMod: EcosystemGo, manifestCargo: EcosystemCargo, manifestGemfile: EcosystemGem}
 
@@ -284,20 +294,13 @@ func depKey(p Package) string {
 	return string(p.Ecosystem) + "\x00" + strings.ToLower(p.Name)
 }
 
-func findDep(deps []Package, key string) (Package, bool) {
-	for _, p := range deps {
-		if depKey(p) == key {
-			return p, true
-		}
-	}
-	return Package{}, false
-}
-
 func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
 	if data == nil {
 		return nil, nil
 	}
 	switch kind {
+	case manifestNPMLock:
+		return npmLockDeps(data, nil)
 	case manifestPackageJSON:
 		return packageJSONDeps(data)
 	case manifestRequirements:
@@ -353,7 +356,11 @@ func requirementsDeps(text string) []Package {
 	text = strings.ReplaceAll(text, "\\\n", " ")
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(stripComment(line))
-		if line == "" || strings.HasPrefix(line, "-") || localPath(line) {
+		if strings.HasPrefix(line, "-r") || strings.HasPrefix(line, "--requirement") || strings.HasPrefix(line, "-e") || strings.HasPrefix(line, "--editable") || localPath(line) {
+			out = append(out, Package{Ecosystem: EcosystemPyPI, Name: manifestName, Problem: problemLocal})
+			continue
+		}
+		if line == "" || strings.HasPrefix(line, "-") {
 			continue
 		}
 		out = append(out, parsePEP508Arg(line))

@@ -28,6 +28,9 @@ func (v Verdict) Line() string {
 	}
 	switch v.Status {
 	case StatusAllowed:
+		if v.Reason != "" {
+			return label + ": allowed by your package policy. " + chat.SafeLine(v.Reason)
+		}
 		return label + ": allowed by your package policy"
 	case StatusNotCovered:
 		return label + ": not covered by your package policy"
@@ -115,7 +118,7 @@ func (r Report) Denial() string {
 		switch {
 		case v.Status == StatusBlocked:
 			b.WriteString("\n- " + v.Label() + ": " + v.blockText() + ". " + v.exceptionText())
-		case v.Ruling() == RulingUnknown && r.DenyUnchecked:
+		case v.Ruling() != RulingAllow && r.DenyUnchecked:
 			b.WriteString("\n- " + v.Line() + ". Your organisation does not allow a package that cannot be checked.")
 		}
 	}

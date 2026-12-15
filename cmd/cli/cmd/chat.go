@@ -903,6 +903,7 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 
 	sec := seccmd.New(seccmd.Deps{Client: clientFn, Dir: cwd})
 	checker := pkgpolicy.NewChecker(pkgpolicy.Config{
+		Gateway:       managedGateway(),
 		Explainer:     pkgpolicy.APIExplainer{Client: clientFn},
 		UserAgent:     "Nullify-CLI/" + logger.Version,
 		DenyUnchecked: managedDenyUnchecked(managedSettings),

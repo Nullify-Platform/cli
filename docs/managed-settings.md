@@ -82,6 +82,7 @@ this device (<path>). You cannot change it here."
 | `allowManagedPermissionRulesOnly` | bool | User, project and local `allow`/`ask`/`deny` rules are ignored. Only managed rules and the built-in defaults apply. "Always allow" in an approval panel then approves only once. |
 | `hooks` | object | Same shape as the `hooks` key of user settings (PreToolUse, PostToolUse, UserPromptSubmit, Stop). Managed hooks run first and need no per-hook approval. |
 | `allowManagedHooksOnly` | bool | User, project and local hooks do not run. |
+| `requiredGuardrails.packageGateway` | DNS name | [Require the machine enrollment](#managed-package-downloads) and an enforcing gateway. |
 | `requiredGuardrails.packagePolicy` | bool | The package policy check before an install command or a dependency edit cannot be turned off. |
 | `requiredGuardrails.packagePolicyUnavailable` | `"warn"` (default), `"ask"` or `"deny"` | What happens when the policy cannot be checked (Nullify unreachable, a server error, no sign-in, a version that cannot be resolved). `warn`: agent hooks allow the command with a visible warning, and Nullify chat asks the user. `ask`: the hook or chat asks for approval. Codex refuses calls that require approval. `deny`: calls that cannot be decoded or checked are refused. A policy verdict of `block` or `hide` always denies. Decoded calls with no detected install or dependency change proceed without a package check. |
 | `requiredGuardrails.secretsWithholding` | bool | Withholding of secrets from local tool output and editor context cannot be turned off. |
@@ -291,3 +292,39 @@ user's setting, so the printed value is only the Nullify entry and the CLI says 
 - VS Code: https://code.visualstudio.com/docs/enterprise/policies, https://code.visualstudio.com/docs/enterprise/extensions.
   The macOS payload type `com.microsoft.VSCode` comes from the sample profile shipped in VS Code 1.145
   (`Contents/Resources/app/policies`), as the managed-devices kit checked.
+
+## Managed package downloads
+
+Install the signed machine helper with `nullify-pkg gate`, enroll the machine and
+set its package managers to use the tenant gateway. Require an approved CLI version
+and restrict unapproved binaries through device management. Deploy the following
+machine settings with the exact tenant host.
+
+```json
+{
+  "permissions": { "disableBypassPermissionsMode": "disable" },
+  "requiredGuardrails": {
+    "packageGateway": "your-tenant.pkg.example",
+    "packagePolicy": true,
+    "packagePolicyUnavailable": "deny",
+    "secretsWithholding": true
+  }
+}
+```
+
+Use the websocket backend for local tools. Required package checks exclude
+external chat backends. The CLI uses the installed machine helper for package
+decisions without a personal sign-in. The helper checks system enrollment,
+configuration, a live enforcement canary and public registry reachability.
+Use `nullify-pkg status` to investigate a refusal.
+
+The deny setting covers unavailable or missing policies, unsupported ecosystems,
+unreadable inputs and checks above 50 packages or 4 MiB of install inputs.
+Examples include npm lockfiles and pip requirements under the working directory.
+Test this limit on your projects before deployment.
+
+Restrict outbound connections to the tenant gateway and approved services,
+including off-network devices, containers and WSL. A proxy or endpoint control
+must also cover direct downloads and alternate registries. Registry probes cannot
+prove that this restriction is complete. Review pre-existing caches and lifecycle
+scripts separately.

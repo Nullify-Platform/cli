@@ -64,7 +64,10 @@ func ParseCommandIn(command, dir string) (pkgs []Package, ok bool) {
 
 // scan collects what the commands of one script install and change.
 type scan struct {
-	pkgs []Package
+	readInputs bool
+	root       string
+	inputBytes int
+	pkgs       []Package
 	// fromManifest holds the installs that read their packages from a manifest or a lock file.
 	fromManifest []install
 	// changesManifest is set when a command writes a manifest or a lock file.
@@ -464,6 +467,7 @@ func (s *scan) command(words []string, spread bool) {
 			}
 			s.pkgs = append(s.pkgs, in.pkgs...)
 			if in.fromManifest {
+				in.dir = s.dir
 				s.fromManifest = append(s.fromManifest, in)
 			}
 		}
@@ -576,6 +580,8 @@ func (s *scan) result(script string) ([]Package, bool) {
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemOtherSource})
 		case s.changesManifest:
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemManifestChanged})
+		case s.readInputs && len(pkgs) <= maxPackages:
+			pkgs = append(pkgs, s.installInputs(in)...)
 		}
 	}
 	return pkgs, len(pkgs) > 0
@@ -961,8 +967,13 @@ func editsManifest(words []string) bool {
 
 // install is one install command.
 type install struct {
-	eco  Ecosystem
-	pkgs []Package
+	tool         string
+	dir          string
+	target       string
+	files        []string
+	lockRequired bool
+	eco          Ecosystem
+	pkgs         []Package
 	// fromManifest is set when the command installs the packages of a manifest or a lock file, as npm ci does.
 	fromManifest bool
 	// otherSource is set when a flag points the command at a registry, index or channel that is not the public one.
@@ -985,6 +996,9 @@ type install struct {
 // or parallel also installs names made when the command runs. A command whose name is made when the command runs,
 // such as $PM install x, installs a name made when the command runs.
 func findInstalls(words []string) []install {
+	if len(words) > 1 && toolName(words[0]) == "command" && (words[1] == "-v" || words[1] == "-V") {
+		return nil
+	}
 	words = stripWrappers(words)
 	if len(words) == 0 || quiet[toolName(words[0])] {
 		return nil
@@ -1001,6 +1015,9 @@ func findInstalls(words []string) []install {
 		}
 		if tool == "xargs" || tool == "parallel" {
 			fromInput = true
+		}
+		if i > 0 && tool == "yarn" && len(words) == i+1 {
+			continue
 		}
 		if !installTools[tool] && !isPip(tool) && !isPython(tool) {
 			continue
@@ -1028,7 +1045,8 @@ var installTools = map[string]bool{"npm": true, "npx": true, "pnpm": true, "pnpx
 
 // installer describes one install command.
 type installer struct {
-	eco Ecosystem
+	eco              Ecosystem
+	requirementFiles bool
 	// valued are the flags that take a value.
 	valued []string
 	// sources are the flags whose value is a registry, index, channel, configuration file, git source or path.
@@ -1205,7 +1223,7 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 		return selectInstaller(tool, dropWorkspace(args))
 	case tool == "yarn" && (verb == "add" || verb == "global" || verb == "up" || verb == "upgrade"):
 		return npm, dropWord(args, "global"), true
-	case tool == "yarn" && (verb == "" || verb == "install"):
+	case tool == "yarn" && (verb == "install" || verb == "" && !contains(args, "--version") && !contains(args, "-v") && !contains(args, "--help")):
 		npm.manifest = true
 		return npm, args, true
 	case tool == "bun" && (verb == "add" || verb == "install" || verb == "i" || verb == "update"):
@@ -1224,7 +1242,7 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	case tool == "uv" && verb == "pip" && firstArg(dropWord(args, "pip"), pipValued) == "install":
 		return pip, dropWord(args, "pip"), true
 	case tool == "uv" && verb == "pip" && firstArg(dropWord(args, "pip"), pipValued) == "sync":
-		pip.manifest = true
+		pip.manifest, pip.requirementFiles = true, true
 		return pip, dropWord(args, "pip"), true
 	case tool == "uv" && verb == "add", tool == "pdm" && verb == "add":
 		return pip, args, true
@@ -1334,14 +1352,21 @@ var npxLocalFlags = []string{"--no-install", "--no", "--offline"}
 
 // parseInstall reads one simple command. ok is true when it is an install command.
 func parseInstall(words []string) (install, bool) {
-	if len(words) < 2 {
+	if len(words) == 0 {
 		return install{}, false
 	}
-	in, args, ok := selectInstaller(toolName(words[0]), words[1:])
+	tool := toolName(words[0])
+	if len(words) < 2 && tool != "yarn" {
+		return install{}, false
+	}
+	in, args, ok := selectInstaller(tool, words[1:])
 	if !ok {
 		return install{}, false
 	}
-	out := install{eco: in.eco, runs: in.runner || in.noArgs}
+	out := install{tool: tool, lockRequired: tool == "npm" && in.manifest, eco: in.eco, runs: in.runner || in.noArgs}
+	if tool == "yarn" && firstArg(words[1:], npmValued) == "workspace" {
+		out.target = dynamicWord
+	}
 	if in.dynamicVerb {
 		out.pkgs = []Package{{Ecosystem: in.eco, Name: dynamicName, Problem: problemDynamic}}
 		out.dynamicVerb = true
@@ -1383,7 +1408,9 @@ func parseInstall(words []string) (install, bool) {
 		}
 		if !endFlags && strings.HasPrefix(a, "-") && a != "-" {
 			name, value, hasValue := strings.Cut(a, "=")
-			if !hasValue && len(name) > 2 && name[1] != '-' && contains(in.sources, name[:2]) {
+			if !hasValue && len(name) > 2 && name[1] != '-' && (contains(in.sources, name[:2]) ||
+				in.eco == EcosystemPyPI && name[:2] == "-r" || in.eco == EcosystemConda && name[:2] == "-f" ||
+				(in.eco == EcosystemNPM || tool == "poetry") && name[:2] == "-C") {
 				name, value, hasValue = name[:2], name[2:], true
 			}
 			if last := "-" + name[len(name)-1:]; !hasValue && len(name) > 2 && name[1] != '-' && contains(in.valued, last) {
@@ -1395,6 +1422,27 @@ func parseInstall(words []string) (install, bool) {
 				i++
 			}
 			switch {
+			case tool == "npm" && name == "--prefix",
+				tool == "pnpm" && (name == "--dir" || name == "-C"),
+				(tool == "yarn" || tool == "bun") && name == "--cwd",
+				tool == "uv" && (name == "--directory" || name == "--project"),
+				tool == "poetry" && (name == "--directory" || name == "--project" || name == "-C"),
+				tool == "pdm" && name == "--project":
+				if out.target != "" || value == "" {
+					out.target = dynamicWord
+				} else {
+					out.target = value
+				}
+			case in.eco == EcosystemNPM && contains([]string{"--workspace", "--workspaces", "-w", "--filter", "-F"}, name),
+				in.eco == EcosystemPyPI && name == "--with-requirements":
+				out.target = dynamicWord
+				if name == "--with-requirements" {
+					out.fromManifest = true
+				}
+			case in.eco == EcosystemPyPI && (name == "-r" || name == "--requirement"),
+				in.eco == EcosystemConda && (name == "-f" || name == "--file"):
+				out.fromManifest = true
+				out.files = append(out.files, value)
 			case contains(in.pkgFlags, name) && hasValue:
 				pkgFlagSeen = true
 				add(value)
@@ -1424,6 +1472,10 @@ func parseInstall(words []string) (install, bool) {
 		}
 		if !verbSeen {
 			verbSeen = true
+			continue
+		}
+		if in.requirementFiles {
+			out.files = append(out.files, a)
 			continue
 		}
 		if in.noArgs || (in.runner && pkgFlagSeen) {

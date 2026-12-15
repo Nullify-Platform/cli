@@ -28,6 +28,7 @@ const (
 )
 
 var commandsWithoutAutoUpdate = map[string]bool{
+	"packages":                      true,
 	"update":                        true,
 	"selfhosted":                    true,
 	"version":                       true,
