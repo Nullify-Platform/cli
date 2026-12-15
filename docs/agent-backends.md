@@ -163,6 +163,11 @@ the real CLI in a PTY, selects backends, restarts, calls the bridge through an
 inert adapter and checks that `-p` still reaches the hosted fixture. Captures
 stay under ignored `bin/tui/`. The replay never contacts a live tenant.
 
+Run `uv run --script scripts/reconnect-replay.py` with the same setup to
+check hosted chat recovery. The fixture closes the WebSocket three times
+and sends duplicate frames. The test checks each resume cursor and requires
+one prompt and one visible reply.
+
 To exercise each installed provider separately against the same inert fixture:
 
 ```sh

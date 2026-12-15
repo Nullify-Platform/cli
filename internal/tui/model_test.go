@@ -327,3 +327,29 @@ func TestPermissionsListIsSafeToPrint(t *testing.T) {
 		})
 	}
 }
+
+func TestReconnectPreservesOnlyReplayableTurns(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replay=%t", replay), func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.Session = newStubSession("c1")
+			var ui tea.Model = newModel(t.Context(), opts, &backgroundWork{})
+			ui, _ = ui.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+			ui, _ = ui.Update(tea.PasteMsg{Content: "read the fixture"})
+			ui, _ = ui.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m := ui.(model)
+			require.NotNil(t, m.state.Turn)
+			id := m.state.Turn.RequestID
+			m, _ = m.handleSessionEvent(chat.Reconnecting{Attempt: 1, Max: 6})
+			m, _ = m.handleSessionEvent(chat.Connected{Resumed: true, Replayed: replay})
+			if !replay {
+				require.Nil(t, m.state.Turn)
+				return
+			}
+			require.NotNil(t, m.state.Turn)
+			require.Equal(t, id, m.state.Turn.RequestID)
+			m, _ = m.handleSessionEvent(chat.FrameEvent{Frame: chat.ResponseFrame{RequestID: id, Status: chat.StatusFinished, Message: "done"}})
+			require.Nil(t, m.state.Turn)
+		})
+	}
+}

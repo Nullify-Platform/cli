@@ -150,7 +150,7 @@ func RunTurn(ctx context.Context, sess *Session, results *REST, t Turn) (TurnRes
 			case Fatal:
 				return res, ev.Err
 			case Connected:
-				if ev.Resumed && !ev.Planned {
+				if ev.Resumed && !ev.Planned && !ev.Replayed {
 					cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					_ = sess.CancelTurn(cancelCtx, t.Message.RequestID)
 					cancel()
