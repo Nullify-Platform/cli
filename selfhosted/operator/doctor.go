@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -486,29 +487,10 @@ func checkKubeAPIEgress(ctx context.Context, k *kube, values *chartValues, r *re
 		}
 	}
 
-	defaultNamespace := k.in("default")
-	var service kubernetesAPIService
-	if err := defaultNamespace.getJSON(ctx, &service, "service", "kubernetes"); err != nil {
-		r.warn(check, "could not read the kubernetes Service IPs to check advanced.networkPolicy.kubeAPICIDRs")
+	addresses, err := kubeAPIAddresses(ctx, k)
+	if err != nil {
+		r.warn(check, fmt.Sprintf("could not read the addresses of the Kubernetes API to check advanced.networkPolicy.kubeAPICIDRs: %v", err))
 		return
-	}
-	var endpoints struct {
-		Subsets []struct {
-			Addresses []struct {
-				IP string `json:"ip"`
-			} `json:"addresses"`
-		} `json:"subsets"`
-	}
-	if err := defaultNamespace.getJSON(ctx, &endpoints, "endpoints", "kubernetes"); err != nil {
-		r.warn(check, "could not read the kubernetes Service endpoints to check advanced.networkPolicy.kubeAPICIDRs")
-		return
-	}
-
-	addresses := append(slices.Clone(service.Spec.ClusterIPs), service.Spec.ClusterIP)
-	for _, subset := range endpoints.Subsets {
-		for _, address := range subset.Addresses {
-			addresses = append(addresses, address.IP)
-		}
 	}
 	if missing := uncoveredKubeAPICIDRs(cidrs, addresses); len(missing) > 0 {
 		r.add(checkResult{check: check, status: statusFail, detail: "API Service or endpoint addresses outside the allowed ranges: " + strings.Join(missing, ", "),
@@ -516,6 +498,65 @@ func checkKubeAPIEgress(ctx context.Context, k *kube, values *chartValues, r *re
 		return
 	}
 	r.pass(check, "API Service and endpoint addresses are covered by "+strings.Join(cidrs, ", "))
+}
+
+// kubeAPIAddresses returns the ClusterIPs of the kubernetes Service and the
+// endpoint addresses of its EndpointSlices: the addresses of the
+// Kubernetes API before and after Service translation.
+func kubeAPIAddresses(ctx context.Context, k *kube) ([]string, error) {
+	defaultNamespace := k.in("default")
+	var service kubernetesAPIService
+	if err := defaultNamespace.getJSON(ctx, &service, "service", "kubernetes"); err != nil {
+		return nil, fmt.Errorf("read the kubernetes Service: %w", err)
+	}
+	var endpointSlices struct {
+		Items []struct {
+			Endpoints []struct {
+				Addresses []string `json:"addresses"`
+			} `json:"endpoints"`
+		} `json:"items"`
+	}
+	if err := defaultNamespace.getJSON(ctx, &endpointSlices, "endpointslices", "--selector", "kubernetes.io/service-name=kubernetes"); err != nil {
+		return nil, fmt.Errorf("read the EndpointSlices of the kubernetes Service: %w", err)
+	}
+
+	addresses := append(slices.Clone(service.Spec.ClusterIPs), service.Spec.ClusterIP)
+	for _, slice := range endpointSlices.Items {
+		for _, endpoint := range slice.Endpoints {
+			addresses = append(addresses, endpoint.Addresses...)
+		}
+	}
+	return addresses, nil
+}
+
+// detectKubeAPICIDRs returns the Kubernetes API addresses of the cluster as
+// host CIDRs (/32 or /128), for --kube-api-cidrs.
+func detectKubeAPICIDRs(ctx context.Context, k *kube) (string, error) {
+	addresses, err := kubeAPIAddresses(ctx, k)
+	if err != nil {
+		return "", err
+	}
+	cidrs := uncoveredKubeAPICIDRs(nil, addresses)
+	if len(cidrs) == 0 {
+		return "", errors.New("the kubernetes Service has no address")
+	}
+	return strings.Join(cidrs, ","), nil
+}
+
+// detectKubeAPI answers --kube-api-cidrs from the cluster when no flag or
+// values file answered it, and prints what it found. When the detection
+// fails, the question stays open.
+func (a *answers) detectKubeAPI(ctx context.Context, k *kube, out io.Writer) {
+	if a.kubeAPICIDRs != "" {
+		return
+	}
+	cidrs, err := detectKubeAPICIDRs(ctx, k)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "Kubernetes API addresses: not detected (%v); --kube-api-cidrs answers the question\n", err)
+		return
+	}
+	a.kubeAPICIDRs = cidrs
+	_, _ = fmt.Fprintf(out, "Kubernetes API addresses: %s (detected from the kubernetes Service and its EndpointSlices; --kube-api-cidrs replaces them)\n", cidrs)
 }
 
 func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {

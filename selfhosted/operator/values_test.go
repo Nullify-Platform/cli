@@ -449,7 +449,7 @@ func TestCheckKubeAPIEgress(t *testing.T) {
 
 			fakeTools(t, []response{
 				{match: "kubectl --namespace default get service kubernetes -o json", out: `{"spec":{"clusterIP":"10.0.0.10"}}`},
-				{match: "kubectl --namespace default get endpoints kubernetes -o json", out: `{"subsets":[{"addresses":[{"ip":"10.0.0.12"}]}]}`},
+				{match: "kubectl --namespace default get endpointslices --selector kubernetes.io/service-name=kubernetes -o json", out: `{"items":[{"endpoints":[{"addresses":["10.0.0.12"]}]}]}`},
 			})
 			checkKubeAPIEgress(t.Context(), &kube{namespace: "nullify"}, values, r)
 			require.Len(t, r.results, 1)

@@ -1,8 +1,10 @@
 package operator
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -66,14 +68,17 @@ func TestPrefillFromValues(t *testing.T) {
 }
 
 // setupWithFlags returns a setup run whose answer flags are parsed from args.
-func setupWithFlags(t *testing.T, args ...string) *setupRun {
+// The cluster answers with the responses.
+func setupWithFlags(t *testing.T, responses []response, args ...string) *setupRun {
 	t.Helper()
+	fakeTools(t, responses)
 	cmd := &cobra.Command{}
+	cmd.SetErr(&bytes.Buffer{})
 	a := &answers{}
 	answerFlags(cmd.Flags(), a)
 	secretInputFlags(cmd.Flags(), a)
 	require.NoError(t, cmd.Flags().Parse(args))
-	r := &setupRun{cmd: cmd, a: a}
+	r := &setupRun{cmd: cmd, a: a, k: &kube{namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}
 	t.Cleanup(r.close)
 	return r
 }
@@ -87,9 +92,9 @@ var eksAnswerFlags = []string{
 
 func TestSetupValuesFilesComeAfterTheAnswers(t *testing.T) {
 	overlay := writeOverlay(t, eksOverlay)
-	r := setupWithFlags(t, append(eksAnswerFlags, "--object-store-region", "eu-west-1")...)
+	r := setupWithFlags(t, nil, append(eksAnswerFlags, "--object-store-region", "eu-west-1")...)
 
-	files, err := r.answerValues([]string{overlay})
+	files, err := r.answerValues(t.Context(), []string{overlay})
 	require.NoError(t, err)
 
 	require.Len(t, files, 3)
@@ -113,9 +118,9 @@ func TestSetupValuesFilesComeAfterTheAnswers(t *testing.T) {
 
 func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
 	overlay := writeOverlay(t, eksOverlay+"github:\n  existingSecret: acme-github-app\n")
-	r := setupWithFlags(t, eksAnswerFlags...)
+	r := setupWithFlags(t, nil, eksAnswerFlags...)
 
-	_, err := r.answerValues([]string{overlay})
+	_, err := r.answerValues(t.Context(), []string{overlay})
 	require.NoError(t, err)
 
 	for _, spec := range r.a.secrets() {
@@ -125,9 +130,9 @@ func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
 
 func TestSetupAsksOnlyWhatTheFilesDoNotAnswer(t *testing.T) {
 	overlay := writeOverlay(t, eksOverlay)
-	r := setupWithFlags(t)
+	r := setupWithFlags(t, nil)
 
-	_, err := r.answerValues([]string{overlay})
+	_, err := r.answerValues(t.Context(), []string{overlay})
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	for _, flag := range []string{"--domain", "--github-app-id", "--admin-email", "--kube-api-cidrs"} {
@@ -137,4 +142,42 @@ func TestSetupAsksOnlyWhatTheFilesDoNotAnswer(t *testing.T) {
 		require.NotContains(t, err.Error(), flag)
 	}
 	require.ErrorContains(t, err, "set them in your -f values files")
+}
+
+var kubeAPIResponses = []response{
+	{match: "kubectl --namespace default get service kubernetes -o json", out: `{"spec":{"clusterIP":"172.20.0.1","clusterIPs":["172.20.0.1","fd00::1"]}}`},
+	{match: "kubectl --namespace default get endpointslices --selector kubernetes.io/service-name=kubernetes -o json",
+		out: `{"items":[{"endpoints":[{"addresses":["10.0.36.112"]},{"addresses":["10.0.38.89"]}]}]}`},
+}
+
+func TestSetupDetectsTheKubernetesAPIAddresses(t *testing.T) {
+	overlay := writeOverlay(t, eksOverlay)
+	flags := slices.DeleteFunc(slices.Clone(eksAnswerFlags), func(arg string) bool { return arg == "--kube-api-cidrs" || arg == "10.0.0.1/32" })
+	r := setupWithFlags(t, kubeAPIResponses, flags...)
+
+	_, err := r.answerValues(t.Context(), []string{overlay})
+
+	require.NoError(t, err)
+	require.Equal(t, "172.20.0.1/32,fd00::1/128,10.0.36.112/32,10.0.38.89/32", r.a.kubeAPICIDRs)
+	require.Contains(t, r.cmd.ErrOrStderr().(*bytes.Buffer).String(), "detected from the kubernetes Service")
+}
+
+func TestDetectKubeAPIKeepsTheFlag(t *testing.T) {
+	fakeTools(t, kubeAPIResponses)
+	a := &answers{kubeAPICIDRs: "10.0.0.0/16"}
+
+	a.detectKubeAPI(t.Context(), &kube{namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}, &bytes.Buffer{})
+
+	require.Equal(t, "10.0.0.0/16", a.kubeAPICIDRs)
+}
+
+func TestDetectKubeAPIFailureLeavesTheQuestion(t *testing.T) {
+	fakeTools(t, nil)
+	a := &answers{}
+	var out bytes.Buffer
+
+	a.detectKubeAPI(t.Context(), &kube{namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}, &out)
+
+	require.Empty(t, a.kubeAPICIDRs)
+	require.Contains(t, out.String(), "not detected")
 }

@@ -321,7 +321,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
 		a.certManager = true
 	}
-	valuesFiles, err := r.answerValues(s.values)
+	valuesFiles, err := r.answerValues(ctx, s.values)
 	if err != nil {
 		return err
 	}
@@ -363,7 +363,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 // wins. An answer flag that a file also sets wins over the file: its value
 // is in a last file. Setup makes only the Secrets that the merged values
 // name.
-func (r *setupRun) answerValues(files []string) ([]string, error) {
+func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, error) {
 	a := r.a
 	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
 	hint := "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f"
@@ -375,6 +375,7 @@ func (r *setupRun) answerValues(files []string) ([]string, error) {
 			return nil, err
 		}
 		a.prefillFromValues(merged)
+		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 		if err := a.collect(r.p); err != nil {
 			return nil, fmt.Errorf("%w. %s", err, hint)
 		}
@@ -385,6 +386,8 @@ func (r *setupRun) answerValues(files []string) ([]string, error) {
 			mergeValues(final, deepCopyValues(layer))
 		}
 		a.referenced = referencedNames(final)
+	} else {
+		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 	}
 	a.createSecrets = createSecrets
 	if err := a.collect(r.p); err != nil {
