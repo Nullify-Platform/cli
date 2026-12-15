@@ -1,0 +1,140 @@
+package operator
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// eksOverlay is the shape of the values that the Terraform module for eks
+// writes: the infrastructure, and nothing about the domain, source control
+// or AI.
+const eksOverlay = `platform: eks
+advanced:
+  keys: {provider: awsKms, awsKms: {keyArn: arn:aws:kms:us-east-1:111111111111:key/k}}
+  workloadIdentity: {aws: {roleArn: arn:aws:iam::111111111111:role/r}}
+ingress:
+  className: alb
+  allowFrom:
+  - ipBlock: {cidr: 10.0.1.0/24}
+  - ipBlock: {cidr: 10.0.2.0/24}
+exposure:
+  webhooks:
+    host: hooks.acme.example
+    allowFrom:
+    - ipBlock: {cidr: 10.0.3.0/24}
+objectStore:
+  mode: external
+  bucketPrefix: acme-nullify
+  external: {provider: s3, region: us-east-1, auth: workloadIdentity, createBuckets: false}
+postgresql:
+  mode: external
+  external: {provider: aurora, host: db.acme.example, port: 5432, auth: rdsIam, awsRegion: us-east-1, ownerUser: nullify_owner, provision: false, sslMode: verify-full}
+`
+
+func writeOverlay(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "values-infra.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func TestPrefillFromValues(t *testing.T) {
+	var values map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(eksOverlay), &values))
+	a := &answers{postgresHost: "flag.acme.example"}
+
+	a.prefillFromValues(values)
+
+	require.Equal(t, "eks", a.platform)
+	require.Equal(t, "external", a.postgresMode)
+	require.Equal(t, "aurora", a.postgresProvider)
+	require.Equal(t, "rdsIam", a.postgresAuth)
+	require.Equal(t, "flag.acme.example", a.postgresHost, "a flag wins over the files")
+	require.Equal(t, "5432", a.postgresPort)
+	require.Equal(t, "false", a.postgresProvision)
+	require.Equal(t, "workloadIdentity", a.storeAuth)
+	require.Equal(t, "acme-nullify", a.bucketPrefix)
+	require.Equal(t, "alb", a.ingressClass)
+	require.Equal(t, "10.0.1.0/24,10.0.2.0/24", a.ingressPeerCIDRs)
+	require.Equal(t, "hooks.acme.example", a.webhookHost)
+	require.True(t, a.valuesAnswered["ingress-peer-namespace"], "a peer list answers the namespace question too")
+}
+
+// setupWithFlags returns a setup run whose answer flags are parsed from args.
+func setupWithFlags(t *testing.T, args ...string) *setupRun {
+	t.Helper()
+	cmd := &cobra.Command{}
+	a := &answers{}
+	answerFlags(cmd.Flags(), a)
+	secretInputFlags(cmd.Flags(), a)
+	require.NoError(t, cmd.Flags().Parse(args))
+	r := &setupRun{cmd: cmd, a: a}
+	t.Cleanup(r.close)
+	return r
+}
+
+var eksAnswerFlags = []string{
+	"--domain", "acme.example", "--tls-mode", "upstream", "--ai-providers", "fireworks", "--fireworks-api-key", "fw-key",
+	"--dex-github-org", "acme", "--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "3",
+	"--github-private-key", "file:app.pem", "--github-webhook-secret", "hook", "--github-client-secret", "client",
+	"--admin-email", "admin@acme.example", "--kube-api-cidrs", "10.0.0.1/32",
+}
+
+func TestSetupValuesFilesComeAfterTheAnswers(t *testing.T) {
+	overlay := writeOverlay(t, eksOverlay)
+	r := setupWithFlags(t, append(eksAnswerFlags, "--object-store-region", "eu-west-1")...)
+
+	files, err := r.answerValues([]string{overlay})
+	require.NoError(t, err)
+
+	require.Len(t, files, 3)
+	require.Equal(t, overlay, files[1], "the files of -f come after the values of the answers")
+	wizard, err := readValuesFiles(files[:1])
+	require.NoError(t, err)
+	require.Equal(t, "acme.example", wizard["domain"])
+	providers, _ := valuesAt(wizard, "ai.providers")
+	require.Equal(t, "fireworks", asMap(providers.([]any)[0])["type"])
+	flags, err := readValuesFiles(files[2:])
+	require.NoError(t, err)
+	region, _ := valuesAt(flags, "objectStore.external.region")
+	require.Equal(t, "eu-west-1", region, "a flag that a file also sets wins over the file")
+
+	var names []string
+	for _, spec := range r.a.secrets() {
+		names = append(names, spec.name)
+	}
+	require.ElementsMatch(t, []string{githubAppSecret, dexConnectorSecret, aiSecret}, names, "rdsIam and workload identity need no Secret")
+}
+
+func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
+	overlay := writeOverlay(t, eksOverlay+"github:\n  existingSecret: acme-github-app\n")
+	r := setupWithFlags(t, eksAnswerFlags...)
+
+	_, err := r.answerValues([]string{overlay})
+	require.NoError(t, err)
+
+	for _, spec := range r.a.secrets() {
+		require.NotEqual(t, githubAppSecret, spec.name)
+	}
+}
+
+func TestSetupAsksOnlyWhatTheFilesDoNotAnswer(t *testing.T) {
+	overlay := writeOverlay(t, eksOverlay)
+	r := setupWithFlags(t)
+
+	_, err := r.answerValues([]string{overlay})
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	for _, flag := range []string{"--domain", "--github-app-id", "--admin-email", "--kube-api-cidrs"} {
+		require.ErrorContains(t, err, flag)
+	}
+	for _, flag := range []string{"--postgres-host", "--bucket-prefix", "--ingress-peer-cidrs", "--postgres-aws-region", "--object-store-region"} {
+		require.NotContains(t, err.Error(), flag)
+	}
+	require.ErrorContains(t, err, "set them in your -f values files")
+}

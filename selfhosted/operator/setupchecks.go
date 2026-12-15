@@ -431,8 +431,8 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 	}
 }
 
-// notTestedFromValues is the detail of an external dependency that the -f
-// values files name: setup tests the connection only from its own answers.
+// notTestedFromValues is the detail of an external dependency that setup
+// cannot test from its answers.
 const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
 
 // checkPostgres connects to an external PostgreSQL server and checks its
@@ -445,6 +445,10 @@ func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 	}
 	if c.a == nil || !c.a.external(c.a.postgresMode) {
 		r.skip(check, "in the cluster")
+		return
+	}
+	if c.a.postgresCAFile == "" && c.a.valuesAnswered["postgres-ca-file"] {
+		r.skip(check, notTestedFromValues+" (the server CA is in the ConfigMap of your values files)")
 		return
 	}
 	address := net.JoinHostPort(c.a.postgresHost, firstNonEmpty(c.a.postgresPort, "5432"))

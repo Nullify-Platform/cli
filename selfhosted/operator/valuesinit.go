@@ -197,6 +197,12 @@ type answers struct {
 	// secretInputs are the customer's secret values by flag name: a literal,
 	// file:<path> or env:<variable>.
 	secretInputs map[string]*string
+	// valuesAnswered holds the flags of the questions that the -f values
+	// files of setup answer. Setup does not ask them.
+	valuesAnswered map[string]bool
+	// referenced holds the names that the merged values of setup use. When
+	// it is set, setup makes only the Secrets that the values name.
+	referenced map[string]bool
 
 	aiModel map[string]any
 }
@@ -627,6 +633,9 @@ func (a *answers) secrets() []secretSpec {
 			{key: "secret-access-key", flag: "object-store-secret-access-key", prompt: "object store secret access key"},
 		}})
 	}
+	if a.referenced != nil {
+		specs = slices.DeleteFunc(specs, func(spec secretSpec) bool { return !a.referenced[spec.name] })
+	}
 	return specs
 }
 
@@ -704,6 +713,9 @@ func (a *answers) collect(p *prompter) error {
 	var missing []string
 	for i := 0; i < len(a.questions()); i++ {
 		q := a.questions()[i]
+		if *q.field == "" && a.valuesAnswered[q.flag] {
+			continue
+		}
 		if *q.field == "" && p != nil {
 			answer, err := p.ask(q)
 			if err != nil {
@@ -1034,7 +1046,7 @@ func (a *answers) validateAI() error {
 		catalog = DefaultCatalog()
 	}
 	allowed := catalog.BYOKModelIDs
-	if a.gateway() {
+	if a.gateway() && (a.aiModelSpec != "" || !a.valuesAnswered["ai-model"]) {
 		model, err := parseModel(a.aiModelSpec)
 		if err != nil {
 			return err
@@ -1046,7 +1058,7 @@ func (a *answers) validateAI() error {
 		a.aiModel = model
 		allowed = []string{id}
 	}
-	if slices.Contains(providers, "bedrock") {
+	if slices.Contains(providers, "bedrock") && (a.bedrockModelSpec != "" || !a.valuesAnswered["bedrock-models"]) {
 		models, err := parseBedrockModels(a.bedrockModelSpec, allowed)
 		if err != nil {
 			return err
@@ -1707,34 +1719,6 @@ func resolveSecret(input string, file bool) (string, error) {
 		return "", fmt.Errorf("%w: empty", ErrInvalidOption)
 	}
 	return input, nil
-}
-
-// answersUsedWithValues are the answer flags that setup still reads when
-// the values come from -f files: they pick the platform and the profile,
-// and they name the next steps.
-var answersUsedWithValues = []string{"platform", "profile", "admin-email", "scm"}
-
-// answerFlagsIgnoredWithValues returns the answer and secret flags on the
-// command line that setup does not use when the values come from -f files.
-func answerFlagsIgnoredWithValues(f *pflag.FlagSet, a *answers) []string {
-	var ignored []string
-	seen := map[string]bool{}
-	for _, q := range a.allQuestions() {
-		if seen[q.flag] || slices.Contains(answersUsedWithValues, q.flag) {
-			continue
-		}
-		seen[q.flag] = true
-		if flag := f.Lookup(q.flag); flag != nil && flag.Changed {
-			ignored = append(ignored, q.flag)
-		}
-	}
-	for _, input := range secretFlags {
-		if flag := f.Lookup(input.flag); flag != nil && flag.Changed && !seen[input.flag] {
-			seen[input.flag] = true
-			ignored = append(ignored, input.flag)
-		}
-	}
-	return ignored
 }
 
 // answerFlags adds a flag for every answer that values init and the install

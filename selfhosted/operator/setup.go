@@ -92,7 +92,9 @@ func setupCommand(s *settings) *cobra.Command {
 			"confirm it by name, detects the platform and the cloud of the cluster, reads the licence file (connectivity,\n" +
 			"region, products) and asks only what they do not answer: database and object store (in the cluster or your\n" +
 			"own), source control, domain and TLS, sign-in. A flag answers each question; without a terminal every\n" +
-			"answer needs its flag, or -f with your values files. Before it changes anything it tests the database and\n" +
+			"answer needs its flag. With -f, your values files answer the questions whose keys they set, setup asks\n" +
+			"only the rest, and the files come after the values of the answers, so a key of a file wins (an answer flag\n" +
+			"wins over a file). Before it changes anything it tests the database and\n" +
 			"object store connections, runs the preflight (Kubernetes version, storage, RuntimeClass, node capacity, DNS,\n" +
 			"TLS certificate, egress to Nullify, registry pull with the licence credential, private load balancer, CIDRs)\n" +
 			"and renders the chart, then prints what it will create and who can reach each address.\n" +
@@ -306,12 +308,6 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		a.profile = "airgapped"
 	}
 	ownValues := len(s.values) > 0
-	if ownValues {
-		if ignored := answerFlagsIgnoredWithValues(r.cmd.Flags(), a); len(ignored) > 0 {
-			return fmt.Errorf("%w: setup reads no answers when you give values files with -f, so it would not use --%s. Put these settings in your values files and create their Secrets (nullify selfhosted config init with the same flags writes the values and prints the Secrets), or run setup without -f",
-				ErrInvalidOption, strings.Join(ignored, ", --"))
-		}
-	}
 	if r.state != nil {
 		if r.state.OwnValues && !ownValues {
 			return fmt.Errorf("%w: the setup that started earlier used your values files: pass the same -f files again", ErrInvalidOption)
@@ -322,26 +318,12 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		}
 	}
 
-	valuesFiles := s.values
-	if !ownValues {
-		a.createSecrets = r.state == nil || !r.state.done(setupStepSecrets)
-		if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
-			a.certManager = true
-		}
-		if err := a.collect(r.p); err != nil {
-			return fmt.Errorf("%w. Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f", err)
-		}
-		dir, err := os.MkdirTemp("", "nullify-setup-")
-		if err != nil {
-			return fmt.Errorf("create the values file: %w", err)
-		}
-		r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
-		written := *a
-		written.output, written.force = filepath.Join(dir, "values.yaml"), true
-		if err := written.writeValues(); err != nil {
-			return err
-		}
-		valuesFiles = []string{written.output}
+	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
+		a.certManager = true
+	}
+	valuesFiles, err := r.answerValues(s.values)
+	if err != nil {
+		return err
 	}
 
 	if err := s.licensedChart(r.cmd, r.lic); err != nil {
@@ -366,12 +348,96 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
 			return busyReleaseError(ctx, r.k, options.timeout, r.s.now())
 		}
-		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup) and run setup again; nothing changed", err)
+		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup, or the key in your -f values files) and run setup again; nothing changed", err)
 	}
 	r.result.ChartVersion = r.values.chartVersion
 	r.result.Endpoints = endpoints(r.values, a)
 	r.result.URL = r.values.facts.PublicURL["app"]
 	return nil
+}
+
+// answerValues collects the answers and returns the values files of the
+// release. Without -f files it is the values file of the answers. With
+// them, the files answer the questions that they set, setup asks only the
+// rest, and the files come after the values of the answers, so that a file
+// wins. An answer flag that a file also sets wins over the file: its value
+// is in a last file. Setup makes only the Secrets that the merged values
+// name.
+func (r *setupRun) answerValues(files []string) ([]string, error) {
+	a := r.a
+	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
+	hint := "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f"
+	var overrides map[string]any
+	if len(files) > 0 {
+		hint = "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or set them in your -f values files"
+		merged, err := readValuesFiles(files)
+		if err != nil {
+			return nil, err
+		}
+		a.prefillFromValues(merged)
+		if err := a.collect(r.p); err != nil {
+			return nil, fmt.Errorf("%w. %s", err, hint)
+		}
+		wizard := a.values()
+		overrides = a.flagOverrides(r.cmd.Flags(), merged, wizard)
+		final := map[string]any{}
+		for _, layer := range []map[string]any{wizard, merged, overrides} {
+			mergeValues(final, deepCopyValues(layer))
+		}
+		a.referenced = referencedNames(final)
+	}
+	a.createSecrets = createSecrets
+	if err := a.collect(r.p); err != nil {
+		return nil, fmt.Errorf("%w. %s", err, hint)
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-setup-")
+	if err != nil {
+		return nil, fmt.Errorf("create the values file: %w", err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	written := *a
+	written.output, written.force = filepath.Join(dir, "values.yaml"), true
+	if err := written.writeValues(); err != nil {
+		return nil, err
+	}
+	valuesFiles := append([]string{written.output}, files...)
+	if len(overrides) > 0 {
+		path := filepath.Join(dir, "flags.yaml")
+		data, err := yaml.Marshal(overrides)
+		if err != nil {
+			return nil, fmt.Errorf("encode the flag values: %w", err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return nil, fmt.Errorf("write %s: %w", path, err)
+		}
+		valuesFiles = append(valuesFiles, path)
+	}
+	return valuesFiles, nil
+}
+
+// deepCopyValues copies values, so that a merge into another map does not
+// change them.
+func deepCopyValues(values map[string]any) map[string]any {
+	out := make(map[string]any, len(values))
+	for key, value := range values {
+		out[key] = deepCopyValue(value)
+	}
+	return out
+}
+
+func deepCopyValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return deepCopyValues(v)
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = deepCopyValue(item)
+		}
+		return out
+	}
+	return value
 }
 
 // check runs the doctor preflight and the setup checks. A check that fails
@@ -402,9 +468,6 @@ func (r *setupRun) check(ctx context.Context) error {
 		rep.add(result)
 	}
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
-	if len(r.s.values) > 0 {
-		c.a = nil
-	}
 	c.run(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
@@ -460,7 +523,7 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 func (r *setupRun) summary() {
 	k, values := r.k, r.values
 	creates := []string{"namespace " + k.namespace}
-	if r.a.createSecrets && len(r.s.values) == 0 {
+	if r.a.createSecrets {
 		for _, spec := range r.a.secrets() {
 			creates = append(creates, "Secret "+spec.name)
 		}
@@ -521,9 +584,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 	state.ClusterID, state.Context, state.Platform, state.Cloud = r.cluster.ClusterID, k.context, r.a.platform, r.cluster.Cloud
 	state.LicenseID, state.Connectivity, state.Region = r.lic.claims.ID, r.result.Connectivity, r.result.Region
 	state.ChartVersion, state.OwnValues = r.values.chartVersion, len(r.s.values) > 0
-	if !state.OwnValues {
-		state.saveAnswers(r.a)
-	}
+	state.saveAnswers(r.a)
 	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
 		return err
 	}
@@ -535,7 +596,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 		{setupStepState, r.saveState},
 		{setupStepNamespace, func(ctx context.Context) error { return ensureNamespace(ctx, k) }},
 		{setupStepSecrets, func(ctx context.Context) error {
-			if !r.a.createSecrets || state.OwnValues {
+			if !r.a.createSecrets {
 				return nil
 			}
 			return createSecrets(ctx, k, r.a)
@@ -572,17 +633,9 @@ func (r *setupRun) steps(ctx context.Context) error {
 // values of the release and the backup certificate, so that a setup that
 // stops can continue and later commands need no local file.
 func (r *setupRun) saveState(ctx context.Context) error {
-	merged := map[string]any{}
-	for _, file := range r.options.values {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", file, err)
-		}
-		var values map[string]any
-		if err := yaml.Unmarshal(raw, &values); err != nil {
-			return fmt.Errorf("decode %s: %w", file, err)
-		}
-		mergeValues(merged, values)
+	merged, err := readValuesFiles(r.options.values)
+	if err != nil {
+		return err
 	}
 	raw, err := yaml.Marshal(merged)
 	if err != nil {
