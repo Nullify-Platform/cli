@@ -16,7 +16,7 @@ import (
 
 // checkMCPBinary starts bin's MCP server over stdio with every tool set and
 // checks its tools.
-func checkMCPBinary(ctx context.Context, bin string, snapshot []climcp.ToolEntry, token string, timeout time.Duration) ([]Result, error) {
+func checkMCPBinary(ctx context.Context, bin string, snapshot []climcp.ToolEntry, token string, timeout time.Duration, fixtureSets ...mcpReadFixtures) ([]Result, error) {
 	c, err := client.NewStdioMCPClient(bin, nil, "mcp", "serve", "--tools", string(climcp.ToolSetAll))
 	if err != nil {
 		return nil, err
@@ -28,13 +28,12 @@ func checkMCPBinary(ctx context.Context, bin string, snapshot []climcp.ToolEntry
 		go func() { _, _ = io.Copy(io.Discard, stderr) }()
 	}
 
-	return checkMCP(ctx, c, snapshot, token, timeout)
+	return checkMCP(ctx, c, snapshot, token, timeout, fixtureSets...)
 }
 
 // checkMCP checks that the server serves every tool in snapshot, and calls
-// every tool that both the server and snapshot mark read-only and that needs
-// no argument.
-func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry, token string, timeout time.Duration) ([]Result, error) {
+// every tool marked read-only that needs no argument or has a validated fixture.
+func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry, token string, timeout time.Duration, fixtureSets ...mcpReadFixtures) ([]Result, error) {
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	init := mcpgo.InitializeRequest{}
@@ -53,6 +52,13 @@ func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry
 	for _, t := range tools {
 		served[t.Name] = t
 	}
+	var fixtures mcpReadFixtures
+	if len(fixtureSets) > 0 {
+		fixtures = fixtureSets[0]
+	}
+	if err := validateMCPReadFixtures(fixtures, snapshot, served); err != nil {
+		return nil, err
+	}
 	var results []Result
 	for _, want := range snapshot {
 		if _, ok := served[want.Name]; !ok {
@@ -66,11 +72,16 @@ func checkMCP(ctx context.Context, c *client.Client, snapshot []climcp.ToolEntry
 	}
 	slices.SortFunc(tools, func(a, b mcpgo.Tool) int { return strings.Compare(a.Name, b.Name) })
 	for _, t := range tools {
-		if reason := toolSkipReason(t, annotations); reason != "" {
+		args, hasFixture := fixtures[t.Name]
+		if reason := toolSkipReason(t, annotations); reason != "" && !hasFixture {
 			results = append(results, Result{Name: t.Name, Kind: kindMCPTool, Status: statusSkip, Error: reason})
 			continue
 		}
-		results = append(results, callTool(ctx, c, t.Name, token, timeout))
+		result := callTool(ctx, c, t.Name, token, timeout, args)
+		if hasFixture && result.Status != statusPass {
+			result.Error = "fixture read tool failed"
+		}
+		results = append(results, result)
 	}
 	return results, nil
 }
@@ -108,13 +119,16 @@ func toolSkipReason(t mcpgo.Tool, annotations map[string]string) string {
 	return ""
 }
 
-func callTool(ctx context.Context, c *client.Client, name, token string, timeout time.Duration) Result {
+func callTool(ctx context.Context, c *client.Client, name, token string, timeout time.Duration, argumentSets ...map[string]any) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req := mcpgo.CallToolRequest{}
 	req.Params.Name = name
 	req.Params.Arguments = map[string]any{}
+	if len(argumentSets) > 0 && argumentSets[0] != nil {
+		req.Params.Arguments = argumentSets[0]
+	}
 
 	start := time.Now()
 	res, err := c.CallTool(ctx, req)
@@ -124,6 +138,9 @@ func callTool(ctx context.Context, c *client.Client, name, token string, timeout
 	case err != nil:
 		result.Status = statusFail
 		result.Error = sanitize(err.Error(), token)
+	case res == nil:
+		result.Status = statusFail
+		result.Error = "tool returned no result"
 	case res.IsError:
 		text := toolText(res)
 		result.Status = statusFail

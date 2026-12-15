@@ -22,7 +22,13 @@
 // Each key must name a read-only API command. Flags must be query parameters
 // in the bundle and local flags in the command snapshot. Global overrides
 // are refused. Missing fixtures retain the normal skip behavior. Fixture
-// values are not included in reports. MCP read arguments are not supported.
+// values are not included in reports. MCP read arguments use --mcp-fixtures
+// with a separate JSON file:
+//
+// {"get_sbom":{"repository_id":"repo-id","project_id":"project-id"}}
+//
+// Both the snapshot and server must mark each fixture tool read-only. Input
+// schemas validate arguments before calls. Missing fixtures retain skips.
 //
 // The binary reads the host and token from the environment. The token is
 // never passed as an argument and never written to the report.
@@ -52,16 +58,17 @@ const (
 var errMissingEnv = errors.New("NULLIFY_HOST and NULLIFY_TOKEN must be set")
 
 type config struct {
-	bin      string
-	surface  string
-	tools    string
-	fixtures string
-	spec     string
-	out      string
-	timeout  time.Duration
-	parallel int
-	host     string
-	token    string
+	bin         string
+	surface     string
+	tools       string
+	fixtures    string
+	mcpFixtures string
+	spec        string
+	out         string
+	timeout     time.Duration
+	parallel    int
+	host        string
+	token       string
 }
 
 func main() {
@@ -71,6 +78,7 @@ func main() {
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
 	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check all API command routes and write request shapes against; without it, writes are skipped")
 	flag.StringVar(&cfg.fixtures, "fixtures", "", "JSON file of read-command args and query flags; requires --spec")
+	flag.StringVar(&cfg.mcpFixtures, "mcp-fixtures", "", "JSON file mapping read-only MCP tool names to input arguments")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -142,6 +150,11 @@ func run(ctx context.Context, cfg config) (Report, error) {
 		return Report{}, err
 	}
 
+	mcpFixtures, err := loadMCPReadFixtures(cfg.mcpFixtures)
+	if err != nil {
+		return Report{}, err
+	}
+
 	var shape *shapeChecker
 	var shapeHome string
 	if cfg.spec != "" {
@@ -165,7 +178,7 @@ func run(ctx context.Context, cfg config) (Report, error) {
 
 	results := checkCommands(ctx, surface, execRunner(cfg.bin), shape, cfg.token, cfg.timeout, cfg.parallel, fixtures)
 
-	toolResults, err := checkMCPBinary(ctx, cfg.bin, tools, cfg.token, cfg.timeout)
+	toolResults, err := checkMCPBinary(ctx, cfg.bin, tools, cfg.token, cfg.timeout, mcpFixtures)
 	if err != nil {
 		results = append(results, Result{Name: "nullify mcp serve", Kind: kindMCPSurface, Status: statusFail, Error: sanitize(err.Error(), cfg.token)})
 	}

@@ -8,6 +8,8 @@
 
 ### Added
 
+- `make compat COMPAT_FLAGS="--mcp-fixtures <file>"` accepts explicit arguments for read-only MCP tools. Both tool inventories and the input schema are checked before fixture calls; reports omit fixture values.
+
 - `make compat COMPAT_FLAGS="--spec <bundle> --fixtures <file>"` accepts explicit path arguments and query flags for read-only API commands that would otherwise be skipped. Fixtures are validated before execution, and writes and global overrides are refused.
 
 - The `chatui` package runs the terminal chat on another backend: a program implements `ChatSession` and `ChatAPI` and calls `chatui.Run`. A session that implements `AgentSession` is an agent that runs its own tools: its approvals open when they come, not when the reply ends. `Options.ChatForModel` opens another chat when a model chosen with `/model` needs one, and `Options.Welcome` and `Options.Placeholders` set the welcome text and the example prompts.
