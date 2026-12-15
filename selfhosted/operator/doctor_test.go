@@ -104,6 +104,17 @@ func TestCheckWebhooks(t *testing.T) {
 	}
 }
 
+func TestCheckWebhooksNamesThePublicWebhookHost(t *testing.T) {
+	values := &chartValues{Webhooks: "direct"}
+	values.Exposure.Webhooks.Host = "hooks.acme.example"
+	values.facts.PublicURL = map[string]string{"app": "https://acme.example"}
+	r := &report{table: true}
+
+	checkWebhooks(values, r)
+
+	require.Equal(t, "direct: the git servers send events to https://hooks.acme.example/webhooks/", r.results[0].detail)
+}
+
 // awsNode is the aws-node DaemonSet of the vpc-cni add-on, trimmed to its
 // containers. The aws-eks-nodeagent container runs whether network policy is
 // on or off.

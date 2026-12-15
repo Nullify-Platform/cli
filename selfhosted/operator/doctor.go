@@ -230,7 +230,11 @@ func scmRangeResults(declared map[string][]string, services serviceList, pods po
 func checkWebhooks(values *chartValues, r *report) {
 	switch values.Webhooks {
 	case "direct":
-		r.pass("webhooks", "direct: the git servers send events to "+values.appURL()+"/webhooks/")
+		origin := values.appURL()
+		if values.Exposure.Webhooks.Host != "" {
+			origin = "https://" + values.Exposure.Webhooks.Host
+		}
+		r.pass("webhooks", "direct: the git servers send events to "+origin+"/webhooks/")
 	case "relay":
 		r.pass("webhooks", "relay: the install reads the GitHub deliveries and the changes of each relay connection")
 	default:

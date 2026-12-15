@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -65,4 +66,43 @@ func TestCheckInstallIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetupChecksOfExternalDependenciesFromValuesFiles(t *testing.T) {
+	values := &chartValues{}
+	values.PostgreSQL.Mode, values.ObjectStore.Mode = "external", "external"
+	c := &setupCheck{values: values}
+	r := &report{table: true}
+
+	c.checkPostgres(t.Context(), r)
+	c.checkObjectStore(t.Context(), r)
+
+	require.Len(t, r.results, 2)
+	for _, result := range r.results {
+		require.Equal(t, statusSkip, result.status)
+		require.Equal(t, notTestedFromValues, result.detail)
+	}
+}
+
+type unresolvedNames struct {
+	NetworkProber
+	lookups []string
+}
+
+func (n *unresolvedNames) LookupHost(_ context.Context, host string) ([]string, error) {
+	n.lookups = append(n.lookups, host)
+	return nil, errors.New("no such host")
+}
+
+func TestCheckNamesResolvesEachHostOnce(t *testing.T) {
+	values := &chartValues{Domain: "acme.example"}
+	values.facts.PublicURL = map[string]string{"app": "https://acme.example", "api": "https://acme.example/api", "dex": "https://dex.acme.example"}
+	names := &unresolvedNames{}
+	c := &setupCheck{values: values, net: names}
+	r := &report{table: true}
+
+	c.checkNames(t.Context(), r)
+
+	require.ElementsMatch(t, []string{"acme.example", "dex.acme.example"}, names.lookups)
+	require.Len(t, r.results, 2)
 }

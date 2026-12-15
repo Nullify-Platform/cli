@@ -225,8 +225,17 @@ func (c *setupCheck) publicHosts() (map[string]string, map[string]bool) {
 // balancer that the install makes.
 func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 	hosts, public := c.publicHosts()
+	publicHost := map[string]bool{}
+	for role, host := range hosts {
+		publicHost[host] = publicHost[host] || public[role]
+	}
+	checked := map[string]bool{}
 	for _, role := range sortedKeys(hosts) {
 		host := hosts[role]
+		if checked[host] {
+			continue
+		}
+		checked[host] = true
 		addresses, err := c.net.LookupHost(ctx, host)
 		check := "dns " + host
 		switch {
@@ -236,7 +245,7 @@ func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 		case err != nil:
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s does not resolve yet", host),
 				fix: "after the install, point " + host + " at the address of the ingress load balancer; setup prints it"})
-		case !public[role] && anyPublic(addresses):
+		case !publicHost[host] && anyPublic(addresses):
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s resolves to the public address %s, but it should stay in your network", host, strings.Join(addresses, ", ")),
 				fix: "point " + host + " at a private load balancer address"})
 		default:
@@ -410,10 +419,18 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 	}
 }
 
+// notTestedFromValues is the detail of an external dependency that the -f
+// values files name: setup tests the connection only from its own answers.
+const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
+
 // checkPostgres connects to an external PostgreSQL server and checks its
 // TLS certificate as the sslmode of the answers does.
 func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 	const check = "postgresql"
+	if c.a == nil && c.values != nil && c.values.PostgreSQL.Mode == "external" {
+		r.skip(check, notTestedFromValues)
+		return
+	}
 	if c.a == nil || !c.a.external(c.a.postgresMode) {
 		r.skip(check, "in the cluster")
 		return
@@ -479,6 +496,10 @@ func certPool(path string) (*x509.CertPool, error) {
 // guests may reach.
 func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 	const check = "object store"
+	if c.a == nil && c.values != nil && c.values.ObjectStore.Mode == "external" {
+		r.skip(check, notTestedFromValues)
+		return
+	}
 	if c.a == nil || !c.a.external(c.a.storeMode) {
 		r.skip(check, "in the cluster")
 		return
