@@ -384,6 +384,9 @@ func (r *setupRun) check(ctx context.Context) error {
 	all := &report{out: io.Discard, table: true}
 	preflight(ctx, r.k, r.values, all)
 	for _, result := range all.results {
+		if result.check == "license" {
+			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
+		}
 		if result.status == statusFail && (result.fix == secretsInitFix || namesPending(result, pending)) {
 			result.status, result.detail = statusWarn, result.detail+" (setup makes it)"
 		}
@@ -494,6 +497,10 @@ func aiText(values *chartValues) string {
 	return "uses " + strings.Join(types, ", ")
 }
 
+// everyRunSteps run again in every setup --apply: the licence of --license
+// replaces the one of an earlier run, and verify checks the release as it is.
+var everyRunSteps = []string{setupStepLicense, setupStepVerify}
+
 // steps runs the steps of setup --apply that did not finish in an earlier
 // run, and records each step in the setup state.
 func (r *setupRun) steps(ctx context.Context) error {
@@ -532,7 +539,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 		{setupStepVerify, r.verify},
 	}
 	for i, step := range steps {
-		if state.done(step.name) && step.name != setupStepVerify {
+		if state.done(step.name) && !slices.Contains(everyRunSteps, step.name) {
 			r.say("[%d/%d] %s: done in an earlier run", i+1, len(steps), step.name)
 			continue
 		}
