@@ -57,6 +57,7 @@ func healthCheck(ctx context.Context, k *kube) error {
 		r.add(crashLoopResult(pods))
 		r.add(podStartupResult(pods, now, values.managedPullRegistry()))
 	}
+	checkPostgresCluster(ctx, k, values, r)
 	checkToolboxHealth(ctx, k, values, r)
 	checkTemporalNamespace(ctx, k, values, r)
 	if values.Advanced.VulnDatabase.Enabled {

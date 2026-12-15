@@ -839,6 +839,7 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkCronJobs(ctx, k, time.Now(), r)
 	checkExpectedWorkloads(ctx, k, values, r)
 	checkMigrations(ctx, k, values.facts.MigrationKey, r)
+	checkPostgresCluster(ctx, k, values, r)
 	if exists(ctx, k, r, "wrapping key", "secret", values.facts.KeySecret, true) {
 		r.pass("wrapping key", "Secret "+values.facts.KeySecret+" exists")
 	}
