@@ -2,9 +2,9 @@ package operator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -101,32 +101,19 @@ func (f *sourceFlags) licenseFile(ctx context.Context, k *kube) ([]byte, error) 
 	return data[licenseSecretKey], nil
 }
 
-// jsonOutput reports a command that runs with --output json, the output flag
-// of the command group.
-func jsonOutput(cmd *cobra.Command) bool {
-	flag := cmd.Flags().Lookup("output")
-	return flag != nil && flag.Value.String() == "json"
+// jsonMode reports a command that runs with --output json.
+func jsonMode(cmd *cobra.Command) bool {
+	_, ok := jsonOutput(cmd)
+	return ok
 }
 
-// withResult runs the body of a command. With --output json the progress goes
-// to stderr and stdout gets one JSON document: ok, the release, the result of
-// the body and the error. The command still fails on an error.
-func withResult(cmd *cobra.Command, k *kube, run func() (any, error)) error {
-	if !jsonOutput(cmd) {
-		_, err := run()
-		return err
-	}
-	k.stdout = k.stderr
+// withResult runs the body of a command. With --output json the result of
+// the body is the data of the JSON envelope. The command still fails on an
+// error.
+func withResult(cmd *cobra.Command, _ *kube, run func() (any, error)) error {
 	result, err := run()
-	document := map[string]any{"ok": err == nil, "release": k.release, "namespace": k.namespace}
-	if result != nil {
-		document["result"] = result
-	}
-	if err != nil {
-		document["error"] = err.Error()
-	}
-	if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(document); encodeErr != nil {
-		return errors.Join(err, fmt.Errorf("write the JSON result: %w", encodeErr))
+	if result != nil && jsonMode(cmd) {
+		_ = emit(cmd, result, nil)
 	}
 	return err
 }
@@ -152,9 +139,8 @@ func upgradeCommand(s *settings) *cobra.Command {
 	var dryRun bool
 	var source sourceFlags
 	cmd := &cobra.Command{
-		Use:     "upgrade",
-		Aliases: []string{"update"},
-		Short:   "Preview an upgrade of the release, or apply it in maintenance mode with a backup and checks",
+		Use:   "upgrade",
+		Short: "Preview an upgrade of the release, or apply it in maintenance mode with a backup and checks",
 		Long: "upgrade --to X finds release X in the signed release index, checks the signature of its release.json, the\n" +
 			"chart digest and the chart archive sha256, refuses a release that needs a newer CLI, an unknown facts schema,\n" +
 			"an upgrade from a release older than its minUpgradeFrom or a downgrade below the rollbackSafeTo of the\n" +
@@ -265,7 +251,7 @@ func migrateCommand(s *settings) *cobra.Command {
 		return withResult(cmd, k, func() (any, error) {
 			var out strings.Builder
 			err := migratePlan(cmd.Context(), k, o, &out)
-			if !jsonOutput(cmd) {
+			if !jsonMode(cmd) {
 				_, _ = fmt.Fprint(k.stdout, out.String())
 			}
 			return migrateResult{Command: migrateStatus, Chart: o.chart.ref, Output: out.String()}, err
@@ -484,7 +470,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			}
 			return withResult(cmd, k, func() (any, error) {
 				state, err := readMaintenanceState(cmd.Context(), k)
-				if err == nil && !jsonOutput(cmd) {
+				if err == nil && !jsonMode(cmd) {
 					state.print(k.stdout)
 				}
 				return state, err
@@ -595,10 +581,7 @@ func backupCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if jsonOutput(cmd) {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"ok": true, "result": backups})
-			}
-			return printBackups(backups, args[0], cmd.OutOrStdout())
+			return emit(cmd, backups, func(w io.Writer) error { return printBackups(backups, args[0], w) })
 		},
 	}
 
@@ -622,7 +605,7 @@ func backupCommand(s *settings) *cobra.Command {
 					cluster = nil
 				}
 				err := verifyBackup(cmd.Context(), cluster, args[0], &out)
-				if !jsonOutput(cmd) {
+				if !jsonMode(cmd) {
 					_, _ = fmt.Fprint(k.stdout, out.String())
 				}
 				return map[string]any{"dir": args[0], "report": out.String()}, err

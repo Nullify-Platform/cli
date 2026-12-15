@@ -37,7 +37,10 @@ func readInstallLicense(path string) (*installLicenseFile, error) {
 // that file.
 func prepareInstallLicense(k *kube, o *releaseOptions) (func(), error) {
 	lic := o.license
-	settings := licenseSettings(lic.claims)
+	settings, err := licenseSettings(lic.claims)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkLicenseSettings(settings, o.values, o.set); err != nil {
 		return nil, err
 	}

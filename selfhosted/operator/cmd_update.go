@@ -1,0 +1,286 @@
+package operator
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+)
+
+// UpdateCheck is the data of nullify selfhosted update check.
+type UpdateCheck struct {
+	// Source is "distribution" for a fresh signed index or "cache" for the
+	// cached index.
+	Source    string `json:"source"`
+	Installed string `json:"installed,omitempty"`
+	Latest    string `json:"latest,omitempty"`
+	// Available are the releases newer than Installed (all releases when
+	// Installed is unknown), oldest first.
+	Available []release.IndexEntry `json:"available"`
+	// SecurityFix is true when a release of Available fixes a security issue.
+	SecurityFix bool `json:"securityFix"`
+	// Unsupported is true when the support window of Installed has ended.
+	Unsupported bool   `json:"unsupported"`
+	Registry    string `json:"registry,omitempty"`
+}
+
+func updateCommand(s *settings) *cobra.Command {
+	cmd := upgradeCommand(s)
+	cmd.Use = "update"
+	cmd.Short = "Check for new releases and read their release notes (with no subcommand, the earlier name of upgrade)"
+	cmd.Long = "update check and update notes read the signed release index of the distribution service with the licence\n" +
+		"credential, or the cached index with --offline and on an air-gapped install. update with no subcommand is the\n" +
+		"earlier name of nullify selfhosted upgrade and takes the same flags; use upgrade.\n\n" + cmd.Long
+	cmd.Example = ""
+	cmd.AddCommand(updateCheckCommand(s), updateNotesCommand(s))
+	return cmd
+}
+
+func updateCheckCommand(s *settings) *cobra.Command {
+	var offline bool
+	var installed string
+	cmd := &cobra.Command{
+		Use:   "check",
+		Short: "List the releases newer than the installed release that the licence allows",
+		Long: "check gets the signed release index from the distribution service, refuses an index older than the cached\n" +
+			"one, caches it and lists the releases the licence allows that are newer than the installed release. --offline\n" +
+			"reads the cached index only (from an earlier check or nullify selfhosted bundle import).",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result := UpdateCheck{Installed: strings.TrimPrefix(installed, "v")}
+			var index *release.Index
+			if offline || s.airgapped() {
+				keys, err := s.releaseKeys()
+				if err != nil {
+					return err
+				}
+				cache, err := s.releaseCache()
+				if err != nil {
+					return err
+				}
+				if index, err = cache.Index(keys, s.now()); err != nil {
+					return fmt.Errorf("read the cached release index: %w", err)
+				}
+				result.Source = "cache"
+			} else {
+				ch, _, err := s.channel()
+				if err != nil {
+					return err
+				}
+				releases, err := ch.Check(cmd.Context())
+				if err != nil {
+					return err
+				}
+				index, result.Source, result.Registry = releases.Index, "distribution", releases.Registry
+			}
+
+			if result.Installed == "" {
+				facts, _, _, err := s.installedVersion(cmd.Context(), cmd)
+				if err != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: installed version unknown: %v\n", err)
+				}
+				result.Installed = facts.Version
+			}
+			fillUpdateCheck(&result, index, s.now().UTC().Format("2006-01-02"))
+			return emit(cmd, result, func(w io.Writer) error { return printUpdateCheck(w, result) })
+		},
+	}
+	cmd.Flags().BoolVar(&offline, "offline", false, "read the cached release index only; make no network call")
+	cmd.Flags().StringVar(&installed, "installed", "", "installed release version (default read from --host or the cluster)")
+	return cmd
+}
+
+// fillUpdateCheck fills the releases newer than the installed release.
+func fillUpdateCheck(result *UpdateCheck, index *release.Index, today string) {
+	result.Available = []release.IndexEntry{}
+	for _, entry := range index.Releases {
+		if result.Installed != "" && release.ValidVersion(result.Installed) && release.Compare(entry.Version, result.Installed) <= 0 {
+			if entry.Version == result.Installed && entry.SupportedUntil != "" && entry.SupportedUntil < today {
+				result.Unsupported = true
+			}
+			continue
+		}
+		result.Available = append(result.Available, entry)
+		result.SecurityFix = result.SecurityFix || entry.SecurityFix
+	}
+	if latest, ok := index.Latest(); ok {
+		result.Latest = latest.Version
+	}
+}
+
+func printUpdateCheck(w io.Writer, result UpdateCheck) error {
+	installed := firstNonEmpty(result.Installed, "unknown")
+	if len(result.Available) == 0 {
+		_, err := fmt.Fprintf(w, "Installed %s is the newest release the licence allows (index from the %s).\n", installed, result.Source)
+		return err
+	}
+	_, _ = fmt.Fprintf(w, "Installed %s; %d newer releases (index from the %s):\n", installed, len(result.Available), result.Source)
+	for _, entry := range result.Available {
+		flags := ""
+		if entry.SecurityFix {
+			flags += " [security fix]"
+		}
+		if entry.MinUpgradeFrom != "" {
+			flags += " (upgrades from " + entry.MinUpgradeFrom + " or later)"
+		}
+		_, _ = fmt.Fprintf(w, "  %s  published %s%s\n", entry.Version, entry.PublishedAt.UTC().Format("2006-01-02"), flags)
+	}
+	if result.Unsupported {
+		_, _ = fmt.Fprintf(w, "The support window of %s has ended: upgrade.\n", installed)
+	}
+	_, err := fmt.Fprintf(w, "Read the notes: nullify selfhosted update notes --to %s\n", result.Latest)
+	return err
+}
+
+// ReleaseNotes are the notes and upgrade rules of one release.
+type ReleaseNotes struct {
+	Version         string   `json:"version"`
+	SecurityFix     bool     `json:"securityFix"`
+	MinUpgradeFrom  string   `json:"minUpgradeFrom,omitempty"`
+	RequiredActions []string `json:"requiredActions"`
+	NewValues       []string `json:"newValues"`
+	RemovedValues   []string `json:"removedValues"`
+	Notes           string   `json:"notes"`
+}
+
+// UpdateNotes is the data of nullify selfhosted update notes.
+type UpdateNotes struct {
+	From     string         `json:"from,omitempty"`
+	To       string         `json:"to"`
+	Releases []ReleaseNotes `json:"releases"`
+}
+
+func updateNotesCommand(s *settings) *cobra.Command {
+	var from, to string
+	var offline bool
+	cmd := &cobra.Command{
+		Use:   "notes",
+		Short: "Print the release notes and required actions of every release after --from up to --to",
+		Long: "notes downloads and checks release.json and the release notes of each release after --from (default the\n" +
+			"installed release) up to --to (default the newest release), and prints the notes and the required actions.\n" +
+			"--offline and an air-gapped install read the release cache only.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			from, to = strings.TrimPrefix(from, "v"), strings.TrimPrefix(to, "v")
+			offline = offline || s.airgapped()
+			keys, err := s.releaseKeys()
+			if err != nil {
+				return err
+			}
+			cache, err := s.releaseCache()
+			if err != nil {
+				return err
+			}
+
+			var ch *release.Channel
+			var index *release.Index
+			if offline {
+				if index, err = cache.Index(keys, s.now()); err != nil {
+					return fmt.Errorf("read the cached release index: %w", err)
+				}
+			} else {
+				if ch, _, err = s.channel(); err != nil {
+					return err
+				}
+				releases, err := ch.Check(cmd.Context())
+				if err != nil {
+					return err
+				}
+				index = releases.Index
+			}
+
+			if from == "" {
+				facts, _, _, err := s.installedVersion(cmd.Context(), cmd)
+				if err != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: installed version unknown, printing every release up to --to: %v\n", err)
+				}
+				from = facts.Version
+			}
+			if to == "" {
+				latest, ok := index.Latest()
+				if !ok {
+					return fmt.Errorf("%w: the release index is empty", release.ErrNotEntitled)
+				}
+				to = latest.Version
+			}
+			lower := firstNonEmpty(from, "0.0.0")
+			entries := index.Between(lower, to)
+			if len(entries) == 0 {
+				return fmt.Errorf("%w: no release after %s up to %s", ErrInvalidOption, lower, to)
+			}
+
+			result := UpdateNotes{From: from, To: to, Releases: []ReleaseNotes{}}
+			for _, entry := range entries {
+				m, err := cache.Manifest(keys, s.now(), entry.Version)
+				if errors.Is(err, release.ErrNotCached) && ch != nil {
+					var downloaded *release.Downloaded
+					if downloaded, err = ch.Download(cmd.Context(), entry.Version); err == nil {
+						m = downloaded.Manifest
+					}
+				}
+				if err != nil {
+					return fmt.Errorf("read release %s: %w", entry.Version, err)
+				}
+				notes, err := releaseNotes(cache, m)
+				if err != nil {
+					return err
+				}
+				notes.SecurityFix = entry.SecurityFix
+				result.Releases = append(result.Releases, notes)
+			}
+			return emit(cmd, result, func(w io.Writer) error { return printNotes(w, result) })
+		},
+	}
+	cmd.Flags().StringVar(&from, "from", "", "the release you upgrade from (default the installed release)")
+	cmd.Flags().StringVar(&to, "to", "", "the release you upgrade to (default the newest release)")
+	cmd.Flags().BoolVar(&offline, "offline", false, "read the release cache only; make no network call")
+	return cmd
+}
+
+// releaseNotes reads the cached notes of m, which the download checked
+// against release.json.
+func releaseNotes(cache *release.Cache, m *release.Manifest) (ReleaseNotes, error) {
+	notes := ReleaseNotes{Version: m.Version, RequiredActions: []string{}, NewValues: []string{}, RemovedValues: []string{}}
+	if m.Upgrade != nil {
+		notes.MinUpgradeFrom = m.Upgrade.MinUpgradeFrom
+		notes.RequiredActions = append(notes.RequiredActions, m.Upgrade.RequiredActions...)
+		notes.NewValues = append(notes.NewValues, m.Upgrade.NewValues...)
+		notes.RemovedValues = append(notes.RemovedValues, m.Upgrade.RemovedValues...)
+	}
+	if m.Notes == nil {
+		notes.Notes = "(release " + m.Version + " has no release notes)"
+		return notes, nil
+	}
+	raw, err := cache.ReadFile(m.Version, m.Notes.File)
+	if err != nil {
+		return ReleaseNotes{}, fmt.Errorf("read the notes of %s: %w", m.Version, err)
+	}
+	notes.Notes = strings.TrimSpace(string(raw))
+	return notes, nil
+}
+
+func printNotes(w io.Writer, result UpdateNotes) error {
+	for _, notes := range result.Releases {
+		header := "## " + notes.Version
+		if notes.SecurityFix {
+			header += " (security fix)"
+		}
+		_, _ = fmt.Fprintf(w, "%s\n\n", header)
+		if len(notes.RequiredActions) > 0 {
+			_, _ = fmt.Fprintln(w, "Required actions:")
+			for _, action := range notes.RequiredActions {
+				_, _ = fmt.Fprintf(w, "  - %s\n", action)
+			}
+			_, _ = fmt.Fprintln(w)
+		}
+		if len(notes.NewValues)+len(notes.RemovedValues) > 0 {
+			_, _ = fmt.Fprintf(w, "Values: %d new, %d removed\n\n", len(notes.NewValues), len(notes.RemovedValues))
+		}
+		_, _ = fmt.Fprintf(w, "%s\n\n", notes.Notes)
+	}
+	return nil
+}

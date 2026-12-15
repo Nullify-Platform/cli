@@ -30,10 +30,6 @@ const (
 	stepRollback  = "rollback"
 )
 
-// supportedFactsSchemas are the facts.json schemas of the operator ConfigMap
-// that this CLI reads.
-var supportedFactsSchemas = []int{1}
-
 // retryDelay is the wait before the one retry of a release download whose
 // signature or pin does not match: the index and its signature are two
 // objects that a promotion writes one after the other.

@@ -389,13 +389,13 @@ func TestCommand(t *testing.T) {
 			},
 			wantErr: ErrCommand},
 		{name: "purge needs the release name", dir: noCheckout,
-			args: []string{"uninstall", "--purge", "--kube-context", "prod", "--chart", "{chart}"}, stdin: "other\n",
+			args: []string{"uninstall", "--purge", "--apply", "--kube-context", "prod", "--chart", "{chart}"}, stdin: "other\n",
 			responses: []response{{match: "helm*list*", out: "[]"}},
 			want:      "Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and vulnerability data volumes and the namespaces of its Jobs and nullify-recipe-sandbox. Data encrypted under the deleted keys cannot be read again. Type the release name (nullify) to continue: ",
 			wantCalls: []string{"helm --kube-context prod --namespace nullify list --all --filter ^nullify$ --output json"},
 			wantErr:   ErrNotConfirmed},
 		{name: "purge runs the chart's purge script on the selected context", dir: noCheckout,
-			args:      []string{"uninstall", "--purge", "--yes", "--kube-context", "prod", "--chart", "{chart}"},
+			args:      []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--kube-context", "prod", "--chart", "{chart}"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"}},
 			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n",
 			wantCalls: []string{
@@ -405,7 +405,7 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod config view --minify --flatten --context prod",
 			}},
 		{name: "purge of an absent release passes the Job namespace", dir: noCheckout,
-			args:      []string{"uninstall", "--purge", "--yes", "--jobs-namespace", "scan-jobs", "--kube-context", "prod", "--chart", "{chart}"},
+			args:      []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--jobs-namespace", "scan-jobs", "--kube-context", "prod", "--chart", "{chart}"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*config view*", out: "kind: Config\n"}},
 			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data scan-jobs context prod config kind: Config\n",
 			wantCalls: []string{
@@ -521,7 +521,7 @@ func TestCommand(t *testing.T) {
 			},
 			wantErr: ErrCommand},
 		{name: "uninstall without purge keeps the data and needs no chart", dir: noCheckout,
-			args:      []string{"uninstall", "--kube-context", "prod"},
+			args:      []string{"uninstall", "--apply", "--kube-context", "prod"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`}},
 			want:      "release nullify removed; the generated Secrets, PVCs and the Job namespace are kept (--purge deletes them)\n",
 			wantCalls: []string{

@@ -53,6 +53,10 @@ func (r *report) add(result checkResult) {
 	if result.status == statusFail {
 		r.failed++
 	}
+	if sink, ok := r.out.(*jsonSink); ok {
+		sink.addCheck(result)
+		return
+	}
 	if r.table {
 		r.results = append(r.results, result)
 		return
@@ -69,7 +73,7 @@ func (r *report) add(result checkResult) {
 
 // flush prints the results of a table report.
 func (r *report) flush() {
-	if !r.table {
+	if _, ok := r.out.(*jsonSink); ok || !r.table {
 		return
 	}
 	writer := tabwriter.NewWriter(r.out, 0, 0, 2, ' ', 0)

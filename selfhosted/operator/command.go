@@ -6,6 +6,7 @@ package operator
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ type settings struct {
 	chart       string
 	version     string
 	opts        Options
+	g           globalOptions
 }
 
 func settingFromEnv(flag, env, fallback string) string {
@@ -119,6 +121,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	flags.StringVar(&s.version, "version", "", "chart version of an OCI chart")
 	flags.StringArrayVarP(&s.values, "values", "f", nil, "values file, repeatable")
 	flags.StringVar(&s.timeout, "timeout", "", "helm wait timeout (default 45m)")
+	addGlobalFlags(cmd, s)
 
 	cmd.AddCommand(
 		valuesCommand(s),
@@ -140,6 +143,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	)
 	cmd.AddCommand(maintenanceCommands(s)...)
 	cmd.AddCommand(opts.Extra...)
+	registerSurface(cmd, s)
 	return cmd
 }
 
@@ -159,7 +163,8 @@ func valuesCommand(s *settings) *cobra.Command {
 		},
 	}
 	f := initCmd.Flags()
-	f.StringVarP(&a.output, "output", "o", "nullify-values.yaml", "values file to write")
+	f.StringVarP(&a.output, "values-output", "o", "nullify-values.yaml", "values file to write")
+	_ = f.MarkShorthandDeprecated("values-output", "use --values-output")
 	f.BoolVar(&a.force, "force", false, "overwrite the values file")
 	f.StringVar(&a.keysSecret, "keys-secret", "", "also write a Secret manifest with a new wrapping key to this file and use it")
 	answerFlags(f, a)
@@ -238,23 +243,30 @@ func doctorCommand(s *settings) *cobra.Command {
 }
 
 func healthCommand(s *settings) *cobra.Command {
-	return &cobra.Command{
+	var watch time.Duration
+	cmd := &cobra.Command{
 		Use:   "health",
 		Short: "Check that the installed release is healthy, as one table; exit 1 on any failure",
 		Long: "health checks the rollout of every Deployment and StatefulSet, crash loops, PostgreSQL (version, TLS,\n" +
 			"pgvector and the other extensions, privileges, connections), the migrations and every bucket with\n" +
 			"k8s-preflight in a toolbox Pod, the AI providers, Temporal and its namespace, the freshness of the\n" +
 			"vulnerability data, the AI gateway, certificate expiry, Jobs pending over 10 minutes, volume usage\n" +
-			"and the gitmirror volumes.",
+			"and the gitmirror volumes. --watch runs the checks again at that interval until interrupted; with\n" +
+			"--output json it prints one envelope per run.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
 			}
+			if watch > 0 {
+				return s.watchHealth(cmd, k, watch)
+			}
 			return healthCheck(cmd.Context(), k)
 		},
 	}
+	cmd.Flags().DurationVar(&watch, "watch", 0, "run the checks again at this interval, for example 1m")
+	return cmd
 }
 
 func releaseFlags(cmd *cobra.Command, o *releaseOptions) {
@@ -282,7 +294,6 @@ func (s *settings) releaseOptions(cmd *cobra.Command, o releaseOptions, existing
 func installCommand(s *settings) *cobra.Command {
 	o := releaseOptions{}
 	a := &answers{catalog: s.opts.Catalog}
-	var licensePath string
 	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Ask the install questions, write the values file, create the Secrets and install the release",
@@ -293,8 +304,11 @@ func installCommand(s *settings) *cobra.Command {
 			"preflight, installs the release,\n" +
 			"waits for it and runs helm test. A secret flag takes a value, file:<path> or env:<variable>.\n" +
 			"--license " + LicenseFileName + " writes the licence bundle to the Secret <release>-license and sets the\n" +
-			"values that the licence decides (billing mode and origin, AI mode). Values that conflict with the licence\n" +
-			"stop the install. After the install, the release verifies the licence.",
+			"values that the licence decides (billing mode, region and origin, AI mode). Values that conflict with the\n" +
+			"licence stop the install. Without --chart it logs in to the registry with the licence credential, pulls the\n" +
+			"signed chart of the release (--version, default the newest release the licence allows) by digest and checks\n" +
+			"it against the signed release.json. After the install, the release verifies the licence.\n" +
+			"The subcommands use, add, list and remove keep the install profiles of ~/.nullify/selfhosted/installs.yaml.",
 		Example: "  nullify selfhosted install --license " + LicenseFileName + " -f values.yaml",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -302,43 +316,33 @@ func installCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var lic *installLicenseFile
+			if s.g.license != "" {
+				if lic, err = readInstallLicense(s.g.license); err != nil {
+					return err
+				}
+				if err := s.licensedChart(cmd, lic); err != nil {
+					return err
+				}
+			}
 			options, err := s.releaseOptions(cmd, o, nil)
 			if err != nil {
 				return err
 			}
-			if licensePath != "" {
-				if options.license, err = readInstallLicense(licensePath); err != nil {
-					return err
-				}
-			}
+			options.license = lic
 			return install(cmd.Context(), k, newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), options, a)
 		},
 	}
 	releaseFlags(cmd, &o)
 	f := cmd.Flags()
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout")
-	f.StringVar(&licensePath, "license", "", "licence bundle ("+LicenseFileName+") to install with the release")
-	f.StringVarP(&a.output, "output", "o", "nullify-values.yaml", "without -f: the values file to write")
+	f.StringVarP(&a.output, "values-output", "o", "nullify-values.yaml", "without -f: the values file to write")
+	_ = f.MarkShorthandDeprecated("values-output", "use --values-output")
 	f.BoolVar(&a.force, "force", false, "overwrite the values file")
 	f.BoolVar(&a.createSecrets, "create-secrets", false, "with the wizard (no -f), create the Secrets the written values file names that do not exist")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
 	return cmd
-}
-
-func statusCommand(s *settings) *cobra.Command {
-	return &cobra.Command{
-		Use:   "status",
-		Short: "Show the release, its workloads and why any pod is not ready",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			k, err := s.kube(cmd)
-			if err != nil {
-				return err
-			}
-			return status(cmd.Context(), k)
-		},
-	}
 }
 
 func infoCommand(s *settings) *cobra.Command {
@@ -355,24 +359,42 @@ func infoCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := s.checkHost(info.PublicURL.API); err != nil {
+				return err
+			}
 			return json.NewEncoder(k.stdout).Encode(info)
 		},
 	}
 }
 
 func logsCommand(s *settings) *cobra.Command {
-	return &cobra.Command{
+	var tail int
+	var since time.Duration
+	cmd := &cobra.Command{
 		Use:   "logs <component> [-- kubectl logs flags...]",
 		Short: "Show the logs of one chart component, e.g. api or pipelineworker",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if tail < 1 || tail > 2000 {
+				return fmt.Errorf("%w: --tail %d: use 1 to 2000", ErrInvalidOption, tail)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
 			}
-			return logs(cmd.Context(), k, args[0], args[1:])
+			extra := args[1:]
+			if !slices.ContainsFunc(extra, func(arg string) bool { return strings.HasPrefix(arg, "--tail") }) {
+				extra = append([]string{fmt.Sprintf("--tail=%d", tail)}, extra...)
+			}
+			if since > 0 {
+				extra = append(extra, "--since="+since.String())
+			}
+			return logs(cmd.Context(), k, args[0], extra)
 		},
 	}
+	cmd.Flags().IntVar(&tail, "tail", 200, "lines of each Pod to show, 1 to 2000")
+	cmd.Flags().DurationVar(&since, "since", 0, "show only lines newer than this, for example 1h")
+	return cmd
 }
 
 func bootstrapCommand(s *settings) *cobra.Command {
@@ -485,38 +507,72 @@ func restoreCommand(s *settings) *cobra.Command {
 
 func uninstallCommand(s *settings) *cobra.Command {
 	o := uninstallOptions{}
+	var apply, keepData bool
+	var confirmRelease string
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Uninstall the release; --purge also deletes the kept Secrets, volumes and namespaces",
-		Args:  cobra.NoArgs,
+		Long: "uninstall without --apply prints what it would delete and changes nothing. With --apply it removes the\n" +
+			"release and keeps the generated Secrets, the volumes and the Job namespace (--keep-data, the default), so a\n" +
+			"new install with the same values finds its data. --purge --apply also deletes them; it needs\n" +
+			"--confirm-release with the release name, or the name typed on a terminal. Data encrypted under the deleted\n" +
+			"keys cannot be read again.",
+		Example: "  nullify selfhosted uninstall --apply\n" +
+			"  nullify selfhosted uninstall --purge --confirm-release nullify --apply",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if keepData && o.purge {
+				return fmt.Errorf("%w: give one of --keep-data and --purge", ErrInvalidOption)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
+			}
+			if confirmRelease != "" && confirmRelease != k.release {
+				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
+			}
+			if !apply {
+				return previewUninstall(cmd, k, o.purge)
 			}
 			if o.purge {
 				if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
 					return err
 				}
+				o.yes = confirmRelease == k.release
+				if !o.yes && s.g.yes {
+					return fmt.Errorf("%w: --purge needs --confirm-release %s; --yes does not confirm a purge", ErrInvalidOption, k.release)
+				}
 			}
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}
-	cmd.Flags().BoolVar(&o.purge, "purge", false, "also delete the generated Secrets, PVCs, the Job namespace and the recipe sandbox namespace")
-	cmd.Flags().StringVar(&o.jobsNamespace, "jobs-namespace", "", "with --purge, the Job namespace of a release that is not installed, when the chart did not make it")
-	cmd.Flags().BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace")
-	cmd.Flags().BoolVar(&o.yes, "yes", false, "do not ask for confirmation")
+	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "uninstall (default: print what would be deleted)")
+	f.BoolVar(&keepData, "keep-data", false, "keep the generated Secrets, volumes and the Job namespace (the default without --purge)")
+	f.BoolVar(&o.purge, "purge", false, "also delete the generated Secrets, PVCs, the Job namespace and the recipe sandbox namespace")
+	f.StringVar(&confirmRelease, "confirm-release", "", "with --purge, the release name, to confirm the deletion of its data without a prompt")
+	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "with --purge, the Job namespace of a release that is not installed, when the chart did not make it")
+	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace")
 	return cmd
 }
 
 func supportBundleCommand(s *settings) *cobra.Command {
 	var output, since string
-	var summaryOnly bool
+	var summaryOnly, full bool
 	cmd := &cobra.Command{
 		Use:   "support-bundle",
-		Short: "Write a tar.gz of the release state and recent logs for Nullify support (no Secret data)",
-		Args:  cobra.NoArgs,
+		Short: "Write a tar.gz for Nullify support: pod health counts, or with --full the release state and redacted logs",
+		Long: "support-bundle writes the aggregate pod health counts of the release namespace (the default). --full also\n" +
+			"writes the release state, the objects of the release and the last --since of the logs of each pod, with\n" +
+			"credentials redacted and no Secret data. Read the bundle before you send it.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if full && summaryOnly {
+				return fmt.Errorf("%w: give one of --full and --summary-only", ErrInvalidOption)
+			}
+			if !full && cmd.Flags().Changed("since") {
+				return fmt.Errorf("%w: --since needs --full", ErrInvalidOption)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
@@ -524,12 +580,16 @@ func supportBundleCommand(s *settings) *cobra.Command {
 			if output == "" {
 				output = "nullify-support-" + time.Now().UTC().Format("20060102T150405Z") + ".tar.gz"
 			}
-			return supportBundle(cmd.Context(), k, output, since, summaryOnly)
+			if err := supportBundle(cmd.Context(), k, output, since, !full); err != nil {
+				return err
+			}
+			return emit(cmd, map[string]any{"file": output, "full": full}, func(io.Writer) error { return nil })
 		},
 	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "bundle file (default nullify-support-<timestamp>.tar.gz)")
-	cmd.Flags().StringVar(&since, "since", "2h", "log window of each pod")
-	cmd.Flags().BoolVar(&summaryOnly, "summary-only", false, "write only aggregate pod health counts for the release namespace")
-	cmd.MarkFlagsMutuallyExclusive("summary-only", "since")
+	cmd.Flags().StringVarP(&output, "file", "o", "", "bundle file (default nullify-support-<timestamp>.tar.gz)")
+	_ = cmd.Flags().MarkShorthandDeprecated("file", "use --file")
+	cmd.Flags().StringVar(&since, "since", "2h", "with --full, the log window of each pod")
+	cmd.Flags().BoolVar(&full, "full", false, "also write the release state, the objects and the redacted logs of each pod")
+	cmd.Flags().BoolVar(&summaryOnly, "summary-only", false, "write only the aggregate pod health counts (the default)")
 	return cmd
 }

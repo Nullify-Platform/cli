@@ -11,7 +11,7 @@ import (
 // `nullify k8s` group under its names.
 func TestCommandKeepsTheK8sCommands(t *testing.T) {
 	root := &cobra.Command{Use: "nullify"}
-	root.AddCommand(NewCommand())
+	root.AddCommand(NewCommand(func() (string, string) { return "", "" }))
 
 	for _, name := range []string{"selfhosted", "k8s", "self-hosted"} {
 		group, _, err := root.Find([]string{name})

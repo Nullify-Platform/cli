@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/selfhosted/region"
 )
 
 // LicenseFileName is the name of the licence bundle that Nullify gives a
@@ -52,6 +54,78 @@ type LicenseClaims struct {
 	Connectivity string    `json:"connectivity,omitempty"`
 	Region       string    `json:"region,omitempty"`
 	AISource     string    `json:"ai_source,omitempty"`
+	// Deployment is the signed deployment profile of a licence v4. Its
+	// fields win over the top-level fields of older licences.
+	Deployment *LicenseDeployment `json:"deployment,omitempty"`
+}
+
+// LicenseDeployment is the deployment profile of a licence: connectivity,
+// region, AI source and, for a Nullify test stack only, service URLs.
+type LicenseDeployment struct {
+	Connectivity string `json:"connectivity,omitempty"`
+	Region       string `json:"region,omitempty"`
+	AI           struct {
+		Source        string `json:"source,omitempty"`
+		GatewayRegion string `json:"gateway_region,omitempty"`
+	} `json:"ai"`
+	ServiceURLs *struct {
+		Billing      string `json:"billing,omitempty"`
+		Distribution string `json:"distribution,omitempty"`
+		AIGateway    string `json:"ai_gateway,omitempty"`
+	} `json:"service_urls,omitempty"`
+	StaffTestStack bool `json:"staff_test_stack,omitempty"`
+}
+
+// ConnectivityValue returns the connectivity of the licence: connected,
+// airgapped or empty.
+func (c LicenseClaims) ConnectivityValue() string {
+	if c.Deployment != nil && c.Deployment.Connectivity != "" {
+		return c.Deployment.Connectivity
+	}
+	return c.Connectivity
+}
+
+// RegionValue returns the region of the licence: au, eu, us or empty.
+func (c LicenseClaims) RegionValue() string {
+	if c.Region == "" && c.Deployment != nil {
+		return c.Deployment.Region
+	}
+	return c.Region
+}
+
+// AISourceValue returns the AI source of the licence: byok, nullify-gateway
+// or empty.
+func (c LicenseClaims) AISourceValue() string {
+	if c.Deployment != nil && c.Deployment.AI.Source != "" {
+		return c.Deployment.AI.Source
+	}
+	return c.AISource
+}
+
+// serviceURL returns the service URL of a Nullify test stack licence.
+func (c LicenseClaims) serviceURL(pick func(billing, distribution, gateway string) string) string {
+	if c.Deployment == nil || c.Deployment.ServiceURLs == nil {
+		return ""
+	}
+	u := c.Deployment.ServiceURLs
+	return pick(u.Billing, u.Distribution, u.AIGateway)
+}
+
+// Endpoints returns the Nullify endpoints of the licence from its region and
+// cloud URL claims. It returns region.ErrNoRegion for a licence with neither.
+func (c LicenseClaims) Endpoints() (region.Endpoints, error) {
+	billing := firstNonEmpty(c.serviceURL(func(b, _, _ string) string { return b }), c.CloudURL)
+	endpoints, err := region.Resolve(c.RegionValue(), billing)
+	if err != nil {
+		return region.Endpoints{}, err
+	}
+	if distribution := c.serviceURL(func(_, d, _ string) string { return d }); distribution != "" {
+		endpoints.DistributionURL = distribution
+	}
+	if gateway := c.serviceURL(func(_, _, g string) string { return g }); gateway != "" {
+		endpoints.GatewayURL = gateway
+	}
+	return endpoints, nil
 }
 
 // readLicenseBundle reads a licence bundle, or a signed licence document,
@@ -142,10 +216,21 @@ func signedLicenseOf(raw []byte) ([]byte, error) {
 	return bundle.License, nil
 }
 
-// licenseSetting is a chart value that the licence decides.
+// licenseSetting is a chart value that the licence decides. same, when set,
+// accepts a value of the values files that means the same as value.
 type licenseSetting struct {
 	path  []string
 	value string
+	same  func(string) bool
+}
+
+// conflicts reports whether value, from a values file or --set, differs from
+// the value that the licence decides.
+func (s licenseSetting) conflicts(value string) bool {
+	if value == "" || value == s.value {
+		return false
+	}
+	return s.same == nil || !s.same(value)
 }
 
 func (s licenseSetting) option() string {
@@ -159,25 +244,43 @@ const (
 )
 
 // licenseSettings returns the chart values that the claims decide: the
-// billing mode, the billing origin and the AI mode.
-func licenseSettings(claims LicenseClaims) []licenseSetting {
+// billing mode, the billing region and origin, and the AI mode.
+func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 	var settings []licenseSetting
 	switch {
-	case claims.Connectivity == "airgapped":
+	case claims.ConnectivityValue() == "airgapped":
 		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: "offline"})
 	case len(claims.BillingModes) == 1:
 		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: claims.BillingModes[0]})
 	}
-	if claims.CloudURL != "" {
-		settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "url"}, value: claims.CloudURL})
-	}
+
+	endpoints, err := claims.Endpoints()
 	switch {
-	case claims.AISource == aiSourceGateway:
+	case errors.Is(err, region.ErrNoRegion):
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+	default:
+		if endpoints.Region != "" {
+			settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "region"}, value: string(endpoints.Region)})
+		}
+		regional, isRegional := region.Lookup(endpoints.Region)
+		if isRegional && region.SameOrigin(endpoints.BillingURL, regional.BillingURL) {
+			settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "url"}, value: "",
+				same: func(v string) bool { return region.SameOrigin(v, regional.BillingURL) }})
+		} else {
+			url := endpoints.BillingURL
+			settings = append(settings, licenseSetting{path: []string{"billing", "cloud", "url"}, value: url,
+				same: func(v string) bool { return region.SameOrigin(v, url) }})
+		}
+	}
+
+	switch source := claims.AISourceValue(); {
+	case source == aiSourceGateway:
 		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: "nullifyGateway"})
-	case claims.AISource == "" && len(claims.AIModes) == 1:
+	case source == "" && len(claims.AIModes) == 1:
 		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: claims.AIModes[0]})
 	}
-	return settings
+	return settings, nil
 }
 
 // licenseValues returns a values document with the settings.
@@ -212,7 +315,7 @@ func checkLicenseSettings(settings []licenseSetting, files, set []string) error 
 			return fmt.Errorf("read values file %s: %w", file, err)
 		}
 		for _, setting := range settings {
-			if value, ok := lookupValue(values, setting.path); ok && value != "" && value != setting.value {
+			if value, ok := lookupValue(values, setting.path); ok && setting.conflicts(value) {
 				conflicts = append(conflicts, fmt.Sprintf("%s sets %s to %q", file, setting.option(), value))
 			}
 		}
@@ -220,7 +323,7 @@ func checkLicenseSettings(settings []licenseSetting, files, set []string) error 
 	for _, assignment := range set {
 		key, value, _ := strings.Cut(assignment, "=")
 		for _, setting := range settings {
-			if key == setting.option() && value != "" && value != setting.value {
+			if key == setting.option() && setting.conflicts(value) {
 				conflicts = append(conflicts, fmt.Sprintf("--set sets %s to %q", key, value))
 			}
 		}
