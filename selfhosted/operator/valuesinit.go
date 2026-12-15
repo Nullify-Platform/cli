@@ -54,6 +54,8 @@ var (
 	postgresSSLModes = []string{"verify-full", "verify-ca", "require"}
 	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure", "oci", "ibm", "alibaba"}
 	storeProviders   = []string{"s3", "s3Compatible"}
+	postgresAuths    = []string{"password", "rdsIam"}
+	storeAuths       = []string{"accessKey", "workloadIdentity"}
 	booleans         = []string{"true", "false"}
 
 	// knownIngressClasses are the classes whose controller Pods the chart
@@ -148,9 +150,12 @@ type answers struct {
 	postgresSSLMode      string
 	postgresCAFile       string
 	postgresProvision    string
+	postgresAuth         string
+	postgresAWSRegion    string
 	postgresOwnerUser    string
 	storeMode            string
 	storeProvider        string
+	storeAuth            string
 	storeRegion          string
 	storeEndpoint        string
 	storePathStyle       string
@@ -355,6 +360,15 @@ func (a *answers) questions() []question {
 	if a.external(a.postgresMode) {
 		qs = append(qs,
 			question{field: &a.postgresProvider, flag: "postgres-provider", prompt: "PostgreSQL provider", choices: postgresVendors, fallback: "generic"},
+		)
+		if a.awsDatabase() {
+			qs = append(qs, question{field: &a.postgresAuth, flag: "postgres-auth", prompt: "PostgreSQL sign-in: password, or rdsIam (an RDS IAM token from the workload identity)",
+				choices: postgresAuths, fallback: awsDefault(a.platform, "rdsIam", "password")})
+			if a.postgresAuth == "rdsIam" {
+				qs = append(qs, question{field: &a.postgresAWSRegion, flag: "postgres-aws-region", prompt: "AWS region of the database"})
+			}
+		}
+		qs = append(qs,
 			question{field: &a.postgresHost, flag: "postgres-host", prompt: "PostgreSQL host"},
 			question{field: &a.postgresPort, flag: "postgres-port", prompt: "PostgreSQL port", fallback: "5432"},
 			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: postgresSSLModes, fallback: "verify-full"},
@@ -371,6 +385,10 @@ func (a *answers) questions() []question {
 		qs = append(qs,
 			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform)},
 			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region (oke: the OCI region; iks: the COS region; ack: the region id such as cn-hangzhou)", fallback: "us-east-1"})
+		if a.storeProvider == "s3" {
+			qs = append(qs, question{field: &a.storeAuth, flag: "object-store-auth", prompt: "Object store sign-in: accessKey (a key in a Secret), or workloadIdentity (the IAM role of the ServiceAccounts)",
+				choices: storeAuths, fallback: awsDefault(a.platform, "workloadIdentity", "accessKey")})
+		}
 		if a.storeProvider == "s3Compatible" {
 			qs = append(qs,
 				question{field: &a.storeEndpoint, flag: "object-store-endpoint", prompt: "Object store endpoint URL" + storeEndpointHint(a.platform)},
@@ -554,7 +572,7 @@ func (a *answers) secrets() []secretSpec {
 			{key: "tls.key", flag: "tls-key", prompt: "private key PEM file of the certificate", file: true},
 		}})
 	}
-	if a.external(a.postgresMode) {
+	if a.external(a.postgresMode) && !a.postgresTokenAuth() {
 		owned := a.postgresProvision != "false"
 		role := func(key, flag, prompt string) secretItem {
 			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned}
@@ -570,7 +588,7 @@ func (a *answers) secrets() []secretSpec {
 			specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.postgresCAFile}}})
 		}
 	}
-	if a.external(a.storeMode) {
+	if a.external(a.storeMode) && !a.storeWorkloadIdentity() {
 		specs = append(specs, secretSpec{name: objectStoreSecret, keys: []secretItem{
 			{key: "access-key-id", flag: "object-store-access-key-id", prompt: "object store access key id"},
 			{key: "secret-access-key", flag: "object-store-secret-access-key", prompt: "object store secret access key"},
@@ -1047,6 +1065,10 @@ func (a *answers) values() map[string]any {
 		if a.postgresCAFile != "" {
 			external["caConfigMap"] = postgresCAConfigMap
 		}
+		if a.postgresTokenAuth() {
+			delete(external, "existingSecret")
+			external["auth"], external["awsRegion"] = "rdsIam", a.postgresAWSRegion
+		}
 		values["postgresql"].(map[string]any)["external"] = external
 	}
 	if a.observabilityMode == "otlp" {
@@ -1075,7 +1097,7 @@ func (a *answers) values() map[string]any {
 	if a.scm == scmGitLab {
 		a.gitlabAdvanced(advanced)
 	}
-	if a.profile != "minimal" {
+	if a.profile != "minimal" && !a.postgresTokenAuth() {
 		advanced["backup"] = map[string]any{"enabled": true}
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
@@ -1266,9 +1288,9 @@ func (a *answers) objectStoreValues() map[string]any {
 	if !a.external(a.storeMode) {
 		return store
 	}
-	external := map[string]any{
-		"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey",
-		"accessKey": map[string]any{"existingSecret": objectStoreSecret},
+	external := map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": objectStoreSecret}}
+	if a.storeWorkloadIdentity() {
+		external = map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "workloadIdentity"}
 	}
 	if a.storeProvider == "s3Compatible" {
 		external["endpoint"] = a.storeEndpoint
@@ -1616,6 +1638,8 @@ func (a *answers) allQuestions() []question {
 	a.postgresMode, a.storeMode, a.storeProvider = "external", "external", "s3Compatible"
 	a.aiProviders, a.observabilityMode, a.createSecrets = "openaiCompatible", "otlp", false
 	all := a.questions()
+	a.postgresProvider, a.postgresAuth, a.storeProvider = "aurora", "rdsIam", "s3"
+	all = append(all, a.questions()...)
 	a.ingressMode, a.identityMode, a.postgresMode, a.storeMode = "ingress", "dex", "internal", "internal"
 	a.ingressClass = "alb"
 	all = append(all, a.questions()...)
@@ -1643,6 +1667,35 @@ func secretInputFlags(f *pflag.FlagSet, a *answers) {
 func presetIngressClass(platform string) string {
 	preset, _ := presetOf(platform)
 	return preset.ingressClass
+}
+
+// awsDatabase is true for a database on RDS or Aurora, which can take RDS IAM
+// sign-in.
+func (a *answers) awsDatabase() bool {
+	return a.external(a.postgresMode) && slices.Contains([]string{"rds", "aurora"}, a.postgresProvider)
+}
+
+// postgresTokenAuth is true when the release signs in to PostgreSQL with an
+// RDS IAM token. Then the release has no password Secret, and advanced.backup
+// is off: the chart backs up only with password sign-in.
+func (a *answers) postgresTokenAuth() bool {
+	return a.awsDatabase() && a.postgresAuth == "rdsIam"
+}
+
+// storeWorkloadIdentity is true when the release signs in to Amazon S3 with
+// the IAM role of its ServiceAccounts (advanced.workloadIdentity, which the
+// eks infra overlay sets), not with an access key.
+func (a *answers) storeWorkloadIdentity() bool {
+	return a.external(a.storeMode) && a.storeProvider == "s3" && a.storeAuth == "workloadIdentity"
+}
+
+// awsDefault is onEKS on the platform eks, where the infra module gives the
+// release a workload identity, and other elsewhere.
+func awsDefault(platform, onEKS, other string) string {
+	if platform == "eks" {
+		return onEKS
+	}
+	return other
 }
 
 // storeProviderDefault is the object store provider that the questions
