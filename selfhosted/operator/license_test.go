@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -215,6 +216,65 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 				require.JSONEq(t, string(bundle.License), string(got.License))
 				require.Equal(t, tt.wantList, string(manifest.Data[revocationsSecretKey]))
 			}
+		})
+	}
+}
+
+func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
+	installPublic, installPrivate, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	otherPublic, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pem, err := encodePrivateKeyPEM(installPrivate)
+	require.NoError(t, err)
+	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})})
+	require.NoError(t, err)
+
+	const get = "kubectl --context fixture --namespace nullify get secret "
+	const getGenerated = get + "nullify-generated -o json"
+	const getLicence = get + "nullify-license --ignore-not-found -o name"
+	const readLicence = get + "nullify-license --ignore-not-found -o json"
+	const create = "kubectl --context fixture --namespace nullify create -f -"
+	tests := []struct {
+		name       string
+		claims     LicenseClaims
+		wantCalls  []string
+		wantOutput string
+		wantErr    error
+	}{
+		{name: "a licence of this install is written",
+			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(installPublic), Plan: "enterprise", ExpiresAt: time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)},
+			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, create},
+			wantOutput: "wrote licence lic-1 (customer acme, plan enterprise, expires 2027-01-14) to Secret nullify-license\n" +
+				"the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n"},
+		{name: "a licence of another install is refused",
+			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-b", Plan: "enterprise"},
+			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
+		{name: "a licence of another install key is refused",
+			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(otherPublic), Plan: "enterprise"},
+			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _ := licenseBundleFile(t, tt.claims, "credential")
+			calls := fakeTools(t, []response{
+				{match: getGenerated, out: string(generated)},
+				{match: readLicence},
+				{match: getLicence},
+				{match: create},
+			})
+			authority := &fakeAuthority{err: fmt.Errorf("%w: no api Deployment nullify-api", ErrReleaseMissing)}
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", opts: Options{License: authority}})
+			var stdout bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(new(bytes.Buffer))
+			cmd.SetArgs([]string{file, "--apply"})
+
+			err := cmd.ExecuteContext(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
+			require.Equal(t, tt.wantOutput, stdout.String())
 		})
 	}
 }

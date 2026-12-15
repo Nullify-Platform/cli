@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -193,6 +194,10 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 		return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
 	}
 	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
+	verified := err == nil
+	if errors.Is(err, ErrReleaseMissing) {
+		summary, err = unverifiedLicenseSummary(bundle, string(installID))
+	}
 	if err != nil {
 		return fmt.Errorf("verify the licence file: %w", err)
 	}
@@ -234,7 +239,25 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
 		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), secretName)
+	if !verified {
+		_, _ = fmt.Fprintf(k.stdout, "the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n")
+	}
 	return nil
+}
+
+// unverifiedLicenseSummary returns the summary of the licence in bundle from
+// its unverified claims, for an install that has no release yet. It refuses a
+// licence that names another install.
+func unverifiedLicenseSummary(bundle LicenseBundle, installID string) (LicenseSummary, error) {
+	claims, err := bundle.claims()
+	if err != nil {
+		return LicenseSummary{}, err
+	}
+	if claims.InstallID != installID {
+		return LicenseSummary{}, fmt.Errorf("%w: licence %s names install %q, this install is %q", ErrLicenseWrongInstall, claims.ID, claims.InstallID, installID)
+	}
+	return LicenseSummary{ID: claims.ID, Customer: claims.Customer, Plan: claims.Plan, InstallID: claims.InstallID,
+		ExpiresAt: claims.ExpiresAt, InstallPublicKey: claims.InstallPublicKey}, nil
 }
 
 // credentialOf returns the credential of the licence bundle in the data of
