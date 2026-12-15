@@ -138,6 +138,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 		supportBundleCommand(s),
 		licenseCommand(s),
 	)
+	cmd.AddCommand(maintenanceCommands(s)...)
 	cmd.AddCommand(opts.Extra...)
 	return cmd
 }
@@ -325,75 +326,6 @@ func installCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
-func upgradeCommand(s *settings) *cobra.Command {
-	o := releaseOptions{}
-	b := backupOptions{}
-	var apply, noBackup, skipVerify bool
-	cmd := &cobra.Command{
-		Use:     "upgrade",
-		Aliases: []string{"update"},
-		Short:   "Preview an upgrade of the release, or apply it with a backup and health checks",
-		Long: "upgrade without --apply renders the chart and prints the chart versions, the changes of secrets init and the\n" +
-			"preflight verdict; it changes nothing. With --apply it runs nullify selfhosted secrets init and the doctor\n" +
-			"preflight, then nullify selfhosted backup into --backup-dir (or --no-backup), then helm upgrade with the -f\n" +
-			"files and --set, then the health checks and the smoke test. With no --chart, it uses the current revision's\n" +
-			"recorded OCI source. Without -f it keeps the values of the release on the defaults of the new chart\n" +
-			"(--reset-then-reuse-values). Migrations are forward only.",
-		Example: "  nullify selfhosted upgrade --chart ./nullify-1.2.3.tgz\n" +
-			"  nullify selfhosted upgrade --chart oci://registry.example.com/nullify/charts/nullify --version 1.2.3 --apply --backup-dir ./backup --backup-recipient ./cert.pem",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if apply && o.dryRun {
-				return fmt.Errorf("%w: give one of --apply and --dry-run", ErrInvalidOption)
-			}
-			if apply && !noBackup && (o.backupDir == "" || b.recipient == "") {
-				return fmt.Errorf("%w: --apply needs --backup-dir and --backup-recipient, or --no-backup when you have provider snapshots", ErrInvalidOption)
-			}
-			if noBackup && o.backupDir != "" {
-				return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
-			}
-			k, err := s.kube(cmd)
-			if err != nil {
-				return err
-			}
-			options := o
-			options.dryRun = !apply
-			options.chart = chartSource{ref: s.chart, version: s.version}
-			options.values = s.values
-			options.timeout = s.timeoutValue()
-			b.timeout = options.timeout
-			if err := upgrade(cmd.Context(), k, options, b); err != nil {
-				return err
-			}
-			if !apply {
-				_, _ = fmt.Fprintln(k.stderr, "Preview complete. To upgrade, add --apply with --backup-dir and --backup-recipient.")
-				return nil
-			}
-			if skipVerify {
-				return nil
-			}
-			if err := healthCheck(cmd.Context(), k); err != nil {
-				return fmt.Errorf("release upgraded but health checks failed: %w", err)
-			}
-			if err := smokeTest(cmd.Context(), k, "10m"); err != nil {
-				return fmt.Errorf("release upgraded but the smoke test failed: %w", err)
-			}
-			return nil
-		},
-	}
-	releaseFlags(cmd, &o)
-	f := cmd.Flags()
-	f.BoolVar(&apply, "apply", false, "back up, upgrade and verify the release (default: preview only)")
-	f.BoolVar(&noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first)")
-	f.BoolVar(&skipVerify, "skip-verify", false, "with --apply, do not run the health checks and the smoke test after the upgrade")
-	f.StringVar(&o.backupDir, "backup-dir", "", "empty backup directory on encrypted storage, for nullify selfhosted backup before the upgrade")
-	f.BoolVar(&o.allowDowngrade, "allow-downgrade", false, "upgrade to a chart older than the installed one (migrations are forward only)")
-	f.BoolVar(&o.dryRun, "dry-run", false, "preview only (the default without --apply); exits 1 when secrets init or the preflight would stop the upgrade")
-	f.BoolVar(&b.skipDatabases, "backup-skip-databases", false, "with --backup-dir, save Secrets and values only")
-	f.StringVar(&b.recipient, "backup-recipient", "", "with --backup-dir, the certificate (PEM) the key Secrets are encrypted to")
-	return cmd
-}
-
 func statusCommand(s *settings) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
@@ -507,34 +439,6 @@ func testCommand(s *settings) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&smoke, "smoke", false, "run the smoke test on a test install too")
 	cmd.Flags().StringVar(&timeout, "test-timeout", "10m", "helm test timeout")
-	return cmd
-}
-
-func backupCommand(s *settings) *cobra.Command {
-	o := backupOptions{}
-	cmd := &cobra.Command{
-		Use:   "backup",
-		Short: "Save the release values, Secrets and database dumps to a local directory",
-		Long: "backup writes release.json, values.yaml, the key Secrets encrypted to --recipient (the chart's\n" +
-			"export-secrets.sh), buckets.json and a pg_dump of every database to --output. --in-cluster runs the\n" +
-			"chart's backup CronJob once instead.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			k, err := s.kube(cmd)
-			if err != nil {
-				return err
-			}
-			o.timeout = s.timeoutValue()
-			if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-				return err
-			}
-			return backup(cmd.Context(), k, o)
-		},
-	}
-	cmd.Flags().StringVarP(&o.output, "output", "o", "", "backup directory (must be empty or absent)")
-	cmd.Flags().StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (the chart's export-secrets.sh)")
-	cmd.Flags().BoolVar(&o.skipDatabases, "skip-databases", false, "save values and Secrets only")
-	cmd.Flags().BoolVar(&o.inCluster, "in-cluster", false, "run the chart's backup CronJob once and wait for it")
 	return cmd
 }
 

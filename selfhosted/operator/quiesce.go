@@ -115,10 +115,7 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	if err := k.helmStream(ctx, args...); err != nil {
 		return fmt.Errorf("upgrade release %s after restore: %w; run nullify selfhosted restore again when the cause is fixed", k.release, err)
 	}
-	if err := startDeployments(ctx, k, o.timeout, nil); err != nil {
-		return err
-	}
-	return resumeCronJobs(ctx, k)
+	return resumeWorkloads(ctx, k, o.timeout)
 }
 
 // temporalDatabases are the databases of the backup that Temporal writes:
@@ -135,9 +132,37 @@ func temporalDatabases(values *chartValues) []string {
 	return names
 }
 
-// stopWriters suspends the CronJobs, stops the Deployments, deletes the
-// running Jobs and waits until their Pods are gone.
+// stopWriters suspends the CronJobs, stops the Deployments and the bundled
+// Temporal, deletes the running Jobs, waits until their Pods are gone and
+// checks that no client uses a Temporal database.
 func stopWriters(ctx context.Context, k *kube, values *chartValues, timeout string) error {
+	if err := stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release)); err != nil {
+		return err
+	}
+	return checkTemporalStopped(ctx, k, values)
+}
+
+// quiesce stops everything of the release that writes to the databases for a
+// maintenance window: it suspends the CronJobs, stops the Deployments, deletes
+// the unfinished Jobs and waits until their Pods are gone. Temporal keeps
+// running. resumeWorkloads undoes it.
+func quiesce(ctx context.Context, k *kube, values *chartValues, timeout string) error {
+	return stopWorkloads(ctx, k, values, timeout, nil)
+}
+
+// resumeWorkloads gives each stopped Deployment its replicas back and resumes
+// the suspended CronJobs.
+func resumeWorkloads(ctx context.Context, k *kube, timeout string) error {
+	if err := startDeployments(ctx, k, timeout, nil); err != nil {
+		return err
+	}
+	return resumeCronJobs(ctx, k)
+}
+
+// stopWorkloads suspends the CronJobs, stops the Deployments and the
+// Deployments of temporal, deletes the running Jobs and waits until their Pods
+// are gone.
+func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout string, temporal []string) error {
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
 		return fmt.Errorf("%w: timeout %q: %w", ErrInvalidOption, timeout, err)
@@ -146,7 +171,7 @@ func stopWriters(ctx context.Context, k *kube, values *chartValues, timeout stri
 	if err != nil {
 		return err
 	}
-	grace, err := stopDeployments(ctx, k, bundledTemporal(values, k.release))
+	grace, err := stopDeployments(ctx, k, temporal)
 	if err != nil {
 		return err
 	}
@@ -156,7 +181,7 @@ func stopWriters(ctx context.Context, k *kube, values *chartValues, timeout stri
 	if err := waitPodsGone(ctx, k, workloads+",!batch.kubernetes.io/job-name", limit); err != nil {
 		return err
 	}
-	if values.temporalBundled() {
+	if len(temporal) > 0 {
 		if err := waitPodsGone(ctx, k, ownedSelector(k.release)+",nullify.io/temporal-server=true", limit); err != nil {
 			return err
 		}
@@ -180,10 +205,7 @@ func stopWriters(ctx context.Context, k *kube, values *chartValues, timeout stri
 	if err := checkJobsStopped(ctx, k, owned); err != nil {
 		return err
 	}
-	if err := checkJobsStopped(ctx, jobs, tasks); err != nil {
-		return err
-	}
-	return checkTemporalStopped(ctx, k, values)
+	return checkJobsStopped(ctx, jobs, tasks)
 }
 
 // releaseJob reports a Job of the release: one the chart renders, or one that

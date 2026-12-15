@@ -2,15 +2,20 @@ package operator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 )
 
@@ -120,6 +125,9 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	if err := writeJSON(filepath.Join(staging, "release.json"), manifest); err != nil {
 		return err
 	}
+	if err := writeChecksums(staging); err != nil {
+		return err
+	}
 
 	if err := publishBackup(o.output, staging); err != nil {
 		return err
@@ -189,7 +197,7 @@ func databaseArgs(values *chartValues, database string) []string {
 // change.
 func checkBackupTarget(ctx context.Context, o backupOptions) error {
 	if o.output == "" || o.recipient == "" {
-		return fmt.Errorf("%w: --output and --recipient are required (or --in-cluster)", ErrInvalidOption)
+		return fmt.Errorf("%w: --dir and --recipient are required (or --in-cluster)", ErrInvalidOption)
 	}
 	if entries, err := os.ReadDir(o.output); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%w: %s is not empty", ErrOutputExists, o.output)
@@ -253,7 +261,7 @@ func publishBackup(output, staging string) error {
 	for _, dump := range dumps {
 		planned = append(planned, filepath.Join("databases", dump.Name()))
 	}
-	planned = append(planned, "release.json")
+	planned = append(planned, checksumsFile, "release.json")
 
 	databases := filepath.Join(output, "databases")
 	if err := os.Mkdir(databases, 0o700); err != nil {
@@ -381,4 +389,215 @@ func writePrivate(path string, data []byte) error {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
+}
+
+// checksumsFile lists the SHA-256 of every other file of a backup directory,
+// in the format of sha256sum.
+const checksumsFile = "checksums.sha256"
+
+// backupFiles returns the files of a backup directory that the checksums
+// cover, relative to the directory, in a stable order.
+func backupFiles(dir string) ([]string, error) {
+	files := []string{"values.yaml", secretsFile, "buckets.json", "release.json"}
+	dumps, err := os.ReadDir(filepath.Join(dir, "databases"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read database dumps: %w", err)
+	}
+	for _, dump := range dumps {
+		files = append(files, filepath.ToSlash(filepath.Join("databases", dump.Name())))
+	}
+	return files, nil
+}
+
+// writeChecksums writes checksums.sha256 of the files of the backup
+// directory.
+func writeChecksums(dir string) error {
+	files, err := backupFiles(dir)
+	if err != nil {
+		return err
+	}
+	var lines strings.Builder
+	for _, file := range files {
+		sum, err := fileDigest(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(&lines, "%s  %s\n", sum, file)
+	}
+	return writePrivate(filepath.Join(dir, checksumsFile), []byte(lines.String()))
+}
+
+// verifyChecksums checks every file of checksums.sha256 and that the file
+// lists every file of the backup. It returns ErrNoChecksums for a backup
+// without the file.
+func verifyChecksums(dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, checksumsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrNoChecksums, dir)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", checksumsFile, err)
+	}
+	listed := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		sum, file, ok := strings.Cut(line, "  ")
+		if !ok || !filepath.IsLocal(filepath.FromSlash(file)) {
+			return fmt.Errorf("%w: %s line %q", ErrInvalidBackup, checksumsFile, line)
+		}
+		listed[file] = sum
+	}
+	files, err := backupFiles(dir)
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		want, ok := listed[file]
+		if !ok {
+			return fmt.Errorf("%w: %s does not list %s", ErrInvalidBackup, checksumsFile, file)
+		}
+		got, err := fileDigest(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+		}
+		if got != want {
+			return fmt.Errorf("%w: %s has sha256 %s, %s records %s", ErrInvalidBackup, file, got, checksumsFile, want)
+		}
+	}
+	return nil
+}
+
+func fileDigest(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// verifyBackup checks a backup directory: its files, its checksums and, with
+// a cluster, that pg_restore reads the table of contents of each dump in a
+// toolbox Pod of the release.
+func verifyBackup(ctx context.Context, k *kube, dir string, out io.Writer) error {
+	r := &report{out: out}
+	manifest, err := readBackup(dir, true)
+	if err != nil {
+		r.fail("files", err.Error())
+		return r.result()
+	}
+	r.pass("files", fmt.Sprintf("release %s revision %d, chart %s, %s, %d databases", manifest.Release, manifest.Revision,
+		firstNonEmpty(manifest.ChartVersion, "unknown"), manifest.CreatedAt.Format(time.RFC3339), len(manifest.Databases)))
+	switch err := verifyChecksums(dir); {
+	case errors.Is(err, ErrNoChecksums):
+		r.warn("checksums", "no "+checksumsFile+" (a CLI before checksums wrote the backup)")
+	case err != nil:
+		r.fail("checksums", err.Error())
+	default:
+		r.pass("checksums", "every file matches "+checksumsFile)
+	}
+	if k == nil || len(manifest.Databases) == 0 || r.failed > 0 {
+		return r.result()
+	}
+
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		r.fail("dumps", err.Error())
+		return r.result()
+	}
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		r.fail("dumps", err.Error())
+		return r.result()
+	}
+	defer box.stop(ctx)
+	for _, database := range manifest.Databases {
+		check := "dump " + database
+		file, err := os.Open(filepath.Join(dir, "databases", database+".dump"))
+		if err != nil {
+			r.fail(check, err.Error())
+			continue
+		}
+		var toc strings.Builder
+		listErr := box.exec(ctx, file, &toc, "pg_restore", "--list")
+		if err := errors.Join(listErr, file.Close()); err != nil {
+			r.fail(check, "pg_restore --list: "+err.Error())
+			continue
+		}
+		entries := 0
+		for _, line := range strings.Split(toc.String(), "\n") {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, ";") {
+				entries++
+			}
+		}
+		if entries == 0 {
+			r.fail(check, "pg_restore lists no entries")
+			continue
+		}
+		r.pass(check, fmt.Sprintf("pg_restore lists %d entries", entries))
+	}
+	return r.result()
+}
+
+// listedBackup is one backup directory that listBackups finds.
+type listedBackup struct {
+	Path      string         `json:"path"`
+	Checksums bool           `json:"checksums"`
+	Manifest  backupManifest `json:"manifest"`
+}
+
+// listBackups returns the backup directories in dir, newest first: dir
+// itself when it is a backup, else each directory in it with a release.json.
+func listBackups(dir string) ([]listedBackup, error) {
+	candidates := []string{dir}
+	if _, err := os.Stat(filepath.Join(dir, "release.json")); err != nil {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", dir, err)
+		}
+		candidates = candidates[:0]
+		for _, entry := range entries {
+			if entry.IsDir() {
+				candidates = append(candidates, filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+
+	backups := []listedBackup{}
+	for _, path := range candidates {
+		data, err := os.ReadFile(filepath.Join(path, "release.json"))
+		if err != nil {
+			continue
+		}
+		var manifest backupManifest
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			continue
+		}
+		_, sumErr := os.Stat(filepath.Join(path, checksumsFile))
+		backups = append(backups, listedBackup{Path: path, Checksums: sumErr == nil, Manifest: manifest})
+	}
+	slices.SortFunc(backups, func(a, b listedBackup) int { return b.Manifest.CreatedAt.Compare(a.Manifest.CreatedAt) })
+	return backups, nil
+}
+
+// printBackups prints the backups of listBackups as a table.
+func printBackups(backups []listedBackup, dir string, out io.Writer) error {
+	if len(backups) == 0 {
+		_, _ = fmt.Fprintf(out, "no backups in %s\n", dir)
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "CREATED\tRELEASE\tREVISION\tCHART\tDATABASES\tCHECKSUMS\tPATH")
+	for _, b := range backups {
+		checksums := "no"
+		if b.Checksums {
+			checksums = "yes"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%d\t%s\t%s\n", b.Manifest.CreatedAt.Format(time.RFC3339), b.Manifest.Release, b.Manifest.Revision,
+			firstNonEmpty(b.Manifest.ChartVersion, "unknown"), len(b.Manifest.Databases), checksums, b.Path)
+	}
+	return w.Flush()
 }

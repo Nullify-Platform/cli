@@ -1,0 +1,239 @@
+package operator
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// migrationCommandValue is the chart value that selects the schema-runner
+// command of the migration Job: up (the default), status or version.
+const migrationCommandValue = "advanced.migrations.command"
+
+// Schema-runner commands of the migration Job.
+const (
+	migrateStatus = "status"
+	migrateUp     = "up"
+)
+
+// migrationRunLabel marks a migration Job that the CLI starts.
+const migrationRunLabel = "nullify.io/migration-run"
+
+// migrationJobLimit is above the activeDeadlineSeconds default of the
+// migration Job.
+const migrationJobLimit = 45 * time.Minute
+
+// migrationJob is a migration Job that the chart renders with one
+// schema-runner command.
+type migrationJob struct {
+	name     string
+	key      string
+	manifest []byte
+}
+
+// renderMigrationJob renders the migration Job of the chart and values of o
+// with the schema-runner command. A status Job gets a name of its own, no
+// migration key, no provision step and no record step, so it changes no
+// schema and no workload waits for it. An up Job keeps the name and the
+// migration key of the chart, so it records the key like the Job that helm
+// runs.
+func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command string) (*migrationJob, error) {
+	args := append(o.upgradeArgs(k.release), "--set", migrationCommandValue+"="+command)
+	plan, err := dryRun(ctx, k, args...)
+	if err != nil {
+		return nil, err
+	}
+	object, err := migrationJobObject(plan.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if !runsCommand(object, command) {
+		return nil, fmt.Errorf("%w: chart %s renders no schema-runner %s step; upgrade the chart first", ErrMigrationUnsupported, firstNonEmpty(plan.Chart.Metadata.Version, o.chart.ref), command)
+	}
+
+	metadata, _ := object["metadata"].(map[string]any)
+	labels, _ := metadata["labels"].(map[string]any)
+	if labels == nil {
+		labels = map[string]any{}
+	}
+	key, _ := labels[migrationKeyLabel].(string)
+	annotations, _ := metadata["annotations"].(map[string]any)
+	hook := annotations["helm.sh/hook"] != nil
+	delete(metadata, "annotations")
+	labels[migrationRunLabel] = command
+	metadata["labels"] = labels
+
+	if command == migrateUp {
+		if !hook {
+			metadata["annotations"] = map[string]any{"meta.helm.sh/release-name": k.release, "meta.helm.sh/release-namespace": k.namespace}
+		}
+	} else {
+		suffix := make([]byte, 3)
+		if _, err := rand.Read(suffix); err != nil {
+			return nil, fmt.Errorf("name the migration Job: %w", err)
+		}
+		metadata["name"] = name(k.release, "migrate-"+command+"-"+hex.EncodeToString(suffix))
+		delete(labels, migrationKeyLabel)
+		readOnlySteps(object)
+	}
+
+	jobName, _ := metadata["name"].(string)
+	manifest, err := json.Marshal(object)
+	if err != nil {
+		return nil, fmt.Errorf("encode migration Job: %w", err)
+	}
+	return &migrationJob{name: jobName, key: key, manifest: manifest}, nil
+}
+
+// migrationJobObject returns the rendered Job that carries the migration key
+// label.
+func migrationJobObject(manifest string) (map[string]any, error) {
+	decoder := yaml.NewDecoder(strings.NewReader(manifest))
+	for {
+		var object map[string]any
+		if err := decoder.Decode(&object); errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%w: the chart renders no migration Job (advanced.migrations.enabled false)", ErrMigrationUnsupported)
+		} else if err != nil {
+			return nil, fmt.Errorf("decode rendered manifest: %w", err)
+		}
+		metadata, _ := object["metadata"].(map[string]any)
+		labels, _ := metadata["labels"].(map[string]any)
+		if object["kind"] == "Job" && labels[migrationKeyLabel] != nil {
+			return object, nil
+		}
+	}
+}
+
+// jobPodSpec returns the Pod spec of a rendered Job.
+func jobPodSpec(object map[string]any) map[string]any {
+	spec, _ := object["spec"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	pod, _ := template["spec"].(map[string]any)
+	return pod
+}
+
+// runsCommand reports a Job with a schema-runner step whose last argument is
+// the command.
+func runsCommand(object map[string]any, command string) bool {
+	pod := jobPodSpec(object)
+	for _, list := range []string{"initContainers", "containers"} {
+		containers, _ := pod[list].([]any)
+		for _, container := range containers {
+			c, _ := container.(map[string]any)
+			args, _ := c["args"].([]any)
+			if len(args) > 1 && args[0] == "--set" && args[len(args)-1] == command {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readOnlySteps removes the steps of a migration Job that write: provision
+// creates roles and databases, record writes the migration key. The last
+// schema-runner step becomes the main container.
+func readOnlySteps(object map[string]any) {
+	pod := jobPodSpec(object)
+	initContainers, _ := pod["initContainers"].([]any)
+	containers, _ := pod["containers"].([]any)
+	keep := func(list []any) []any {
+		return slices.DeleteFunc(slices.Clone(list), func(container any) bool {
+			c, _ := container.(map[string]any)
+			return c["name"] == "provision" || c["name"] == "record"
+		})
+	}
+	initContainers, containers = keep(initContainers), keep(containers)
+	if len(containers) == 0 && len(initContainers) > 0 {
+		containers = initContainers[len(initContainers)-1:]
+		initContainers = initContainers[:len(initContainers)-1]
+	}
+	pod["initContainers"] = initContainers
+	pod["containers"] = containers
+	pod["restartPolicy"] = "Never"
+	spec, _ := object["spec"].(map[string]any)
+	spec["backoffLimit"] = 0
+	spec["ttlSecondsAfterFinished"] = 3600
+}
+
+// checkNoMigrationRunning fails when a migration Job of the release is
+// active. schema-runner holds an instance lock while it migrates; a second
+// Job would wait for it.
+func checkNoMigrationRunning(ctx context.Context, k *kube) error {
+	var jobs jobList
+	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=migrate"); err != nil {
+		return fmt.Errorf("list the migration Jobs: %w", err)
+	}
+	for _, j := range jobs.Items {
+		if j.Status.Active > 0 && !j.finished() && j.Metadata.DeletionTimestamp == "" {
+			return fmt.Errorf("%w: Job %s; wait until it ends (nullify selfhosted logs migrate shows its progress)", ErrMigrationRunning, j.Metadata.Name)
+		}
+	}
+	return nil
+}
+
+// runMigrationJob starts the Job, waits until it ends and prints its logs. A
+// Job of the same name from an earlier run is deleted first.
+func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Writer) error {
+	if err := checkNoMigrationRunning(ctx, k); err != nil {
+		return err
+	}
+	if _, err := k.kubectlIn(ctx, "delete", "job", j.name, "--ignore-not-found", "--cascade=foreground", "--timeout=5m"); err != nil {
+		return fmt.Errorf("delete the migration Job of an earlier run: %w", err)
+	}
+	if err := k.create(ctx, j.manifest); err != nil {
+		return fmt.Errorf("start migration Job %s: %w", j.name, err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for migration Job %s\n", j.name)
+	err := waitJob(ctx, k, j.name, migrationJobLimit)
+	logsErr := k.kubectlStream(ctx, nil, out, "logs", "job/"+j.name, "--all-containers", "--prefix", "--tail=200")
+	if err != nil {
+		return errors.Join(err, logsErr)
+	}
+	return nil
+}
+
+// migratePlan runs the schema-runner status of the chart and values of o and
+// prints it: the migrations the chart applies that the databases do not have.
+// It changes no schema.
+func migratePlan(ctx context.Context, k *kube, o releaseOptions, out io.Writer) error {
+	j, err := renderMigrationJob(ctx, k, o, migrateStatus)
+	if err != nil {
+		return err
+	}
+	return runMigrationJob(ctx, k, j, out)
+}
+
+// migrateApply runs the migrations of the chart and values of o with the
+// chart's own Job, as the upgrade hook does, and records the migration key.
+func migrateApply(ctx context.Context, k *kube, o releaseOptions, out io.Writer) error {
+	j, err := renderMigrationJob(ctx, k, o, migrateUp)
+	if err != nil {
+		return err
+	}
+	if err := runMigrationJob(ctx, k, j, out); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "migrations of key %s applied\n", firstNonEmpty(j.key, "unknown"))
+	return nil
+}
+
+// printMigrationLogs prints the last logs of the migration Jobs of the
+// release, for an upgrade whose migration hook failed.
+func printMigrationLogs(ctx context.Context, k *kube) {
+	selector := releaseSelector(k.release) + ",app.kubernetes.io/component=migrate"
+	out, err := k.kubectlIn(ctx, "logs", "--selector", selector, "--all-containers", "--prefix", "--tail=50", "--ignore-errors")
+	if err != nil || len(out) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: migration Job logs")
+	_, _ = k.stderr.Write(redactBundleOutput(out))
+}
