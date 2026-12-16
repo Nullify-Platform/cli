@@ -15,6 +15,7 @@ func TestModelPickerKeepsHostAndSelectionAcrossResize(t *testing.T) {
 	opts := chatOnly(t)
 	opts.ModelID = "local/claude/"
 	opts.Models = []chat.ModelOption{
+		{ID: "office1/claude/opus", Name: "Opus · office server 1"},
 		{ID: "office1/claude/", Name: "Claude Code default · office server 1"},
 		{ID: "office2/claude/", Name: "Claude Code default · office server 2"},
 		{ID: opts.ModelID, Name: "Claude Code default · this machine", Default: true},
@@ -27,6 +28,8 @@ func TestModelPickerKeepsHostAndSelectionAcrossResize(t *testing.T) {
 	require.Contains(t, v.View().Content, "* Claude Code default · this machine")
 	require.Contains(t, v.View().Content, "Claude Code default · office server 1")
 	require.NotContains(t, v.View().Content, "local/claude/")
+	require.Contains(t, v.View().Content, "Opus · office server 1")
+	require.NotContains(t, v.View().Content, "office1/claude/opus")
 	button := screenPosition(t, v, "office server 2")
 	v, _ = v.Update(tea.MouseClickMsg(button))
 	require.Equal(t, "local/claude/", v.(model).opts.ModelID)

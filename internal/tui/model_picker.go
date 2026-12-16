@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
 func (m model) modelLabel() string {
@@ -60,6 +61,9 @@ func runModel(m model, args string) (model, tea.Cmd) {
 	}
 	p.items[p.selected] += " · selected"
 	p.compact[p.selected] = "* " + p.compact[p.selected]
+	for _, label := range p.items {
+		p.fullWidth = max(p.fullWidth, transcript.Cells(label))
+	}
 	p.onPick = func(m model, i int) (model, tea.Cmd) {
 		id := "auto"
 		if i > 0 {
