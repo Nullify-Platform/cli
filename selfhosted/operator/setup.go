@@ -659,7 +659,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 	state.LicenseID, state.Connectivity, state.Region = r.lic.claims.ID, r.result.Connectivity, r.result.Region
 	state.ChartVersion, state.OwnValues = r.values.chartVersion, len(r.s.values) > 0
 	state.saveAnswers(r.a)
-	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
 		return err
 	}
 

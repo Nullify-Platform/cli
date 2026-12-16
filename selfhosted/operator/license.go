@@ -115,6 +115,11 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			if installed, err := k.releaseInstalled(cmd.Context()); err != nil || !installed {
 				return err
 			}
+			if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the licence is installed; its settings are not applied to the release now: %v. "+
+					"The operation that holds the release applies them when it continues or ends\n", err)
+				return nil
+			}
 			return s.reapplyLicenseValues(cmd, k)
 		},
 	}

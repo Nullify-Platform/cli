@@ -160,9 +160,13 @@ func TestCrashLoopResult(t *testing.T) {
 			pods: `{"items":[{"metadata":{"name":"nullify-api-1"},"status":{"containerStatuses":[{"name":"api","state":{"running":{}}}]}}]}`,
 			want: checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}},
 		{name: "a crash loop",
-			pods: `{"items":[{"metadata":{"name":"nullify-api-1"},"status":{"containerStatuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+			pods: `{"items":[{"metadata":{"name":"nullify-api-1","labels":{"app.kubernetes.io/component":"api"}},"status":{"containerStatuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
 				{"metadata":{"name":"nullify-dex-1"},"status":{"containerStatuses":[{"name":"dex","state":{"waiting":{"reason":"ContainerCreating"}}}]}}]}`,
-			want: checkResult{check: "crash loops", status: statusFail, detail: "nullify-api-1/api in CrashLoopBackOff", fix: "nullify selfhosted logs <component> -- --previous shows the last crash"}},
+			want: checkResult{check: "crash loops", status: statusFail, detail: "nullify-api-1/api in CrashLoopBackOff", fix: "nullify selfhosted logs api -- --previous -c api shows the last crash"}},
+		{name: "an init container crash loop",
+			pods: `{"items":[{"metadata":{"name":"nullify-worker-1","labels":{"app.kubernetes.io/component":"pipelineworker"}},"status":{"initContainerStatuses":[{"name":"wait-for-schema","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
+			want: checkResult{check: "crash loops", status: statusFail, detail: "nullify-worker-1/wait-for-schema in CrashLoopBackOff",
+				fix: "nullify selfhosted logs pipelineworker -- --previous -c wait-for-schema shows the last crash"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -456,7 +456,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 
 	u := &upgradeRun{k: k, o: o, in: in, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
-		if err := checkLeaseFree(ctx, k, u.now()); err != nil {
+		if err := checkReleaseFree(ctx, k, u.now()); err != nil {
 			return err
 		}
 		return u.run(ctx)
@@ -763,7 +763,7 @@ func verifyUpgradeBackup(ctx context.Context, k *kube, o backupOptions) error {
 		err = verifyChecksums(o.output)
 	} else {
 		var out strings.Builder
-		err = verifyBackup(ctx, k, o.output, &out)
+		err = verifyBackup(ctx, k, o.output, "", &out)
 		if err != nil {
 			_, _ = fmt.Fprint(k.stderr, out.String())
 		}
@@ -946,7 +946,7 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 		return nil
 	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
-		"find the last deployed revision with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run the resume again",
+		"find the last deployed revision with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run the same nullify selfhosted command again",
 		ErrHelmPending, state.Version, k.release, state.Info.Status, k.release, k.namespace, k.release, k.namespace)
 }
 

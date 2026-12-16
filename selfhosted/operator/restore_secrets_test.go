@@ -1,0 +1,44 @@
+package operator
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func savedSecretOf(name, secretType string, data map[string]string) savedSecret {
+	secret := savedSecret{APIVersion: "v1", Kind: "Secret", Type: secretType, Data: data}
+	secret.Metadata.Name = name
+	return secret
+}
+
+// TestKeepNewerSecrets checks that a restore keeps the licence and image
+// pull Secrets of the cluster, which are newer than the backup, and restores
+// them only when the cluster has none.
+func TestKeepNewerSecrets(t *testing.T) {
+	keys := savedSecretOf("nullify-generated", "Opaque", map[string]string{"k": "eA=="})
+	pull := savedSecretOf("nullify-registry", "kubernetes.io/dockerconfigjson", map[string]string{".dockerconfigjson": "e30="})
+	lic := savedSecretOf("nullify-license", "Opaque", map[string]string{licenseSecretKey: "e30="})
+	tests := []struct {
+		name      string
+		responses []response
+		want      []savedSecret
+	}{
+		{name: "the cluster has both: the backup copies are left out",
+			responses: []response{{match: "kubectl*get secret nullify-registry*", out: "secret/nullify-registry"}, {match: "kubectl*get secret nullify-license*", out: "secret/nullify-license"}},
+			want:      []savedSecret{keys}},
+		{name: "a new cluster gets the backup copies",
+			responses: []response{{match: "kubectl*get secret*", out: ""}},
+			want:      []savedSecret{keys, pull, lic}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, tt.responses)
+
+			got, err := keepNewerSecrets(t.Context(), testKube(), []savedSecret{keys, pull, lic})
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

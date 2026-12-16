@@ -737,7 +737,7 @@ func checkReferences(ctx context.Context, k *kube, values *chartValues, r *repor
 			}
 		}
 	}
-	for _, ref := range sourceSecretKeys(values) {
+	for _, ref := range append(sourceSecretKeys(values), values.mountedSecretKeys()...) {
 		checkSecretKey(ctx, k, r, ref.option, ref.secretRef)
 	}
 	configMaps := values.referencedConfigMaps()

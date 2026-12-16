@@ -750,6 +750,7 @@ func backupCommand(s *settings) *cobra.Command {
 	}
 
 	var offline bool
+	var secretsKey string
 	verify := &cobra.Command{
 		Use:   "verify <dir>",
 		Short: "Check the files and checksums of a backup, and read each dump with pg_restore --list in a toolbox Pod",
@@ -768,7 +769,7 @@ func backupCommand(s *settings) *cobra.Command {
 				if offline {
 					cluster = nil
 				}
-				err := verifyBackup(cmd.Context(), cluster, args[0], &out)
+				err := verifyBackup(cmd.Context(), cluster, args[0], secretsKey, &out)
 				if !jsonMode(cmd) {
 					_, _ = fmt.Fprint(k.stdout, out.String())
 				}
@@ -777,6 +778,7 @@ func backupCommand(s *settings) *cobra.Command {
 		},
 	}
 	verify.Flags().BoolVar(&offline, "offline", false, "check the files and checksums only, without a cluster")
+	verify.Flags().StringVar(&secretsKey, "secrets-key", "", "private key of the backup's --recipient: check that it decrypts "+secretsFile)
 
 	cmd.AddCommand(create, list, verify)
 	return cmd

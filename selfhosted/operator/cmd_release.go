@@ -322,7 +322,15 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			full := m
 			m, skipped := m.WithoutOverridden(overridden)
+			skipPaths := map[string]bool{}
+			for _, ref := range full.ImageList() {
+				skipPaths[ref.Path] = true
+			}
+			for _, ref := range m.ImageList() {
+				delete(skipPaths, ref.Path)
+			}
 			for _, name := range skipped {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "skip %s: advanced.images.overrides replaces it\n", name)
 			}
@@ -345,7 +353,7 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			}
 			var mirrored []offline.Mirrored
 			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
-				mirrored, err = offline.MirrorBundle(cmd.Context(), dir, m, target)
+				mirrored, err = offline.MirrorBundleSkipping(cmd.Context(), dir, full, skipPaths, target)
 			} else {
 				ch, _, chErr := s.channel(cmd.Context())
 				if chErr != nil {

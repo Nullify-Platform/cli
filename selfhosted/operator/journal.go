@@ -224,6 +224,11 @@ func (j *journal) record(step, state, detail string, now time.Time) {
 }
 
 // failedStep returns the name of the step that failed, or "".
+// stepDone reports whether the journal records the step as done.
+func (j *journal) stepDone(name string) bool {
+	return slices.ContainsFunc(j.Steps, func(s journalStep) bool { return s.Name == name && s.State == stepDone })
+}
+
 func (j *journal) failedStep() string {
 	for _, s := range j.Steps {
 		if s.State == stepFailed {

@@ -215,6 +215,17 @@ func checkLeaseFree(ctx context.Context, k *kube, now time.Time) error {
 	return fmt.Errorf("%w: %s; wait until it ends, or end it (nullify selfhosted maintenance status shows it)", ErrMaintenanceLocked, strings.TrimSpace(current.describe()))
 }
 
+// checkReleaseFree fails when a valid Lease is held or the release has an
+// unfinished upgrade, rollback, restore or maintenance window. The Lease of
+// a held window or a failed upgrade expires, but the journal still says that
+// the release is not in a state for other changes.
+func checkReleaseFree(ctx context.Context, k *kube, now time.Time) error {
+	if err := checkLeaseFree(ctx, k, now); err != nil {
+		return err
+	}
+	return refuseUnfinished(ctx, k)
+}
+
 // checkNoActiveRun fails when a run that has not ended holds a valid
 // maintenance Lease. A Lease that an ended run keeps, such as an open
 // maintenance window, does not count. It returns the Lease, or nil.

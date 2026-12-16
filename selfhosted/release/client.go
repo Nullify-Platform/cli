@@ -277,20 +277,27 @@ func statusError(path string, code int, answer []byte) error {
 	}
 
 	var sentinel error
+	next := ""
 	switch code {
 	case http.StatusUnauthorized:
-		sentinel = ErrUnauthorized
+		sentinel, next = ErrUnauthorized, renewLicenseStep
 	case http.StatusForbidden:
-		sentinel = ErrForbidden
+		sentinel, next = ErrForbidden, renewLicenseStep
 	case http.StatusNotFound:
 		sentinel = ErrNotPublished
 	case http.StatusTooManyRequests:
-		sentinel = ErrQuotaExceeded
+		sentinel, next = ErrQuotaExceeded, ". The limit resets at 00:00 UTC: run the command again then, or ask Nullify to raise the limit"
 	default:
 		return fmt.Errorf("%s: HTTP %d: %s", path, code, message)
 	}
-	return fmt.Errorf("%w: %s: %s", sentinel, path, message)
+	return fmt.Errorf("%w: %s: %s%s", sentinel, path, message, next)
 }
+
+// renewLicenseStep is the next step after the distribution service refuses
+// the licence: an expired, revoked or replaced licence needs the newest one.
+const renewLicenseStep = ". If the licence expired or Nullify sent a newer one, install the newest licence with " +
+	"nullify selfhosted license install nullify-license.json --apply, then refresh the image pull Secrets with " +
+	"nullify selfhosted registry pull-secret refresh --apply. Else ask Nullify support"
 
 type limitedWriter struct {
 	w    io.Writer

@@ -34,6 +34,13 @@ func (s *scalar) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// alertReceiver names the Secrets of an alert receiver of one severity.
+type alertReceiver struct {
+	SlackWebhookSecret string `json:"slackWebhookSecret"`
+	PagerdutySecret    string `json:"pagerdutySecret"`
+	WebhookSecret      string `json:"webhookSecret"`
+}
+
 type secretRef struct {
 	Name string `json:"name"`
 	Key  string `json:"key"`
@@ -157,9 +164,16 @@ type chartValues struct {
 			Endpoint      string `json:"endpoint"`
 			HeadersSecret string `json:"headersSecret"`
 			LogSelector   string `json:"logSelector"`
+			TLS           struct {
+				ClientSecret string `json:"clientSecret"`
+			} `json:"tls"`
+			Signals map[string]struct {
+				HeadersSecret string `json:"headersSecret"`
+			} `json:"signals"`
 		} `json:"otlp"`
 		Alerting struct {
-			Enabled bool `json:"enabled"`
+			Enabled   bool                     `json:"enabled"`
+			Receivers map[string]alertReceiver `json:"receivers"`
 		} `json:"alerting"`
 	} `json:"observability"`
 	License struct {
@@ -663,6 +677,40 @@ func (v *chartValues) appURL() string {
 	return api
 }
 
+// mountedSecretKeys lists the keys of the observability Secrets that the
+// values name. The chart mounts each key without optional, so a Pod does not
+// start without it: the OTLP headers and client certificate on every
+// workload, and the alert receivers on Grafana.
+func (v *chartValues) mountedSecretKeys() []sourceSecretKey {
+	var keys []sourceSecretKey
+	add := func(option, name string, secretKeys ...string) {
+		if name == "" {
+			return
+		}
+		for _, key := range secretKeys {
+			keys = append(keys, sourceSecretKey{option, secretRef{Name: name, Key: key}})
+		}
+	}
+	o := v.Observability
+	if o.Mode == "otlp" {
+		add("observability.otlp.headersSecret", o.OTLP.HeadersSecret, "headers")
+		for _, signal := range []string{"traces", "metrics", "logs"} {
+			add("observability.otlp.signals."+signal+".headersSecret", o.OTLP.Signals[signal].HeadersSecret, "headers")
+		}
+		add("observability.otlp.tls.clientSecret", o.OTLP.TLS.ClientSecret, "tls.crt", "tls.key")
+	}
+	if o.Alerting.Enabled {
+		for _, severity := range []string{"critical", "warning"} {
+			r := o.Alerting.Receivers[severity]
+			prefix := "observability.alerting.receivers." + severity + "."
+			add(prefix+"slackWebhookSecret", r.SlackWebhookSecret, "url")
+			add(prefix+"pagerdutySecret", r.PagerdutySecret, "integration-key")
+			add(prefix+"webhookSecret", r.WebhookSecret, "url")
+		}
+	}
+	return keys
+}
+
 // referencedSecrets lists the Secrets the values name that the operator
 // supplies, by the option that names each one.
 func (v *chartValues) referencedSecrets() map[string]string {
@@ -683,8 +731,8 @@ func (v *chartValues) referencedSecrets() map[string]string {
 			refs[fmt.Sprintf("ai.providers[%d].auth.credentialsSecret", i)] = provider.Auth.CredentialsSecret.Name
 		}
 	}
-	if v.Observability.Mode == "otlp" {
-		refs["observability.otlp.headersSecret"] = v.Observability.OTLP.HeadersSecret
+	for _, ref := range v.mountedSecretKeys() {
+		refs[ref.option] = ref.Name
 	}
 	if v.TLS.Mode == "secret" && v.routed() {
 		refs["tls.secretName"] = v.TLS.SecretName

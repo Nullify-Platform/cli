@@ -604,6 +604,7 @@ func restoreCommand(s *settings) *cobra.Command {
 			o.timeout = s.timeoutValue()
 			o.yes = s.g.yes
 			o.confirmed = confirmRelease == k.release
+			o.refreshPullSecrets = s.refreshPullSecrets
 			if (!o.secretsOnly || o.force) && !o.confirmed && o.yes {
 				return fmt.Errorf("%w. A restore replaces data: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
 			}

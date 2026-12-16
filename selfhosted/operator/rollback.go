@@ -112,6 +112,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to roll back")
 		return nil
 	}
+	if err := checkHelmNotPending(ctx, k); err != nil {
+		return fmt.Errorf("%w. Nothing changed", err)
+	}
 	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Rollback replaces the databases of release %s with the backup of %s: the data written since the backup is lost",
 		k.release, manifest.CreatedAt.Format(time.RFC3339))); err != nil {
 		return err
@@ -131,6 +134,13 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	from, _ := installedVersion(ctx, k)
 	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir,
 		State: journalRunning, StartedAt: time.Now().UTC()}
+	if prior.unfinished() && prior.Operation == operationRollback && prior.BackupDir == o.backupDir {
+		for _, step := range prior.Steps {
+			if step.State == stepDone && (step.Name == stepRestore || step.Name == stepRollback) {
+				j.Steps = append(j.Steps, step)
+			}
+		}
+	}
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
@@ -172,7 +182,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 }
 
 // rollbackSteps runs the steps of a rollback on ctx and writes the journal
-// on cleanup, which a signal does not cancel.
+// on cleanup, which a signal does not cancel. A rollback that runs again
+// after a failure skips the restore and the helm rollback that an earlier
+// run of the same backup finished: it stops the workloads again, but it
+// does not replace the data that they wrote since.
 func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision int, o rollbackOptions) error {
 	steps := []struct {
 		name string
@@ -189,6 +202,10 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
 	}
 	for _, step := range steps {
+		if j.stepDone(step.name) {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s finished in an earlier run of this rollback; skipped, so the data written since then stays\n", step.name)
+			continue
+		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s\n", step.name)
 		if err := step.run(); err != nil {
 			j.record(step.name, stepFailed, err.Error(), time.Now())

@@ -448,14 +448,18 @@ func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, timeout
 	if !values.Advanced.Backup.Enabled {
 		return fmt.Errorf("%w: --in-cluster needs advanced.backup.enabled in the release values", ErrInvalidOption)
 	}
+	limit, err := time.ParseDuration(timeout)
+	if err != nil {
+		return fmt.Errorf("%w: --timeout %q: %w", ErrInvalidOption, timeout, err)
+	}
 	job := name(k.release, "backup-manual-"+strconv.FormatInt(time.Now().Unix(), 10))
 	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
 		return fmt.Errorf("start backup Job: %w", err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for backup Job %s\n", job)
-	if _, err := k.kubectlIn(ctx, "wait", "--for=condition=complete", "job/"+job, "--timeout="+timeout); err != nil {
+	if err := waitJob(ctx, k, job, limit); err != nil {
 		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
-		return fmt.Errorf("backup Job %s: %w", job, err)
+		return fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the dumps are in bucket %s under postgres/\n", job, values.Advanced.Backup.Bucket)
 	return nil
@@ -567,7 +571,7 @@ func fileDigest(path string) (string, error) {
 // verifyBackup checks a backup directory: its files, its checksums and, with
 // a cluster, that pg_restore reads the table of contents of each dump in a
 // toolbox Pod of the release.
-func verifyBackup(ctx context.Context, k *kube, dir string, out io.Writer) error {
+func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) error {
 	r := &report{out: out}
 	manifest, err := readBackup(dir, true)
 	if err != nil {
@@ -583,6 +587,13 @@ func verifyBackup(ctx context.Context, k *kube, dir string, out io.Writer) error
 		r.fail("checksums", err.Error())
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
+	}
+	if secretsKey == "" {
+		r.warn("key Secrets", secretsFile+" was not decrypted: pass --secrets-key to check that your private key opens it")
+	} else if secrets, err := decryptSecrets(ctx, filepath.Join(dir, secretsFile), secretsKey); err != nil {
+		r.fail("key Secrets", err.Error()+": the restore needs the private key of the backup's recipient")
+	} else {
+		r.pass("key Secrets", fmt.Sprintf("--secrets-key opens %s, which holds %d Secrets", secretsFile, len(secrets)))
 	}
 	if k == nil || len(manifest.Databases) == 0 || r.failed > 0 {
 		return r.result()

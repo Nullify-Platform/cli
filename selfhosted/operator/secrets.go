@@ -935,7 +935,7 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+			if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
 				return err
 			}
 			var identity installIdentity
