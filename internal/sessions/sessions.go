@@ -155,11 +155,13 @@ func (c Client) remote(ctx context.Context, r Request) error {
 	case "stop":
 		line = append(line, "--yes")
 	}
-	tty := "-T"
+	args := []string{"-T"}
 	if r.Action == "attach" {
-		tty = "-t"
+		args = []string{"-t", "-o", "ControlMaster=no", "-o", "ControlPath=none"}
 	}
-	args := []string{tty, "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10", "--", c.Server, strings.Join(line, " ")}
+	args = append(args, "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
+		"-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10",
+		"--", c.Server, strings.Join(line, " "))
 	for delay := time.Second; ; delay = min(delay*2, 20*time.Second) {
 		err := c.command(ctx, "ssh", args...)
 		var exit *exec.ExitError

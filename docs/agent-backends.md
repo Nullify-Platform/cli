@@ -192,7 +192,7 @@ Use `nullify session` to work directly with a coding agent in tmux. These
 sessions use the provider's native tools and permissions. The chat bridge,
 its read-only tools and `/backend` do not apply. Install tmux and sign in to
 the provider on the execution host. For SSH, install the matching Nullify CLI
-on that host too and verify `ssh -o BatchMode=yes builder nullify session --help`.
+on that host too and verify `ssh -o ControlPath=none -o BatchMode=yes builder nullify session --help`.
 The remote checkout and provider credentials stay there.
 
 ```sh
@@ -204,7 +204,9 @@ nullify session stop tests --server builder --yes
 ```
 
 Detach with Ctrl+B then D. The SSH client retries interrupted attachment
-without creating another session. An agent exit, host reboot or explicit stop
+without creating another session. Each attach opens its own SSH connection
+so keepalives still work if another connection to the host stalls.
+An agent exit, host reboot or explicit stop
 ends that terminal. Closing the client leaves the tmux session running.
 The CLI uses the per-user tmux server `nullify-cli` with no custom tmux
 configuration. Managed devices require [explicit approval of destinations](managed-settings.md).

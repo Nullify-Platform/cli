@@ -23,6 +23,9 @@ from terminal import Terminal
 SSH = r"""#!/bin/sh
 set -eu
 tty=$1
+if [ "$tty" = -t ]; then
+    test "$2 $3 $4 $5" = "-o ControlMaster=no -o ControlPath=none"
+fi
 while [ "$1" != -- ]; do shift; done
 test "$2" = builder
 printf '%s\n' "$3" >> "$HOME/calls"

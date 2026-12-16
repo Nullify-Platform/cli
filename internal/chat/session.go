@@ -179,6 +179,7 @@ type Session struct {
 	conn        *websocket.Conn
 	ready       chan struct{}
 	isReady     bool
+	terminalErr error
 	connectedAt time.Time
 	cursor      string
 	planned     bool
@@ -321,6 +322,10 @@ func (s *Session) waitReady(ctx context.Context) (*websocket.Conn, error) {
 			s.mu.Unlock()
 			return nil, ErrClosed
 		}
+		if err := s.terminalErr; err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
 		ready, conn, isReady := s.ready, s.conn, s.isReady
 		s.mu.Unlock()
 
@@ -376,10 +381,20 @@ func (s *Session) markNotReadyLocked() {
 	}
 }
 
+func (s *Session) fail(err error) {
+	s.mu.Lock()
+	s.terminalErr = err
+	close(s.ready)
+	s.mu.Unlock()
+
+	s.emit(Fatal{Err: err})
+}
+
 // supervise serves the connection and reconnects after it fails, until the session closes or gives up.
 func (s *Session) supervise(conn *websocket.Conn) {
 	defer s.wg.Done()
 
+	lateFailures := 0
 	for {
 		err := s.serve(conn)
 
@@ -392,13 +407,18 @@ func (s *Session) supervise(conn *websocket.Conn) {
 			return
 		}
 		if isFatal(err) {
-			s.emit(Fatal{Err: err})
+			s.fail(err)
 			return
 		}
 
-		next, err := s.reconnect(err, planned)
+		if errors.Is(err, errSubscribeFailed) {
+			lateFailures++
+		} else {
+			lateFailures = 0
+		}
+		next, err := s.reconnect(err, planned, max(0, lateFailures-1))
 		if err != nil {
-			s.emit(Fatal{Err: err})
+			s.fail(err)
 			return
 		}
 		if next == nil {
@@ -415,11 +435,10 @@ func (s *Session) supervise(conn *websocket.Conn) {
 
 // reconnect dials again until a connection is subscribed, the attempts run out or the session closes. It returns a
 // nil connection and a nil error when the session closes.
-func (s *Session) reconnect(cause error, planned bool) (*websocket.Conn, error) {
+func (s *Session) reconnect(cause error, planned bool, attempt int) (*websocket.Conn, error) {
 	ctx, cancel := s.untilClosed()
 	defer cancel()
 
-	attempt := 0
 	if planned {
 		conn, err := s.connect(ctx, true)
 		if err == nil {
@@ -519,7 +538,7 @@ func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, er
 			return nil, fmt.Errorf("wait for subscription: %w", err)
 		}
 
-		frame, ok, err := s.decode(data)
+		frame, ok, err := s.decode(data, subscribe.StartAtLatest)
 		if err != nil {
 			_ = conn.CloseNow()
 			return nil, err
@@ -527,26 +546,21 @@ func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, er
 		if !ok {
 			continue
 		}
-		switch f := frame.(type) {
-		case SubscriptionCursorFrame:
+		if _, ack := frame.(SubscriptionCursorFrame); ack {
 			return conn, nil
-		case SubscriptionErrorFrame:
+		}
+		if resume {
+			s.emit(FrameEvent{Frame: frame})
+			continue
+		}
+		select {
+		case s.events <- FrameEvent{Frame: frame}:
+		case <-ackCtx.Done():
 			_ = conn.CloseNow()
-			return nil, subscribeError(f)
-		default:
-			if resume {
-				s.emit(FrameEvent{Frame: frame})
-				continue
-			}
-			select {
-			case s.events <- FrameEvent{Frame: frame}:
-			case <-ackCtx.Done():
-				_ = conn.CloseNow()
-				return nil, fmt.Errorf("deliver frame before subscription: %w", ackCtx.Err())
-			case <-s.quit:
-				_ = conn.CloseNow()
-				return nil, ErrClosed
-			}
+			return nil, fmt.Errorf("deliver frame before subscription: %w", ackCtx.Err())
+		case <-s.quit:
+			_ = conn.CloseNow()
+			return nil, ErrClosed
 		}
 	}
 }
@@ -665,7 +679,7 @@ func (s *Session) serve(conn *websocket.Conn) error {
 			return fmt.Errorf("read: %w", err)
 		}
 
-		frame, ok, err := s.decode(data)
+		frame, ok, err := s.decode(data, false)
 		if err != nil {
 			_ = conn.CloseNow()
 			return err
@@ -673,8 +687,7 @@ func (s *Session) serve(conn *websocket.Conn) error {
 		if !ok {
 			continue
 		}
-		switch frame.(type) {
-		case SubscriptionCursorFrame, SubscriptionErrorFrame:
+		if _, ack := frame.(SubscriptionCursorFrame); ack {
 			continue
 		}
 		s.emit(FrameEvent{Frame: frame})
@@ -708,7 +721,8 @@ func (s *Session) ping(conn *websocket.Conn, done <-chan struct{}) {
 }
 
 // decode returns the frame in data. ok is false for frames of other topics and for replayed frames.
-func (s *Session) decode(data []byte) (Frame, bool, error) {
+// An acknowledgement sets the initial cursor only for startAtLatest. On replay it can precede unreceived frames.
+func (s *Session) decode(data []byte, startAtLatest bool) (Frame, bool, error) {
 	var env Envelope
 	if err := json.Unmarshal(data, &env); err != nil {
 		s.log.Debug("chat wire: unreadable frame", logger.Int("bytes", len(data)))
@@ -730,6 +744,14 @@ func (s *Session) decode(data []byte) (Frame, bool, error) {
 		return nil, false, nil
 	}
 
+	switch f := frame.(type) {
+	case SubscriptionErrorFrame:
+		return nil, false, subscribeError(f)
+	case SubscriptionCursorFrame:
+		if !startAtLatest {
+			return frame, true, nil
+		}
+	}
 	if isReplayCursor(env.Cursor) {
 		s.mu.Lock()
 		if env.Cursor > s.cursor {

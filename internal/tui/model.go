@@ -684,10 +684,9 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 	}
 }
 
-// probeHistory reads the chat history for a turn that has had no frame for a while, see chat.ProbeAfter. It reads none
-// for a review turn, whose result comes from the review tools and not from a reply.
+// probeHistory reads the chat history for a quiet turn when a history API is available. Review turns use tool results.
 func (m model) probeHistory(e transcript.ProbeHistory) tea.Cmd {
-	if m.review != nil && m.review.requestID == e.RequestID {
+	if m.opts.API == nil || m.review != nil && m.review.requestID == e.RequestID {
 		return nil
 	}
 	api, chatID, sentAt, measured := m.opts.API, m.chatID, e.SentAt.Add(m.session.ClockOffset()), m.session.ClockMeasured()
