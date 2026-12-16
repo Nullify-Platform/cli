@@ -244,12 +244,12 @@ func (s *settings) registryToken(ctx context.Context, k *kube) (release.Registry
 		lic, claims, err = s.licenseClaims()
 		if err == nil && lic.Credential == "" && k != nil {
 			var installed LicenseBundle
-			if installed, err = installedLicenseBundle(ctx, k); err == nil {
+			if installed, err = licenseSecretBundle(ctx, k); err == nil {
 				lic.Credential = installed.Credential
 			}
 		}
 	case k != nil:
-		if lic, err = installedLicenseBundle(ctx, k); err == nil {
+		if lic, err = licenseSecretBundle(ctx, k); err == nil {
 			claims, err = lic.claims()
 		}
 	default:
@@ -265,9 +265,8 @@ func (s *settings) registryToken(ctx context.Context, k *kube) (release.Registry
 	return client.RegistryToken(ctx)
 }
 
-// installedLicenseBundle reads the licence bundle of the licence Secret of the
-// release.
-func installedLicenseBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
+// licenseSecretBundle reads the licence bundle of the Secret <release>-license.
+func licenseSecretBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
 	raw, err := secretValue(ctx, k, name(k.release, "license"), licenseSecretKey)
 	if err != nil {
 		return LicenseBundle{}, err
