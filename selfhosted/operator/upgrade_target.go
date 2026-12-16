@@ -52,6 +52,17 @@ type UpgradeCheck struct {
 	// Path lists the releases that take the install to Latest, one upgrade
 	// each, when an upgrade cannot go to Latest directly.
 	Path []string `json:"path,omitempty"`
+	// NoPath is true when Latest is newer than the installed release, but no
+	// release of the licence upgrades from the installed release.
+	NoPath bool `json:"noPath,omitempty"`
+	// MinUpgradeFrom is the minUpgradeFrom of Latest when NoPath is true.
+	MinUpgradeFrom string `json:"minUpgradeFrom,omitempty"`
+}
+
+// noPathError is the error of a check with no upgrade path.
+func (c UpgradeCheck) noPathError() error {
+	return fmt.Errorf("%w: no release of the licence upgrades from %s; release %s upgrades only from %s or later. Ask Nullify for a release that upgrades from %s",
+		release.ErrUpgradePath, c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed)
 }
 
 // upgradePath returns the releases from installed to the newest release of
@@ -92,21 +103,35 @@ func checkUpgrade(ctx context.Context, k *kube, src releaseSource) (UpgradeCheck
 	if err != nil {
 		return UpgradeCheck{}, fmt.Errorf("%w. On an air-gapped install, import the release bundle first: nullify selfhosted bundle import <nullify-<version>-offline.tar>", err)
 	}
+	return compareIndex(index, installed), nil
+}
+
+// compareIndex compares the installed release with the release index.
+func compareIndex(index *release.Index, installed string) UpgradeCheck {
 	check := UpgradeCheck{Installed: installed, UpToDate: true}
-	if latest, ok := index.Latest(); ok {
+	latest, ok := index.Latest()
+	if ok {
 		check.Latest = latest.Version
 	}
 	check.Path = upgradePath(index, installed)
+	if len(check.Path) == 0 && ok && release.Compare(latest.Version, installed) > 0 {
+		check.UpToDate, check.NoPath, check.MinUpgradeFrom = false, true, latest.MinUpgradeFrom
+	}
 	if len(check.Path) > 0 {
 		check.Next, check.UpToDate = check.Path[0], false
 		for _, entry := range index.Between(installed, check.Path[len(check.Path)-1]) {
 			check.SecurityFix = check.SecurityFix || entry.SecurityFix
 		}
 	}
-	return check, nil
+	return check
 }
 
 func (c UpgradeCheck) print(w io.Writer) {
+	if c.NoPath {
+		_, _ = fmt.Fprintf(w, "No upgrade path from release %s: release %s, the newest release of the licence, upgrades only from %s or later, and no release of the licence upgrades from %s. Ask Nullify for a release that upgrades from %s.\n",
+			c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed, c.Installed)
+		return
+	}
 	if c.UpToDate {
 		_, _ = fmt.Fprintf(w, "Release %s is up to date (the newest release of the licence is %s).\n", c.Installed, firstNonEmpty(c.Latest, c.Installed))
 		return

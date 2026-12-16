@@ -154,7 +154,8 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"downgrade below the rollbackSafeTo of the installed release, and prints the release notes and required\n" +
 			"actions of every release in between. Without --apply it then prints the changes of secrets init and the\n" +
 			"preflight verdict; it changes nothing. --check only compares the installed release with the index, for\n" +
-			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available.\n" +
+			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available, and 1 when no\n" +
+			"release of the licence upgrades from the installed release.\n" +
 			"With --apply it takes the maintenance lock (Lease <release>-maintenance), records each step in the journal\n" +
 			"(ConfigMap <release>-maintenance) and runs: preflight (secrets init plan, doctor, migrate plan), maintenance\n" +
 			"mode (stop the workloads, suspend the CronJobs), backup, backup verification, secrets init, helm upgrade of\n" +
@@ -207,6 +208,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 					}
 					if !jsonMode(cmd) {
 						next.print(k.stdout)
+					}
+					if next.NoPath {
+						return next, next.noPathError()
 					}
 					if next.UpToDate {
 						return next, nil
@@ -267,6 +271,9 @@ func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
 	}
 	if err := emit(cmd, check, func(w io.Writer) error { check.print(w); return nil }); err != nil {
 		return err
+	}
+	if check.NoPath {
+		return check.noPathError()
 	}
 	if check.UpToDate {
 		return nil
