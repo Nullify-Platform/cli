@@ -891,13 +891,27 @@ func (r *setupRun) verify(ctx context.Context) error {
 	preflight(ctx, k, values, rep)
 	health(ctx, k, values, rep)
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
-	c.checkNames(ctx, &report{out: r.out()})
+	addNameWarnings(ctx, c, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("doctor: %w", err)
 	}
 	r.values = values
 	return nil
+}
+
+// addNameWarnings adds the DNS rows of the installed release to rep. A name
+// that does not resolve yet is a warning with its fix: the install is done,
+// and the next steps say where to point it.
+func addNameWarnings(ctx context.Context, c *setupCheck, rep *report) {
+	names := &report{out: io.Discard, table: true}
+	c.checkNames(ctx, names)
+	for _, result := range names.results {
+		if result.status == statusFail {
+			result.status = statusWarn
+		}
+		rep.add(result)
+	}
 }
 
 // finish records the end of setup, saves the install profile and prints the

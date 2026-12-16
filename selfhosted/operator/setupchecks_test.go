@@ -174,3 +174,19 @@ func selfSignedCertificate(t *testing.T) *x509.Certificate {
 	require.NoError(t, err)
 	return cert
 }
+
+func TestAddNameWarningsShowsTheNamesThatDoNotResolveAfterTheInstall(t *testing.T) {
+	values := &chartValues{Domain: "acme.example"}
+	values.facts.PublicURL = map[string]string{"app": "https://acme.example", "dex": "https://dex.acme.example"}
+	c := &setupCheck{values: values, net: &unresolvedNames{}, installed: true}
+	r := &report{table: true}
+
+	addNameWarnings(t.Context(), c, r)
+
+	require.Len(t, r.results, 2)
+	for _, result := range r.results {
+		require.Equal(t, statusWarn, result.status)
+		require.Contains(t, result.fix, "points at the address of the ingress load balancer")
+	}
+	require.NoError(t, r.result())
+}
