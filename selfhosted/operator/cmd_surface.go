@@ -100,6 +100,9 @@ type globalOptions struct {
 	license string
 	output  string
 	yes     bool
+	// releaseKeyFile is --release-key-file: release keys of a Nullify test
+	// install that replace the keys of the build.
+	releaseKeyFile string
 
 	profile    profile.Install
 	hasProfile bool
@@ -113,6 +116,7 @@ func addGlobalFlags(cmd *cobra.Command, s *settings) {
 	flags.StringVar(&s.g.license, "license", "", "licence bundle file ("+LicenseFileName+") (default the profile's)")
 	flags.StringVar(&s.g.output, "output", OutputText, "output format: text or json (json prints one envelope, schema "+EnvelopeSchema+")")
 	flags.BoolVar(&s.g.yes, "yes", false, "do not ask for confirmation")
+	flags.StringVar(&s.g.releaseKeyFile, "release-key-file", "", "release signing keys of a Nullify test install, which replace the keys of this CLI; refused with a licence that is not a Nullify test licence (default $"+EnvReleaseKeyFile+")")
 }
 
 // registerSurface adds the commands of the operator surface and makes every
@@ -164,6 +168,7 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 		return fmt.Errorf("%w: --output %q: use text or json", ErrInvalidOption, s.g.output)
 	}
 	cmd.SilenceUsage = true
+	s.errOut = cmd.ErrOrStderr()
 	if cmd.Annotations[annotationProfile] != profileSkip {
 		if err := s.applyProfile(); err != nil {
 			return err

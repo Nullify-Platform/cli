@@ -33,6 +33,8 @@ type settings struct {
 	nodeAutoscaler bool
 	// removeChart removes the private chart copy of licensedChart.
 	removeChart func()
+	// errOut is the error stream of the running command.
+	errOut io.Writer
 }
 
 func settingFromEnv(flag, env, fallback string) string {

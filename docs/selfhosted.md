@@ -27,6 +27,7 @@ All commands of the group take these flags:
 | `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address of the licence region. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
+| `--release-key-file <file>` | For Nullify test installs only. Release signing keys that replace the keys built into the CLI. Default: `$NULLIFY_SELFHOSTED_RELEASE_KEY_FILE`. The CLI warns on every use and refuses the option with a licence that is not a Nullify test licence. |
 
 A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
 Then the profile.

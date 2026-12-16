@@ -1213,7 +1213,7 @@ nullify search	<query>		source	active
 nullify secrets				active
 nullify secrets scan-file	[path]		hook,path,repository,stdin	active
 nullify secrets scan-staged				active
-nullify selfhosted			chart,dist-url,host,install,kube-context,kubeconfig,license,namespace,node-autoscaler,output,release,timeout,values,yes	active
+nullify selfhosted			chart,dist-url,host,install,kube-context,kubeconfig,license,namespace,node-autoscaler,output,release,release-key-file,timeout,values,yes	active
 nullify selfhosted backup			apply,dir,in-cluster,recipient,skip-databases	active
 nullify selfhosted backup create			apply,dir,in-cluster,recipient,skip-databases	active
 nullify selfhosted backup list	<dir>			active

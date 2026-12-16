@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -27,15 +28,59 @@ func (s *settings) releaseKeys() (release.KeySet, error) {
 	if d := s.opts.Distribution; d != nil && d.Keys != nil {
 		return d.Keys, nil
 	}
+	if path := settingFromEnv(s.g.releaseKeyFile, EnvReleaseKeyFile, ""); path != "" {
+		return s.testReleaseKeys(path)
+	}
 	set, err := trust.ReleaseKeys()
 	if err != nil {
 		return nil, noReleaseKeyError(err, s.chart)
 	}
+	return releaseKeySet(set), nil
+}
+
+// EnvReleaseKeyFile is the environment variable of --release-key-file.
+const EnvReleaseKeyFile = "NULLIFY_SELFHOSTED_RELEASE_KEY_FILE"
+
+// testReleaseKeys returns the keys of the key file path (the format of
+// release-keys.pem), which replace the keys of the build for a Nullify test
+// install. It warns on every use. It refuses when the licence of the command
+// is not a Nullify test licence (deployment.staff_test_stack). The CLI does
+// not verify the licence signature, so this check stops mistakes, not an
+// attacker; the cluster verifies the licence.
+func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
+	if s.errOut != nil {
+		_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: WARNING: the release keys of %s replace the release keys of this CLI; use them only for a Nullify test install\n", path)
+	}
+	if s.g.license != "" {
+		_, claims, err := s.licenseClaims()
+		if err != nil {
+			return nil, err
+		}
+		if claims.Deployment == nil || !claims.Deployment.StaffTestStack {
+			return nil, fmt.Errorf("%w: --release-key-file (%s) is only for a Nullify test licence; licence %s is not one, so remove the option", ErrInvalidOption, EnvReleaseKeyFile, claims.ID)
+		}
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the release key file: %w", err)
+	}
+	set, err := trust.ParseKeys(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(set) == 0 {
+		return nil, fmt.Errorf("%w: %s has no PUBLIC KEY block", trust.ErrNoReleaseKeys, path)
+	}
+	return releaseKeySet(set), nil
+}
+
+func releaseKeySet(set trust.KeySet) release.KeySet {
 	keys := make(release.Keys, 0, len(set))
 	for _, key := range set {
 		keys = append(keys, release.Key{PublicKey: key.PublicKey, Fingerprint: key.Fingerprint, NotBefore: key.NotBefore, NotAfter: key.NotAfter})
 	}
-	return keys, nil
+	return keys
 }
 
 // noReleaseKeyError adds to err what the operator can do without a release

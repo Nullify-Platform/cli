@@ -944,7 +944,7 @@ func TestNoCommandHidesAGlobalFlag(t *testing.T) {
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
 		if cmd != group {
-			for _, name := range []string{"install", "host", "dist-url", "license", "output", "yes"} {
+			for _, name := range []string{"install", "host", "dist-url", "license", "output", "yes", "release-key-file"} {
 				require.Nil(t, cmd.LocalNonPersistentFlags().Lookup(name), "%s has a local --%s", cmd.CommandPath(), name)
 			}
 		}
