@@ -425,7 +425,7 @@ func installCommand(s *settings) *cobra.Command {
 func infoCommand(s *settings) *cobra.Command {
 	return &cobra.Command{
 		Use:   "info",
-		Short: "Print the enabled products, the public API URL and the AI and billing modes of the release as JSON",
+		Short: "Print the licensed products and limits, the public API URL and the AI and billing modes of the release as JSON",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)

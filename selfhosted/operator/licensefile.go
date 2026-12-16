@@ -51,12 +51,16 @@ type LicenseClaims struct {
 	ExpiresAt        time.Time `json:"expires_at"`
 	GraceDays        int       `json:"grace_days"`
 	Products         []string  `json:"products"`
-	BillingModes     []string  `json:"billing_modes,omitempty"`
-	AIModes          []string  `json:"ai_modes,omitempty"`
-	CloudURL         string    `json:"cloud_url,omitempty"`
-	Connectivity     string    `json:"connectivity,omitempty"`
-	Region           string    `json:"region,omitempty"`
-	AISource         string    `json:"ai_source,omitempty"`
+	// Limits are the ceilings of the licence (seats, repositories, monthly
+	// AI spend and others) as the file states them. Zero or absent means no
+	// limit.
+	Limits       map[string]any `json:"limits,omitempty"`
+	BillingModes []string       `json:"billing_modes,omitempty"`
+	AIModes      []string       `json:"ai_modes,omitempty"`
+	CloudURL     string         `json:"cloud_url,omitempty"`
+	Connectivity string         `json:"connectivity,omitempty"`
+	Region       string         `json:"region,omitempty"`
+	AISource     string         `json:"ai_source,omitempty"`
 	// LocalCredits are the signed credit prices that let local billing meter
 	// the Nullify gateway. Only their presence matters to the CLI.
 	LocalCredits json.RawMessage `json:"local_credits,omitempty"`

@@ -25,6 +25,7 @@
 - `nullify selfhosted upgrade --apply --no-backup --no-maintenance` to another chart version needs `--confirm-release` (or the typed release name), as `--no-backup` alone does. Before, `--yes` was enough to run migrations with no backup.
 - `nullify selfhosted config set --chart` refuses a chart of another version than the installed release. A configuration change rolls back on failure, which is safe only when no migration ran.
 - `nullify selfhosted doctor` checks the handler of the sandbox RuntimeClass against its isolation kind: `advanced.jobs.sandbox.runtimeClassKind`, else the kind of a known class name. A class of kind `gvisor` whose handler is not runsc, and a class of kind `kata` or `kata-fc` whose handler runs on the host kernel (runc, crun), fail. Before, only a class named `gvisor` or `runsc` was checked, so a custom-named gVisor class on runc passed.
+- `nullify selfhosted info` shows the installed licence: its id, plan, expiry, products and limits. `products` lists the products that the chart turns on and the licence grants, and `unlicensedProducts` the ones that the chart turns on but the licence does not grant. Before, it listed the products of the chart values only.
 - Compatibility checks reject body fields in closed empty object schemas, use the same executable across phases when its path contains symlinks, and support a relative temporary directory.
 
 ### Added
