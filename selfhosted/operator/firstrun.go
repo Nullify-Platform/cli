@@ -98,7 +98,7 @@ func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Dura
 			return
 		}
 		if !time.Now().Before(deadline) {
-			r.fail("tenant owner", tenant+" is not registered: install the GitHub App on the owner and check its webhook deliveries")
+			r.fail("tenant owner", tenant+" is not registered: install the GitHub App on the owner. The api registers a new installation within 10 minutes; if it does not, check the api log for installation sync errors, or redeliver the installation event in the App settings")
 			return
 		}
 		select {
