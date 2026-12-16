@@ -124,6 +124,18 @@ func TestPromptsQueueWhileAReplyRuns(t *testing.T) {
 		{name: "the queued prompt goes out when the reply ends",
 			then:     func(m tea.Model, s *stubSession) []tea.Msg { return []tea.Msg{finish(m, s)} },
 			wantSent: []string{"first", "second"}},
+		{name: "a provider error pauses the queue",
+			then: func(m tea.Model, s *stubSession) []tea.Msg {
+				f := chat.ResponseFrame{RequestID: m.(model).state.Turn.RequestID, Status: chat.StatusErrored, Message: "HTTP 429"}
+				return []tea.Msg{sessionEventMsg{session: s, event: chat.FrameEvent{Frame: f}}}
+			},
+			wantSent: []string{"first"}, wantQueue: 1},
+		{name: "a queued prompt never answers a new question automatically",
+			then: func(m tea.Model, s *stubSession) []tea.Msg {
+				f := chat.AnswerCardsFrame{RequestID: m.(model).state.Turn.RequestID, Status: chat.StatusInProgress, Cards: []chat.AnswerCard{{Headline: "Which project?"}}}
+				return []tea.Msg{sessionEventMsg{session: s, event: chat.FrameEvent{Frame: f}}, finish(m, s)}
+			},
+			wantSent: []string{"first"}, wantQueue: 1},
 		{name: "the queued prompts go back into the input after the user stops the reply",
 			then:     func(tea.Model, *stubSession) []tea.Msg { return []tea.Msg{tea.KeyPressMsg{Code: tea.KeyEscape}} },
 			wantSent: []string{"first"}, wantInput: "second"},

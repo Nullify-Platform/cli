@@ -33,9 +33,11 @@ type infoPanel struct {
 	lines []string
 	top   int
 
-	first    int
-	items    []string
-	selected int
+	first     int
+	items     []string
+	compact   []string
+	fullWidth int
+	selected  int
 	// onPick runs when the user picks item i of a list.
 	onPick func(m model, i int) (model, tea.Cmd)
 	// onKey runs for the other keys of a list, with the selected item.
@@ -146,8 +148,8 @@ func (m model) infoView() string {
 		rows := m.listWindow(len(body), width, p.first, p.selected, len(p.items))
 		for i := rows.first; i < rows.last; i++ {
 			item := p.items[i]
-			if p.kind == infoModel {
-				item = transcript.TailCells(item, inner-2)
+			if p.fullWidth > inner-2 {
+				item = transcript.TailCells(p.compact[i], inner-2)
 			}
 			line := "  " + item
 			if i == p.selected {

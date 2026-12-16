@@ -26,6 +26,9 @@ type AgentSession = tui.AgentSession
 // ChatAPI lists, opens and reads chats.
 type ChatAPI = tui.ChatAPI
 
+// SessionCatalog is an optional ChatAPI extension for backends that can list all chats at once.
+type SessionCatalog = tui.SessionCatalog
+
 // ExternalCommand is a slash command that the backend adds.
 type ExternalCommand = tui.ExternalCommand
 

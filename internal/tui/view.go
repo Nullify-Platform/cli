@@ -380,6 +380,8 @@ func (m model) footerView() string {
 		left = "? shortcuts · /help"
 	}
 	switch {
+	case m.loadingSessions:
+		left = "Loading saved chats…"
 	case m.trust != nil:
 		left = "↑ ↓ select · Enter confirm · esc exit"
 	case !m.localOn && !isAgent(m.session):
@@ -685,7 +687,7 @@ func (m model) helpLines() []string {
 				"Prompts and retrieved defensive data go to your selected provider.",
 				"Only the dedicated defensive Nullify tools are available. Local tools are off.",
 				"Replies appear when the provider finishes. Esc stops a reply.",
-				"Conversation context is in memory for this session. Exit and restart to clear it.",
+				"Use /context to check conversation size and /clear to start over with this provider.",
 				"Use /backend to list choices or save one for the next interactive chat.",
 				"Print mode (-p) always uses the hosted WebSocket backend."}
 		}
@@ -723,6 +725,9 @@ func (m model) pickerView() string {
 	rows := m.sessionRows()
 	width := rows.width
 	title := fmt.Sprintf("Saved chats · page %d", max(1, len(p.tokens)))
+	if p.catalog {
+		title = "Saved chats"
+	}
 	if len(p.sessions) > 0 {
 		title += fmt.Sprintf(" · %d/%d", p.selected+1, len(p.sessions))
 	}
@@ -730,12 +735,19 @@ func (m model) pickerView() string {
 	if width < 44 {
 		filter = m.theme.Muted.Render("Type to filter this page")
 	}
+	if p.catalog {
+		filter = m.theme.Muted.Render("Type to filter all saved chats")
+	}
 	if p.query != "" {
 		filter = m.theme.Accent.Render("Filter  ") + transcript.TailCells(p.query, width-13) + m.theme.Accent.Render("▏")
 	}
 	body := []string{m.theme.Bold.Render(title), filter}
 	if len(p.sessions) == 0 {
-		body = append(body, "No matching chats on this page.")
+		empty := "No matching chats on this page."
+		if p.catalog {
+			empty = "No matching chats."
+		}
+		body = append(body, empty)
 	}
 	for i := rows.first; i < rows.last; i++ {
 		s := p.sessions[i]
@@ -780,6 +792,9 @@ func (m model) pickerView() string {
 	}
 	if len(p.tokens) > 1 {
 		help = "← newer · " + help
+	}
+	if p.sources != "" {
+		detail = p.sources + " · " + detail
 	}
 	if p.notice != "" {
 		help = p.notice

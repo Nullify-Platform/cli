@@ -165,6 +165,17 @@ func runCompact(m model, _ string) (model, tea.Cmd) {
 }
 
 func runContext(m model, _ string) (model, tea.Cmd) {
+	if m.opts.Backend != "" {
+		session, ok := m.session.(externalConversation)
+		if !ok {
+			return m, m.println("Conversation size is unavailable for this provider.")
+		}
+		turns, size, limit := session.ContextUsage()
+		return m, m.println(fmt.Sprintf("Backend                %s\nSaved turns            %d\nConversation history   %d bytes\n"+
+			"History, instructions and your next prompt share a %d MiB limit. Use /clear to start over.",
+			m.opts.Backend, turns, size, limit/(1<<20)))
+	}
+
 	memory := "not sent yet; Nullify gets them with the next message"
 	switch {
 	case !m.localOn:

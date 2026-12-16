@@ -95,6 +95,10 @@ const keptContextNotice = "The screen is clear. Nullify keeps this chat's contex
 // describe returns the description of c in this chat. A custom command says where it comes from.
 func (m model) describe(c slashCommand) string {
 	switch {
+	case c.name == "context" && m.opts.Backend != "":
+		return "Show conversation size and the request limit"
+	case c.name == "clear" && m.opts.Backend != "":
+		return "Clear this conversation and keep the current provider"
 	case c.name == "clear" && !m.opts.NewChats:
 		return clearOnlyDescription
 	case c.source != "":
@@ -194,6 +198,20 @@ func runClear(m model, args string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
+	if m.opts.Backend != "" {
+		session, ok := m.session.(externalConversation)
+		if !ok {
+			m.setHint("Exit and restart to clear this conversation.")
+			return m, nil
+		}
+		if err := session.ClearContext(); err != nil {
+			return m, m.notice(transcript.NoticeError, chat.Sentence(err.Error()))
+		}
+		m.resetTranscript()
+		m = m.restoreQueue()
+		return m, tea.Sequence(tea.ClearScreen, m.println("Conversation cleared. Still using "+m.opts.Backend+"."))
+	}
+
 	m.startingChat = true
 	api := m.opts.API
 	if m.opts.NewChats {
@@ -283,8 +301,13 @@ func (m model) loadSessions(tokens []string, query string) (model, tea.Cmd) {
 	return m, m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
 		defer cancel()
-		sessions, next, err := api.ListSessions(ctx, 20, tokens[len(tokens)-1])
-		msg := sessionsMsg{query: query, chatID: chatID, previous: previous, tokens: tokens, nextToken: next, sessions: sessions, err: err}
+		msg := sessionsMsg{query: query, chatID: chatID, previous: previous, tokens: tokens}
+		if catalog, ok := api.(SessionCatalog); ok {
+			msg.catalog = true
+			msg.sessions, msg.notice, msg.err = catalog.SessionCatalog(ctx)
+		} else {
+			msg.sessions, msg.nextToken, msg.err = api.ListSessions(ctx, 20, tokens[len(tokens)-1])
+		}
 		if previous != nil {
 			msg.here = previous.here
 		} else if recent != nil {
@@ -302,6 +325,8 @@ func (m model) loadSessions(tokens []string, query string) (model, tea.Cmd) {
 }
 
 type sessionPicker struct {
+	catalog   bool
+	sources   string
 	page      []chat.SessionSummary
 	first     int
 	query     string
@@ -323,6 +348,9 @@ func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil || len(msg.sessions) == 0 {
 		notice := "No earlier chats."
+		if msg.notice != "" {
+			notice = chat.SafeLine(msg.notice)
+		}
 		if msg.err != nil {
 			notice = chat.Sentence(chat.SafeLine(msg.err.Error()))
 		}
@@ -339,7 +367,8 @@ func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
 	if msg.previous != nil {
 		query = msg.previous.query
 	}
-	m.picker = &sessionPicker{page: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken}
+	m.picker = &sessionPicker{page: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken,
+		catalog: msg.catalog, sources: chat.SafeLine(msg.notice)}
 	m.picker.filter(query)
 	m.overlay = overlayPicker
 	return m, nil
@@ -642,17 +671,21 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 	lines = append(lines,
 		"Chat            "+title+" · "+m.chatID,
 		"Connection      "+connection,
-		"Chat model      "+m.modelLabel(),
 	)
-	if isAgent(m.session) {
-		lines = append(lines, "Tools           Managed by the coding agent", "Client folder   "+homeRelative(m.opts.Cwd))
+	if m.opts.Backend != "" {
+		lines = append(lines, "Backend         "+chat.SafeLine(m.opts.Backend)+" (provider default model)")
 	} else {
+		lines = append(lines, "Chat model      "+m.modelLabel())
+	}
+	switch {
+	case m.opts.Backend != "":
+		lines = append(lines, "Tools           Read-only Nullify tools", "Local tools     off")
+	case isAgent(m.session):
+		lines = append(lines, "Tools           Managed by the coding agent", "Client folder   "+homeRelative(m.opts.Cwd))
+	default:
 		lines = append(lines, "Local tools     "+local, "Mode            "+modeName(m.mode()), "Folder          "+homeRelative(m.opts.Cwd))
 	}
 	lines = append(lines, "Log file        "+homeRelative(m.opts.LogPath))
-	if m.opts.Backend != "" {
-		lines = append(lines, "Backend         "+m.opts.Backend+" (provider default model)")
-	}
 	return m, m.println(strings.Join(lines, "\n"))
 }
 

@@ -318,6 +318,8 @@ type (
 		tokens    []string
 		nextToken string
 		sessions  []chat.SessionSummary
+		catalog   bool
+		notice    string
 		here      map[string]bool
 		err       error
 		query     string
