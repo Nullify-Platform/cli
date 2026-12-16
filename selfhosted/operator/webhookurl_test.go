@@ -108,3 +108,23 @@ func TestConnectionSettingsNameTheURLsBeforeTheInstall(t *testing.T) {
 		require.Equal(t, "https://nullify.acme.example/api/core/gitlab/webhook", v.gitlabWebhookURL("https://nullify.acme.example/api"))
 	})
 }
+
+// TestConfigInitNamesTheCallbacksOfTheSignInMode checks the GitHub App
+// steps of config init: with Dex the App has the Dex callback only; with
+// OIDC the API redirects belong at the identity provider, not in the App.
+func TestConfigInitNamesTheCallbacksOfTheSignInMode(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.domain, a.identityMode = "acme.example", "dex"
+
+	out := a.nextSteps()
+
+	require.Contains(t, out, "callback URL https://dex.acme.example/dex/callback")
+	require.NotContains(t, out, "/api/auth/oidc/callback")
+
+	a.identityMode, a.oidcIssuer = "oidc", "https://idp.acme.example"
+
+	out = a.nextSteps()
+
+	require.Contains(t, out, "Identity provider https://idp.acme.example: register the redirect URIs https://acme.example/api/auth/oidc/callback and https://acme.example/api/auth/cli/callback")
+	require.NotContains(t, out, "/dex/callback")
+}

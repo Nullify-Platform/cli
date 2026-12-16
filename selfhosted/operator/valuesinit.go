@@ -1563,8 +1563,12 @@ func (a *answers) nextSteps() string {
 	if a.webhooks == "relay" {
 		webhook = "no webhook URL (webhooks relay reads the deliveries from the GitHub API)"
 	}
-	lines = append(lines,
-		"GitHub App: "+webhook+", callback URLs "+app+"/api/auth/oidc/callback"+a.dexCallback()+".")
+	if a.identityMode == "oidc" {
+		lines = append(lines, "GitHub App: "+webhook+".",
+			"Identity provider "+a.oidcIssuer+": register the redirect URIs "+app+"/api/auth/oidc/callback and "+app+"/api/auth/cli/callback.")
+	} else {
+		lines = append(lines, "GitHub App: "+webhook+", callback URL https://dex."+a.domain+"/dex/callback (people sign in through Dex).")
+	}
 	if a.scm == scmGitHubEnterprise {
 		lines = append(lines, "GitHub Enterprise Server must trust the CA of "+app+" to deliver webhooks. Source control guide: GitHub, Trust, in both directions.")
 	}
@@ -1636,13 +1640,6 @@ func (a *answers) gitlabHost() string {
 		return a.gitlabBaseURL
 	}
 	return parsed.Hostname()
-}
-
-func (a *answers) dexCallback() string {
-	if a.identityMode != "dex" {
-		return ""
-	}
-	return " and https://dex." + a.domain + "/dex/callback"
 }
 
 // writeKeysSecret writes a Secret manifest with a new random 32-byte
