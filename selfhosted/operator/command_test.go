@@ -219,7 +219,9 @@ func TestCommand(t *testing.T) {
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get metadata nullify --output json",
 			"kubectl " + global + " --namespace nullify get deployment,statefulset,daemonset,job,cronjob " + selector + " --output=wide",
-			"kubectl " + global + " get pods --all-namespaces " + selector + " --output=custom-columns=" + podColumns,
+			"kubectl " + global + " --namespace nullify get pods " + selector + " --output=custom-columns=" + podColumns,
+			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get values nullify --all --output json",
+			"kubectl " + global + " --namespace nullify-jobs get pods --selector nullify.io/job-owner=nullify --output=custom-columns=" + podColumns + " --no-headers",
 		}
 	}
 	tests := []struct {
@@ -260,10 +262,8 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: strings.Replace(deployed, "deployed", "failed", 1)}},
 			want: "FAIL  release: revision 3, chart 1.2.0, app 1.2.0, failed (fix: Review the Helm history and migration Job logs for " +
 				"release \"nullify\" in namespace \"nullify\" on context \"prod\". Migrations are forward only. Roll back only to a chart that supports the current database schema.)\n\n\n",
-			wantCalls: append(statusCalls("--context prod")[:2:2],
-				"kubectl --context prod --namespace nullify get deployment,statefulset,daemonset,job,cronjob "+selector+" --output=wide",
-				"kubectl --context prod get pods --all-namespaces "+selector+" --output=custom-columns="+podColumns),
-			wantErr: ErrChecksFailed},
+			wantCalls: statusCalls("--context prod"),
+			wantErr:   ErrChecksFailed},
 		{name: "doctor of an unreachable cluster fails the cluster check with its fix", dir: noCheckout,
 			args: []string{"doctor", "--kube-context", "gone", "--chart", "/chart"},
 			responses: []response{

@@ -13,8 +13,8 @@ const podColumns = "NAMESPACE:.metadata.namespace,POD:.metadata.name,COMPONENT:.
 	"WAITING:.status.containerStatuses[*].state.waiting.reason,INIT:.status.initContainerStatuses[*].state.waiting.reason"
 
 // status prints the release, its workloads, and the readiness of every pod
-// with the reason a pod is not ready. It fails when the release is not
-// deployed.
+// of the release namespace and of the task Jobs in the Job namespace, with
+// the reason a pod is not ready. It fails when the release is not deployed.
 func status(ctx context.Context, k *kube) error {
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil {
@@ -32,9 +32,14 @@ func status(ctx context.Context, k *kube) error {
 		return err
 	}
 	_, _ = fmt.Fprintln(k.stdout)
-	if err := stream(ctx, nil, k.stdout, k.stderr, "kubectl get pods", "kubectl",
-		k.kubectlArgs([]string{"get", "pods", "--all-namespaces", "--selector", releaseSelector(k.release), "--output=custom-columns=" + podColumns})...); err != nil {
+	if err := k.kubectlStream(ctx, nil, k.stdout, "get", "pods", "--selector", releaseSelector(k.release), "--output=custom-columns="+podColumns); err != nil {
 		return err
+	}
+	if jobs := jobsNamespaceOf(ctx, k); jobs != k.namespace {
+		if err := k.in(jobs).kubectlStream(ctx, nil, k.stdout, "get", "pods", "--selector", "nullify.io/job-owner="+k.release,
+			"--output=custom-columns="+podColumns, "--no-headers"); err != nil {
+			return err
+		}
 	}
 	return r.result()
 }
