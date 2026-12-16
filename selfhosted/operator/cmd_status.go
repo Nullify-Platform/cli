@@ -103,6 +103,21 @@ func statusCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
+// overLimit explains a count above the limit of the licence, as after a
+// renewal with a lower limit. The install keeps what it has and adds no more.
+func overLimit(limit InstallLimit) string {
+	if limit.Used == nil || limit.Limit <= 0 || *limit.Used <= limit.Limit {
+		return ""
+	}
+	switch limit.Name {
+	case "seats":
+		return ": OVER THE LIMIT. The people who hold a seat still sign in, and no other person gets a seat until the count is below the limit"
+	case "repositories":
+		return ": OVER THE LIMIT. The enrolled repositories stay enrolled, and no repository is added until the count is below the limit"
+	}
+	return ": OVER THE LIMIT"
+}
+
 // printInstallState prints the install state as text.
 func printInstallState(w io.Writer, state *InstallState) error {
 	var b strings.Builder
@@ -134,7 +149,7 @@ func printInstallState(w io.Writer, state *InstallState) error {
 		if limit.Limit > 0 {
 			max = fmt.Sprintf("%g", limit.Limit)
 		}
-		line("Limit:        %s %s of %s%s", limit.Name, used, max, suffix(limit.Error))
+		line("Limit:        %s %s of %s%s%s", limit.Name, used, max, overLimit(limit), suffix(limit.Error))
 	}
 	report := fmt.Sprintf("%d pending days", state.UsageReport.PendingDays)
 	if state.UsageReport.LastAcknowledgedAt != nil {
