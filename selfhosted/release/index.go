@@ -32,12 +32,15 @@ type IndexEntry struct {
 
 // ParseIndex decodes and validates index.json. It does not check the signature: use VerifyIndex.
 func ParseIndex(raw []byte) (*Index, error) {
+	if err := checkSchema("index.json", raw, IndexSchemaV1); err != nil {
+		return nil, err
+	}
 	var index Index
 	if err := json.Unmarshal(raw, &index); err != nil {
-		return nil, fmt.Errorf("%w: index.json: %w", ErrInvalidManifest, err)
+		return nil, fmt.Errorf("%w: index.json does not decode (%w); update the CLI to read this release", ErrUnsupportedSchema, err)
 	}
 	if index.SchemaVersion != IndexSchemaV1 {
-		return nil, fmt.Errorf("%w: index.json schemaVersion %d; update the CLI", ErrUnsupportedSchema, index.SchemaVersion)
+		return nil, fmt.Errorf("%w: index.json schemaVersion %d; update the CLI to read this release", ErrUnsupportedSchema, index.SchemaVersion)
 	}
 	if index.GeneratedAt.IsZero() {
 		return nil, fmt.Errorf("%w: index.json has no generatedAt", ErrInvalidManifest)
@@ -142,6 +145,26 @@ func CheckNotOlder(cached, fresh *Index) error {
 	freshLatest, ok := fresh.Latest()
 	if !ok || Compare(freshLatest.Version, cachedLatest.Version) < 0 {
 		return fmt.Errorf("%w: its latest release is older than %s", ErrIndexReplayed, cachedLatest.Version)
+	}
+	return nil
+}
+
+// checkSchema reads only the schemaVersion of a release file, before the full
+// decode, so that a file of a newer schema asks for a newer CLI and not for a
+// field that this CLI does not know.
+func checkSchema(name string, raw []byte, newest int) error {
+	var head struct {
+		SchemaVersion json.RawMessage `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return fmt.Errorf("%w: %s does not decode (%w); update the CLI to read this release", ErrUnsupportedSchema, name, err)
+	}
+	var version int
+	if err := json.Unmarshal(head.SchemaVersion, &version); err != nil {
+		return fmt.Errorf("%w: %s has schemaVersion %s; update the CLI to read this release", ErrUnsupportedSchema, name, head.SchemaVersion)
+	}
+	if version > newest {
+		return fmt.Errorf("%w: %s has schemaVersion %d, and this CLI reads up to %d; update the CLI to read this release", ErrUnsupportedSchema, name, version, newest)
 	}
 	return nil
 }

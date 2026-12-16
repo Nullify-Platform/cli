@@ -143,9 +143,12 @@ type CLIRequirement struct {
 
 // ParseManifest decodes and validates release.json. It does not check the signature: use VerifyManifest.
 func ParseManifest(raw []byte) (*Manifest, error) {
+	if err := checkSchema("release.json", raw, SchemaV3); err != nil {
+		return nil, err
+	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
+		return nil, fmt.Errorf("%w: release.json does not decode (%w); update the CLI to read this release", ErrUnsupportedSchema, err)
 	}
 	if err := m.validate(); err != nil {
 		return nil, err
@@ -178,7 +181,7 @@ func VerifyManifest(set KeySet, at time.Time, raw, sig []byte) (*Manifest, error
 
 func (m *Manifest) validate() error {
 	if m.SchemaVersion != SchemaV2 && m.SchemaVersion != SchemaV3 {
-		return fmt.Errorf("%w: release.json schemaVersion %d; update the CLI", ErrUnsupportedSchema, m.SchemaVersion)
+		return fmt.Errorf("%w: release.json schemaVersion %d; update the CLI to read this release", ErrUnsupportedSchema, m.SchemaVersion)
 	}
 	if !semverPattern.MatchString(m.Version) {
 		return fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, m.Version)
@@ -253,7 +256,7 @@ func (m *Manifest) CheckFactsSchema(supported ...int) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: release %s has facts schema %d; update the CLI", ErrUnsupportedSchema, m.Version, m.FactsSchema)
+	return fmt.Errorf("%w: release %s has facts schema %d; update the CLI to read this release", ErrUnsupportedSchema, m.Version, m.FactsSchema)
 }
 
 // CheckUpgradeFrom refuses an upgrade from installed to this release when installed is older than
