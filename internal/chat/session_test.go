@@ -267,7 +267,7 @@ func TestSessionResumesFromTheLastCursor(t *testing.T) {
 	require.Equal(t, []Event{
 		FrameEvent{Frame: StatusMessageFrame{RequestID: "r1", Status: StatusInProgress, Message: "Searching"}},
 		Reconnecting{Attempt: 1, Max: 6},
-		Connected{Resumed: true},
+		Connected{Resumed: true, Replayed: true},
 		FrameEvent{Frame: StatusMessageFrame{RequestID: "r1", Status: StatusInProgress, Message: "Reading"}},
 	}, got)
 	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, srv.actions()[2])
@@ -319,7 +319,7 @@ func TestReconnectResumes(t *testing.T) {
 
 	sess.Reconnect()
 
-	require.Equal(t, []Event{Reconnecting{Attempt: 1, Max: 6}, Connected{Resumed: true}}, []Event{stripErr(<-sess.Events()), <-sess.Events()})
+	require.Equal(t, []Event{Reconnecting{Attempt: 1, Max: 6}, Connected{Resumed: true, Replayed: true}}, []Event{stripErr(<-sess.Events()), <-sess.Events()})
 	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, srv.actions()[1])
 }
 

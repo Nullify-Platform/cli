@@ -201,7 +201,17 @@ func TestRunTurn(t *testing.T) {
 			wantTools:  []TurnToolCall{},
 		},
 		{
-			name: "a dropped connection stops the turn",
+			name: "a dropped connection with a cursor keeps the turn",
+			attempts: []wsAttempt{
+				turnAttempt(wsReply{frames: []string{frameWithID("chat.statusMessage", "f1", "v1:00000000000000000042", `{"requestId":"r1","status":"In Progress","message":"Searching"}`)}, drop: true}),
+				{replies: map[string]wsReply{"subscribe": {frames: []string{ack, finished}}}},
+			},
+			wantProgress: []string{"Searching", "Reconnecting to Nullify (1/6)…"},
+			wantTools:    []TurnToolCall{},
+			wantStatus:   StatusFinished,
+		},
+		{
+			name: "a dropped connection without a cursor stops the turn",
 			attempts: []wsAttempt{
 				turnAttempt(wsReply{drop: true}),
 				{replies: map[string]wsReply{"subscribe": {frames: []string{ack}}}},

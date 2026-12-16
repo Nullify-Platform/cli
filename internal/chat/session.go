@@ -122,6 +122,8 @@ type Event interface {
 type Connected struct {
 	Resumed bool
 	Planned bool
+	// Replayed means the subscription resumed from the last received cursor.
+	Replayed bool
 }
 
 // Reconnecting reports a reconnect attempt after the connection dropped.
@@ -382,7 +384,7 @@ func (s *Session) supervise(conn *websocket.Conn) {
 		err := s.serve(conn)
 
 		s.mu.Lock()
-		closed, planned := s.closed, s.planned
+		closed, planned, replay := s.closed, s.planned, s.cursor != ""
 		s.planned = false
 		s.markNotReadyLocked()
 		s.mu.Unlock()
@@ -406,7 +408,7 @@ func (s *Session) supervise(conn *websocket.Conn) {
 			_ = next.CloseNow()
 			return
 		}
-		s.emit(Connected{Resumed: true, Planned: planned})
+		s.emit(Connected{Resumed: true, Planned: planned, Replayed: replay})
 		conn = next
 	}
 }

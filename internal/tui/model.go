@@ -579,7 +579,7 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 	switch ev := ev.(type) {
 	case chat.Connected:
 		m.conn = connConnected
-		if ev.Resumed && !ev.Planned {
+		if ev.Resumed && !ev.Planned && !ev.Replayed {
 			next, cmd := m.reduce(transcript.Dropped{})
 			return next.(model), cmd
 		}
