@@ -41,14 +41,32 @@ func init() {
 	rootCmd.AddCommand(group)
 }
 
+func firewallArgs(argv []string) ([]string, error) {
+	if args, ok := userFirewallArgs(argv); ok {
+		return args, nil
+	}
+	if args, ok := packageShimArgs(argv); ok {
+		return args, nil
+	}
+	if len(argv) > 0 && firewallToolName(argv[0]) == "git" {
+		return nil, errors.New("cannot verify the Git firewall launcher. Run 'nullify firewall doctor' from your usual shell")
+	}
+	return nil, nil
+}
+
+func firewallToolName(argv0 string) string {
+	name := filepath.Base(argv0)
+	if runtime.GOOS == "windows" {
+		return strings.TrimSuffix(strings.ToLower(name), ".exe")
+	}
+	return name
+}
+
 func userFirewallArgs(argv []string) ([]string, bool) {
 	if len(argv) == 0 {
 		return nil, false
 	}
-	name := filepath.Base(argv[0])
-	if runtime.GOOS == "windows" {
-		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
-	}
+	name := firewallToolName(argv[0])
 	if _, ok := packageManagers[name]; !ok && name != "git" {
 		return nil, false
 	}
@@ -82,6 +100,21 @@ type userFirewall struct {
 	bin, profile, self string
 }
 
+func firewallLauncher(self, argv0 string) string {
+	path, err := exec.LookPath(argv0)
+	if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return self
+	}
+	if firewallToolName(path) != "nullify" {
+		return self
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || target != self {
+		return self
+	}
+	return path
+}
+
 func currentFirewall(cmd *cobra.Command) (userFirewall, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -100,12 +133,16 @@ func currentFirewall(cmd *cobra.Command) (userFirewall, error) {
 	if err != nil {
 		return userFirewall{}, err
 	}
-	return userFirewall{bin: localfirewall.BinDir(home), profile: profile, self: self}, nil
+	return userFirewall{bin: localfirewall.BinDir(home), profile: profile, self: firewallLauncher(self, os.Args[0])}, nil
+}
+
+func firewallTools() []string {
+	return append([]string{"git"}, slices.Sorted(maps.Keys(packageManagers))...)
 }
 
 func (f userFirewall) tools() ([]string, error) {
 	var tools []string
-	for _, name := range append([]string{"git"}, slices.Sorted(maps.Keys(packageManagers))...) {
+	for _, name := range firewallTools() {
 		_, err := localfirewall.Native(f.bin, f.self, name)
 		switch {
 		case err == nil:
@@ -148,6 +185,9 @@ func (f userFirewall) change(cmd *cobra.Command, enable bool) error {
 		fmt.Fprintln(out, "Pushes and recognized installs require your workspace policy. Unverifiable installs, including unsupported ecosystems, can be blocked.")
 		fmt.Fprintln(out, "Only processes using this PATH are covered. Shell aliases, absolute paths and separate tool environments can skip these checks.")
 	} else {
+		if err := localfirewall.CheckRemoval(f.bin, f.self); err != nil {
+			return err
+		}
 		fmt.Fprintf(out, "Remove Nullify launchers in %s and the PATH entry in %s.\n", f.bin, f.profile)
 	}
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
@@ -198,6 +238,11 @@ type routingCheck struct {
 	Detail string `json:"detail"`
 }
 
+func windowsScriptOnPath(name string) bool {
+	path, err := exec.LookPath(name)
+	return err == nil && !strings.EqualFold(filepath.Ext(path), ".exe")
+}
+
 func (f userFirewall) checks() []routingCheck {
 	active, err := localfirewall.ProfileActive(f.profile, f.bin)
 	profile := routingCheck{"Shell profile", err == nil && active, f.profile}
@@ -211,11 +256,18 @@ func (f userFirewall) checks() []routingCheck {
 	if err != nil {
 		return append(checks, routingCheck{"Tools", false, err.Error()})
 	}
-	if !slices.Contains(tools, "git") {
-		checks = append(checks, routingCheck{"git", false, "Install native Git and rerun setup"})
-	}
 	managers := 0
-	for _, name := range tools {
+	for _, name := range firewallTools() {
+		if !slices.Contains(tools, name) {
+			if localfirewall.LauncherPresent(f.bin, name) {
+				checks = append(checks, routingCheck{name, false, "Launcher present without a native executable on PATH. Reinstall the tool or uninstall and rerun setup"})
+			} else if runtime.GOOS == "windows" && windowsScriptOnPath(name) {
+				checks = append(checks, routingCheck{name, false, "Install a native Windows .exe and rerun setup"})
+			} else if name == "git" {
+				checks = append(checks, routingCheck{"git", false, "Install native Git and rerun setup"})
+			}
+			continue
+		}
 		if name != "git" {
 			managers++
 		}

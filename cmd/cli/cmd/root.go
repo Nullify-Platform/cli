@@ -97,9 +97,12 @@ func configuredCABundle() string {
 }
 
 func Execute() error {
-	if args, ok := userFirewallArgs(os.Args); ok {
-		rootCmd.SetArgs(args)
-	} else if args, ok := packageShimArgs(os.Args); ok {
+	args, err := firewallArgs(os.Args)
+	if err != nil {
+		fmt.Fprintln(rootCmd.ErrOrStderr(), err)
+		return err
+	}
+	if args != nil {
 		rootCmd.SetArgs(args)
 	}
 	return execute(context.Background())

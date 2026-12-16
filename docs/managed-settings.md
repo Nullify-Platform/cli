@@ -118,11 +118,16 @@ missing or do not parse. `-o json` gives the same report as JSON. Checks:
 - CLI version against `minimumVersion`.
 - Managed settings present, owned by root/Administrators, not user-writable, and parse. Which files and fragments
   were read.
-- Package managers resolve through the firewall: npm, pnpm, yarn, pip, uv and conda configuration (user and global
-  config files, and environment overrides such as `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`,
-  `UV_DEFAULT_INDEX`, `npm_config_registry`, `NPM_CONFIG_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `CONDA_CHANNELS`),
-  including a user file that shadows the system one. When the device helper `nullify-pkg` is installed, the result
-  of `nullify-pkg status` (read-only).
+- With `packageGateway`, doctor checks that every name in `packageManagerPaths` resolves on PATH to
+  a protected launcher for this CLI and has a separate, trusted native executable. It checks for conflicting
+  source settings in the environment and current project. It runs the system helper's `gate` check once per
+  configured ecosystem using the exact gateway host. A failed check exits 1. If no launchers are configured,
+  doctor reports a warning and probes npm only. The gateway checks use the machine enrollment.
+- Without `packageGateway`, the package policy check reads npm, pnpm, yarn, pip, uv and conda configuration
+  from user and global files and environment variables such as `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
+  `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `npm_config_registry`, `NPM_CONFIG_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`
+  and `CONDA_CHANNELS`. It reports a user file that shadows a system file and reads `nullify-pkg status`
+  when the helper is on PATH.
 - Required git hooks present in the current repository.
 - Required integrations (drift when missing): Claude Code managed settings (`managed-settings.json` or a
   `managed-settings.d/` fragment) hold the `nullify packages check --hook claude-code` and `nullify secrets scan-file

@@ -21,6 +21,19 @@ func validProfilePath(value string) bool {
 	return filepath.IsAbs(value) && filepath.Clean(value) == value && filepath.Dir(value) != value && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
+func shellDirectory(home, key, fallback string) (string, error) {
+	dir := os.Getenv(key)
+	if dir == "" {
+		return fallback, nil
+	}
+	dir = filepath.Clean(dir)
+	rel, err := filepath.Rel(home, dir)
+	if err != nil || !validProfilePath(dir) || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%s must be an absolute directory inside your home to update this shell profile", key)
+	}
+	return dir, nil
+}
+
 // Profile returns the startup file for the selected shell.
 func Profile(home, shell string) (string, error) {
 	if !validProfilePath(home) {
@@ -45,7 +58,11 @@ func Profile(home, shell string) (string, error) {
 	case "sh":
 		path = ".profile"
 	case "zsh":
-		path = ".zshrc"
+		dir, err := shellDirectory(home, "ZDOTDIR", home)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(dir, ".zshrc"), nil
 	case "bash":
 		path = ".bashrc"
 		if runtime.GOOS == "darwin" {
@@ -63,12 +80,13 @@ func Profile(home, shell string) (string, error) {
 			}
 		}
 	case "fish":
-		path = filepath.Join(".config", "fish", "config.fish")
-	case "pwsh":
-		path = filepath.Join(".config", "powershell", "Microsoft.PowerShell_profile.ps1")
-		if runtime.GOOS == "windows" {
-			path = filepath.Join("Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
+		dir, err := shellDirectory(home, "XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		if err != nil {
+			return "", err
 		}
+		return filepath.Join(dir, "fish", "config.fish"), nil
+	case "pwsh":
+		return powerShellProfile(home)
 	default:
 		return "", errors.New("unsupported shell, choose bash, zsh, fish, sh or pwsh")
 	}

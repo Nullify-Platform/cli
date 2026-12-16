@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -48,4 +49,12 @@ func copyProfilePermissions(f *os.File, original fs.FileInfo) error {
 		}
 	}
 	return f.Chmod(original.Mode().Perm())
+}
+
+func powerShellProfile(home string) (string, error) {
+	dir, err := shellDirectory(home, "XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "powershell", "Microsoft.PowerShell_profile.ps1"), nil
 }

@@ -10,6 +10,8 @@ import (
 )
 
 func TestProfilePaths(t *testing.T) {
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	t.Setenv("SHELL", "/bin/zsh")
 	bash := ".bashrc"
@@ -62,6 +64,8 @@ func readTestProfile(t *testing.T, path string) string {
 }
 
 func TestProfileExactRoundTrip(t *testing.T) {
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	for _, shell := range []string{"bash", "sh", "zsh", "fish", "pwsh"} {
 		t.Run(shell, func(t *testing.T) {
 			for _, original := range []string{"", "# existing", "# existing\n\n", "\ufeff# existing\r\n# UTF-8 🐟\r\n"} {
@@ -303,5 +307,35 @@ func TestProfileDetectsCompetingEdit(t *testing.T) {
 	files, err := os.ReadDir(home)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("temporary file cleanup: %v %v", files, err)
+	}
+}
+
+func TestProfileShellOverrides(t *testing.T) {
+	home := t.TempDir()
+	zDir := filepath.Join(home, "dot files", "zsh")
+	configDir := filepath.Join(home, "configuration")
+	t.Setenv("ZDOTDIR", zDir)
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	tests := map[string]string{
+		"zsh":  filepath.Join(zDir, ".zshrc"),
+		"fish": filepath.Join(configDir, "fish", "config.fish"),
+		"sh":   filepath.Join(home, ".profile"),
+	}
+	if runtime.GOOS != "windows" {
+		tests["pwsh"] = filepath.Join(configDir, "powershell", "Microsoft.PowerShell_profile.ps1")
+	}
+	for shell, want := range tests {
+		got, err := Profile(home, shell)
+		if err != nil || got != want {
+			t.Fatalf("%s profile = %q, %v, want %q", shell, got, err, want)
+		}
+	}
+	t.Setenv("ZDOTDIR", "relative")
+	if _, err := Profile(home, "zsh"); err == nil {
+		t.Fatal("accepted a directory relative to the project")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := Profile(home, "fish"); err == nil {
+		t.Fatal("accepted an override outside the selected home")
 	}
 }

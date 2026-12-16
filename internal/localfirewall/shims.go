@@ -83,6 +83,30 @@ func executable(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
+func sameLauncherTarget(got, expected string) bool {
+	if got == expected {
+		return true
+	}
+	if !filepath.IsAbs(got) || !filepath.IsAbs(expected) {
+		return false
+	}
+	first, err := os.Stat(got)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(expected)
+	return err == nil && first.Mode().IsRegular() && os.SameFile(first, second)
+}
+
+// LauncherPresent reports whether a launcher path exists, including broken links.
+func LauncherPresent(bin, name string) bool {
+	if !toolName(name) {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(bin, launcher(name)))
+	return err == nil
+}
+
 // Install creates user launchers without resolving tools or overwriting existing files.
 // Each launcher points to a private link so removal can identify the links we own.
 func Install(bin, self string, names []string) error {
@@ -117,7 +141,7 @@ func Install(bin, self string, names []string) error {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			missing = append(missing, name)
-		case err != nil || got != target:
+		case err != nil || !sameLauncherTarget(got, target):
 			return fmt.Errorf("refusing to replace existing firewall path %s", filepath.Join(bin, name))
 		}
 	}
@@ -135,8 +159,17 @@ func Install(bin, self string, names []string) error {
 	return nil
 }
 
+// CheckRemoval verifies launcher ownership before the caller changes the shell profile.
+func CheckRemoval(bin, self string) error {
+	return removeLaunchers(bin, self, true)
+}
+
 // Remove unlinks only launchers installed for this CLI. Other files stay in place.
 func Remove(bin, self string) error {
+	return removeLaunchers(bin, self, false)
+}
+
+func removeLaunchers(bin, self string, checkOnly bool) error {
 	if err := checkBin(bin, false); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -154,13 +187,16 @@ func Remove(bin, self string) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || target != self || !filepath.IsAbs(self) {
+	if err != nil || !sameLauncherTarget(target, self) || !filepath.IsAbs(self) {
 		return fmt.Errorf("refusing to remove firewall links for another executable in %s", bin)
 	}
 
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return err
+	}
+	if checkOnly {
+		return nil
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -225,6 +261,9 @@ func Native(bin, self, name string) (string, error) {
 		path, err := exec.LookPath(filepath.Join(dir, name))
 		if err != nil || sameDir(path, bin) {
 			continue
+		}
+		if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(path), ".exe") {
+			return "", fmt.Errorf("native %s requires a Windows .exe, found %s: %w", name, path, exec.ErrNotFound)
 		}
 		info, err := os.Stat(path)
 		if err == nil && info.Mode().IsRegular() && !os.SameFile(info, cli) {

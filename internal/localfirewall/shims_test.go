@@ -258,3 +258,26 @@ func TestShimRejectsWritableBin(t *testing.T) {
 		t.Fatal("installed into a world-writable directory")
 	}
 }
+
+func TestNativeRejectsWindowsBatchLaunchers(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows executable resolution")
+	}
+	home := t.TempDir()
+	bin := BinDir(home)
+	self := fakeTool(t, filepath.Join(home, "app"), "nullify")
+	scripts, native := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(scripts, "npm.cmd"), []byte("@echo wrong script"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATHEXT", ".EXE;.CMD;.BAT")
+	wanted := fakeTool(t, native, "npm")
+	shimPath(t, scripts, native)
+	if path, err := Native(bin, self, "npm"); !errors.Is(err, exec.ErrNotFound) || path != "" {
+		t.Fatalf("batch file should not be treated as a native executable or skipped for a lower-priority tool: %q, %v", path, err)
+	}
+	shimPath(t, native, scripts)
+	if path, err := Native(bin, self, "npm"); err != nil || !strings.EqualFold(path, wanted) {
+		t.Fatalf("expected native executable: %q, %v", path, err)
+	}
+}

@@ -110,9 +110,13 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		Packages:     managed.DefaultPackagePaths(runtime.GOOS, home, cwd, os.Getenv),
 		Integrations: integrations,
 		GatewayHost:  gatewayHost,
-		LookPath:     exec.LookPath,
-		GitHooks:     gitHookStates,
-		HostedMCP:    func(context.Context) (string, string) { return probeHostedMCP() },
+		PackageRoute: auditManagedPackageRoute,
+		PackageGate: func(ctx context.Context, host, ecosystem string) error {
+			return pkgpolicy.CheckGateway(ctx, host, pkgpolicy.Ecosystem(ecosystem))
+		},
+		LookPath:  exec.LookPath,
+		GitHooks:  gitHookStates,
+		HostedMCP: func(context.Context) (string, string) { return probeHostedMCP() },
 	}
 	report := managed.Audit(ctx, cfg)
 
@@ -138,6 +142,47 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		return withExitCode(1, errors.New("this device does not comply with the managed settings"))
 	case sendErr != nil:
 		return withExitCode(ExitNetworkError, sendErr)
+	}
+	return nil
+}
+
+func auditManagedPackageRoute(settings *managed.Settings, name string) (string, error) {
+	eco := string(packageManagers[name])
+	if err := validateManagedRun(settings, []string{name}, true, os.Environ()); err != nil {
+		return eco, err
+	}
+	path, err := exec.LookPath(name)
+	if err != nil || !filepath.IsAbs(path) || managed.VerifyPackageDirectory(filepath.Dir(path)) != nil {
+		return eco, errManagedPackage
+	}
+	if runtime.GOOS != "windows" {
+		path, err = os.Readlink(path)
+		if err != nil {
+			return eco, errManagedPackage
+		}
+	}
+	if managed.VerifyPackageExecutable(path) != nil {
+		return eco, errManagedPackage
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return eco, errManagedPackage
+	}
+	return eco, verifyManagedPackageTarget(self, path, settings.RequiredGuardrails.PackageManagerPaths[name])
+}
+
+func verifyManagedPackageTarget(self, path, manager string) error {
+	cli, err := os.Stat(self)
+	if err != nil {
+		return errManagedPackage
+	}
+	target, err := os.Stat(path)
+	if err != nil || !os.SameFile(cli, target) {
+		return errManagedPackage
+	}
+	native, err := os.Stat(manager)
+	if err != nil || os.SameFile(cli, native) {
+		return errManagedPackage
 	}
 	return nil
 }

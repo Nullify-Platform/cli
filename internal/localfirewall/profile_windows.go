@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -74,4 +75,19 @@ func copyProfilePermissions(f *os.File, original fs.FileInfo) error {
 	}
 
 	return windows.SetNamedSecurityInfo(f.Name(), windows.SE_FILE_OBJECT, flags, nil, nil, dacl, nil)
+}
+
+func powerShellProfile(home string) (string, error) {
+	documents := filepath.Join(home, "Documents")
+	profile, err := windows.KnownFolderPath(windows.FOLDERID_Profile, windows.KF_FLAG_DONT_VERIFY)
+	if err != nil {
+		return "", err
+	}
+	if strings.EqualFold(filepath.Clean(profile), home) {
+		documents, err = windows.KnownFolderPath(windows.FOLDERID_Documents, windows.KF_FLAG_DONT_VERIFY)
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(documents, "PowerShell", "Microsoft.PowerShell_profile.ps1"), nil
 }

@@ -18,6 +18,7 @@ import (
 func TestUserFirewallLifecycle(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", "")
 	native := filepath.Join(home, "native")
 	require.NoError(t, os.Mkdir(native, 0700))
 	t.Setenv("PATH", native)
@@ -79,6 +80,7 @@ func TestUserFirewallLifecycle(t *testing.T) {
 func TestUserFirewallCollisionLeavesProfileIntact(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", "")
 	t.Setenv("PATH", home)
 	cmd := &cobra.Command{}
 	cmd.Flags().String("shell", "zsh", "")
@@ -119,4 +121,80 @@ func TestFirewallDoctorOutput(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
 	require.Equal(t, checks, result.Checks)
 	require.Contains(t, result.Scope, "PATH")
+}
+
+func TestFirewallDoctorReportsStaleLaunchers(t *testing.T) {
+	home := t.TempDir()
+	native := filepath.Join(home, "native")
+	require.NoError(t, os.Mkdir(native, 0o700))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
+	require.NoError(t, localfirewall.SetProfile(f.profile, f.bin, true))
+	require.NoError(t, localfirewall.Install(f.bin, self, []string{"git", "npm", "pip"}))
+	for _, name := range []string{"git", "npm"} {
+		require.NoError(t, os.WriteFile(filepath.Join(native, name), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	}
+	t.Setenv("PATH", f.bin+":"+native)
+	var failed []string
+	for _, check := range f.checks() {
+		if !check.OK {
+			failed = append(failed, check.Name)
+			require.Contains(t, check.Detail, "without a native executable")
+		}
+	}
+	require.Equal(t, []string{"pip"}, failed)
+}
+
+func TestFirewallUsesStableNullifyPathAcrossUpgrades(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	one, two := filepath.Join(home, "v1"), filepath.Join(home, "v2")
+	for _, name := range []string{one, two} {
+		require.NoError(t, os.WriteFile(name, []byte("test binary"), 0o700))
+	}
+	link := filepath.Join(home, "nullify")
+	require.NoError(t, os.Symlink(one, link))
+	t.Setenv("PATH", home)
+	require.Equal(t, link, firewallLauncher(one, "nullify"))
+	require.Equal(t, two, firewallLauncher(two, "nullify"))
+	bin := localfirewall.BinDir(home)
+	require.NoError(t, localfirewall.Install(bin, firewallLauncher(one, link), []string{"git"}))
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(two, link))
+	require.NoError(t, os.Remove(one))
+	t.Setenv("PATH", bin+":"+home)
+	require.True(t, localfirewall.IsShim(bin, two, "git"))
+	require.NoError(t, localfirewall.Install(bin, two, []string{"git"}))
+	require.NoError(t, localfirewall.Remove(bin, two))
+}
+
+func TestFirewallIdentityMismatchPreservesProfileAndRejectsGitDispatch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := localfirewall.BinDir(home)
+	t.Setenv("PATH", bin)
+	self, err := os.Executable()
+	require.NoError(t, err)
+	other := filepath.Join(home, "unrelated")
+	require.NoError(t, os.WriteFile(other, []byte("test"), 0o700))
+	f := userFirewall{bin: bin, profile: filepath.Join(home, ".zshrc"), self: self}
+	require.NoError(t, localfirewall.Install(bin, other, []string{"git", "npm"}))
+	require.NoError(t, localfirewall.SetProfile(f.profile, bin, true))
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("yes", true, "")
+	cmd.Flags().Bool("dry-run", false, "")
+	require.ErrorContains(t, f.change(cmd, false), "another executable")
+	active, err := localfirewall.ProfileActive(f.profile, bin)
+	require.NoError(t, err)
+	require.True(t, active)
+	args, err := firewallArgs([]string{"git", "auth", "logout"})
+	require.ErrorContains(t, err, "cannot verify")
+	require.Nil(t, args)
+	args, err = firewallArgs([]string{"nullify", "auth", "logout"})
+	require.NoError(t, err)
+	require.Nil(t, args)
+	args, err = firewallArgs([]string{"npm", "--version"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"packages", "run", "--managed", "--", "npm", "--version"}, args)
 }

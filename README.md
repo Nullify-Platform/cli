@@ -392,7 +392,9 @@ gap in blocking. An unavailable policy can stop a push or an install.
 Setup adds a marked PATH entry for this user and links the commands found on PATH
 under `~/.nullify/firewall/bin`. It leaves native tools and repository hooks in place.
 Use `--shell bash`, `zsh`, `sh`, `fish` or `pwsh` to select a standard shell profile.
-Creating links on Windows requires permission to create symbolic links. Use
+On Windows, install native `.exe` tools and enable permission to create symbolic
+links. Doctor reports command scripts such as `npm.cmd` as unsupported. Zsh and
+XDG profile directory overrides must point inside your home directory. Use
 `--yes` to skip confirmation. Rerun setup when you install a new tool.
 Run `nullify firewall uninstall` for the same shell to remove the links and
 profile entry, then reopen your terminal.
