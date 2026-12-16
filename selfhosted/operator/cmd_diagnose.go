@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -362,6 +363,30 @@ func (s *settings) watchHealth(cmd *cobra.Command, k *kube, interval time.Durati
 	}
 }
 
+// Answers of releaseNamespace.
+const (
+	namespaceAbsent = iota
+	namespaceShared
+	namespaceOwned
+)
+
+// releaseNamespace reports whether namespace ns exists and whether the
+// release created it, as the purge script of the chart decides: a purge
+// deletes only a namespace that the release created.
+func (k *kube) releaseNamespace(ctx context.Context, ns string) (int, error) {
+	out, err := k.kubectl(ctx, "get", "namespace", ns, "--ignore-not-found",
+		`-o=jsonpath={.metadata.labels.app\.kubernetes\.io/instance}/{.metadata.labels.app\.kubernetes\.io/name}/{.metadata.annotations.meta\.helm\.sh/release-namespace}`)
+	switch {
+	case err != nil:
+		return namespaceAbsent, fmt.Errorf("read namespace %s: %w", ns, err)
+	case len(bytes.TrimSpace(out)) == 0:
+		return namespaceAbsent, nil
+	case string(bytes.TrimSpace(out)) == k.release+"/nullify/"+k.namespace:
+		return namespaceOwned, nil
+	}
+	return namespaceShared, nil
+}
+
 // UninstallPlan is the data of uninstall without --apply.
 type UninstallPlan struct {
 	Release   string   `json:"release"`
@@ -378,8 +403,18 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 	if err != nil {
 		return err
 	}
-	jobs := jobsNamespaceOf(cmd.Context(), k)
-	data := []string{"the generated Secrets (wrapping and encryption keys) of " + k.release, "the PersistentVolumeClaims (database, object store, vulnerability data)", "namespace " + jobs, "namespace " + k.namespace + "-recipe-sandbox"}
+	data := []string{"the generated Secrets (wrapping and encryption keys) of " + k.release, "the PersistentVolumeClaims (database, object store, vulnerability data)",
+		"the pipeline worker Deployments of earlier builds (worker versioning), which keep running"}
+	for _, ns := range []string{jobsNamespaceOf(cmd.Context(), k), k.namespace + "-recipe-sandbox"} {
+		switch owned, err := k.releaseNamespace(cmd.Context(), ns); {
+		case err != nil:
+			return err
+		case owned == namespaceOwned:
+			data = append(data, "namespace "+ns)
+		case owned == namespaceShared:
+			data = append(data, "the Jobs of release "+k.release+" in namespace "+ns+" (the release did not create the namespace, so the namespace and its other objects stay)")
+		}
+	}
 	plan := UninstallPlan{Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
 	if installed {
 		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
