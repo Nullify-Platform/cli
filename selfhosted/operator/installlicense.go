@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -89,15 +90,14 @@ func valuesSetting(files []string, path []string) (string, bool) {
 // writeInstallLicense writes the licence bundle to the licence Secret of the
 // release.
 func writeInstallLicense(ctx context.Context, k *kube, lic *installLicenseFile) error {
-	data, err := lic.bundle.licenseSecretData()
-	if err != nil {
-		return err
-	}
 	_, installed, _, err := readSecret(ctx, k, lic.secret)
 	if err != nil {
 		return err
 	}
-	keepRevocations(data, installed)
+	data, err := renewedLicenseData(lic.bundle, installed, time.Now())
+	if err != nil {
+		return err
+	}
 	if err := writeSecret(ctx, k, k.namespace, lic.secret, "Opaque", data, nil); err != nil {
 		return err
 	}
