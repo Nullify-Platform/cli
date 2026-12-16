@@ -297,6 +297,13 @@ func waitTemporalStarted(ctx context.Context, k *kube, values *chartValues, time
 	}
 }
 
+// pullCredentialsComponent is the component of the CronJob that refreshes the
+// image pull Secret. It writes no data, and its credential lasts one hour, so
+// it keeps running while the other CronJobs are suspended: the workloads that
+// start again after a long backup, restore or maintenance window can still
+// pull their images.
+const pullCredentialsComponent = "pull-credentials"
+
 func suspendCronJobs(ctx context.Context, k *kube) ([]string, error) {
 	var list cronJobList
 	if err := k.getJSON(ctx, &list, "cronjobs", "--selector", ownedSelector(k.release)); err != nil {
@@ -304,6 +311,9 @@ func suspendCronJobs(ctx context.Context, k *kube) ([]string, error) {
 	}
 	var names []string
 	for _, item := range list.Items {
+		if item.Metadata.Labels["app.kubernetes.io/component"] == pullCredentialsComponent {
+			continue
+		}
 		annotations := map[string]any{}
 		if item.Metadata.Annotations[suspendAnnotation] == "" {
 			annotations[suspendAnnotation] = strconv.FormatBool(item.Spec.Suspend)
