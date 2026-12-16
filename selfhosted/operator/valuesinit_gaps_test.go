@@ -151,3 +151,30 @@ func TestBedrockProvider(t *testing.T) {
 		})
 	}
 }
+
+// TestTLSDefaultsToUpstreamOnALB checks that the TLS question defaults to
+// upstream with the ALB class of eks: an ALB ends TLS with an ACM
+// certificate, and the cert-manager default would stop setup at a
+// ClusterIssuer that an EKS cluster with an ALB does not need.
+func TestTLSDefaultsToUpstreamOnALB(t *testing.T) {
+	for _, tt := range []struct {
+		platform string
+		want     string
+	}{
+		{platform: "eks", want: "upstream"},
+		{platform: "onprem", want: "certManager"},
+	} {
+		t.Run(tt.platform, func(t *testing.T) {
+			a := profileAnswers["minimal"]
+			a.platform = tt.platform
+			if tt.platform == "eks" {
+				a.ingressPeerCIDRs, a.webhookClass = "10.0.0.0/19", ""
+			}
+
+			values, err := initValues(t, a)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, valueAt(t, values, "tls.mode"))
+		})
+	}
+}

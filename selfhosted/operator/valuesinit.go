@@ -38,6 +38,11 @@ const (
 // githubCom is the URL of GitHub.com.
 const githubCom = "https://github.com"
 
+// albIngressClass is the class of the AWS Load Balancer Controller. An ALB
+// ends TLS with an ACM certificate and cannot use a certificate in a
+// Kubernetes Secret.
+const albIngressClass = "alb"
+
 // scmCAMountPath is the file of the advanced.trust.caConfigMap CA in the Dex
 // Pod.
 const scmCAMountPath = "/etc/nullify/ca/ca.crt"
@@ -293,6 +298,9 @@ func (a *answers) questions() []question {
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
 	} else {
 		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: presetIngressClass(a.platform)})
+		if a.ingressClass == albIngressClass {
+			tlsDefault = "upstream"
+		}
 		switch {
 		case slices.Contains(knownIngressClasses, a.ingressClass):
 		case slices.Contains(cloudIngressClasses, a.ingressClass):

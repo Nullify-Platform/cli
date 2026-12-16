@@ -330,8 +330,11 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 			} `json:"status"`
 		}
 		if err := c.k.getAny(ctx, &object, "clusterissuer", issuer); err != nil {
-			r.add(checkResult{check: "tls issuer", status: statusFail, detail: fmt.Sprintf("ClusterIssuer %s: %v", issuer, err),
-				fix: "create the ClusterIssuer " + issuer + " (cert-manager), or answer --tls-mode secret with your certificate"})
+			fix := "create the ClusterIssuer " + issuer + " (cert-manager), or answer --tls-mode secret with your certificate"
+			if c.a != nil && c.a.ingressClass == albIngressClass {
+				fix = "answer --tls-mode upstream: an ALB ends TLS with an ACM certificate for the hosts, and cannot use a certificate that cert-manager writes to a Secret"
+			}
+			r.add(checkResult{check: "tls issuer", status: statusFail, detail: fmt.Sprintf("ClusterIssuer %s: %v", issuer, err), fix: fix})
 			return
 		}
 		for _, condition := range object.Status.Conditions {
