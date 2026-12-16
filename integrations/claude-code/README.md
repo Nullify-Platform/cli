@@ -4,6 +4,8 @@ Adds the `/nullify-review` command, a hook that checks packages before a shell c
 write or edit adds them to a manifest, a hook that scans each edited file for secrets, and the hosted Nullify MCP server
 at `https://mcp.nullify.ai/mcp`. The hooks run the `nullify` CLI, so install the CLI first. The MCP server needs no
 local binary: run `/mcp` in Claude Code and select `nullify` to sign in with your browser.
+The hosted server has every Nullify tool, including tools that change a finding or start a cloud scan. These tools carry
+the destructive annotation, so Claude Code asks you before it runs one unless your permission settings allow it.
 
 Install it in Claude Code 2.1.275 or later:
 
