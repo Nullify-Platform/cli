@@ -706,10 +706,59 @@ func (p *prompter) ask(q question) (string, error) {
 		return strings.TrimSpace(string(line)), nil
 	}
 	line, err := p.reader.ReadString('\n')
+	if errors.Is(err, io.EOF) && line == "" {
+		return "", fmt.Errorf("read answer of --%s: %w: the input ended", q.flag, ErrInvalidOption)
+	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", fmt.Errorf("read answer: %w", err)
 	}
 	return strings.TrimSpace(line), nil
+}
+
+// askValid asks q until the answer is valid: a required question without a
+// default is asked again after an empty answer, and a choice, number, IP
+// address, DNS name or email that is not valid is asked again with the
+// reason. The answers typed before stay.
+func (p *prompter) askValid(q question) (string, error) {
+	for {
+		answer, err := p.ask(q)
+		if err != nil {
+			return "", err
+		}
+		problem := answerProblem(q, answer)
+		if problem == "" {
+			return answer, nil
+		}
+		_, _ = fmt.Fprintf(p.out, "  %s. Type the answer again (Ctrl-C stops).\n", problem)
+	}
+}
+
+// answerProblem returns why answer does not answer q, or "". An empty answer
+// is valid when q is optional or has a default.
+func answerProblem(q question, answer string) string {
+	if answer == "" {
+		if q.optional || q.fallback != "" {
+			return ""
+		}
+		return "an answer is needed"
+	}
+	switch {
+	case q.choices != nil && !slices.Contains(q.choices, answer):
+		return fmt.Sprintf("%q is not one of %s", answer, strings.Join(q.choices, ", "))
+	case slices.Contains([]string{"github-owner-id", "github-app-id", "github-installation-id", "postgres-port"}, q.flag):
+		if _, err := strconv.ParseUint(answer, 10, 64); err != nil {
+			return fmt.Sprintf("%q is not a number", answer)
+		}
+	case q.flag == "domain" && (strings.Contains(answer, "://") || strings.Contains(answer, "/")):
+		return fmt.Sprintf("%q is a URL: type the DNS name only, such as nullify.example.com", answer)
+	case q.flag == "admin-email":
+		if _, err := mail.ParseAddress(answer); err != nil {
+			return fmt.Sprintf("%q is not an email address", answer)
+		}
+	case q.flag == "sandbox-dns-ip" && net.ParseIP(answer) == nil:
+		return fmt.Sprintf("%q is not an IP address", answer)
+	}
+	return ""
 }
 
 // collect asks for every answer that no flag gave when p is a terminal,
@@ -725,7 +774,7 @@ func (a *answers) collect(p *prompter) error {
 			continue
 		}
 		if *q.field == "" && p != nil {
-			answer, err := p.ask(q)
+			answer, err := p.askValid(q)
 			if err != nil {
 				return err
 			}
