@@ -504,6 +504,31 @@ func TestIsFirstImportJobMatchesTheJobNameOfTheChart(t *testing.T) {
 	}
 }
 
+func TestCheckTemporalNamespaceWithoutTheJob(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		values string
+		want   string
+	}{
+		{name: "external Temporal: the hook Job is removed one day after it completed",
+			values: `{"advanced":{"temporal":{"mode":"external","namespace":"nullify","external":{"createNamespace":true}}}}`, want: statusPass},
+		{name: "bundled Temporal: the Job is kept", values: `{"advanced":{"temporal":{"mode":"bundled","namespace":"nullify"}}}`, want: statusWarn},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*", out: `{"items":[]}`}})
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			r := &report{table: true}
+
+			checkTemporalNamespace(t.Context(), k, values, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+		})
+	}
+}
+
 func TestDoctorReportsExpiredPullSecret(t *testing.T) {
 	fakeTools(t, []response{
 		{match: "helm --namespace nullify get metadata nullify --output json", out: `{"revision":3,"version":"1.4.0","appVersion":"1.4.0","status":"deployed"}`},

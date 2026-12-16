@@ -581,6 +581,10 @@ func checkTemporalNamespace(ctx context.Context, k *kube, values *chartValues, r
 		r.fail(check, err.Error())
 		return
 	}
+	if len(jobs.Items) == 0 && t.Mode == "external" {
+		r.pass(check, "the namespace Job of the last upgrade is removed one day after it completed; a failed namespace Job fails the upgrade")
+		return
+	}
 	if len(jobs.Items) == 0 {
 		r.add(checkResult{check: check, status: statusWarn, detail: "no namespace Job of the last install or upgrade", fix: "nullify selfhosted upgrade runs it again"})
 		return
