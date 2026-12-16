@@ -60,6 +60,8 @@ jobs:
           fi
       - name: test
         run: make unit
+      - name: Build an offline npm project with Buildx secrets
+        run: go test -count=1 -timeout=3m -run '^TestIntegrationPackageDockerBuild$' ./cmd/cli/cmd
       - name: test selfhosted
         run: |
           go -C selfhosted vet ./...
