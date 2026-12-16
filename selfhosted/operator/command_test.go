@@ -65,7 +65,6 @@ func fakeTools(t *testing.T, responses []response) string {
 
 func TestRunHelmTestFailure(t *testing.T) {
 	const helm = "helm --kube-context west --kubeconfig test.config --namespace team test acme --timeout 3m"
-	const pods = "kubectl --context west --kubeconfig test.config --namespace team get pods --selector app.kubernetes.io/instance=acme -o json"
 	const logs = "kubectl --context west --kubeconfig test.config --namespace team logs --selector app.kubernetes.io/instance=acme,app.kubernetes.io/name=nullify,app.kubernetes.io/component=test --all-containers --prefix --tail=100 --limit-bytes=65536 --ignore-errors"
 	for _, tt := range []struct {
 		name    string
@@ -92,7 +91,7 @@ func TestRunHelmTestFailure(t *testing.T) {
 			require.Contains(t, stderr.String(), "test failed")
 			require.Contains(t, stderr.String(), tt.want)
 			require.NotContains(t, stderr.String(), "example-password")
-			require.Equal(t, []string{helm, pods, logs}, loggedCalls(t, calls))
+			require.Equal(t, []string{helm, logs}, loggedCalls(t, calls))
 		})
 	}
 }
