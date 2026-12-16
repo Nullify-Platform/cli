@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -60,6 +61,9 @@ type PodProblem struct {
 type Diagnosis struct {
 	Pods   []PodProblem `json:"pods"`
 	Events []Event      `json:"events"`
+	// Errors are the reads of the cluster that failed. The pods and events
+	// are then not complete.
+	Errors []string `json:"errors,omitempty"`
 }
 
 func diagnoseCommand(s *settings) *cobra.Command {
@@ -79,15 +83,12 @@ func diagnoseCommand(s *settings) *cobra.Command {
 			}
 			checksErr := healthCheck(cmd.Context(), k)
 
-			diagnosis := Diagnosis{Pods: []PodProblem{}, Events: []Event{}}
-			if pods, err := releasePods(cmd.Context(), k); err == nil {
-				diagnosis.Pods = podProblems(cmd.Context(), k, pods, logLines)
-			}
-			if events, err := releaseEvents(cmd.Context(), k, s.now().Add(-since), true); err == nil {
-				diagnosis.Events = events
-			}
+			diagnosis := diagnose(cmd.Context(), k, s.now().Add(-since), logLines)
 			if err := emit(cmd, diagnosis, func(w io.Writer) error { return printDiagnosis(w, diagnosis) }); err != nil {
 				return err
+			}
+			if len(diagnosis.Errors) > 0 {
+				return errors.Join(checksErr, fmt.Errorf("%w: %s", ErrDiagnosisIncomplete, strings.Join(diagnosis.Errors, "; ")))
 			}
 			return checksErr
 		},
@@ -95,6 +96,23 @@ func diagnoseCommand(s *settings) *cobra.Command {
 	cmd.Flags().DurationVar(&since, "since", since, "window of the warning events")
 	cmd.Flags().IntVar(&logLines, "log-lines", logLines, "log lines of each failing container")
 	return cmd
+}
+
+// diagnose reads the pods of the release that are not ready and the warning
+// events since since. It records each read that fails in Errors.
+func diagnose(ctx context.Context, k *kube, since time.Time, logLines int) Diagnosis {
+	diagnosis := Diagnosis{Pods: []PodProblem{}, Events: []Event{}}
+	if pods, err := releasePods(ctx, k); err != nil {
+		diagnosis.Errors = append(diagnosis.Errors, "read the pods: "+err.Error())
+	} else {
+		diagnosis.Pods = podProblems(ctx, k, pods, logLines)
+	}
+	if events, err := releaseEvents(ctx, k, since, true); err != nil {
+		diagnosis.Errors = append(diagnosis.Errors, "read the events: "+err.Error())
+	} else {
+		diagnosis.Events = events
+	}
+	return diagnosis
 }
 
 // podProblems returns the pods that are not ready, with their reasons and the
@@ -125,7 +143,9 @@ func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []Pod
 		}
 		if failing != "" && logLines > 0 {
 			out, err := k.in(p.Metadata.Namespace).kubectlIn(ctx, "logs", p.Metadata.Name, "-c", failing, "--previous", fmt.Sprintf("--tail=%d", logLines), "--limit-bytes=65536")
-			if err == nil {
+			if err != nil {
+				problem.Reasons = append(problem.Reasons, failing+": read the previous log: "+redact.Text(err.Error()))
+			} else {
 				problem.Log = strings.Split(strings.TrimSpace(redact.Text(string(out))), "\n")
 			}
 		}
@@ -145,7 +165,10 @@ func podReady(p pod) bool {
 
 func printDiagnosis(w io.Writer, d Diagnosis) error {
 	_, _ = fmt.Fprintln(w)
-	if len(d.Pods) == 0 {
+	for _, failure := range d.Errors {
+		_, _ = fmt.Fprintf(w, "Not complete: %s\n", failure)
+	}
+	if len(d.Pods) == 0 && len(d.Errors) == 0 {
 		_, _ = fmt.Fprintln(w, "Every pod of the release is ready.")
 	}
 	for _, p := range d.Pods {
