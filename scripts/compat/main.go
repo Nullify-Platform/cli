@@ -15,6 +15,12 @@
 //	NULLIFY_HOST=<instance>.nullify.ai NULLIFY_TOKEN=<token> \
 //	  go run ./scripts/compat [--bin bin/cli] [--spec bundle.yaml] [--out report.json]
 //
+// A service deployed apart from the bundle has its own public spec. Pass it
+// with --service-spec <route prefix>=<file> (repeatable, requires --spec), for
+// example --service-spec /pkgfirewall=pkgfirewall-openapi-public.yaml. Routes
+// under the prefix are then checked against that spec only, and the bundle's
+// routes under the prefix are ignored.
+//
 // With --fixtures and --spec, a JSON file supplies read-command arguments:
 //
 //	{"nullify api context get-project":{"args":["repo-id","project-id"],"flags":{"page-size":"1","prefer-url":"true"}}}
@@ -64,6 +70,7 @@ type config struct {
 	fixtures    string
 	mcpFixtures string
 	spec        string
+	services    serviceSpecFlag
 	out         string
 	timeout     time.Duration
 	parallel    int
@@ -77,6 +84,7 @@ func main() {
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
 	flag.StringVar(&cfg.spec, "spec", "", "OpenAPI bundle to check all API command routes and write request shapes against; without it, writes are skipped")
+	flag.Var(&cfg.services, "service-spec", "<route prefix>=<OpenAPI file> of a service deployed apart from the bundle; its routes are checked against this file; repeatable; requires --spec")
 	flag.StringVar(&cfg.fixtures, "fixtures", "", "JSON file of read-command args and query flags; requires --spec")
 	flag.StringVar(&cfg.mcpFixtures, "mcp-fixtures", "", "JSON file mapping read-only MCP tool names to input arguments")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
@@ -106,6 +114,9 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	}
 	if cfg.parallel < 1 {
 		return Report{}, fmt.Errorf("--parallel must be at least 1, got %d", cfg.parallel)
+	}
+	if len(cfg.services) > 0 && cfg.spec == "" {
+		return Report{}, errors.New("--service-spec requires --spec")
 	}
 
 	surfaceText, err := os.ReadFile(cfg.surface)
@@ -141,6 +152,10 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	var spec *apiSpec
 	if cfg.spec != "" {
 		spec, err = loadSpec(cfg.spec)
+		if err != nil {
+			return Report{}, err
+		}
+		spec, err = withServiceSpecs(spec, cfg.services, surface)
 		if err != nil {
 			return Report{}, err
 		}

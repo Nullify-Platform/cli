@@ -35,17 +35,26 @@ func TestRunRouteContractReport(t *testing.T) {
 	require.NoError(t, os.WriteFile(surface, []byte("nullify api pkgfirewall get-policy\t<id>\tGET /pkgfirewall/policy/{id}\t\tactive\n"), 0o600))
 	require.NoError(t, os.WriteFile(tools, []byte("start_pentest\tdestructive\tall\n"), 0o600))
 	require.NoError(t, os.WriteFile(supported, []byte("paths:\n  /things:\n    get: {}\n    post: {}\n  /pkgfirewall/policy/{id}:\n    get: {}\n"), 0o600))
+	service := filepath.Join(dir, "service.yaml")
+	require.NoError(t, os.WriteFile(service, []byte("paths:\n  /pkgfirewall/policy/{id}:\n    get: {}\n"), 0o600))
 	tests := []struct {
 		name, spec                  string
+		services                    serviceSpecFlag
 		wantContracts, wantFailures int
 	}{
 		{name: "without spec"},
 		{name: "supplemental route absent", spec: writeTestSpec(t), wantContracts: 1, wantFailures: 1},
 		{name: "route deployed", spec: supported, wantContracts: 1},
+		{name: "route in service spec", spec: writeTestSpec(t), services: serviceSpecFlag{{prefix: "/pkgfirewall", file: service}}, wantContracts: 1},
+		{name: "route absent from service spec", spec: supported, services: serviceSpecFlag{{prefix: "/pkgfirewall", file: writeTestSpec(t)}}, wantFailures: -1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			report, err := run(context.Background(), config{bin: os.Args[0], surface: surface, tools: tools, spec: tt.spec, timeout: time.Second, parallel: 1, host: live.URL, token: shapeToken})
+			report, err := run(context.Background(), config{bin: os.Args[0], surface: surface, tools: tools, spec: tt.spec, services: tt.services, timeout: time.Second, parallel: 1, host: live.URL, token: shapeToken})
+			if tt.wantFailures < 0 {
+				require.ErrorContains(t, err, "has no path under this prefix")
+				return
+			}
 			require.NoError(t, err)
 			contracts := 0
 			for _, r := range report.Results {
@@ -61,6 +70,9 @@ func TestRunRouteContractReport(t *testing.T) {
 			if tt.spec != "" {
 				args = append(args, "--spec", tt.spec)
 			}
+			for _, svc := range tt.services {
+				args = append(args, "--service-spec", svc.prefix+"="+svc.file)
+			}
 			cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
 			cmd.Env = append(os.Environ(), "COMPAT_RUN_HARNESS=1")
 			output, err := cmd.Output()
@@ -72,6 +84,11 @@ func TestRunRouteContractReport(t *testing.T) {
 			require.Zero(t, hits.Load())
 		})
 	}
+}
+
+func TestRunServiceSpecRequiresSpec(t *testing.T) {
+	_, err := run(context.Background(), config{bin: os.Args[0], services: serviceSpecFlag{{prefix: "/pkgfirewall", file: "x.yaml"}}, parallel: 1, host: "h", token: "t"})
+	require.EqualError(t, err, "--service-spec requires --spec")
 }
 
 func TestCommandContracts(t *testing.T) {
