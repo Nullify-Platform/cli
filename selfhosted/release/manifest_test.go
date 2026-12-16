@@ -129,3 +129,21 @@ func TestImageList(t *testing.T) {
 	}
 	require.Equal(t, want, m.ImageList())
 }
+
+func TestWithoutOverridden(t *testing.T) {
+	s := newSigner(t)
+	m := testManifest(s, "1.2.3", []byte("chart"))
+	m.Images[0].OverrideKey = "api"
+	m.ThirdParty[0].OverrideKey = "postgresql"
+
+	kept, skipped := m.WithoutOverridden(map[string]bool{"api": true, "postgresql": true, "dex": true})
+
+	require.Equal(t, []string{"api", m.ThirdParty[0].Source}, skipped)
+	require.Empty(t, kept.Images)
+	require.Equal(t, m.ThirdParty[1:], kept.ThirdParty)
+	require.Len(t, m.Images, 1, "the manifest itself does not change")
+
+	kept, skipped = m.WithoutOverridden(nil)
+	require.Empty(t, skipped)
+	require.Equal(t, m.ImageList(), kept.ImageList())
+}

@@ -676,6 +676,8 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 	r.add(result)
 }
 
+var platformInitContainers = []string{"ca-bundle", "wait-for-schema"}
+
 // firstImportProgress describes the newest Pod of the first import Job of
 // release: the sources (the dbrefresh containers) that finished, that run,
 // and that wait. It is empty when no such Pod runs.
@@ -698,7 +700,7 @@ func firstImportProgress(pods podList, release string) string {
 	var done, running, waiting []string
 	for _, c := range append(slices.Clone(newest.Status.InitContainerStatuses), newest.Status.ContainerStatuses...) {
 		switch {
-		case !strings.Contains(c.Image, "dbrefresh"):
+		case slices.Contains(platformInitContainers, c.Name):
 		case c.State.Terminated != nil && c.State.Terminated.ExitCode == 0:
 			done = append(done, c.Name)
 		case c.State.Running != nil:

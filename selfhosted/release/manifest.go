@@ -82,6 +82,8 @@ type Image struct {
 	Platforms []string `json:"platforms"`
 	Key       string   `json:"key"`
 	Reused    bool     `json:"reused"`
+	// OverrideKey is the advanced.images.overrides key that replaces the image. Older releases leave it empty.
+	OverrideKey string `json:"overrideKey,omitempty"`
 }
 
 // ThirdParty is one third-party image that the chart pins, with the copy that the release registry serves.
@@ -91,6 +93,8 @@ type ThirdParty struct {
 	// Mirror is the repository of the copy in the release registry. Its last path element can carry the
 	// upstream tag.
 	Mirror string `json:"mirror"`
+	// OverrideKey is the advanced.images.overrides key that replaces the image. Older releases leave it empty.
+	OverrideKey string `json:"overrideKey,omitempty"`
 }
 
 // Binary is one operator CLI archive of a release.

@@ -248,7 +248,7 @@ release cache that `bundle import` fills is used.
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
 | `bundle import <tar> [--sha256 <hex>] [--signature <sig>]` | Verifies an offline bundle and puts it in the release cache. |
 | `images list [--release <v>]` | The images and the chart of a release, by digest. |
-| `images mirror --release <v> --to <registry> [--apply]` | Copies the images of a release, with their signatures, to your registry. |
+| `images mirror --release <v> --to <registry> [-f <values>] [--apply]` | Copies the images of a release, with their signatures, to your registry. With `-f`, it leaves out the images that `advanced.images.overrides` of those values replaces. |
 
 ### Registry
 

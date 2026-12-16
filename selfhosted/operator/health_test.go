@@ -488,6 +488,19 @@ func TestFirstImportProgress(t *testing.T) {
 	require.Empty(t, firstImportProgress(podList{}, "nullify"))
 }
 
+func TestFirstImportProgressWithCustomerImages(t *testing.T) {
+	pods := decodeJSON[podList](t, `{"items":[
+		{"metadata":{"name":"new","labels":{"batch.kubernetes.io/job-name":"nullify-vulndb-refresh-5f6a7b8c9d"},"creationTimestamp":"2026-12-16T01:00:00Z"},"status":{"phase":"Running",
+			"initContainerStatuses":[
+				{"name":"ca-bundle","image":"registry.example.com/hardened/base:1","state":{"terminated":{"exitCode":0}}},
+				{"name":"wait-for-schema","image":"registry.example.com/hardened/schema:1","state":{"terminated":{"exitCode":0}}},
+				{"name":"osv","image":"registry.example.com/hardened/vulndb-refresh:1","state":{"terminated":{"exitCode":0}}}],
+			"containerStatuses":[
+				{"name":"nvd","image":"registry.example.com/hardened/vulndb-refresh:1","state":{"running":{"startedAt":"2026-12-16T01:05:00Z"}}}]}}]}`)
+
+	require.Equal(t, "running nvd (since 2026-12-16T01:05:00Z); done osv", firstImportProgress(pods, "nullify"))
+}
+
 func TestIsFirstImportJobMatchesTheJobNameOfTheChart(t *testing.T) {
 	long := strings.Repeat("r", 45)
 	for _, tt := range []struct {

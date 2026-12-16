@@ -35,7 +35,7 @@ var startupReasons = map[string]string{
 }
 
 const imagePullFix = "the node cannot pull the image: a private registry needs a docker-registry Secret in advanced.images.pullSecrets " +
-	"(nullify selfhosted license pull-secret --apply makes one); a wrong path or tag needs advanced.images.registry or the image tag, and a mirror needs the digest (troubleshooting.md, Image pull errors)"
+	"(nullify selfhosted license pull-secret --apply makes one); a wrong path or tag needs advanced.images.registry, advanced.images.overrides or the image tag, and a mirror needs the digest (troubleshooting.md, Image pull errors)"
 
 func imagePullAdvice(image, managedRegistry string) string {
 	registry, _, _ := strings.Cut(image, "/")
