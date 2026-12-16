@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "nullify": {
-      "command": "nullify",
-      "args": ["mcp", "serve"]
+      "type": "http",
+      "url": "https://mcp.nullify.ai/mcp"
     }
   }
 }
