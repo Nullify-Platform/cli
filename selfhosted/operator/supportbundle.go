@@ -405,6 +405,10 @@ func redactValue(value any, key string) any {
 			return redacted
 		}
 		return redact.Text(typed)
+	case float64:
+		if secretKey.MatchString(key) && !secretRefKey.MatchString(key) {
+			return redacted
+		}
 	}
 	return value
 }

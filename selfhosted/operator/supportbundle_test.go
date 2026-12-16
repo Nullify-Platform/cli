@@ -87,7 +87,7 @@ func TestRedactBundleOutput(t *testing.T) {
 }
 
 func TestRedactBundleValues(t *testing.T) {
-	data := []byte(`{"advanced":{"secretParams":{"values":{"custom":"example-token"}},"integrations":{"gitlab":{"existingSecret":"gitlab-oauth"}},"endpoint":"https://user:example-password@gitlab.example.com"},"apiKey":"example-key"}`)
+	data := []byte(`{"advanced":{"secretParams":{"values":{"custom":"example-token"}},"integrations":{"gitlab":{"existingSecret":"gitlab-oauth"}},"endpoint":"https://user:example-password@gitlab.example.com"},"apiKey":"example-key","postgresql":{"password":12345678,"port":5432}}`)
 	want := `advanced:
     endpoint: https://%5BREDACTED%5D@gitlab.example.com
     integrations:
@@ -97,6 +97,9 @@ func TestRedactBundleValues(t *testing.T) {
         values:
             custom: REDACTED
 apiKey: REDACTED
+postgresql:
+    password: REDACTED
+    port: 5432
 `
 	require.Equal(t, want, string(redactValues(data)))
 }
