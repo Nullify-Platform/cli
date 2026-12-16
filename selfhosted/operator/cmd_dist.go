@@ -208,6 +208,9 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		if err != nil {
 			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
 		}
+		if err := s.checkOperable(m); err != nil {
+			return err
+		}
 		archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
 		if err != nil {
 			return err
@@ -238,6 +241,16 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 	return nil
 }
 
+// checkOperable returns nil when this CLI can operate the release of m: it
+// is at least the CLI version that m needs and reads the facts schema of the
+// chart.
+func (s *settings) checkOperable(m *release.Manifest) error {
+	if err := m.CheckCLI(s.opts.CLIVersion); err != nil {
+		return err
+	}
+	return m.CheckFactsSchema(supportedFactsSchemas...)
+}
+
 // pullChart downloads release.json of version (default the newest release
 // that the licence allows), checks it, checks that this CLI can operate the
 // release, and pulls its chart by digest. It returns the chart archive, the
@@ -262,7 +275,7 @@ func (s *settings) pullChart(ctx context.Context, version string) (string, strin
 	if err != nil {
 		return "", "", "", err
 	}
-	if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
+	if err := s.checkOperable(downloaded.Manifest); err != nil {
 		return "", "", "", err
 	}
 	path, err := ch.FetchChart(ctx, downloaded.Manifest)

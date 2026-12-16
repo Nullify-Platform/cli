@@ -466,6 +466,11 @@ func TestLicensedChartOfAnAirgappedLicenceUsesTheCache(t *testing.T) {
 
 	f.cacheIndex(t)
 	f.cacheRelease(t, "1.2.0")
+	old := f.options()
+	old.CLIVersion = "0.30.0"
+	tooOld := &settings{opts: old, g: globalOptions{license: licence}}
+	require.ErrorIs(t, tooOld.licensedChart(cmd, lic), release.ErrCLITooOld, "an air-gapped install checks the CLI version too")
+
 	require.NoError(t, s.licensedChart(cmd, lic))
 	require.Contains(t, s.chart, "nullify-1.2.0.tgz")
 	require.Empty(t, f.requests, "an air-gapped licence never calls Nullify on install")
