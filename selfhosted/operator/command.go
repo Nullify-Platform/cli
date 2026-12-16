@@ -234,7 +234,8 @@ func doctorCommand(s *settings) *cobra.Command {
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
 			"no workload and lose no data: new image pull Secrets, the licence Secret from a newer --license file, and the\n" +
-			"Secrets that secrets init makes. It prints the other fixes (a pending helm revision, a stale maintenance lock).",
+			"Secrets that secrets init makes. It prints the other fixes (a pending helm revision, a stale maintenance lock).\n" +
+			"The exit code is that of the checks before the fixes: run doctor again to check the result of the fixes.",
 		Example: "  nullify selfhosted doctor\n" +
 			"  nullify selfhosted doctor --fix\n" +
 			"  nullify selfhosted doctor --fix --apply --license " + LicenseFileName,
@@ -300,10 +301,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			if err := emit(cmd, fixes, func(w io.Writer) error { printFixes(w, fixes, apply); return nil }); err != nil {
 				return err
 			}
-			if fixErr != nil || !apply {
-				return errors.Join(fixErr, r.result())
-			}
-			return nil
+			return errors.Join(fixErr, r.result())
 		},
 	}
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
