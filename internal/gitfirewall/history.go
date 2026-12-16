@@ -90,6 +90,20 @@ func (u Update) Delete() bool { return strings.Trim(u.New, "0") == "" }
 // Create reports whether the remote ref is new.
 func (u Update) Create() bool { return strings.Trim(u.Old, "0") == "" }
 
+type executableKey struct{}
+
+// WithNativeGit selects the native Git executable for all repository checks.
+func WithNativeGit(ctx context.Context, bin string) context.Context {
+	return context.WithValue(ctx, executableKey{}, bin)
+}
+
+func gitExecutable(ctx context.Context) string {
+	if bin, ok := ctx.Value(executableKey{}).(string); ok {
+		return bin
+	}
+	return "git"
+}
+
 type repository struct {
 	dir     string
 	opts    []string
@@ -98,7 +112,7 @@ type repository struct {
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
 	prefix := append([]string{"-C", r.dir, "--no-replace-objects"}, r.opts...)
-	cmd := exec.CommandContext(ctx, "git", append(prefix, args...)...)
+	cmd := exec.CommandContext(ctx, gitExecutable(ctx), append(prefix, args...)...)
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		return strings.HasPrefix(strings.ToUpper(v), "NULLIFY_")
 	})

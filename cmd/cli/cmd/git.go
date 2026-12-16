@@ -47,7 +47,19 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 	ctx, stop := withStopSignals(cmd.Context())
 	defer stop()
 	dirs, _ := cmd.Flags().GetStringArray("directory")
-	if len(args) > 0 && args[0] == "check-push" {
+	internal := ""
+	if cmd.ArgsLenAtDash() != 0 && len(args) > 0 {
+		internal = args[0]
+	}
+	switch internal {
+	case "check-push", "check-destination", "check-receive":
+		bin, err := checkedGitBinary()
+		if err != nil {
+			return err
+		}
+		ctx = gitfirewall.WithNativeGit(ctx, bin)
+	}
+	if internal == "check-push" {
 		if len(args) != 2 || len(dirs) > 0 {
 			return usageError("use nullify git check-push <destination> with Git pre-push records on standard input")
 		}
@@ -56,13 +68,13 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 	if (cmd.Flags().Changed("request-approval") || cmd.Flags().Changed("approval")) && (len(args) == 0 || args[0] != "push") {
 		return usageError("Git approvals apply only to pushes")
 	}
-	if len(args) > 0 && args[0] == "check-destination" {
+	if internal == "check-destination" {
 		if len(dirs) != 0 || len(args) > 2 || (len(args) == 2 && args[1] != "--one") {
 			return usageError("use nullify git check-destination with the remote name on standard input")
 		}
 		return checkGitDestination(ctx, cmd, len(args) == 2)
 	}
-	if len(args) > 0 && args[0] == "check-receive" {
+	if internal == "check-receive" {
 		if len(args) != 1 || len(dirs) != 0 {
 			return usageError("use nullify git check-receive in a bare repository's pre-receive hook")
 		}
@@ -181,7 +193,7 @@ func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, upd
 }
 
 func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfirewall.Update) error {
-	self, err := os.Executable()
+	self, err := canonicalGitLauncher()
 	if err != nil {
 		return err
 	}
@@ -206,75 +218,86 @@ func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfire
 	return nil
 }
 
-func launchGit(ctx context.Context, cmd *cobra.Command, args []string) error {
+func canonicalGitLauncher() (string, error) {
 	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(self)
+}
+
+func launchGit(ctx context.Context, cmd *cobra.Command, args []string) error {
+	self, err := canonicalGitLauncher()
 	if err != nil {
 		return err
 	}
 	return launchNativeGit(ctx, cmd, args, self)
 }
 
-func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, self string) error {
-	bin, err := exec.LookPath("git")
+func checkedGitBinary() (string, error) {
+	bin, err := nativeFirewallPath("git")
 	if err != nil {
-		return errors.New("install native Git to use nullify git")
+		return "", errors.New("install native Git to use nullify git")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
 	}
 	cliInfo, err := os.Stat(self)
 	if err != nil {
-		return err
+		return "", err
 	}
 	gitInfo, err := os.Stat(bin)
 	if err != nil || !gitInfo.Mode().IsRegular() || !filepath.IsAbs(bin) || os.SameFile(cliInfo, gitInfo) {
-		return errors.New("native Git must be a separate executable on an absolute PATH")
+		return "", errors.New("native Git must be a separate executable on an absolute PATH")
 	}
+	return bin, nil
+}
+
+func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, self string) error {
+	bin, err := checkedGitBinary()
+	if err != nil {
+		return err
+	}
+	call, err := parseGitInvocation(args)
+	if err != nil {
+		return err
+	}
+
 	dir := ""
-	for len(args) > 0 && args[0] == "-C" {
-		if len(args) < 2 {
-			return usageError("git -C requires a directory")
+	switch call.command {
+	case "push":
+		dir = call.pushDir
+		options, err := parsePushOptions(call.args)
+		if err != nil {
+			return err
 		}
-		if filepath.IsAbs(args[1]) {
-			dir = args[1]
-		} else {
-			dir = filepath.Join(dir, args[1])
+		if cmd.Flags().Changed("approval") && options.dryRun {
+			return usageError("a dry run cannot consume a Git approval")
 		}
-		args = args[2:]
-	}
-	if len(args) > 0 {
-		switch args[0] {
-		case "push":
-			options, err := parsePushOptions(args[1:])
-			if err != nil {
-				return err
-			}
-			if cmd.Flags().Changed("approval") && options.dryRun {
-				return usageError("a dry run cannot consume a Git approval")
-			}
-			if usesMachineToken() {
-				return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
-			}
-			approval, err := gitApprovalOptions(cmd)
-			if err != nil {
-				return err
-			}
-			if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != ""); err != nil {
-				return err
-			}
-			hooks, err := preparePushHooks(ctx, bin, self, dir, approval)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = os.RemoveAll(hooks) }()
-			args = append([]string{"-c", "core.hooksPath=" + filepath.ToSlash(hooks), "-c", "hook.pre-push.enabled=true", "-c", "http.followRedirects=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false"}, args...)
-		case "send-pack", "http-push", "remote-ext":
-			return usageError("use nullify git push for checked writes")
-		case "--version", "--help", "-v", "-h":
-		default:
-			if strings.HasPrefix(args[0], "-") {
-				return usageError("use nullify git [-C directory] <command> [arguments...]")
-			}
-			if strings.HasPrefix(args[0], "remote-") || gitAlias(ctx, bin, dir, args[0]) {
-				return usageError("use the native Git command name. Aliases and remote helpers cannot run through this launcher")
-			}
+		if usesMachineToken() {
+			return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
+		}
+		approval, err := gitApprovalOptions(cmd)
+		if err != nil {
+			return err
+		}
+		if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != ""); err != nil {
+			return err
+		}
+		hooks, err := preparePushHooks(ctx, bin, self, dir, approval)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(hooks) }()
+		args = append(call.pushFlags, "-c", "core.hooksPath="+filepath.ToSlash(hooks), "-c", "hook.pre-push.enabled=true", "-c", "http.followRedirects=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false", "push")
+		args = append(args, call.args...)
+	case "send-pack", "http-push", "remote-ext":
+		return usageError("use nullify git push for checked writes")
+	case "":
+	default:
+		if strings.HasPrefix(call.command, "remote-") || gitAlias(ctx, bin, call.prefix, call.command) {
+			return usageError("use the native Git command name. Aliases and remote helpers cannot run through this launcher")
 		}
 	}
 	git := exec.CommandContext(ctx, bin, args...)
@@ -290,9 +313,10 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	return err
 }
 
-func gitAlias(ctx context.Context, bin, dir, name string) bool {
-	query := exec.CommandContext(ctx, bin, "config", "--get", "alias."+name)
-	query.Dir, query.Env = dir, gitChildEnv()
+func gitAlias(ctx context.Context, bin string, prefix []string, name string) bool {
+	args := append(slices.Clone(prefix), "--no-pager", "config", "--get", "alias."+name)
+	query := exec.CommandContext(ctx, bin, args...)
+	query.Env = slices.DeleteFunc(gitChildEnv(), func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "GIT_CONFIG=") })
 	err := query.Run()
 	var exit *exec.ExitError
 	return !errors.As(err, &exit) || exit.ExitCode() != 1

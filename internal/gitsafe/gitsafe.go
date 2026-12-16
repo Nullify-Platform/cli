@@ -34,7 +34,12 @@ var Env = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=c
 // filter of each changed file that .gitattributes marks. Filters of the user's own and the system configuration, such
 // as Git LFS, keep working.
 func Options(ctx context.Context, dir string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", append(append([]string{"-C", dir}, baseOptions...),
+	return OptionsWithGit(ctx, dir, "git")
+}
+
+// OptionsWithGit reads the filter configuration with the selected Git executable.
+func OptionsWithGit(ctx context.Context, dir, bin string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, bin, append(append([]string{"-C", dir}, baseOptions...),
 		"config", "--show-scope", "--name-only", "-z", "--get-regexp", `^filter\.`)...)
 	cmd.Env = append(os.Environ(), Env...)
 	var stderr bytes.Buffer

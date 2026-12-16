@@ -23,6 +23,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
+	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/oklog/ulid/v2"
 	"github.com/spf13/cobra"
@@ -35,6 +36,7 @@ func TestGitFixtureHook(t *testing.T) {
 		return
 	}
 	require.True(t, strings.HasPrefix(endpoint, "https://127.0.0.1:"))
+	t.Setenv("PATH", localfirewall.BinDir(os.Getenv("HOME"))+string(os.PathListSeparator)+os.Getenv("PATH"))
 	addr := strings.TrimPrefix(endpoint, "https://")
 	der, err := os.ReadFile(os.Getenv("GIT_PROOF_CERT"))
 	require.NoError(t, err)
@@ -90,6 +92,9 @@ func TestGitLocalPushAndReceive(t *testing.T) {
 		require.NoError(t, os.Unsetenv(key))
 	}
 	t.Setenv("HOME", dir)
+	bin := localfirewall.BinDir(dir)
+	require.NoError(t, os.MkdirAll(bin, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexit 93\n"), 0700))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
@@ -233,7 +238,7 @@ exec "$GIT_PROOF_CLI" -test.run='^TestGitFixtureHook$' -- "$@"
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetIn(strings.NewReader("contractor\n"))
-		err := launchNativeGit(t.Context(), cmd, []string{"-C", work, "push", "origin", "HEAD:refs/heads/topic"}, hook)
+		err := launchNativeGit(t.Context(), cmd, []string{"--no-pager", "-C", work, "-c", "core.quotepath=false", "push", "--porcelain", "-u", "origin", "HEAD:refs/heads/topic"}, hook)
 		return out.String(), err
 	}
 	git(work, "remote", "set-url", "--add", "--push", "origin", "ssh://git@"+repository+".git")

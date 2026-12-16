@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,7 +15,9 @@ import (
 var packageManagers = map[string]pkgpolicy.Ecosystem{
 	"npm": "npm", "npx": "npm", "pnpm": "npm", "pnpx": "npm", "yarn": "npm", "bun": "npm", "bunx": "npm",
 	"pip": "pypi", "pip3": "pypi", "uv": "pypi", "uvx": "pypi", "pipx": "pypi", "poetry": "pypi", "pdm": "pypi", "pipenv": "pypi",
-	"conda": "conda", "mamba": "conda", "micromamba": "conda",
+	"conda": "conda", "mamba": "conda", "micromamba": "conda", "pixi": "conda",
+	"deno": "npm", "volta": "npm", "cargo": pkgpolicy.EcosystemCargo, "go": pkgpolicy.EcosystemGo,
+	"gem": pkgpolicy.EcosystemGem, "bundle": pkgpolicy.EcosystemGem,
 }
 
 var packagesRunCmd = &cobra.Command{
@@ -70,7 +71,7 @@ func runNativeManager(args []string) error {
 	if managedGateway() != "" {
 		path, err = managedManagerPath(managedSettings, args[0])
 	} else {
-		path, err = exec.LookPath(args[0])
+		path, err = nativeFirewallPath(args[0])
 	}
 	if err != nil {
 		return err

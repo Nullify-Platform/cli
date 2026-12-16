@@ -76,7 +76,7 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 
 	requireDeps := p.Dependencies == Block || p.Packages == Block || p.Integrity == Block
 	requireHistory := requireDeps || p.Secrets == Block || p.Signatures == Block || p.Author == Block || p.Committer == Block || p.Automation == Block
-	opts, err := gitsafe.Options(ctx, dir)
+	opts, err := gitsafe.OptionsWithGit(ctx, dir, gitExecutable(ctx))
 	if err != nil {
 		add(Finding{"incomplete", "Cannot safely inspect this Git repository."}, requireHistory)
 		return result

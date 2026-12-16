@@ -1079,7 +1079,7 @@ nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
-nullify doctor			managed,report	active
+nullify doctor			firewall,managed,report,shell	active
 nullify findings			all,debug,from,limit,repo,severity,status,to,type	active
 nullify findings allowlist	<finding-id>		allowlist-type,reason,type	active
 nullify findings archive	<finding-id>		type	active
@@ -1096,6 +1096,10 @@ nullify findings triage	<finding-id>		type	active
 nullify findings unallowlist	<finding-id>		reason,type	active
 nullify findings unarchive	<finding-id>		type	active
 nullify findings unmark-false-positive	<finding-id>		type	active
+nullify firewall				active
+nullify firewall doctor			shell	active
+nullify firewall setup			dry-run,shell,yes	active
+nullify firewall uninstall			dry-run,shell,yes	active
 nullify fix	<finding-id>		create-pr,no-wait,timeout,type,wait-for-pr	active
 nullify git	<command> [arguments...]		approval,directory,request-approval	active
 nullify hooks				active

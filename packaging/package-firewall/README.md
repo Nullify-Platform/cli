@@ -5,6 +5,10 @@ routes commands through `nullify packages run --managed -- <manager> …`. The
 network policy must also cover programs that never invoke a launcher. The tenant
 gateway checks downloads, including transitive dependencies.
 
+The customer configures network restrictions using its chosen provider. The CLI
+and tenant gateway have no dependency on a network vendor. The optional example
+below illustrates one customer-managed deployment.
+
 ## Prepare a machine
 
 1. Enable enforcement for the required ecosystems in the tenant. Publish the
@@ -59,7 +63,7 @@ command interception. Restrict alternate clients and untrusted code with device
 controls. Review existing caches, installed packages and lockfiles separately.
 A hard-coded public download URL should fail until its source is corrected.
 
-## Configure a Zscaler Internet Access pilot
+## Optional Zscaler Internet Access example
 
 **The final rules deny all other internet traffic for the selected devices.**
 Use a separate pilot group. Before these rules, add only narrow, reviewed

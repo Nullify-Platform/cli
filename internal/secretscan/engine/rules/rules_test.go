@@ -93,3 +93,15 @@ func TestCredentialAssignments(t *testing.T) {
 		})
 	}
 }
+
+func TestShortSlackExampleDoesNotMatchAnAssignment(t *testing.T) {
+	scanner, err := engine.Compile(Credentials())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := "token = " + "xoxb-" + "53918-742-Yzp"
+	hits, err := scanner.ScanContext(t.Context(), "config.py", []byte(sample))
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("detector returned %d matches for a malformed token, error %v", len(hits), err)
+	}
+}

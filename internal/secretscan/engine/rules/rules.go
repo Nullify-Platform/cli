@@ -22,7 +22,7 @@ func Credentials() []engine.Rule {
 			Confidence:  engine.ConfidenceMedium,
 			Allowlists: []engine.Allowlist{{
 				RegexTarget: "secret",
-				Regexes:     []string{`(?i)^(?:(?:process\.env|import\.meta\.env|os\.environ)\.|\$[a-z_][a-z0-9_]*$)`},
+				Regexes:     []string{`^xoxb-[0-9]{1,9}-[0-9]{1,9}-[a-zA-Z0-9]{1,23}$`, `(?i)^(?:(?:process\.env|import\.meta\.env|os\.environ)\.|\$[a-z_][a-z0-9_]*$)`},
 			}, {
 				RegexTarget: "match",
 				Regexes:     []string{`(?i)(?:^|[^a-z])(?:csrf|xsrf|public|page|pagination|continuation|cursor|sync)[_.-]?token`},

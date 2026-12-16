@@ -373,6 +373,44 @@ Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` f
 
 For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
 
+## Personal firewall setup
+
+Run these commands from your usual shell with native Git and your package managers installed.
+
+```sh
+nullify auth login
+nullify firewall setup --dry-run
+nullify firewall setup
+```
+
+Confirm the shell profile change and open a new terminal. Run `nullify firewall doctor`
+or `nullify doctor --firewall`. Use `-o json` for a machine-readable report. The checks
+cover the selected startup file, executable resolution, the number of blocking Git
+rules and the workspace package policy endpoint. A monitor-only Git policy reports a
+gap in blocking. An unavailable policy can stop a push or an install.
+
+Setup adds a marked PATH entry for this user and links the commands found on PATH
+under `~/.nullify/firewall/bin`. It leaves native tools and repository hooks in place.
+Use `--shell bash`, `zsh`, `sh`, `fish` or `pwsh` to select a standard shell profile.
+Creating links on Windows requires permission to create symbolic links. Use
+`--yes` to skip confirmation. Rerun setup when you install a new tool.
+Run `nullify firewall uninstall` for the same shell to remove the links and
+profile entry, then reopen your terminal.
+
+Plain `git push` uses the checked launcher. Other Git commands, including
+`git status`, pass through to native Git. Git aliases and unsupported push
+overrides are refused. The CLI also routes npm, npx, pnpm, pnpx, yarn, bun,
+bunx, deno, volta, pip, pip3, uv, uvx, pipx, poetry, pdm, pipenv, conda,
+mamba, micromamba, pixi, go, cargo, gem and bundle. Recognized installs with
+unverifiable dependencies stop, including those in unsupported ecosystems
+such as Go, Cargo and RubyGems. Ordinary non-install commands keep their arguments.
+
+This setup follows PATH. An absolute executable path, shell function, virtual
+environment, IDE or container can use a different tool. It does not enroll a
+machine or redirect downloads. Your organization owns network rules that block
+direct registry downloads and Git host rules that restrict uploads. Use the
+[managed deployment guide](packaging/package-firewall/README.md) for managed devices.
+
 ## Git firewall
 
 Install native Git and sign in with `nullify auth login`. Enable the workspace

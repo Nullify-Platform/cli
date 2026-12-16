@@ -19,9 +19,12 @@ type localGit struct {
 
 func (g localGit) read(ctx context.Context, args ...string) ([]byte, int, error) {
 	opts := []string{"--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull}
-	cmd := exec.CommandContext(ctx, "git", append(opts, args...)...)
+	cmd := exec.CommandContext(ctx, gitExecutable(ctx), append(opts, args...)...)
 	cmd.Dir = g.dir
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "NULLIFY_") })
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		key, _, _ := strings.Cut(v, "=")
+		return strings.HasPrefix(strings.ToUpper(key), "NULLIFY_") || strings.EqualFold(key, "GIT_CONFIG")
+	})
 	cmd.Env = append(env, "GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	const maxOutput = 1 << 20
 	r, err := cmd.StdoutPipe()

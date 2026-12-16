@@ -77,6 +77,9 @@ func parsePushOptions(args []string) (pushOptions, error) {
 				return options, invalid
 			}
 			if key == "--repo" {
+				if repo != "" {
+					return options, invalid
+				}
 				repo = value
 			}
 			if key == "--recurse-submodules" && value != "no" && value != "check" {
@@ -106,7 +109,10 @@ func parsePushOptions(args []string) (pushOptions, error) {
 			}
 		}
 	}
-	if options.target == "" {
+	if repo != "" {
+		if options.target != "" {
+			return options, invalid
+		}
 		options.target = repo
 	}
 	if strings.ContainsAny(options.target, "\r\n\x00") || len(options.target) > 4096 {
