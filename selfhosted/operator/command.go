@@ -38,6 +38,9 @@ type settings struct {
 	// connectedDownload is set by release download: a connected machine
 	// that downloads the offline bundle of an air-gapped licence.
 	connectedDownload bool
+	// signedChart is true when chart is the signed release chart that
+	// licensedChart pulled, not a chart that the operator named.
+	signedChart bool
 }
 
 func settingFromEnv(flag, env, fallback string) string {

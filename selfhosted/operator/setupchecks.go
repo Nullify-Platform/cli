@@ -141,7 +141,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 		r.skip("registry pull", "air-gapped: the chart and the images come from the offline bundle and your registry")
 		return
 	}
-	if c.s.chart != "" {
+	if c.s.chart != "" && !c.s.signedChart {
 		r.skip("registry pull", "--chart names your chart: no signed release.json lists its images; the Pods pull them from the registry of the chart values")
 		return
 	}

@@ -24,6 +24,19 @@ func TestCheckRegistrySkipsYourChart(t *testing.T) {
 	}
 }
 
+func TestCheckRegistryChecksTheSignedChart(t *testing.T) {
+	f := newReleaseFixture(t)
+	c := &setupCheck{s: &settings{chart: "/tmp/nullify-setup/nullify-1.0.0.tgz", signedChart: true, opts: f.options()},
+		values: &chartValues{chartVersion: "1.0.0"}, lic: &installLicenseFile{}}
+	r := &report{table: true}
+
+	c.checkRegistry(context.Background(), r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusFail, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "read release.json")
+}
+
 func TestCheckInstallIdentity(t *testing.T) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)

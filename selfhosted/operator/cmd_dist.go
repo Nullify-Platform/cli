@@ -286,7 +286,7 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 	path = private
 
 	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", path, version)
-	s.chart, s.version = path, ""
+	s.chart, s.version, s.signedChart = path, "", true
 	return nil
 }
 
