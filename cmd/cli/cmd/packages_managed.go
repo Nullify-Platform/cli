@@ -194,7 +194,12 @@ func managedClientEnv(name, host string, env []string) ([]string, error) {
 	case "go":
 		path("GOENV", "go", "env")
 		path("NETRC", "go", "netrc")
-		env = append(env, "GOAUTH=netrc", "GOWORK=off", "GOTOOLCHAIN=local")
+		proxy := "https://" + host + "/go/"
+		env = append(env,
+			"GOPROXY="+proxy, "GOSUMDB=sum.golang.org "+proxy+"sumdb/sum.golang.org",
+			"GONOPROXY=none", "GONOSUMDB=none", "GOVCS=*:off",
+			"GOAUTH=netrc", "GOWORK=off", "GOTOOLCHAIN=local",
+		)
 	case "cargo":
 		path("CARGO_HOME", "cargo", "")
 	case "gem", "bundle":

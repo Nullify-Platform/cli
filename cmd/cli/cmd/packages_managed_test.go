@@ -117,6 +117,18 @@ func TestPackageManagerInstallCoverage(t *testing.T) {
 	}
 }
 
+func TestManagedGoRoutesDoNotDependOnGOENV(t *testing.T) {
+	env, err := managedClientEnv("go", "tenant.pkg.example", nil)
+	require.NoError(t, err)
+	for _, setting := range []string{
+		"GOPROXY=https://tenant.pkg.example/go/",
+		"GOSUMDB=sum.golang.org https://tenant.pkg.example/go/sumdb/sum.golang.org",
+		"GONOPROXY=none", "GONOSUMDB=none", "GOVCS=*:off", "GOAUTH=netrc", "GOTOOLCHAIN=local", "GOWORK=off",
+	} {
+		require.Contains(t, env, setting)
+	}
+}
+
 func TestManagedClientEnvironment(t *testing.T) {
 	const host = "tenant.pkg.example"
 	dir, err := os.UserConfigDir()
