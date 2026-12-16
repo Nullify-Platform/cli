@@ -286,6 +286,9 @@ func printReleaseNotes(ctx context.Context, out io.Writer, src releaseSource, in
 			_, _ = fmt.Fprintln(out, strings.TrimSpace(string(notes)))
 		}
 		if m.Upgrade != nil {
+			if line := migrationLine(m.Upgrade.Migrations.Tenant.Added, m.Upgrade.Migrations.VulnDatabase.Added); line != "" {
+				_, _ = fmt.Fprintln(out, line)
+			}
 			for _, action := range m.Upgrade.RequiredActions {
 				actions = append(actions, entry.Version+": "+action)
 			}

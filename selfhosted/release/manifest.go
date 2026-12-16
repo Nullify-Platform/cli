@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -16,6 +17,8 @@ const (
 	SchemaV2 = 2
 	// SchemaV3 adds the upgrade rules, the release notes, the CLI requirement, the facts schema and the catalog.
 	SchemaV3 = 3
+	// SchemaV4 makes each set of upgrade.migrations an object (added, count, latest) in place of a string.
+	SchemaV4 = 4
 )
 
 var (
@@ -124,10 +127,49 @@ type Upgrade struct {
 	Migrations      Migrations `json:"migrations"`
 }
 
-// Migrations names the database migration versions that a release applies.
+// Migrations names the database migrations that a release applies.
 type Migrations struct {
-	Tenant       string `json:"tenant"`
-	VulnDatabase string `json:"vulnDatabase"`
+	Tenant       MigrationSet `json:"tenant"`
+	VulnDatabase MigrationSet `json:"vulnDatabase"`
+}
+
+// MigrationSet is the migrations of one database in a release. Schema 4 gives
+// an object; schema 3 gives only the latest migration, as a string.
+type MigrationSet struct {
+	// Added is the migrations that the release adds since the release before it.
+	Added []string `json:"added"`
+	// Count is the number of migrations of the database in the release.
+	Count int `json:"count"`
+	// Latest is the newest migration of the database, or empty when it has none.
+	Latest string `json:"latest"`
+
+	// isString is true for the string of schema 3.
+	isString bool
+}
+
+// UnmarshalJSON reads the object of schema 4 or the string of schema 3.
+func (s *MigrationSet) UnmarshalJSON(raw []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) {
+		var latest string
+		if err := json.Unmarshal(raw, &latest); err != nil {
+			return err
+		}
+		*s = MigrationSet{Latest: latest, isString: true}
+		return nil
+	}
+	var set struct {
+		Added  []string `json:"added"`
+		Count  int      `json:"count"`
+		Latest *string  `json:"latest"`
+	}
+	if err := json.Unmarshal(raw, &set); err != nil {
+		return err
+	}
+	*s = MigrationSet{Added: set.Added, Count: set.Count}
+	if set.Latest != nil {
+		s.Latest = *set.Latest
+	}
+	return nil
 }
 
 // File is a release file with its SHA-256 in lowercase hex.
@@ -143,7 +185,7 @@ type CLIRequirement struct {
 
 // ParseManifest decodes and validates release.json. It does not check the signature: use VerifyManifest.
 func ParseManifest(raw []byte) (*Manifest, error) {
-	if err := checkSchema("release.json", raw, SchemaV3); err != nil {
+	if err := checkSchema("release.json", raw, SchemaV4); err != nil {
 		return nil, err
 	}
 	var m Manifest
@@ -180,7 +222,7 @@ func VerifyManifest(set KeySet, at time.Time, raw, sig []byte) (*Manifest, error
 }
 
 func (m *Manifest) validate() error {
-	if m.SchemaVersion != SchemaV2 && m.SchemaVersion != SchemaV3 {
+	if m.SchemaVersion != SchemaV2 && m.SchemaVersion != SchemaV3 && m.SchemaVersion != SchemaV4 {
 		return fmt.Errorf("%w: release.json schemaVersion %d; update the CLI to read this release", ErrUnsupportedSchema, m.SchemaVersion)
 	}
 	if !semverPattern.MatchString(m.Version) {
@@ -229,6 +271,14 @@ func (m *Manifest) validateV3() error {
 	for _, file := range []*File{m.Notes, m.Catalog, m.Migrations} {
 		if file != nil && (!isFileName(file.File) || !sha256Pattern.MatchString(file.SHA256)) {
 			return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, file.File, file.SHA256)
+		}
+	}
+	for name, set := range map[string]MigrationSet{"tenant": m.Upgrade.Migrations.Tenant, "vulnDatabase": m.Upgrade.Migrations.VulnDatabase} {
+		if m.SchemaVersion >= SchemaV4 && set.isString {
+			return fmt.Errorf("%w: upgrade.migrations.%s is a string, and schema %d needs an object", ErrInvalidManifest, name, m.SchemaVersion)
+		}
+		if set.Count < len(set.Added) {
+			return fmt.Errorf("%w: upgrade.migrations.%s adds %d migrations of %d", ErrInvalidManifest, name, len(set.Added), set.Count)
 		}
 	}
 	return nil

@@ -144,7 +144,11 @@ type ReleaseNotes struct {
 	RequiredActions []string `json:"requiredActions"`
 	NewValues       []string `json:"newValues"`
 	RemovedValues   []string `json:"removedValues"`
-	Notes           string   `json:"notes"`
+	// TenantMigrations and VulnDatabaseMigrations are the database migrations
+	// that the release adds (release.json schema 4).
+	TenantMigrations       []string `json:"tenantMigrations,omitempty"`
+	VulnDatabaseMigrations []string `json:"vulnDatabaseMigrations,omitempty"`
+	Notes                  string   `json:"notes"`
 }
 
 // UpdateNotes is the data of nullify selfhosted update notes.
@@ -250,6 +254,8 @@ func releaseNotes(cache *release.Cache, m *release.Manifest) (ReleaseNotes, erro
 		notes.RequiredActions = append(notes.RequiredActions, m.Upgrade.RequiredActions...)
 		notes.NewValues = append(notes.NewValues, m.Upgrade.NewValues...)
 		notes.RemovedValues = append(notes.RemovedValues, m.Upgrade.RemovedValues...)
+		notes.TenantMigrations = m.Upgrade.Migrations.Tenant.Added
+		notes.VulnDatabaseMigrations = m.Upgrade.Migrations.VulnDatabase.Added
 	}
 	if m.Notes == nil {
 		notes.Notes = "(release " + m.Version + " has no release notes)"
@@ -280,7 +286,28 @@ func printNotes(w io.Writer, result UpdateNotes) error {
 		if len(notes.NewValues)+len(notes.RemovedValues) > 0 {
 			_, _ = fmt.Fprintf(w, "Values: %d new, %d removed\n\n", len(notes.NewValues), len(notes.RemovedValues))
 		}
+		if line := migrationLine(notes.TenantMigrations, notes.VulnDatabaseMigrations); line != "" {
+			_, _ = fmt.Fprintf(w, "%s\n\n", line)
+		}
 		_, _ = fmt.Fprintf(w, "%s\n\n", notes.Notes)
 	}
 	return nil
+}
+
+// migrationLine describes the database migrations that a release adds, or
+// returns "" when it adds none.
+func migrationLine(tenant, vulnDatabase []string) string {
+	var parts []string
+	for _, db := range []struct {
+		name  string
+		added []string
+	}{{"tenant database", tenant}, {"vulnerability database", vulnDatabase}} {
+		if len(db.added) > 0 {
+			parts = append(parts, fmt.Sprintf("%d for the %s (%s)", len(db.added), db.name, strings.Join(db.added, ", ")))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Database migrations: " + strings.Join(parts, "; ") + ". Migrations run forward only."
 }
