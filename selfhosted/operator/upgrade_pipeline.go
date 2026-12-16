@@ -821,8 +821,9 @@ func (u *upgradeRun) record(name, state, detail string) error {
 }
 
 // preflight checks the target before anything changes: what secrets init
-// would do, the doctor preflight against the target chart, and the pending
-// migrations of the target images. A Secret check that fails only because
+// would do, the doctor preflight against the target chart, that every image
+// the target pulls is in its registry, and the pending migrations of the
+// target images. A Secret check that fails only because
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
@@ -841,7 +842,11 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		}
 		checked.add(result)
 	}
+	imagesErr := checkReleaseImages(ctx, u.k, u.values, checked)
 	checked.flush()
+	if imagesErr != nil {
+		return fmt.Errorf("preflight: %w", imagesErr)
+	}
 	if err := checked.result(); err != nil {
 		return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)", err)
 	}

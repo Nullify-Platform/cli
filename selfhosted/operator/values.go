@@ -176,6 +176,9 @@ type chartValues struct {
 	// manifest is the rendered manifest of a planned release; an installed
 	// release has none.
 	manifest string
+	// hooks are the rendered hooks of a planned release, such as the
+	// migration Job.
+	hooks string
 
 	// chartVersion is the version of the chart of a planned release.
 	chartVersion string
@@ -471,9 +474,12 @@ func installedRelease(ctx context.Context, k *kube) (*chartValues, error) {
 
 // helmPlan is the release that helm would create, from a dry run.
 type helmPlan struct {
-	Manifest string         `json:"manifest"`
-	Config   map[string]any `json:"config"`
-	Chart    struct {
+	Manifest string `json:"manifest"`
+	Hooks    []struct {
+		Manifest string `json:"manifest"`
+	} `json:"hooks"`
+	Config map[string]any `json:"config"`
+	Chart  struct {
 		Metadata struct {
 			Version string `json:"version"`
 		} `json:"metadata"`
@@ -515,6 +521,9 @@ func (p *helmPlan) values(release string) (*chartValues, error) {
 	}
 	values.facts, err = configMap.facts()
 	values.manifest = p.Manifest
+	for _, hook := range p.Hooks {
+		values.hooks += "---\n" + hook.Manifest + "\n"
+	}
 	values.chartVersion = p.Chart.Metadata.Version
 	return values, err
 }
