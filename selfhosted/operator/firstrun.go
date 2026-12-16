@@ -98,7 +98,7 @@ func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Dura
 			return
 		}
 		if !time.Now().Before(deadline) {
-			r.fail("tenant owner", tenant+" is not registered: install the GitHub App on the owner and check its webhook deliveries")
+			r.fail("tenant owner", tenant+" is not registered: install the GitHub App on the owner. The api registers a new installation within 10 minutes; if it does not, check the api log for installation sync errors, or redeliver the installation event in the App settings")
 			return
 		}
 		select {
@@ -110,15 +110,24 @@ func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Dura
 	}
 }
 
+// githubWebhookURL is the GitHub App webhook URL: on the webhook host when the
+// values have a public webhook ingress, else on the app origin.
+func (v *chartValues) githubWebhookURL(app string) string {
+	if public, ok := v.Exposure.Webhooks.Public.(bool); v.Exposure.Webhooks.Host != "" && (!ok || public) {
+		return "https://" + v.Exposure.Webhooks.Host + githubWebhookPath
+	}
+	return app + githubWebhookPath
+}
+
 func printNextSteps(k *kube, values *chartValues) {
 	app := values.appURL()
 	api := firstNonEmpty(values.facts.PublicURL["api"], app+"/api")
 	lines := []string{
 		"",
 		"First run:",
-		"  1. Identity provider: register the redirect URIs " + api + "/auth/oidc/callback and " + api + "/auth/cli/callback.",
+		"  1. " + redirectStep(values, api),
 	}
-	webhook := "  2. GitHub App: set the webhook URL to " + app + "/webhooks/github/webhook with the webhook-secret of " + values.GitHub.ExistingSecret + ","
+	webhook := "  2. GitHub App: set the webhook URL to " + values.githubWebhookURL(app) + " with the webhook-secret of " + values.GitHub.ExistingSecret + ","
 	if values.Webhooks == "relay" {
 		webhook = "  2. GitHub App: webhooks relay reads its deliveries from the GitHub API, so GitHub needs no route to the install;"
 	}
@@ -142,6 +151,19 @@ func printNextSteps(k *kube, values *chartValues) {
 		"  4. Run nullify selfhosted test, then open a pull request on a connected repository to see the first scan and review.",
 	)
 	_, _ = fmt.Fprintln(k.stdout, strings.Join(lines, "\n"))
+}
+
+// redirectStep names the redirect URIs to register at the identity provider.
+// With Dex, the upstream provider of each connector (the GitHub App with the
+// GitHub connector) sends people back to Dex, not to the API: the chart
+// registers the API callbacks in Dex itself.
+func redirectStep(values *chartValues, api string) string {
+	if values.Identity.Mode != "dex" {
+		return "Identity provider: register the redirect URIs " + api + "/auth/oidc/callback and " + api + "/auth/cli/callback."
+	}
+	dex := firstNonEmpty(values.facts.PublicURL["dex"], "https://dex."+values.Domain)
+	return "Sign-in through Dex: register the callback URL " + dex + "/dex/callback at the identity provider of each connector " +
+		"(with the GitHub connector, in the callback URLs of the GitHub App)."
 }
 
 // smokeTest checks a real install from inside the cluster: the release and

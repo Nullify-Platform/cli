@@ -94,6 +94,9 @@ func runAPIJob(ctx context.Context, k *kube, contract JobContract, flags []strin
 		} `json:"spec"`
 	}
 	if err := k.getJSON(ctx, &deployment, "deployment", name(k.release, "api")); err != nil {
+		if strings.Contains(err.Error(), "NotFound") {
+			return fmt.Errorf("%w: no api Deployment %s for the %s Job", ErrReleaseMissing, name(k.release, "api"), strings.Join(contract.Args, " "))
+		}
 		return fmt.Errorf("read the api Deployment for the %s Job: %w", strings.Join(contract.Args, " "), err)
 	}
 	manifest, err := apiJobManifest(k.release, deployment.Spec.Template, append(contract.Args, flags...), inputs)

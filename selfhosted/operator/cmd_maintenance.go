@@ -195,7 +195,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			return withResult(cmd, k, func() (any, error) {
 				ctx := cmd.Context()
 				var src releaseSource
-				if o.to != "" || o.resume || s.chart == "" {
+				if o.to != "" || s.chart == "" {
 					if src, err = source.source(ctx, s, k); err != nil {
 						return nil, err
 					}

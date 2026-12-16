@@ -29,8 +29,18 @@ type settings struct {
 	version     string
 	opts        Options
 	g           globalOptions
+	// nodeAutoscaler is --node-autoscaler.
+	nodeAutoscaler bool
 	// removeChart removes the private chart copy of licensedChart.
 	removeChart func()
+	// errOut is the error stream of the running command.
+	errOut io.Writer
+	// connectedDownload is set by release download: a connected machine
+	// that downloads the offline bundle of an air-gapped licence.
+	connectedDownload bool
+	// signedChart is true when chart is the signed release chart that
+	// licensedChart pulled, not a chart that the operator named.
+	signedChart bool
 }
 
 func settingFromEnv(flag, env, fallback string) string {
@@ -53,6 +63,8 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		stdout:     cmd.OutOrStdout(),
 		stderr:     cmd.ErrOrStderr(),
 		opts:       s.opts,
+
+		nodeAutoscaler: s.nodeAutoscaler,
 	}
 	name, err := k.contextName(cmd.Context())
 	if err != nil {
@@ -180,6 +192,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	flags.StringVar(&s.version, "version", "", "chart version of an OCI chart")
 	flags.StringArrayVarP(&s.values, "values", "f", nil, "values file, repeatable")
 	flags.StringVar(&s.timeout, "timeout", "", "helm wait timeout (default 45m)")
+	flags.BoolVar(&s.nodeAutoscaler, "node-autoscaler", false, "the cluster adds nodes for Pending Pods with a node autoscaler that the CLI does not detect: a node capacity shortfall then warns and does not stop the command")
 	addGlobalFlags(cmd, s)
 
 	cmd.AddCommand(
@@ -214,13 +227,15 @@ func doctorCommand(s *settings) *cobra.Command {
 		Long: "doctor checks the tools, the Kubernetes version, Pod Security, NetworkPolicy enforcement, storage,\n" +
 			"RuntimeClasses, ingress and the Secrets and ConfigMaps the values name, with the values of -f files\n" +
 			"or of the installed release; with -f, helm renders the chart, which refuses wrong values. It checks the platform\n" +
-			"value and that every Secret of nullify selfhosted secrets init has its keys. On an installed release it also checks\n" +
+			"value and that every Secret of nullify selfhosted secrets init has its keys. It sends each AI provider with an API key\n" +
+			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also checks\n" +
 			"the release, workloads (with those of the features the values turn on), migrations and wrapping key. --in-cluster also probes the dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
 			"no workload and lose no data: new image pull Secrets, the licence Secret from a newer --license file, and the\n" +
-			"Secrets that secrets init makes. It prints the other fixes (a pending helm revision, a stale maintenance lock).",
+			"Secrets that secrets init makes. It prints the other fixes (a pending helm revision, a stale maintenance lock).\n" +
+			"The exit code is that of the checks before the fixes: run doctor again to check the result of the fixes.",
 		Example: "  nullify selfhosted doctor\n" +
 			"  nullify selfhosted doctor --fix\n" +
 			"  nullify selfhosted doctor --fix --apply --license " + LicenseFileName,
@@ -262,6 +277,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				return r.result()
 			}
 			preflight(ctx, k, values, r)
+			checkAIKeys(ctx, k, values, r)
 			if installed {
 				if len(s.values) > 0 {
 					if values, err = installedRelease(ctx, k); err != nil {
@@ -285,10 +301,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			if err := emit(cmd, fixes, func(w io.Writer) error { printFixes(w, fixes, apply); return nil }); err != nil {
 				return err
 			}
-			if fixErr != nil || !apply {
-				return errors.Join(fixErr, r.result())
-			}
-			return nil
+			return errors.Join(fixErr, r.result())
 		},
 	}
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
@@ -418,7 +431,7 @@ func installCommand(s *settings) *cobra.Command {
 func infoCommand(s *settings) *cobra.Command {
 	return &cobra.Command{
 		Use:   "info",
-		Short: "Print the enabled products, the public API URL and the AI and billing modes of the release as JSON",
+		Short: "Print the licensed products and limits, the public API URL and the AI and billing modes of the release as JSON",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -649,6 +662,9 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if keepData && o.purge {
 				return fmt.Errorf("%w: give one of --keep-data and --purge", ErrInvalidOption)
 			}
+			if o.deleteNamespace && !o.purge {
+				return fmt.Errorf("%w: --delete-namespace needs --purge", ErrInvalidOption)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
@@ -657,7 +673,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
 			}
 			if !apply {
-				return previewUninstall(cmd, k, o.purge)
+				return previewUninstall(cmd, k, o.purge, o.deleteNamespace)
 			}
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
@@ -677,7 +693,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.purge, "purge", false, "also delete the generated Secrets, PVCs, the Job namespace and the recipe sandbox namespace")
 	confirmReleaseFlag(f, &confirmRelease)
 	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "with --purge, the Job namespace of a release that is not installed, when the chart did not make it")
-	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace")
+	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace; refused when it holds another Helm release or Pod")
 	return cmd
 }
 

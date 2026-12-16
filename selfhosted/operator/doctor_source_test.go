@@ -128,7 +128,7 @@ func TestMissingObjectFix(t *testing.T) {
 	tests := []struct {
 		option, kind, want string
 	}{
-		{"advanced.scm.gitlab.existingSecret", "secret", "kubectl --namespace nullify create secret generic nullify-gitlab --from-literal=token=<group or personal access token> --from-literal=webhook-secret=<a secret you choose>; nullify selfhosted secrets init makes only the Secrets that Nullify owns"},
+		{"advanced.scm.gitlab.existingSecret", "secret", "kubectl --namespace nullify create secret generic nullify-gitlab --from-file=token=<file with the group or personal access token> --from-file=webhook-secret=<file with a secret you choose> (a file keeps the value out of the shell history; remove it after); nullify selfhosted secrets init makes only the Secrets that Nullify owns"},
 		{"license.existingSecret", "secret", "nullify selfhosted license install <license.json> --apply makes it from the licence file of this install"},
 		{"tls.certManagerIssuer", "clusterissuer.cert-manager.io", "install cert-manager and create the ClusterIssuer, or set tls.mode to secret or upstream"},
 	}

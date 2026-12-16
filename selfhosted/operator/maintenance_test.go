@@ -446,7 +446,7 @@ func chartArchive(t *testing.T, scripts map[string]string) string {
 // copy of the chart archive, and the path of that copy.
 func helmUpgradeCall(t *testing.T, got []string) (int, string) {
 	t.Helper()
-	const suffix = " --reset-then-reuse-values --wait --wait-for-jobs --timeout 45m"
+	const suffix = " --reset-then-reuse-values --wait --timeout 45m"
 	i := indexOf(t, got, suffix)
 	_, rest, ok := strings.Cut(got[i], " upgrade nullify ")
 	require.True(t, ok, got[i])
@@ -506,9 +506,11 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	require.ErrorIs(t, err, ErrCommand)
 	require.ErrorContains(t, err, "was not upgraded and runs as before")
 	got := loggedCalls(t, calls)
-	require.NotContains(t, strings.Join(got, "\n"), "--wait-for-jobs")
+	require.NotContains(t, strings.Join(got, "\n"), " --wait --timeout ")
 	require.Greater(t, indexOf(t, got[indexOf(t, got, "get secret nullify-generated"):], "get cronjobs"), 0)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+	afterFailure := got[indexOf(t, got, "get secret nullify-generated"):]
+	require.Less(t, indexOf(t, afterFailure, "get deployment nullify-api"), indexOf(t, afterFailure, "get cronjobs"), "the failed step is reported before the workloads start again")
 	j, abortedJournal := lastJournal(t, calls)
 	require.Equal(t, journalAborted, j.State)
 	require.Equal(t, stepSecrets, j.failedStep())
@@ -534,7 +536,7 @@ const migrationManifest = `{"manifest":"kind: Job\napiVersion: batch/v1\nmetadat
 
 func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	chart := chartArchive(t, nil)
-	upgradeCall := "*nullify-1.3.0.tgz --reset-then-reuse-values --wait --wait-for-jobs --timeout 45m"
+	upgradeCall := "*nullify-1.3.0.tgz --reset-then-reuse-values --wait --timeout 45m"
 
 	// The migration hook fails: the release stays in maintenance mode.
 	first := runHolder(t, "me@host/run-1")
@@ -595,20 +597,23 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Equal(t, second, j.Holder)
 	require.Equal(t, journalFailed, j.State)
 
-	// upgrade --resume repeats helm upgrade and the steps after it only.
+	// upgrade --resume --chart repeats helm upgrade and the steps after it
+	// only. The CLI has no release signing key: the unverified chart of the
+	// journal needs none.
 	third := runHolder(t, "me@host/run-3")
 	calls = fakeToolsWithInput(t, upgradeResponses(t, third,
 		response{match: "kubectl*get configmap nullify-maintenance*", out: migratedJournal},
 		response{match: "kubectl*get lease*", out: leaseJSON(t, second, time.Now()), next: leaseJSON(t, third, time.Now())},
+		response{match: "helm*get values*", out: "{}"},
 	))
-	o = upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
-	require.NoError(t, runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil))
+	root.SetArgs([]string{"selfhosted", "upgrade", "--resume", "--apply", "--yes", "--timeout", "45m", "--kube-context", "prod", "--chart", chart})
+	require.NoError(t, root.Execute())
 	got = loggedCalls(t, calls)
 	require.NotContains(t, strings.Join(got, "\n"), "get secret nullify-generated")
 	upgraded, _ := helmUpgradeCall(t, got)
 	require.Less(t, indexOf(t, got, "status nullify --output json"), upgraded, "helm status is checked for a pending release first")
 	require.Greater(t, indexOf(t, got, "get cronjobs"), upgraded)
-	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
+	require.Greater(t, indexOf(t, got, "delete lease nullify-maintenance --ignore-not-found"), indexOf(t, got, "get cronjobs"))
 	j, _ = lastJournal(t, calls)
 	require.Equal(t, journalDone, j.State)
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=skipped", "secrets=done", "migrate=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
@@ -735,6 +740,27 @@ func rollbackBackup(t *testing.T) string {
 	return dir
 }
 
+func TestRollbackPlanNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
+	dir := rollbackBackup(t)
+	fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+		{match: "helm*get values*", out: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+	})
+	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(New(Options{}))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--kube-context", "prod"})
+
+	require.NoError(t, root.Execute())
+
+	require.Contains(t, out.String(), "note: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
+	require.Contains(t, out.String(), "dry run: nothing changed")
+}
+
 func TestRollback(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
@@ -783,8 +809,8 @@ func TestRollback(t *testing.T) {
 				}
 				return
 			}
-			restored := indexOf(t, got, "-c toolbox -- pg_restore --clean --if-exists --single-transaction --dbname=nullify")
-			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --wait --wait-for-jobs --timeout 45m")
+			restored := indexOf(t, got, "-c toolbox -- "+restoreCall(nil, "--dbname=nullify"))
+			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --wait --timeout 45m")
 			require.Less(t, indexOf(t, got, "get cronjobs"), restored)
 			require.Less(t, restored, rolledBack)
 			require.Less(t, rolledBack, indexOf(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found"))

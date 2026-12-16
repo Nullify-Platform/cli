@@ -194,23 +194,30 @@ func (p podSpec) effectiveRequests() (resources, error) {
 	return resources{max(total.milliCPU, peak.milliCPU), max(total.memory, peak.memory)}, nil
 }
 
-// workload is a Deployment or StatefulSet of a rendered manifest.
+// workload is a Deployment, StatefulSet or release Job of a rendered
+// manifest.
 type workload struct {
 	name   string
 	perPod resources
 	pod    podSpec
+	// pods is the number of Pods that run at the same time: the replicas,
+	// or the parallelism of a Job.
+	pods int64
 }
 
-// workloadDemand is the requests of the Deployments and StatefulSets of a
-// rendered manifest.
+// workloadDemand is the requests of the Deployments, StatefulSets and release
+// Jobs of a rendered manifest.
 type workloadDemand struct {
 	total     resources
 	workloads []workload
 }
 
-// manifestDemand sums the Pod requests of the Deployments and StatefulSets of
-// a rendered manifest, times their replicas. DaemonSets, CronJobs and task
-// Jobs are not counted.
+// manifestDemand sums the Pod requests of the Deployments, StatefulSets and
+// Jobs of a rendered manifest, times their replicas or parallelism. The Jobs
+// are the release Jobs that run next to the workloads, such as the first
+// vulnerability data import, which helm and the matcher wait for. Hook Jobs
+// run before the workloads and end; DaemonSets, CronJobs and task Jobs are not
+// counted.
 func manifestDemand(manifest string) (workloadDemand, error) {
 	var demand workloadDemand
 	decoder := yaml.NewDecoder(strings.NewReader(manifest))
@@ -218,11 +225,13 @@ func manifestDemand(manifest string) (workloadDemand, error) {
 		var object struct {
 			Kind     string `yaml:"kind"`
 			Metadata struct {
-				Name string `yaml:"name"`
+				Name        string            `yaml:"name"`
+				Annotations map[string]string `yaml:"annotations"`
 			} `yaml:"metadata"`
 			Spec struct {
-				Replicas *int64 `yaml:"replicas"`
-				Template struct {
+				Replicas    *int64 `yaml:"replicas"`
+				Parallelism *int64 `yaml:"parallelism"`
+				Template    struct {
 					Spec podSpec `yaml:"spec"`
 				} `yaml:"template"`
 			} `yaml:"spec"`
@@ -232,19 +241,24 @@ func manifestDemand(manifest string) (workloadDemand, error) {
 		} else if err != nil {
 			return workloadDemand{}, fmt.Errorf("decode rendered manifest: %w", err)
 		}
-		if object.Kind != "Deployment" && object.Kind != "StatefulSet" {
+		pods := object.Spec.Replicas
+		switch {
+		case object.Kind == "Deployment" || object.Kind == "StatefulSet":
+		case object.Kind == "Job" && object.Metadata.Annotations["helm.sh/hook"] == "":
+			pods = object.Spec.Parallelism
+		default:
 			continue
 		}
 		perPod, err := object.Spec.Template.Spec.effectiveRequests()
 		if err != nil {
 			return workloadDemand{}, fmt.Errorf("%s %s: %w", object.Kind, object.Metadata.Name, err)
 		}
-		replicas := int64(1)
-		if object.Spec.Replicas != nil {
-			replicas = *object.Spec.Replicas
+		count := int64(1)
+		if pods != nil {
+			count = *pods
 		}
-		demand.total = demand.total.plus(perPod.times(replicas))
-		demand.workloads = append(demand.workloads, workload{name: object.Metadata.Name, perPod: perPod, pod: object.Spec.Template.Spec})
+		demand.total = demand.total.plus(perPod.times(count))
+		demand.workloads = append(demand.workloads, workload{name: object.Metadata.Name, perPod: perPod, pod: object.Spec.Template.Spec, pods: count})
 	}
 }
 
@@ -287,10 +301,15 @@ type nodeCapacity struct {
 	nodes       int
 	allocatable resources
 	usable      map[string]bool
+	// schedulable are the usable nodes with their allocatable resources.
+	schedulable []schedulableNode
+}
 
-	// unplaced is the first workload whose Pod fits no node that accepts it,
-	// and nil when each Pod fits one.
-	unplaced *workload
+// schedulableNode is a Ready, uncordoned node that accepts at least one
+// workload of the release.
+type schedulableNode struct {
+	node        node
+	allocatable resources
 }
 
 // schedulableCapacity sums the allocatable resources of the Ready, uncordoned
@@ -303,7 +322,6 @@ func schedulableCapacity(list nodeList, workloads []workload) (nodeCapacity, err
 		workloads = []workload{{}}
 	}
 
-	placed := make([]bool, len(workloads))
 	for _, n := range list.Items {
 		if n.Spec.Unschedulable || !n.ready() {
 			continue
@@ -312,32 +330,26 @@ func schedulableCapacity(list nodeList, workloads []workload) (nodeCapacity, err
 		if err != nil {
 			return nodeCapacity{}, fmt.Errorf("node %s: %w", n.Metadata.Name, err)
 		}
-		accepted := false
-		for i, w := range workloads {
-			if !w.pod.accepts(n) {
-				continue
-			}
-			accepted = true
-			placed[i] = placed[i] || w.perPod.fitsIn(allocatable)
-		}
-		if !accepted {
+		if !slices.ContainsFunc(workloads, func(w workload) bool { return w.pod.accepts(n) }) {
 			continue
 		}
 		capacity.nodes++
 		capacity.usable[n.Metadata.Name] = true
 		capacity.allocatable = capacity.allocatable.plus(allocatable)
-	}
-
-	if i := slices.Index(placed, false); i >= 0 {
-		capacity.unplaced = &workloads[i]
+		capacity.schedulable = append(capacity.schedulable, schedulableNode{node: n, allocatable: allocatable})
 	}
 	return capacity, nil
+}
+
+type ownerReference struct {
+	Kind string `json:"kind"`
 }
 
 type requestedPods struct {
 	Items []struct {
 		Metadata struct {
-			Labels map[string]string `json:"labels"`
+			Labels          map[string]string `json:"labels"`
+			OwnerReferences []ownerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
 		Spec   podSpec `json:"spec"`
 		Status struct {
@@ -352,7 +364,21 @@ type requestedPods struct {
 // unscheduled Pod holds nothing of the nodes. A nil usable set counts every
 // node.
 func othersRequested(list requestedPods, release string, usable map[string]bool) (resources, error) {
+	others, _, err := othersByNode(list, release, usable)
+	if err != nil {
+		return resources{}, err
+	}
 	var total resources
+	for _, requests := range others {
+		total = total.plus(requests)
+	}
+	return total, nil
+}
+
+// othersByNode is othersRequested by node name, with the requests of the
+// DaemonSet Pods by node apart: a new node runs those too.
+func othersByNode(list requestedPods, release string, usable map[string]bool) (others, daemons map[string]resources, err error) {
+	others, daemons = map[string]resources{}, map[string]resources{}
 	for _, pod := range list.Items {
 		if pod.Status.Phase == "Pending" || pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" {
 			continue
@@ -365,42 +391,247 @@ func othersRequested(list requestedPods, release string, usable map[string]bool)
 		}
 		requests, err := pod.Spec.effectiveRequests()
 		if err != nil {
-			return resources{}, err
+			return nil, nil, err
 		}
-		total = total.plus(requests)
+		others[pod.Spec.NodeName] = others[pod.Spec.NodeName].plus(requests)
+		if slices.ContainsFunc(pod.Metadata.OwnerReferences, func(o ownerReference) bool { return o.Kind == "DaemonSet" }) {
+			daemons[pod.Spec.NodeName] = daemons[pod.Spec.NodeName].plus(requests)
+		}
 	}
-	return total, nil
+	return others, daemons, nil
 }
 
-// autoscalerNote tells the operator when a capacity shortfall is expected.
-const autoscalerNote = "a node autoscaler (cluster-autoscaler, Karpenter, GKE Autopilot, AKS node autoprovisioning) or EKS Fargate adds nodes for Pending Pods; without one they stay Pending"
+// pendingPod is a Pod of the release that no current node has room for.
+type pendingPod struct {
+	workload *workload
+}
 
-// capacityResult judges whether the demand of the release fits the current
-// nodes. A shortfall only warns: a node autoscaler or Fargate adds nodes for
-// Pending Pods, and the CLI cannot tell reliably whether the cluster has one.
-func capacityResult(demand workloadDemand, capacity nodeCapacity, others resources) checkResult {
+// placement is where the Pods of the release go on the current nodes, first
+// fit by size, and what the Pods that do not fit need.
+type placement struct {
+	// pending are the Pods with no room on a node that accepts them.
+	pending []pendingPod
+	// addNodes is the number of nodes like template that give the pending
+	// Pods room, after the DaemonSet Pods of such a node.
+	addNodes int
+	template *schedulableNode
+	// tooLarge are the workloads whose Pod is larger than an empty node like
+	// the largest node that accepts it, or that no node accepts.
+	tooLarge []string
+}
+
+// placeRelease places each Pod of the release, largest first, on the first
+// usable node that accepts it and has room after the other Pods (others by
+// node). Then it counts the nodes like the largest accepting node that the
+// Pods with no room need.
+func placeRelease(workloads []workload, capacity nodeCapacity, others, daemons map[string]resources) placement {
+	var pods []*workload
+	for i := range workloads {
+		for range max(workloads[i].pods, 1) {
+			pods = append(pods, &workloads[i])
+		}
+	}
+	slices.SortStableFunc(pods, func(a, b *workload) int {
+		if a.perPod.milliCPU != b.perPod.milliCPU {
+			return int(b.perPod.milliCPU - a.perPod.milliCPU)
+		}
+		return int((b.perPod.memory - a.perPod.memory) >> 20)
+	})
+
+	free := make([]resources, len(capacity.schedulable))
+	for i, n := range capacity.schedulable {
+		free[i] = n.allocatable.minus(others[n.node.Metadata.Name])
+	}
+	var result placement
+	for _, pod := range pods {
+		if i := firstFit(pod, capacity.schedulable, free); i >= 0 {
+			free[i] = free[i].minus(pod.perPod)
+			continue
+		}
+		result.pending = append(result.pending, pendingPod{workload: pod})
+	}
+
+	var added []schedulableNode
+	var addedFree []resources
+	for _, pod := range result.pending {
+		template := largestAccepting(pod.workload, capacity.schedulable)
+		if template == nil {
+			result.tooLarge = appendNew(result.tooLarge, pod.workload.name)
+			continue
+		}
+		empty := template.allocatable.minus(daemons[template.node.Metadata.Name])
+		if !pod.workload.perPod.fitsIn(empty) {
+			result.tooLarge = appendNew(result.tooLarge, pod.workload.name)
+			continue
+		}
+		if i := firstFit(pod.workload, added, addedFree); i >= 0 {
+			addedFree[i] = addedFree[i].minus(pod.workload.perPod)
+			continue
+		}
+		added = append(added, *template)
+		addedFree = append(addedFree, empty.minus(pod.workload.perPod))
+		if result.template == nil || template.allocatable.milliCPU > result.template.allocatable.milliCPU {
+			result.template = template
+		}
+	}
+	result.addNodes = len(added)
+	return result
+}
+
+// firstFit returns the index of the first node that accepts the Pod and has
+// room for it, or -1.
+func firstFit(pod *workload, nodes []schedulableNode, free []resources) int {
+	for i, n := range nodes {
+		if pod.pod.accepts(n.node) && pod.perPod.fitsIn(free[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// largestAccepting returns the node with the most allocatable CPU that
+// accepts the Pod, or nil.
+func largestAccepting(pod *workload, nodes []schedulableNode) *schedulableNode {
+	var largest *schedulableNode
+	for i, n := range nodes {
+		if !pod.pod.accepts(n.node) {
+			continue
+		}
+		if largest == nil || n.allocatable.milliCPU > largest.allocatable.milliCPU ||
+			(n.allocatable.milliCPU == largest.allocatable.milliCPU && n.allocatable.memory > largest.allocatable.memory) {
+			largest = &nodes[i]
+		}
+	}
+	return largest
+}
+
+func appendNew(list []string, item string) []string {
+	if slices.Contains(list, item) {
+		return list
+	}
+	return append(list, item)
+}
+
+// pendingSummary names the Pods with no room, at most five, with their
+// requests.
+func (p placement) pendingSummary() string {
+	counts := map[string]int{}
+	var names []string
+	for _, pod := range p.pending {
+		if counts[pod.workload.name] == 0 {
+			names = append(names, pod.workload.name)
+		}
+		counts[pod.workload.name]++
+	}
+	var parts []string
+	for _, n := range names[:min(len(names), 5)] {
+		var w *workload
+		for _, pod := range p.pending {
+			if pod.workload.name == n {
+				w = pod.workload
+				break
+			}
+		}
+		part := fmt.Sprintf("%s (%s)", n, w.perPod)
+		if counts[n] > 1 {
+			part = fmt.Sprintf("%d Pods of %s (%s each)", counts[n], n, w.perPod)
+		}
+		parts = append(parts, part)
+	}
+	if len(names) > 5 {
+		parts = append(parts, fmt.Sprintf("and %d more", len(names)-5))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// nodeAutoscaler names what adds nodes for Pending Pods in the cluster, or
+// returns "" when the CLI finds nothing: --node-autoscaler, EKS Fargate
+// nodes, the Karpenter NodePool API (also EKS Auto Mode and AKS node
+// autoprovisioning), the status ConfigMap that cluster-autoscaler writes
+// (also the managed autoscalers of GKE and AKS), or a cluster-autoscaler
+// Deployment.
+func nodeAutoscaler(ctx context.Context, k *kube, nodes nodeList) string {
+	if k.nodeAutoscaler {
+		return "the node autoscaler of --node-autoscaler"
+	}
+	for _, n := range nodes.Items {
+		if n.Metadata.Labels["eks.amazonaws.com/compute-type"] == "fargate" {
+			return "EKS Fargate"
+		}
+	}
+	if out, err := k.kubectl(ctx, "get", "crd", "nodepools.karpenter.sh", "-o", "name", "--ignore-not-found"); err == nil && strings.TrimSpace(string(out)) != "" {
+		return "Karpenter (or EKS Auto Mode, AKS node autoprovisioning)"
+	}
+	if out, err := k.kubectl(ctx, "--namespace", "kube-system", "get", "configmap", "cluster-autoscaler-status", "-o", "name", "--ignore-not-found"); err == nil && strings.TrimSpace(string(out)) != "" {
+		return "cluster-autoscaler"
+	}
+	var deployments struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.getAny(ctx, &deployments, "deployments", "--all-namespaces"); err == nil {
+		for _, d := range deployments.Items {
+			if strings.Contains(d.Metadata.Name, "cluster-autoscaler") {
+				return "cluster-autoscaler"
+			}
+		}
+	}
+	return ""
+}
+
+// capacityResult judges whether the Pods of the release fit the current
+// nodes. A Pod with no room stays Pending, and helm and the vulnerability
+// matcher wait for the release Jobs, so the install never ends. With no node
+// autoscaler that is a failure, which names the nodes to add; with one it
+// warns.
+func capacityResult(demand workloadDemand, capacity nodeCapacity, others resources, plan placement, autoscaler string) checkResult {
 	const check = "node capacity"
 	free := capacity.allocatable.minus(others)
+	status, override := statusFail, " If a node autoscaler adds nodes for Pending Pods, pass --node-autoscaler."
+	if autoscaler != "" {
+		status, override = statusWarn, ""
+	}
+	waits := "; helm and the vulnerability matcher wait for them, so the install does not end"
 	switch {
 	case capacity.nodes == 0:
-		return checkResult{check: check, status: statusWarn,
-			detail: "no Ready node accepts the Pods of the release now (every node is cordoned, not Ready, tainted or excluded by nodeSelector); " + autoscalerNote,
-			fix:    "with no node autoscaler: kubectl get nodes; add nodes, or set the tolerations and nodeSelector in advanced.workloadDefaults (sizing.md)"}
-	case capacity.unplaced != nil:
-		return checkResult{check: check, status: statusWarn,
-			detail: fmt.Sprintf("one Pod of %s requests %s, and no current node both accepts it (nodeSelector and tolerations) and has that much allocatable; %s", capacity.unplaced.name, capacity.unplaced.perPod, autoscalerNote),
-			fix:    "with no node autoscaler: add a larger node, or lower advanced.<component>.resources.requests (sizing.md)"}
-	case !demand.total.fitsIn(free):
-		return checkResult{check: check, status: statusWarn,
-			detail: fmt.Sprintf("the release requests %s; %d current nodes have %s free after the other Pods; %s", demand.total, capacity.nodes, free, autoscalerNote),
-			fix:    "with no node autoscaler: add nodes, or lower the requests of the components or switch off features (sizing.md); task Jobs need more on top"}
+		detail := "no Ready node accepts the Pods of the release now (every node is cordoned, not Ready, tainted or excluded by nodeSelector)"
+		if autoscaler != "" {
+			detail += "; " + autoscaler + " must add nodes for them"
+		}
+		return checkResult{check: check, status: status, detail: detail,
+			fix: "kubectl get nodes; add nodes, or set the tolerations and nodeSelector in advanced.workloadDefaults (sizing.md)." + override}
+	case len(plan.pending) > 0:
+		detail := fmt.Sprintf("no current node has room for %s, after the other Pods%s", plan.pendingSummary(), waits)
+		var fixes []string
+		if plan.addNodes > 0 {
+			t := plan.template
+			fixes = append(fixes, fmt.Sprintf("add %d %s like %s (%s allocatable)", plan.addNodes, plural(plan.addNodes, "node", "nodes"), t.node.Metadata.Name, t.allocatable))
+		}
+		if len(plan.tooLarge) > 0 {
+			fixes = append(fixes, fmt.Sprintf("add a larger node that accepts %s, or lower advanced.<component>.resources.requests", strings.Join(plan.tooLarge, ", ")))
+		}
+		if autoscaler != "" {
+			detail += fmt.Sprintf("; %s must add them", autoscaler)
+		}
+		return checkResult{check: check, status: status, detail: detail,
+			fix: strings.Join(fixes, "; ") + " (sizing.md)." + override}
 	case demand.total.milliCPU*100 > free.milliCPU*85 || demand.total.memory*100 > free.memory*85:
 		return checkResult{check: check, status: statusWarn,
 			detail: fmt.Sprintf("the release requests %s of %s free on %d nodes, with no room left for task Jobs", demand.total, free, capacity.nodes),
 			fix:    "add nodes before the first scans (sizing.md)"}
 	}
 	return checkResult{check: check, status: statusPass,
-		detail: fmt.Sprintf("the release requests %s of %s free on %d nodes (task Jobs and DaemonSets not counted)", demand.total, free, capacity.nodes)}
+		detail: fmt.Sprintf("the release requests %s of %s free on %d nodes (task Jobs not counted)", demand.total, free, capacity.nodes)}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // nodePressureResult fails when a node that the release can use reports
@@ -432,8 +663,8 @@ func nodePressureResult(list nodeList, usable map[string]bool) checkResult {
 	return checkResult{check: "node pressure", status: statusPass, detail: "no node reports memory, disk or PID pressure"}
 }
 
-// checkCapacity checks that no node is under pressure and compares the CPU
-// and memory that the planned release requests with the current nodes. With
+// checkCapacity checks that no node is under pressure and places the Pods of
+// the planned release, with its release Jobs, on the current nodes. With
 // no rendered manifest (doctor of an installed release without values files)
 // it checks only node pressure.
 func checkCapacity(ctx context.Context, k *kube, values *chartValues, r *report) {
@@ -464,10 +695,15 @@ func checkCapacity(ctx context.Context, k *kube, values *chartValues, r *report)
 		r.warn("node capacity", err.Error())
 		return
 	}
-	others, err := othersRequested(pods, k.release, capacity.usable)
+	byNode, daemons, err := othersByNode(pods, k.release, capacity.usable)
 	if err != nil {
 		r.warn("node capacity", err.Error())
 		return
 	}
-	r.add(capacityResult(demand, capacity, others))
+	var others resources
+	for _, requests := range byNode {
+		others = others.plus(requests)
+	}
+	plan := placeRelease(demand.workloads, capacity, byNode, daemons)
+	r.add(capacityResult(demand, capacity, others, plan, nodeAutoscaler(ctx, k, nodes)))
 }

@@ -24,6 +24,7 @@ type platformPreset struct {
 	identity       bool
 	vmRuntime      bool
 	sandboxSetup   string
+	storageSetup   string
 	recipeRuntimes string
 }
 
@@ -31,10 +32,12 @@ type platformPreset struct {
 // that values init offers them.
 var platformPresets = []platformPreset{
 	{
-		name: "eks", ingressClass: "alb", storageClass: "gp2", sandboxClass: "gvisor", identity: true, vmRuntime: true,
-		internalLB:     awsLoadBalancer("internal"),
-		publicLB:       awsLoadBalancer("internet-facing"),
-		sandboxSetup:   "add the gVisor node group and runtimeclass-gvisor.yaml of the Nullify Terraform module for eks",
+		name: "eks", ingressClass: "alb", storageClass: "gp3", sandboxClass: "gvisor", identity: true, vmRuntime: true,
+		internalLB:   awsLoadBalancer("internal"),
+		publicLB:     awsLoadBalancer("internet-facing"),
+		sandboxSetup: "add the gVisor node group and runtimeclass-gvisor.yaml of the Nullify Terraform module for eks",
+		storageSetup: "EKS makes no gp3 class: apply the one of the Nullify Terraform module for eks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
+			"or set advanced.storageClassName to a class of your cluster",
 		recipeRuntimes: "Kata Containers on a metal node group (enable_kata_metal of the Nullify Terraform module for eks)",
 	},
 	{
@@ -115,13 +118,30 @@ func presetOf(platform string) (platformPreset, bool) {
 	return platformPresets[i], true
 }
 
-// gvisorClassKinds are the RuntimeClass names that the chart knows as gVisor
-// (nullify.runtimeClassKind). gvisorHandlers are the handlers that run gVisor:
-// runsc, and gvisor on GKE Sandbox.
+// knownClassKinds are the RuntimeClass names that the chart knows, with their
+// isolation kind (nullify.runtimeClassKind). gvisorHandlers are the handlers
+// that run gVisor: runsc, and gvisor on GKE Sandbox. hostHandlers run the
+// container on the host kernel.
 var (
-	gvisorClassKinds = []string{"gvisor", "runsc"}
-	gvisorHandlers   = []string{"runsc", "gvisor"}
+	knownClassKinds = map[string]string{
+		"gvisor": "gvisor", "runsc": "gvisor",
+		"kata": "kata", "kata-remote": "kata", "runv": "kata", "kata-qemu": "kata", "kata-clh": "kata",
+		"kata-vm-isolation": "kata", "kata-mshv-vm-isolation": "kata", "kata-fc": "kata-fc",
+		"runc": "none", "crun": "none",
+	}
+	gvisorHandlers = []string{"runsc", "gvisor"}
+	hostHandlers   = []string{"runc", "crun", "runhcs-wcow-process"}
 )
+
+// runtimeClassKind returns the isolation kind of RuntimeClass name as the
+// chart resolves it: kind when set, else the kind of a known name, else
+// empty (unknown).
+func runtimeClassKind(name, kind string) string {
+	if kind != "" {
+		return kind
+	}
+	return knownClassKinds[name]
+}
 
 // sandboxRuntimeClass returns the RuntimeClass of the sandbox Jobs as the
 // chart resolves it (nullify.sandboxRuntimeClass), and the value that sets it.
@@ -158,13 +178,20 @@ func (v *chartValues) ingressClass() string {
 	return preset.ingressClass
 }
 
-// runtimeClassHandlerResult checks the handler of a sandbox RuntimeClass: a
-// gVisor class must run gVisor. Other classes have no fixed handler.
-func runtimeClassHandlerResult(option, class, handler string) checkResult {
-	if slices.Contains(gvisorClassKinds, class) && !slices.Contains(gvisorHandlers, handler) {
+// runtimeClassHandlerResult checks the handler of a sandbox RuntimeClass
+// against its isolation kind (runtimeClassKind): a gVisor class must run
+// gVisor, and a gVisor or Kata class must not run on the host kernel.
+func runtimeClassHandlerResult(option, class, kind, handler string) checkResult {
+	resolved := runtimeClassKind(class, kind)
+	switch {
+	case resolved == "gvisor" && !slices.Contains(gvisorHandlers, handler):
 		return checkResult{check: option, status: statusFail,
-			detail: fmt.Sprintf("RuntimeClass %s has handler %q, not runsc: sandbox Jobs would not run on gVisor", class, handler),
+			detail: fmt.Sprintf("RuntimeClass %s (kind gvisor) has handler %q, not runsc: sandbox Jobs would not run on gVisor", class, handler),
 			fix:    "point the RuntimeClass at the runsc handler of containerd or CRI-O"}
+	case (resolved == "kata" || resolved == "kata-fc") && slices.Contains(hostHandlers, handler):
+		return checkResult{check: option, status: statusFail,
+			detail: fmt.Sprintf("RuntimeClass %s (kind %s) has handler %q: sandbox Jobs would run on the host kernel, not in a VM", class, resolved, handler),
+			fix:    "point the RuntimeClass at the Kata Containers handler of the node"}
 	}
 	return checkResult{check: option, status: statusPass, detail: fmt.Sprintf("RuntimeClass %s exists (handler %s)", class, handler)}
 }

@@ -201,9 +201,9 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 
 	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(append(args, o.helmValues()...), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	args = append(args, o.helmValues()...)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmStream(ctx, args...); err != nil {
+	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		return fmt.Errorf("install release %s: %w (nullify selfhosted status shows what is not ready)", k.release, err)
 	}
 	if err := status(ctx, k); err != nil {
@@ -557,9 +557,18 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
 			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
 			"read again", jobsNamespace, k.namespace)
+		if o.deleteNamespace {
+			what += fmt.Sprintf(". It then deletes the release namespace %s with everything in it", k.namespace)
+		}
 	}
 	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, what); err != nil {
 		return err
+	}
+
+	if o.deleteNamespace {
+		if err := checkNamespaceHoldsOnlyRelease(ctx, k); err != nil {
+			return err
+		}
 	}
 
 	release, err := lockUninstall(ctx, k, installed)
@@ -601,6 +610,35 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		if err := stream(ctx, nil, k.stdout, k.stderr, label("kubectl", step), "kubectl", k.kubectlArgs(step)...); err != nil {
 			return fmt.Errorf("delete namespace %s: %w", k.namespace, err)
 		}
+	}
+	return nil
+}
+
+// checkNamespaceHoldsOnlyRelease refuses to delete the release namespace when
+// it holds another Helm release or a Pod that is not of the release.
+func checkNamespaceHoldsOnlyRelease(ctx context.Context, k *kube) error {
+	out, err := k.helm(ctx, "list", "--all", "--short")
+	if err != nil {
+		return fmt.Errorf("list the Helm releases of namespace %s: %w", k.namespace, unreachable(err))
+	}
+	var others []string
+	for name := range strings.FieldsSeq(string(out)) {
+		if name != k.release {
+			others = append(others, "Helm release "+name)
+		}
+	}
+	var pods podList
+	if err := k.getJSON(ctx, &pods, "pods"); err != nil {
+		return fmt.Errorf("list the Pods of namespace %s: %w", k.namespace, err)
+	}
+	for _, p := range pods.Items {
+		if p.Metadata.Labels["app.kubernetes.io/instance"] != k.release {
+			others = append(others, "Pod "+p.Metadata.Name)
+		}
+	}
+	if len(others) > 0 {
+		return fmt.Errorf("%w: --delete-namespace deletes namespace %s, which also holds %s. Nothing changed. Run without --delete-namespace",
+			ErrInvalidOption, k.namespace, strings.Join(others, ", "))
 	}
 	return nil
 }

@@ -38,6 +38,11 @@ const (
 // githubCom is the URL of GitHub.com.
 const githubCom = "https://github.com"
 
+// albIngressClass is the class of the AWS Load Balancer Controller. An ALB
+// ends TLS with an ACM certificate and cannot use a certificate in a
+// Kubernetes Secret.
+const albIngressClass = "alb"
+
 // scmCAMountPath is the file of the advanced.trust.caConfigMap CA in the Dex
 // Pod.
 const scmCAMountPath = "/etc/nullify/ca/ca.crt"
@@ -54,6 +59,8 @@ var (
 	postgresSSLModes = []string{"verify-full", "verify-ca", "require"}
 	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure", "oci", "ibm", "alibaba"}
 	storeProviders   = []string{"s3", "s3Compatible"}
+	postgresAuths    = []string{"password", "rdsIam"}
+	storeAuths       = []string{"accessKey", "workloadIdentity"}
 	booleans         = []string{"true", "false"}
 
 	// knownIngressClasses are the classes whose controller Pods the chart
@@ -72,7 +79,7 @@ var (
 	cloudIngressClasses = []string{"alb", "gce", "gce-internal", "azure-application-gateway"}
 
 	// aiProviderTypeOf maps the --ai-providers names to the ai.providers types.
-	aiProviderTypeOf = map[string]string{"anthropic": "anthropic", "fireworks": "fireworks", "openaiCompatible": "openai-compatible"}
+	aiProviderTypeOf = map[string]string{"anthropic": "anthropic", "fireworks": "fireworks", "bedrock": "bedrock", "openaiCompatible": "openai-compatible"}
 
 	// knownFeatures are the keys of the chart's features value.
 	knownFeatures = []string{
@@ -109,7 +116,14 @@ type answers struct {
 	webhooks     string
 	webhookHost  string
 	webhookClass string
-	sandboxDNSIP string
+	// webhookAllowFrom are the CIDRs that reach the webhook port of the api:
+	// the subnets of the internet-facing load balancer or the Pods of its
+	// controller (exposure.webhooks.allowFrom).
+	webhookAllowFrom string
+	bedrockRegion    string
+	bedrockModelSpec string
+	bedrockModels    []any
+	sandboxDNSIP     string
 	// certManager is true when the wizard finds the cert-manager Certificate
 	// API in the cluster: then cert-manager issues the certificates of the
 	// bundled Temporal.
@@ -148,9 +162,12 @@ type answers struct {
 	postgresSSLMode      string
 	postgresCAFile       string
 	postgresProvision    string
+	postgresAuth         string
+	postgresAWSRegion    string
 	postgresOwnerUser    string
 	storeMode            string
 	storeProvider        string
+	storeAuth            string
 	storeRegion          string
 	storeEndpoint        string
 	storePathStyle       string
@@ -185,6 +202,12 @@ type answers struct {
 	// secretInputs are the customer's secret values by flag name: a literal,
 	// file:<path> or env:<variable>.
 	secretInputs map[string]*string
+	// valuesAnswered holds the flags of the questions that the -f values
+	// files of setup answer. Setup does not ask them.
+	valuesAnswered map[string]bool
+	// referenced holds the names that the merged values of setup use. When
+	// it is set, setup makes only the Secrets that the values name.
+	referenced map[string]bool
 
 	aiModel map[string]any
 }
@@ -275,6 +298,9 @@ func (a *answers) questions() []question {
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
 	} else {
 		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: presetIngressClass(a.platform)})
+		if a.ingressClass == albIngressClass {
+			tlsDefault = "upstream"
+		}
 		switch {
 		case slices.Contains(knownIngressClasses, a.ingressClass):
 		case slices.Contains(cloudIngressClasses, a.ingressClass):
@@ -355,6 +381,15 @@ func (a *answers) questions() []question {
 	if a.external(a.postgresMode) {
 		qs = append(qs,
 			question{field: &a.postgresProvider, flag: "postgres-provider", prompt: "PostgreSQL provider", choices: postgresVendors, fallback: "generic"},
+		)
+		if a.awsDatabase() {
+			qs = append(qs, question{field: &a.postgresAuth, flag: "postgres-auth", prompt: "PostgreSQL sign-in: password, or rdsIam (an RDS IAM token from the workload identity)",
+				choices: postgresAuths, fallback: awsDefault(a.platform, "rdsIam", "password")})
+			if a.postgresAuth == "rdsIam" {
+				qs = append(qs, question{field: &a.postgresAWSRegion, flag: "postgres-aws-region", prompt: "AWS region of the database"})
+			}
+		}
+		qs = append(qs,
 			question{field: &a.postgresHost, flag: "postgres-host", prompt: "PostgreSQL host"},
 			question{field: &a.postgresPort, flag: "postgres-port", prompt: "PostgreSQL port", fallback: "5432"},
 			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: postgresSSLModes, fallback: "verify-full"},
@@ -371,6 +406,10 @@ func (a *answers) questions() []question {
 		qs = append(qs,
 			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform)},
 			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region (oke: the OCI region; iks: the COS region; ack: the region id such as cn-hangzhou)", fallback: "us-east-1"})
+		if a.storeProvider == "s3" {
+			qs = append(qs, question{field: &a.storeAuth, flag: "object-store-auth", prompt: "Object store sign-in: accessKey (a key in a Secret), or workloadIdentity (the IAM role of the ServiceAccounts)",
+				choices: storeAuths, fallback: awsDefault(a.platform, "workloadIdentity", "accessKey")})
+		}
 		if a.storeProvider == "s3Compatible" {
 			qs = append(qs,
 				question{field: &a.storeEndpoint, flag: "object-store-endpoint", prompt: "Object store endpoint URL" + storeEndpointHint(a.platform)},
@@ -382,7 +421,13 @@ func (a *answers) questions() []question {
 	}
 
 	qs = append(qs,
-		question{field: &a.aiProviders, flag: "ai-providers", prompt: "AI providers: anthropic, fireworks or both comma-separated, openaiCompatible, or off", fallback: aiDefault})
+		question{field: &a.aiProviders, flag: "ai-providers", prompt: "AI providers: anthropic, bedrock, fireworks, comma-separated with the primary first, openaiCompatible alone, or off", fallback: aiDefault})
+	if slices.Contains(a.aiProviderList(), "bedrock") {
+		qs = append(qs,
+			question{field: &a.bedrockRegion, flag: "bedrock-region", prompt: "AWS region of Amazon Bedrock"},
+			question{field: &a.bedrockModelSpec, flag: "bedrock-models", prompt: "Bedrock models as id=wire:inputUSD:outputUSD per million tokens, comma-separated; wire is the model id or inference profile, e.g. sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15",
+				usage: "Bedrock models as id=wire:inputUSD:outputUSD, comma-separated: the Nullify model id, the Bedrock model id or inference profile, and the prices of your AWS agreement per million tokens"})
+	}
 	if a.gateway() {
 		qs = append(qs,
 			question{field: &a.aiBaseURL, flag: "ai-base-url", prompt: "OpenAI-compatible gateway base URL"},
@@ -424,6 +469,10 @@ func (a *answers) questions() []question {
 			qs = append(qs, question{field: &a.webhookClass, flag: "webhook-ingress-class", prompt: "IngressClass of your internet-facing ingress controller, for the webhook ingress",
 				usage: "IngressClass of the internet-facing controller for the webhook ingress (exposure.webhooks.className); eks, gke, aks, iks and openshift have a default"})
 		}
+		if !a.chartDerivesWebhookPeers() {
+			qs = append(qs, question{field: &a.webhookAllowFrom, flag: "webhook-allow-from", prompt: "CIDRs that reach the webhook port: the subnets of the internet-facing load balancer, or the Pods of its controller, comma-separated",
+				usage: "CIDRs of the subnets of the internet-facing load balancer, or of the Pods of its controller, comma-separated (exposure.webhooks.allowFrom). They are NetworkPolicy peers: the load balancer, not GitHub.com or GitLab.com, opens the connection to the api. The chart limits the senders to their published ranges (exposure.webhooks.providerRanges)"})
+		}
 	}
 	if a.createSecrets {
 		qs = append(qs, a.secretQuestions()...)
@@ -448,7 +497,23 @@ func (a *answers) exposureValues() map[string]any {
 	if a.webhookClass != "" {
 		webhooks["className"] = a.webhookClass
 	}
+	if a.webhookAllowFrom != "" {
+		var peers []any
+		for _, cidr := range strings.Split(a.webhookAllowFrom, ",") {
+			peers = append(peers, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+		}
+		webhooks["allowFrom"] = peers
+	}
 	return map[string]any{"webhooks": webhooks}
+}
+
+// chartDerivesWebhookPeers is true when the chart knows the peers of the
+// public webhook class: the Google load balancer ranges for gce, and the
+// router Pods for an OpenShift IngressController. Every other class needs
+// exposure.webhooks.allowFrom, or the chart refuses the render.
+func (a *answers) chartDerivesWebhookPeers() bool {
+	class := firstNonEmpty(a.webhookClass, platformPublicClasses[a.platform])
+	return class == "gce" || strings.HasPrefix(class, "openshift-")
 }
 
 // secretItem is one key of a Secret or ConfigMap that the values name.
@@ -554,7 +619,7 @@ func (a *answers) secrets() []secretSpec {
 			{key: "tls.key", flag: "tls-key", prompt: "private key PEM file of the certificate", file: true},
 		}})
 	}
-	if a.external(a.postgresMode) {
+	if a.external(a.postgresMode) && !a.postgresTokenAuth() {
 		owned := a.postgresProvision != "false"
 		role := func(key, flag, prompt string) secretItem {
 			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned}
@@ -570,11 +635,14 @@ func (a *answers) secrets() []secretSpec {
 			specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.postgresCAFile}}})
 		}
 	}
-	if a.external(a.storeMode) {
+	if a.external(a.storeMode) && !a.storeWorkloadIdentity() {
 		specs = append(specs, secretSpec{name: objectStoreSecret, keys: []secretItem{
 			{key: "access-key-id", flag: "object-store-access-key-id", prompt: "object store access key id"},
 			{key: "secret-access-key", flag: "object-store-secret-access-key", prompt: "object store secret access key"},
 		}})
+	}
+	if a.referenced != nil {
+		specs = slices.DeleteFunc(specs, func(spec secretSpec) bool { return !a.referenced[spec.name] })
 	}
 	return specs
 }
@@ -653,6 +721,9 @@ func (a *answers) collect(p *prompter) error {
 	var missing []string
 	for i := 0; i < len(a.questions()); i++ {
 		q := a.questions()[i]
+		if *q.field == "" && a.valuesAnswered[q.flag] {
+			continue
+		}
 		if *q.field == "" && p != nil {
 			answer, err := p.ask(q)
 			if err != nil {
@@ -946,6 +1017,13 @@ func (a *answers) validate() error {
 			return invalid("--ingress-peer-cidrs %q (want CIDRs such as 10.0.0.0/16, comma-separated)", a.ingressPeerCIDRs)
 		}
 	}
+	if a.webhookAllowFrom != "" {
+		cidrs, err := nonzeroCIDRs("webhook-allow-from", a.webhookAllowFrom)
+		if err != nil {
+			return err
+		}
+		a.webhookAllowFrom = cidrs
+	}
 	if err := a.validateAI(); err != nil {
 		return err
 	}
@@ -957,10 +1035,15 @@ func (a *answers) validate() error {
 
 func (a *answers) validateAI() error {
 	providers := a.aiProviderList()
+	seen := map[string]bool{}
 	for _, provider := range providers {
-		if !slices.Contains([]string{"anthropic", "fireworks", "openaiCompatible"}, provider) || (provider == "openaiCompatible" && len(providers) > 1) {
-			return fmt.Errorf("%w: --ai-providers %q (anthropic, fireworks or both, openaiCompatible alone, or off)", ErrInvalidOption, a.aiProviders)
+		if !slices.Contains([]string{"anthropic", "bedrock", "fireworks", "openaiCompatible"}, provider) || (provider == "openaiCompatible" && len(providers) > 1) || seen[provider] {
+			return fmt.Errorf("%w: --ai-providers %q (anthropic, bedrock, fireworks, each once, openaiCompatible alone, or off)", ErrInvalidOption, a.aiProviders)
 		}
+		seen[provider] = true
+	}
+	if slices.Contains(providers, "bedrock") && a.platform != "eks" {
+		return fmt.Errorf("%w: --ai-providers bedrock signs in with the workload identity of eks (IRSA or EKS Pod Identity); on %s use a gateway (openaiCompatible) in front of Bedrock", ErrInvalidOption, a.platform)
 	}
 	if a.profile == "airgapped" && providers != nil && !a.gateway() {
 		return fmt.Errorf("%w: the airgapped profile reaches only an in-network gateway: --ai-providers openaiCompatible or off", ErrInvalidOption)
@@ -971,7 +1054,7 @@ func (a *answers) validateAI() error {
 		catalog = DefaultCatalog()
 	}
 	allowed := catalog.BYOKModelIDs
-	if a.gateway() {
+	if a.gateway() && (a.aiModelSpec != "" || !a.valuesAnswered["ai-model"]) {
 		model, err := parseModel(a.aiModelSpec)
 		if err != nil {
 			return err
@@ -982,6 +1065,13 @@ func (a *answers) validateAI() error {
 		}
 		a.aiModel = model
 		allowed = []string{id}
+	}
+	if slices.Contains(providers, "bedrock") && (a.bedrockModelSpec != "" || !a.valuesAnswered["bedrock-models"]) {
+		models, err := parseBedrockModels(a.bedrockModelSpec, allowed)
+		if err != nil {
+			return err
+		}
+		a.bedrockModels = models
 	}
 	for flag, model := range map[string]string{"model-small": a.modelSmall, "model-standard": a.modelStandard, "model-large": a.modelLarge} {
 		if model != "" && !slices.Contains(allowed, model) {
@@ -1047,6 +1137,10 @@ func (a *answers) values() map[string]any {
 		if a.postgresCAFile != "" {
 			external["caConfigMap"] = postgresCAConfigMap
 		}
+		if a.postgresTokenAuth() {
+			delete(external, "existingSecret")
+			external["auth"], external["awsRegion"] = "rdsIam", a.postgresAWSRegion
+		}
 		values["postgresql"].(map[string]any)["external"] = external
 	}
 	if a.observabilityMode == "otlp" {
@@ -1075,7 +1169,7 @@ func (a *answers) values() map[string]any {
 	if a.scm == scmGitLab {
 		a.gitlabAdvanced(advanced)
 	}
-	if a.profile != "minimal" {
+	if a.profile != "minimal" && !a.postgresTokenAuth() {
 		advanced["backup"] = map[string]any{"enabled": true}
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
@@ -1266,9 +1360,9 @@ func (a *answers) objectStoreValues() map[string]any {
 	if !a.external(a.storeMode) {
 		return store
 	}
-	external := map[string]any{
-		"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey",
-		"accessKey": map[string]any{"existingSecret": objectStoreSecret},
+	external := map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": objectStoreSecret}}
+	if a.storeWorkloadIdentity() {
+		external = map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "workloadIdentity"}
 	}
 	if a.storeProvider == "s3Compatible" {
 		external["endpoint"] = a.storeEndpoint
@@ -1298,6 +1392,10 @@ func (a *answers) aiValues() map[string]any {
 			entry["baseURL"] = a.aiBaseURL
 			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "gateway-api-key"}}
 			entry["models"] = []any{a.aiModel}
+		case "bedrock":
+			entry["region"] = a.bedrockRegion
+			entry["auth"] = map[string]any{"workloadIdentity": true}
+			entry["models"] = a.bedrockModels
 		}
 		list = append(list, entry)
 	}
@@ -1381,7 +1479,7 @@ func (a *answers) nextSteps() string {
 			case key.env != "":
 				sources = append(sources, "--from-file="+key.key+`=<(printf %s "$`+key.env+`")`)
 			default:
-				sources = append(sources, "--from-literal="+key.key+"=<"+key.prompt+">")
+				sources = append(sources, "--from-file="+key.key+"=<file with the "+key.prompt+">")
 			}
 		}
 		kind := "secret generic"
@@ -1403,7 +1501,7 @@ func (a *answers) nextSteps() string {
 	case scmBitbucketDataCenter:
 		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
 	}
-	webhook := "webhook URL " + a.webhookOrigin(app) + "/webhooks/github/webhook"
+	webhook := "webhook URL " + a.webhookOrigin(app) + githubWebhookPath
 	if a.webhooks == "relay" {
 		webhook = "no webhook URL (webhooks relay reads the deliveries from the GitHub API)"
 	}
@@ -1463,6 +1561,10 @@ func (a *answers) gitlabSteps(app string) []string {
 
 // webhookOrigin is the origin that source control sends webhooks to: the
 // public webhook ingress, else the app.
+// githubWebhookPath is the route of GitHub App webhooks. The webhook ingress
+// (exposure.webhooks) serves only the /api/core routes of the senders.
+const githubWebhookPath = "/api/core/github/webhook"
+
 func (a *answers) webhookOrigin(app string) string {
 	if a.exposureValues() != nil {
 		return "https://" + a.webhookHost
@@ -1516,6 +1618,48 @@ func writeKeysSecret(path string) error {
 
 // parseModel reads id:inputUSD:outputUSD, the priced model of an
 // OpenAI-compatible gateway. Budget admission prices every call with it.
+// parseBedrockModels reads --bedrock-models: id=wire:inputUSD:outputUSD,
+// comma-separated. The wire (a Bedrock model id or inference profile) can
+// contain colons, so the prices are the last two fields.
+func parseBedrockModels(spec string, allowed []string) ([]any, error) {
+	var models []any
+	for _, item := range strings.Split(spec, ",") {
+		id, rest, ok := strings.Cut(strings.TrimSpace(item), "=")
+		fields := strings.Split(rest, ":")
+		if !ok || id == "" || len(fields) < 3 {
+			return nil, fmt.Errorf("%w: --bedrock-models %q (want id=wire:inputUSD:outputUSD, comma-separated)", ErrInvalidOption, item)
+		}
+		if !slices.Contains(allowed, id) {
+			return nil, fmt.Errorf("%w: --bedrock-models %q (the id is one of %s)", ErrInvalidOption, id, strings.Join(allowed, ", "))
+		}
+		wire := strings.Join(fields[:len(fields)-2], ":")
+		in, inErr := strconv.ParseFloat(fields[len(fields)-2], 64)
+		out, outErr := strconv.ParseFloat(fields[len(fields)-1], 64)
+		if wire == "" || inErr != nil || outErr != nil || in <= 0 || out <= 0 {
+			return nil, fmt.Errorf("%w: --bedrock-models %q needs a wire and positive prices", ErrInvalidOption, item)
+		}
+		models = append(models, map[string]any{"id": id, "wire": wire, "pricing": map[string]any{"input": in, "output": out}})
+	}
+	return models, nil
+}
+
+// nonzeroCIDRs checks a comma-separated CIDR list of --flag and returns it
+// masked, without spaces.
+func nonzeroCIDRs(flag, list string) (string, error) {
+	cidrs := strings.Split(list, ",")
+	for i, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+		if err != nil || prefix.Addr().Is4In6() {
+			return "", fmt.Errorf("%w: --%s contains an invalid CIDR %q", ErrInvalidOption, flag, cidr)
+		}
+		if prefix.Bits() == 0 {
+			return "", fmt.Errorf("%w: --%s requires a nonzero prefix for %q", ErrInvalidOption, flag, cidr)
+		}
+		cidrs[i] = prefix.Masked().String()
+	}
+	return strings.Join(cidrs, ","), nil
+}
+
 func parseModel(spec string) (map[string]any, error) {
 	parts := strings.Split(spec, ":")
 	if len(parts) != 3 || parts[0] == "" {
@@ -1612,6 +1756,8 @@ func (a *answers) allQuestions() []question {
 	a.postgresMode, a.storeMode, a.storeProvider = "external", "external", "s3Compatible"
 	a.aiProviders, a.observabilityMode, a.createSecrets = "openaiCompatible", "otlp", false
 	all := a.questions()
+	a.postgresProvider, a.postgresAuth, a.storeProvider, a.aiProviders = "aurora", "rdsIam", "s3", "bedrock"
+	all = append(all, a.questions()...)
 	a.ingressMode, a.identityMode, a.postgresMode, a.storeMode = "ingress", "dex", "internal", "internal"
 	a.ingressClass = "alb"
 	all = append(all, a.questions()...)
@@ -1639,6 +1785,35 @@ func secretInputFlags(f *pflag.FlagSet, a *answers) {
 func presetIngressClass(platform string) string {
 	preset, _ := presetOf(platform)
 	return preset.ingressClass
+}
+
+// awsDatabase is true for a database on RDS or Aurora, which can take RDS IAM
+// sign-in.
+func (a *answers) awsDatabase() bool {
+	return a.external(a.postgresMode) && slices.Contains([]string{"rds", "aurora"}, a.postgresProvider)
+}
+
+// postgresTokenAuth is true when the release signs in to PostgreSQL with an
+// RDS IAM token. Then the release has no password Secret, and advanced.backup
+// is off: the chart backs up only with password sign-in.
+func (a *answers) postgresTokenAuth() bool {
+	return a.awsDatabase() && a.postgresAuth == "rdsIam"
+}
+
+// storeWorkloadIdentity is true when the release signs in to Amazon S3 with
+// the IAM role of its ServiceAccounts (advanced.workloadIdentity, which the
+// eks infra overlay sets), not with an access key.
+func (a *answers) storeWorkloadIdentity() bool {
+	return a.external(a.storeMode) && a.storeProvider == "s3" && a.storeAuth == "workloadIdentity"
+}
+
+// awsDefault is onEKS on the platform eks, where the infra module gives the
+// release a workload identity, and other elsewhere.
+func awsDefault(platform, onEKS, other string) string {
+	if platform == "eks" {
+		return onEKS
+	}
+	return other
 }
 
 // storeProviderDefault is the object store provider that the questions

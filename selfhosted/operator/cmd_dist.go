@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -27,15 +28,59 @@ func (s *settings) releaseKeys() (release.KeySet, error) {
 	if d := s.opts.Distribution; d != nil && d.Keys != nil {
 		return d.Keys, nil
 	}
+	if path := settingFromEnv(s.g.releaseKeyFile, EnvReleaseKeyFile, ""); path != "" {
+		return s.testReleaseKeys(path)
+	}
 	set, err := trust.ReleaseKeys()
 	if err != nil {
 		return nil, noReleaseKeyError(err, s.chart)
 	}
+	return releaseKeySet(set), nil
+}
+
+// EnvReleaseKeyFile is the environment variable of --release-key-file.
+const EnvReleaseKeyFile = "NULLIFY_SELFHOSTED_RELEASE_KEY_FILE"
+
+// testReleaseKeys returns the keys of the key file path (the format of
+// release-keys.pem), which replace the keys of the build for a Nullify test
+// install. It warns on every use. It refuses when the licence of the command
+// is not a Nullify test licence (deployment.staff_test_stack). The CLI does
+// not verify the licence signature, so this check stops mistakes, not an
+// attacker; the cluster verifies the licence.
+func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
+	if s.errOut != nil {
+		_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: WARNING: the release keys of %s replace the release keys of this CLI; use them only for a Nullify test install\n", path)
+	}
+	if s.g.license != "" {
+		_, claims, err := s.licenseClaims()
+		if err != nil {
+			return nil, err
+		}
+		if claims.Deployment == nil || !claims.Deployment.StaffTestStack {
+			return nil, fmt.Errorf("%w: --release-key-file (%s) is only for a Nullify test licence; licence %s is not one, so remove the option", ErrInvalidOption, EnvReleaseKeyFile, claims.ID)
+		}
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the release key file: %w", err)
+	}
+	set, err := trust.ParseKeys(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(set) == 0 {
+		return nil, fmt.Errorf("%w: %s has no PUBLIC KEY block", trust.ErrNoReleaseKeys, path)
+	}
+	return releaseKeySet(set), nil
+}
+
+func releaseKeySet(set trust.KeySet) release.KeySet {
 	keys := make(release.Keys, 0, len(set))
 	for _, key := range set {
 		keys = append(keys, release.Key{PublicKey: key.PublicKey, Fingerprint: key.Fingerprint, NotBefore: key.NotBefore, NotAfter: key.NotAfter})
 	}
-	return keys, nil
+	return keys
 }
 
 // noReleaseKeyError adds to err what the operator can do without a release
@@ -78,7 +123,7 @@ func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
 }
 
 // offline reports whether the install never calls Nullify: an air-gapped
-// profile or an air-gapped licence.
+// profile or licence, or the air-gapped licence claims.
 func (s *settings) offline(claims LicenseClaims) bool {
 	return s.airgapped() || claims.ConnectivityValue() == profile.Airgapped
 }
@@ -110,8 +155,9 @@ func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
 }
 
 // channel returns the release channel of the licence. It refuses an
-// air-gapped install profile, which never calls Nullify. An air-gapped licence
-// may use it from a connected machine, to download the offline bundle.
+// air-gapped install profile or licence, which never calls Nullify, except in
+// release download: a connected machine that downloads the offline bundle of
+// an air-gapped licence.
 func (s *settings) channel() (*release.Channel, LicenseClaims, error) {
 	bundle, claims, err := s.licenseClaims()
 	if err != nil {
@@ -141,7 +187,10 @@ func (s *settings) channelFor(bundle LicenseBundle, claims LicenseClaims) (*rele
 // distributionClient returns a client of the distribution service that
 // authenticates with the credential of the licence bundle.
 func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims) (*release.Client, error) {
-	if s.airgapped() {
+	if s.g.hasProfile && s.g.profile.Airgapped() {
+		return nil, errAirgapped
+	}
+	if claims.ConnectivityValue() == profile.Airgapped && !s.connectedDownload {
 		return nil, errAirgapped
 	}
 	address, err := s.distributionURL(claims)
@@ -208,6 +257,9 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		if err != nil {
 			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
 		}
+		if err := s.checkOperable(m); err != nil {
+			return err
+		}
 		archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
 		if err != nil {
 			return err
@@ -234,8 +286,18 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 	path = private
 
 	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", path, version)
-	s.chart, s.version = path, ""
+	s.chart, s.version, s.signedChart = path, "", true
 	return nil
+}
+
+// checkOperable returns nil when this CLI can operate the release of m: it
+// is at least the CLI version that m needs and reads the facts schema of the
+// chart.
+func (s *settings) checkOperable(m *release.Manifest) error {
+	if err := m.CheckCLI(s.opts.CLIVersion); err != nil {
+		return err
+	}
+	return m.CheckFactsSchema(supportedFactsSchemas...)
 }
 
 // pullChart downloads release.json of version (default the newest release
@@ -262,7 +324,7 @@ func (s *settings) pullChart(ctx context.Context, version string) (string, strin
 	if err != nil {
 		return "", "", "", err
 	}
-	if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
+	if err := s.checkOperable(downloaded.Manifest); err != nil {
 		return "", "", "", err
 	}
 	path, err := ch.FetchChart(ctx, downloaded.Manifest)

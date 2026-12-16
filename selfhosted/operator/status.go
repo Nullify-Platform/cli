@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 const podColumns = "NAMESPACE:.metadata.namespace,POD:.metadata.name,COMPONENT:.metadata.labels.app\\.kubernetes\\.io/component," +
@@ -101,17 +102,36 @@ func noComponentPods(ctx context.Context, k *kube, component, namespace string) 
 }
 
 // ReleaseInfo is what nullify selfhosted info prints: the facts of the release
-// that hold no configuration secret.
+// that hold no configuration secret. Products are the products that the
+// chart turns on and the installed licence grants; UnlicensedProducts are
+// turned on in the chart but not granted, so the release refuses them.
 type ReleaseInfo struct {
 	PublicURL struct {
 		API string `json:"api"`
 	} `json:"publicURL"`
-	Products    []string `json:"products"`
-	BillingMode string   `json:"billingMode"`
-	AIMode      string   `json:"aiMode"`
+	Products           []string     `json:"products"`
+	UnlicensedProducts []string     `json:"unlicensedProducts,omitempty"`
+	BillingMode        string       `json:"billingMode"`
+	AIMode             string       `json:"aiMode"`
+	License            *InfoLicense `json:"license,omitempty"`
+	// LicenseError says why the installed licence could not be read. Products
+	// are then the products of the chart only.
+	LicenseError string `json:"licenseError,omitempty"`
 }
 
-// releaseInfo reads the facts of the installed release.
+// InfoLicense is the installed licence as its file states it. The CLI does
+// not verify the signature: the release does.
+type InfoLicense struct {
+	ID        string         `json:"id"`
+	Plan      string         `json:"plan,omitempty"`
+	ExpiresAt time.Time      `json:"expiresAt"`
+	GraceDays int            `json:"graceDays,omitempty"`
+	Products  []string       `json:"products"`
+	Limits    map[string]any `json:"limits,omitempty"`
+	Verified  bool           `json:"verified"`
+}
+
+// releaseInfo reads the facts of the installed release and its licence.
 func releaseInfo(ctx context.Context, k *kube) (ReleaseInfo, error) {
 	var configMap manifestObject
 	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
@@ -126,5 +146,49 @@ func releaseInfo(ctx context.Context, k *kube) (ReleaseInfo, error) {
 	info.Products = facts.Products
 	info.BillingMode = facts.BillingMode
 	info.AIMode = facts.AIMode
-	return info, nil
+
+	claims, err := installedLicenseClaims(ctx, k)
+	if err != nil {
+		info.LicenseError = err.Error()
+		return info, nil
+	}
+	return withLicense(info, claims), nil
+}
+
+// installedLicenseClaims reads the claims of the licence Secret of the release.
+func installedLicenseClaims(ctx context.Context, k *kube) (LicenseClaims, error) {
+	raw, err := licenseFile(ctx, "", k)
+	if err != nil {
+		return LicenseClaims{}, err
+	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return LicenseClaims{}, err
+	}
+	return bundle.claims()
+}
+
+// withLicense splits the chart products of info into the ones the licence
+// grants and the ones it does not, and adds the licence.
+func withLicense(info ReleaseInfo, claims LicenseClaims) ReleaseInfo {
+	granted := []string{}
+	var unlicensed []string
+	for _, product := range info.Products {
+		if slices.Contains(claims.Products, product) {
+			granted = append(granted, product)
+		} else {
+			unlicensed = append(unlicensed, product)
+		}
+	}
+	info.Products = granted
+	info.UnlicensedProducts = unlicensed
+	info.License = &InfoLicense{
+		ID:        claims.ID,
+		Plan:      claims.Plan,
+		ExpiresAt: claims.ExpiresAt,
+		GraceDays: claims.GraceDays,
+		Products:  slices.Sorted(slices.Values(claims.Products)),
+		Limits:    claims.Limits,
+	}
+	return info
 }

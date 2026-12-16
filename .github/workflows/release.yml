@@ -81,6 +81,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Check that the build embeds a release signing key
+        working-directory: selfhosted
+        env:
+          NULLIFY_REQUIRE_RELEASE_KEY: "1"
+        run: go test ./trust -run '^TestReleaseBuildEmbedsAKey$' -count=1
       - name: Tag the commit locally
         run: git tag "v${VERSION}"
       - name: Build every target

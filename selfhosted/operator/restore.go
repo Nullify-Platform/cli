@@ -62,10 +62,10 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if secrets, err = decryptSecrets(ctx, filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
 			return err
 		}
+		if manifest.Release != "" && manifest.Release != k.release {
+			return fmt.Errorf("%w: the backup holds the data and key Secrets of release %s, not %s; choose its release name with --release. Nothing changed", ErrInvalidBackup, manifest.Release, k.release)
+		}
 		if o.secretsOnly {
-			if manifest.Release != "" && manifest.Release != k.release {
-				return fmt.Errorf("%w: the backup holds the key Secrets of release %s, not %s; choose its release name with --release", ErrInvalidBackup, manifest.Release, k.release)
-			}
 			question = fmt.Sprintf("Restore the key Secrets of release %s in namespace %s from revision %d. When replacing keys, the backup must match the data the release uses.",
 				k.release, k.namespace, manifest.Revision)
 		} else {
@@ -189,7 +189,7 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool,
 			return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s with the saved values\n", k.release)
-		if err := k.helmStream(ctx, append(installArgs, "--wait", "--wait-for-jobs", "--timeout", o.timeout)...); err != nil {
+		if err := k.helmWait(ctx, o.timeout, installArgs...); err != nil {
 			return fmt.Errorf("install release %s: %w", k.release, err)
 		}
 		if !values.temporalBundled() {
@@ -468,6 +468,11 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 }
 
 // restoreDatabases restores each dump in one transaction from a toolbox Pod.
+// The transaction first drops the tables, views, sequences and types of the
+// schemas of the dump, so the dump replaces the database. Without that, an
+// object that a migration made after the backup stays: a foreign key from it
+// stops the restore, and a table without one stops the next run of its
+// migration.
 func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir string, databases []string) error {
 	box, err := startToolbox(ctx, k, values)
 	if err != nil {
@@ -476,16 +481,129 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 	defer box.stop(ctx)
 
 	for _, database := range databases {
-		file, err := os.Open(filepath.Join(dir, "databases", database+".dump"))
+		path := filepath.Join(dir, "databases", database+".dump")
+		schemas, err := dumpSchemas(ctx, box, path)
+		if err != nil {
+			return fmt.Errorf("read the table of contents of the dump of %s: %w", database, err)
+		}
+		file, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("open dump of %s: %w", database, err)
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-		command := append([]string{"pg_restore", "--clean", "--if-exists", "--single-transaction"}, databaseArgs(values, database)...)
-		restoreErr := box.exec(ctx, file, k.stdout, command...)
+		restoreErr := box.exec(ctx, file, k.stdout, restoreDumpCommand(schemas, databaseArgs(values, database))...)
 		if err := errors.Join(restoreErr, file.Close()); err != nil {
 			return fmt.Errorf("restore database %s: %w", database, err)
 		}
 	}
 	return nil
+}
+
+// The catalogs of the table of contents entries that name a schema of the
+// dump: pg_namespace (schemas), pg_class (tables, views, sequences), pg_type
+// (types, domains) and pg_proc (functions, procedures, aggregates).
+const (
+	pgNamespaceCatalog = "2615"
+	pgClassCatalog     = "1259"
+	pgTypeCatalog      = "1247"
+	pgProcCatalog      = "1255"
+)
+
+// restoreScript streams the dump as SQL into one psql transaction after the
+// SQL that clears the schemas ($1). When pg_restore fails, it ends a COPY
+// that may be open and gives psql an unknown command, so psql stops and the
+// transaction does not commit.
+const restoreScript = `set -o pipefail; clear=$1; shift; ` +
+	`{ printf '%s\n' "$clear"; pg_restore --clean --if-exists --file=- || printf '\n\\.\n\\restore_failed\n'; } | ` +
+	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- "$@"`
+
+// dumpSchemas returns the schemas of the dump at path, from its table of
+// contents.
+func dumpSchemas(ctx context.Context, box *toolbox, path string) ([]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var toc strings.Builder
+	listErr := box.exec(ctx, file, &toc, "pg_restore", "--list")
+	if err := errors.Join(listErr, file.Close()); err != nil {
+		return nil, err
+	}
+	return tocSchemas(toc.String()), nil
+}
+
+// tocSchemas parses the pg_restore --list lines "id; catalog oid KIND schema
+// name owner" and returns the sorted schemas that the dump creates or puts a
+// table, view, sequence, type or routine in.
+func tocSchemas(toc string) []string {
+	var schemas []string
+	for _, line := range strings.Split(toc, "\n") {
+		line = strings.TrimSpace(line)
+		_, entry, ok := strings.Cut(line, "; ")
+		if !ok || strings.HasPrefix(line, ";") {
+			continue
+		}
+		fields := strings.Fields(entry)
+		if len(fields) < 5 {
+			continue
+		}
+		var schema string
+		switch fields[0] {
+		case pgNamespaceCatalog:
+			schema = fields[4]
+		case pgClassCatalog, pgTypeCatalog, pgProcCatalog:
+			schema = fields[3]
+			if fields[2] == "MATERIALIZED" || fields[2] == "FOREIGN" {
+				if len(fields) < 6 {
+					continue
+				}
+				schema = fields[4]
+			}
+		}
+		if schema != "" && schema != "-" && !slices.Contains(schemas, schema) {
+			schemas = append(schemas, schema)
+		}
+	}
+	slices.Sort(schemas)
+	return schemas
+}
+
+// clearSchemasSQL makes the database ready for a dump with schemas. It drops
+// each other schema, and the routines, tables, views, sequences and types of
+// schemas, so the dump creates them again. It keeps the system schemas,
+// public, the objects of extensions and the schemas of extensions, and the
+// sequences of identity and serial columns, which go with their tables.
+func clearSchemasSQL(schemas []string) string {
+	if len(schemas) == 0 {
+		return ""
+	}
+	return "SELECT set_config('nullify.restore_schemas', '" + strings.ReplaceAll(strings.Join(schemas, ","), "'", "''") + "', true); " + clearSchemasBlock
+}
+
+// clearSchemasBlock drops the objects that clearSchemasSQL names. It reads the
+// schemas of the dump, comma separated, from the setting
+// nullify.restore_schemas, and makes every DROP command before it runs one.
+const clearSchemasBlock = "DO $restore$ DECLARE schemas text[] := string_to_array(current_setting('nullify.restore_schemas'), ','); commands text[]; command text; BEGIN " +
+	"SELECT coalesce(array_agg(c.command ORDER BY c.step), '{}') INTO commands FROM (" +
+	"SELECT 1 AS step, format('DROP SCHEMA IF EXISTS %I CASCADE', n.nspname) AS command FROM pg_namespace n " +
+	"WHERE NOT (n.nspname = ANY (schemas)) AND n.nspname <> 'public' AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e') " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extnamespace = n.oid) " +
+	"UNION ALL SELECT 2, format('DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) " +
+	"FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = ANY (schemas) " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i')) " +
+	"UNION ALL SELECT 3, format('DROP %s IF EXISTS %I.%I CASCADE', CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' " +
+	"WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname) " +
+	"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY (schemas) AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i')) " +
+	"UNION ALL SELECT 4, format('DROP %s IF EXISTS %I.%I CASCADE', CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, n.nspname, t.typname) " +
+	"FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace LEFT JOIN pg_class c ON c.oid = t.typrelid " +
+	"WHERE n.nspname = ANY (schemas) AND t.typtype IN ('c', 'd', 'e', 'r') AND (t.typrelid = 0 OR c.relkind = 'c') " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')" +
+	") c; FOREACH command IN ARRAY commands LOOP EXECUTE command; END LOOP; END $restore$;"
+
+// restoreDumpCommand is the toolbox command that restores a dump from stdin into
+// the database of args.
+func restoreDumpCommand(schemas, args []string) []string {
+	return append([]string{"sh", "-c", restoreScript, "sh", clearSchemasSQL(schemas)}, args...)
 }

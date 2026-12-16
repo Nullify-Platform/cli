@@ -51,12 +51,19 @@ type LicenseClaims struct {
 	ExpiresAt        time.Time `json:"expires_at"`
 	GraceDays        int       `json:"grace_days"`
 	Products         []string  `json:"products"`
-	BillingModes     []string  `json:"billing_modes,omitempty"`
-	AIModes          []string  `json:"ai_modes,omitempty"`
-	CloudURL         string    `json:"cloud_url,omitempty"`
-	Connectivity     string    `json:"connectivity,omitempty"`
-	Region           string    `json:"region,omitempty"`
-	AISource         string    `json:"ai_source,omitempty"`
+	// Limits are the ceilings of the licence (seats, repositories, monthly
+	// AI spend and others) as the file states them. Zero or absent means no
+	// limit.
+	Limits       map[string]any `json:"limits,omitempty"`
+	BillingModes []string       `json:"billing_modes,omitempty"`
+	AIModes      []string       `json:"ai_modes,omitempty"`
+	CloudURL     string         `json:"cloud_url,omitempty"`
+	Connectivity string         `json:"connectivity,omitempty"`
+	Region       string         `json:"region,omitempty"`
+	AISource     string         `json:"ai_source,omitempty"`
+	// LocalCredits are the signed credit prices that let local billing meter
+	// the Nullify gateway. Only their presence matters to the CLI.
+	LocalCredits json.RawMessage `json:"local_credits,omitempty"`
 	// Deployment is the signed deployment profile of a licence v4. Its
 	// fields win over the top-level fields of older licences.
 	Deployment *LicenseDeployment `json:"deployment,omitempty"`
@@ -258,6 +265,10 @@ func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: "offline"})
 	case len(claims.BillingModes) == 1:
 		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: claims.BillingModes[0]})
+	case len(claims.BillingModes) == 0 && claims.AISourceValue() == aiSourceGateway && len(claims.LocalCredits) == 0:
+		// The chart default is local billing, and the install refuses the
+		// Nullify gateway with local billing without signed credit prices.
+		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: "remote"})
 	}
 
 	endpoints, err := claims.Endpoints()

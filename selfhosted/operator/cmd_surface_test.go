@@ -317,6 +317,28 @@ func TestAirgappedProfileNeverCallsNullify(t *testing.T) {
 	require.Empty(t, f.requests)
 }
 
+// TestAirgappedLicenceNeverCallsNullify proves that an air-gapped licence
+// counts as air-gapped with no air-gapped profile, except in release download
+// on a connected machine, which gets the offline bundle.
+func TestAirgappedLicenceNeverCallsNullify(t *testing.T) {
+	testHome(t)
+	f := newReleaseFixture(t)
+	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu", Deployment: &LicenseDeployment{Connectivity: "airgapped"}})
+	base := []string{"--license", licence, "--dist-url", f.server.URL}
+
+	_, _, err := runSelfhosted(t, f.options(), append([]string{"update", "check", "--installed", "1.0.0"}, base...)...)
+	require.ErrorIs(t, err, release.ErrNotCached, "update check reads the cache")
+	_, _, err = runSelfhosted(t, f.options(), append([]string{"update", "notes", "--from", "1.0.0"}, base...)...)
+	require.Error(t, err)
+	_, _, err = runSelfhosted(t, f.options(), append([]string{"registry", "login", "--tool", "none"}, base...)...)
+	require.ErrorIs(t, err, errAirgapped)
+	require.Empty(t, f.requests)
+
+	_, _, err = runSelfhosted(t, f.options(), append([]string{"release", "download", "1.2.0"}, base...)...)
+	require.NoError(t, err, "a connected machine downloads the release of an air-gapped licence")
+	require.NotEmpty(t, f.requests)
+}
+
 func TestUpdateNotes(t *testing.T) {
 	testHome(t)
 	f := newReleaseFixture(t)
@@ -466,6 +488,11 @@ func TestLicensedChartOfAnAirgappedLicenceUsesTheCache(t *testing.T) {
 
 	f.cacheIndex(t)
 	f.cacheRelease(t, "1.2.0")
+	old := f.options()
+	old.CLIVersion = "0.30.0"
+	tooOld := &settings{opts: old, g: globalOptions{license: licence}}
+	require.ErrorIs(t, tooOld.licensedChart(cmd, lic), release.ErrCLITooOld, "an air-gapped install checks the CLI version too")
+
 	require.NoError(t, s.licensedChart(cmd, lic))
 	require.Contains(t, s.chart, "nullify-1.2.0.tgz")
 	require.Empty(t, f.requests, "an air-gapped licence never calls Nullify on install")
@@ -574,7 +601,7 @@ func TestLicenseRequestCommand(t *testing.T) {
 		"install-id":        base64.StdEncoding.EncodeToString([]byte("install-a\n")),
 		usageSigningKeyName: base64.StdEncoding.EncodeToString(pemKey),
 	}})
-	fakeTools(t, []response{{match: "kubectl * get secret nullify-generated -o json", out: string(secret)}})
+	fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json", out: string(secret)}})
 
 	out, _, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
 	require.NoError(t, err)
@@ -583,6 +610,20 @@ func TestLicenseRequestCommand(t *testing.T) {
 	require.Equal(t, "install-a", request.InstallID)
 	require.Equal(t, encodePublicKey(private.Public().(ed25519.PublicKey)), request.InstallPublicKey)
 	require.True(t, strings.HasPrefix(request.Token, licenseRequestPrefix))
+}
+
+func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T) {
+	testHome(t)
+	calls := fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json"}})
+
+	out, stderr, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
+
+	require.NoError(t, err)
+	var request LicenseRequestToken
+	dataOf(t, decodeEnvelope(t, out), &request)
+	require.NotEmpty(t, request.InstallID)
+	require.Contains(t, stderr, "made install "+request.InstallID)
+	require.Contains(t, loggedCalls(t, calls), "kubectl --context c --namespace nullify create -f -")
 }
 
 func TestConfigValidate(t *testing.T) {
@@ -686,7 +727,7 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	require.True(t, plan.Purge)
 	require.Contains(t, plan.Deletes[len(plan.Deletes)-1], "recipe-sandbox")
 	for _, call := range loggedCalls(t, calls) {
-		require.NotContains(t, call, "uninstall")
+		require.NotContains(t, call, " uninstall ")
 		require.NotContains(t, call, "delete")
 	}
 
@@ -925,7 +966,7 @@ func TestNoCommandHidesAGlobalFlag(t *testing.T) {
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
 		if cmd != group {
-			for _, name := range []string{"install", "host", "dist-url", "license", "output", "yes"} {
+			for _, name := range []string{"install", "host", "dist-url", "license", "output", "yes", "release-key-file"} {
 				require.Nil(t, cmd.LocalNonPersistentFlags().Lookup(name), "%s has a local --%s", cmd.CommandPath(), name)
 			}
 		}

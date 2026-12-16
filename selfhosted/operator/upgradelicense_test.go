@@ -85,7 +85,7 @@ func TestUpgradeWithValuesFilesKeepsTheLicenceSettings(t *testing.T) {
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
 			root.SetErr(new(bytes.Buffer))
-			root.SetArgs([]string{"selfhosted", "upgrade", "--apply", "--yes", "--no-backup", "--no-maintenance", "--skip-verify", "--skip-preflight",
+			root.SetArgs([]string{"selfhosted", "upgrade", "--apply", "--yes", "--confirm-release", "nullify", "--no-backup", "--no-maintenance", "--skip-verify", "--skip-preflight",
 				"--kube-context", "prod", "--chart", "/chart", "-f", values})
 
 			require.NoError(t, root.Execute())
@@ -174,7 +174,7 @@ func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
 			}
 			require.Len(t, upgrades, tt.wantUpgrades)
 			for _, upgrade := range upgrades {
-				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --wait --wait-for-jobs --timeout 45m$`, upgrade)
+				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --wait --timeout 45m$`, upgrade)
 			}
 		})
 	}

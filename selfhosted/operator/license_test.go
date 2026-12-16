@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -140,27 +141,50 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 		wantCalls      []string
 		wantOutput     string
 		wantCredential string
+		installedList  string
+		listFile       string
+		wantList       string
 		wantErr        error
 	}{
 		{name: "matching key replaces the licence", publicKey: encodePublicKey(installPublic), credential: "new-credential",
-			wantCalls: []string{getGenerated, getGenerated, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
+			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
 		{name: "mismatched key leaves the licence untouched", publicKey: encodePublicKey(otherPublic), credential: "new-credential",
 			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
 		{name: "explicit custom Secret and key", publicKey: encodePublicKey(installPublic), credential: "new-credential",
 			args:      []string{"--signing-secret", "custom-key", "--signing-key", "private.pem"},
-			wantCalls: []string{getGenerated, getCustom, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
+			wantCalls: []string{getGenerated, getCustom, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential"},
 		{name: "renewal keeps the installed credential",
 			wantCalls: []string{getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "installed-credential"},
+		{name: "a new licence keeps the installed revocation list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			installedList: `{"format":"nullify-revocations/v1","payload":"installed"}`,
+			wantCalls:     []string{getGenerated, getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential",
+			wantList: `{"format":"nullify-revocations/v1","payload":"installed"}`},
+		{name: "--revocations replaces the installed list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			installedList: `{"format":"nullify-revocations/v1","payload":"installed"}`, listFile: `{"format":"nullify-revocations/v1","payload":"new"}`,
+			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, replace}, wantOutput: success, wantCredential: "new-credential",
+			wantList: `{"format":"nullify-revocations/v1","payload":"new"}`},
+		{name: "--revocations refuses a file that is not a revocation list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
+			listFile: `{"format":"nullify-license/v4"}`, wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInvalid},
 		{name: "a licence of another install leaves the licence untouched", credential: "new-credential", verifyErr: ErrLicenseWrongInstall,
 			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			file, bundle := licenseBundleFile(t, claims, tt.credential)
+			installedData := map[string][]byte{licenseSecretKey: installedRaw}
+			if tt.installedList != "" {
+				installedData[revocationsSecretKey] = []byte(tt.installedList)
+			}
+			args := tt.args
+			if tt.listFile != "" {
+				listPath := filepath.Join(t.TempDir(), "revocations.json")
+				require.NoError(t, os.WriteFile(listPath, []byte(tt.listFile), 0o600))
+				args = append(args, "--revocations", listPath)
+			}
 			calls := fakeTools(t, []response{
 				{match: getGenerated, out: encodeSecret(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})},
 				{match: getCustom, out: encodeSecret(map[string][]byte{"private.pem": pem})},
-				{match: readLicence, out: encodeSecret(map[string][]byte{licenseSecretKey: installedRaw})},
+				{match: readLicence, out: encodeSecret(installedData)},
 				{match: getLicence, out: "secret/nullify-license\n"},
 				{match: replace},
 			})
@@ -170,7 +194,7 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			cmd.SetArgs(append([]string{file, "--apply"}, tt.args...))
+			cmd.SetArgs(append([]string{file, "--apply"}, args...))
 
 			err = cmd.ExecuteContext(t.Context())
 
@@ -190,7 +214,67 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tt.wantCredential, got.Credential)
 				require.JSONEq(t, string(bundle.License), string(got.License))
+				require.Equal(t, tt.wantList, string(manifest.Data[revocationsSecretKey]))
 			}
+		})
+	}
+}
+
+func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
+	installPublic, installPrivate, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	otherPublic, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pem, err := encodePrivateKeyPEM(installPrivate)
+	require.NoError(t, err)
+	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})})
+	require.NoError(t, err)
+
+	const get = "kubectl --context fixture --namespace nullify get secret "
+	const getGenerated = get + "nullify-generated -o json"
+	const getLicence = get + "nullify-license --ignore-not-found -o name"
+	const readLicence = get + "nullify-license --ignore-not-found -o json"
+	const create = "kubectl --context fixture --namespace nullify create -f -"
+	tests := []struct {
+		name       string
+		claims     LicenseClaims
+		wantCalls  []string
+		wantOutput string
+		wantErr    error
+	}{
+		{name: "a licence of this install is written",
+			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(installPublic), Plan: "enterprise", ExpiresAt: time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)},
+			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, create},
+			wantOutput: "wrote licence lic-1 (customer acme, plan enterprise, expires 2027-01-14) to Secret nullify-license\n" +
+				"the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n"},
+		{name: "a licence of another install is refused",
+			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-b", Plan: "enterprise"},
+			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
+		{name: "a licence of another install key is refused",
+			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(otherPublic), Plan: "enterprise"},
+			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _ := licenseBundleFile(t, tt.claims, "credential")
+			calls := fakeTools(t, []response{
+				{match: getGenerated, out: string(generated)},
+				{match: readLicence},
+				{match: getLicence},
+				{match: create},
+			})
+			authority := &fakeAuthority{err: fmt.Errorf("%w: no api Deployment nullify-api", ErrReleaseMissing)}
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", opts: Options{License: authority}})
+			var stdout bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(new(bytes.Buffer))
+			cmd.SetArgs([]string{file, "--apply"})
+
+			err := cmd.ExecuteContext(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
+			require.Equal(t, tt.wantOutput, stdout.String())
 		})
 	}
 }
@@ -221,9 +305,11 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 		status      int
 		registry    string
 		dockerAuth  string
+		newer       string
 		wantErr     error
 		wantCalls   []string
 		wantWritten string
+		wantNotice  string
 	}{
 		{
 			name:   "first install creates release namespace and writes its credential",
@@ -307,6 +393,7 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 					"registry":           "registry.example.test",
 					"expires_at":         now.Add(time.Hour),
 					"docker_config_json": `{"auths":{"registry.example.test":` + auth + `}}`,
+					"newer_license_id":   tt.newer,
 				})
 			}))
 			defer server.Close()
@@ -323,6 +410,11 @@ func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
 			require.Contains(t, stdout.String(), tt.wantWritten)
 			require.NotContains(t, stdout.String()+stderr.String(), "docker_config_json")
+			if tt.wantNotice != "" {
+				require.Contains(t, stderr.String(), tt.wantNotice)
+			} else {
+				require.NotContains(t, stderr.String(), "newer licence")
+			}
 		})
 	}
 }

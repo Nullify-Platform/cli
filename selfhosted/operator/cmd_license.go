@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -56,9 +57,11 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 		Use:   "request",
 		Short: "Print a licence request token (install id and install public key, signed by the install key)",
 		Long: "request reads the install id and the install usage signing key of the release, and prints a token that\n" +
-			"the install key signs. Send the token to Nullify: staff check it and send back the licence bundle\n" +
-			"(" + LicenseFileName + ") that names this install. Then run nullify selfhosted license install. The token\n" +
-			"holds no secret and is valid for 30 days.",
+			"the install key signs. When the generated Secret of the release does not hold them yet, request makes\n" +
+			"them first (the namespace too), as secrets init does; it never changes an install id or key that exists.\n" +
+			"Send the token to Nullify: staff check it and send back the licence bundle (" + LicenseFileName + ")\n" +
+			"that names this install. Then run nullify selfhosted setup or license install with it. The token holds no\n" +
+			"secret and is valid for 30 days.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -66,15 +69,11 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 				return err
 			}
 			generated := firstNonEmpty(secret, name(k.release, "generated"))
-			installID, err := secretValue(cmd.Context(), k, generated, "install-id")
-			if err != nil {
-				return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
-			}
-			key, err := readUsageSigningKey(cmd.Context(), k, generated, keyName)
+			identity, err := requestIdentity(cmd.Context(), k, generated, keyName)
 			if err != nil {
 				return err
 			}
-			request, err := newLicenseRequest(strings.TrimSpace(string(installID)), customer, key, s.now())
+			request, err := newLicenseRequest(identity.ID, customer, identity.Key, s.now())
 			if err != nil {
 				return err
 			}
@@ -89,6 +88,32 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 	f.StringVar(&secret, "signing-secret", "", "Secret with install-id and the install usage signing key (default <release>-generated)")
 	f.StringVar(&keyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
 	return cmd
+}
+
+// requestIdentity returns the install id and install key that a licence
+// request names. With the default key name it makes the ones that the
+// generated Secret lacks, so a new cluster needs only this command.
+func requestIdentity(ctx context.Context, k *kube, generated, keyName string) (installIdentity, error) {
+	if keyName == usageSigningKeyName {
+		identity, made, err := ensureInstallIdentity(ctx, k, generated)
+		if err != nil {
+			return installIdentity{}, err
+		}
+		if made {
+			_, _ = fmt.Fprintf(k.stderr, "made install %s and its install key in Secret %s/%s; secrets init and setup keep them\n", identity.ID, k.namespace, generated)
+		}
+		return identity, nil
+	}
+
+	installID, err := secretValue(ctx, k, generated, "install-id")
+	if err != nil {
+		return installIdentity{}, fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
+	}
+	key, err := readUsageSigningKey(ctx, k, generated, keyName)
+	if err != nil {
+		return installIdentity{}, err
+	}
+	return installIdentity{ID: strings.TrimSpace(string(installID)), Key: key}, nil
 }
 
 // newLicenseRequest returns the licence request token of the install, signed

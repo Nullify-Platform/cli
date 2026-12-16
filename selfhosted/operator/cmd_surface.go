@@ -100,6 +100,9 @@ type globalOptions struct {
 	license string
 	output  string
 	yes     bool
+	// releaseKeyFile is --release-key-file: release keys of a Nullify test
+	// install that replace the keys of the build.
+	releaseKeyFile string
 
 	profile    profile.Install
 	hasProfile bool
@@ -113,6 +116,7 @@ func addGlobalFlags(cmd *cobra.Command, s *settings) {
 	flags.StringVar(&s.g.license, "license", "", "licence bundle file ("+LicenseFileName+") (default the profile's)")
 	flags.StringVar(&s.g.output, "output", OutputText, "output format: text or json (json prints one envelope, schema "+EnvelopeSchema+")")
 	flags.BoolVar(&s.g.yes, "yes", false, "do not ask for confirmation")
+	flags.StringVar(&s.g.releaseKeyFile, "release-key-file", "", "release signing keys of a Nullify test install, which replace the keys of this CLI; refused with a licence that is not a Nullify test licence (default $"+EnvReleaseKeyFile+")")
 }
 
 // registerSurface adds the commands of the operator surface and makes every
@@ -164,6 +168,7 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 		return fmt.Errorf("%w: --output %q: use text or json", ErrInvalidOption, s.g.output)
 	}
 	cmd.SilenceUsage = true
+	s.errOut = cmd.ErrOrStderr()
 	if cmd.Annotations[annotationProfile] != profileSkip {
 		if err := s.applyProfile(); err != nil {
 			return err
@@ -325,11 +330,20 @@ func (s *settings) applyProfile() error {
 }
 
 // airgapped reports whether the selected install has no connection to
-// Nullify. Such an install never calls the distribution service.
+// Nullify: an air-gapped install profile, or an air-gapped licence of
+// --license or the profile. Such an install never calls the distribution
+// service.
 func (s *settings) airgapped() bool {
-	return s.g.hasProfile && s.g.profile.Airgapped()
+	if s.g.hasProfile && s.g.profile.Airgapped() {
+		return true
+	}
+	if s.g.license == "" {
+		return false
+	}
+	_, claims, err := s.licenseClaims()
+	return err == nil && claims.ConnectivityValue() == profile.Airgapped
 }
 
 // errAirgapped is returned when a command needs Nullify and the install
-// profile is air-gapped.
-var errAirgapped = errors.New("the install profile is air-gapped: this command calls Nullify; use the offline bundle (nullify selfhosted bundle import) instead")
+// profile or the licence is air-gapped.
+var errAirgapped = errors.New("the install is air-gapped: this command calls Nullify; use the offline bundle (nullify selfhosted bundle import) instead, or nullify selfhosted release download --bundle on a connected machine")

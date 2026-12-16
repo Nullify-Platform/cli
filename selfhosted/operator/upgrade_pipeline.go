@@ -399,6 +399,13 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if err != nil {
 		return err
 	}
+	if pinned, err := pinStorageClass(ctx, k, &o.release, values); err != nil {
+		return err
+	} else if pinned != "" {
+		if values, err = plannedRelease(ctx, k, o.release, true); err != nil {
+			return err
+		}
+	}
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
 		return err
 	}
@@ -420,7 +427,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 	}
 
-	if o.noBackup && !o.noMaintenance && !o.resume {
+	confirmNoBackup, err := o.confirmsNoBackup(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	if confirmNoBackup {
 		if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Upgrade release %s without a backup: when a migration fails, only your provider snapshots can return the data", k.release)); err != nil {
 			return err
 		}
@@ -810,8 +821,9 @@ func (u *upgradeRun) record(name, state, detail string) error {
 }
 
 // preflight checks the target before anything changes: what secrets init
-// would do, the doctor preflight against the target chart, and the pending
-// migrations of the target images. A Secret check that fails only because
+// would do, the doctor preflight against the target chart, that every image
+// the target pulls is in its registry, and the pending migrations of the
+// target images. A Secret check that fails only because
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
@@ -830,7 +842,11 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		}
 		checked.add(result)
 	}
+	imagesErr := checkReleaseImages(ctx, u.k, u.values, checked)
 	checked.flush()
+	if imagesErr != nil {
+		return fmt.Errorf("preflight: %w", imagesErr)
+	}
 	if err := checked.result(); err != nil {
 		return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)", err)
 	}
@@ -857,9 +873,8 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		return err
 	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
-	args = append(args, "--wait", "--wait-for-jobs", "--timeout", o.timeout)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmStream(ctx, args...); err != nil {
+	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		_ = k.helmStream(ctx, "history", k.release, "--max", "5")
 		printMigrationLogs(ctx, k)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade did not finish. %s\n", releaseFix("failed", k))
@@ -928,7 +943,8 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 // aborted and frees the Lease: the release runs the chart it ran before. A
 // partial stop is undone too. From helm upgrade on, the release stays in
 // maintenance mode and keeps the Lease for --resume or rollback. A run that
-// lost the Lease changes nothing more.
+// lost the Lease changes nothing more. A failed step that was not
+// interrupted is recorded in the error reports of the release first.
 func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) error {
 	k, j := u.k, u.journal
 	if runErr == nil {
@@ -951,7 +967,11 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	if interrupted {
 		j.State = journalInterrupted
 	}
-	switch failed := j.failedStep(); failed {
+	failed := j.failedStep()
+	if !interrupted && failed != "" {
+		reportUpgradeFailure(ctx, k, j.From, firstNonEmpty(j.To, u.want, j.ChartVersion), failed, runErr)
+	}
+	switch failed {
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
 		var resumeErr error
 		if !u.o.noMaintenance && (failed == stepQuiesce || j.finished(stepQuiesce)) {
@@ -1041,7 +1061,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))
 	case j.FromRevision > 0 && j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey:
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: no migration ran; rolling helm back to revision %d\n", runErr, j.FromRevision)
-		if err := k.helmStream(ctx, "rollback", k.release, strconv.Itoa(j.FromRevision), "--wait", "--wait-for-jobs", "--timeout", u.o.release.timeout); err != nil {
+		if err := k.helmWait(ctx, u.o.release.timeout, "rollback", k.release, strconv.Itoa(j.FromRevision)); err != nil {
 			return false, nil
 		}
 		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {
@@ -1052,4 +1072,22 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), j.save(ctx, k, u.now()), releaseLease(ctx, k, holder))
 	}
 	return false, nil
+}
+
+// confirmsNoBackup reports whether an upgrade without a backup needs the
+// release name. An upgrade under the maintenance lock always needs it. With
+// --no-maintenance only a change of the chart version needs it, because a new
+// chart runs migrations. A chart version that is not known needs it.
+func (o upgradeOptions) confirmsNoBackup(ctx context.Context, k *kube, values *chartValues) (bool, error) {
+	if !o.noBackup || o.resume {
+		return false, nil
+	}
+	if !o.noMaintenance || values.chartVersion == "" {
+		return true, nil
+	}
+	installed, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return false, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	return installed.Version != values.chartVersion, nil
 }

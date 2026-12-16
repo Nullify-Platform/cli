@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 // keepAnnotation keeps a Secret when helm uninstalls the release or an
@@ -900,6 +901,7 @@ func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command
 func secretsCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "secrets", Short: "Make the Secrets that the release reads"}
 	var apply bool
+	var installKeyFile string
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Make the install keys and the bundled service credentials once; never change a key that exists",
@@ -910,9 +912,13 @@ func secretsCommand(s *settings) *cobra.Command {
 			"name is yours: secrets init only checks its keys. It then writes <release>-postgres-readonly (key url),\n" +
 			"the NULLIFY_POSTGRES_READONLY_URL of the read-only role for nullify context on an operator machine.\n" +
 			"nullify selfhosted install and upgrade run it first. Without --apply it prints the Secrets it would make or\n" +
-			"change and writes nothing.",
+			"change and writes nothing.\n\n" +
+			"For an air-gapped licence whose install key Nullify made, give the key file with --install-key-file and\n" +
+			"the licence with --license: secrets init checks that the licence names that key, and writes the install id\n" +
+			"of the licence and the key into <release>-generated before it makes the other keys.",
 		Example: "  nullify selfhosted secrets init -f values.yaml\n" +
-			"  nullify selfhosted secrets init -f values.yaml --apply",
+			"  nullify selfhosted secrets init -f values.yaml --apply\n" +
+			"  nullify selfhosted secrets init -f values.yaml --license nullify-license.json --install-key-file install-key.pem --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -920,6 +926,11 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cleanup, err := addSecretsInitLicenseValues(ctx, k, s)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
 			values, err := releaseValues(ctx, k, s, cmd)
 			if err != nil {
 				return err
@@ -927,18 +938,125 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
 				return err
 			}
+			var identity installIdentity
+			generated := firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated"))
+			if installKeyFile != "" {
+				_, claims, err := s.licenseClaims()
+				if err != nil {
+					return err
+				}
+				if identity, err = readInstallKeyFile(installKeyFile, claims); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(k.stderr, "licence %s names install %s and the install key with fingerprint %s\n",
+					claims.ID, identity.ID, keyFingerprint(identity.Key.Public().(ed25519.PublicKey)))
+			}
 			if !apply {
+				if identity.ID != "" {
+					_, _ = fmt.Fprintf(k.stdout, "dry run: would write install id %s and its install key to Secret %s, unless it holds them\n", identity.ID, generated)
+				}
 				return previewSecretsInit(cmd, k, values)
 			}
 			if err := ensureNamespace(ctx, k); err != nil {
 				return err
 			}
+			if identity.ID != "" {
+				if err := seedInstallIdentity(ctx, k, generated, identity); err != nil {
+					return err
+				}
+			}
 			return initSecrets(ctx, k, values)
 		},
 	}
 	initCmd.Flags().BoolVar(&apply, "apply", false, "make the Secrets (default: preview only)")
+	initCmd.Flags().StringVar(&installKeyFile, "install-key-file", "", "PKCS #8 PEM install key that Nullify made for an air-gapped licence; needs --license")
 	cmd.AddCommand(initCmd)
 	return cmd
+}
+
+// addSecretsInitLicenseValues adds the values that the licence decides to the
+// values files of secrets init, as nullify selfhosted install does, so that
+// the chart renders with them on the Helm path. The licence is --license, else
+// the licence Secret of the release. A value that the values files already set
+// stays; a value that contradicts the licence is refused. It prints the values
+// to add for helm, and returns a function that removes the added file.
+func addSecretsInitLicenseValues(ctx context.Context, k *kube, s *settings) (func(), error) {
+	nothing := func() {}
+	if len(s.values) == 0 {
+		return nothing, nil
+	}
+	claims, found, err := secretsInitLicense(ctx, k, s)
+	if err != nil || !found {
+		return nothing, err
+	}
+	settings, err := missingLicenseSettings(claims, s.values)
+	if err != nil || len(settings) == 0 {
+		return nothing, err
+	}
+
+	file, cleanup, err := writeLicenseValues(settings)
+	if err != nil {
+		return nothing, err
+	}
+	files := s.values
+	s.values = append(slices.Clone(files), file)
+	raw, err := yaml.Marshal(licenseValues(settings))
+	if err != nil {
+		cleanup()
+		s.values = files
+		return nothing, fmt.Errorf("encode the licence values: %w", err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s decides these values, which the values files do not set; add them to the values of helm upgrade:\n%s",
+		claims.ID, raw)
+	return func() {
+		s.values = files
+		cleanup()
+	}, nil
+}
+
+// secretsInitLicense returns the claims of --license, else of the licence
+// Secret of the release when it exists.
+func secretsInitLicense(ctx context.Context, k *kube, s *settings) (LicenseClaims, bool, error) {
+	if s.g.license != "" {
+		_, claims, err := s.licenseClaims()
+		return claims, err == nil, err
+	}
+	secret := firstNonEmpty(valuesSettingOrEmpty(s.values, []string{"license", "existingSecret"}), name(k.release, "license"))
+	_, data, found, err := readSecret(ctx, k, secret)
+	if err != nil || !found || len(data[licenseSecretKey]) == 0 {
+		return LicenseClaims{}, false, err
+	}
+	bundle, err := parseLicenseBundle(data[licenseSecretKey])
+	if err != nil {
+		return LicenseClaims{}, false, err
+	}
+	claims, err := bundle.claims()
+	return claims, err == nil, err
+}
+
+func valuesSettingOrEmpty(files []string, path []string) string {
+	value, _ := valuesSetting(files, path)
+	return value
+}
+
+// missingLicenseSettings returns the settings that the licence decides and
+// the values files do not set. It refuses a values file that sets one to
+// another value.
+func missingLicenseSettings(claims LicenseClaims, files []string) ([]licenseSetting, error) {
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLicenseSettings(settings, files, nil); err != nil {
+		return nil, err
+	}
+	var missing []licenseSetting
+	for _, setting := range settings {
+		if _, set := valuesSetting(files, setting.path); !set {
+			missing = append(missing, setting)
+		}
+	}
+	return missing, nil
 }
 
 // SecretsInitPlan is the data of secrets init without --apply.

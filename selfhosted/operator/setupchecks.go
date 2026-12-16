@@ -101,10 +101,15 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 		return
 	}
 	installID := strings.TrimSpace(string(data["install-id"]))
+	keyFix := fmt.Sprintf("if Nullify made the install key of this licence, give it: nullify selfhosted secrets init --kube-context %s --license <licence file> --install-key-file <key file> --apply, and run setup again", c.k.context)
 	if !found || installID == "" {
+		fix := fmt.Sprintf("run %s, send Nullify the token, and run setup again with the licence file that Nullify sends for it", request)
+		if claims.InstallPublicKey != "" {
+			fix = keyFix + "; else " + fix
+		}
 		r.add(checkResult{check: check, status: statusFail,
 			detail: fmt.Sprintf("the licence is for install %s, and this cluster has no install id yet (Secret %s): a licence works only on the install that it names", claims.InstallID, secret),
-			fix:    fmt.Sprintf("make the install id and key: nullify selfhosted secrets init --kube-context %s --apply; then send Nullify the token of %s and run setup again with the licence file that Nullify sends for it", c.k.context, request)})
+			fix:    fix})
 		return
 	}
 	if installID != claims.InstallID {
@@ -122,7 +127,7 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 		if public := encodePublicKey(key.Public().(ed25519.PublicKey)); public != claims.InstallPublicKey {
 			r.add(checkResult{check: check, status: statusFail,
 				detail: fmt.Sprintf("the licence names install key %s, and the install key of this cluster is %s", claims.InstallPublicKey, public),
-				fix:    fmt.Sprintf("send Nullify the token of %s and run setup again with the licence file that Nullify sends for it", request)})
+				fix:    fmt.Sprintf("send Nullify the token of %s and run setup again with the licence file that Nullify sends for it; an install never changes its install key", request)})
 			return
 		}
 	}
@@ -136,7 +141,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 		r.skip("registry pull", "air-gapped: the chart and the images come from the offline bundle and your registry")
 		return
 	}
-	if c.s.chart != "" {
+	if c.s.chart != "" && !c.s.signedChart {
 		r.skip("registry pull", "--chart names your chart: no signed release.json lists its images; the Pods pull them from the registry of the chart values")
 		return
 	}
@@ -198,6 +203,13 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 			continue
 		}
 		if _, err := c.net.Get(ctx, target); err != nil {
+			if dnsErr := (*net.DNSError)(nil); errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				r.add(checkResult{check: "egress " + hostOf(target), status: statusFail,
+					detail: fmt.Sprintf("the licence sends this install to %s, and the name %s does not resolve", target, hostOf(target)),
+					fix: "check the DNS of this machine and of the cluster. If the name resolves nowhere, the Nullify service of the licence region is not open yet: " +
+						"ask Nullify for a licence that names the service URLs to use"})
+				continue
+			}
 			r.add(checkResult{check: "egress " + hostOf(target), status: statusFail, detail: fmt.Sprintf("this machine cannot reach %s: %v", target, err),
 				fix: "allow HTTPS (443) from the cluster nodes and from this machine to " + hostOf(target) + ", or set the proxy of the install"})
 			continue
@@ -225,8 +237,17 @@ func (c *setupCheck) publicHosts() (map[string]string, map[string]bool) {
 // balancer that the install makes.
 func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 	hosts, public := c.publicHosts()
+	publicHost := map[string]bool{}
+	for role, host := range hosts {
+		publicHost[host] = publicHost[host] || public[role]
+	}
+	checked := map[string]bool{}
 	for _, role := range sortedKeys(hosts) {
 		host := hosts[role]
+		if checked[host] {
+			continue
+		}
+		checked[host] = true
 		addresses, err := c.net.LookupHost(ctx, host)
 		check := "dns " + host
 		switch {
@@ -236,7 +257,7 @@ func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 		case err != nil:
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s does not resolve yet", host),
 				fix: "after the install, point " + host + " at the address of the ingress load balancer; setup prints it"})
-		case !public[role] && anyPublic(addresses):
+		case !publicHost[host] && anyPublic(addresses):
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s resolves to the public address %s, but it should stay in your network", host, strings.Join(addresses, ", ")),
 				fix: "point " + host + " at a private load balancer address"})
 		default:
@@ -309,8 +330,11 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 			} `json:"status"`
 		}
 		if err := c.k.getAny(ctx, &object, "clusterissuer", issuer); err != nil {
-			r.add(checkResult{check: "tls issuer", status: statusFail, detail: fmt.Sprintf("ClusterIssuer %s: %v", issuer, err),
-				fix: "create the ClusterIssuer " + issuer + " (cert-manager), or answer --tls-mode secret with your certificate"})
+			fix := "create the ClusterIssuer " + issuer + " (cert-manager), or answer --tls-mode secret with your certificate"
+			if c.a != nil && c.a.ingressClass == albIngressClass {
+				fix = "answer --tls-mode upstream: an ALB ends TLS with an ACM certificate for the hosts, and cannot use a certificate that cert-manager writes to a Secret"
+			}
+			r.add(checkResult{check: "tls issuer", status: statusFail, detail: fmt.Sprintf("ClusterIssuer %s: %v", issuer, err), fix: fix})
 			return
 		}
 		for _, condition := range object.Status.Conditions {
@@ -410,12 +434,24 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 	}
 }
 
+// notTestedFromValues is the detail of an external dependency that setup
+// cannot test from its answers.
+const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
+
 // checkPostgres connects to an external PostgreSQL server and checks its
 // TLS certificate as the sslmode of the answers does.
 func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 	const check = "postgresql"
+	if c.a == nil && c.values != nil && c.values.PostgreSQL.Mode == "external" {
+		r.skip(check, notTestedFromValues)
+		return
+	}
 	if c.a == nil || !c.a.external(c.a.postgresMode) {
 		r.skip(check, "in the cluster")
+		return
+	}
+	if c.a.postgresCAFile == "" && c.a.valuesAnswered["postgres-ca-file"] {
+		r.skip(check, notTestedFromValues+" (the server CA is in the ConfigMap of your values files)")
 		return
 	}
 	address := net.JoinHostPort(c.a.postgresHost, firstNonEmpty(c.a.postgresPort, "5432"))
@@ -479,6 +515,10 @@ func certPool(path string) (*x509.CertPool, error) {
 // guests may reach.
 func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 	const check = "object store"
+	if c.a == nil && c.values != nil && c.values.ObjectStore.Mode == "external" {
+		r.skip(check, notTestedFromValues)
+		return
+	}
 	if c.a == nil || !c.a.external(c.a.storeMode) {
 		r.skip(check, "in the cluster")
 		return
@@ -557,6 +597,10 @@ func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
 		return
 	}
 	check := "source control " + hostOf(target)
+	if c.a.scmCAFile != "" {
+		c.checkSourceControlTLS(ctx, r, check, target)
+		return
+	}
 	if _, err := c.net.Get(ctx, target); err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", target, err),
 			fix: "check the URL and the firewall rules"})
@@ -569,6 +613,44 @@ func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
 		}
 	}
 	r.pass(check, target+" answers from this machine")
+}
+
+// checkSourceControlTLS connects to a source control server whose
+// certificate comes from the private CA of --scm-ca-file. The install trusts
+// that CA, and this machine may not: the check trusts it too.
+func (c *setupCheck) checkSourceControlTLS(ctx context.Context, r *report, check, target string) {
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	raw, err := os.ReadFile(c.a.scmCAFile)
+	if err != nil {
+		r.add(checkResult{check: check, status: statusFail, detail: "read --scm-ca-file: " + err.Error(), fix: "give --scm-ca-file the PEM file of the CA that signed the server certificate"})
+		return
+	}
+	if !pool.AppendCertsFromPEM(raw) {
+		r.add(checkResult{check: check, status: statusFail, detail: c.a.scmCAFile + " has no PEM certificate", fix: "give --scm-ca-file the PEM file of the CA that signed the server certificate"})
+		return
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		r.fail(check, err.Error())
+		return
+	}
+	address := net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443"))
+	config := &tls.Config{ServerName: u.Hostname(), RootCAs: pool, MinVersion: tls.VersionTLS12}
+	if err := c.net.TLS(ctx, address, config); err != nil {
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("TLS connection to %s from this machine with the CA of --scm-ca-file: %v", address, err),
+			fix: "check the URL and the firewall rules, and that --scm-ca-file is the CA that signed the server certificate"})
+		return
+	}
+	if cidrs := splitList(c.a.scmCIDRs); len(cidrs) > 0 {
+		if result, ok := c.addressesIn(ctx, check, target, cidrs, "--scm-cidrs"); ok {
+			r.add(result)
+			return
+		}
+	}
+	r.pass(check, target+" answers from this machine with a certificate of the CA of --scm-ca-file")
 }
 
 // checkAIGateway calls the OpenAI-compatible gateway of the answers.

@@ -79,11 +79,17 @@ type setupRun struct {
 	releaseExists bool
 	testTimeout   string
 	cleanup       []func()
+
+	masterUser, masterPassword string
+	// bootstrap is the PostgreSQL master user that the bootstrap Job of the
+	// chart uses during the install; nil without --postgres-master-password.
+	bootstrap *postgresBootstrap
 }
 
 func setupCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
 	var apply bool
+	var masterUser, masterPassword string
 	testTimeout := "10m"
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -92,7 +98,9 @@ func setupCommand(s *settings) *cobra.Command {
 			"confirm it by name, detects the platform and the cloud of the cluster, reads the licence file (connectivity,\n" +
 			"region, products) and asks only what they do not answer: database and object store (in the cluster or your\n" +
 			"own), source control, domain and TLS, sign-in. A flag answers each question; without a terminal every\n" +
-			"answer needs its flag, or -f with your values files. Before it changes anything it tests the database and\n" +
+			"answer needs its flag. With -f, your values files answer the questions whose keys they set, setup asks\n" +
+			"only the rest, and the files come after the values of the answers, so a key of a file wins (an answer flag\n" +
+			"wins over a file). Before it changes anything it tests the database and\n" +
 			"object store connections, runs the preflight (Kubernetes version, storage, RuntimeClass, node capacity, DNS,\n" +
 			"TLS certificate, egress to Nullify, registry pull with the licence credential, private load balancer, CIDRs)\n" +
 			"and renders the chart, then prints what it will create and who can reach each address.\n" +
@@ -105,7 +113,7 @@ func setupCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout}
+			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword}
 			defer run.close()
 			err := run.run(cmd.Context())
 			setData(cmd.OutOrStdout(), run.result)
@@ -117,6 +125,9 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
+	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
+	f.StringVar(&masterPassword, "postgres-master-password", "",
+		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
 	return cmd
 }
 
@@ -316,26 +327,12 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		}
 	}
 
-	valuesFiles := s.values
-	if !ownValues {
-		a.createSecrets = r.state == nil || !r.state.done(setupStepSecrets)
-		if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
-			a.certManager = true
-		}
-		if err := a.collect(r.p); err != nil {
-			return fmt.Errorf("%w. Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f", err)
-		}
-		dir, err := os.MkdirTemp("", "nullify-setup-")
-		if err != nil {
-			return fmt.Errorf("create the values file: %w", err)
-		}
-		r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
-		written := *a
-		written.output, written.force = filepath.Join(dir, "values.yaml"), true
-		if err := written.writeValues(); err != nil {
-			return err
-		}
-		valuesFiles = []string{written.output}
+	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
+		a.certManager = true
+	}
+	valuesFiles, err := r.answerValues(ctx, s.values)
+	if err != nil {
+		return err
 	}
 
 	if err := s.licensedChart(r.cmd, r.lic); err != nil {
@@ -354,13 +351,28 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	}
 	r.cleanup = append(r.cleanup, removeLicenseValues)
-	r.options = options
 
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
-		if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
-			return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. Wait until it ends (nullify selfhosted status shows the release), then run setup again; nothing changed", ErrHelmPending, r.k.release)
+		return r.refusedValues(ctx, options, err)
+	}
+	if pull, err := r.managedPull(); err != nil {
+		return err
+	} else if pull != "" {
+		options.values = append(options.values, pull)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
 		}
-		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup) and run setup again; nothing changed", err)
+	}
+	r.options = options
+	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
+		return err
+	}
+	if r.bootstrap != nil {
+		withJob := options
+		withJob.set = append(slices.Clone(options.set), postgresBootstrapValue+"="+postgresBootstrapSecret(r.k.release))
+		if _, err := plannedRelease(ctx, r.k, withJob, r.releaseExists); err != nil {
+			return fmt.Errorf("the chart refuses the PostgreSQL bootstrap (--postgres-master-password): %w", err)
+		}
 	}
 	r.result.ChartVersion = r.values.chartVersion
 	r.result.Endpoints = endpoints(r.values, a)
@@ -368,12 +380,137 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	return nil
 }
 
+// refusedValues explains a render of the chart that failed.
+func (r *setupRun) refusedValues(ctx context.Context, options releaseOptions, err error) error {
+	if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
+		return busyReleaseError(ctx, r.k, options.timeout, r.s.now())
+	}
+	return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup, or the key in your -f values files) and run setup again; nothing changed", err)
+}
+
+// managedPull writes the values file that turns on the pull credentials of
+// the Nullify registry, and returns its path. It returns "" when the release
+// needs none (managedPullValues).
+func (r *setupRun) managedPull() (string, error) {
+	files, err := readValuesFiles(r.s.values)
+	if err != nil {
+		return "", err
+	}
+	values, err := r.s.managedPullValues(r.lic.claims, r.values, files)
+	if err != nil || values == nil {
+		return "", err
+	}
+	data, err := yaml.Marshal(values)
+	if err != nil {
+		return "", fmt.Errorf("encode the pull credential values: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "nullify-setup-pull-")
+	if err != nil {
+		return "", fmt.Errorf("create the pull credential values: %w", err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "pull-credentials.yaml")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	r.say("Images: the release pulls from the Nullify registry, so setup turns on the pull credentials of the licence (%s). "+
+		"To pull another way, set %s in a values file", pullCredentialsEnabledPath, pullCredentialsEnabledPath+": false")
+	return path, nil
+}
+
+// answerValues collects the answers and returns the values files of the
+// release. Without -f files it is the values file of the answers. With
+// them, the files answer the questions that they set, setup asks only the
+// rest, and the files come after the values of the answers, so that a file
+// wins. An answer flag that a file also sets wins over the file: its value
+// is in a last file. Setup makes only the Secrets that the merged values
+// name.
+func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, error) {
+	a := r.a
+	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
+	hint := "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f"
+	var overrides map[string]any
+	if len(files) > 0 {
+		hint = "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or set them in your -f values files"
+		merged, err := readValuesFiles(files)
+		if err != nil {
+			return nil, err
+		}
+		a.prefillFromValues(merged)
+		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		if err := a.collect(r.p); err != nil {
+			return nil, fmt.Errorf("%w. %s", err, hint)
+		}
+		wizard := a.values()
+		overrides = a.flagOverrides(r.cmd.Flags(), merged, wizard)
+		final := map[string]any{}
+		for _, layer := range []map[string]any{wizard, merged, overrides} {
+			mergeValues(final, deepCopyValues(layer))
+		}
+		a.referenced = referencedNames(final)
+	} else {
+		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+	}
+	a.createSecrets = createSecrets
+	if err := a.collect(r.p); err != nil {
+		return nil, fmt.Errorf("%w. %s", err, hint)
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-setup-")
+	if err != nil {
+		return nil, fmt.Errorf("create the values file: %w", err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	written := *a
+	written.output, written.force = filepath.Join(dir, "values.yaml"), true
+	if err := written.writeValues(); err != nil {
+		return nil, err
+	}
+	valuesFiles := append([]string{written.output}, files...)
+	if len(overrides) > 0 {
+		path := filepath.Join(dir, "flags.yaml")
+		data, err := yaml.Marshal(overrides)
+		if err != nil {
+			return nil, fmt.Errorf("encode the flag values: %w", err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return nil, fmt.Errorf("write %s: %w", path, err)
+		}
+		valuesFiles = append(valuesFiles, path)
+	}
+	return valuesFiles, nil
+}
+
+// deepCopyValues copies values, so that a merge into another map does not
+// change them.
+func deepCopyValues(values map[string]any) map[string]any {
+	out := make(map[string]any, len(values))
+	for key, value := range values {
+		out[key] = deepCopyValue(value)
+	}
+	return out
+}
+
+func deepCopyValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return deepCopyValues(v)
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = deepCopyValue(item)
+		}
+		return out
+	}
+	return value
+}
+
 // check runs the doctor preflight and the setup checks. A check that fails
 // stops setup before it changes anything. In a preview, a missing Secret
 // that setup makes is a warning.
 func (r *setupRun) check(ctx context.Context) error {
 	r.say("\nChecks:")
-	rep := &report{out: r.out(), table: true}
+	rep := &report{out: r.out(), table: true, progress: progressTo(r.out(), r.cmd.ErrOrStderr())}
 	pending := map[string]bool{}
 	if r.a.createSecrets {
 		for _, spec := range r.a.secrets() {
@@ -384,8 +521,10 @@ func (r *setupRun) check(ctx context.Context) error {
 	if r.values.Advanced.Images.PullCredentials.Enabled {
 		pending[firstNonEmpty(r.values.Advanced.Images.PullCredentials.SecretName, name(r.k.release, "registry"))] = true
 	}
-	all := &report{out: io.Discard, table: true}
+	all := &report{out: io.Discard, table: true, progress: rep.progress}
 	preflight(ctx, r.k, r.values, all)
+	progress := rep.progress
+	rep.progress = nil
 	for _, result := range all.results {
 		if result.check == "license" {
 			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
@@ -395,10 +534,8 @@ func (r *setupRun) check(ctx context.Context) error {
 		}
 		rep.add(result)
 	}
+	rep.progress = progress
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
-	if len(r.s.values) > 0 {
-		c.a = nil
-	}
 	c.run(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
@@ -454,7 +591,7 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 func (r *setupRun) summary() {
 	k, values := r.k, r.values
 	creates := []string{"namespace " + k.namespace}
-	if r.a.createSecrets && len(r.s.values) == 0 {
+	if r.a.createSecrets {
 		for _, spec := range r.a.secrets() {
 			creates = append(creates, "Secret "+spec.name)
 		}
@@ -462,6 +599,9 @@ func (r *setupRun) summary() {
 	creates = append(creates, "Secret "+r.lic.secret+" (licence)", "Secret "+setupSecretName(k.release)+" (setup answers and values)")
 	if !r.s.offline(r.lic.claims) && values.Advanced.Images.PullCredentials.Enabled {
 		creates = append(creates, "image pull Secret "+firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry")))
+	}
+	if r.bootstrap != nil {
+		creates = append(creates, fmt.Sprintf("Secret %s with the PostgreSQL master user %s, for the bootstrap Job of the install only (setup deletes it after the install)", postgresBootstrapSecret(k.release), r.bootstrap.user))
 	}
 	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
 	r.result.Creates = creates
@@ -515,9 +655,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 	state.ClusterID, state.Context, state.Platform, state.Cloud = r.cluster.ClusterID, k.context, r.a.platform, r.cluster.Cloud
 	state.LicenseID, state.Connectivity, state.Region = r.lic.claims.ID, r.result.Connectivity, r.result.Region
 	state.ChartVersion, state.OwnValues = r.values.chartVersion, len(r.s.values) > 0
-	if !state.OwnValues {
-		state.saveAnswers(r.a)
-	}
+	state.saveAnswers(r.a)
 	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
 		return err
 	}
@@ -529,7 +667,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 		{setupStepState, r.saveState},
 		{setupStepNamespace, func(ctx context.Context) error { return ensureNamespace(ctx, k) }},
 		{setupStepSecrets, func(ctx context.Context) error {
-			if !r.a.createSecrets || state.OwnValues {
+			if !r.a.createSecrets {
 				return nil
 			}
 			return createSecrets(ctx, k, r.a)
@@ -566,17 +704,9 @@ func (r *setupRun) steps(ctx context.Context) error {
 // values of the release and the backup certificate, so that a setup that
 // stops can continue and later commands need no local file.
 func (r *setupRun) saveState(ctx context.Context) error {
-	merged := map[string]any{}
-	for _, file := range r.options.values {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", file, err)
-		}
-		var values map[string]any
-		if err := yaml.Unmarshal(raw, &values); err != nil {
-			return fmt.Errorf("decode %s: %w", file, err)
-		}
-		mergeValues(merged, values)
+	merged, err := readValuesFiles(r.options.values)
+	if err != nil {
+		return err
 	}
 	raw, err := yaml.Marshal(merged)
 	if err != nil {
@@ -632,7 +762,22 @@ func (r *setupRun) install(ctx context.Context) error {
 	}
 	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(append(args, o.helmValues()...), "--wait", "--wait-for-jobs", "--timeout", o.timeout)
+	args = append(args, o.helmValues()...)
+	if r.bootstrap != nil {
+		bootstrapArgs, err := r.bootstrap.create(ctx, k)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := r.bootstrap.remove(context.WithoutCancel(ctx), k); err != nil {
+				r.say("  %v", err)
+				return
+			}
+			r.say("  deleted Secret %s: the release keeps no access as the PostgreSQL master user", postgresBootstrapSecret(k.release))
+		}()
+		args = append(args, bootstrapArgs...)
+		r.say("  the bootstrap Job makes the databases, roles, IAM grants and extensions as PostgreSQL user %s before the migrations", r.bootstrap.user)
+	}
 	r.say("  installing release %s (chart %s); helm waits up to %s for every workload", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
 	watchCtx, stopWatch := context.WithCancel(ctx)
@@ -645,7 +790,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	} else {
 		close(done)
 	}
-	err := k.helmStream(ctx, args...)
+	err := k.helmWait(ctx, o.timeout, args...)
 	stopWatch()
 	<-done
 	if err != nil {
@@ -653,6 +798,31 @@ func (r *setupRun) install(ctx context.Context) error {
 		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
 	}
 	return nil
+}
+
+// busyReleaseError explains a release that helm reports as pending. A
+// pending revision older than the helm wait has no helm command that can
+// still end it: that command stopped (a lost connection to the cluster, a
+// killed process), and only a rollback frees the release.
+func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Time) error {
+	var state struct {
+		Version int `json:"version"`
+		Info    struct {
+			Status       string    `json:"status"`
+			LastDeployed time.Time `json:"last_deployed"`
+		} `json:"info"`
+	}
+	wait, err := time.ParseDuration(timeout)
+	if err != nil {
+		wait = 45 * time.Minute
+	}
+	out, err := k.helm(ctx, "status", k.release, "--output", "json")
+	if err == nil && json.Unmarshal(out, &state) == nil && !state.Info.LastDeployed.IsZero() && now.Sub(state.Info.LastDeployed) > wait+5*time.Minute {
+		return fmt.Errorf("%w: revision %d of release %s is %s since %s, longer than the helm wait (%s), so no helm command can still end it: the command that started it stopped "+
+			"(a lost connection to the cluster or a killed process). Find the last revision before %d with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run setup again",
+			ErrHelmPending, state.Version, k.release, state.Info.Status, state.Info.LastDeployed.UTC().Format(time.RFC3339), wait, state.Version, k.release, k.namespace, k.release, k.namespace)
+	}
+	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, wait)
 }
 
 // rolloutInterval is how often setup shows the rollout during the install.
@@ -664,6 +834,7 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	last := ""
+	shown := map[string]bool{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -678,6 +849,12 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 		line := fmt.Sprintf("  %d of %d workloads ready", len(list.Items)-len(waiting), len(list.Items))
 		if len(waiting) > 0 && len(waiting) <= 3 {
 			line += ": waiting for " + strings.Join(waiting, "; ")
+		}
+		if len(waiting) > 0 {
+			note := rolloutNotes(ctx, k, out, shown, time.Now())
+			if strings.Contains(strings.Join(waiting, " "), "vuln-database") {
+				line += note
+			}
 		}
 		if line != last {
 			_, _ = fmt.Fprintln(out, line)

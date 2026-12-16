@@ -13,7 +13,7 @@ func TestText(t *testing.T) {
 		want string
 	}{
 		{name: "json credential field", in: `{"release":"nullify","password":"hunter2"}`, want: `{"password":"[REDACTED]","release":"nullify"}`},
-		{name: "bearer header", in: "Authorization: Bearer abc.def", want: "Authorization: [REDACTED] [REDACTED]"},
+		{name: "bearer header", in: "Authorization: Bearer abc.def", want: "Authorization: [REDACTED]"},
 		{name: "plain text", in: "release nullify is ready", want: "release nullify is ready"},
 	}
 	for _, tt := range tests {

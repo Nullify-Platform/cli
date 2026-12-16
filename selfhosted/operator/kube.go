@@ -23,6 +23,9 @@ type kube struct {
 	stdout     io.Writer
 	stderr     io.Writer
 	opts       Options
+	// nodeAutoscaler is set when the operator says that the cluster adds
+	// nodes for Pending Pods (--node-autoscaler).
+	nodeAutoscaler bool
 }
 
 // licenseAuthority returns the injected LicenseAuthority, else the Job of the
@@ -148,10 +151,16 @@ func (k *kube) contextName(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// releaseInstalled reports whether helm has a deployed or failed revision of
-// the release.
+// helmListAnyStatus are the helm list flags that select a release in any
+// status. Helm 3 has --all for this, and Helm 4 removed it; both versions
+// accept the status flags.
+var helmListAnyStatus = []string{"--deployed", "--failed", "--pending", "--superseded", "--uninstalling", "--uninstalled"}
+
+// releaseInstalled reports whether helm has a revision of the release in any
+// status.
 func (k *kube) releaseInstalled(ctx context.Context) (bool, error) {
-	out, err := k.helm(ctx, "list", "--all", "--filter", "^"+k.release+"$", "--output", "json")
+	args := append(append([]string{"list"}, helmListAnyStatus...), "--filter", "^"+k.release+"$", "--output", "json")
+	out, err := k.helm(ctx, args...)
 	if err != nil {
 		return false, unreachable(err)
 	}

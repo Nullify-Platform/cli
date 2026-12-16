@@ -78,7 +78,7 @@ func TestCheckRolloutWarnsWhenAlloyHasNoEligibleNodes(t *testing.T) {
 func TestCheckPullCredentials(t *testing.T) {
 	now := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 	const success = "kubernetes.io/dockerconfigjson|2026-12-09T06:45:00Z"
-	const fix = "run nullify selfhosted license pull-secret --apply with the release's registry settings"
+	const fix = pullSecretFix
 	const inRelease = "image pull credentials (nullify)"
 	const inJobs = "image pull credentials (nullify-jobs)"
 	tests := []struct {
@@ -325,6 +325,9 @@ func TestVulnDatabaseResult(t *testing.T) {
 			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: kev: stale ingestion or upstream data", fix: fix}},
 		{name: "stale matcher data", body: `{"status":"unhealthy","syncers":[{"name":"grype","healthy":false,"error":"stale data"}]}`,
 			want: checkResult{check: "vulnerability data", status: statusFail, detail: "unhealthy: grype: stale data", fix: fix}},
+		{name: "first import", body: `{"status":"importing","syncers":[{"name":"osv","healthy":false,"importing":true,"error":"no successful sync recorded yet"},{"name":"grype","healthy":true,"data_age":"1h0m0s"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: osv: no successful sync recorded yet",
+				fix: "the vulndb-first-import CronJob imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -462,4 +465,41 @@ func TestCronJobProblems(t *testing.T) {
 			require.Equal(t, tt.want, cronJobProblems(decodeJSON[cronJobList](t, tt.jobs), now))
 		})
 	}
+}
+
+func TestFirstImportProgress(t *testing.T) {
+	pods := decodeJSON[podList](t, `{"items":[
+		{"metadata":{"name":"old","labels":{"batch.kubernetes.io/job-name":"nullify-vulndb-first-import-100"},"creationTimestamp":"2026-12-16T00:00:00Z"},"status":{"phase":"Failed"}},
+		{"metadata":{"name":"nvd-cron","labels":{"batch.kubernetes.io/job-name":"nullify-vulndb-nvd-200"},"creationTimestamp":"2026-12-16T02:00:00Z"},"status":{"phase":"Running"}},
+		{"metadata":{"name":"new","labels":{"batch.kubernetes.io/job-name":"nullify-vulndb-first-import-150"},"creationTimestamp":"2026-12-16T01:00:00Z"},"status":{"phase":"Running",
+			"initContainerStatuses":[
+				{"name":"wait-for-schema","image":"nullify/schema-runner:1","state":{"terminated":{"exitCode":0}}},
+				{"name":"osv","image":"nullify/vuln-database-dbrefresh:1","state":{"terminated":{"exitCode":0}}},
+				{"name":"osv-advisories","image":"nullify/vuln-database-dbrefresh:1","state":{"terminated":{"exitCode":0}}}],
+			"containerStatuses":[
+				{"name":"nvd","image":"nullify/vuln-database-dbrefresh:1","state":{"running":{"startedAt":"2026-12-16T01:05:00Z"}}},
+				{"name":"kev","image":"nullify/vuln-database-dbrefresh:1","state":{"terminated":{"exitCode":0}}},
+				{"name":"epss","image":"nullify/vuln-database-dbrefresh:1","state":{"waiting":{"reason":"PodInitializing"}}}]}}]}`)
+
+	require.Equal(t, "running nvd (since 2026-12-16T01:05:00Z); waiting epss; done osv, osv-advisories, kev", firstImportProgress(pods, "nullify-vulndb-first-import"))
+	require.Empty(t, firstImportProgress(pods, "other-vulndb-first-import"))
+	require.Empty(t, firstImportProgress(podList{}, "nullify-vulndb-first-import"))
+}
+
+func TestDoctorReportsExpiredPullSecret(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm --namespace nullify get metadata nullify --output json", out: `{"revision":3,"version":"1.4.0","appVersion":"1.4.0","status":"deployed"}`},
+		{match: "kubectl --namespace nullify get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2020-01-01T00:00:00Z"},
+		{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2020-01-01T00:00:00Z"},
+		{match: "kubectl*", out: `{"items":[]}`},
+	})
+	values, err := decodeValues(mustMap(t, `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`))
+	require.NoError(t, err)
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+
+	health(t.Context(), k, values, r)
+
+	require.Contains(t, r.results, checkResult{check: "image pull credentials (nullify)", status: statusFail,
+		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix})
 }

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"os"
 	"testing"
 	"time"
 
@@ -32,6 +33,18 @@ func TestEmbeddedKeysParse(t *testing.T) {
 		return
 	}
 	require.NoError(t, err)
+}
+
+// TestReleaseBuildEmbedsAKey fails a release build with no release signing
+// key. The release workflow runs it with NULLIFY_REQUIRE_RELEASE_KEY=1, so a
+// CLI that cannot verify any release is never published.
+func TestReleaseBuildEmbedsAKey(t *testing.T) {
+	if os.Getenv("NULLIFY_REQUIRE_RELEASE_KEY") != "1" {
+		t.Skip("set NULLIFY_REQUIRE_RELEASE_KEY=1 to require a release key")
+	}
+	keys, err := ReleaseKeys()
+	require.NoError(t, err, "add the release public key to selfhosted/trust/release-keys.pem")
+	require.NotEmpty(t, keys)
 }
 
 func TestParseKeys(t *testing.T) {

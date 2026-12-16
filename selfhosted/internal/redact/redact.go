@@ -15,6 +15,7 @@ const escapedJSONString = `\\"(?:[^"\\\r\n]|\\\\(?:\\"|\\\\|[^"\\\r\n]))*\\"`
 var (
 	privateKey       = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
 	bearer           = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
+	authorization    = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;"']+)`)
 	credential       = regexp.MustCompile(`(?i)(\b(?:[A-Za-z0-9_.-]*[_-])?(?:password|passwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|encryption[_-]?key|secret[_-]?key|refresh[_-]?token|access[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?token|account[_-]?key|shared[_-]?access[_-]?key|token|authorization|cookie|set-cookie)\b\s*(?:[=:]|\bis\b)\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
 	camelCredential  = regexp.MustCompile(`(\b[_a-z][A-Za-z0-9]*?(?:Token|Secret|Password|Passwd|Passphrase|ApiKey|AccessKey|AccountKey|PrivateKey|SecretKey|SigningKey|AuthKey)\b\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
 	jsonAuth         = regexp.MustCompile(`(?i)("auth"\s*:\s*)"[^"\r\n]*"`)
@@ -23,7 +24,7 @@ var (
 	sigV4Signature   = regexp.MustCompile(`(?i)(\bSignature=)[0-9a-f]{16,}`)
 	loginPassword    = regexp.MustCompile(`(?i)(\blogin\b[^\r\n]*?\s-p(?:=|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)`)
 	urlUserinfo      = regexp.MustCompile(`://[^/@\s]*@`)
-	knownToken       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{50,}|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_+-]+)\b`)
+	knownToken       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{20,}|fw_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{50,}|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_+-]+)\b`)
 	urlPattern       = regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s<>"']+`)
 	cookieHeader     = regexp.MustCompile(`(?im)\b(?:cookie|set-cookie)\s*:\s*[^\r\n]+`)
 	cookiePair       = regexp.MustCompile(`([^\s=;,]+[ \t]*=[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s;,"']+)`)
@@ -136,6 +137,7 @@ func plain(text string) string {
 	text = credentialFlag.ReplaceAllString(text, "${1}"+replacement)
 	text = loginPassword.ReplaceAllString(text, "${1}"+replacement)
 	text = sigV4Signature.ReplaceAllString(text, "${1}"+replacement)
+	text = authorization.ReplaceAllString(text, "${1}"+replacement)
 	text = bearer.ReplaceAllStringFunc(text, func(value string) string {
 		scheme, _, _ := strings.Cut(value, " ")
 		return scheme + " " + replacement

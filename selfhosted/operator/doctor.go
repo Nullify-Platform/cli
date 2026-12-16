@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -230,7 +231,11 @@ func scmRangeResults(declared map[string][]string, services serviceList, pods po
 func checkWebhooks(values *chartValues, r *report) {
 	switch values.Webhooks {
 	case "direct":
-		r.pass("webhooks", "direct: the git servers send events to "+values.appURL()+"/webhooks/")
+		origin := values.appURL()
+		if values.Exposure.Webhooks.Host != "" {
+			origin = "https://" + values.Exposure.Webhooks.Host
+		}
+		r.pass("webhooks", "direct: the git servers send events to "+origin+"/webhooks/")
 	case "relay":
 		r.pass("webhooks", "relay: the install reads the GitHub deliveries and the changes of each relay connection")
 	default:
@@ -482,29 +487,10 @@ func checkKubeAPIEgress(ctx context.Context, k *kube, values *chartValues, r *re
 		}
 	}
 
-	defaultNamespace := k.in("default")
-	var service kubernetesAPIService
-	if err := defaultNamespace.getJSON(ctx, &service, "service", "kubernetes"); err != nil {
-		r.warn(check, "could not read the kubernetes Service IPs to check advanced.networkPolicy.kubeAPICIDRs")
+	addresses, err := kubeAPIAddresses(ctx, k)
+	if err != nil {
+		r.warn(check, fmt.Sprintf("could not read the addresses of the Kubernetes API to check advanced.networkPolicy.kubeAPICIDRs: %v", err))
 		return
-	}
-	var endpoints struct {
-		Subsets []struct {
-			Addresses []struct {
-				IP string `json:"ip"`
-			} `json:"addresses"`
-		} `json:"subsets"`
-	}
-	if err := defaultNamespace.getJSON(ctx, &endpoints, "endpoints", "kubernetes"); err != nil {
-		r.warn(check, "could not read the kubernetes Service endpoints to check advanced.networkPolicy.kubeAPICIDRs")
-		return
-	}
-
-	addresses := append(slices.Clone(service.Spec.ClusterIPs), service.Spec.ClusterIP)
-	for _, subset := range endpoints.Subsets {
-		for _, address := range subset.Addresses {
-			addresses = append(addresses, address.IP)
-		}
 	}
 	if missing := uncoveredKubeAPICIDRs(cidrs, addresses); len(missing) > 0 {
 		r.add(checkResult{check: check, status: statusFail, detail: "API Service or endpoint addresses outside the allowed ranges: " + strings.Join(missing, ", "),
@@ -512,6 +498,65 @@ func checkKubeAPIEgress(ctx context.Context, k *kube, values *chartValues, r *re
 		return
 	}
 	r.pass(check, "API Service and endpoint addresses are covered by "+strings.Join(cidrs, ", "))
+}
+
+// kubeAPIAddresses returns the ClusterIPs of the kubernetes Service and the
+// endpoint addresses of its EndpointSlices: the addresses of the
+// Kubernetes API before and after Service translation.
+func kubeAPIAddresses(ctx context.Context, k *kube) ([]string, error) {
+	defaultNamespace := k.in("default")
+	var service kubernetesAPIService
+	if err := defaultNamespace.getJSON(ctx, &service, "service", "kubernetes"); err != nil {
+		return nil, fmt.Errorf("read the kubernetes Service: %w", err)
+	}
+	var endpointSlices struct {
+		Items []struct {
+			Endpoints []struct {
+				Addresses []string `json:"addresses"`
+			} `json:"endpoints"`
+		} `json:"items"`
+	}
+	if err := defaultNamespace.getJSON(ctx, &endpointSlices, "endpointslices", "--selector", "kubernetes.io/service-name=kubernetes"); err != nil {
+		return nil, fmt.Errorf("read the EndpointSlices of the kubernetes Service: %w", err)
+	}
+
+	addresses := append(slices.Clone(service.Spec.ClusterIPs), service.Spec.ClusterIP)
+	for _, slice := range endpointSlices.Items {
+		for _, endpoint := range slice.Endpoints {
+			addresses = append(addresses, endpoint.Addresses...)
+		}
+	}
+	return addresses, nil
+}
+
+// detectKubeAPICIDRs returns the Kubernetes API addresses of the cluster as
+// host CIDRs (/32 or /128), for --kube-api-cidrs.
+func detectKubeAPICIDRs(ctx context.Context, k *kube) (string, error) {
+	addresses, err := kubeAPIAddresses(ctx, k)
+	if err != nil {
+		return "", err
+	}
+	cidrs := uncoveredKubeAPICIDRs(nil, addresses)
+	if len(cidrs) == 0 {
+		return "", errors.New("the kubernetes Service has no address")
+	}
+	return strings.Join(cidrs, ","), nil
+}
+
+// detectKubeAPI answers --kube-api-cidrs from the cluster when no flag or
+// values file answered it, and prints what it found. When the detection
+// fails, the question stays open.
+func (a *answers) detectKubeAPI(ctx context.Context, k *kube, out io.Writer) {
+	if a.kubeAPICIDRs != "" {
+		return
+	}
+	cidrs, err := detectKubeAPICIDRs(ctx, k)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "Kubernetes API addresses: not detected (%v); --kube-api-cidrs answers the question\n", err)
+		return
+	}
+	a.kubeAPICIDRs = cidrs
+	_, _ = fmt.Fprintf(out, "Kubernetes API addresses: %s (detected from the kubernetes Service and its EndpointSlices; --kube-api-cidrs replaces them)\n", cidrs)
 }
 
 func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {
@@ -545,6 +590,8 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 	if class := values.storageClass(); class != "" {
 		if exists(ctx, k, r, "advanced.storageClassName", "storageclass", class, false) {
 			r.pass("storage class", class+" exists")
+		} else if preset, ok := presetOf(values.Platform); ok && values.Advanced.StorageClassName == "" && preset.storageSetup != "" {
+			r.results[len(r.results)-1].fix = preset.storageSetup
 		}
 		return
 	}
@@ -564,10 +611,10 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 
 func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *report) {
 	sandboxClass, sandboxOption := values.sandboxRuntimeClass()
-	classes := []struct{ option, name string }{
-		{sandboxOption, sandboxClass},
-		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName},
-		{"advanced.sandbox.recipe.runtimeClassName", values.Advanced.Sandbox.Recipe.RuntimeClassName},
+	classes := []struct{ option, name, kind string }{
+		{sandboxOption, sandboxClass, values.Advanced.Jobs.Sandbox.RuntimeClassKind},
+		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName, ""},
+		{"advanced.sandbox.recipe.runtimeClassName", values.Advanced.Sandbox.Recipe.RuntimeClassName, ""},
 	}
 	for _, class := range classes {
 		if class.name == "" {
@@ -584,7 +631,7 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 			}
 			r.add(checkResult{check: class.option, status: statusFail, detail: "RuntimeClass " + class.name + " does not exist", fix: fix})
 		default:
-			r.add(runtimeClassHandlerResult(class.option, class.name, string(handler)))
+			r.add(runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
 		}
 	}
 	if values.Advanced.Sandbox.Recipe.RuntimeClassName == "" {
@@ -804,9 +851,9 @@ func exists(ctx context.Context, k *kube, r *report, option, kind, objectName st
 // secretKeyHints are the keys of the Secrets that the operator makes, by the
 // option that names the Secret.
 var secretKeyHints = map[string]string{
-	"advanced.scm.gitlab.existingSecret":          "token=<group or personal access token> --from-literal=webhook-secret=<a secret you choose>",
-	"advanced.integrations.gitlab.existingSecret": "client-secret=<secret of the OAuth application>",
-	"identity.dex.connectorSecret":                "<CONNECTOR_SECRET_NAME>=<client secret of the sign-in application>",
+	"advanced.scm.gitlab.existingSecret":          "token=<file with the group or personal access token> --from-file=webhook-secret=<file with a secret you choose>",
+	"advanced.integrations.gitlab.existingSecret": "client-secret=<file with the secret of the OAuth application>",
+	"identity.dex.connectorSecret":                "<CONNECTOR_SECRET_NAME>=<file with the client secret of the sign-in application>",
 }
 
 // missingObjectFix names the command or value that makes a missing object.
@@ -816,8 +863,8 @@ func missingObjectFix(option, kind, objectName, namespace string) string {
 		if option == "license.existingSecret" {
 			return "nullify selfhosted license install <license.json> --apply makes it from the licence file of this install"
 		}
-		keys := firstNonEmpty(secretKeyHints[option], "<key>=<value> (the keys: README, Secrets)")
-		return fmt.Sprintf("kubectl --namespace %s create secret generic %s --from-literal=%s; nullify selfhosted secrets init makes only the Secrets that Nullify owns", namespace, objectName, keys)
+		keys := firstNonEmpty(secretKeyHints[option], "<key>=<file with the value> (the keys: README, Secrets)")
+		return fmt.Sprintf("kubectl --namespace %s create secret generic %s --from-file=%s (a file keeps the value out of the shell history; remove it after); nullify selfhosted secrets init makes only the Secrets that Nullify owns", namespace, objectName, keys)
 	case "configmap":
 		return fmt.Sprintf("kubectl --namespace %s create configmap %s --from-file=ca.crt=<ca.pem> for a CA bundle", namespace, objectName)
 	case "clusterissuer.cert-manager.io":
@@ -837,8 +884,10 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	}
 	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
 	checkCronJobs(ctx, k, time.Now(), r)
+	checkPullCredentials(ctx, k, values, time.Now(), r)
 	checkExpectedWorkloads(ctx, k, values, r)
 	checkMigrations(ctx, k, values.facts.MigrationKey, r)
+	checkPostgresCluster(ctx, k, values, r)
 	if exists(ctx, k, r, "wrapping key", "secret", values.facts.KeySecret, true) {
 		r.pass("wrapping key", "Secret "+values.facts.KeySecret+" exists")
 	}

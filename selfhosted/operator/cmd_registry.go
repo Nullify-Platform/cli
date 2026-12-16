@@ -96,7 +96,7 @@ func registryStatusCommand(s *settings) *cobra.Command {
 
 			switch {
 			case s.airgapped():
-				r.skip("registry login", "the install profile is air-gapped")
+				r.skip("registry login", "the install is air-gapped")
 			case s.g.license == "":
 				r.skip("registry login", "no --license and no licence in the install profile")
 			default:
@@ -206,6 +206,9 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 	credential, err := checker.Check(token.Registry, token.ExpiresAt, token.DockerConfigJSON)
 	if err != nil {
 		return plan, fmt.Errorf("check the registry login: %w", err)
+	}
+	if token.NewerLicenseID != "" {
+		_, _ = fmt.Fprintln(k.stderr, registrycred.NewerLicenseNotice(token.NewerLicenseID))
 	}
 	data, annotations := credential.SecretData()
 	for _, namespace := range namespaces {

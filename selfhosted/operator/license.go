@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,8 +20,12 @@ import (
 
 // Keys of the Secrets that the usage export reads.
 const (
-	licenseSecretKey    = "license.json"
-	usageSigningKeyName = "usage-signing-key.pem"
+	licenseSecretKey = "license.json"
+	// revocationsSecretKey is the key of the signed revocation list in the
+	// licence Secret. The release reads it next to license.json.
+	revocationsSecretKey = "revocations.json"
+	revocationsFormat    = "nullify-revocations/v1"
+	usageSigningKeyName  = "usage-signing-key.pem"
 )
 
 type usageExportOptions struct {
@@ -70,6 +75,7 @@ type licenseInstallOptions struct {
 	generatedSecret string
 	signingSecret   string
 	signingKeyName  string
+	revocations     string
 }
 
 func licenseInstallCommand(s *settings) *cobra.Command {
@@ -110,6 +116,7 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.generatedSecret, "generated-secret", "", "Secret with install-id, the advanced.secrets.generatedSecret value (default <release>-generated)")
 	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key, billing.cloud.installKeySecret.name (default --generated-secret)")
 	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "Key in the signing Secret, billing.cloud.installKeySecret.key")
+	f.StringVar(&o.revocations, "revocations", "", "signed revocation list ("+revocationsSecretKey+") from Nullify to write next to the licence (default: keep the installed list)")
 	return cmd
 }
 
@@ -187,6 +194,10 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 		return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
 	}
 	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
+	verified := err == nil
+	if errors.Is(err, ErrReleaseMissing) {
+		summary, err = unverifiedLicenseSummary(bundle, string(installID))
+	}
 	if err != nil {
 		return fmt.Errorf("verify the licence file: %w", err)
 	}
@@ -202,33 +213,86 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	}
 
 	secretName := firstNonEmpty(o.secret, name(k.release, "license"))
+	var revocations []byte
+	if o.revocations != "" {
+		if revocations, err = readRevocations(o.revocations); err != nil {
+			return err
+		}
+	}
+	_, installed, _, err := readSecret(ctx, k, secretName)
+	if err != nil {
+		return err
+	}
 	if bundle.Credential == "" {
-		bundle.Credential = installedCredential(ctx, k, secretName)
+		bundle.Credential = credentialOf(installed)
 	}
 	data, err := bundle.licenseSecretData()
 	if err != nil {
 		return err
+	}
+	keepRevocations(data, installed)
+	if revocations != nil {
+		data[revocationsSecretKey] = revocations
 	}
 	if err := writeSecret(ctx, k, k.namespace, secretName, "Opaque", data, nil); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
 		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), secretName)
+	if !verified {
+		_, _ = fmt.Fprintf(k.stdout, "the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n")
+	}
 	return nil
 }
 
-// installedCredential returns the credential of the licence bundle in the
-// Secret, or an empty string.
-func installedCredential(ctx context.Context, k *kube, secretName string) string {
-	_, data, found, err := readSecret(ctx, k, secretName)
-	if err != nil || !found {
-		return ""
+// unverifiedLicenseSummary returns the summary of the licence in bundle from
+// its unverified claims, for an install that has no release yet. It refuses a
+// licence that names another install.
+func unverifiedLicenseSummary(bundle LicenseBundle, installID string) (LicenseSummary, error) {
+	claims, err := bundle.claims()
+	if err != nil {
+		return LicenseSummary{}, err
 	}
-	installed, err := parseLicenseBundle(data[licenseSecretKey])
+	if claims.InstallID != installID {
+		return LicenseSummary{}, fmt.Errorf("%w: licence %s names install %q, this install is %q", ErrLicenseWrongInstall, claims.ID, claims.InstallID, installID)
+	}
+	return LicenseSummary{ID: claims.ID, Customer: claims.Customer, Plan: claims.Plan, InstallID: claims.InstallID,
+		ExpiresAt: claims.ExpiresAt, InstallPublicKey: claims.InstallPublicKey}, nil
+}
+
+// credentialOf returns the credential of the licence bundle in the data of
+// a licence Secret, or an empty string.
+func credentialOf(installed map[string][]byte) string {
+	bundle, err := parseLicenseBundle(installed[licenseSecretKey])
 	if err != nil {
 		return ""
 	}
-	return installed.Credential
+	return bundle.Credential
+}
+
+// keepRevocations copies the revocation list of the installed licence Secret
+// into data. A licence that names a revocation floor needs the list, and a
+// list that is removed would undo no revocation but stop the install.
+func keepRevocations(data, installed map[string][]byte) {
+	if list, ok := installed[revocationsSecretKey]; ok && len(list) > 0 {
+		data[revocationsSecretKey] = list
+	}
+}
+
+// readRevocations reads a signed revocation list file. The release checks
+// its signature; this checks only that it is a revocation list.
+func readRevocations(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the revocation list: %w", err)
+	}
+	var doc struct {
+		Format string `json:"format"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Format != revocationsFormat {
+		return nil, fmt.Errorf("%w: %s is not a signed revocation list (%s)", ErrLicenseInvalid, path, revocationsFormat)
+	}
+	return raw, nil
 }
 
 type pullSecretOptions struct {
@@ -326,6 +390,9 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 	credential, err := client.Exchange(ctx, bundle.License)
 	if err != nil {
 		return err
+	}
+	if credential.NewerLicenseID != "" {
+		_, _ = fmt.Fprintln(k.stderr, registrycred.NewerLicenseNotice(credential.NewerLicenseID))
 	}
 
 	if !exists {

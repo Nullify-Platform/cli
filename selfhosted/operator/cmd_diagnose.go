@@ -350,7 +350,7 @@ type UninstallPlan struct {
 }
 
 // previewUninstall prints what uninstall --apply would delete and keep.
-func previewUninstall(cmd *cobra.Command, k *kube, purge bool) error {
+func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) error {
 	installed, err := k.releaseInstalled(cmd.Context())
 	if err != nil {
 		return err
@@ -363,6 +363,9 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge bool) error {
 	}
 	if purge {
 		plan.Deletes = append(plan.Deletes, data...)
+		if deleteNamespace {
+			plan.Deletes = append(plan.Deletes, "namespace "+k.namespace+" (the release namespace)")
+		}
 	} else {
 		plan.Keeps = append(plan.Keeps, data...)
 	}

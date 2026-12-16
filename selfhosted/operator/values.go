@@ -53,6 +53,10 @@ type aiProvider struct {
 		CredentialsSecret secretRef `json:"credentialsSecret"`
 		WorkloadIdentity  bool      `json:"workloadIdentity"`
 	} `json:"auth"`
+	HeadersSecret struct {
+		Name    string   `json:"name"`
+		Headers []string `json:"headers"`
+	} `json:"headersSecret"`
 }
 
 // chartValues holds the chart values that the commands read: the computed
@@ -114,13 +118,17 @@ type chartValues struct {
 			ExistingSecret string `json:"existingSecret"`
 		} `json:"cloudnativepg"`
 		External struct {
+			Host  string `json:"host"`
 			Hosts struct {
 				VulnDatabase string `json:"vulnDatabase"`
 				Temporal     string `json:"temporal"`
+				Runtime      string `json:"runtime"`
 			} `json:"hosts"`
+			Auth             string `json:"auth"`
 			CAConfigMap      string `json:"caConfigMap"`
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
+			OwnerUser        string `json:"ownerUser"`
 		} `json:"external"`
 	} `json:"postgresql"`
 	ObjectStore struct {
@@ -168,6 +176,9 @@ type chartValues struct {
 	// manifest is the rendered manifest of a planned release; an installed
 	// release has none.
 	manifest string
+	// hooks are the rendered hooks of a planned release, such as the
+	// migration Job.
+	hooks string
 
 	// chartVersion is the version of the chart of a planned release.
 	chartVersion string
@@ -204,7 +215,10 @@ func (t tenantEntry) idOption() (string, string) {
 
 type advancedValues struct {
 	Images struct {
-		Registry        string `json:"registry"`
+		Registry    string `json:"registry"`
+		PullSecrets []struct {
+			Name string `json:"name"`
+		} `json:"pullSecrets"`
 		PullCredentials struct {
 			Enabled    bool   `json:"enabled"`
 			SecretName string `json:"secretName"`
@@ -463,9 +477,12 @@ func installedRelease(ctx context.Context, k *kube) (*chartValues, error) {
 
 // helmPlan is the release that helm would create, from a dry run.
 type helmPlan struct {
-	Manifest string         `json:"manifest"`
-	Config   map[string]any `json:"config"`
-	Chart    struct {
+	Manifest string `json:"manifest"`
+	Hooks    []struct {
+		Manifest string `json:"manifest"`
+	} `json:"hooks"`
+	Config map[string]any `json:"config"`
+	Chart  struct {
 		Metadata struct {
 			Version string `json:"version"`
 		} `json:"metadata"`
@@ -507,6 +524,9 @@ func (p *helmPlan) values(release string) (*chartValues, error) {
 	}
 	values.facts, err = configMap.facts()
 	values.manifest = p.Manifest
+	for _, hook := range p.Hooks {
+		values.hooks += "---\n" + hook.Manifest + "\n"
+	}
 	values.chartVersion = p.Chart.Metadata.Version
 	return values, err
 }
@@ -595,6 +615,16 @@ func (v *chartValues) tenantID() string {
 }
 
 // temporalBundled reports a release that runs its own Temporal server.
+// runtimeServer returns the separate PostgreSQL server of the runtime tables
+// (postgresql.external.hosts.runtime), or "" when the app server holds them.
+func (v *chartValues) runtimeServer() string {
+	runtime := v.PostgreSQL.External.Hosts.Runtime
+	if v.PostgreSQL.Mode != "external" || runtime == "" || runtime == v.PostgreSQL.External.Host {
+		return ""
+	}
+	return runtime
+}
+
 func (v *chartValues) temporalBundled() bool {
 	return v.Advanced.Temporal.Mode == "bundled"
 }

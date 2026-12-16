@@ -176,7 +176,7 @@ func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
 	defer removeValues()
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s; upgrading it on the same chart to apply them\n", fix)
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(chart)...)
-	if err := k.helmStream(ctx, append(args, "--wait", "--wait-for-jobs", "--timeout", o.timeout)...); err != nil {
+	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		return fmt.Errorf("%s: apply them: %w", fix, err)
 	}
 	return nil
