@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 )
 
 // Mode is the action for a matching rule.
@@ -68,13 +69,21 @@ func (p Policy) modes() map[string]Mode {
 	}
 }
 
-// FetchPolicy reads the policy from the authenticated tenant only.
+// ErrUnavailable means the Nullify server does not serve the Git firewall yet.
+var ErrUnavailable = errors.New("the Git firewall is not available on this Nullify server yet. Ask your administrator to check the server version")
+
+// FetchPolicy reads the policy from the authenticated tenant only. It returns ErrUnavailable when the server does not
+// have the policy route.
 func FetchPolicy(ctx context.Context, client *api.Client) (Policy, error) {
 	c := *client
 	hc := *c.HTTPClient
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.HTTPClient = &hc
 	data, err := c.GetRaw(ctx, "/admin/git-firewall/policy")
+	var apiErr *apierror.APIError
+	if errors.As(err, &apiErr) && apiErr.IsRouteMissing() {
+		return Policy{}, ErrUnavailable
+	}
 	if err != nil {
 		return Policy{}, errors.New("cannot load the Git firewall policy. Check your sign-in and workspace access")
 	}

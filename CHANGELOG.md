@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- `nullify git`, `nullify firewall doctor` and the `nullify api admin` Git firewall commands say that the Git firewall is not available on this Nullify server when the server does not have its routes, instead of asking you to check your sign-in. Managed pushes stay blocked. A plain `404 page not found` from a service is now read as a missing route, as API Gateway's `{"message":"Not Found"}` already was.
+
 - Run-control inputs and help match the supported `stop` action; retired approval and steering fields are removed, and capability responses describe stopping only. The API spec and generated commands are refreshed.
 
 - `nullify selfhosted config init` and the install wizard write GitHub Enterprise Server (`--scm github-enterprise`) and Bitbucket Data Center (`--scm bitbucket-datacenter`) installs with the values of the chart examples: the server URL, CIDRs (`--scm-cidrs`) and CA (`--scm-ca-file`), and for Bitbucket Data Center the tenant workspace and OIDC sign-in. **Breaking:** `--scm github` is GitHub.com only. An airgapped profile or an air-gapped licence refuses GitHub.com, GitLab.com and Bitbucket Cloud.
