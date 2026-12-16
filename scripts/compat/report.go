@@ -31,7 +31,10 @@ type Result struct {
 	// ServiceSpec is the route prefix of the service spec a command contract
 	// was checked against. It is empty when the bundle was used.
 	ServiceSpec string `json:"service_spec,omitempty"`
-	DurationMS  int64  `json:"duration_ms"`
+	// Target is "hosted" for a check of the MCP server at --mcp-url. It is
+	// empty for a check of the CLI binary.
+	Target     string `json:"target,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 // Report is the outcome of one run.

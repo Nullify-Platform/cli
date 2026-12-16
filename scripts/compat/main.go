@@ -36,6 +36,11 @@
 // Both the snapshot and server must mark each fixture tool read-only. Input
 // schemas validate arguments before calls. Missing fixtures retain skips.
 //
+// With --mcp-url, the MCP server at that URL is also checked over Streamable
+// HTTP, for example --mcp-url https://mcp.nullify.ai/mcp. Its bearer token is
+// read from NULLIFY_MCP_TOKEN, which is ignored without --mcp-url. Its results
+// have the target "hosted". Redirects are not followed.
+//
 // The binary reads the host and token from the environment. The token is
 // never passed as an argument and never written to the report.
 package main
@@ -47,6 +52,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,6 +75,7 @@ type config struct {
 	tools       string
 	fixtures    string
 	mcpFixtures string
+	mcpURL      string
 	spec        string
 	services    serviceSpecFlag
 	out         string
@@ -76,10 +83,11 @@ type config struct {
 	parallel    int
 	host        string
 	token       string
+	mcpToken    string
 }
 
 func main() {
-	cfg := config{host: os.Getenv("NULLIFY_HOST"), token: os.Getenv("NULLIFY_TOKEN")}
+	cfg := config{host: os.Getenv("NULLIFY_HOST"), token: os.Getenv("NULLIFY_TOKEN"), mcpToken: os.Getenv(hostedTokenEnv)}
 	flag.StringVar(&cfg.bin, "bin", "bin/cli", "CLI binary to check")
 	flag.StringVar(&cfg.surface, "surface", "spec/command-surface.tsv", "command snapshot that lists the commands to run")
 	flag.StringVar(&cfg.tools, "tools", "spec/mcp-tools.tsv", "MCP tool snapshot that lists the tools to call")
@@ -87,6 +95,7 @@ func main() {
 	flag.Var(&cfg.services, "service-spec", "<route prefix>=<OpenAPI file> of a service deployed apart from the bundle; its routes are checked against this file; repeatable; requires --spec")
 	flag.StringVar(&cfg.fixtures, "fixtures", "", "JSON file of read-command args and query flags; requires --spec")
 	flag.StringVar(&cfg.mcpFixtures, "mcp-fixtures", "", "JSON file mapping read-only MCP tool names to input arguments")
+	flag.StringVar(&cfg.mcpURL, "mcp-url", "", "also check the MCP server at this https URL over Streamable HTTP, with the token in "+hostedTokenEnv)
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -117,6 +126,17 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	}
 	if len(cfg.services) > 0 && cfg.spec == "" {
 		return Report{}, errors.New("--service-spec requires --spec")
+	}
+	var hostedURL *url.URL
+	if cfg.mcpURL != "" {
+		u, err := parseHostedURL(cfg.mcpURL)
+		if err != nil {
+			return Report{}, err
+		}
+		if cfg.mcpToken == "" {
+			return Report{}, errMissingHostedToken
+		}
+		hostedURL = u
 	}
 
 	surfaceText, err := os.ReadFile(cfg.surface)
@@ -198,6 +218,10 @@ func run(ctx context.Context, cfg config) (Report, error) {
 		results = append(results, Result{Name: "nullify mcp serve", Kind: kindMCPSurface, Status: statusFail, Error: sanitize(err.Error(), cfg.token)})
 	}
 	results = append(results, toolResults...)
+
+	if hostedURL != nil {
+		results = append(results, checkHostedMCP(ctx, hostedURL, tools, cfg.mcpToken, cfg.timeout, nil, mcpFixtures)...)
+	}
 
 	if shape != nil {
 		writeResults, err := checkMCPWriteBinary(ctx, cfg.bin, tools, shape, shapeHome, cfg.timeout)

@@ -83,7 +83,8 @@ command-surface:
 # instance in NULLIFY_HOST, as NULLIFY_TOKEN, and prints a JSON report. It never
 # sends a write to the instance. Pass COMPAT_FLAGS, for example --bin <release
 # binary>, or --spec <bundle> to check every API command route against the
-# bundle and write request shapes on a local server.
+# bundle and write request shapes on a local server, or --mcp-url <URL> to also
+# check a hosted MCP server, as NULLIFY_MCP_TOKEN.
 compat: build
 	go run ./scripts/compat $(COMPAT_FLAGS)
 
