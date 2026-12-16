@@ -156,7 +156,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 	token, err := c.s.registryToken(ctx, nil)
 	if err != nil {
 		r.add(checkResult{check: "registry pull", status: statusFail, detail: "get a registry login with the licence credential: " + err.Error(),
-			fix: "check the HTTPS egress of this machine to the distribution service; if the credential was rotated, ask Nullify for a new licence file"})
+			fix: distributionFix(err)})
 		return
 	}
 	registry := release.RegistryFromToken(token)
