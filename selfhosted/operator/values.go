@@ -316,11 +316,13 @@ type advancedValues struct {
 	} `json:"trust"`
 	Proxy struct {
 		HTTPSProxy string `json:"httpsProxy"`
+		NoProxy    string `json:"noProxy"`
 	} `json:"proxy"`
 	NetworkPolicy struct {
-		Enabled            bool     `json:"enabled"`
-		KubeAPICIDRs       []string `json:"kubeAPICIDRs"`
-		AllowedEgressCIDRs []string `json:"allowedEgressCIDRs"`
+		Enabled             bool     `json:"enabled"`
+		AllowExternalEgress *bool    `json:"allowExternalEgress"`
+		KubeAPICIDRs        []string `json:"kubeAPICIDRs"`
+		AllowedEgressCIDRs  []string `json:"allowedEgressCIDRs"`
 	} `json:"networkPolicy"`
 	Integrations struct {
 		GitLab struct {

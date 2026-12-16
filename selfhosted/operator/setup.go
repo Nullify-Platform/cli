@@ -544,6 +544,10 @@ func (r *setupRun) check(ctx context.Context) error {
 	rep.progress = progress
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
 	c.run(ctx, rep)
+	if len(c.clusterEgressTargets()) > 0 {
+		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
+			"after setup makes the namespace and the pull Secret and before the install; a preview writes nothing")
+	}
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
@@ -770,6 +774,8 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 func (r *setupRun) preflight(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
+	c.probeClusterEgress(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)
@@ -912,6 +918,9 @@ func (r *setupRun) verify(ctx context.Context) error {
 	health(ctx, k, values, rep)
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
 	addNameWarnings(ctx, c, rep)
+	planned := *c
+	planned.values = r.values
+	planned.probeClusterEgress(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("doctor: %w", err)
