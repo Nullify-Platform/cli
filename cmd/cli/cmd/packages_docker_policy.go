@@ -62,10 +62,10 @@ func dockerGatewayRevision(ctx context.Context, client *http.Client, cred docker
 		return 0, errors.New("cannot verify an enforcing package policy and revision for this Docker build")
 	}
 	if decision.DockerEnabled == nil && machineRevision > 0 || decision.DockerEnabled != nil && !*decision.DockerEnabled {
-		return 0, errors.New("Docker builds are not permitted by the gateway policy")
+		return 0, errors.New("the gateway policy does not permit Docker builds")
 	}
 	if machineRevision > 0 && machineRevision != decision.Revision {
-		return 0, errors.New("Docker policy changed. Wait for the gateway and device to agree before retrying")
+		return 0, errors.New("the Docker policy changed, wait for the gateway and device to agree before retrying")
 	}
 	return decision.Revision, nil
 }
