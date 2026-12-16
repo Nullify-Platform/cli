@@ -446,7 +446,7 @@ func chartArchive(t *testing.T, scripts map[string]string) string {
 // copy of the chart archive, and the path of that copy.
 func helmUpgradeCall(t *testing.T, got []string) (int, string) {
 	t.Helper()
-	const suffix = " --reset-then-reuse-values --wait --timeout 45m"
+	const suffix = " --reset-then-reuse-values --timeout 45m"
 	i := indexOf(t, got, suffix)
 	_, rest, ok := strings.Cut(got[i], " upgrade nullify ")
 	require.True(t, ok, got[i])
@@ -506,7 +506,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	require.ErrorIs(t, err, ErrCommand)
 	require.ErrorContains(t, err, "was not upgraded and runs as before")
 	got := loggedCalls(t, calls)
-	require.NotContains(t, strings.Join(got, "\n"), " --wait --timeout ")
+	require.NotContains(t, strings.Join(got, "\n"), " --timeout 45m")
 	require.Greater(t, indexOf(t, got[indexOf(t, got, "get secret nullify-generated"):], "get cronjobs"), 0)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
 	afterFailure := got[indexOf(t, got, "get secret nullify-generated"):]
@@ -536,7 +536,7 @@ const migrationManifest = `{"manifest":"kind: Job\napiVersion: batch/v1\nmetadat
 
 func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	chart := chartArchive(t, nil)
-	upgradeCall := "*nullify-1.3.0.tgz --reset-then-reuse-values --wait --timeout 45m"
+	upgradeCall := "*nullify-1.3.0.tgz --reset-then-reuse-values --timeout 45m"
 
 	// The migration hook fails: the release stays in maintenance mode.
 	first := runHolder(t, "me@host/run-1")
@@ -810,7 +810,7 @@ func TestRollback(t *testing.T) {
 				return
 			}
 			restored := indexOf(t, got, "-c toolbox -- "+restoreCall(nil, "--dbname=nullify"))
-			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --wait --timeout 45m")
+			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m")
 			require.Less(t, indexOf(t, got, "get cronjobs"), restored)
 			require.Less(t, restored, rolledBack)
 			require.Less(t, rolledBack, indexOf(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found"))

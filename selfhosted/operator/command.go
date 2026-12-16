@@ -191,7 +191,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	flags.StringVar(&s.chart, "chart", "", "chart directory, archive or OCI reference (default the recorded chart source of the release)")
 	flags.StringVar(&s.version, "version", "", "chart version of an OCI chart")
 	flags.StringArrayVarP(&s.values, "values", "f", nil, "values file, repeatable")
-	flags.StringVar(&s.timeout, "timeout", "", "helm wait timeout (default 45m)")
+	flags.StringVar(&s.timeout, "timeout", "", "how long to wait for the workloads and Jobs of the release after a helm change (default 45m)")
 	flags.BoolVar(&s.nodeAutoscaler, "node-autoscaler", false, "the cluster adds nodes for Pending Pods with a node autoscaler that the CLI does not detect: a node capacity shortfall then warns and does not stop the command")
 	addGlobalFlags(cmd, s)
 

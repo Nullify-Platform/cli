@@ -79,28 +79,31 @@ func healthCheck(ctx context.Context, k *kube) error {
 }
 
 type rolloutList struct {
-	Items []struct {
-		Kind     string `json:"kind"`
-		Metadata struct {
-			Name       string `json:"name"`
-			Generation int64  `json:"generation"`
-		} `json:"metadata"`
-		Spec struct {
-			Replicas *int `json:"replicas"`
-		} `json:"spec"`
-		Status struct {
-			ObservedGeneration     int64  `json:"observedGeneration"`
-			Replicas               int    `json:"replicas"`
-			ReadyReplicas          int    `json:"readyReplicas"`
-			UpdatedReplicas        int    `json:"updatedReplicas"`
-			DesiredNumberScheduled int    `json:"desiredNumberScheduled"`
-			NumberReady            int    `json:"numberReady"`
-			NumberAvailable        int    `json:"numberAvailable"`
-			UpdatedNumberScheduled int    `json:"updatedNumberScheduled"`
-			CurrentRevision        string `json:"currentRevision"`
-			UpdateRevision         string `json:"updateRevision"`
-		} `json:"status"`
-	} `json:"items"`
+	Items []rolloutItem `json:"items"`
+}
+
+// rolloutItem is a Deployment, StatefulSet or DaemonSet of a rolloutList.
+type rolloutItem struct {
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Name       string `json:"name"`
+		Generation int64  `json:"generation"`
+	} `json:"metadata"`
+	Spec struct {
+		Replicas *int `json:"replicas"`
+	} `json:"spec"`
+	Status struct {
+		ObservedGeneration     int64  `json:"observedGeneration"`
+		Replicas               int    `json:"replicas"`
+		ReadyReplicas          int    `json:"readyReplicas"`
+		UpdatedReplicas        int    `json:"updatedReplicas"`
+		DesiredNumberScheduled int    `json:"desiredNumberScheduled"`
+		NumberReady            int    `json:"numberReady"`
+		NumberAvailable        int    `json:"numberAvailable"`
+		UpdatedNumberScheduled int    `json:"updatedNumberScheduled"`
+		CurrentRevision        string `json:"currentRevision"`
+		UpdateRevision         string `json:"updateRevision"`
+	} `json:"status"`
 }
 
 // rolloutProblems lists the workloads that have not rolled out their
@@ -135,11 +138,28 @@ func checkRollout(ctx context.Context, k *kube, r *report) {
 		r.fail("rollout", err.Error())
 		return
 	}
+	importing := ""
+	if problems := rolloutProblems(list); len(problems) > 0 {
+		if progress, ok := releaseVulnDataImporting(ctx, k); ok {
+			importing = progress
+			vulnDatabase := name(k.release, vulnDatabaseComponent)
+			list.Items = slices.DeleteFunc(list.Items, func(item rolloutItem) bool {
+				return item.Kind == "Deployment" && item.Metadata.Name == vulnDatabase
+			})
+		}
+	}
 	if problems := rolloutProblems(list); len(problems) > 0 {
 		r.add(checkResult{check: "rollout", status: statusFail, detail: strings.Join(problems, "; "), fix: "nullify selfhosted status shows why; nullify selfhosted logs <component>"})
 		return
 	}
-	r.pass("rollout", fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out", len(list.Items)))
+	if importing != "" {
+		r.add(checkResult{check: "rollout", status: statusWarn,
+			detail: fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out; deployment/%s is ready when the first vulnerability data import ends (%s)", len(list.Items), name(k.release, vulnDatabaseComponent), importing),
+			fix:    vulnDataWaitNote})
+	}
+	if importing == "" {
+		r.pass("rollout", fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out", len(list.Items)))
+	}
 	for _, item := range list.Items {
 		if item.Kind == "DaemonSet" && item.Metadata.Name == name(k.release, "alloy") && item.Status.DesiredNumberScheduled == 0 {
 			r.warn("alloy", "no eligible nodes for log and telemetry collection")

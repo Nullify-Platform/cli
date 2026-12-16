@@ -46,10 +46,191 @@ func TestHelmWaitDoesNotWaitForTheVulnDataImport(t *testing.T) {
 	require.NoError(t, k.helmWait(t.Context(), "45m", "upgrade", "nullify", "chart.tgz"))
 
 	logged := strings.Join(loggedCalls(t, calls), "\n")
-	require.Contains(t, logged, "upgrade nullify chart.tgz --wait --timeout 45m")
-	require.NotContains(t, logged, "--wait-for-jobs")
+	require.Contains(t, logged, "upgrade nullify chart.tgz --timeout 45m")
+	require.NotContains(t, logged, "--wait")
+	require.Contains(t, logged, "rollout status deployment/nullify-api")
 	require.Contains(t, logged, "get job nullify-blob-init")
 	require.NotContains(t, logged, "get job nullify-vulndb-refresh")
+}
+
+const vulnDatabaseManifest = `---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullify-api
+  labels: {app.kubernetes.io/component: api}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nullify-postgresql
+  labels: {app.kubernetes.io/component: postgresql}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullify-vuln-database
+  labels: {app.kubernetes.io/component: vuln-database}
+`
+
+const (
+	vulnDatabaseNotReady = `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-vuln-database","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}]}`
+	vulnDatabaseReady    = `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-vuln-database","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}]}`
+	firstImportPod       = `{"metadata":{"name":"nullify-vulndb-first-import-1-abc","labels":{"app.kubernetes.io/component":"vulndb-refresh","job-name":"nullify-vulndb-first-import-29956100"}},"status":{"phase":"Running","containerStatuses":[{"name":"osv-advisories","state":{"running":{"startedAt":"2026-12-16T10:00:00Z"}}}]}}`
+	waitingVulnDBPod     = `{"metadata":{"name":"nullify-vuln-database-5d9c-x","labels":{"app.kubernetes.io/component":"vuln-database"}},"status":{"phase":"Running","containerStatuses":[{"name":"vuln-database","ready":false,"state":{"running":{"startedAt":"2026-12-16T10:00:00Z"}}}]}}`
+	crashingVulnDBPod    = `{"metadata":{"name":"nullify-vuln-database-5d9c-x","labels":{"app.kubernetes.io/component":"vuln-database"}},"status":{"phase":"Running","containerStatuses":[{"name":"vuln-database","restartCount":5,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`
+)
+
+func podsJSON(pods ...string) string {
+	return `{"items":[` + strings.Join(pods, ",") + `]}`
+}
+
+func TestReleaseWorkloadsSetsVulnDatabaseApart(t *testing.T) {
+	workloads, vulnDatabase, err := releaseWorkloads([]byte(vulnDatabaseManifest))
+	require.NoError(t, err)
+	require.Equal(t, []string{"deployment/nullify-api", "statefulset/nullify-postgresql"}, workloads)
+	require.Equal(t, "nullify-vuln-database", vulnDatabase)
+}
+
+func TestHelmWaitEndsWhileTheFirstVulnDataImportRuns(t *testing.T) {
+	calls := fakeTools(t, []response{
+		{match: "helm * get manifest nullify", out: vulnDatabaseManifest},
+		{match: "helm *"},
+		{match: "kubectl * get deployment --field-selector metadata.name=nullify-vuln-database -o json", out: vulnDatabaseNotReady},
+		{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(firstImportPod, waitingVulnDBPod)},
+	})
+	var stderr bytes.Buffer
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
+
+	require.NoError(t, k.helmWait(t.Context(), "45m", "upgrade", "--install", "nullify", "chart.tgz"))
+
+	logged := strings.Join(loggedCalls(t, calls), "\n")
+	require.Contains(t, logged, "upgrade --install nullify chart.tgz --timeout 45m")
+	require.NotContains(t, logged, "--wait")
+	require.Contains(t, logged, "rollout status deployment/nullify-api")
+	require.Contains(t, logged, "rollout status statefulset/nullify-postgresql")
+	require.NotContains(t, logged, "rollout status deployment/nullify-vuln-database")
+	require.Contains(t, stderr.String(), "deployment/nullify-vuln-database is ready when the first vulnerability data import ends (importing osv-advisories for ")
+	require.Contains(t, stderr.String(), "scans wait for the first vulnerability data import")
+}
+
+func TestHelmWaitReturnsWhenVulnDatabaseIsReady(t *testing.T) {
+	calls := fakeTools(t, []response{
+		{match: "helm * get manifest nullify", out: vulnDatabaseManifest},
+		{match: "helm *"},
+		{match: "kubectl * get deployment --field-selector metadata.name=nullify-vuln-database -o json", out: vulnDatabaseReady},
+	})
+	var stderr bytes.Buffer
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
+
+	require.NoError(t, k.helmWait(t.Context(), "45m", "upgrade", "nullify", "chart.tgz"))
+	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "get pods")
+	require.NotContains(t, stderr.String(), "first vulnerability data import ends")
+}
+
+func TestHelmWaitFailsWhenVulnDatabaseCrashesDuringTheImport(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm * get manifest nullify", out: vulnDatabaseManifest},
+		{match: "helm *"},
+		{match: "kubectl * get deployment --field-selector metadata.name=nullify-vuln-database -o json", out: vulnDatabaseNotReady},
+		{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(firstImportPod, crashingVulnDBPod)},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	err := k.helmWait(t.Context(), "1s", "upgrade", "nullify", "chart.tgz")
+	require.ErrorIs(t, err, ErrTimeout)
+	require.ErrorContains(t, err, "deployment/nullify-vuln-database was not ready")
+}
+
+func TestVulnDataImporting(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 57, 0, 0, time.UTC)
+
+	progress, ok := vulnDataImporting(decodeJSON[podList](t, podsJSON(firstImportPod, waitingVulnDBPod)), now)
+	require.True(t, ok)
+	require.Equal(t, "importing osv-advisories for 57m0s", progress)
+
+	_, ok = vulnDataImporting(decodeJSON[podList](t, podsJSON(waitingVulnDBPod)), now)
+	require.False(t, ok, "no import runs")
+
+	_, ok = vulnDataImporting(decodeJSON[podList](t, podsJSON(firstImportPod, crashingVulnDBPod)), now)
+	require.False(t, ok, "vuln-database crashes")
+}
+
+func TestCheckRolloutWarnsWhileTheFirstVulnDataImportRuns(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "kubectl * get deployment,statefulset,daemonset *", out: `{"items":[` +
+			`{"kind":"Deployment","metadata":{"name":"nullify-api","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}},` +
+			`{"kind":"Deployment","metadata":{"name":"nullify-vuln-database","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}]}`},
+		{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(firstImportPod, waitingVulnDBPod)},
+	})
+	k := &kube{namespace: "nullify", release: "nullify"}
+	r := &report{table: true}
+
+	checkRollout(t.Context(), k, r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusWarn, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "1 Deployments, StatefulSets and DaemonSets rolled out; deployment/nullify-vuln-database is ready when the first vulnerability data import ends")
+	require.Equal(t, vulnDataWaitNote, r.results[0].fix)
+}
+
+func TestCheckRolloutFailsOnVulnDatabaseWithoutAnImport(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "kubectl * get deployment,statefulset,daemonset *", out: vulnDatabaseNotReady},
+		{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(waitingVulnDBPod)},
+	})
+	k := &kube{namespace: "nullify", release: "nullify"}
+	r := &report{table: true}
+
+	checkRollout(t.Context(), k, r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusFail, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "deployment/nullify-vuln-database 0/1 ready")
+}
+
+func TestCheckWorkloadsWarnsWhileTheFirstVulnDataImportRuns(t *testing.T) {
+	workloads := `{"items":[` +
+		`{"kind":"Deployment","metadata":{"name":"nullify-api"},"spec":{"replicas":1},"status":{"readyReplicas":1}},` +
+		`{"kind":"Deployment","metadata":{"name":"nullify-vuln-database"},"spec":{"replicas":1},"status":{"readyReplicas":0}}]}`
+	for _, tt := range []struct {
+		name string
+		pods string
+		want string
+	}{
+		{"the import runs", podsJSON(firstImportPod, waitingVulnDBPod), statusWarn},
+		{"no import runs", podsJSON(waitingVulnDBPod), statusFail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl * get deployment,statefulset *", out: workloads},
+				{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: tt.pods},
+			})
+			k := &kube{namespace: "nullify", release: "nullify"}
+			r := &report{table: true}
+
+			checkWorkloads(t.Context(), k, "", r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+			require.Contains(t, r.results[0].detail, "deployment/nullify-vuln-database 0/1")
+		})
+	}
+}
+
+func TestRunHelmTestSkipsTheVulnDatabaseTestDuringTheImport(t *testing.T) {
+	const helm = "helm --namespace nullify test nullify --timeout 10m"
+	calls := fakeTools(t, []response{
+		{match: helm + " --filter !name=nullify-test-vuln-database"},
+		{match: helm, exit: 1, stderr: "FAILED http://nullify-vuln-database:8080/readyz\n"},
+		{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(firstImportPod, waitingVulnDBPod)},
+	})
+	var stderr bytes.Buffer
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
+
+	require.NoError(t, runHelmTest(t.Context(), k, "10m"))
+	require.Equal(t, []string{helm, "kubectl --namespace nullify get pods --selector app.kubernetes.io/instance=nullify -o json", helm + " --filter !name=nullify-test-vuln-database"}, loggedCalls(t, calls))
+	require.Contains(t, stderr.String(), "helm test runs again without nullify-test-vuln-database")
 }
 
 func TestHelmWaitFailsOnAFailedJob(t *testing.T) {

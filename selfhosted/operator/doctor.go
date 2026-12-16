@@ -981,13 +981,28 @@ func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r 
 		return
 	}
 	var notReady []string
+	vulnDatabase := ""
 	for _, item := range workloads.Items {
 		want := 1
 		if item.Spec.Replicas != nil {
 			want = *item.Spec.Replicas
 		}
-		if item.Status.ReadyReplicas < want {
-			notReady = append(notReady, fmt.Sprintf("%s/%s %d/%d", strings.ToLower(item.Kind), item.Metadata.Name, item.Status.ReadyReplicas, want))
+		if item.Status.ReadyReplicas >= want {
+			continue
+		}
+		if item.Kind == "Deployment" && item.Metadata.Name == name(k.release, vulnDatabaseComponent) {
+			vulnDatabase = fmt.Sprintf("deployment/%s %d/%d", item.Metadata.Name, item.Status.ReadyReplicas, want)
+			continue
+		}
+		notReady = append(notReady, fmt.Sprintf("%s/%s %d/%d", strings.ToLower(item.Kind), item.Metadata.Name, item.Status.ReadyReplicas, want))
+	}
+	importing := ""
+	if vulnDatabase != "" {
+		progress, ok := releaseVulnDataImporting(ctx, k)
+		if ok {
+			importing = progress
+		} else {
+			notReady = append(notReady, vulnDatabase)
 		}
 	}
 	if len(notReady) > 0 {
@@ -999,6 +1014,12 @@ func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r 
 			}
 		}
 		r.add(result)
+		return
+	}
+	if importing != "" {
+		r.add(checkResult{check: "workloads", status: statusWarn,
+			detail: fmt.Sprintf("%s is ready when the first vulnerability data import ends (%s); the other %d are ready", vulnDatabase, importing, len(workloads.Items)-1),
+			fix:    vulnDataWaitNote})
 		return
 	}
 	r.pass("workloads", fmt.Sprintf("%d ready", len(workloads.Items)))
