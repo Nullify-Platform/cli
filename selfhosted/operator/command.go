@@ -188,11 +188,18 @@ the Helm chart, with helm and kubectl on PATH. It uses the kubeconfig context of
 needs --kube-context, $K8S_CONTEXT or an install profile with a kube context,
 and stops when --host names another install than the release.
 
-Commands: install (the wizard, or -f values and --license), config init, secrets
-init, doctor, health, bootstrap, test, status, info, logs, upgrade, backup,
-restore, support-bundle, license, uninstall. Every command that changes the
-cluster prints a preview and writes nothing without --apply. The chart is
---chart, else the recorded chart source of the installed release.
+Start here: nullify selfhosted setup --license <licence file> takes a new
+install from nothing to a healthy release, and is safe to run again. A licence
+for one install works only on the cluster that made its install id: run
+nullify selfhosted license request on that cluster, send Nullify the token,
+and run setup with the licence file that Nullify sends for it.
+
+Commands: setup, config, install (-f values and --license), secrets init,
+doctor, health, bootstrap, test, status, info, logs, upgrade, backup, restore,
+support-bundle, license, uninstall. Every command that changes the cluster
+prints a preview and writes nothing without --apply, except license request,
+which makes the install id and install key once. The chart is --chart, else
+the recorded chart source of the installed release.
 
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
