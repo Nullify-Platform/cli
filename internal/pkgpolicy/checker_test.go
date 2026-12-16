@@ -120,8 +120,8 @@ func TestCheckCommand(t *testing.T) {
 			want: "npm ./e.tgz: cannot be verified, it is a local file or folder, which the policy cannot verify\n", outcome: OutcomeUnchecked},
 		{name: "an install from a manifest that the command changes asks", command: "npm pkg set dependencies.evil=1 && npm install", installs: true,
 			want: "npm (the packages of the manifest): cannot be verified, the command changes the manifest or lock file that it installs from\n", outcome: OutcomeUnchecked},
-		{name: "ecosystem not covered", command: "cargo add serde@1.0.200", installs: true,
-			want: "cargo serde 1.0.200: not covered by your package policy\n", outcome: OutcomeAllowed},
+		{name: "cargo add accepts a range", command: "cargo add serde@1.0.200", installs: true,
+			want: "cargo serde 1.0.200: could not check, pin an exact package version\n", outcome: OutcomeUnchecked},
 		{name: "not an install", command: "ls -la", installs: false, want: "", outcome: OutcomeAllowed},
 	}
 	for _, tt := range tests {

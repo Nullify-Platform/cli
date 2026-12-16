@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/managed"
 )
 
 const maxInstallBytes = 4 << 20
@@ -67,7 +69,17 @@ func (s *scan) installInputs(in install) []Package {
 				files = []string{"Pipfile"}
 			}
 		case EcosystemConda:
-			files = []string{"environment.yml"}
+			if in.tool == "pixi" {
+				files = []string{"pixi.toml"}
+			} else {
+				files = []string{"environment.yml"}
+			}
+		case EcosystemGo:
+			files = []string{"go.mod"}
+		case EcosystemCargo:
+			files = []string{"Cargo.toml"}
+		case EcosystemGem:
+			files = []string{"Gemfile"}
 		default:
 			return []Package{unknown}
 		}
@@ -104,6 +116,16 @@ func (s *scan) installInputs(in install) []Package {
 		deps, err := ManifestChanges(file, nil, data)
 		if err != nil {
 			return append(out, unknown)
+		}
+		if in.tool == "poetry" && kindOf(file) == manifestPyproject {
+			if host := managed.PoetryGateway(data); host != "" {
+				deps = slices.DeleteFunc(deps, func(p Package) bool { return p.Problem == problemSourceChanged })
+				for i := range deps {
+					if deps[i].Problem == "" {
+						deps[i].Problem, deps[i].gatewayHost = problemOtherSource, host
+					}
+				}
+			}
 		}
 		out = append(out, deps...)
 		if len(out) > maxPackages {

@@ -45,3 +45,29 @@ func TestManagedPackageProjectOverrides(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(project, ".npmrc"), make([]byte, maxFileBytes+1), 0600))
 	require.ErrorIs(t, CheckProjectSources(sub, dir, "npm"), errProjectSource)
 }
+
+func TestManagerSourceBoundaries(t *testing.T) {
+	const host = "tenant.pkg.example"
+	t.Setenv("VIRTUAL_ENV", "")
+	home := t.TempDir()
+	for _, tc := range []struct{ manager, eco, name, value string }{
+		{"cargo", "cargo", ".cargo/config.toml", "[source.crates-io]\nreplace-with = 'other'\n"},
+		{"bundle", "gem", ".bundle/config", "BUNDLE_MIRROR__EXAMPLE: other"},
+		{"gem", "gem", "Gemfile", "source 'https://other.invalid'"},
+		{"go", "go", "go.mod", "replace example.org/module => ../local"},
+		{"pixi", "conda", ".pixi/config.toml", "[mirrors]"},
+		{"deno", "npm", "deno.json", `{"imports":{"x":"https://other.invalid/x"}}`},
+		{"pipenv", "pypi", "Pipfile", `url = "https://other.invalid"`},
+		{"poetry", "pypi", "pyproject.toml", "[[tool.poetry.source]]\nname='nullify'\npriority='primary'\nurl='https://other.invalid/pypi/simple/'\n"},
+	} {
+		dir := filepath.Join(home, tc.manager)
+		file := filepath.Join(dir, tc.name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+		require.NoError(t, os.WriteFile(file, []byte(tc.value), 0600))
+		require.ErrorIs(t, CheckManagerSources(dir, home, tc.eco, tc.manager, host), errProjectSource, tc.manager)
+		if tc.manager == "poetry" {
+			require.NoError(t, os.WriteFile(file, []byte("[[tool.poetry.source]]\nname='nullify'\npriority='primary'\nurl='https://tenant.pkg.example/pypi/simple/'\n"), 0600))
+			require.NoError(t, CheckManagerSources(dir, home, tc.eco, tc.manager, host))
+		}
+	}
+}

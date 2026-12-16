@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/mod/modfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,6 +34,7 @@ const (
 	manifestPyproject
 	manifestPipfile
 	manifestEnvironment
+	manifestPixi
 	manifestGoMod
 	manifestCargo
 	manifestGemfile
@@ -55,6 +57,8 @@ func kindOf(path string) manifestKind {
 		return manifestPipfile
 	case base == "environment.yml" || base == "environment.yaml":
 		return manifestEnvironment
+	case base == "pixi.toml":
+		return manifestPixi
 	case base == "go.mod":
 		return manifestGoMod
 	case base == "cargo.toml":
@@ -220,7 +224,7 @@ func changedDependencies(old, cur []Package) []Package {
 
 // manifestEcosystem is the ecosystem of the registry, index or channel of a manifest.
 var manifestEcosystem = map[manifestKind]Ecosystem{manifestNPMLock: EcosystemNPM, manifestPackageJSON: EcosystemNPM, manifestRequirements: EcosystemPyPI,
-	manifestPyproject: EcosystemPyPI, manifestPipfile: EcosystemPyPI, manifestEnvironment: EcosystemConda,
+	manifestPyproject: EcosystemPyPI, manifestPipfile: EcosystemPyPI, manifestEnvironment: EcosystemConda, manifestPixi: EcosystemConda,
 	manifestGoMod: EcosystemGo, manifestCargo: EcosystemCargo, manifestGemfile: EcosystemGem}
 
 // tomlSourceTables are the TOML tables of a manifest that name a registry, index or channel.
@@ -291,6 +295,9 @@ func manifestSources(kind manifestKind, eco Ecosystem, data []byte) []string {
 }
 
 func depKey(p Package) string {
+	if p.Ecosystem == EcosystemGo {
+		return string(p.Ecosystem) + "\x00" + p.Name
+	}
 	return string(p.Ecosystem) + "\x00" + strings.ToLower(p.Name)
 }
 
@@ -311,8 +318,10 @@ func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
 		return tomlDeps(kind, string(data)), nil
 	case manifestEnvironment:
 		return environmentDeps(data)
+	case manifestPixi:
+		return pixiDeps(data)
 	case manifestGoMod:
-		return goModDeps(string(data)), nil
+		return goModDeps(data)
 	case manifestGemfile:
 		return gemfileDeps(string(data)), nil
 	}
@@ -487,7 +496,7 @@ func tomlDeps(kind manifestKind, text string) []Package {
 		}
 		if name != "" {
 			if m := tomlKV.FindStringSubmatch(line); m != nil && m[1] == "version" {
-				out = append(out, Package{Ecosystem: eco, Name: name, Spec: unquote(m[2])})
+				out = append(out, tomlVersion(Package{Ecosystem: eco, Name: name, Spec: unquote(m[2])}))
 			}
 			continue
 		}
@@ -540,6 +549,9 @@ func tomlVersion(p Package) Package {
 	if p.Spec == "*" {
 		p.Spec = ""
 	}
+	if p.Ecosystem == EcosystemCargo && !strings.HasPrefix(p.Spec, "=") {
+		return p
+	}
 	if v, ok := exactVersion(p.Ecosystem, p.Spec); ok {
 		p.Version = v
 	}
@@ -585,31 +597,23 @@ func environmentDeps(data []byte) ([]Package, error) {
 	return out, nil
 }
 
-func goModDeps(text string) []Package {
-	var out []Package
-	inBlock := false
-	for _, raw := range strings.Split(text, "\n") {
-		line, _, _ := strings.Cut(raw, "//")
-		fields := strings.Fields(line)
-		switch {
-		case len(fields) == 0:
-			continue
-		case fields[0] == "require" && len(fields) >= 2 && fields[1] == "(":
-			inBlock = true
-			continue
-		case inBlock && fields[0] == ")":
-			inBlock = false
-			continue
-		case fields[0] == "require" && len(fields) >= 3:
-			fields = fields[1:]
-		case !inBlock:
-			continue
-		}
-		if len(fields) >= 2 {
-			out = append(out, Package{Ecosystem: EcosystemGo, Name: fields[0], Spec: fields[1], Version: fields[1]})
-		}
+func goModDeps(data []byte) ([]Package, error) {
+	file, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		return nil, errManifest
 	}
-	return out
+	var out []Package
+	for _, req := range file.Require {
+		out = append(out, Package{Ecosystem: EcosystemGo, Name: req.Mod.Path, Spec: req.Mod.Version, Version: req.Mod.Version})
+	}
+	for _, repl := range file.Replace {
+		p := Package{Ecosystem: EcosystemGo, Name: repl.New.Path, Spec: repl.New.Version, Version: repl.New.Version}
+		if repl.New.Version == "" {
+			p.Name, p.Problem = manifestName, problemLocal
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 var gemLine = regexp.MustCompile(`^\s*gem\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?`)
@@ -624,4 +628,44 @@ func gemfileDeps(text string) []Package {
 		}
 	}
 	return out
+}
+
+func pixiDeps(data []byte) ([]Package, error) {
+	var doc struct {
+		Workspace    struct{ Channels []string }
+		Project      struct{ Channels []string }
+		Dependencies map[string]any
+		PyPI         map[string]any `toml:"pypi-dependencies"`
+		Features     map[string]any `toml:"feature"`
+		Targets      map[string]any `toml:"target"`
+	}
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil, errManifest
+	}
+	var out []Package
+	for _, channel := range append(doc.Workspace.Channels, doc.Project.Channels...) {
+		if channel != "conda-forge" && channel != "bioconda" {
+			out = append(out, Package{Ecosystem: EcosystemConda, Name: manifestName, Problem: problemOtherSource})
+		}
+	}
+	if len(doc.Features)+len(doc.Targets) > 0 {
+		out = append(out, Package{Ecosystem: EcosystemConda, Name: manifestName, Problem: problemUnparsed})
+	}
+	for name, raw := range doc.Dependencies {
+		if spec, ok := raw.(string); ok {
+			p := Package{Ecosystem: EcosystemConda, Name: name, Spec: spec}
+			p.Version, _ = exactVersion(p.Ecosystem, spec)
+			out = append(out, p)
+		} else {
+			out = append(out, Package{Ecosystem: EcosystemConda, Name: name, Problem: problemUnparsed})
+		}
+	}
+	for name, raw := range doc.PyPI {
+		if spec, ok := raw.(string); ok {
+			out = append(out, parsePEP508Arg(name+spec))
+		} else {
+			out = append(out, Package{Ecosystem: EcosystemPyPI, Name: name, Problem: problemUnparsed})
+		}
+	}
+	return out, nil
 }

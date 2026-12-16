@@ -359,8 +359,18 @@ Use `nullify-pkg status` to investigate a refusal.
 
 The deny setting covers unavailable or missing policies, unsupported ecosystems,
 unreadable inputs and checks above 50 packages or 4 MiB of install inputs.
-Examples include npm lockfiles and pip requirements under the working directory.
-Test this limit on your projects before deployment.
+Preflight checks read inputs under the working directory, including npm
+lockfiles, pip requirements, basic Pixi manifests, Go module requirements,
+Cargo dependencies and literal Gemfile entries. Use exact versions for Go,
+Cargo and gems. Missing decisions and unsupported sources stop the launcher.
+Test the limits on your own projects before deployment.
+
+Deploy the helper update and rerun its per-user configuration before adding
+new executable paths. The [manager setup table](../packaging/package-firewall/README.md#configure-the-native-clients)
+lists all 25 launchers and their required settings. Install the protected shim
+directory first in PATH before starting the coding agent, shells and IDEs.
+Use `nullify doctor --managed` under each pilot account and resolve every
+missing executable, stale launcher or failed gateway check.
 
 Restrict outbound connections to the tenant gateway and approved services,
 including off-network devices, containers and WSL. A proxy or endpoint control

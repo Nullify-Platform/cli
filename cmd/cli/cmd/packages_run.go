@@ -93,7 +93,10 @@ func runNativeManager(args []string) error {
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(strings.ToUpper(entry), "NULLIFY_") })
 	if host := managedGateway(); host != "" {
-		env = managedRegistryEnv(args[0], host, env)
+		env, err = managedClientEnv(args[0], host, env)
+		if err != nil {
+			return err
+		}
 	}
 	return execManager(path, args, env)
 }

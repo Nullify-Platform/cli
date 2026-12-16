@@ -62,7 +62,7 @@ func TestManifestChanges(t *testing.T) {
 			want: []Package{{Ecosystem: EcosystemGo, Name: "github.com/a/b", Spec: "v1.1.0", Version: "v1.1.0"},
 				{Ecosystem: EcosystemGo, Name: "github.com/c/d", Spec: "v0.2.0", Version: "v0.2.0"}}},
 		{name: "Cargo.toml", path: "Cargo.toml", after: "[dependencies]\nserde = { version = \"1.0.200\", features = [\"derive\"] }\n\n[dependencies.tokio]\nversion = \"1\"\n",
-			want: []Package{{Ecosystem: EcosystemCargo, Name: "serde", Spec: "1.0.200", Version: "1.0.200"},
+			want: []Package{{Ecosystem: EcosystemCargo, Name: "serde", Spec: "1.0.200"},
 				{Ecosystem: EcosystemCargo, Name: "tokio", Spec: "1"}}},
 		{name: "Gemfile", path: "Gemfile", after: "source 'https://rubygems.org'\ngem 'rails', '7.1.3'\ngem \"puma\"\n",
 			want: []Package{{Ecosystem: EcosystemGem, Name: "puma"},

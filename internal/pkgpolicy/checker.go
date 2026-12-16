@@ -248,6 +248,10 @@ func (c *Checker) preparePackage(p Package) Package {
 	if _, source, ok := strings.Cut(p.String(), "://"); ok && strings.ContainsAny(source, "@?#") {
 		return Package{Ecosystem: p.Ecosystem, Name: "(private source)", Problem: problemNotRegistry}
 	}
+	if p.Problem == "" && p.Ecosystem.requiresPin() &&
+		p.Version == "" && p.Name != "nullify-pkgfirewall-canary" {
+		p.Problem = "pin an exact package version"
+	}
 	if p.gatewayHost != "" && p.gatewayHost == c.gateway && p.Problem == problemOtherSource {
 		p.Problem = ""
 	}
@@ -384,6 +388,10 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 	d, err := c.explainer.Explain(ctx, e, name, version)
 	if err != nil {
 		return Decision{}, err
+	}
+	if e.requiresPin() &&
+		(d.Ecosystem != string(e) || d.Name != name || d.PackageVersion != version) {
+		return Decision{}, fmt.Errorf("%w: response does not match the requested package", ErrFirewall)
 	}
 	switch d.Action {
 	case "allow", "hide", "block":

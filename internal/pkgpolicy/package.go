@@ -4,7 +4,11 @@ package pkgpolicy
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // Ecosystem is a package ecosystem.
@@ -25,11 +29,15 @@ const (
 // Covered reports whether the package firewall has policy for the ecosystem.
 func (e Ecosystem) Covered() bool {
 	switch e {
-	case EcosystemNPM, EcosystemPyPI, EcosystemConda, EcosystemPyTorch:
+	case EcosystemNPM, EcosystemPyPI, EcosystemConda, EcosystemPyTorch, EcosystemGo, EcosystemCargo, EcosystemGem:
 		return true
 	default:
 		return false
 	}
+}
+
+func (e Ecosystem) requiresPin() bool {
+	return e == EcosystemGo || e == EcosystemCargo || e == EcosystemGem
 }
 
 // ParseEcosystem parses an ecosystem name. It accepts pip and python as pypi, and crates and rubygems as cargo
@@ -119,6 +127,8 @@ func splitAt(s string) (name, spec string) {
 	return s[:i], s[i+1:]
 }
 
+var gemVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
 // exactVersion returns the version that spec pins, if it pins one.
 func exactVersion(e Ecosystem, spec string) (string, bool) {
 	spec = strings.TrimSpace(spec)
@@ -138,9 +148,18 @@ func exactVersion(e Ecosystem, spec string) (string, bool) {
 		if v, ok := strings.CutPrefix(spec, "=="); ok && !strings.ContainsAny(v, ",*|") {
 			return strings.TrimSpace(v), true
 		}
-	default:
-		v := strings.TrimPrefix(strings.TrimPrefix(spec, "="), "@")
-		if v != "" && !strings.ContainsAny(v, " <>|^~*,") {
+	case EcosystemGo:
+		if spec != "" && module.CanonicalVersion(spec) == spec {
+			return spec, true
+		}
+	case EcosystemCargo:
+		v := strings.TrimPrefix(spec, "=")
+		if semver.IsValid("v"+v) && semver.Canonical("v"+v)+semver.Build("v"+v) == "v"+v {
+			return v, true
+		}
+	case EcosystemGem:
+		v := strings.TrimSpace(strings.TrimPrefix(spec, "="))
+		if gemVersion.MatchString(v) {
 			return v, true
 		}
 	}
