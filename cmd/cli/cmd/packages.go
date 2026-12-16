@@ -53,8 +53,8 @@ var packagesCheckCmd = &cobra.Command{
 	Short: "Check packages, an install command or a manifest change against your package policy",
 	Long: `Checks packages against your organisation's package policy: packages given as <ecosystem> <name>[@version]
 or <ecosystem>:<name>[@version], the packages of an install command after --, or the dependencies that a manifest
-adds or changes compared with the last commit (--manifest). Ecosystems: npm, pypi, conda and pytorch are covered by
-the policy; go, cargo and gem are shown as not covered. Packages from a git host, a URL or an archive cannot be
+adds or changes compared with the last commit (--manifest). The policy covers npm, pypi, conda, pytorch, go, cargo
+and gem. Use an exact module, crate or gem version. Packages from a git host, a URL or an archive cannot be
 verified.
 
 --json (or -o json) writes one JSON document: schemaVersion 1, a verdict (allow, warn, unknown or deny), the
@@ -67,7 +67,8 @@ the call. When Nullify cannot check a package, the call runs with a visible warn
 Exit codes: 0 allowed or warned, 1 a package is blocked, 3 a package could not be checked, 4 usage.`,
 	Example: `  nullify packages check npm lodash@4.17.21
   nullify packages check npm:lodash@4.17.21 pypi:requests --json
-  nullify packages check -- npm install left-pad
+  nullify packages check go:golang.org/x/text@v0.20.0 cargo:serde@1.0.200 gem:rack@3.1.8
+  nullify packages check -- npm install left-pad@1.3.0
   nullify packages check --manifest package.json -o json
   nullify packages check --hook claude-code < hook-input.json`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -202,7 +203,7 @@ func managedDenyUnchecked(settings *managed.Settings) bool {
 func manifestVersions(ctx context.Context, path string) (before, after []byte, err error) {
 	if !pkgpolicy.IsManifest(path) {
 		return nil, nil, fmt.Errorf("%s is not a manifest that the check reads (package.json, requirements*.txt, "+
-			"pyproject.toml, Pipfile, environment.yml, go.mod, Cargo.toml, Gemfile)", path)
+			"pyproject.toml, Pipfile, environment.yml, pixi.toml, go.mod, Cargo.toml, Gemfile)", path)
 	}
 	after, err = os.ReadFile(path)
 	if err != nil {

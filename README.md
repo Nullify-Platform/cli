@@ -251,6 +251,7 @@ The full-screen chat connects in the background. Check the folder before you tru
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+
 ## Package firewall
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
@@ -261,6 +262,10 @@ registries for resolution.
 
 ```sh
 nullify packages run -- npm install lodash@4.17.21
+nullify packages check go:golang.org/x/text@v0.20.0 cargo:serde@1.0.200 gem:rack@3.1.8
+nullify packages check -- go mod download golang.org/x/text@v0.20.0
+nullify packages check -- cargo add serde@=1.0.200
+nullify packages check -- bundle add rack --version 3.1.8
 nullify packages aliases npm npx pnpm yarn bun pip pip3 uv conda
 nullify packages aliases --powershell pip uv
 ```
@@ -275,8 +280,7 @@ unknown decisions. Other commands such as version checks pass through.
 Aliases only affect commands that use them. For managed machines, deploy the
 [managed gateway policy](docs/managed-settings.md#managed-package-downloads)
 and [install command shims and restrict outbound traffic](packaging/package-firewall/README.md).
-The gateway checks actual
-downloads, including versions chosen by the resolver and transitive dependencies.
+The gateway checks actual downloads, including versions chosen by the resolver and transitive dependencies.
 Cached packages, arbitrary scripts and unsupported managers need separate controls.
 
 ## Search across Nullify
@@ -404,8 +408,12 @@ Plain `git push` uses the checked launcher. Other Git commands, including
 overrides are refused. The CLI also routes npm, npx, pnpm, pnpx, yarn, bun,
 bunx, deno, volta, pip, pip3, uv, uvx, pipx, poetry, pdm, pipenv, conda,
 mamba, micromamba, pixi, go, cargo, gem and bundle. Recognized installs with
-unverifiable dependencies stop, including those in unsupported ecosystems
-such as Go, Cargo and RubyGems. Ordinary non-install commands keep their arguments.
+unverifiable dependencies stop. Pin exact versions for Go modules, Cargo
+crates and Ruby gems. Use the registered Go module path with its original
+case and leading `v` on the version. An unqualified `cargo add serde@1.0.200`
+permits compatible updates. Use `cargo add serde@=1.0.200` for a pin.
+Deno support covers npm packages only. The CLI does not implement JSR.
+Ordinary non-install commands keep their arguments.
 
 This setup follows PATH. An absolute executable path, shell function, virtual
 environment, IDE or container can use a different tool. It does not enroll a

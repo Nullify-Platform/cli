@@ -33,7 +33,7 @@ func TestPackageCommands(t *testing.T) {
 		}
 		q := r.URL.Query()
 		action, rule := "allow", ""
-		if q.Get("name") == canary {
+		if q.Get("name") == canary || q.Get("name") == "example.com/"+canary {
 			action, rule = "block", "canary"
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -94,6 +94,31 @@ func TestPackageCommands(t *testing.T) {
 	code, out = run("", "run", "--", "npm", "install", "ok@1.0.0")
 	require.Equal(t, 37, code, out)
 	require.Contains(t, out, "delegated install ok@1.0.0")
+
+	for _, args := range [][]string{
+		{"go", "mod", "download", "example.com/ok@v1.0.0"},
+		{"cargo", "install", "ok", "--version", "1.0.0"},
+		{"gem", "install", "ok", "-v", "1.0.0"},
+		{"bundle", "add", "ok", "--version", "1.0.0"},
+	} {
+		require.NoError(t, os.Link(filepath.Join(dir, "npm"), filepath.Join(dir, args[0])))
+		versionFlag := "--version"
+		if args[0] == "go" {
+			versionFlag = "version"
+		}
+		code, out = run("", "run", "--", args[0], versionFlag)
+		require.Equal(t, 37, code, out)
+		code, out = run("", append([]string{"run", "--"}, args...)...)
+		require.Equal(t, 37, code, out)
+		require.Contains(t, out, "delegated "+strings.Join(args[1:], " "))
+		for i, arg := range args {
+			args[i] = strings.Replace(arg, "ok", canary, 1)
+		}
+		code, out = run("", append([]string{"run", "--"}, args...)...)
+		require.Equal(t, 1, code, out)
+		require.Contains(t, out, "canary")
+		require.NotContains(t, out, "delegated")
+	}
 
 	sub := filepath.Join(dir, "sub")
 	require.NoError(t, os.Mkdir(sub, 0700))

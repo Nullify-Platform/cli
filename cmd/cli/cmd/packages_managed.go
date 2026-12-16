@@ -38,9 +38,7 @@ func managedManagerPath(settings *managed.Settings, name string) (string, error)
 	if !settings.Present() || settings.RequiredGuardrails.PackageGateway == "" {
 		return "", errManagedPackage
 	}
-	switch name {
-	case "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "pip", "pip3", "uv", "uvx", "conda", "mamba", "micromamba":
-	default:
+	if _, ok := packageManagers[name]; !ok {
 		return "", errManagedPackage
 	}
 	path := settings.RequiredGuardrails.PackageManagerPaths[name]
@@ -74,16 +72,22 @@ func validateManagedRun(settings *managed.Settings, args []string, required bool
 	if err != nil {
 		return errManagedSource
 	}
-	return managed.CheckProjectSources(dir, home, string(packageManagers[args[0]]))
+	return managed.CheckManagerSources(dir, home, string(packageManagers[args[0]]), args[0], settings.RequiredGuardrails.PackageGateway)
 }
 
 func checkManagedSources(args, env []string, host string) error {
+	if len(args) == 0 {
+		return errManagedPackage
+	}
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
+		key := strings.ToUpper(name)
+		if managerOverride(args[0], key) {
+			return errManagedSource
+		}
 		if value == "" {
 			continue
 		}
-		key := strings.ToUpper(name)
 		switch key {
 		case "NPM_CONFIG_REGISTRY", "YARN_REGISTRY", "YARN_NPM_REGISTRY_SERVER", "PNPM_CONFIG_REGISTRY", "BUN_CONFIG_REGISTRY":
 			if strings.TrimSuffix(value, "/") != "https://"+host+"/npm" {
@@ -110,8 +114,26 @@ func checkManagedSources(args, env []string, host string) error {
 			if index == 0 {
 				return errManagedSource
 			}
-		case "--config", "--registry", "--npm-registry-server", "--userconfig", "--user-config", "--globalconfig", "--global-config", "--config-file", "--no-config", "--no-rc", "--rc-file", "--use-yarnrc", "--project", "--directory", "--dir", "--cwd", "--prefix", "--index", "--default-index", "--index-url", "--extra-index-url", "--find-links", "--trusted-host", "--allow-insecure-host", "--isolated", "--no-index", "--channel", "--override-channels", "--channel-alias", "--proxy", "--https-proxy", "--insecure", "--no-strict-ssl":
+		case "--manifest-path", "--gemfile", "--norc", "--source", "--no-source", "--sources", "--clear-sources", "--index-url", "--pypi-mirror", "--pip-args", "--ignore-certificate-errors", "--unsafely-ignore-certificate-errors", "--no-lock", "--lockfile", "--auth-file", "--git", "--path", "--root", "--config", "--registry", "--npm-registry-server", "--userconfig", "--user-config", "--globalconfig", "--global-config", "--config-file", "--no-config", "--no-rc", "--rc-file", "--use-yarnrc", "--project", "--directory", "--dir", "--cwd", "--prefix", "--index", "--default-index", "--extra-index-url", "--find-links", "--trusted-host", "--allow-insecure-host", "--isolated", "--no-index", "--channel", "--override-channels", "--channel-alias", "--proxy", "--https-proxy", "--insecure", "--no-strict-ssl":
 			return errManagedSource
+		}
+		switch args[0] {
+		case "go":
+			if strings.HasPrefix(key, "-modfile") || (key == "-w" || key == "-u") && args[1] == "env" || strings.HasPrefix(arg, "-C") {
+				return errManagedSource
+			}
+		case "gem", "bundle":
+			if strings.HasPrefix(arg, "-s") || strings.HasPrefix(arg, "-g") || key == "sources" || key == "mirror" {
+				return errManagedSource
+			}
+		case "pdm", "poetry", "deno":
+			if strings.HasPrefix(arg, "-c") || strings.HasPrefix(arg, "-C") || strings.HasPrefix(arg, "-P") || key == "source" {
+				return errManagedSource
+			}
+		case "cargo":
+			if strings.HasPrefix(arg, "-Z") || strings.HasPrefix(arg, "-C") {
+				return errManagedSource
+			}
 		}
 		switch packageManagers[args[0]] {
 		case pkgpolicy.EcosystemPyPI:
@@ -129,6 +151,67 @@ func checkManagedSources(args, env []string, host string) error {
 		}
 	}
 	return nil
+}
+
+func managerOverride(name, key string) bool {
+	switch key {
+	case "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES":
+		return true
+	}
+	switch packageManagers[name] {
+	case pkgpolicy.EcosystemGo:
+		switch key {
+		case "GOENV", "GOFLAGS", "GONOPROXY", "GOPROXY", "GOINSECURE", "GOPRIVATE", "GOSUMDB", "GONOSUMDB", "GOAUTH", "GOVCS", "NETRC", "GOWORK", "GOTOOLCHAIN", "GO111MODULE":
+			return true
+		}
+	case pkgpolicy.EcosystemCargo:
+		return strings.HasPrefix(key, "CARGO_") || key == "RUSTC_WRAPPER" || key == "RUSTC_WORKSPACE_WRAPPER"
+	case pkgpolicy.EcosystemGem:
+		return strings.HasPrefix(key, "BUNDLE_") || strings.HasPrefix(key, "RUBYGEMS_") || key == "GEMRC" || key == "GEM_HOST" || key == "RUBYOPT" || key == "RUBYLIB"
+	case pkgpolicy.EcosystemPyPI:
+		return strings.HasPrefix(key, "PDM_") || strings.HasPrefix(key, "POETRY_") || strings.HasPrefix(key, "PIPENV_") || key == "PIPX_DEFAULT_PYTHON" || key == "PIPX_DEFAULT_BACKEND" || key == "NETRC"
+	case pkgpolicy.EcosystemConda:
+		return strings.HasPrefix(key, "PIXI_") || strings.HasPrefix(key, "RATTLER_")
+	case pkgpolicy.EcosystemNPM:
+		return key == "DENO_AUTH_TOKENS" || key == "DENO_CERT" || key == "VOLTA_HOME" && name == "volta"
+	}
+	return false
+}
+
+func managedClientEnv(name, host string, env []string) ([]string, error) {
+	config, err := os.UserConfigDir()
+	if err != nil || !filepath.IsAbs(config) {
+		return nil, errManagedSource
+	}
+	clients := filepath.Join(config, "nullify", "pkgfirewall", "clients")
+	if strings.ContainsRune(clients, os.PathListSeparator) {
+		return nil, errManagedSource
+	}
+	path := func(key, group, file string) {
+		env = append(env, key+"="+filepath.Join(clients, group, file))
+	}
+	switch name {
+	case "go":
+		path("GOENV", "go", "env")
+		path("NETRC", "go", "netrc")
+		env = append(env, "GOAUTH=netrc", "GOWORK=off", "GOTOOLCHAIN=local")
+	case "cargo":
+		path("CARGO_HOME", "cargo", "")
+	case "gem", "bundle":
+		path("GEMRC", "gem", "gemrc")
+		path("BUNDLE_USER_CONFIG", "gem", "config")
+	case "pipenv", "poetry":
+		path("NETRC", "pypi", "netrc")
+		if name == "pipenv" {
+			env = append(env, "PIPENV_DONT_LOAD_ENV=1", "PIPENV_PYPI_MIRROR=https://"+host+"/pypi/simple/")
+		}
+	case "pdm":
+		path("PDM_CONFIG_FILE", "pypi", "pdm.toml")
+	case "pixi":
+		path("PIXI_HOME", "pixi", "")
+		path("RATTLER_AUTH_FILE", "pixi", "auth.json")
+	}
+	return managedRegistryEnv(name, host, env), nil
 }
 
 func managedRegistryEnv(name, host string, env []string) []string {

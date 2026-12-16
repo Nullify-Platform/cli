@@ -43,11 +43,57 @@ below illustrates one customer-managed deployment.
    `Get-Command npm -All`. Stage a new directory for each CLI upgrade and
    switch PATH after testing it, particularly for Windows hard links.
 
-| Ecosystem | Managed commands |
-|---|---|
-| npm | `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun`, `bunx` |
-| Python | `pip`, `pip3`, `uv`, `uvx` |
-| conda | `conda`, `mamba`, `micromamba` |
+## Configure the native clients
+
+Per-user setup and managed shims use the same 25 command names. Personal
+launchers check policy and preserve the existing registry configuration.
+Managed commands also require the trusted executable and live device gate.
+Refresh the helper's per-user configuration before you enable new launchers.
+Install only approved client versions. Verify each client against the tenant
+gateway with an empty cache. Examples below use illustrative package versions.
+Check your own policy before installing a package.
+
+| Managed command names | Example of pinned input | Required download route |
+|---|---|---|
+| `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun`, `bunx`, `volta`, `deno` | `npm install lodash@4.17.21`, `deno add npm:lodash@4.17.21` | The helper's npm-family settings and the tenant `/npm/` registry. Deno covers npm packages only. Volta toolchains and JSR require separate controls. |
+| `pip`, `pip3`, `uv`, `uvx`, `pipx`, `poetry`, `pdm`, `pipenv` | `uv pip install requests==2.31.0` | Use the tenant `/pypi/simple/` index. The helper configures pip and uv. Use an approved pip or uv backend for pipx. See the project settings below. |
+| `conda`, `mamba`, `micromamba`, `pixi` | `pixi add numpy==2.2.1` | The helper configures conda and Pixi. Use `conda-forge` and `bioconda` with the tenant's `/conda/` mirrors for Pixi. |
+| `go` | `go mod download golang.org/x/text@v0.20.0` | The helper sets the sole proxy to `/go/` and routes signed checksum lookups through `/go/sumdb/sum.golang.org`. Retain the module path's case. |
+| `cargo` | `cargo install ripgrep --version 14.1.1`, `cargo add serde@=1.0.200` | The helper replaces crates.io with the tenant's authenticated sparse index at `/cargo/`. Pin Cargo.toml requirements with `=1.0.200`. |
+| `gem`, `bundle` | `gem install rack -v 3.1.8`, `bundle add rack --version 3.1.8` | The helper writes RubyGems sources and a Bundler mirror for `https://rubygems.org` using `/gem/`. Use literal, exact Gemfile versions. |
+
+The helper stores private client files under `nullify/pkgfirewall/clients` in
+the user's OS configuration directory. The launcher selects those files
+through `GOENV`, `GOAUTH`, `NETRC`, `CARGO_HOME`, `GEMRC`,
+`BUNDLE_USER_CONFIG`, `PDM_CONFIG_FILE`, `PIXI_HOME` and
+`RATTLER_AUTH_FILE` as appropriate. Treat the files as credentials. Never
+copy them to a project, shell profile or support log. Cargo and Pixi use
+separate managed homes. Review their binary installation paths during the pilot.
+Managed Go uses the installed toolchain and disables workspace selection.
+Remove conflicting registry variables and project overrides before rollout.
+
+Use [Poetry's primary package source](https://python-poetry.org/docs/repositories/)
+in the project's `pyproject.toml`. Replace the example hostname with the
+enrolled gateway and keep the trailing slash. The launcher requires this
+single primary source when it checks a Poetry project.
+
+```toml
+[[tool.poetry.source]]
+name = "nullify"
+priority = "primary"
+url = "https://replace-with-tenant.pkg.example/pypi/simple/"
+```
+
+The launcher sets [Pipenv's mirror](https://pipenv.pypa.io/en/latest/configuration.html)
+and disables dotenv loading. Keep the default PyPI source in Pipfile.
+[PDM](https://pdm-project.org/latest/reference/cli/) uses the helper's
+private configuration. For projects with custom indexes, Git sources,
+local replacements or dynamic manifests, review compatibility before
+enforcing the policy. An unverified install can be refused. Use the native
+[Go](https://go.dev/ref/mod), [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-install.html),
+[RubyGems](https://guides.rubygems.org/configuration/) and
+[Pixi](https://pixi.prefix.dev/latest/reference/pixi_configuration/) documentation
+to check that the installed clients honor these settings.
 
 Managed runs refuse common alternate registry flags, proxy environment
 variables, direct URL arguments and project source overrides. Use transparent

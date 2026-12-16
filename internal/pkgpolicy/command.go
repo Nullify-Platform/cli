@@ -569,7 +569,7 @@ func (s *scan) result(script string) ([]Package, bool) {
 	pkgs := s.pkgs
 	if s.changesSource {
 		for i := range pkgs {
-			if pkgs[i].Problem == "" && pkgs[i].Ecosystem != EcosystemGo {
+			if pkgs[i].Problem == "" {
 				pkgs[i].Problem = problemOtherSource
 			}
 		}
@@ -869,7 +869,7 @@ func toolName(word string) string {
 var (
 	// manifestFile matches a manifest or lock file in a word.
 	manifestFile = regexp.MustCompile(`(?i)(^|[^\w.-])(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|` +
-		`requirements[\w.-]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pdm\.lock|pipfile(\.lock)?|environment\.ya?ml|` +
+		`requirements[\w.-]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pdm\.lock|pipfile(\.lock)?|environment\.ya?ml|pixi\.toml|` +
 		`gemfile(\.lock)?|cargo\.(toml|lock)|go\.(mod|sum))($|[^\w.-])`)
 	// sourceFile matches a package manager configuration file that can name a registry, index or channel.
 	sourceFile = regexp.MustCompile(`(?i)(^|[^\w.-])(\.npmrc|\.yarnrc(\.ya?ml)?|\.pnpmrc|bunfig\.toml|pip\.conf|pip\.ini|uv\.toml|` +
@@ -881,7 +881,7 @@ var (
 		`uv_find_links|poetry_repositories_\w+|pipenv_pypi_mirror|conda_channels|bundle_mirror__\w+|` +
 		`cargo_registries_\w+|cargo_registry_\w+|gem_source|npm_config_userconfig|npm_config_globalconfig|` +
 		`bun_config_registry|pip_config_file|uv_config_file|condarc|mambarc|conda_channel_alias|yarn_rc_filename|` +
-		`poetry_config_dir|cargo_home|bundle_user_config)\s*=`)
+		`poetry_config_dir|cargo_home|bundle_user_config|gemrc|goproxy|goprivate|gonoproxy|gosumdb|goenv|goauth|pdm_config_file|pdm_pypi_url|pixi_home)\s*=`)
 	// homeEnv matches the assignment of a home or configuration folder, where package managers read their
 	// configuration.
 	homeEnv = regexp.MustCompile(`(?i)(^|[\s;&|(:])(home|xdg_config_home|userprofile|appdata)\s*=`)
@@ -1016,7 +1016,7 @@ func findInstalls(words []string) []install {
 		if tool == "xargs" || tool == "parallel" {
 			fromInput = true
 		}
-		if i > 0 && tool == "yarn" && len(words) == i+1 {
+		if i > 0 && (tool == "yarn" || tool == "bundle") && len(words) == i+1 {
 			continue
 		}
 		if !installTools[tool] && !isPip(tool) && !isPython(tool) {
@@ -1086,7 +1086,7 @@ var (
 		"--config-settings", "--group", "--optional", "--extra", "--index", "--default-index", "--package", "--directory",
 		"--project", "-p", "--python", "-G", "--source", "-E", "--extras", "--only-binary", "--no-binary", "--retries",
 		"--timeout", "--proxy", "--cert", "--client-cert", "--exists-action", "--keyring-provider", "--categories",
-		"--dev-group", "--from", "--with", "--with-requirements", "--with-editable", "--spec", "--suffix", "--pip-args",
+		"--dev-group", "--from", "-w", "--with", "--with-requirements", "--with-editable", "--spec", "--suffix", "--pip-args",
 		"--pypi-mirror", "--global-option", "--config-file"}
 	condaValued  = []string{"-c", "--channel", "-n", "--name", "-p", "--prefix", "--file", "-f", "--repodata-fn", "--solver", "-s", "--spec", "-e", "--environment", "--manifest-path", "--feature"}
 	cargoValued  = []string{"--vers", "--version", "--git", "--branch", "--tag", "--rev", "--path", "--registry", "-p", "--package", "-F", "--features", "--rename", "--target", "--root", "--index", "-j", "--jobs", "--profile", "--manifest-path"}
@@ -1192,7 +1192,7 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	npx := installer{eco: EcosystemNPM, valued: npxValued, sources: npmSources, pkgFlags: []string{"-p", "--package"}, parse: parseNPMArg, runner: true}
 	create := installer{eco: EcosystemNPM, valued: npmValued, sources: npmSources, parse: parseCreateArg, runner: true}
 	pip := installer{eco: EcosystemPyPI, valued: pipValued, sources: pipSources, pkgFlags: []string{"-e", "--editable"}, parse: parsePEP508Arg}
-	uvx := installer{eco: EcosystemPyPI, valued: pipValued, sources: pipSources, pkgFlags: []string{"--from", "--with", "--with-editable"}, parse: parsePEP508Arg, runner: true}
+	uvx := installer{eco: EcosystemPyPI, valued: pipValued, sources: pipSources, pkgFlags: []string{"--from", "-w", "--with", "--with-editable"}, parse: parsePEP508Arg, runner: true}
 
 	verb := firstArg(args, npmValued)
 	switch {
@@ -1306,15 +1306,21 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	case tool == "pixi" && (verb == "install" || verb == "update" || verb == "upgrade"):
 		conda.manifest = true
 		return conda, args, true
+	case tool == "go" && firstArg(args, goValued) == "mod" && firstArg(dropWord(args, "mod"), goValued) == "download":
+		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg}, dropWord(args, "mod"), true
+	case tool == "go" && firstArg(args, goValued) == "run" && strings.Contains(firstArg(dropWord(args, "run"), goValued), "@"):
+		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg, runner: true}, args, true
 	case tool == "go" && (firstArg(args, goValued) == "get" || firstArg(args, goValued) == "install"):
 		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg}, args, true
+	case tool == "cargo" && firstArg(args, cargoValued) == "fetch":
+		return installer{eco: EcosystemCargo, valued: cargoValued, sources: cargoSources, parse: parseAtArg(EcosystemCargo), manifest: true}, args, true
 	case tool == "cargo" && (firstArg(args, cargoValued) == "add" || firstArg(args, cargoValued) == "install"):
 		return installer{eco: EcosystemCargo, valued: cargoValued, sources: cargoSources, parse: parseAtArg(EcosystemCargo)}, args, true
 	case tool == "gem" && (firstArg(args, gemValued) == "install" || firstArg(args, gemValued) == "update"):
 		return installer{eco: EcosystemGem, valued: gemValued, sources: gemSources, parse: parseAtArg(EcosystemGem)}, args, true
 	case tool == "bundle" && firstArg(args, gemValued) == "add":
 		return installer{eco: EcosystemGem, valued: gemValued, sources: gemSources, parse: parseAtArg(EcosystemGem)}, args, true
-	case tool == "bundle" && firstArg(args, gemValued) == "install":
+	case tool == "bundle" && (len(args) == 0 || firstArg(args, gemValued) == "install" || firstArg(args, gemValued) == "update"):
 		return installer{eco: EcosystemGem, valued: gemValued, sources: gemSources, parse: parseAtArg(EcosystemGem), manifest: true}, args, true
 	case tool == "deno" && (firstArg(args, denoValued) == "add" || firstArg(args, denoValued) == "install" || firstArg(args, denoValued) == "i"):
 		return installer{eco: EcosystemNPM, valued: denoValued, parse: parseDenoArg}, args, true
@@ -1356,7 +1362,7 @@ func parseInstall(words []string) (install, bool) {
 		return install{}, false
 	}
 	tool := toolName(words[0])
-	if len(words) < 2 && tool != "yarn" {
+	if len(words) < 2 && tool != "yarn" && tool != "bundle" {
 		return install{}, false
 	}
 	in, args, ok := selectInstaller(tool, words[1:])
@@ -1408,6 +1414,9 @@ func parseInstall(words []string) (install, bool) {
 		}
 		if !endFlags && strings.HasPrefix(a, "-") && a != "-" {
 			name, value, hasValue := strings.Cut(a, "=")
+			if len(name) > 2 && strings.HasPrefix(name, "-w") && contains(in.pkgFlags, "-w") {
+				name, value, hasValue = "-w", a[2:], true
+			}
 			if !hasValue && len(name) > 2 && name[1] != '-' && (contains(in.sources, name[:2]) ||
 				in.eco == EcosystemPyPI && name[:2] == "-r" || in.eco == EcosystemConda && name[:2] == "-f" ||
 				(in.eco == EcosystemNPM || tool == "poetry") && name[:2] == "-C") {
@@ -1422,7 +1431,7 @@ func parseInstall(words []string) (install, bool) {
 				i++
 			}
 			switch {
-			case tool == "npm" && name == "--prefix",
+			case tool == "go" && name == "-C", tool == "npm" && name == "--prefix",
 				tool == "pnpm" && (name == "--dir" || name == "-C"),
 				(tool == "yarn" || tool == "bun") && name == "--cwd",
 				tool == "uv" && (name == "--directory" || name == "--project"),
@@ -1444,7 +1453,9 @@ func parseInstall(words []string) (install, bool) {
 				out.fromManifest = true
 				out.files = append(out.files, value)
 			case contains(in.pkgFlags, name) && hasValue:
-				pkgFlagSeen = true
+				if name != "-w" && name != "--with" && name != "--with-editable" {
+					pkgFlagSeen = true
+				}
 				add(value)
 			case contains(in.sources, name) && hasValue, strings.HasPrefix(name, "--@") && strings.HasSuffix(name, ":registry"):
 				switch {
@@ -1462,10 +1473,13 @@ func parseInstall(words []string) (install, bool) {
 				out.otherSource = true
 			case name == "--pip-args" && hasValue && pipArgsSource(value):
 				out.otherSource = true
-			case in.eco == EcosystemGem && (name == "-g" || name == "--file"):
+			case in.eco == EcosystemGem && (name == "-g" || name == "--file" || name == "--gemfile"),
+				in.eco == EcosystemCargo && (name == "--manifest-path" || name == "--config"),
+				in.eco == EcosystemGo && name == "-modfile":
+				out.target = dynamicWord
 				out.fromManifest = true
 			}
-			if name == "-v" || name == "--version" || name == "--vers" {
+			if name == "-v" && in.eco == EcosystemGem || name == "--version" || name == "--vers" {
 				versionFlag = value
 			}
 			continue
@@ -1484,6 +1498,11 @@ func parseInstall(words []string) (install, bool) {
 		if in.localBin && in.runner {
 			out.localBin = a
 		}
+		if in.runner && (tool == "uv" || tool == "uvx") {
+			if name, version, ok := strings.Cut(a, "@"); ok && version != "" && version[0] >= '0' && version[0] <= '9' && !notRegistry(a) {
+				a = name + "==" + version
+			}
+		}
 		add(a)
 		if in.runner {
 			break
@@ -1498,10 +1517,16 @@ func parseInstall(words []string) (install, bool) {
 		if out.otherSource && p.Problem == "" {
 			p.Problem = problemOtherSource
 		}
+		if in.eco == EcosystemCargo && firstArg(args, cargoValued) == "add" && !strings.HasPrefix(p.Spec, "=") {
+			p.Version = ""
+		}
 		if versionFlag != "" && p.Spec == "" && (in.eco == EcosystemGem || in.eco == EcosystemCargo) {
 			p.Spec = versionFlag
 			p.Version, _ = exactVersion(in.eco, versionFlag)
 		}
+	}
+	if tool == "go" && firstArg(args, goValued) == "download" && len(out.pkgs) == 0 {
+		out.fromManifest = true
 	}
 	if in.manifest || (len(out.pkgs) == 0 && !in.runner && in.eco != EcosystemGo) {
 		out.fromManifest = true

@@ -116,3 +116,35 @@ func TestManagedLockfileSources(t *testing.T) {
 		require.Equal(t, problemOtherSource, NewChecker(Config{}).preparePackage(pkgs[0]).Problem)
 	}
 }
+
+func TestAdditionalManagerManifests(t *testing.T) {
+	for _, tc := range []struct{ file, body, command, name, version string }{
+		{"go.mod", "module example.org/test\nrequire example.org/Mixed v1.2.3\n", "go mod download", "example.org/Mixed", "v1.2.3"},
+		{"Cargo.toml", "[dependencies]\nserde = '=1.2.3'\n", "cargo fetch", "serde", "1.2.3"},
+		{"Gemfile", "source 'https://rubygems.org'\ngem 'rack', '1.2.3'\n", "bundle install", "rack", "1.2.3"},
+		{"pixi.toml", "[workspace]\nchannels=['conda-forge']\n[dependencies]\ndemo = '==1.2.3'\n", "pixi install", "demo", "1.2.3"},
+	} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0600))
+		pkgs, ok := InstallPackages(tc.command, dir, false)
+		require.True(t, ok, tc.command)
+		require.Len(t, pkgs, 1, tc.command)
+		require.Equal(t, tc.name, pkgs[0].Name, tc.command)
+		require.Equal(t, tc.version, pkgs[0].Version, tc.command)
+		require.Empty(t, pkgs[0].Problem, tc.command)
+	}
+	changed, err := ManifestChanges("go.mod", []byte("require example.org/lower v1.0.0\n"), []byte("require example.org/Lower v1.0.0\n"))
+	require.NoError(t, err)
+	require.Len(t, changed, 1)
+	require.Equal(t, "example.org/Lower", changed[0].Name)
+}
+
+func TestStrictInstallVersions(t *testing.T) {
+	checker := NewChecker(Config{DenyUnchecked: true})
+	for _, command := range []string{"go get example.org/pkg@latest", "go install example.org/pkg@v1", "cargo install example --version ^1.0.0", "cargo add example@1.0.0", "gem install example -v '~> 1.0'", "bundle add example"} {
+		rep, ok := checker.CheckCommand(t.Context(), command, t.TempDir())
+		require.True(t, ok, command)
+		require.Equal(t, OutcomeBlocked, rep.Outcome(), command)
+		require.Contains(t, rep.Text(), "pin an exact package version", command)
+	}
+}
