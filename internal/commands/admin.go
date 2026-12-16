@@ -10494,6 +10494,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.After = &x
 				}
+				if v, _ := cmd.Flags().GetString("current"); v != "" {
+					b := v == "true"
+					in.Current = &b
+				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
 						return fmt.Errorf("githubInstallationId"+": %w", err)
@@ -10516,6 +10520,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/scanners/{provider}/findings")
 		cmd.Flags().String("after", "", "")
+		cmd.Flags().String("current", "", "return only findings from the latest import of the current connection and scope")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}

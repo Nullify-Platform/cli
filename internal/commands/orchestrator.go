@@ -1389,7 +1389,7 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 		cmd := &cobra.Command{
 			Use:   "create-control-by-id <kind> <runId>",
 			Short: "Control Run",
-			Long: "Request body (JSON) fields: action (string, required), approvalId (string), idempotencyKey (string, required), message (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: action (string, required), idempotencyKey (string, required).\n\nOnly stop is supported; approve, deny and steer are no longer supported.\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(2),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())

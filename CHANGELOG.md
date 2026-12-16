@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- Run-control inputs and help match the supported `stop` action; retired approval and steering fields are removed, and capability responses describe stopping only. The API spec and generated commands are refreshed.
+
 - `nullify selfhosted config init` and the install wizard write GitHub Enterprise Server (`--scm github-enterprise`) and Bitbucket Data Center (`--scm bitbucket-datacenter`) installs with the values of the chart examples: the server URL, CIDRs (`--scm-cidrs`) and CA (`--scm-ca-file`), and for Bitbucket Data Center the tenant workspace and OIDC sign-in. **Breaking:** `--scm github` is GitHub.com only. An airgapped profile or an air-gapped licence refuses GitHub.com, GitLab.com and Bitbucket Cloud.
 - `nullify selfhosted doctor` takes a Bitbucket tenant without `advanced.scm.bitbucket.enabled` as Bitbucket Data Center, and no longer probes `bitbucket.org`.
 - `nullify selfhosted config init` and the install wizard ask for the CIDRs of the external object store on the airgapped profile, where the sandbox guests have no public egress, take them from `--object-store-cidr` (repeatable, or comma-separated), and write them to `advanced.jobs.sandboxAllowedEgressCIDRs`. With no CIDR they stop with the message of the chart, which no longer renders such values.

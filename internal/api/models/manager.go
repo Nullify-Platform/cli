@@ -1011,6 +1011,7 @@ type EndpointsPutActionItemChatOutput struct {
 type EndpointsPutGeneralChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 	LocalTools *bool `json:"localTools,omitempty"`
+	Models []ModelchoiceOption `json:"models,omitempty"`
 	NewChats *bool `json:"newChats,omitempty"`
 	ReviewMode *bool `json:"reviewMode,omitempty"`
 }
@@ -1174,6 +1175,12 @@ type EndpointsVulnDBThreatSummary struct {
 	Title *string `json:"title,omitempty"`
 	TriggerReason *string `json:"trigger_reason,omitempty"`
 	Withdrawn *bool `json:"withdrawn,omitempty"`
+}
+
+type ModelchoiceOption struct {
+	Default *bool `json:"default,omitempty"`
+	ID *string `json:"id,omitempty"`
+	Name *string `json:"name,omitempty"`
 }
 
 type ModelsActionItemKind string

@@ -3936,6 +3936,12 @@ type EndpointsTelemetryEvidenceSource struct {
 
 type EndpointsTenantCapabilitiesOutput struct {
 	Capabilities []EndpointsTenantCapabilityView `json:"capabilities,omitempty"`
+	StaffOnly []EndpointsTenantCapabilityValue `json:"staffOnly,omitempty"`
+}
+
+type EndpointsTenantCapabilityValue struct {
+	Capability string `json:"capability"`
+	Enabled bool `json:"enabled"`
 }
 
 type EndpointsTenantCapabilityView struct {
@@ -6201,11 +6207,15 @@ type ScannergapFinding struct {
 	CurrentRepository *string `json:"currentRepository,omitempty"`
 	Cves []string `json:"cves,omitempty"`
 	Description *string `json:"description,omitempty"`
+	EpssProbability *float64 `json:"epssProbability,omitempty"`
+	ExploitAvailable *bool `json:"exploitAvailable,omitempty"`
 	FilePath *string `json:"filePath,omitempty"`
 	FirstDetectedAt *string `json:"firstDetectedAt,omitempty"`
+	FixedVersion *string `json:"fixedVersion,omitempty"`
 	Freshness *string `json:"freshness,omitempty"`
 	ID *string `json:"id,omitempty"`
 	ImageEvidence *bool `json:"imageEvidence,omitempty"`
+	KnownExploited *bool `json:"knownExploited,omitempty"`
 	ObservedAt *string `json:"observedAt,omitempty"`
 	Package *string `json:"package,omitempty"`
 	Provider *string `json:"provider,omitempty"`
@@ -6216,6 +6226,7 @@ type ScannergapFinding struct {
 	RepositoryNames []string `json:"repositoryNames,omitempty"`
 	RepositoryNamesTruncated *bool `json:"repositoryNamesTruncated,omitempty"`
 	RuleID *string `json:"ruleId,omitempty"`
+	RuntimeValidated *bool `json:"runtimeValidated,omitempty"`
 	Severity *string `json:"severity,omitempty"`
 	Source *string `json:"source,omitempty"`
 	Status *string `json:"status,omitempty"`

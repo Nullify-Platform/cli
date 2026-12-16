@@ -2886,6 +2886,7 @@ type ModelsDisprovenCandidate struct {
 	ID string `json:"id"`
 	Outcome string `json:"outcome"`
 	Reason *string `json:"reason,omitempty"`
+	ReasonCode *string `json:"reasonCode,omitempty"`
 	Source string `json:"source"`
 	Title string `json:"title"`
 }
@@ -2938,7 +2939,10 @@ type ModelsFindingSummary struct {
 	Lineage []string `json:"lineage,omitempty"`
 	MemberKey *string `json:"memberKey,omitempty"`
 	Owner *string `json:"owner,omitempty"`
+	ProofRevision *string `json:"proofRevision,omitempty"`
 	Reference *string `json:"reference,omitempty"`
+	ReplayNote *string `json:"replayNote,omitempty"`
+	ReplayReasonCode *string `json:"replayReasonCode,omitempty"`
 	Severity ModelsSeverity `json:"severity"`
 	Source string `json:"source"`
 	Status *ModelsPentestFindingStatus `json:"status,omitempty"`
@@ -3299,6 +3303,15 @@ const (
 	ModelsPentestCoverageStopTime ModelsPentestCoverageStop = "time"
 	ModelsPentestCoverageStopBudget ModelsPentestCoverageStop = "budget"
 	ModelsPentestCoverageStopOther ModelsPentestCoverageStop = "other"
+	ModelsPentestCoverageStopDrained ModelsPentestCoverageStop = "drained"
+	ModelsPentestCoverageStopCancelled ModelsPentestCoverageStop = "cancelled"
+	ModelsPentestCoverageStopBreaker ModelsPentestCoverageStop = "breaker"
+	ModelsPentestCoverageStopError ModelsPentestCoverageStop = "error"
+	ModelsPentestCoverageStopInterrupted ModelsPentestCoverageStop = "interrupted"
+	ModelsPentestCoverageStopUnknown ModelsPentestCoverageStop = "unknown"
+	ModelsPentestCoverageStopReplanQuiet ModelsPentestCoverageStop = "replan_quiet"
+	ModelsPentestCoverageStopReplanBudget ModelsPentestCoverageStop = "replan_budget"
+	ModelsPentestCoverageStopReplanNothingLeft ModelsPentestCoverageStop = "replan_nothing_left"
 )
 
 type ModelsPentestCoverageUnit string
@@ -3699,6 +3712,15 @@ type ModelsPentestMutationSnapshot struct {
 	StageIncomplete bool `json:"stageIncomplete"`
 }
 
+type ModelsPentestOutageRequest struct {
+	Answer string `json:"answer"`
+	Method string `json:"method"`
+	Path string `json:"path"`
+	SentAt string `json:"sentAt"`
+	Stage *string `json:"stage,omitempty"`
+	Suspect *bool `json:"suspect,omitempty"`
+}
+
 type ModelsPentestPhaseUsageMetrics struct {
 	CacheHitCost float64 `json:"cacheHitCost"`
 	CacheHitTokenCount int `json:"cacheHitTokenCount"`
@@ -3888,6 +3910,7 @@ type ModelsPentestRequestMetrics struct {
 	RefusedHosts []string `json:"refusedHosts,omitempty"`
 	ScopeRefused *int `json:"scopeRefused,omitempty"`
 	Success int `json:"success"`
+	TargetOutages []ModelsPentestTargetOutage `json:"targetOutages,omitempty"`
 	Timeout int `json:"timeout"`
 	Total int `json:"total"`
 }
@@ -3902,6 +3925,7 @@ type ModelsPentestRestorationNeeded struct {
 type ModelsPentestRunChange struct {
 	Before *string `json:"before,omitempty"`
 	Class string `json:"class"`
+	Group *string `json:"group,omitempty"`
 	ID string `json:"id"`
 	LoginSensitive bool `json:"loginSensitive"`
 	Method string `json:"method"`
@@ -4161,6 +4185,16 @@ const (
 	ModelsPentestStageNotRunReasonNotReached ModelsPentestStageNotRunReason = "not_reached"
 	ModelsPentestStageNotRunReasonConfigChanged ModelsPentestStageNotRunReason = "config_changed"
 )
+
+type ModelsPentestTargetOutage struct {
+	Before []ModelsPentestOutageRequest `json:"before,omitempty"`
+	Host string `json:"host"`
+	RecoveredAt *string `json:"recoveredAt,omitempty"`
+	ResendsRefused *int `json:"resendsRefused,omitempty"`
+	Signals []string `json:"signals,omitempty"`
+	StartedAt string `json:"startedAt"`
+	StoppedTesting *bool `json:"stoppedTesting,omitempty"`
+}
 
 type ModelsPentestToolsResult struct {
 	Findings []ModelsPentestFinding `json:"findings,omitempty"`
