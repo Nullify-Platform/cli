@@ -252,7 +252,7 @@ func restoreCall(schemas []string, args ...string) string {
 	return strings.Join(restoreDumpCommand(schemas, args), " ")
 }
 
-func TestTocSchemasNamesTheSchemasOfRelationsAndTypes(t *testing.T) {
+func TestTocSchemasNamesTheSchemasOfTheDump(t *testing.T) {
 	const toc = `;
 ; Archive created at 2026-12-16 00:00:00 UTC
 ;
@@ -266,8 +266,10 @@ func TestTocSchemasNamesTheSchemasOfRelationsAndTypes(t *testing.T) {
 3412; 0 16385 TABLE DATA audit findings owner
 3260; 1259 16400 INDEX public idx_jobs owner
 3300; 2606 16401 CONSTRAINT archive findings findings_pkey owner
+256; 1255 16422 FUNCTION app f(integer, text) owner
+257; 1255 16423 PROCEDURE jobs p() owner
 `
-	require.Equal(t, []string{"nullify_release", "public", "reporting"}, tocSchemas(toc))
+	require.Equal(t, []string{"app", "jobs", "nullify_release", "public", "reporting"}, tocSchemas(toc))
 }
 
 func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
@@ -300,14 +302,16 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 	require.True(t, strings.HasPrefix(restore, "sh -c "), restore)
 	require.Contains(t, restore, "pg_restore --clean --if-exists --file=-")
 	require.Contains(t, restore, "psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=-")
-	require.Contains(t, restore, "n.nspname = ANY (ARRAY['public']::text[])")
+	require.Contains(t, restore, "set_config('nullify.restore_schemas', 'public', true)")
 	require.Contains(t, restore, "DROP %s IF EXISTS %I.%I CASCADE")
+	require.Contains(t, restore, "DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE")
+	require.Contains(t, restore, "DROP SCHEMA IF EXISTS %I CASCADE")
 	require.True(t, strings.HasSuffix(restore, " --dbname=appdb"), restore)
 }
 
 func TestClearSchemasSQLQuotesSchemaNames(t *testing.T) {
 	require.Empty(t, clearSchemasSQL(nil))
-	require.Contains(t, clearSchemasSQL([]string{"o'brien", "public"}), "ARRAY['o''brien', 'public']::text[]")
+	require.True(t, strings.HasPrefix(clearSchemasSQL([]string{"o'brien", "public"}), "SELECT set_config('nullify.restore_schemas', 'o''brien,public', true); DO $restore$"))
 }
 
 func TestUnsafeDatabaseLayoutRefusedBeforeChanges(t *testing.T) {

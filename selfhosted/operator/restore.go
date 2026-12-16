@@ -499,11 +499,14 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 	return nil
 }
 
-// The catalogs of the table of contents entries whose schema the restore
-// clears: pg_class (tables, views, sequences) and pg_type (types, domains).
+// The catalogs of the table of contents entries that name a schema of the
+// dump: pg_namespace (schemas), pg_class (tables, views, sequences), pg_type
+// (types, domains) and pg_proc (functions, procedures, aggregates).
 const (
-	pgClassCatalog = "1259"
-	pgTypeCatalog  = "1247"
+	pgNamespaceCatalog = "2615"
+	pgClassCatalog     = "1259"
+	pgTypeCatalog      = "1247"
+	pgProcCatalog      = "1255"
 )
 
 // restoreScript streams the dump as SQL into one psql transaction after the
@@ -514,8 +517,8 @@ const restoreScript = `set -o pipefail; clear=$1; shift; ` +
 	`{ printf '%s\n' "$clear"; pg_restore --clean --if-exists --file=- || printf '\n\\.\n\\restore_failed\n'; } | ` +
 	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- "$@"`
 
-// dumpSchemas returns the schemas of the tables, views, sequences and types
-// of the dump at path, from its table of contents.
+// dumpSchemas returns the schemas of the dump at path, from its table of
+// contents.
 func dumpSchemas(ctx context.Context, box *toolbox, path string) ([]string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -530,8 +533,8 @@ func dumpSchemas(ctx context.Context, box *toolbox, path string) ([]string, erro
 }
 
 // tocSchemas parses the pg_restore --list lines "id; catalog oid KIND schema
-// name owner" and returns the sorted schemas of the pg_class and pg_type
-// entries.
+// name owner" and returns the sorted schemas that the dump creates or puts a
+// table, view, sequence, type or routine in.
 func tocSchemas(toc string) []string {
 	var schemas []string
 	for _, line := range strings.Split(toc, "\n") {
@@ -541,17 +544,23 @@ func tocSchemas(toc string) []string {
 			continue
 		}
 		fields := strings.Fields(entry)
-		if len(fields) < 5 || (fields[0] != pgClassCatalog && fields[0] != pgTypeCatalog) {
+		if len(fields) < 5 {
 			continue
 		}
-		schema := fields[3]
-		if fields[2] == "MATERIALIZED" || fields[2] == "FOREIGN" {
-			if len(fields) < 6 {
-				continue
-			}
+		var schema string
+		switch fields[0] {
+		case pgNamespaceCatalog:
 			schema = fields[4]
+		case pgClassCatalog, pgTypeCatalog, pgProcCatalog:
+			schema = fields[3]
+			if fields[2] == "MATERIALIZED" || fields[2] == "FOREIGN" {
+				if len(fields) < 6 {
+					continue
+				}
+				schema = fields[4]
+			}
 		}
-		if schema != "-" && !slices.Contains(schemas, schema) {
+		if schema != "" && schema != "-" && !slices.Contains(schemas, schema) {
 			schemas = append(schemas, schema)
 		}
 	}
@@ -559,30 +568,39 @@ func tocSchemas(toc string) []string {
 	return schemas
 }
 
-// clearSchemasSQL drops the tables, views, sequences and types of schemas,
-// except the objects of extensions and the sequences of identity and serial
-// columns, which go with their tables.
+// clearSchemasSQL makes the database ready for a dump with schemas. It drops
+// each other schema, and the routines, tables, views, sequences and types of
+// schemas, so the dump creates them again. It keeps the system schemas,
+// public, the objects of extensions and the schemas of extensions, and the
+// sequences of identity and serial columns, which go with their tables.
 func clearSchemasSQL(schemas []string) string {
 	if len(schemas) == 0 {
 		return ""
 	}
-	quoted := make([]string, len(schemas))
-	for i, schema := range schemas {
-		quoted[i] = "'" + strings.ReplaceAll(schema, "'", "''") + "'"
-	}
-	list := "ARRAY[" + strings.Join(quoted, ", ") + "]::text[]"
-	return "DO $restore$ DECLARE item record; BEGIN FOR item IN " +
-		"SELECT format('DROP %s IF EXISTS %I.%I CASCADE', CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' " +
-		"WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname) AS command " +
-		"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
-		"WHERE n.nspname = ANY (" + list + ") AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') " +
-		"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i')) " +
-		"UNION ALL SELECT format('DROP %s IF EXISTS %I.%I CASCADE', CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, n.nspname, t.typname) " +
-		"FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace LEFT JOIN pg_class c ON c.oid = t.typrelid " +
-		"WHERE n.nspname = ANY (" + list + ") AND t.typtype IN ('c', 'd', 'e', 'r') AND (t.typrelid = 0 OR c.relkind = 'c') " +
-		"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') " +
-		"LOOP EXECUTE item.command; END LOOP; END $restore$;"
+	return "SELECT set_config('nullify.restore_schemas', '" + strings.ReplaceAll(strings.Join(schemas, ","), "'", "''") + "', true); " + clearSchemasBlock
 }
+
+// clearSchemasBlock drops the objects that clearSchemasSQL names. It reads the
+// schemas of the dump, comma separated, from the setting
+// nullify.restore_schemas, and makes every DROP command before it runs one.
+const clearSchemasBlock = "DO $restore$ DECLARE schemas text[] := string_to_array(current_setting('nullify.restore_schemas'), ','); commands text[]; command text; BEGIN " +
+	"SELECT coalesce(array_agg(c.command ORDER BY c.step), '{}') INTO commands FROM (" +
+	"SELECT 1 AS step, format('DROP SCHEMA IF EXISTS %I CASCADE', n.nspname) AS command FROM pg_namespace n " +
+	"WHERE NOT (n.nspname = ANY (schemas)) AND n.nspname <> 'public' AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%' " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e') " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extnamespace = n.oid) " +
+	"UNION ALL SELECT 2, format('DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) " +
+	"FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = ANY (schemas) " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i')) " +
+	"UNION ALL SELECT 3, format('DROP %s IF EXISTS %I.%I CASCADE', CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' " +
+	"WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname) " +
+	"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY (schemas) AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i')) " +
+	"UNION ALL SELECT 4, format('DROP %s IF EXISTS %I.%I CASCADE', CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, n.nspname, t.typname) " +
+	"FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace LEFT JOIN pg_class c ON c.oid = t.typrelid " +
+	"WHERE n.nspname = ANY (schemas) AND t.typtype IN ('c', 'd', 'e', 'r') AND (t.typrelid = 0 OR c.relkind = 'c') " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')" +
+	") c; FOREACH command IN ARRAY commands LOOP EXECUTE command; END LOOP; END $restore$;"
 
 // restoreDumpCommand is the toolbox command that restores a dump from stdin into
 // the database of args.
