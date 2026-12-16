@@ -28,7 +28,10 @@ type Result struct {
 	Status     string `json:"status"`
 	HTTPStatus int    `json:"http_status,omitempty"`
 	Error      string `json:"error,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	// ServiceSpec is the route prefix of the service spec a command contract
+	// was checked against. It is empty when the bundle was used.
+	ServiceSpec string `json:"service_spec,omitempty"`
+	DurationMS  int64  `json:"duration_ms"`
 }
 
 // Report is the outcome of one run.

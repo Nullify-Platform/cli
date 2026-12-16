@@ -38,9 +38,11 @@ const (
 var httpMethods = []string{"get", "put", "post", "delete", "patch", "head", "options"}
 
 // apiSpec holds the routes of an OpenAPI bundle and the top-level fields of
-// each route's JSON request body.
+// each route's JSON request body. services lists the route prefixes whose
+// routes come from a separate service spec instead of the bundle.
 type apiSpec struct {
-	routes []specRoute
+	routes   []specRoute
+	services []string
 }
 
 type specRoute struct {
