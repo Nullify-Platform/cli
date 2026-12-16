@@ -77,3 +77,27 @@ func (m *Manifest) stripRegistry(repository string) string {
 	}
 	return repository
 }
+
+// WithoutOverridden returns a copy of m without the images whose OverrideKey is in keys, and the names of the
+// images it leaves out. An image with no OverrideKey stays.
+func (m *Manifest) WithoutOverridden(keys map[string]bool) (*Manifest, []string) {
+	out := *m
+	out.Images = nil
+	out.ThirdParty = nil
+	var skipped []string
+	for _, image := range m.Images {
+		if image.OverrideKey != "" && keys[image.OverrideKey] {
+			skipped = append(skipped, image.Name)
+			continue
+		}
+		out.Images = append(out.Images, image)
+	}
+	for _, image := range m.ThirdParty {
+		if image.OverrideKey != "" && keys[image.OverrideKey] {
+			skipped = append(skipped, image.Source)
+			continue
+		}
+		out.ThirdParty = append(out.ThirdParty, image)
+	}
+	return &out, skipped
+}

@@ -11,6 +11,10 @@
 
 - `nullify selfhosted` writes uniformly: every command that changes the cluster previews and writes nothing unless you add `--apply`. This now includes `install`, `secrets init` and `license pull-secret`, which used to write at once. Install with `nullify selfhosted install --license nullify-license.json -f values.yaml --apply`; without `--apply`, `install` renders the chart and prints the namespace, the Secrets and the preflight verdict (the wizard writes its values to a temporary file), `secrets init` prints the Secrets it would make, and `license pull-secret` prints the Secrets it would write and gets no credential. `--yes` and `--confirm-release` work as before. The legacy forms are removed: `update` with no subcommand (use `upgrade`; `update check` and `update notes` stay), `values init` (use `config init`), `license usage-export` (use `license usage export`), `upgrade --dry-run` (a preview is the default), `support-bundle --summary-only` (the summary is the default) and the `-o` shorthand of `--values-output` and `--file`. `nullify k8s` and `nullify self-hosted` stay aliases of `nullify selfhosted`. The `selfhosted-write` MCP tool set and the chat `selfhosted` tool add an `install` action: its plan is bound to its own dry run, which must find no installed release.
 
+### Added
+
+- `nullify selfhosted images mirror -f values.yaml` leaves out the images that `advanced.images.overrides` of the values replaces, so that a registry that holds your own images does not also get the release images. It reads the `overrideKey` of each image of `release.json`; a release without it copies every image as before.
+
 ### Fixed
 
 - Run-control inputs and help match the supported `stop` action; retired approval and steering fields are removed, and capability responses describe stopping only. The API spec and generated commands are refreshed.

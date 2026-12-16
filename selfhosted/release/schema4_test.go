@@ -21,7 +21,7 @@ const schema4ReleaseJSON = `{
     "archiveSHA256": "3333333333333333333333333333333333333333333333333333333333333333"},
   "images": [{"name": "api", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
     "reference": "registry.example/nullify/api@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-    "platforms": ["linux/amd64", "linux/arm64"], "key": "k", "reused": false}],
+    "platforms": ["linux/amd64", "linux/arm64"], "key": "k", "reused": false, "overrideKey": "api"}],
   "thirdParty": [],
   "binaries": [{"archive": "nullify-k8s_1.4.0_linux_amd64.tar.gz", "platform": "linux_amd64",
     "sha256": "4444444444444444444444444444444444444444444444444444444444444444"}],
@@ -47,6 +47,7 @@ func TestReleaseJSONSchema4(t *testing.T) {
 	m, err := ParseManifest([]byte(schema4ReleaseJSON))
 	require.NoError(t, err)
 	require.Equal(t, SchemaV4, m.SchemaVersion)
+	require.Equal(t, "api", m.Images[0].OverrideKey)
 	require.Equal(t, MigrationSet{Added: []string{"002.sql"}, Count: 2, Latest: "002.sql"}, m.Upgrade.Migrations.Tenant)
 	require.Equal(t, MigrationSet{Added: []string{}, Count: 0}, m.Upgrade.Migrations.VulnDatabase)
 

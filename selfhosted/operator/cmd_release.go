@@ -304,10 +304,12 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 		Long: "mirror copies every image, image index and the chart of the release by digest, with their cosign signatures\n" +
 			"and attestations, to --to (a registry host with an optional path prefix). It reads an imported offline bundle\n" +
 			"when the cache has one, else the release registry with the licence credential. The target registry login\n" +
-			"comes from your Docker config (docker login). Without --apply it lists what it would copy. It copies only the\n" +
-			"images of the release: push the images that advanced.images.overrides names to your registry yourself.",
-		Example: "  nullify selfhosted images mirror --release 1.2.3 --to registry.example.com/nullify --apply",
-		Args:    cobra.NoArgs,
+			"comes from your Docker config (docker login). Without --apply it lists what it would copy. With --values it\n" +
+			"leaves out the images that advanced.images.overrides of those values replaces; push those images to your\n" +
+			"registry yourself.",
+		Example: "  nullify selfhosted images mirror --release 1.2.3 --to registry.example.com/nullify --apply\n" +
+			"  nullify selfhosted images mirror --release 1.2.3 --to registry.example.com/nullify -f values.yaml --apply",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if version == "" || to == "" {
 				return fmt.Errorf("%w: --release and --to are required", ErrInvalidOption)
@@ -315,6 +317,14 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			m, cache, err := s.cachedRelease(strings.TrimPrefix(version, "v"))
 			if err != nil {
 				return err
+			}
+			overridden, err := overriddenImageKeys(s.values)
+			if err != nil {
+				return err
+			}
+			m, skipped := m.WithoutOverridden(overridden)
+			for _, name := range skipped {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "skip %s: advanced.images.overrides replaces it\n", name)
 			}
 			host, prefix, _ := strings.Cut(strings.TrimSuffix(to, "/"), "/")
 			target := offline.Target{Prefix: prefix, Registry: release.Registry{Host: host, Insecure: insecure, Auth: keychainAuth(host)}}
@@ -411,4 +421,26 @@ func printImages(w io.Writer, list ImageList) error {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", row.Kind, row.Path, row.Tag, row.Digest)
 	}
 	return tw.Flush()
+}
+
+// overriddenImageKeys returns the advanced.images.overrides keys of the values files that set an image.
+func overriddenImageKeys(files []string) (map[string]bool, error) {
+	keys := map[string]bool{}
+	if len(files) == 0 {
+		return keys, nil
+	}
+	raw, err := readValuesFiles(files)
+	if err != nil {
+		return nil, err
+	}
+	values, err := decodeValues(raw)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range values.Advanced.Images.Overrides {
+		if ref, ok := value.(string); ok && strings.TrimSpace(ref) != "" {
+			keys[key] = true
+		}
+	}
+	return keys, nil
 }
