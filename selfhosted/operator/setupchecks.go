@@ -594,6 +594,10 @@ func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
 		return
 	}
 	check := "source control " + hostOf(target)
+	if c.a.scmCAFile != "" {
+		c.checkSourceControlTLS(ctx, r, check, target)
+		return
+	}
 	if _, err := c.net.Get(ctx, target); err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", target, err),
 			fix: "check the URL and the firewall rules"})
@@ -606,6 +610,44 @@ func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
 		}
 	}
 	r.pass(check, target+" answers from this machine")
+}
+
+// checkSourceControlTLS connects to a source control server whose
+// certificate comes from the private CA of --scm-ca-file. The install trusts
+// that CA, and this machine may not: the check trusts it too.
+func (c *setupCheck) checkSourceControlTLS(ctx context.Context, r *report, check, target string) {
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	raw, err := os.ReadFile(c.a.scmCAFile)
+	if err != nil {
+		r.add(checkResult{check: check, status: statusFail, detail: "read --scm-ca-file: " + err.Error(), fix: "give --scm-ca-file the PEM file of the CA that signed the server certificate"})
+		return
+	}
+	if !pool.AppendCertsFromPEM(raw) {
+		r.add(checkResult{check: check, status: statusFail, detail: c.a.scmCAFile + " has no PEM certificate", fix: "give --scm-ca-file the PEM file of the CA that signed the server certificate"})
+		return
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		r.fail(check, err.Error())
+		return
+	}
+	address := net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443"))
+	config := &tls.Config{ServerName: u.Hostname(), RootCAs: pool, MinVersion: tls.VersionTLS12}
+	if err := c.net.TLS(ctx, address, config); err != nil {
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("TLS connection to %s from this machine with the CA of --scm-ca-file: %v", address, err),
+			fix: "check the URL and the firewall rules, and that --scm-ca-file is the CA that signed the server certificate"})
+		return
+	}
+	if cidrs := splitList(c.a.scmCIDRs); len(cidrs) > 0 {
+		if result, ok := c.addressesIn(ctx, check, target, cidrs, "--scm-cidrs"); ok {
+			r.add(result)
+			return
+		}
+	}
+	r.pass(check, target+" answers from this machine with a certificate of the CA of --scm-ca-file")
 }
 
 // checkAIGateway calls the OpenAI-compatible gateway of the answers.

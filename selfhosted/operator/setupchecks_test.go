@@ -5,10 +5,19 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -118,4 +127,50 @@ func TestCheckNamesResolvesEachHostOnce(t *testing.T) {
 
 	require.ElementsMatch(t, []string{"acme.example", "dex.acme.example"}, names.lookups)
 	require.Len(t, r.results, 2)
+}
+
+func TestCheckSourceControlTrustsTheCAFile(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	writeCA := func(cert *x509.Certificate) string {
+		path := filepath.Join(t.TempDir(), "ca.pem")
+		require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o600))
+		return path
+	}
+
+	for _, tt := range []struct {
+		name   string
+		caFile string
+		status string
+	}{
+		{name: "the CA of the server", caFile: writeCA(server.Certificate()), status: statusPass},
+		{name: "another CA", caFile: writeCA(selfSignedCertificate(t)), status: statusFail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &answers{scm: scmGitHubEnterprise, githubBaseURL: server.URL, scmCAFile: tt.caFile}
+			c := &setupCheck{a: a, net: netProber{}}
+			r := &report{table: true}
+
+			c.checkSourceControl(t.Context(), r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.status, r.results[0].status, r.results[0].detail)
+			if tt.status == statusFail {
+				require.Contains(t, r.results[0].fix, "--scm-ca-file")
+			}
+		})
+	}
+}
+
+func selfSignedCertificate(t *testing.T) *x509.Certificate {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "other CA"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
 }
