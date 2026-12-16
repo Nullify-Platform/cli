@@ -35,6 +35,9 @@ type settings struct {
 	removeChart func()
 	// errOut is the error stream of the running command.
 	errOut io.Writer
+	// connectedDownload is set by release download: a connected machine
+	// that downloads the offline bundle of an air-gapped licence.
+	connectedDownload bool
 }
 
 func settingFromEnv(flag, env, fallback string) string {

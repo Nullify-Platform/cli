@@ -317,6 +317,28 @@ func TestAirgappedProfileNeverCallsNullify(t *testing.T) {
 	require.Empty(t, f.requests)
 }
 
+// TestAirgappedLicenceNeverCallsNullify proves that an air-gapped licence
+// counts as air-gapped with no air-gapped profile, except in release download
+// on a connected machine, which gets the offline bundle.
+func TestAirgappedLicenceNeverCallsNullify(t *testing.T) {
+	testHome(t)
+	f := newReleaseFixture(t)
+	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu", Deployment: &LicenseDeployment{Connectivity: "airgapped"}})
+	base := []string{"--license", licence, "--dist-url", f.server.URL}
+
+	_, _, err := runSelfhosted(t, f.options(), append([]string{"update", "check", "--installed", "1.0.0"}, base...)...)
+	require.ErrorIs(t, err, release.ErrNotCached, "update check reads the cache")
+	_, _, err = runSelfhosted(t, f.options(), append([]string{"update", "notes", "--from", "1.0.0"}, base...)...)
+	require.Error(t, err)
+	_, _, err = runSelfhosted(t, f.options(), append([]string{"registry", "login", "--tool", "none"}, base...)...)
+	require.ErrorIs(t, err, errAirgapped)
+	require.Empty(t, f.requests)
+
+	_, _, err = runSelfhosted(t, f.options(), append([]string{"release", "download", "1.2.0"}, base...)...)
+	require.NoError(t, err, "a connected machine downloads the release of an air-gapped licence")
+	require.NotEmpty(t, f.requests)
+}
+
 func TestUpdateNotes(t *testing.T) {
 	testHome(t)
 	f := newReleaseFixture(t)

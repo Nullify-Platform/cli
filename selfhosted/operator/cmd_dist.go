@@ -123,7 +123,7 @@ func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
 }
 
 // offline reports whether the install never calls Nullify: an air-gapped
-// profile or an air-gapped licence.
+// profile or licence, or the air-gapped licence claims.
 func (s *settings) offline(claims LicenseClaims) bool {
 	return s.airgapped() || claims.ConnectivityValue() == profile.Airgapped
 }
@@ -155,8 +155,9 @@ func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
 }
 
 // channel returns the release channel of the licence. It refuses an
-// air-gapped install profile, which never calls Nullify. An air-gapped licence
-// may use it from a connected machine, to download the offline bundle.
+// air-gapped install profile or licence, which never calls Nullify, except in
+// release download: a connected machine that downloads the offline bundle of
+// an air-gapped licence.
 func (s *settings) channel() (*release.Channel, LicenseClaims, error) {
 	bundle, claims, err := s.licenseClaims()
 	if err != nil {
@@ -186,7 +187,10 @@ func (s *settings) channelFor(bundle LicenseBundle, claims LicenseClaims) (*rele
 // distributionClient returns a client of the distribution service that
 // authenticates with the credential of the licence bundle.
 func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims) (*release.Client, error) {
-	if s.airgapped() {
+	if s.g.hasProfile && s.g.profile.Airgapped() {
+		return nil, errAirgapped
+	}
+	if claims.ConnectivityValue() == profile.Airgapped && !s.connectedDownload {
 		return nil, errAirgapped
 	}
 	address, err := s.distributionURL(claims)
