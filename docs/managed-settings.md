@@ -105,7 +105,11 @@ Use `nullify org use` to change the organization where policy permits it.
 | `hooks` | object | Same shape as the `hooks` key of user settings (PreToolUse, PostToolUse, UserPromptSubmit, Stop). Managed hooks run first and need no per-hook approval. |
 | `allowManagedHooksOnly` | bool | User, project and local hooks do not run. |
 | `requiredGuardrails.packageGateway` | DNS name | [Require the machine enrollment](#managed-package-downloads) and an enforcing gateway. |
-| `requiredGuardrails.packageManagerPaths` | object | Map each [managed launcher](../packaging/package-firewall/README.md) to its absolute, machine-owned executable path. Required for `packages run` when `packageGateway` is set. |
+| `requiredGuardrails.packageManagerPaths` | object | Map each [managed launcher](../packaging/package-firewall/README.md) to its absolute, machine-owned executable path. Required for gateway launches that use existing machine paths. |
+| `requiredGuardrails.managedTools` | boolean | Enforce live [managed tool policy](managed-tools.md) for CLI launches. Requires `packageGateway`. Off by default. |
+| `requiredGuardrails.toolCatalog` | string | HTTPS URL of the signed catalogue. Required for listed managed versions. |
+| `requiredGuardrails.toolCatalogKey` | string | Standard base64 of the raw 32-byte Ed25519 public key. |
+| `requiredGuardrails.toolDirectory` | string | Protected local directory for digest-verified executables. |
 | `requiredGuardrails.packagePolicy` | bool | The package policy check before an install command or a dependency edit cannot be turned off. |
 | `requiredGuardrails.packagePolicyUnavailable` | `"warn"` (default), `"ask"` or `"deny"` | What happens when the policy cannot be checked (Nullify unreachable, a server error, no sign-in, a version that cannot be resolved). `warn`: agent hooks allow the command with a visible warning, and Nullify chat asks the user. `ask`: the hook or chat asks for approval. Codex refuses calls that require approval. `deny`: calls that cannot be decoded or checked are refused. A policy verdict of `block` or `hide` always denies. Decoded calls with no detected install or dependency change proceed without a package check. |
 | `requiredGuardrails.secretsWithholding` | bool | Withholding of secrets from local tool output and editor context cannot be turned off. |
@@ -345,7 +349,7 @@ machine settings with the exact tenant host.
 ```
 
 For existing deployments, distribute real executable paths with the CLI update.
-With a gateway configured, `packages run` refuses a manager missing from
+Without [managed tool versions](managed-tools.md), gateway launches require a manager in
 `packageManagerPaths`. Use `nullify packages shims <new-directory>` to route the
 configured command names through the CLI. Follow the [deployment and Zscaler
 pilot guide](../packaging/package-firewall/README.md) to set the machine PATH,

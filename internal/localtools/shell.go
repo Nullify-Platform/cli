@@ -119,6 +119,16 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 	out := &capture{}
 	cmd.Dir = x.env.Cwd
 	cmd.Env = childEnv(os.Environ())
+	if launch := x.guards.ShellLaunch; launch != nil {
+		path, args, err := launch(runCtx, command)
+		if err != nil {
+			return deniedResult(err.Error(), "Blocked by managed tool policy")
+		}
+		if path != "" {
+			cmd.Path = path
+			cmd.Args = append([]string{path}, args...)
+		}
+	}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {

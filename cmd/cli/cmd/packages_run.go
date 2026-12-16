@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/nullify-platform/cli/internal/toolchain"
 	"github.com/spf13/cobra"
 )
 
@@ -25,50 +27,62 @@ var packagesRunCmd = &cobra.Command{
 	Short: "Check package policy before running the installed package manager",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		eco, ok := packageManagers[args[0]]
+		_, ok := packageManagers[args[0]]
 		if !ok || cmd.ArgsLenAtDash() != 0 {
 			return usageError("use packages run -- followed by a supported manager and its arguments")
 		}
 		required, _ := cmd.Flags().GetBool("managed")
-		if err := validateManagedRun(managedSettings, args, required, os.Environ()); err != nil {
-			return err
-		}
-		command, err := shellJoin(args)
-		if err != nil {
-			return usageError("invalid package manager arguments")
-		}
-		dir, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		ctx := cmd.Context()
-		pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
-		if install {
-			report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).Check(ctx, pkgs)
-			report.DenyUnchecked = true
-			if report.Outcome() != pkgpolicy.OutcomeAllowed {
-				fmt.Fprint(cmd.ErrOrStderr(), report.Text())
-				return packagesExit(report)
-			}
-			for _, v := range report.Verdicts {
-				if v.Reason != "" {
-					fmt.Fprintln(cmd.ErrOrStderr(), v.Line())
-				}
-			}
-		}
-		if host := managedGateway(); host != "" && (!install || !slices.ContainsFunc(pkgs, func(p pkgpolicy.Package) bool { return p.Ecosystem == eco })) {
-			if err := pkgpolicy.CheckGateway(ctx, host, eco); err != nil {
-				return err
-			}
-		}
-		return runNativeManager(args)
+		return runCheckedPackage(cmd, args, required)
 	},
 }
 
-func runNativeManager(args []string) error {
+func runCheckedPackage(cmd *cobra.Command, args []string, required bool) error {
+	eco := launchEcosystem(args[0])
+	if err := validateManagedRun(managedSettings, args, required, os.Environ()); err != nil {
+		return err
+	}
+	command, err := shellJoin(args)
+	if err != nil {
+		return usageError("invalid package manager arguments")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	ctx := cmd.Context()
+	pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
+	if install {
+		report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).CheckManager(ctx, pkgs, args[0])
+		report.DenyUnchecked = true
+		if report.Outcome() != pkgpolicy.OutcomeAllowed {
+			fmt.Fprint(cmd.ErrOrStderr(), report.Text())
+			return packagesExit(report)
+		}
+		for _, v := range report.Verdicts {
+			if v.Reason != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), v.Line())
+			}
+		}
+	}
+	if host := managedGateway(); host != "" && (!install || !slices.ContainsFunc(pkgs, func(p pkgpolicy.Package) bool { return p.Ecosystem == eco })) {
+		if err := pkgpolicy.CheckManagerGateway(ctx, host, eco, args[0]); err != nil {
+			return err
+		}
+	}
+	return runNativeManager(ctx, args)
+}
+
+func runNativeManager(ctx context.Context, args []string) error {
 	var path string
+	var locked bool
 	var err error
-	if managedGateway() != "" {
+	if managedSettings.Present() && managedSettings.RequiredGuardrails.ManagedTools {
+		manager, e := managedToolManager()
+		if e != nil {
+			return e
+		}
+		path, _, locked, err = manager.ResolveWithRevision(ctx, args[0], ".")
+	} else if managedGateway() != "" {
 		path, err = managedManagerPath(managedSettings, args[0])
 	} else {
 		path, err = nativeFirewallPath(args[0])
@@ -98,6 +112,12 @@ func runNativeManager(args []string) error {
 			return err
 		}
 	}
+	if locked {
+		env, err = lockedToolEnv(env, me, args[0])
+		if err != nil {
+			return err
+		}
+	}
 	return execManager(path, args, env)
 }
 
@@ -106,14 +126,23 @@ var packagesAliasesCmd = &cobra.Command{
 	Short: "Print shell aliases for the installed package managers",
 	Args:  cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		toolMode := managedSettings.Present() && managedSettings.RequiredGuardrails.ManagedTools
+		group := "packages"
+		if toolMode {
+			group = "tools"
+		}
 		if len(args) == 0 {
-			for name := range packageManagers {
-				args = append(args, name)
+			if toolMode {
+				args = toolchain.Names()
+			} else {
+				for name := range packageManagers {
+					args = append(args, name)
+				}
 			}
 			slices.Sort(args)
 		}
 		for _, name := range args {
-			if _, ok := packageManagers[name]; !ok {
+			if _, ok := packageManagers[name]; !ok && (!toolMode || !additionalTool(name)) {
 				return usageError("unsupported package manager")
 			}
 		}
@@ -124,10 +153,10 @@ var packagesAliasesCmd = &cobra.Command{
 		}
 		for _, name := range args {
 			if powerShell {
-				fmt.Fprintf(cmd.OutOrStdout(), "function global:%s { & '%s' packages run -- %s @args }\n", name, strings.ReplaceAll(binary, "'", "''"), name)
+				fmt.Fprintf(cmd.OutOrStdout(), "function global:%s { & '%s' %s run -- %s @args }\n", name, strings.ReplaceAll(binary, "'", "''"), group, name)
 				continue
 			}
-			invocation, err := shellJoin([]string{binary, "packages", "run", "--", name})
+			invocation, err := shellJoin([]string{binary, group, "run", "--", name})
 			if err != nil {
 				return err
 			}

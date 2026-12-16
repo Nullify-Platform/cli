@@ -931,6 +931,11 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 	}
 	hooksCfg = managedHooksConfig(hooksCfg, managedSettings)
 	guards := localtools.Guards{Packages: checker}
+	if managedSettings.Present() && managedSettings.RequiredGuardrails.ManagedTools {
+		guards.ShellLaunch = managedShellLaunch
+		w.commands = append(w.commands, tui.ExternalCommand{Name: "toolchains", Usage: "/toolchains", Description: "Show managed tool versions and Docker access", Run: textCommand(toolchainStatus(cwd))})
+		w.info = append(w.info, "This device uses managed tools. Use /toolchains to check versions and /packages to check dependencies.")
+	}
 	w.trust = local.trust
 	switch runner, err := hooks.Load(hooksCfg); {
 	case homeErr != nil:
