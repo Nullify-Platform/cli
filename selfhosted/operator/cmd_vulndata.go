@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -52,6 +53,8 @@ type VulnDataImport struct {
 	Applied  bool   `json:"applied"`
 	JobLog   string `json:"jobLog,omitempty"`
 	Location string `json:"location,omitempty"`
+	// DBSnapshot is the checked vulnerability database snapshot of --db-snapshot.
+	DBSnapshot *DBSnapshotImport `json:"dbSnapshot,omitempty"`
 }
 
 var vulnDataID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -129,6 +132,7 @@ type vulnDataSources struct {
 func vulndataImportCommand(s *settings) *cobra.Command {
 	var src vulnDataSources
 	var apply bool
+	var dbSnapshot string
 	cmd := &cobra.Command{
 		Use:   "import <bundle>",
 		Short: "Check a signed vulnerability data bundle and request its import, with no helm upgrade",
@@ -169,6 +173,18 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			if source != "bundle" {
 				return fmt.Errorf("%w: advanced.vulnDatabase.toolData.source is %q; set it to bundle with bundleBucket and bundlePrefix to import bundles", ErrInvalidOption, source)
 			}
+			if dbSnapshot != "" {
+				keys, err := s.releaseKeys()
+				if err != nil {
+					return err
+				}
+				prefix, _ := lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", "snapshotPrefix"})
+				snapshot, err := verifyDBSnapshot(keys, s.now(), dbSnapshot, result.Bucket, prefix)
+				if err != nil {
+					return err
+				}
+				result.DBSnapshot = &snapshot
+			}
 
 			if apply {
 				log, err := requestVulnDataImport(cmd.Context(), k, result.ID, result.ContentSHA256)
@@ -180,6 +196,13 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			}
 			return emit(cmd, result, func(w io.Writer) error {
 				_, _ = fmt.Fprintf(w, "vulnerability data %s (built %s, from %s) verified with release key %s\n", result.ID, result.BuiltAt, result.Source, result.Key)
+				if snapshot := result.DBSnapshot; snapshot != nil {
+					_, _ = fmt.Fprintf(w, "vulnerability database snapshot %s (schema version %d, %d bytes) verified with release key %s; copy it with your object store tools:\n",
+						snapshot.ID, snapshot.SchemaVersion, snapshot.SizeBytes, snapshot.Key)
+					for _, from := range slices.Sorted(maps.Keys(snapshot.Copies)) {
+						_, _ = fmt.Fprintf(w, "  %s -> %s\n", from, snapshot.Copies[from])
+					}
+				}
 				if result.Applied {
 					_, err := fmt.Fprintf(w, "the cluster confirmed the files of %s and requested its import; the vulndb-bundle CronJob imports it at its next run (nullify selfhosted vulndata status)\n", result.ID)
 					return err
@@ -195,6 +218,7 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 	f.StringVar(&src.releaseVersion, "release-version", "", "take the id of the bundle from release.json of this release in the release cache")
 	f.StringVar(&src.signature, "signature", "", "cosign signature of the bundle (default <bundle>.sig)")
 	f.BoolVar(&apply, "apply", false, "request the import in the cluster (default: check the bundle only)")
+	f.StringVar(&dbSnapshot, "db-snapshot", "", "also check the vulnerability database snapshot of the offline bundle (vuln-db/<id>.json, with <id>.json.sig and <id>.dump beside it) and print where to copy it")
 	cmd.MarkFlagsMutuallyExclusive("descriptor", "release-version")
 	return cmd
 }

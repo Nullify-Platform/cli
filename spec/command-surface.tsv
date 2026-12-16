@@ -1307,7 +1307,7 @@ nullify selfhosted update notes			from,offline,to	active
 nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-recipient,backup-skip-databases,check,confirm-release,no-backup,no-maintenance,no-rollback,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
-nullify selfhosted vulndata import	<bundle>		apply,descriptor,descriptor-signature,release-version,signature	active
+nullify selfhosted vulndata import	<bundle>		apply,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
 nullify session			server	active
 nullify session attach	<name>			active
