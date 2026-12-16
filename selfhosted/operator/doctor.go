@@ -611,10 +611,10 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 
 func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *report) {
 	sandboxClass, sandboxOption := values.sandboxRuntimeClass()
-	classes := []struct{ option, name string }{
-		{sandboxOption, sandboxClass},
-		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName},
-		{"advanced.sandbox.recipe.runtimeClassName", values.Advanced.Sandbox.Recipe.RuntimeClassName},
+	classes := []struct{ option, name, kind string }{
+		{sandboxOption, sandboxClass, values.Advanced.Jobs.Sandbox.RuntimeClassKind},
+		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName, ""},
+		{"advanced.sandbox.recipe.runtimeClassName", values.Advanced.Sandbox.Recipe.RuntimeClassName, ""},
 	}
 	for _, class := range classes {
 		if class.name == "" {
@@ -631,7 +631,7 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 			}
 			r.add(checkResult{check: class.option, status: statusFail, detail: "RuntimeClass " + class.name + " does not exist", fix: fix})
 		default:
-			r.add(runtimeClassHandlerResult(class.option, class.name, string(handler)))
+			r.add(runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
 		}
 	}
 	if values.Advanced.Sandbox.Recipe.RuntimeClassName == "" {

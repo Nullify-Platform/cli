@@ -52,17 +52,22 @@ func TestExplicitValuesReplaceThePreset(t *testing.T) {
 
 func TestRuntimeClassHandlerResult(t *testing.T) {
 	tests := []struct {
-		name, class, handler, want string
+		name, class, kind, handler, want string
 	}{
 		{name: "gvisor on runsc", class: "gvisor", handler: "runsc", want: statusPass},
 		{name: "gvisor on gke sandbox", class: "gvisor", handler: "gvisor", want: statusPass},
 		{name: "gvisor on runc", class: "gvisor", handler: "runc", want: statusFail},
 		{name: "kata on openshift", class: "kata", handler: "kata", want: statusPass},
 		{name: "runv on ack", class: "runv", handler: "runv", want: statusPass},
+		{name: "custom class of kind gvisor on runc", class: "sandboxed", kind: "gvisor", handler: "runc", want: statusFail},
+		{name: "custom class of kind gvisor on runsc", class: "sandboxed", kind: "gvisor", handler: "runsc", want: statusPass},
+		{name: "kata class on runc", class: "kata-qemu", handler: "runc", want: statusFail},
+		{name: "custom class of kind kata on crun", class: "vm", kind: "kata", handler: "crun", want: statusFail},
+		{name: "custom class of kind kata on kata", class: "vm", kind: "kata", handler: "kata-qemu", want: statusPass},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, runtimeClassHandlerResult("advanced.jobs.sandbox.runtimeClassName", tt.class, tt.handler).status)
+			require.Equal(t, tt.want, runtimeClassHandlerResult("advanced.jobs.sandbox.runtimeClassName", tt.class, tt.kind, tt.handler).status)
 		})
 	}
 }
