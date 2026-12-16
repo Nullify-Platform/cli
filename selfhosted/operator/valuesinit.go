@@ -47,6 +47,10 @@ const albIngressClass = "alb"
 // Pod.
 const scmCAMountPath = "/etc/nullify/ca/ca.crt"
 
+// aiProviderNullify is the --ai-providers answer for the Nullify AI gateway
+// of the licence: AI on and no provider of the customer.
+const aiProviderNullify = "nullify"
+
 var (
 	scaffoldProfiles = []string{"minimal", "production", "airgapped"}
 	ingressModes     = []string{"ingress", "gateway"}
@@ -78,6 +82,9 @@ var (
 	// traffic straight to Pod IPs; ingress.allowFrom needs their ranges.
 	cloudIngressClasses = []string{"alb", "gce", "gce-internal", "azure-application-gateway"}
 
+	// nullifyGatewayModels are the models that the Nullify AI gateway serves
+	// (ai.mode=nullifyGateway in the chart).
+	nullifyGatewayModels = []string{"glm-5.3", "glm-5.3-flash", "opus-5.5", "sonnet-5.5"}
 	// aiProviderTypeOf maps the --ai-providers names to the ai.providers types.
 	aiProviderTypeOf = map[string]string{"anthropic": "anthropic", "fireworks": "fireworks", "bedrock": "bedrock", "openaiCompatible": "openai-compatible"}
 
@@ -195,6 +202,8 @@ type answers struct {
 	bitbucketWorkspaceName string
 	// licenseAirgapped is set when the licence of the install is air-gapped.
 	licenseAirgapped bool
+	// licenseAIMode is the ai.mode that the licence decides, or empty.
+	licenseAIMode string
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
 	objectStoreCIDRs    []string
@@ -264,6 +273,10 @@ func (a *answers) aiProviderList() []string {
 
 func (a *answers) gateway() bool { return a.aiProviders == "openaiCompatible" }
 
+// nullifyGateway reports that the models come from the Nullify AI gateway of
+// the licence, with no provider of the customer.
+func (a *answers) nullifyGateway() bool { return a.aiProviders == aiProviderNullify }
+
 // questions lists the answers in the order they are asked. Later questions
 // depend on earlier answers, so the list is built again after each answer.
 func (a *answers) questions() []question {
@@ -274,7 +287,10 @@ func (a *answers) questions() []question {
 		return other
 	}
 	aiDefault := "anthropic,fireworks"
-	if a.profile == "airgapped" {
+	switch {
+	case a.licenseAIMode == aiModeGateway:
+		aiDefault = aiProviderNullify
+	case a.profile == "airgapped" || a.licenseAIMode == aiModeCustomerGateway:
 		aiDefault = "openaiCompatible"
 	}
 
@@ -430,7 +446,7 @@ func (a *answers) questions() []question {
 	}
 
 	qs = append(qs,
-		question{field: &a.aiProviders, flag: "ai-providers", prompt: "AI providers: anthropic, bedrock, fireworks, comma-separated with the primary first, openaiCompatible alone, or off", fallback: aiDefault})
+		question{field: &a.aiProviders, flag: "ai-providers", prompt: "AI providers: anthropic, bedrock, fireworks, comma-separated with the primary first, openaiCompatible alone, nullify (the Nullify AI gateway of the licence) alone, or off", fallback: aiDefault})
 	if slices.Contains(a.aiProviderList(), "bedrock") {
 		qs = append(qs,
 			question{field: &a.bedrockRegion, flag: "bedrock-region", prompt: "AWS region of Amazon Bedrock"},
@@ -1095,10 +1111,19 @@ func (a *answers) validateAI() error {
 	providers := a.aiProviderList()
 	seen := map[string]bool{}
 	for _, provider := range providers {
-		if !slices.Contains([]string{"anthropic", "bedrock", "fireworks", "openaiCompatible"}, provider) || (provider == "openaiCompatible" && len(providers) > 1) || seen[provider] {
-			return fmt.Errorf("%w: --ai-providers %q (anthropic, bedrock, fireworks, each once, openaiCompatible alone, or off)", ErrInvalidOption, a.aiProviders)
+		alone := provider == "openaiCompatible" || provider == aiProviderNullify
+		if !slices.Contains([]string{"anthropic", "bedrock", "fireworks", "openaiCompatible", aiProviderNullify}, provider) || (alone && len(providers) > 1) || seen[provider] {
+			return fmt.Errorf("%w: --ai-providers %q (anthropic, bedrock, fireworks, each once, openaiCompatible alone, nullify alone, or off)", ErrInvalidOption, a.aiProviders)
 		}
 		seen[provider] = true
+	}
+	switch {
+	case a.licenseAIMode == aiModeGateway && !a.nullifyGateway():
+		return fmt.Errorf("%w: --ai-providers %q: the licence takes the models from the Nullify AI gateway (ai.mode=nullifyGateway), which needs AI on and no provider of your own. Use --ai-providers nullify", ErrInvalidOption, a.aiProviders)
+	case a.nullifyGateway() && a.licenseAIMode != aiModeGateway:
+		return fmt.Errorf("%w: --ai-providers nullify needs a licence whose AI source is the Nullify AI gateway: give that licence with --license, or choose your own providers", ErrInvalidOption)
+	case a.licenseAIMode == aiModeCustomerGateway && providers != nil && !a.gateway():
+		return fmt.Errorf("%w: --ai-providers %q: the licence allows only your own gateway (ai.mode=customerGateway). Use --ai-providers openaiCompatible or off", ErrInvalidOption, a.aiProviders)
 	}
 	if slices.Contains(providers, "bedrock") && a.platform != "eks" {
 		return fmt.Errorf("%w: --ai-providers bedrock signs in with the workload identity of eks (IRSA or EKS Pod Identity); on %s use a gateway (openaiCompatible) in front of Bedrock", ErrInvalidOption, a.platform)
@@ -1112,6 +1137,9 @@ func (a *answers) validateAI() error {
 		catalog = DefaultCatalog()
 	}
 	allowed := catalog.BYOKModelIDs
+	if a.nullifyGateway() {
+		allowed = nullifyGatewayModels
+	}
 	if a.gateway() && (a.aiModelSpec != "" || !a.valuesAnswered["ai-model"]) {
 		model, err := parseModel(a.aiModelSpec)
 		if err != nil {
@@ -1440,6 +1468,9 @@ func (a *answers) aiValues() map[string]any {
 	}
 	list := make([]any, 0, len(providers))
 	for _, provider := range providers {
+		if provider == aiProviderNullify {
+			continue
+		}
 		entry := map[string]any{"type": aiProviderTypeOf[provider]}
 		switch provider {
 		case "anthropic":
@@ -1458,6 +1489,9 @@ func (a *answers) aiValues() map[string]any {
 		list = append(list, entry)
 	}
 	ai := map[string]any{"enabled": true, "providers": list}
+	if a.nullifyGateway() {
+		ai["mode"] = aiModeGateway
+	}
 
 	roles := map[string]any{}
 	for role, model := range map[string]string{"small": a.modelSmall, "standard": a.modelStandard, "large": a.modelLarge} {

@@ -287,6 +287,8 @@ The request body is
 
 ### Configuration
 
+`setup`, `install` and `config init --license` follow the AI source of the licence. When the licence takes the models from the Nullify AI gateway, `--ai-providers` is `nullify` (the default; no key) and the tier models are `glm-5.3`, `glm-5.3-flash`, `sonnet-5.5` or `opus-5.5`. When it allows only your own gateway, `--ai-providers` is `openaiCompatible` or `off`.
+
 To turn AI on after setup: `nullify selfhosted config set --ai-providers fireworks --fireworks-api-key env:FIREWORKS_API_KEY --apply`. To rotate a key: `nullify selfhosted config set --fireworks-api-key file:new-key.txt --apply`.
 
 | Command | What it does |

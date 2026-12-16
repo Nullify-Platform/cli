@@ -262,6 +262,9 @@ func aiProviders(values map[string]any) (string, bool) {
 	value, _ := valuesAt(values, "ai.providers")
 	providers, _ := value.([]any)
 	if len(providers) == 0 {
+		if mode, _ := valuesAt(values, "ai.mode"); mode == aiModeGateway {
+			return aiProviderNullify, true
+		}
 		return "", false
 	}
 	names := aiProviderNames()

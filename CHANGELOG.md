@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- `nullify selfhosted setup`, `install` and `config init --license` follow the AI source of the licence. A licence that takes the models from the Nullify AI gateway made the answers write `ai.providers` (the default `anthropic,fireworks`), which the chart refuses with `ai.mode=nullifyGateway takes no ai.providers`, and `off`, which it refuses with `ai.mode=nullifyGateway needs ai.enabled=true`: no answer could install. `--ai-providers` now takes `nullify` (the Nullify AI gateway, no key), which is the default and the only choice for such a licence, and the tier models must be ones that the gateway serves. A licence that allows only your own gateway (`customerGateway`) defaults to `openaiCompatible` and refuses the other providers.
 - Run-control inputs and help match the supported `stop` action; retired approval and steering fields are removed, and capability responses describe stopping only. The API spec and generated commands are refreshed.
 
 - `nullify selfhosted config init` and the install wizard write GitHub Enterprise Server (`--scm github-enterprise`) and Bitbucket Data Center (`--scm bitbucket-datacenter`) installs with the values of the chart examples: the server URL, CIDRs (`--scm-cidrs`) and CA (`--scm-ca-file`), and for Bitbucket Data Center the tenant workspace and OIDC sign-in. **Breaking:** `--scm github` is GitHub.com only. An airgapped profile or an air-gapped licence refuses GitHub.com, GitLab.com and Bitbucket Cloud.

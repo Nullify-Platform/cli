@@ -225,3 +225,10 @@ func TestParseCatalog(t *testing.T) {
 }
 
 var farFuture = time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func TestLicenseAIMode(t *testing.T) {
+	require.Equal(t, aiModeGateway, licenseAIMode(LicenseClaims{AISource: aiSourceGateway}))
+	require.Equal(t, aiModeCustomerGateway, licenseAIMode(LicenseClaims{AIModes: []string{aiModeCustomerGateway}}))
+	require.Empty(t, licenseAIMode(LicenseClaims{AIModes: []string{"byo", aiModeCustomerGateway}}))
+	require.Empty(t, licenseAIMode(LicenseClaims{AISource: aiSourceBYOK}))
+}

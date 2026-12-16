@@ -318,6 +318,7 @@ func urlText(url string) string {
 func (r *setupRun) prepare(ctx context.Context) error {
 	s, a := r.s, r.a
 	a.licenseAirgapped = s.airgapped() || s.offline(r.lic.claims)
+	a.licenseAIMode = licenseAIMode(r.lic.claims)
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
