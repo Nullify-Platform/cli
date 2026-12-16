@@ -24,7 +24,8 @@ Start `nullify` or `nullify chat`, then enter:
 
 Start a new interactive chat to activate the saved choice. The current session
 keeps its backend, even if a reply is running when you select another. `/backend`
-shows both the active and saved values. It appears in slash completion, the
+shows both the active and saved values. The footer and `/status` identify the
+provider that receives your next message. It appears in slash completion, the
 command help and the welcome shortcuts. Valid names are `websocket`,
 `claude-code`, `codex` and `adapter`. Unknown names and an unconfigured adapter
 are rejected without changing the saved selection.
@@ -51,10 +52,18 @@ token-by-token streaming is not implemented. Conversation context stays in
 memory and is cleared when you exit. Normal local prompt recall and explicit
 `/export` still apply. Provider-side retention follows your provider agreement.
 
-External sessions have no hosted history, `/resume`, `/clear`, `/model`, local
-tools, IDE bridge, hosted approvals or hosted security action commands. Exit
-and restart to clear the context. `--resume`, `--continue`, `--model` (except
-`auto`), `--permission-mode` and `--ide` are rejected for external sessions.
+Use `/context` to see the number of completed turns and their combined JSON
+size. The conversation, instructions and next prompt share a 1 MiB limit.
+Once a reply finishes, use `/clear` or `/new` to clear the transcript and
+in-memory context without changing the active provider or login. Prompt
+recall and data the provider already received are unaffected. Queued prompts
+wait after an error, cancellation or question. Use ↑ to edit the most recent
+queued prompt or press Enter on an empty input to send the oldest one.
+
+External sessions have no hosted history, `/resume`, `/model`, local
+tools, IDE bridge, hosted approvals or hosted security action commands.
+`--resume`, `--continue`, `--model` (except `auto`), `--permission-mode`
+and `--ide` are rejected for external sessions.
 The provider chooses its default model. Native execution tools are disabled;
 this mode is for defensive questions about existing data.
 

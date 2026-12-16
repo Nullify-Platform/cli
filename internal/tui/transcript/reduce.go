@@ -15,6 +15,8 @@ import (
 type State struct {
 	// Turn is the turn that this process sent and that has not ended, or nil.
 	Turn *Turn
+	// ReplyComplete reports whether the latest turn ended with a successful reply.
+	ReplyComplete bool
 	// Title is the chat title.
 	Title string
 	// Pending are the server approvals of the running turn. They open when the turn ends, or at once when Agent
@@ -262,6 +264,7 @@ func Reduce(s State, ev Event) (State, []Effect) {
 
 	switch ev := ev.(type) {
 	case Sent:
+		s.ReplyComplete = false
 		s.Turn = &Turn{RequestID: ev.RequestID, Body: ev.Body, Started: ev.At, LastFrame: ev.At, Guard: chat.NewCallGuard(ev.RequestID, ev.Declared)}
 		s.Pending = nil
 		return s, []Effect{Print{Item: UserItem{Text: ev.Text}}}
@@ -514,10 +517,11 @@ func localCall(t *Turn, f chat.LocalToolCallFrame) []Effect {
 
 func endTurn(s State, end chat.TurnEnd, at time.Time) (State, []Effect) {
 	t := s.Turn
+	s.ReplyComplete = end.Status == chat.StatusFinished || end.Status == chat.StatusFromHistory
 	s.Turn = nil
 
 	effects := []Effect{StopLocal{}}
-	if (end.Status == chat.StatusFinished || end.Status == chat.StatusFromHistory) && end.Message != "" {
+	if s.ReplyComplete && end.Message != "" {
 		effects = append(effects, Print{Item: AnswerItem{Markdown: end.Message}})
 	}
 	if len(t.Cards) > 0 {

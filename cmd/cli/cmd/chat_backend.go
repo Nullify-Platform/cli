@@ -81,6 +81,6 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, o
 		Prompt: prompt, Color: !noColor, StateDir: chatStateDir(),
 		Local:    tui.LocalTools{OffReason: "External backend: only defensive Nullify reads are available."},
 		Commands: []tui.ExternalCommand{backendCommand(cfg.Backend)},
-		Info:     []string{"Backend: " + cfg.Backend + ". Prompts and retrieved defensive data go to this provider. Replies appear when each turn finishes. Conversation context lasts only for this session; restart to clear it."},
+		Info:     []string{"Backend: " + cfg.Backend + ". Prompts and retrieved defensive data go to this provider. Replies appear when each turn finishes. Use /context to check conversation size and /clear to start over."},
 	}, nil
 }

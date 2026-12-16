@@ -38,7 +38,17 @@ func runModel(m model, args string) (model, tea.Cmd) {
 		return m, m.println("Auto · This server does not offer a model list.")
 	}
 	p := &infoPanel{kind: infoModel, title: "Choose a model for the next messages", items: []string{"Auto · server default"}, help: "Enter select · Esc cancel"}
+	p.compact = []string{"Auto"}
+	names := make(map[string]int, len(m.opts.Models))
 	for _, opt := range m.opts.Models {
+		names[chat.SafeLine(opt.Name)]++
+	}
+	for _, opt := range m.opts.Models {
+		short := chat.SafeLine(opt.Name)
+		if short == "" || names[short] > 1 {
+			short = chat.SafeLine(opt.ID)
+		}
+		p.compact = append(p.compact, short)
 		label := chat.SafeLine(opt.Name + " · " + opt.ID)
 		if opt.Default {
 			label += " · default"
@@ -49,6 +59,7 @@ func runModel(m model, args string) (model, tea.Cmd) {
 		p.items = append(p.items, label)
 	}
 	p.items[p.selected] += " · selected"
+	p.compact[p.selected] = "* " + p.compact[p.selected]
 	p.onPick = func(m model, i int) (model, tea.Cmd) {
 		id := "auto"
 		if i > 0 {

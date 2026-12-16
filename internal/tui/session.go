@@ -22,6 +22,11 @@ const (
 	maxExportBytes = 16 << 20
 )
 
+type externalConversation interface {
+	ClearContext() error
+	ContextUsage() (turns, historyBytes, limit int)
+}
+
 // queuedPrompt is a prompt that waits until the running reply ends.
 type queuedPrompt struct {
 	display string
@@ -91,7 +96,7 @@ func (m model) loadState() model {
 
 	m.cmds = builtinCommands(m.opts)
 	if m.opts.Backend != "" {
-		allowed := map[string]bool{"help": true, "find": true, "status": true,
+		allowed := map[string]bool{"help": true, "find": true, "status": true, "clear": true,
 			"context": true, "export": true, "copy": true, "theme": true,
 			"version": true, "feedback": true, "exit": true, "reconnect": true}
 		var commands []slashCommand
@@ -132,7 +137,7 @@ func (m model) addCommand(c slashCommand, errs []error) ([]slashCommand, []error
 func (m model) sendPrompt(display, text string) (model, tea.Cmd) {
 	if m.state.Turn != nil || m.hookPending {
 		m.queue = append(m.queue, queuedPrompt{display: display, text: text})
-		m.setHint("Queued. Nullify gets it when this reply ends. Press ↑ to edit it.")
+		m.setHint("Queued. Sends after a successful reply. Press ↑ to edit it.")
 		return m, nil
 	}
 	if m.conn == connDisconnected {
@@ -192,8 +197,7 @@ func reasonText(reason string) string {
 	return "it gave no reason."
 }
 
-// turnEnded runs when a reply ends: the Stop hook runs, the status line refreshes, and the next queued prompt goes
-// out. After the user stopped the reply, the queue waits for enter.
+// turnEnded sends the next queued prompt only after a successful reply that needs no answer.
 func (m model) turnEnded(turn *transcript.Turn) (model, tea.Cmd) {
 	cmds := []tea.Cmd{m.refreshStatus()}
 	if hooks := m.opts.Hooks; hooks != nil {
@@ -205,7 +209,7 @@ func (m model) turnEnded(turn *transcript.Turn) (model, tea.Cmd) {
 			return stopHookMsg{result: result, err: err}
 		}))
 	}
-	if turn.Cancelling {
+	if turn.Cancelling || !m.state.ReplyComplete || len(turn.Cards) > 0 {
 		if len(m.queue) > 0 {
 			m.setHint("Your queued messages wait. Press enter to send the next one, or ↑ to edit it.")
 		}

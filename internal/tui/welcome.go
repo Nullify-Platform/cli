@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -61,6 +62,10 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	}
 	if note != "" && height > len(lines)+1 {
 		reason := wrapText(chat.SafeLine(note), width)
+		if m.opts.ChatForModel != nil && m.input.Value() == "" && width >= 30 && height < len(lines)+len(reason)+4 {
+			intro, _, _ := strings.Cut(note, "\n")
+			reason = wrapText(chat.SafeLine(intro), width)
+		}
 		for _, row := range reason[:min(len(reason), height-len(lines))] {
 			lines = append(lines, muted(row))
 		}
@@ -77,8 +82,13 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 			workspace = append(workspace, shortcut{"backend", "Choose backend"})
 		}
 		if len(m.opts.Models) > 0 {
-			workspace = append(workspace, shortcut{"model", "Choose a model"})
+			label := "Choose a model"
+			if m.opts.ChatForModel != nil {
+				label = "Model and host"
+			}
+			workspace = append(workspace, shortcut{"model", label})
 		}
+		primary := len(workspace)
 		if c, ok := m.findCommand("repo"); ok && c.source == "" {
 			workspace = append(workspace, shortcut{"repo", "Repo context"})
 		}
@@ -88,6 +98,7 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 		workspace = append(workspace, shortcut{"help", "All commands"})
 		if m.localOn {
 			workspace = append([]shortcut{{"diff", "Review changes"}}, workspace...)
+			primary++
 		}
 		var available []shortcut
 		for _, action := range security {
@@ -96,8 +107,13 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 			}
 		}
 
-		lines = append(lines, "")
 		columns := width >= 68 && len(available) > 0
+		if !columns && len(available) > 0 && height < len(lines)+2+len(available)+len(workspace) {
+			available = slices.Insert(available, 1, workspace[:primary]...)
+			workspace = workspace[primary:]
+		} else {
+			lines = append(lines, "")
+		}
 		second := width - 30
 		first := width
 		if columns {

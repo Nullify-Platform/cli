@@ -11,6 +11,33 @@ import (
 	"github.com/nullify-platform/cli/internal/statefile"
 )
 
+func TestActiveBackendStatus(t *testing.T) {
+	for _, tt := range []struct {
+		name, backend, org, footer, detail, absent string
+	}{
+		{"hosted", "", "acme", "  acme", "Chat model      Auto", "Backend         "},
+		{"provider", "codex", "acme", "  codex · acme", "Backend         codex (provider default model)", "Chat model      "},
+		{"long organization", "claude-code", strings.Repeat("界", 24), "  claude-code", "Backend         claude-code (provider default model)", "Chat model      "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.Org, opts.Backend = tt.org, tt.backend
+			m := newModel(t.Context(), opts, &backgroundWork{})
+			m.width = 32
+
+			require.Equal(t, tt.footer, m.statusView())
+			_, cmd := runStatus(m, "")
+			detail := cmd().(outputMsg).text
+			if tt.backend != "" {
+				require.Contains(t, detail, "Read-only Nullify tools")
+				require.NotContains(t, detail, "Mode            ")
+			}
+			require.Contains(t, detail, tt.detail)
+			require.NotContains(t, detail, tt.absent)
+		})
+	}
+}
+
 func TestPreferencesPreserveUnreadableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), preferencesFile)
 	initial := preferences{path: path, Theme: "light"}

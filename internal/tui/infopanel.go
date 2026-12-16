@@ -35,6 +35,7 @@ type infoPanel struct {
 
 	first    int
 	items    []string
+	compact  []string
 	selected int
 	// onPick runs when the user picks item i of a list.
 	onPick func(m model, i int) (model, tea.Cmd)
@@ -146,8 +147,8 @@ func (m model) infoView() string {
 		rows := m.listWindow(len(body), width, p.first, p.selected, len(p.items))
 		for i := rows.first; i < rows.last; i++ {
 			item := p.items[i]
-			if p.kind == infoModel {
-				item = transcript.TailCells(item, inner-2)
+			if len(p.compact) > 0 && transcript.Cells(item) > inner-2 {
+				item = transcript.TailCells(p.compact[i], inner-2)
 			}
 			line := "  " + item
 			if i == p.selected {

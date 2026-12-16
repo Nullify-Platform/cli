@@ -45,6 +45,12 @@ type ChatAPI interface {
 	PendingActions(ctx context.Context, chatID string) ([]chat.ChatAction, error)
 }
 
+// SessionCatalog supplies all saved chats in one lookup. The picker filters the snapshot locally.
+// The notice identifies unavailable sources when the snapshot is incomplete.
+type SessionCatalog interface {
+	SessionCatalog(ctx context.Context) (sessions []chat.SessionSummary, notice string, err error)
+}
+
 // ToolRunner runs local tool calls. *localtools.Executor implements it.
 type ToolRunner interface {
 	BeginTurn(requestID string)

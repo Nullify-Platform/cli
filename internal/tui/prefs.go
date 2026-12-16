@@ -295,9 +295,14 @@ func (m model) customStatusLoaded(msg customStatusMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// statusView returns the status line under the input: the output of the custom command, or the organisation, the
-// repository, the branch, the mode and the security posture.
+// statusView keeps the active external provider visible before the status line.
 func (m model) statusView() string {
+	backend := chat.SafeLine(m.opts.Backend)
+	remaining := m.width - 2
+	if backend != "" {
+		remaining -= transcript.Cells(backend) + 3
+	}
+
 	var line string
 	switch {
 	case m.prefs.StatusLine != "" && !m.localOn:
@@ -307,13 +312,15 @@ func (m model) statusView() string {
 	case m.prefs.StatusLine != "":
 		line = m.status.custom
 	default:
-		line = m.defaultStatus()
+		line = m.defaultStatus(remaining)
+	}
+	if backend != "" {
+		line = joinNonEmpty(m.theme.Muted.Render(" · "), backend, line)
 	}
 	return ansi.Truncate("  "+line, m.width, "…")
 }
 
-func (m model) defaultStatus() string {
-	remaining := m.width - 2
+func (m model) defaultStatus(remaining int) string {
 	take := func(text string) string {
 		width := transcript.Cells(text)
 		if width == 0 || width > remaining {
@@ -359,7 +366,7 @@ func (m model) defaultStatus() string {
 			parts = append(parts, part)
 		}
 	}
-	if len(parts) == 0 {
+	if len(parts) == 0 && m.opts.Backend == "" {
 		return chat.SafeLine(m.opts.Org)
 	}
 	return strings.Join(parts, m.theme.Muted.Render(" · "))

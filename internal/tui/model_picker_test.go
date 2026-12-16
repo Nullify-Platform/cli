@@ -11,6 +11,32 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 )
 
+func TestModelPickerKeepsHostAndSelectionAcrossResize(t *testing.T) {
+	opts := chatOnly(t)
+	opts.ModelID = "local/claude/"
+	opts.Models = []chat.ModelOption{
+		{ID: "office1/claude/", Name: "Claude Code default · office server 1"},
+		{ID: "office2/claude/", Name: "Claude Code default · office server 2"},
+		{ID: opts.ModelID, Name: "Claude Code default · this machine", Default: true},
+	}
+	v, _ := newTestModel(t, opts)
+	v, _ = runModel(v.(model), "")
+	require.Contains(t, v.View().Content, "local/claude/ · default · selected")
+
+	v, _ = v.Update(tea.WindowSizeMsg{Width: 52, Height: 16})
+	require.Contains(t, v.View().Content, "* Claude Code default · this machine")
+	require.Contains(t, v.View().Content, "Claude Code default · office server 1")
+	require.NotContains(t, v.View().Content, "local/claude/")
+	button := screenPosition(t, v, "office server 2")
+	v, _ = v.Update(tea.MouseClickMsg(button))
+	require.Equal(t, "local/claude/", v.(model).opts.ModelID)
+
+	v, _ = v.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+	require.Contains(t, v.View().Content, "❯ Claude Code default · office server 2 · office2/claude/")
+	v, _ = v.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, "office2/claude/", v.(model).opts.ModelID)
+}
+
 func TestModelThatNeedsAnotherChat(t *testing.T) {
 	tests := []struct {
 		name         string

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -56,6 +57,36 @@ func TestWelcomeShortcuts(t *testing.T) {
 			require.Empty(t, m.(model).input.Value())
 		})
 	}
+}
+
+func TestCompactWelcomeShortcuts(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Models = []chat.ModelOption{{ID: "one", Name: "First"}}
+	opts.Commands = []ExternalCommand{{Name: "inbox"}, {Name: "search"}, {Name: "findings"}, {Name: "backend"}}
+	v, _ := newTestModel(t, opts)
+	v, _ = v.Update(tea.WindowSizeMsg{Width: 52, Height: 16})
+	for _, text := range []string{"Action items", "Continue a chat", "Choose backend", "Choose a model"} {
+		require.Contains(t, v.View().Content, text)
+	}
+	button := screenPosition(t, v, "Choose backend")
+	v, _ = v.Update(tea.MouseClickMsg(button))
+	v, _ = v.Update(tea.MouseReleaseMsg(button))
+	require.Equal(t, "/backend ", v.(model).input.Value())
+	require.Nil(t, v.(model).state.Turn)
+}
+
+func TestCompactAgentWelcome(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Models = []chat.ModelOption{{ID: "one", Name: "First"}}
+	opts.ChatForModel = func(context.Context, string, string) (string, error) { return "c2", nil }
+	opts.Welcome = "Ask a coding agent to edit files.\n" + strings.Repeat("Extra instructions. ", 8)
+	v, _ := newTestModel(t, opts)
+	v, _ = v.Update(tea.WindowSizeMsg{Width: 52, Height: 16})
+	require.Contains(t, v.View().Content, "Ask a coding agent")
+	require.Contains(t, v.View().Content, "Continue a chat")
+	require.Contains(t, v.View().Content, "Model and host")
+	v, _ = v.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+	require.Contains(t, v.View().Content, "Extra instructions.")
 }
 
 func TestWelcomeSelectionAndDraft(t *testing.T) {

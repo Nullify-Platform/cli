@@ -281,7 +281,18 @@ func TestSessionHistoryAndCancellation(t *testing.T) {
 	require.NoError(t, s.SendMessage(context.Background(), chat.Message{RequestID: "second", Text: "recall"}))
 	second := waitResponse(t, s)
 	require.Contains(t, second.Message, "remember fixture")
+	require.NoError(t, s.ClearContext())
+	turns, size, limit := s.ContextUsage()
+	require.Zero(t, turns)
+	require.Zero(t, size)
+	require.Equal(t, 1<<20, limit)
+	require.NoError(t, s.SendMessage(t.Context(), chat.Message{RequestID: "third", Text: "fresh question"}))
+	third := waitResponse(t, s)
+	require.Contains(t, third.Message, "fresh question")
+	require.NotContains(t, third.Message, "remember fixture")
+
 	s.Close()
+	require.Error(t, s.ClearContext())
 	_, open := <-s.Events()
 	require.False(t, open, "close releases the TUI event reader")
 	s.Reconnect()
@@ -291,10 +302,26 @@ func TestSessionHistoryAndCancellation(t *testing.T) {
 	t.Cleanup(blocked.Close)
 	<-blocked.Events()
 	require.NoError(t, blocked.SendMessage(context.Background(), chat.Message{RequestID: "stop"}))
+	require.ErrorContains(t, blocked.ClearContext(), "still running")
 	require.NoError(t, blocked.CancelTurn(context.Background(), "wrong-request"))
 	require.Error(t, blocked.SendMessage(context.Background(), chat.Message{}))
 	require.NoError(t, blocked.CancelTurn(context.Background(), "stop"))
 	require.Equal(t, chat.StatusCancelled, waitResponse(t, blocked).Status)
+}
+
+func TestClearRecoversAnOversizedConversation(t *testing.T) {
+	s := NewSession(fixtureConfig(t, "echo"))
+	t.Cleanup(s.Close)
+	<-s.Events()
+	s.history = []exchange{{User: "prompt", Assistant: strings.Repeat("x", 1<<20)}}
+	turns, size, limit := s.ContextUsage()
+	require.Equal(t, 1, turns)
+	require.Greater(t, size, limit)
+	require.ErrorContains(t, s.SendMessage(t.Context(), chat.Message{RequestID: "large", Text: "next"}), "/clear")
+
+	require.NoError(t, s.ClearContext())
+	require.NoError(t, s.SendMessage(t.Context(), chat.Message{RequestID: "new", Text: "next"}))
+	require.Equal(t, chat.StatusFinished, waitResponse(t, s).Status)
 }
 
 func TestSessionCloseUnblocksFullEventQueue(t *testing.T) {

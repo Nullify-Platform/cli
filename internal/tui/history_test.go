@@ -124,3 +124,35 @@ func TestExportRetainsRecentContentWithinLimit(t *testing.T) {
 	require.Zero(t, m.exportBytes)
 	require.NotContains(t, m.markdown(), "export limits")
 }
+
+type snapshotAPI struct{ stubAPI }
+
+func (a *snapshotAPI) SessionCatalog(context.Context) ([]chat.SessionSummary, string, error) {
+	a.record("catalog")
+	var sessions []chat.SessionSummary
+	for i := 1; i <= 31; i++ {
+		sessions = append(sessions, chat.SessionSummary{ID: fmt.Sprint(i), Title: fmt.Sprintf("saved %d", i)})
+	}
+	return sessions, "Unavailable: host\nname", nil
+}
+
+func TestResumeSearchesEntireCatalog(t *testing.T) {
+	opts := chatOnly(t)
+	api := &snapshotAPI{}
+	opts.API = api
+	v, _ := newTestModel(t, opts)
+	m, cmd := runResume(v.(model), "saved 31")
+	require.Contains(t, m.View().Content, "Loading saved chats")
+	v, _ = m.Update(cmd())
+	m = v.(model)
+	m.width, m.height = 42, 10
+	require.Len(t, m.picker.sessions, 1)
+	require.Contains(t, m.View().Content, "saved 31")
+	require.Contains(t, m.View().Content, "Unavailable: host")
+	require.NotContains(t, m.View().Content, "page 1")
+	v, _ = m.pickerKey("ctrl+u")
+	m = v.(model)
+	require.Len(t, m.picker.sessions, 31)
+	require.Contains(t, m.View().Content, "Unavailable: host")
+	require.Equal(t, []string{"catalog"}, api.calls)
+}

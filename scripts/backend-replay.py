@@ -24,7 +24,11 @@ from playwright.async_api import async_playwright
 ADAPTER = r'''
 import json, os, sys, urllib.request
 assert not os.getenv("NULLIFY_TOKEN")
-assert sys.stdin.read()
+prompt = sys.stdin.read()
+assert prompt
+if "fresh request" in prompt:
+    assert "inert fixture finding" not in prompt
+    assert "Fixture defensive read succeeded" not in prompt
 def call(name, args):
     payload = {"jsonrpc":"2.0", "id":1, "method":"tools/call",
                "params":{"name":name, "arguments":args}}
@@ -54,6 +58,12 @@ if Path(sys.argv[0]).name == "claude":
     assert os.getenv("CLAUDE_CONFIG_DIR").endswith("/subscriptions/claude/work-claude")
     assert not os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
     if "simulate quota" in prompt:
+        import time
+        release = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "release"
+        deadline = time.monotonic() + 15
+        while not release.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert release.exists()
         print(json.dumps({"type":"result","is_error":True,"api_error_status":429,
                           "result":"private provider diagnostic"}))
         sys.exit(1)
@@ -136,6 +146,19 @@ async def exercise(browser, output, binary):
             assert fixture.reads == 1
             assert not fixture.sent
             await t.shot("backend-defensive-bridge")
+            await t.submit("/context")
+            await t.expect("Saved turns            1")
+            await t.expect("1 MiB limit")
+            await t.submit("/clear")
+            await t.expect("Conversation cleared. Still using adapter.")
+            await t.submit("/context")
+            await t.expect("Saved turns            0")
+            await t.shot("backend-cleared")
+            await t.submit("fresh request")
+            await t.expect("Fixture defensive read succeeded; unknown tool denied.")
+            assert fixture.reads == 2 and not fixture.sent
+            await t.submit("/new")
+            await t.expect("Conversation cleared. Still using adapter.")
 
             process = await asyncio.create_subprocess_exec(
                 str(binary), "-p", "headless fixture", cwd=project, env=env,
@@ -143,7 +166,7 @@ async def exercise(browser, output, binary):
             stdout, stderr = await asyncio.wait_for(process.communicate(), 30)
             assert process.returncode == 0, stderr.decode()
             assert b"Two waiting items" in stdout
-            assert len(fixture.sent) == 1 and fixture.reads == 1
+            assert len(fixture.sent) == 1 and fixture.reads == 2
 
             profiles = home / ".nullify/subscriptions"
             for directory in (profiles, profiles / "claude", profiles / "claude/work-claude"):
@@ -151,26 +174,46 @@ async def exercise(browser, output, binary):
             (profiles / "claude/.active").write_text("work-claude\n")
             env.update(PATH=str(project / "bin") + os.pathsep + env["PATH"],
                        CLAUDE_CODE_OAUTH_TOKEN="ambient", CODEX_HOME=str(home / "work-codex"))
+            active = "adapter"
             for name, exe, answer in (("claude-code", "claude", "Claude Code"), ("codex", "codex", "Codex")):
                 provider = project / "bin" / exe
                 provider.write_text("#!" + sys.executable + "\n" + PROVIDER)
                 provider.chmod(0o700)
                 await t.submit("/backend " + name)
-                await t.expect("Saved backend: " + name)
+                view = await t.expect("Saved backend: " + name)
+                assert view.splitlines()[-2].strip().startswith(active + " · "), view
                 await t.close()
                 t = Terminal(await browser.new_page(), output)
                 await t.start(project, env, 110, 35)
                 await t.expect("● connected")
                 await t.submit("synthetic question")
-                await t.expect(answer + " fixture answered")
+                view = await t.expect(answer + " fixture answered")
+                active = name
+                assert view.splitlines()[-2].strip().startswith(active + " · "), view
                 assert len(fixture.sent) == 1
                 await t.shot("backend-" + name)
+                await t.resize(52, 16)
+                await t.submit("/status")
+                view = await t.expect("Backend         " + active)
+                assert "Chat model      Auto" not in view
+                assert "Read-only Nullify tools" in view and "Mode            " not in view
+                assert view.splitlines()[-2].strip().startswith(active + " · "), view
+                await t.shot("backend-" + name + "-narrow")
+                await t.resize(110, 35)
                 if name == "claude-code":
                     await t.submit("simulate quota")
+                    await t.submit("dependent follow-up")
+                    await t.expect("queued: dependent follow-up")
+                    (profiles / "claude/work-claude/release").touch()
                     view = await t.expect("HTTP 429")
+                    assert "queued: dependent follow-up" in view
                     assert "private provider diagnostic" not in view
                     assert len(fixture.sent) == 1
                     await t.shot("backend-rate-limit")
+                    await t.key("ArrowUp")
+                    await t.expect("❯ dependent follow-up")
+                    await t.key("Control+u")
+                    await t.expect("dependent follow-up", absent=True)
 
             await t.submit("/backend websocket")
             await t.expect("Saved backend: websocket")
