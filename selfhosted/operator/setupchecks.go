@@ -57,6 +57,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkSourceControl(ctx, r)
 	c.checkGitHubAppCredentials(ctx, r)
 	c.checkAIGateway(ctx, r)
+	c.checkAIKeyInputs(ctx, r)
 }
 
 func (c *setupCheck) checkLicense(r *report) {
