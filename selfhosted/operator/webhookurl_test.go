@@ -68,3 +68,43 @@ func TestBootstrapNamesTheRedirectOfTheSignInMode(t *testing.T) {
 		})
 	}
 }
+
+// TestConnectionSettingsNameTheURLsBeforeTheInstall checks the list that
+// the setup preview prints, so that the GitHub App and the GitLab webhook
+// get their URLs before the install.
+func TestConnectionSettingsNameTheURLsBeforeTheInstall(t *testing.T) {
+	t.Run("GitHub App with Dex and a public webhook host", func(t *testing.T) {
+		var v chartValues
+		v.GitHub.Enabled, v.GitHub.ExistingSecret, v.Webhooks = true, "nullify-github-app", "direct"
+		v.Identity.Mode = "dex"
+		v.Exposure.Webhooks.Host = "hooks.acme.example"
+		v.facts.PublicURL = map[string]string{"app": "https://nullify.acme.example", "dex": "https://dex.acme.example"}
+
+		lines := connectionSettings(&v)
+
+		require.Equal(t, []string{
+			"GitHub App webhook URL: https://hooks.acme.example/api/core/github/webhook (its secret is key webhook-secret of Secret nullify-github-app)",
+			redirectStep(&v, "https://nullify.acme.example/api"),
+		}, lines)
+		require.Contains(t, lines[1], "https://dex.acme.example/dex/callback")
+	})
+
+	t.Run("GitLab token path on the public webhook host", func(t *testing.T) {
+		var v chartValues
+		v.Webhooks, v.Identity.Mode = "direct", "oidc"
+		v.Advanced.SCM.GitLab = scmProvider{Enabled: true, ExistingSecret: "nullify-gitlab"}
+		v.Exposure.Webhooks.Host = "hooks.acme.example"
+		v.facts.PublicURL = map[string]string{"app": "https://nullify.acme.example"}
+
+		lines := connectionSettings(&v)
+
+		require.Contains(t, lines, "GitLab webhook URL (token path): https://hooks.acme.example/api/core/gitlab/webhook")
+	})
+
+	t.Run("GitLab token path without a webhook host stays on the API", func(t *testing.T) {
+		var v chartValues
+		v.facts.PublicURL = map[string]string{"api": "https://nullify.acme.example/api"}
+
+		require.Equal(t, "https://nullify.acme.example/api/core/gitlab/webhook", v.gitlabWebhookURL("https://nullify.acme.example/api"))
+	})
+}

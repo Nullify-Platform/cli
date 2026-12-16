@@ -119,6 +119,43 @@ func (v *chartValues) githubWebhookURL(app string) string {
 	return app + githubWebhookPath
 }
 
+// gitlabWebhookURL is the GitLab webhook URL of the token path: on the
+// webhook host when the values have a public webhook ingress, else on the
+// API origin.
+func (v *chartValues) gitlabWebhookURL(api string) string {
+	if public, ok := v.Exposure.Webhooks.Public.(bool); v.Exposure.Webhooks.Host != "" && (!ok || public) {
+		return "https://" + v.Exposure.Webhooks.Host + gitlabWebhookPath
+	}
+	return api + "/core/gitlab/webhook"
+}
+
+// gitlabWebhookPath is the route of GitLab webhooks.
+const gitlabWebhookPath = "/api/core/gitlab/webhook"
+
+// connectionSettings lists what the operator registers at the source control
+// system and at the identity provider: the webhook URL and the callback or
+// redirect URLs. Setup prints them before the install, so that the GitHub
+// App or the OAuth application can have them from the start.
+func connectionSettings(values *chartValues) []string {
+	app := values.appURL()
+	if app == "" {
+		return nil
+	}
+	api := firstNonEmpty(values.facts.PublicURL["api"], app+"/api")
+	var lines []string
+	if values.GitHub.Enabled {
+		webhook := "GitHub App webhook URL: " + values.githubWebhookURL(app) + " (its secret is key webhook-secret of Secret " + values.GitHub.ExistingSecret + ")"
+		if values.Webhooks == "relay" {
+			webhook = "GitHub App webhook: none needed; webhooks relay reads the deliveries from the GitHub API"
+		}
+		lines = append(lines, webhook)
+	}
+	if values.Advanced.SCM.GitLab.Enabled && values.Webhooks == "direct" && values.Advanced.SCM.GitLab.ExistingSecret != "" {
+		lines = append(lines, "GitLab webhook URL (token path): "+values.gitlabWebhookURL(api))
+	}
+	return append(lines, redirectStep(values, api))
+}
+
 func printNextSteps(k *kube, values *chartValues) {
 	app := values.appURL()
 	api := firstNonEmpty(values.facts.PublicURL["api"], app+"/api")
@@ -139,7 +176,7 @@ func printNextSteps(k *kube, values *chartValues) {
 	if values.Advanced.SCM.GitLab.Enabled {
 		step := "  2. GitLab: authorize the connector as a group owner and enroll a repository for code scanning."
 		if values.Webhooks == "direct" && values.Advanced.SCM.GitLab.ExistingSecret != "" {
-			step = "  2. GitLab: for the token path, add a project or group webhook at " + api + "/core/gitlab/webhook and test a delivery. Enroll a repository for code scanning."
+			step = "  2. GitLab: for the token path, add a project or group webhook at " + values.gitlabWebhookURL(api) + " and test a delivery. Enroll a repository for code scanning."
 		}
 		if values.Webhooks == "relay" {
 			step = "  2. GitLab: authorize the connector as a group owner for relay polling and enroll a repository for code scanning."

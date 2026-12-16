@@ -43,6 +43,9 @@ type SetupResult struct {
 	BackupKey    string            `json:"backupKey,omitempty"`
 	Profile      string            `json:"profile,omitempty"`
 	NextSteps    []string          `json:"nextSteps,omitempty"`
+	// ConnectionSettings are the webhook and callback URLs to register at
+	// the source control system and the identity provider.
+	ConnectionSettings []string `json:"connectionSettings,omitempty"`
 	// VulnDataImport is the progress of the first vulnerability data import
 	// when setup ends before it; scans wait for it.
 	VulnDataImport string `json:"vulnDataImport,omitempty"`
@@ -106,7 +109,9 @@ func setupCommand(s *settings) *cobra.Command {
 			"wins over a file). Before it changes anything it tests the database and\n" +
 			"object store connections, runs the preflight (Kubernetes version, storage, RuntimeClass, node capacity, DNS,\n" +
 			"TLS certificate, egress to Nullify, registry pull with the licence credential, private load balancer, CIDRs)\n" +
-			"and renders the chart, then prints what it will create and who can reach each address.\n" +
+			"and renders the chart, then prints what it will create, who can reach each address, and the webhook and\n" +
+			"callback URLs to register in the GitHub App, GitLab and your identity provider (run it without --apply first\n" +
+			"to read them).\n" +
 			"With --apply it creates the namespace and the Secrets, installs the release, waits for it, runs health and\n" +
 			"doctor, and prints the URL and the next steps. The answers and the values are kept in the cluster (Secret\n" +
 			"<release>-setup), so later commands (config set, upgrade) never need a values file, and a setup that stops\n" +
@@ -621,6 +626,13 @@ func (r *setupRun) summary() {
 	}
 	if !public {
 		r.say("  Nothing is public: the install is reachable only from your network.")
+	}
+	r.result.ConnectionSettings = connectionSettings(values)
+	if len(r.result.ConnectionSettings) > 0 {
+		r.say("\nRegister these addresses at your source control system and identity provider:")
+		for _, line := range r.result.ConnectionSettings {
+			r.say("  - %s", line)
+		}
 	}
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
 }
