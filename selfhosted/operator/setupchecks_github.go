@@ -135,6 +135,24 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		fixes = append(fixes, "subscribe to them in the App settings (Permissions and events)")
 	}
 
+	if c.values != nil && c.values.Webhooks != "relay" && c.a.webhooks != "relay" {
+		want := c.values.githubWebhookURL(c.values.appURL())
+		var hook struct {
+			URL string `json:"url"`
+		}
+		status, err := githubGet(ctx, client, api+"/app/hook/config", token, &hook)
+		switch {
+		case err != nil:
+			problems = append(problems, "read the webhook of the App: "+err.Error())
+		case status == http.StatusNotFound || (status == http.StatusOK && hook.URL == ""):
+			problems = append(problems, "the App has no webhook")
+			fixes = append(fixes, "turn on the webhook of the App with the URL "+want+" (App settings, General, Webhook)")
+		case status == http.StatusOK && !strings.EqualFold(strings.TrimRight(hook.URL, "/"), want):
+			problems = append(problems, fmt.Sprintf("the App sends webhooks to %s, not to %s", hook.URL, want))
+			fixes = append(fixes, "set the Webhook URL of the App to "+want+" (App settings, General, Webhook)")
+		}
+	}
+
 	if c.a.githubInstallationID != "" {
 		var installation githubInstallation
 		status, err := githubGet(ctx, client, api+"/app/installations/"+c.a.githubInstallationID, token, &installation)

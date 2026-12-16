@@ -28,6 +28,7 @@ type fakeGitHub struct {
 	app          githubApp
 	installID    string
 	installation githubInstallation
+	hookURL      string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -54,6 +55,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch req.URL.Path {
 	case "/api/v3/app":
 		_ = json.NewEncoder(w).Encode(f.app)
+	case "/api/v3/app/hook/config":
+		if f.hookURL == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"url": f.hookURL, "content_type": "json", "secret": "********"})
 	case "/api/v3/app/installations/" + f.installID:
 		_ = json.NewEncoder(w).Encode(f.installation)
 	default:
@@ -106,6 +113,12 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 			f.app.Permissions = map[string]string{"contents": "read", "metadata": "read"}
 		}, status: statusFail, detail: "contents=write"},
 		{name: "a missing event", change: func(_ *answers, f *fakeGitHub) { f.app.Events = []string{"push"} }, status: statusFail, detail: "pull_request_review_thread"},
+		{name: "a webhook to another URL", change: func(_ *answers, f *fakeGitHub) { f.hookURL = "https://old.acme.example/api/core/github/webhook" },
+			status: statusFail, fixSubstr: "https://nullify.acme.example/api/core/github/webhook"},
+		{name: "no webhook", change: func(_ *answers, f *fakeGitHub) { f.hookURL = "" }, status: statusFail, detail: "the App has no webhook"},
+		{name: "relay reads the deliveries, so the webhook URL does not matter", change: func(a *answers, f *fakeGitHub) {
+			a.webhooks, f.hookURL = "relay", ""
+		}, status: statusPass},
 		{name: "permissions that the installation has not accepted", change: func(_ *answers, f *fakeGitHub) {
 			f.installation.Permissions = map[string]string{"metadata": "read"}
 		}, status: statusFail, detail: "has not accepted"},
@@ -117,7 +130,8 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 			for name, level := range goodApp.Permissions {
 				app.Permissions[name] = level
 			}
-			fake := &fakeGitHub{key: appKey, appID: "1234", app: app, installID: "5678", installation: installation}
+			fake := &fakeGitHub{key: appKey, appID: "1234", app: app, installID: "5678", installation: installation,
+				hookURL: "https://nullify.acme.example/api/core/github/webhook"}
 			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
 			caFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -133,7 +147,9 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 			if tt.change != nil {
 				tt.change(a, fake)
 			}
-			c := &setupCheck{a: a, now: time.Now()}
+			values := &chartValues{}
+			values.facts.PublicURL = map[string]string{"app": "https://nullify.acme.example", "api": "https://nullify.acme.example/api"}
+			c := &setupCheck{a: a, values: values, now: time.Now()}
 			r := &report{table: true}
 
 			c.checkGitHubAppCredentials(t.Context(), r)
