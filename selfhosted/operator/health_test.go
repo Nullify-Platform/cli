@@ -441,6 +441,8 @@ func TestCronJobProblems(t *testing.T) {
 		{name: "active run without a preset deadline",
 			jobs: `{"items":[{"metadata":{"name":"backup"},"status":{"lastScheduleTime":"2026-12-07T11:20:00Z","active":[{}]}}]}`},
 		{name: "new CronJob", jobs: `{"items":[{"metadata":{"name":"backup"}}]}`},
+		{name: "key rotation CronJob that the chart suspends",
+			jobs: `{"items":[{"metadata":{"name":"nullify-keys","labels":{"app.kubernetes.io/component":"keys"}},"spec":{"suspend":true,"schedule":"0 0 1 1 *","timeZone":"Etc/UTC"}}]}`},
 		{name: "never scheduled after first run was due",
 			jobs: `{"items":[{"metadata":{"name":"backup","creationTimestamp":"2026-12-07T11:02:00Z"},"spec":{"timeZone":"Etc/UTC","schedule":"15 * * * *"}}]}`,
 			want: []string{"backup missed its run at 2026-12-07T11:15:00Z"}},

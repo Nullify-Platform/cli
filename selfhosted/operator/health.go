@@ -229,10 +229,15 @@ func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r
 }
 
 // cronJobProblems lists suspended CronJobs and runs that failed, missed
-// their scheduled time or exceeded their deadline.
+// their scheduled time or exceeded their deadline. It does not check the
+// key rotation CronJob: the chart suspends it, and the operator starts each
+// step with kubectl create job --from.
 func cronJobProblems(list cronJobList, now time.Time) []string {
 	var problems []string
 	for _, item := range list.Items {
+		if item.Metadata.Labels["app.kubernetes.io/component"] == "keys" {
+			continue
+		}
 		s := item.Status
 		deadline := time.Duration(item.Spec.JobTemplate.Spec.ActiveDeadlineSeconds) * time.Second
 		switch {
