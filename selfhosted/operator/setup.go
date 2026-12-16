@@ -706,13 +706,16 @@ func (r *setupRun) steps(ctx context.Context) error {
 		if err := step.run(ctx); err != nil {
 			state.record(step.name, stepFailed, err.Error())
 			r.result.Steps = state.Steps
-			saveErr := state.save(context.WithoutCancel(ctx), k)
+			saveErr := state.saveRetry(ctx, k)
+			if saveErr != nil {
+				saveErr = fmt.Errorf("%w. The state of this run is not saved: a re-run starts again from the first step that an earlier run did not finish, and each step is safe to repeat", saveErr)
+			}
 			return errors.Join(stepError(ctx, step.name, err), saveErr)
 		}
 		state.record(step.name, stepDone, "")
 		r.result.Steps = state.Steps
-		if err := state.save(ctx, k); err != nil {
-			return err
+		if err := state.saveRetry(ctx, k); err != nil {
+			return fmt.Errorf("%w. Step %s finished, but its state is not saved: run the same command again; it repeats step %s, which is safe", err, step.name, step.name)
 		}
 	}
 	return r.finish(ctx)

@@ -121,6 +121,29 @@ func (s *setupState) save(ctx context.Context, k *kube) error {
 	return nil
 }
 
+// stateSaveRetry is how long saveRetry tries to save the setup state, and
+// stateSaveInterval is the wait between the tries.
+var (
+	stateSaveRetry    = time.Minute
+	stateSaveInterval = 5 * time.Second
+)
+
+// saveRetry saves the setup state, and tries again for up to
+// stateSaveRetry when the cluster API does not answer. A context that ends
+// does not stop it: the state of a step that ran must not be lost.
+func (s *setupState) saveRetry(ctx context.Context, k *kube) error {
+	ctx = context.WithoutCancel(ctx)
+	deadline := time.Now().Add(stateSaveRetry)
+	for {
+		err := s.save(ctx, k)
+		if err == nil || time.Now().Add(stateSaveInterval).After(deadline) {
+			return err
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %v; trying again in %s\n", err, stateSaveInterval)
+		time.Sleep(stateSaveInterval)
+	}
+}
+
 // record sets the state of a step.
 func (s *setupState) record(step, state, detail string) {
 	if s.Steps == nil {

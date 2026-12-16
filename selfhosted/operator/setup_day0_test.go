@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -114,4 +115,18 @@ func TestStepErrorNamesTheCause(t *testing.T) {
 	err := stepError(t.Context(), setupStepInstall, errors.New("helm upgrade: exit 1"))
 
 	require.ErrorContains(t, err, "helm upgrade: exit 1. Fix the cause")
+}
+
+func TestSaveRetryTriesAgainWhileTheAPIDoesNotAnswer(t *testing.T) {
+	calls := fakeTools(t, []response{{match: "kubectl*get secret*", exit: 1, stderr: "net/http: TLS handshake timeout"}})
+	savedRetry, savedInterval := stateSaveRetry, stateSaveInterval
+	stateSaveRetry, stateSaveInterval = time.Second, 10*time.Millisecond
+	t.Cleanup(func() { stateSaveRetry, stateSaveInterval = savedRetry, savedInterval })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := (&setupState{}).saveRetry(ctx, testKube())
+
+	require.ErrorContains(t, err, "TLS handshake timeout")
+	require.Greater(t, len(loggedCalls(t, calls)), 1, "a cancelled context still tries again")
 }
