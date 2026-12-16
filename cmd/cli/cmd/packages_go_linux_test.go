@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,8 +41,13 @@ func TestManagedGoAuthenticatesAndStopsOnDenial(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.invalid/local\n\ngo 1.24\n"), 0o600))
 	env, err := managedClientEnv("go", host, []string{"HOME=" + dir, "SSL_CERT_FILE=" + ca, "PATH=" + os.Getenv("PATH")})
 	require.NoError(t, err)
+	root, err := exec.CommandContext(t.Context(), "go", "env", "GOROOT").Output()
+	require.NoError(t, err)
+	goBin := filepath.Join(strings.TrimSpace(string(root)), "bin", "go")
+	require.True(t, filepath.IsAbs(goBin))
+
 	run := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"), args...)
+		cmd := exec.CommandContext(t.Context(), goBin, args...)
 		cmd.Dir = dir
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
