@@ -788,7 +788,7 @@ func TestRollback(t *testing.T) {
 				}
 				return
 			}
-			restored := indexOf(t, got, "-c toolbox -- pg_restore --clean --if-exists --single-transaction --dbname=nullify")
+			restored := indexOf(t, got, "-c toolbox -- "+restoreCall(nil, "--dbname=nullify"))
 			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --wait --timeout 45m")
 			require.Less(t, indexOf(t, got, "get cronjobs"), restored)
 			require.Less(t, restored, rolledBack)

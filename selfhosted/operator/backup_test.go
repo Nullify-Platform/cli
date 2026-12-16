@@ -236,11 +236,78 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		"pg_dump --format=custom --dbname=visibility --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=visibility --dbname=visibility --host=workflow.test",
-		"pg_restore --clean --if-exists --single-transaction --dbname=appdb",
-		"pg_restore --clean --if-exists --single-transaction --dbname=findings --host=recovery.test",
-		"pg_restore --clean --if-exists --single-transaction --dbname=work --host=workflow.test",
-		"pg_restore --clean --if-exists --single-transaction --dbname=visibility --host=workflow.test",
+		"pg_restore --list",
+		restoreCall(nil, "--dbname=appdb"),
+		"pg_restore --list",
+		restoreCall(nil, "--dbname=findings", "--host=recovery.test"),
+		"pg_restore --list",
+		restoreCall(nil, "--dbname=work", "--host=workflow.test"),
+		"pg_restore --list",
+		restoreCall(nil, "--dbname=visibility", "--host=workflow.test"),
 	}, commands)
+}
+
+// restoreCall is the logged toolbox command that restores a dump.
+func restoreCall(schemas []string, args ...string) string {
+	return strings.Join(restoreDumpCommand(schemas, args), " ")
+}
+
+func TestTocSchemasNamesTheSchemasOfRelationsAndTypes(t *testing.T) {
+	const toc = `;
+; Archive created at 2026-12-16 00:00:00 UTC
+;
+5; 2615 2200 SCHEMA - public pg_database_owner
+6; 2615 16384 SCHEMA - nullify_release owner
+2; 3079 16390 EXTENSION - pgcrypto
+215; 1259 16385 TABLE public findings owner
+216; 1259 16386 SEQUENCE public jobs_id_seq owner
+217; 1259 16387 MATERIALIZED VIEW reporting daily owner
+218; 1247 16388 TYPE nullify_release state owner
+3412; 0 16385 TABLE DATA audit findings owner
+3260; 1259 16400 INDEX public idx_jobs owner
+3300; 2606 16401 CONSTRAINT archive findings findings_pkey owner
+`
+	require.Equal(t, []string{"nullify_release", "public", "reporting"}, tocSchemas(toc))
+}
+
+func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\"]}"}}`
+	log := fakeTools(t, []response{
+		{match: "helm * get values *", out: `{"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`},
+		{match: kctl + "get configmap *", out: facts},
+		{match: kctl + "get deployment *", out: apiTemplate},
+		{match: kctl + "exec * -- pg_restore --list", out: ";\n215; 1259 16385 TABLE public findings owner\n"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+	values, err := installedRelease(t.Context(), k)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", "appdb.dump"), []byte("dump"), 0o600))
+
+	require.NoError(t, restoreDatabases(t.Context(), k, values, dir, []string{"appdb"}))
+
+	var commands []string
+	for _, call := range loggedCalls(t, log) {
+		if _, command, ok := strings.Cut(call, " -c toolbox -- "); ok {
+			commands = append(commands, command)
+		}
+	}
+	require.Len(t, commands, 2)
+	require.Equal(t, "pg_restore --list", commands[0])
+	restore := commands[1]
+	require.True(t, strings.HasPrefix(restore, "sh -c "), restore)
+	require.Contains(t, restore, "pg_restore --clean --if-exists --file=-")
+	require.Contains(t, restore, "psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=-")
+	require.Contains(t, restore, "n.nspname = ANY (ARRAY['public']::text[])")
+	require.Contains(t, restore, "DROP %s IF EXISTS %I.%I CASCADE")
+	require.True(t, strings.HasSuffix(restore, " --dbname=appdb"), restore)
+}
+
+func TestClearSchemasSQLQuotesSchemaNames(t *testing.T) {
+	require.Empty(t, clearSchemasSQL(nil))
+	require.Contains(t, clearSchemasSQL([]string{"o'brien", "public"}), "ARRAY['o''brien', 'public']::text[]")
 }
 
 func TestUnsafeDatabaseLayoutRefusedBeforeChanges(t *testing.T) {

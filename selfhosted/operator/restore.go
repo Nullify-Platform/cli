@@ -468,6 +468,11 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 }
 
 // restoreDatabases restores each dump in one transaction from a toolbox Pod.
+// The transaction first drops the tables, views, sequences and types of the
+// schemas of the dump, so the dump replaces the database. Without that, an
+// object that a migration made after the backup stays: a foreign key from it
+// stops the restore, and a table without one stops the next run of its
+// migration.
 func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir string, databases []string) error {
 	box, err := startToolbox(ctx, k, values)
 	if err != nil {
@@ -476,16 +481,111 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 	defer box.stop(ctx)
 
 	for _, database := range databases {
-		file, err := os.Open(filepath.Join(dir, "databases", database+".dump"))
+		path := filepath.Join(dir, "databases", database+".dump")
+		schemas, err := dumpSchemas(ctx, box, path)
+		if err != nil {
+			return fmt.Errorf("read the table of contents of the dump of %s: %w", database, err)
+		}
+		file, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("open dump of %s: %w", database, err)
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-		command := append([]string{"pg_restore", "--clean", "--if-exists", "--single-transaction"}, databaseArgs(values, database)...)
-		restoreErr := box.exec(ctx, file, k.stdout, command...)
+		restoreErr := box.exec(ctx, file, k.stdout, restoreDumpCommand(schemas, databaseArgs(values, database))...)
 		if err := errors.Join(restoreErr, file.Close()); err != nil {
 			return fmt.Errorf("restore database %s: %w", database, err)
 		}
 	}
 	return nil
+}
+
+// The catalogs of the table of contents entries whose schema the restore
+// clears: pg_class (tables, views, sequences) and pg_type (types, domains).
+const (
+	pgClassCatalog = "1259"
+	pgTypeCatalog  = "1247"
+)
+
+// restoreScript streams the dump as SQL into one psql transaction after the
+// SQL that clears the schemas ($1). When pg_restore fails, it ends a COPY
+// that may be open and gives psql an unknown command, so psql stops and the
+// transaction does not commit.
+const restoreScript = `set -o pipefail; clear=$1; shift; ` +
+	`{ printf '%s\n' "$clear"; pg_restore --clean --if-exists --file=- || printf '\n\\.\n\\restore_failed\n'; } | ` +
+	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- "$@"`
+
+// dumpSchemas returns the schemas of the tables, views, sequences and types
+// of the dump at path, from its table of contents.
+func dumpSchemas(ctx context.Context, box *toolbox, path string) ([]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var toc strings.Builder
+	listErr := box.exec(ctx, file, &toc, "pg_restore", "--list")
+	if err := errors.Join(listErr, file.Close()); err != nil {
+		return nil, err
+	}
+	return tocSchemas(toc.String()), nil
+}
+
+// tocSchemas parses the pg_restore --list lines "id; catalog oid KIND schema
+// name owner" and returns the sorted schemas of the pg_class and pg_type
+// entries.
+func tocSchemas(toc string) []string {
+	var schemas []string
+	for _, line := range strings.Split(toc, "\n") {
+		line = strings.TrimSpace(line)
+		_, entry, ok := strings.Cut(line, "; ")
+		if !ok || strings.HasPrefix(line, ";") {
+			continue
+		}
+		fields := strings.Fields(entry)
+		if len(fields) < 5 || (fields[0] != pgClassCatalog && fields[0] != pgTypeCatalog) {
+			continue
+		}
+		schema := fields[3]
+		if fields[2] == "MATERIALIZED" || fields[2] == "FOREIGN" {
+			if len(fields) < 6 {
+				continue
+			}
+			schema = fields[4]
+		}
+		if schema != "-" && !slices.Contains(schemas, schema) {
+			schemas = append(schemas, schema)
+		}
+	}
+	slices.Sort(schemas)
+	return schemas
+}
+
+// clearSchemasSQL drops the tables, views, sequences and types of schemas,
+// except the objects of extensions and the sequences of identity and serial
+// columns, which go with their tables.
+func clearSchemasSQL(schemas []string) string {
+	if len(schemas) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(schemas))
+	for i, schema := range schemas {
+		quoted[i] = "'" + strings.ReplaceAll(schema, "'", "''") + "'"
+	}
+	list := "ARRAY[" + strings.Join(quoted, ", ") + "]::text[]"
+	return "DO $restore$ DECLARE item record; BEGIN FOR item IN " +
+		"SELECT format('DROP %s IF EXISTS %I.%I CASCADE', CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' " +
+		"WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname) AS command " +
+		"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+		"WHERE n.nspname = ANY (" + list + ") AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') " +
+		"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('e', 'a', 'i')) " +
+		"UNION ALL SELECT format('DROP %s IF EXISTS %I.%I CASCADE', CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, n.nspname, t.typname) " +
+		"FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace LEFT JOIN pg_class c ON c.oid = t.typrelid " +
+		"WHERE n.nspname = ANY (" + list + ") AND t.typtype IN ('c', 'd', 'e', 'r') AND (t.typrelid = 0 OR c.relkind = 'c') " +
+		"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') " +
+		"LOOP EXECUTE item.command; END LOOP; END $restore$;"
+}
+
+// restoreDumpCommand is the toolbox command that restores a dump from stdin into
+// the database of args.
+func restoreDumpCommand(schemas, args []string) []string {
+	return append([]string{"sh", "-c", restoreScript, "sh", clearSchemasSQL(schemas)}, args...)
 }
