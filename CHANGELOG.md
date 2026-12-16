@@ -56,6 +56,7 @@
 
 ### Changed
 
+- The Claude Code and Codex plugins connect to the hosted Nullify MCP server at `https://mcp.nullify.ai/mcp` and sign in with the browser, so the MCP server no longer needs a local `nullify` binary. The hosted server has every tool, including the tools that change a finding (allowlist, fix, ticket, feedback, archive and false positive) and start a cloud scan, where the local server started by the plugin had only the read-only default set. Each of these tools carries the destructive annotation, so the client can ask you before it runs one. Self-hosted installs and instances outside nullify.ai keep the local server through `nullify init` or `nullify integrate`.
 - The MCP `get_latest_sbom` tool returns revision metadata and a short-lived download URL for each project instead of inline SBOM documents, so large repositories avoid the response size limit. Use `list_dependencies` for dependency questions.
 
 - The MCP `get_sbom` tool requests only the newest revision and returns its metadata and a short-lived download URL instead of inline SBOM documents, so large SBOM histories do not exceed the response size limit. Use `list_dependencies` for dependency questions.

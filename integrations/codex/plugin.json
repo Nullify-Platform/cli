@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "nullify",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Review code changes, check dependencies, scan edited files for secrets, and read Nullify findings in Codex.",
   "author": {
     "name": "Nullify",

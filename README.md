@@ -894,7 +894,7 @@ The default tool set is read-only. `nullify mcp serve --tools findings-write` ad
 
 | Tool | How to add the server |
 |------|-----------------------|
-| Claude Code | `claude mcp add --scope user nullify -- nullify mcp serve`, or `.mcp.json` in the project root with the `mcpServers` snippet below |
+| Claude Code | Install the [Nullify Claude Code plugin](integrations/claude-code/), which connects to the hosted server at `https://mcp.nullify.ai/mcp`, or `claude mcp add --scope user nullify -- nullify mcp serve`, or `.mcp.json` in the project root with the `mcpServers` snippet below |
 | Codex | Install the [Nullify Codex plugin](integrations/codex/) from the public Git marketplace, or run `nullify integrate codex` to configure MCP directly |
 | Cursor | `.cursor/mcp.json` with the `mcpServers` snippet below |
 | VS Code | `.vscode/mcp.json` with the `servers` snippet below |
