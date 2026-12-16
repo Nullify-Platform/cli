@@ -223,6 +223,7 @@ type advancedValues struct {
 			Enabled    bool   `json:"enabled"`
 			SecretName string `json:"secretName"`
 		} `json:"pullCredentials"`
+		Overrides map[string]any `json:"overrides"`
 	} `json:"images"`
 	Install struct {
 		StackName   string `json:"stackName"`
@@ -736,6 +737,16 @@ func (v *chartValues) referencedConfigMaps() map[string]string {
 	}
 	for i, configMap := range v.Advanced.Params.ConfigMaps {
 		refs[fmt.Sprintf("advanced.params.configMaps[%d]", i)] = configMap.Name
+	}
+	return refs
+}
+
+func (v *chartValues) imageOverrides() map[string]bool {
+	refs := map[string]bool{}
+	for _, value := range v.Advanced.Images.Overrides {
+		if ref, ok := value.(string); ok && strings.TrimSpace(ref) != "" {
+			refs[strings.TrimSpace(ref)] = true
+		}
 	}
 	return refs
 }

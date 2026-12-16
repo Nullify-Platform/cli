@@ -74,6 +74,18 @@ func TestCheckReleaseImages(t *testing.T) {
 	require.Contains(t, err.Error(), absent)
 	require.NotContains(t, err.Error(), pinned)
 	require.Equal(t, statusFail, r.results[0].status)
+	require.Equal(t, imageCheckFix, r.results[0].fix)
+
+	customer := host + "/hardened/api@" + digest.String()
+	values := render(pinned, customer)
+	values.Advanced.Images.Overrides = map[string]any{"api": customer}
+	r = &report{out: &bytes.Buffer{}}
+	err = checkReleaseImages(t.Context(), k, values, r)
+	require.ErrorIs(t, err, ErrImagesMissing)
+	require.Contains(t, err.Error(), customer)
+	require.Contains(t, err.Error(), overrideImageFix)
+	require.NotContains(t, err.Error(), imageCheckFix)
+	require.Equal(t, overrideImageFix, r.results[0].fix)
 }
 
 func TestPullKeychainReadsDockerConfig(t *testing.T) {

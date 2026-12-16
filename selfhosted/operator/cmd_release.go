@@ -304,7 +304,8 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 		Long: "mirror copies every image, image index and the chart of the release by digest, with their cosign signatures\n" +
 			"and attestations, to --to (a registry host with an optional path prefix). It reads an imported offline bundle\n" +
 			"when the cache has one, else the release registry with the licence credential. The target registry login\n" +
-			"comes from your Docker config (docker login). Without --apply it lists what it would copy.",
+			"comes from your Docker config (docker login). Without --apply it lists what it would copy. It copies only the\n" +
+			"images of the release: push the images that advanced.images.overrides names to your registry yourself.",
 		Example: "  nullify selfhosted images mirror --release 1.2.3 --to registry.example.com/nullify --apply",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

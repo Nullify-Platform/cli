@@ -25,6 +25,8 @@ var ErrImagesMissing = errors.New("images of the release are missing from their 
 // imageCheckFix is the fix of a missing release image.
 const imageCheckFix = "nullify selfhosted images mirror --release <version> --to <registry> --apply"
 
+const overrideImageFix = "push the images that advanced.images.overrides names to their registries, or correct the references"
+
 // releaseImageRefs returns every image reference of the rendered manifests:
 // each image of a container and each value of an environment variable whose
 // name ends in _IMAGE (the task images that the release starts as Jobs),
@@ -231,12 +233,22 @@ func checkReleaseImages(ctx context.Context, k *kube, values *chartValues, r *re
 		r.warn("release images", fmt.Sprintf("%d of %d images not checked from this machine: %s", len(presence.Unchecked), len(refs), strings.Join(presence.Unchecked, "; ")))
 	}
 	if len(presence.Missing) > 0 {
-		r.add(checkResult{check: "release images", status: statusFail, detail: "missing: " + strings.Join(presence.Missing, ", "), fix: imageCheckFix})
+		overrides := values.imageOverrides()
+		var fixes []string
 		var list bytes.Buffer
 		for _, image := range presence.Missing {
+			fix := imageCheckFix
+			if overrides[image] {
+				fix = overrideImageFix
+			}
+			if !slices.Contains(fixes, fix) {
+				fixes = append(fixes, fix)
+			}
 			_, _ = fmt.Fprintf(&list, "\n  %s", image)
 		}
-		return fmt.Errorf("%w; copy them before the upgrade (%s):%s", ErrImagesMissing, imageCheckFix, list.String())
+		fix := strings.Join(fixes, "; ")
+		r.add(checkResult{check: "release images", status: statusFail, detail: "missing: " + strings.Join(presence.Missing, ", "), fix: fix})
+		return fmt.Errorf("%w; copy them before the upgrade (%s):%s", ErrImagesMissing, fix, list.String())
 	}
 	if len(presence.Unchecked) == 0 {
 		r.pass("release images", fmt.Sprintf("%d images in their registries", len(refs)))
