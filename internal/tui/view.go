@@ -384,6 +384,8 @@ func (m model) footerView() string {
 		left = "Loading saved chats…"
 	case m.trust != nil:
 		left = "↑ ↓ select · Enter confirm · esc exit"
+	case m.runningAgents() > 0 && !m.localOn:
+		left = fmt.Sprintf("/agents · %d running", m.runningAgents())
 	case !m.localOn && !isAgent(m.session):
 		left = "Chat only · local tools off" + m.theme.Muted.Render(" · /help commands")
 		if m.width < 59 {

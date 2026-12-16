@@ -134,6 +134,7 @@ type model struct {
 
 	edit editState
 
+	agentJobs  []*agentJob
 	tasks      []*shellTask
 	nextTaskID int
 
@@ -535,6 +536,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.rewound(msg)
 	case restoreMsg:
 		return m.restoreConfirmed(msg)
+	case agentStepMsg:
+		return m.agentStepDone(msg)
 	case btwMsg:
 		return m.btwAnswered(msg)
 	case doctorMsg:
@@ -776,8 +779,7 @@ func (m model) submit(text string) (model, tea.Cmd) {
 func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	message := chat.Message{RequestID: ulid.Make().String(), Text: text}
 	if hookContext != "" {
-		hookContext, _ = scanfile.Redact(hookContext)
-		message.Text += "\n\n<hook-context>\n" + escapeLocalCommand(hookContext) + "\n</hook-context>"
+		message.Text += hookContextBlock(hookContext)
 	}
 	if m.userCommand != "" {
 		message.Text = m.userCommand + "\n\n" + message.Text
@@ -1089,6 +1091,9 @@ func (m model) shutdown() {
 	if m.userRun != nil {
 		m.userRun.cancel()
 	}
+	for _, job := range m.agentJobs {
+		job.cancel()
+	}
 	for _, task := range m.tasks {
 		task.cancel()
 	}
@@ -1116,4 +1121,9 @@ func newState(session ChatSession) transcript.State {
 // waitsForApproval reports whether an agent's turn waits for an approval that the chat shows or holds.
 func (m model) waitsForApproval() bool {
 	return m.state.Agent && (m.serverPanel != nil || len(m.serverQueue) > 0)
+}
+
+func hookContextBlock(hookContext string) string {
+	hookContext, _ = scanfile.Redact(hookContext)
+	return "\n\n<hook-context>\n" + escapeLocalCommand(hookContext) + "\n</hook-context>"
 }
