@@ -41,3 +41,30 @@ func TestGitHubWebhookURLIsAWebhookIngressRoute(t *testing.T) {
 		})
 	}
 }
+
+// TestBootstrapNamesTheRedirectOfTheSignInMode checks the first-run step of
+// bootstrap: with Dex, the GitHub App (the upstream of the GitHub connector)
+// needs the Dex callback, and the API callbacks would make GitHub refuse the
+// sign-in with a redirect_uri mismatch.
+func TestBootstrapNamesTheRedirectOfTheSignInMode(t *testing.T) {
+	const api = "https://nullify.acme.example/api"
+	for _, tt := range []struct {
+		mode    string
+		want    string
+		notWant string
+	}{
+		{mode: "dex", want: "https://dex.acme.example/dex/callback", notWant: api + "/auth/oidc/callback"},
+		{mode: "oidc", want: api + "/auth/oidc/callback and " + api + "/auth/cli/callback", notWant: "/dex/callback"},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			var v chartValues
+			v.Identity.Mode = tt.mode
+			v.facts.PublicURL = map[string]string{"api": api, "dex": "https://dex.acme.example"}
+
+			step := redirectStep(&v, api)
+
+			require.Contains(t, step, tt.want)
+			require.NotContains(t, step, tt.notWant)
+		})
+	}
+}
