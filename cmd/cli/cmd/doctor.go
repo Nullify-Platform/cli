@@ -37,6 +37,12 @@ repository of the git remote. Each failed check says what to do. The command exi
 	Example: "  nullify doctor\n  nullify doctor -o json\n  nullify doctor --managed\n  nullify doctor --managed --report",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if cmd.Flags().Changed("shell") && !doctorFirewall {
+			return usageError("--shell needs --firewall")
+		}
+		if doctorFirewall {
+			return runFirewallDoctor(cmd, nil)
+		}
 		if doctorReport && !doctorManaged {
 			return usageError("--report needs --managed")
 		}
@@ -67,14 +73,19 @@ repository of the git remote. Each failed check says what to do. The command exi
 }
 
 // doctorManaged selects the compliance report of the managed settings, and doctorReport also sends it to Nullify.
-var doctorManaged, doctorReport bool
+var doctorManaged, doctorReport, doctorFirewall bool
 
 func init() {
+	doctorCmd.Flags().BoolVar(&doctorFirewall, "firewall", false, "Check per-user Git and package manager routing and workspace policies")
+	doctorCmd.Flags().String("shell", "", "Choose the shell profile to check with --firewall")
+
 	doctorCmd.Flags().BoolVar(&doctorManaged, "managed", false, "Check that this device complies with your organisation's "+
 		"managed settings. Exits 0 when it complies, 1 on drift, 2 when the managed settings are missing or not valid")
 	doctorCmd.Flags().BoolVar(&doctorReport, "report", false, "With --managed, send the compliance report of this device to "+
 		"your organisation in Nullify, as you. It is sent when it changed or once a day. Exits 3 when it cannot be sent and "+
 		"the device complies")
+	doctorCmd.MarkFlagsMutuallyExclusive("firewall", "managed")
+	doctorCmd.MarkFlagsMutuallyExclusive("firewall", "report")
 	rootCmd.AddCommand(doctorCmd)
 }
 
@@ -99,9 +110,13 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		Packages:     managed.DefaultPackagePaths(runtime.GOOS, home, cwd, os.Getenv),
 		Integrations: integrations,
 		GatewayHost:  gatewayHost,
-		LookPath:     exec.LookPath,
-		GitHooks:     gitHookStates,
-		HostedMCP:    func(context.Context) (string, string) { return probeHostedMCP() },
+		PackageRoute: auditManagedPackageRoute,
+		PackageGate: func(ctx context.Context, host, ecosystem string) error {
+			return pkgpolicy.CheckGateway(ctx, host, pkgpolicy.Ecosystem(ecosystem))
+		},
+		LookPath:  exec.LookPath,
+		GitHooks:  gitHookStates,
+		HostedMCP: func(context.Context) (string, string) { return probeHostedMCP() },
 	}
 	report := managed.Audit(ctx, cfg)
 
@@ -127,6 +142,47 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		return withExitCode(1, errors.New("this device does not comply with the managed settings"))
 	case sendErr != nil:
 		return withExitCode(ExitNetworkError, sendErr)
+	}
+	return nil
+}
+
+func auditManagedPackageRoute(settings *managed.Settings, name string) (string, error) {
+	eco := string(packageManagers[name])
+	if err := validateManagedRun(settings, []string{name}, true, os.Environ()); err != nil {
+		return eco, err
+	}
+	path, err := exec.LookPath(name)
+	if err != nil || !filepath.IsAbs(path) || managed.VerifyPackageDirectory(filepath.Dir(path)) != nil {
+		return eco, errManagedPackage
+	}
+	if runtime.GOOS != "windows" {
+		path, err = os.Readlink(path)
+		if err != nil {
+			return eco, errManagedPackage
+		}
+	}
+	if managed.VerifyPackageExecutable(path) != nil {
+		return eco, errManagedPackage
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return eco, errManagedPackage
+	}
+	return eco, verifyManagedPackageTarget(self, path, settings.RequiredGuardrails.PackageManagerPaths[name])
+}
+
+func verifyManagedPackageTarget(self, path, manager string) error {
+	cli, err := os.Stat(self)
+	if err != nil {
+		return errManagedPackage
+	}
+	target, err := os.Stat(path)
+	if err != nil || !os.SameFile(cli, target) {
+		return errManagedPackage
+	}
+	native, err := os.Stat(manager)
+	if err != nil || os.SameFile(cli, native) {
+		return errManagedPackage
 	}
 	return nil
 }

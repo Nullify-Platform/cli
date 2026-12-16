@@ -163,3 +163,27 @@ func TestGitHookStates(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedPackageLauncherIdentity(t *testing.T) {
+	dir := t.TempDir()
+	self, launcher, native, other := filepath.Join(dir, "nullify"), filepath.Join(dir, "npm"), filepath.Join(dir, "native"), filepath.Join(dir, "stale")
+	for _, file := range []string{self, native, other} {
+		require.NoError(t, os.WriteFile(file, []byte("executable"), 0o700))
+	}
+	require.NoError(t, os.Link(self, launcher))
+	require.NoError(t, verifyManagedPackageTarget(self, launcher, native))
+	require.ErrorIs(t, verifyManagedPackageTarget(self, other, native), errManagedPackage)
+	require.ErrorIs(t, verifyManagedPackageTarget(self, launcher, self), errManagedPackage)
+	require.NoError(t, os.Remove(native))
+	require.ErrorIs(t, verifyManagedPackageTarget(self, launcher, native), errManagedPackage)
+}
+
+func TestManagedDoctorRejectsMissingPinnedManager(t *testing.T) {
+	settings := &managed.Settings{Files: []string{"test.json"}, RequiredGuardrails: managed.Guardrails{
+		PackageGateway:      "tenant.pkg.example",
+		PackageManagerPaths: map[string]string{"npm": filepath.Join(t.TempDir(), "missing")},
+	}}
+	eco, err := auditManagedPackageRoute(settings, "npm")
+	require.Equal(t, "npm", eco)
+	require.Error(t, err)
+}

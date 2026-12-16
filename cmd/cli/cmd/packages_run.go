@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,7 +15,9 @@ import (
 var packageManagers = map[string]pkgpolicy.Ecosystem{
 	"npm": "npm", "npx": "npm", "pnpm": "npm", "pnpx": "npm", "yarn": "npm", "bun": "npm", "bunx": "npm",
 	"pip": "pypi", "pip3": "pypi", "uv": "pypi", "uvx": "pypi", "pipx": "pypi", "poetry": "pypi", "pdm": "pypi", "pipenv": "pypi",
-	"conda": "conda", "mamba": "conda", "micromamba": "conda",
+	"conda": "conda", "mamba": "conda", "micromamba": "conda", "pixi": "conda",
+	"deno": "npm", "volta": "npm", "cargo": pkgpolicy.EcosystemCargo, "go": pkgpolicy.EcosystemGo,
+	"gem": pkgpolicy.EcosystemGem, "bundle": pkgpolicy.EcosystemGem,
 }
 
 var packagesRunCmd = &cobra.Command{
@@ -27,6 +28,10 @@ var packagesRunCmd = &cobra.Command{
 		eco, ok := packageManagers[args[0]]
 		if !ok || cmd.ArgsLenAtDash() != 0 {
 			return usageError("use packages run -- followed by a supported manager and its arguments")
+		}
+		required, _ := cmd.Flags().GetBool("managed")
+		if err := validateManagedRun(managedSettings, args, required, os.Environ()); err != nil {
+			return err
 		}
 		command, err := shellJoin(args)
 		if err != nil {
@@ -51,7 +56,7 @@ var packagesRunCmd = &cobra.Command{
 				}
 			}
 		}
-		if host := managedGateway(); host != "" && !slices.ContainsFunc(pkgs, func(p pkgpolicy.Package) bool { return p.Ecosystem == eco }) {
+		if host := managedGateway(); host != "" && (!install || !slices.ContainsFunc(pkgs, func(p pkgpolicy.Package) bool { return p.Ecosystem == eco })) {
 			if err := pkgpolicy.CheckGateway(ctx, host, eco); err != nil {
 				return err
 			}
@@ -61,7 +66,13 @@ var packagesRunCmd = &cobra.Command{
 }
 
 func runNativeManager(args []string) error {
-	path, err := exec.LookPath(args[0])
+	var path string
+	var err error
+	if managedGateway() != "" {
+		path, err = managedManagerPath(managedSettings, args[0])
+	} else {
+		path, err = nativeFirewallPath(args[0])
+	}
 	if err != nil {
 		return err
 	}
@@ -81,6 +92,9 @@ func runNativeManager(args []string) error {
 		return errors.New("the package manager must be a separate executable on an absolute PATH")
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(strings.ToUpper(entry), "NULLIFY_") })
+	if host := managedGateway(); host != "" {
+		env = managedRegistryEnv(args[0], host, env)
+	}
 	return execManager(path, args, env)
 }
 

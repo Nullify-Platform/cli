@@ -2013,6 +2013,14 @@ const (
 	EndpointsConnectorPermissionProbeStatusNotProbed EndpointsConnectorPermissionProbeStatus = "not_probed"
 )
 
+type EndpointsConsumeGitFirewallRequestInput struct {
+	Refs []EndpointsGitFirewallRef `json:"refs"`
+	Repository string `json:"repository"`
+	RequestID string `json:"requestId"`
+	Revision int64 `json:"revision"`
+	Rules []string `json:"rules"`
+}
+
 type EndpointsContextEnvironment string
 
 const (
@@ -2060,6 +2068,18 @@ type EndpointsContextIngestUpload struct {
 type EndpointsCount struct {
 	Number int `json:"number"`
 	StartTimeStamp int64 `json:"startTimeStamp"`
+}
+
+type EndpointsCreateGitFirewallRequestInput struct {
+	Reason string `json:"reason"`
+	Refs []EndpointsGitFirewallRef `json:"refs"`
+	Repository string `json:"repository"`
+	Revision int64 `json:"revision"`
+	Rules []string `json:"rules"`
+}
+
+type EndpointsDecideGitFirewallRequestInput struct {
+	Decision string `json:"decision"`
 }
 
 type EndpointsDeleteBuildkiteIntegrationOutput struct {
@@ -2516,6 +2536,53 @@ type EndpointsGetUserOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGitFirewallPolicy struct {
+	Author string `json:"author"`
+	Automation string `json:"automation"`
+	Committer string `json:"committer"`
+	Dependencies string `json:"dependencies"`
+	Destination string `json:"destination"`
+	Domains string `json:"domains"`
+	Incomplete string `json:"incomplete"`
+	Integrity string `json:"integrity"`
+	Kind string `json:"kind"`
+	Owners string `json:"owners"`
+	Packages string `json:"packages"`
+	ProtectedRefs string `json:"protectedRefs"`
+	Secrets string `json:"secrets"`
+	Signatures string `json:"signatures"`
+	Version int `json:"version"`
+}
+
+type EndpointsGitFirewallPolicyOutput struct {
+	Policy EndpointsGitFirewallPolicy `json:"policy"`
+	Revision int64 `json:"revision"`
+	UpdatedAt *string `json:"updatedAt,omitempty"`
+	UpdatedBy *string `json:"updatedBy,omitempty"`
+}
+
+type EndpointsGitFirewallRef struct {
+	New string `json:"new"`
+	Old string `json:"old"`
+	Ref string `json:"ref"`
+}
+
+type EndpointsGitFirewallRequest struct {
+	ConsumedAt *string `json:"consumedAt,omitempty"`
+	DecidedAt *string `json:"decidedAt,omitempty"`
+	DecidedBy *string `json:"decidedBy,omitempty"`
+	ExpiresAt string `json:"expiresAt"`
+	ID string `json:"id"`
+	Reason string `json:"reason"`
+	Refs []EndpointsGitFirewallRef `json:"refs"`
+	Repository string `json:"repository"`
+	RequestedAt string `json:"requestedAt"`
+	RequestedBy string `json:"requestedBy"`
+	Revision int64 `json:"revision"`
+	Rules []string `json:"rules"`
+	Status string `json:"status"`
+}
+
 type EndpointsGitHubPackagesDiscoveredPackage struct {
 	Name string `json:"name"`
 	Owner string `json:"owner"`
@@ -2657,6 +2724,10 @@ type EndpointsLicenceSeatRefusal struct {
 	RefusedAt string `json:"refusedAt"`
 	RefusedCount int `json:"refusedCount"`
 	SeatLimit int `json:"seatLimit"`
+}
+
+type EndpointsListGitFirewallRequestsOutput struct {
+	Requests []EndpointsGitFirewallRequest `json:"requests"`
 }
 
 type EndpointsListMergedScansOutput struct {
@@ -3370,6 +3441,11 @@ type EndpointsPutExternalWritesInput struct {
 	PullRequestReviews *bool `json:"pullRequestReviews,omitempty"`
 	PullRequests *bool `json:"pullRequests,omitempty"`
 	Tickets *bool `json:"tickets,omitempty"`
+}
+
+type EndpointsPutGitFirewallPolicyInput struct {
+	ExpectedRevision int `json:"expectedRevision"`
+	Policy EndpointsGitFirewallPolicy `json:"policy"`
 }
 
 type EndpointsPutInferenceRegionInput struct {

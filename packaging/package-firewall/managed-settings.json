@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable"
+  },
+  "requiredGuardrails": {
+    "packageGateway": "replace-with-tenant.pkg.example",
+    "packageManagerPaths": {
+      "npm": "/opt/node/lib/node_modules/npm/bin/npm-cli.js",
+      "npx": "/opt/node/lib/node_modules/npm/bin/npx-cli.js",
+      "pip": "/opt/python/bin/pip",
+      "uv": "/opt/uv/bin/uv"
+    },
+    "packagePolicy": true,
+    "packagePolicyUnavailable": "deny",
+    "secretsWithholding": true
+  }
+}

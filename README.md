@@ -274,7 +274,8 @@ unknown decisions. Other commands such as version checks pass through.
 
 Aliases only affect commands that use them. For managed machines, deploy the
 [managed gateway policy](docs/managed-settings.md#managed-package-downloads)
-and restrict outbound network access independently. The gateway checks actual
+and [install command shims and restrict outbound traffic](packaging/package-firewall/README.md).
+The gateway checks actual
 downloads, including versions chosen by the resolver and transitive dependencies.
 Cached packages, arbitrary scripts and unsupported managers need separate controls.
 
@@ -371,6 +372,100 @@ The lists are read-only. An action item shows the question, your decision permis
 Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` for recent organization events. Outside chat, use `nullify actions list`, `nullify actions get <id>` or `nullify campaigns list --page 2 --limit 10`. Campaign JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every campaign page.
 
 For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
+
+## Personal firewall setup
+
+Run these commands from your usual shell with native Git and your package managers installed.
+
+```sh
+nullify auth login
+nullify firewall setup --dry-run
+nullify firewall setup
+```
+
+Confirm the shell profile change and open a new terminal. Run `nullify firewall doctor`
+or `nullify doctor --firewall`. Use `-o json` for a machine-readable report. The checks
+cover the selected startup file, executable resolution, the number of blocking Git
+rules and the workspace package policy endpoint. A monitor-only Git policy reports a
+gap in blocking. An unavailable policy can stop a push or an install.
+
+Setup adds a marked PATH entry for this user and links the commands found on PATH
+under `~/.nullify/firewall/bin`. It leaves native tools and repository hooks in place.
+Use `--shell bash`, `zsh`, `sh`, `fish` or `pwsh` to select a standard shell profile.
+On Windows, install native `.exe` tools and enable permission to create symbolic
+links. Doctor reports command scripts such as `npm.cmd` as unsupported. Zsh and
+XDG profile directory overrides must point inside your home directory. Use
+`--yes` to skip confirmation. Rerun setup when you install a new tool.
+Run `nullify firewall uninstall` for the same shell to remove the links and
+profile entry, then reopen your terminal.
+
+Plain `git push` uses the checked launcher. Other Git commands, including
+`git status`, pass through to native Git. Git aliases and unsupported push
+overrides are refused. The CLI also routes npm, npx, pnpm, pnpx, yarn, bun,
+bunx, deno, volta, pip, pip3, uv, uvx, pipx, poetry, pdm, pipenv, conda,
+mamba, micromamba, pixi, go, cargo, gem and bundle. Recognized installs with
+unverifiable dependencies stop, including those in unsupported ecosystems
+such as Go, Cargo and RubyGems. Ordinary non-install commands keep their arguments.
+
+This setup follows PATH. An absolute executable path, shell function, virtual
+environment, IDE or container can use a different tool. It does not enroll a
+machine or redirect downloads. Your organization owns network rules that block
+direct registry downloads and Git host rules that restrict uploads. Use the
+[managed deployment guide](packaging/package-firewall/README.md) for managed devices.
+
+## Git firewall
+
+Install native Git and sign in with `nullify auth login`. Enable the workspace
+policy in Git firewall settings. A workspace with no saved policy has all rules off.
+
+```bash
+nullify git status
+nullify git -C ./project push origin HEAD
+nullify hooks install --pre-push --yes
+```
+
+`nullify git push` first checks every configured push URL before starting the Git
+transport. This includes the default push remote and Git URL rewrites such as
+`pushInsteadOf`. A blocked URL stops the entire push. Use full option names
+or standard short options. The launcher refuses verification bypasses, custom
+receive commands and recursive submodule pushes. Push submodules separately.
+
+The pre-push hook checks the actual destination and each outgoing commit,
+including files that a later commit removes. It requires your saved login.
+Use HTTPS or SSH repository URLs without embedded credentials. A blocking check
+that cannot finish stops the push. New branches can include all reachable history.
+The scan limits are 512 commits, 5,000 changed paths and 64 MiB of file data.
+
+The secrets check runs Nullify’s credential rules locally on outgoing content and commit messages.
+It ignores inline suppression comments. It scans raw files and up to two levels
+of encoded text. It does not unpack archives. Only keyed identifiers and categorical
+features go to the workspace for triage. A missing verdict keeps the finding open.
+
+To request an exception for a blocked author or committer email, supply a short
+reason at the prompt. The request stops this push. Another administrator can
+review the request from Action Items. After approval, retry the identical push
+within 15 minutes of submission. The approval works once and only for the original
+user, repository, policy revision, rules, branches and old and new object IDs.
+
+```bash
+nullify git --request-approval push origin HEAD
+nullify git --approval <request-id> push origin HEAD
+```
+
+On managed devices, pin `host` and `org` and include `pre-push` in
+[`requiredGuardrails.gitHooks`](docs/managed-settings.md). Install or refresh the
+hook in each repository. The managed hook runs the firewall. A personal
+installation keeps the existing `nullify review` check. Existing shell hooks
+receive their original arguments and input after checks pass.
+
+Local hooks can be bypassed. Restrict direct writes at your Git host and network
+boundary. For a self-hosted bare Git repository, set its canonical identity with
+`git config --local nullify.repository https://git.example.com/team/project.git`.
+Pin the server's managed host and org, provision scoped credentials, and run
+`exec /absolute/path/to/nullify git check-receive` from an executable
+`hooks/pre-receive` script. Preserve Git's standard input and quarantine
+environment. The receiver checks new objects independently and accepts no client
+approval. For hosted Git, configure the provider's server-side controls.
 
 ## Security review of a change
 

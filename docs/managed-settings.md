@@ -100,6 +100,7 @@ key and restart to use the previous personal preference again.
 | `hooks` | object | Same shape as the `hooks` key of user settings (PreToolUse, PostToolUse, UserPromptSubmit, Stop). Managed hooks run first and need no per-hook approval. |
 | `allowManagedHooksOnly` | bool | User, project and local hooks do not run. |
 | `requiredGuardrails.packageGateway` | DNS name | [Require the machine enrollment](#managed-package-downloads) and an enforcing gateway. |
+| `requiredGuardrails.packageManagerPaths` | object | Map each [managed launcher](../packaging/package-firewall/README.md) to its absolute, machine-owned executable path. Required for `packages run` when `packageGateway` is set. |
 | `requiredGuardrails.packagePolicy` | bool | The package policy check before an install command or a dependency edit cannot be turned off. |
 | `requiredGuardrails.packagePolicyUnavailable` | `"warn"` (default), `"ask"` or `"deny"` | What happens when the policy cannot be checked (Nullify unreachable, a server error, no sign-in, a version that cannot be resolved). `warn`: agent hooks allow the command with a visible warning, and Nullify chat asks the user. `ask`: the hook or chat asks for approval. Codex refuses calls that require approval. `deny`: calls that cannot be decoded or checked are refused. A policy verdict of `block` or `hide` always denies. Decoded calls with no detected install or dependency change proceed without a package check. |
 | `requiredGuardrails.secretsWithholding` | bool | Withholding of secrets from local tool output and editor context cannot be turned off. |
@@ -117,11 +118,16 @@ missing or do not parse. `-o json` gives the same report as JSON. Checks:
 - CLI version against `minimumVersion`.
 - Managed settings present, owned by root/Administrators, not user-writable, and parse. Which files and fragments
   were read.
-- Package managers resolve through the firewall: npm, pnpm, yarn, pip, uv and conda configuration (user and global
-  config files, and environment overrides such as `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`,
-  `UV_DEFAULT_INDEX`, `npm_config_registry`, `NPM_CONFIG_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `CONDA_CHANNELS`),
-  including a user file that shadows the system one. When the device helper `nullify-pkg` is installed, the result
-  of `nullify-pkg status` (read-only).
+- With `packageGateway`, doctor checks that every name in `packageManagerPaths` resolves on PATH to
+  a protected launcher for this CLI and has a separate, trusted native executable. It checks for conflicting
+  source settings in the environment and current project. It runs the system helper's `gate` check once per
+  configured ecosystem using the exact gateway host. A failed check exits 1. If no launchers are configured,
+  doctor reports a warning and probes npm only. The gateway checks use the machine enrollment.
+- Without `packageGateway`, the package policy check reads npm, pnpm, yarn, pip, uv and conda configuration
+  from user and global files and environment variables such as `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
+  `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `npm_config_registry`, `NPM_CONFIG_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`
+  and `CONDA_CHANNELS`. It reports a user file that shadows a system file and reads `nullify-pkg status`
+  when the helper is on PATH.
 - Required git hooks present in the current repository.
 - Required integrations (drift when missing): Claude Code managed settings (`managed-settings.json` or a
   `managed-settings.d/` fragment) hold the `nullify packages check --hook claude-code` and `nullify secrets scan-file
@@ -322,12 +328,23 @@ machine settings with the exact tenant host.
   "permissions": { "disableBypassPermissionsMode": "disable" },
   "requiredGuardrails": {
     "packageGateway": "your-tenant.pkg.example",
+    "packageManagerPaths": {
+      "npm": "/opt/node/lib/node_modules/npm/bin/npm-cli.js",
+      "pip": "/opt/python/bin/pip"
+    },
     "packagePolicy": true,
     "packagePolicyUnavailable": "deny",
     "secretsWithholding": true
   }
 }
 ```
+
+For existing deployments, distribute real executable paths with the CLI update.
+With a gateway configured, `packages run` refuses a manager missing from
+`packageManagerPaths`. Use `nullify packages shims <new-directory>` to route the
+configured command names through the CLI. Follow the [deployment and Zscaler
+pilot guide](../packaging/package-firewall/README.md) to set the machine PATH,
+verify package downloads and test network enforcement.
 
 Use the websocket backend for local tools. Required package checks exclude
 external chat backends. The CLI uses the installed machine helper for package

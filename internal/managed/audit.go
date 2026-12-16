@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +132,10 @@ type AuditConfig struct {
 	Integrations IntegrationPaths
 	// GatewayHost returns the host of the organisation's package firewall gateway.
 	GatewayHost func(ctx context.Context) (string, error)
+	// PackageRoute verifies one pinned launcher and returns its ecosystem.
+	PackageRoute func(settings *Settings, name string) (string, error)
+	// PackageGate checks the system helper against the exact gateway and ecosystem.
+	PackageGate func(ctx context.Context, host, ecosystem string) error
 	// LookPath finds a program on PATH, as exec.LookPath does.
 	LookPath func(file string) (string, error)
 	// GitHooks returns the state of each required git hook in the repository of the working folder: "installed", or
@@ -199,6 +204,9 @@ func plural(n int, one, many string) string {
 
 // auditPackages checks that the package managers resolve through the firewall gateway, and reads the device helper.
 func auditPackages(ctx context.Context, cfg AuditConfig) []Check {
+	if cfg.Settings.RequiredGuardrails.PackageGateway != "" {
+		return auditPinnedPackages(ctx, cfg)
+	}
 	helper, protected := auditHelper(ctx, cfg)
 
 	check := Check{Name: "Package managers"}
@@ -242,6 +250,48 @@ func auditPackages(ctx context.Context, cfg AuditConfig) []Check {
 		check.Status, check.Detail = StatusOK, "Every package manager goes through the firewall gateway "+gateway+"."
 	}
 	return []Check{check, helper}
+}
+
+func auditPinnedPackages(ctx context.Context, cfg AuditConfig) []Check {
+	guard := cfg.Settings.RequiredGuardrails
+	launchers := Check{Name: "Package managers", Status: StatusOK, Detail: "Each configured launcher resolves to this CLI and has a trusted native executable."}
+	helper := Check{Name: "Device helper", Status: StatusOK, Detail: "The system helper verified the configured gateway and enforcement checks."}
+	ecosystems := make(map[string]bool)
+	if len(guard.PackageManagerPaths) == 0 {
+		launchers.Status = StatusWarning
+		launchers.Detail = "No managed package launchers are configured. Only the npm gateway probe runs."
+		ecosystems["npm"] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(guard.PackageManagerPaths)) {
+		if cfg.PackageRoute == nil {
+			launchers.Status = StatusUnknown
+			launchers.Detail = "The CLI could not verify the configured package launchers."
+			break
+		}
+		eco, err := cfg.PackageRoute(cfg.Settings, name)
+		if eco != "" {
+			ecosystems[eco] = true
+		}
+		if err != nil || eco == "" {
+			launchers.Status = StatusDrift
+			launchers.Detail = "Check the listed launchers, managed PATH, packageManagerPaths and local source overrides."
+			launchers.Items = append(launchers.Items, name)
+		}
+	}
+
+	if len(ecosystems) == 0 || cfg.PackageGate == nil {
+		helper.Status = StatusUnknown
+		helper.Detail = "The CLI could not check the system helper against the configured gateway."
+	} else {
+		for _, eco := range slices.Sorted(maps.Keys(ecosystems)) {
+			if err := cfg.PackageGate(ctx, guard.PackageGateway, eco); err != nil {
+				helper.Status = StatusUnknown
+				helper.Detail = "The system helper could not verify enforcement. Check its installation, enrollment, gateway and outbound network policy."
+				helper.Items = append(helper.Items, eco)
+			}
+		}
+	}
+	return []Check{launchers, helper}
 }
 
 // throughGateway reports whether a registry URL is on the gateway host or below it.

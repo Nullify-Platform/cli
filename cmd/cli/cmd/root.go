@@ -97,6 +97,14 @@ func configuredCABundle() string {
 }
 
 func Execute() error {
+	args, err := firewallArgs(os.Args)
+	if err != nil {
+		fmt.Fprintln(rootCmd.ErrOrStderr(), err)
+		return err
+	}
+	if args != nil {
+		rootCmd.SetArgs(args)
+	}
 	return execute(context.Background())
 }
 

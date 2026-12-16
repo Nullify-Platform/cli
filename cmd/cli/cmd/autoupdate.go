@@ -28,6 +28,7 @@ const (
 )
 
 var commandsWithoutAutoUpdate = map[string]bool{
+	"git":                           true,
 	"packages":                      true,
 	"update":                        true,
 	"selfhosted":                    true,

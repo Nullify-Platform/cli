@@ -317,3 +317,74 @@ func TestAuditHostedMCP(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditPinnedPackages(t *testing.T) {
+	const gateway = "tenant.pkg.example"
+	guard := Guardrails{PackagePolicy: true, PackageGateway: gateway, PackageManagerPaths: map[string]string{
+		"npm": "npm-cli", "npx": "npx-cli", "pip": "pip",
+	}}
+	cfg := AuditConfig{
+		Settings: &Settings{Files: []string{"machine.json"}, RequiredGuardrails: guard},
+		Version:  Check{Name: "CLI version", Status: StatusOK},
+		LookPath: func(string) (string, error) { t.Fatal("must not search PATH for the machine helper"); return "", nil },
+		GatewayHost: func(context.Context) (string, error) {
+			t.Fatal("must not use a personal sign-in for the system gateway")
+			return "", nil
+		},
+	}
+	var managers, probes []string
+	cfg.PackageRoute = func(s *Settings, name string) (string, error) {
+		require.Equal(t, gateway, s.RequiredGuardrails.PackageGateway)
+		managers = append(managers, name)
+		if name == "pip" {
+			return "pypi", nil
+		}
+		return "npm", nil
+	}
+	cfg.PackageGate = func(_ context.Context, host, eco string) error {
+		require.Equal(t, gateway, host)
+		probes = append(probes, eco)
+		return nil
+	}
+
+	good := Audit(t.Context(), cfg)
+	require.True(t, good.Compliant())
+	require.Equal(t, []string{"npm", "npx", "pip"}, managers)
+	require.Equal(t, []string{"npm", "pypi"}, probes)
+
+	broken := cfg
+	broken.PackageRoute = func(_ *Settings, name string) (string, error) {
+		if name == "pip" {
+			return "pypi", errors.New("private path")
+		}
+		return "npm", nil
+	}
+	broken.PackageGate = func(_ context.Context, _, eco string) error {
+		if eco == "npm" {
+			return errors.New("private token")
+		}
+		return nil
+	}
+	failed := Audit(t.Context(), broken)
+	require.False(t, failed.Compliant())
+	require.Len(t, failed.Checks, 4)
+	require.Equal(t, StatusDrift, failed.Checks[2].Status)
+	require.Equal(t, []string{"pip"}, failed.Checks[2].Items)
+	require.Equal(t, StatusUnknown, failed.Checks[3].Status)
+	require.Equal(t, []string{"npm"}, failed.Checks[3].Items)
+	require.NotContains(t, failed.Checks[2].Detail, "private")
+	require.NotContains(t, failed.Checks[3].Detail, "private")
+
+	missing := cfg
+	missing.PackageGate = nil
+	require.False(t, Audit(t.Context(), missing).Compliant())
+	missing = cfg
+	missing.PackageRoute = nil
+	require.False(t, Audit(t.Context(), missing).Compliant())
+
+	cfg.Settings.RequiredGuardrails.PackageManagerPaths = nil
+	probes = nil
+	unpinned := Audit(t.Context(), cfg)
+	require.Equal(t, StatusWarning, unpinned.Checks[2].Status)
+	require.Equal(t, []string{"npm"}, probes)
+}
