@@ -37,6 +37,11 @@ Enforced values win over user choices. Recommendations in `defaults` fill gaps.
 The CLI never writes them into personal configuration. Remove an enforcement
 key and restart to use the previous personal preference again.
 
+When a policy supplies the host or enforces the organization, signing in
+stores credentials for that destination and keeps the corresponding personal
+preference. Run `nullify auth switch` without flags to list configured hosts.
+Use `nullify org use` to change the organization where policy permits it.
+
 ```json
 {
   "host": "acme.nullify.ai",

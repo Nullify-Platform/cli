@@ -150,6 +150,18 @@ func TestAuthStepCheckRequiresUsableSession(t *testing.T) {
 	}
 }
 
+func TestAuthStepChecksManagedHostWithoutSavingIt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	target := "acme.nullify.ai"
+	step := AuthStep(&target, auth.InstallationPicker{}, auth.LoginOptions{PreserveHost: true})
+	require.False(t, step.Check(t.Context()))
+	require.NoError(t, auth.SaveHostCredentials(target, auth.HostCredentials{AccessToken: "t"}))
+	require.True(t, step.Check(t.Context()))
+	_, err := auth.LoadConfig()
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestSetupReusesOneInputStream(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	input := auth.NewLoginInput(strings.NewReader("https://cluster.example.com/api\ny\nn\n"))

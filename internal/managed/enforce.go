@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -36,7 +37,7 @@ func (s *Settings) PinOrg(flag string) (string, error) {
 		return "", nil
 	}
 	if flag != "" && !strings.EqualFold(flag, s.Org) {
-		return "", s.Locked("org")
+		return "", &LockedError{Key: "org", Path: cmp.Or(s.Origin("org"), s.Files[0])}
 	}
 	return s.Org, nil
 }

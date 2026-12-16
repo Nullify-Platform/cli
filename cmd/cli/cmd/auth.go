@@ -114,6 +114,10 @@ func signIn(cmd *cobra.Command, target, name string) error {
 // no display prints the sign-in address and does not open a browser.
 func loginOptions(cmd *cobra.Command) auth.LoginOptions {
 	opts := auth.LoginOptions{}
+	if s := managedSettings; s.Present() {
+		opts.PreserveHost = s.Host != "" || (s.Defaults.Host != "" && host == "" && os.Getenv("NULLIFY_HOST") == "")
+		opts.PreserveOrg = s.Org != ""
+	}
 	if stdinIsTTY() {
 		opts.In = os.Stdin
 	}
@@ -292,6 +296,9 @@ var switchCmd = &cobra.Command{
 		}
 
 		if installation, _ := cmd.Flags().GetString("installation"); installation != "" {
+			if _, err := managedSettings.PinOrg(installation); err != nil {
+				return withExitCode(ExitUsageError, err)
+			}
 			router, err := switchRouter(switchHost)
 			if err != nil {
 				return err
@@ -304,7 +311,7 @@ var switchCmd = &cobra.Command{
 			return nil
 		}
 
-		if switchHost == "" {
+		if switchHost == "" || (managedSettings.Present() && managedSettings.Host != "" && !cmd.Flags().Changed("host")) {
 			listConfiguredHosts()
 			return nil
 		}

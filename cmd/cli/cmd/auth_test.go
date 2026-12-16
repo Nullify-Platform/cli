@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -139,6 +140,54 @@ func TestListConfiguredHostsMarksTheConfiguredHost(t *testing.T) {
 			require.Contains(t, captureStdout(t, listConfiguredHosts), tt.wantLine)
 		})
 	}
+}
+
+func TestManagedLoginOptions(t *testing.T) {
+	resetCommandFlags(t)
+	old := managedSettings
+	t.Cleanup(func() { managedSettings = old })
+	t.Setenv("NULLIFY_HOST", "")
+	managedSettings = &managed.Settings{Files: []string{"policy"}, Defaults: managed.Defaults{Host: "recommended.nullify.ai"}}
+	require.True(t, loginOptions(loginCmd).PreserveHost)
+	require.False(t, loginOptions(loginCmd).PreserveOrg)
+
+	t.Setenv("NULLIFY_HOST", "personal.nullify.ai")
+	require.False(t, loginOptions(loginCmd).PreserveHost)
+	t.Setenv("NULLIFY_HOST", "")
+	host = "personal.nullify.ai"
+	require.False(t, loginOptions(loginCmd).PreserveHost)
+
+	managedSettings.Host = "required.nullify.ai"
+	managedSettings.Org = "required"
+	require.True(t, loginOptions(loginCmd).PreserveHost)
+	require.True(t, loginOptions(loginCmd).PreserveOrg)
+}
+
+func TestBareAuthSwitchDoesNotSaveManagedHost(t *testing.T) {
+	resetCommandFlags(t)
+	old := managedSettings
+	t.Cleanup(func() { managedSettings = old })
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	host = "required.nullify.ai"
+	managedSettings = &managed.Settings{Files: []string{"policy"}, Host: host}
+	cmd := &cobra.Command{}
+	cmd.Flags().String("host", host, "")
+	out := captureStdout(t, func() { require.NoError(t, switchCmd.RunE(cmd, nil)) })
+	require.Contains(t, out, "No configured hosts")
+	_, err := auth.LoadConfig()
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestManagedOrgBlocksConflictingInstallation(t *testing.T) {
+	old := managedSettings
+	t.Cleanup(func() { managedSettings = old })
+	managedSettings = &managed.Settings{Files: []string{"policy"}, Org: "required"}
+	cmd := &cobra.Command{}
+	cmd.Flags().String("installation", "different", "")
+	var locked *managed.LockedError
+	require.ErrorAs(t, switchCmd.RunE(cmd, nil), &locked)
+	require.Equal(t, "policy", locked.Path)
 }
 
 func TestLoginOptionsNoBrowser(t *testing.T) {
