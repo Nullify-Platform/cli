@@ -55,6 +55,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkObjectStore(ctx, r)
 	c.checkIssuer(ctx, r)
 	c.checkSourceControl(ctx, r)
+	c.checkGitHubAppCredentials(ctx, r)
 	c.checkAIGateway(ctx, r)
 }
 
