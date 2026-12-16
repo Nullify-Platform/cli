@@ -1017,17 +1017,15 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 		if interrupted {
 			hint = "helm may report the release as pending-upgrade; nullify selfhosted upgrade --resume --apply checks that first and tells how to clear it"
 		}
-		if j.BackupDir != "" {
-			hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
-		}
+		hint += j.revertHint(k)
 		return errors.Join(fmt.Errorf("%w; the release stays in maintenance mode: %s", runErr, hint), j.save(ctx, k, u.now()))
 	}
 	hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
 	if interrupted {
 		hint = "run nullify selfhosted upgrade --resume --apply to continue"
 	}
-	if j.BackupDir != "" && failed == stepCheck {
-		hint += fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
+	if failed == stepCheck {
+		hint += j.revertHint(k)
 	}
 	return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", runErr, hint), j.save(ctx, k, u.now()))
 }
@@ -1065,7 +1063,8 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		if err := j.save(ctx, k, u.now()); err != nil {
 			return false, nil
 		}
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart)\n", runErr, j.BackupDir)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
+			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
 		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmRelease: k.release}); err != nil {
 			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s --apply again when the cause is fixed", err, j.BackupDir))
 		}

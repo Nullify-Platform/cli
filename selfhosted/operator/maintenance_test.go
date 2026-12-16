@@ -1148,3 +1148,19 @@ func TestBackupCreateWithoutApplyWritesNothing(t *testing.T) {
 		require.NotRegexp(t, ` (patch|delete|create|apply|replace|exec) `, call)
 	}
 }
+
+// TestUnlockEndsARunningJournalWithoutALease checks that maintenance unlock
+// marks a journal that says running as failed when its Lease is gone, so a
+// resume can continue it.
+func TestUnlockEndsARunningJournalWithoutALease(t *testing.T) {
+	running := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalRunning}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get lease*", out: ""},
+		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, running)},
+	})
+
+	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), nil, true, true, "nullify"))
+
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, journalFailed, j.State)
+}
