@@ -198,7 +198,8 @@ func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims
 		return nil, err
 	}
 	if bundle.Credential == "" {
-		return nil, fmt.Errorf("%w: %s has no credential; use the licence file that Nullify sent", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
+		return nil, fmt.Errorf("%w: %s has no credential. A renewal file has none: the credential of the first licence file of this installation stays valid, "+
+			"and license install keeps it in the licence Secret. Pass that first file", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
 	}
 	return release.NewClient(address, release.Credentials{License: bundle.License, Credential: bundle.Credential}, s.distributionOptions().HTTPClient)
 }

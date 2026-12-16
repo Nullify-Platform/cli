@@ -232,7 +232,9 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 }
 
 // registryToken gets a registry login with the licence credential of
-// --license, else of the licence Secret of the release when k is not nil.
+// --license, else of the licence Secret of the release when k is not nil. A
+// renewal file of --license has no credential, so the credential of the
+// licence Secret is used with it.
 func (s *settings) registryToken(ctx context.Context, k *kube) (release.RegistryToken, error) {
 	var lic LicenseBundle
 	var claims LicenseClaims
@@ -240,12 +242,15 @@ func (s *settings) registryToken(ctx context.Context, k *kube) (release.Registry
 	switch {
 	case s.g.license != "":
 		lic, claims, err = s.licenseClaims()
-	case k != nil:
-		var raw []byte
-		if raw, err = secretValue(ctx, k, name(k.release, "license"), licenseSecretKey); err == nil {
-			if lic, err = parseLicenseBundle(raw); err == nil {
-				claims, err = lic.claims()
+		if err == nil && lic.Credential == "" && k != nil {
+			var installed LicenseBundle
+			if installed, err = installedLicenseBundle(ctx, k); err == nil {
+				lic.Credential = installed.Credential
 			}
+		}
+	case k != nil:
+		if lic, err = installedLicenseBundle(ctx, k); err == nil {
+			claims, err = lic.claims()
 		}
 	default:
 		err = fmt.Errorf("%w: pass --license %s or add it to the install profile", ErrInvalidOption, LicenseFileName)
@@ -258,4 +263,14 @@ func (s *settings) registryToken(ctx context.Context, k *kube) (release.Registry
 		return release.RegistryToken{}, err
 	}
 	return client.RegistryToken(ctx)
+}
+
+// installedLicenseBundle reads the licence bundle of the licence Secret of the
+// release.
+func installedLicenseBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
+	raw, err := secretValue(ctx, k, name(k.release, "license"), licenseSecretKey)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	return parseLicenseBundle(raw)
 }
