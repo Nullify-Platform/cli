@@ -29,6 +29,9 @@ func packageShimArgs(argv []string) ([]string, bool) {
 		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
 	}
 	if _, ok := packageManagers[name]; !ok {
+		if additionalTool(name) {
+			return append([]string{"tools", "run", "--", name}, argv[1:]...), true
+		}
 		return nil, false
 	}
 	return append([]string{"packages", "run", "--managed", "--", name}, argv[1:]...), true
@@ -61,8 +64,10 @@ func validateManagedRun(settings *managed.Settings, args []string, required bool
 	if err := checkManagedSources(args, env, settings.RequiredGuardrails.PackageGateway); err != nil {
 		return err
 	}
-	if _, err := managedManagerPath(settings, args[0]); err != nil {
-		return err
+	if !settings.RequiredGuardrails.ManagedTools {
+		if _, err := managedManagerPath(settings, args[0]); err != nil {
+			return err
+		}
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -72,7 +77,7 @@ func validateManagedRun(settings *managed.Settings, args []string, required bool
 	if err != nil {
 		return errManagedSource
 	}
-	return managed.CheckManagerSources(dir, home, string(packageManagers[args[0]]), args[0], settings.RequiredGuardrails.PackageGateway)
+	return managed.CheckManagerSources(dir, home, string(launchEcosystem(args[0])), args[0], settings.RequiredGuardrails.PackageGateway)
 }
 
 func checkManagedSources(args, env []string, host string) error {
@@ -135,7 +140,7 @@ func checkManagedSources(args, env []string, host string) error {
 				return errManagedSource
 			}
 		}
-		switch packageManagers[args[0]] {
+		switch launchEcosystem(args[0]) {
 		case pkgpolicy.EcosystemPyPI:
 			if strings.HasPrefix(arg, "-i") || strings.HasPrefix(arg, "-f") {
 				return errManagedSource
@@ -158,7 +163,7 @@ func managerOverride(name, key string) bool {
 	case "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES":
 		return true
 	}
-	switch packageManagers[name] {
+	switch launchEcosystem(name) {
 	case pkgpolicy.EcosystemGo:
 		switch key {
 		case "GOENV", "GOFLAGS", "GONOPROXY", "GOPROXY", "GOINSECURE", "GOPRIVATE", "GOSUMDB", "GONOSUMDB", "GOAUTH", "GOVCS", "NETRC", "GOWORK", "GOTOOLCHAIN", "GO111MODULE":
@@ -220,7 +225,7 @@ func managedClientEnv(name, host string, env []string) ([]string, error) {
 }
 
 func managedRegistryEnv(name, host string, env []string) []string {
-	if packageManagers[name] != pkgpolicy.EcosystemNPM || name == "bun" || name == "bunx" {
+	if launchEcosystem(name) != pkgpolicy.EcosystemNPM || name == "bun" || name == "bunx" {
 		return env
 	}
 	registry := "https://" + host + "/npm/"
@@ -247,7 +252,7 @@ var packagesShimsCmd = &cobra.Command{
 	Short: "Create machine-managed package launchers for the configured native executables",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if managedGateway() == "" || len(managedSettings.RequiredGuardrails.PackageManagerPaths) == 0 {
+		if managedGateway() == "" {
 			return errManagedPackage
 		}
 		dir := args[0]
@@ -262,10 +267,37 @@ var packagesShimsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		names := slices.Sorted(maps.Keys(managedSettings.RequiredGuardrails.PackageManagerPaths))
-		for _, name := range names {
-			path, err := managedManagerPath(managedSettings, name)
+		paths := managedSettings.RequiredGuardrails.PackageManagerPaths
+		if managedSettings.RequiredGuardrails.ManagedTools {
+			manager, err := managedToolManager()
 			if err != nil {
+				return err
+			}
+			statuses, err := manager.List(cmd.Context(), "")
+			if err != nil {
+				return err
+			}
+			paths = map[string]string{}
+			for _, status := range statuses {
+				if !status.Selected {
+					continue
+				}
+				if !status.Installed {
+					return fmt.Errorf("install the selected %s version before creating launchers", status.Name)
+				}
+				paths[status.Name] = status.Path
+			}
+		}
+		if len(paths) == 0 {
+			return errManagedPackage
+		}
+		names := slices.Sorted(maps.Keys(paths))
+		for _, name := range names {
+			path := paths[name]
+			if _, ok := packageManagers[name]; !ok && (!managedSettings.RequiredGuardrails.ManagedTools || !additionalTool(name)) {
+				return errManagedPackage
+			}
+			if err := managed.VerifyPackageExecutable(path); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 			info, err := os.Stat(path)

@@ -203,6 +203,11 @@ func (c *Checker) CheckManifest(ctx context.Context, path string, before, after 
 
 // Check checks the packages in one command or manifest change.
 func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
+	return c.CheckManager(ctx, pkgs, "")
+}
+
+// CheckManager checks packages and any device files required by the launcher.
+func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager string) Report {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 
@@ -218,7 +223,7 @@ func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 	}
 	verdicts := make([]Verdict, len(pkgs))
 	if c.gateway != "" {
-		verdicts = c.deviceChecks(ctx, pkgs)
+		verdicts = c.deviceChecks(ctx, pkgs, manager)
 	} else {
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(4)
@@ -405,7 +410,7 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 // Other errors wrap ErrFirewall, with ErrNoFirewall for a missing route and ErrAccessRefused for HTTP 401 or 403.
 func (c *Checker) Probe(ctx context.Context) error {
 	if c.gateway != "" {
-		_, err := deviceDecisions(ctx, c.gateway, EcosystemNPM, nil)
+		_, err := deviceDecisions(ctx, c.gateway, EcosystemNPM, "", nil)
 		return err
 	}
 	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")

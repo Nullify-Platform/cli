@@ -32,7 +32,7 @@ type deviceReply struct {
 	OpenRequest *OpenRequest `json:"open_request"`
 }
 
-func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package) []Verdict {
+func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package, manager string) []Verdict {
 	verdicts := make([]Verdict, len(pkgs))
 	byEco := map[Ecosystem][]int{}
 	for i, p := range pkgs {
@@ -49,7 +49,7 @@ func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package) []Verdict {
 			for j, i := range indexes {
 				input[j] = devicePackage{pkgs[i].Name, pkgs[i].Version}
 			}
-			replies, err := deviceDecisions(ctx, c.gateway, eco, input)
+			replies, err := deviceDecisions(ctx, c.gateway, eco, manager, input)
 			for j, i := range indexes {
 				v := Verdict{Package: pkgs[i]}
 				if err != nil {
@@ -69,7 +69,15 @@ func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package) []Verdict {
 	return verdicts
 }
 
-func deviceDecisions(ctx context.Context, host string, eco Ecosystem, input []devicePackage) ([]deviceReply, error) {
+func gateArgs(host string, eco Ecosystem, manager string) []string {
+	args := []string{"gate", "--gateway", host, "--ecosystem", string(eco)}
+	if eco == EcosystemPyPI && (manager == "pdm" || manager == "poetry" || manager == "pipenv") || eco == EcosystemConda && manager == "pixi" {
+		args = append(args, "--manager", manager)
+	}
+	return args
+}
+
+func deviceDecisions(ctx context.Context, host string, eco Ecosystem, manager string, input []devicePackage) ([]deviceReply, error) {
 	path, err := managed.PackageHelper()
 	if err != nil {
 		return nil, err
@@ -81,7 +89,7 @@ func deviceDecisions(ctx context.Context, host string, eco Ecosystem, input []de
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, path, "gate", "--gateway", host, "--ecosystem", string(eco))
+	cmd := exec.CommandContext(ctx, path, gateArgs(host, eco, manager)...)
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Env = []string{}
 	for _, entry := range os.Environ() {
@@ -117,8 +125,13 @@ func parseDeviceReply(eco Ecosystem, input []devicePackage, out []byte) ([]devic
 
 // CheckGateway verifies the device before a native command with no named package.
 func CheckGateway(ctx context.Context, host string, eco Ecosystem) error {
+	return CheckManagerGateway(ctx, host, eco, "")
+}
+
+// CheckManagerGateway verifies the device and the launcher's required files.
+func CheckManagerGateway(ctx context.Context, host string, eco Ecosystem, manager string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	_, err := deviceDecisions(ctx, host, eco, nil)
+	_, err := deviceDecisions(ctx, host, eco, manager, nil)
 	return err
 }

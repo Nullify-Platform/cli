@@ -34,7 +34,7 @@ func TestPackageDelegate(t *testing.T) {
 		t.Skip("uses a POSIX executable")
 	}
 	if os.Getenv("NULLIFY_TEST_MANAGER") == "child" {
-		require.NoError(t, runNativeManager([]string{"npm", "--demo", "with space", "$(literal)"}))
+		require.NoError(t, runNativeManager(t.Context(), []string{"npm", "--demo", "with space", "$(literal)"}))
 		return
 	}
 	dir := t.TempDir()

@@ -257,6 +257,17 @@ The full-screen chat connects in the background. Check the folder before you tru
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
 
+## Managed tools
+
+On an enrolled machine, type `/toolchains` in chat to see the active policy and
+selected tools. Run `nullify tools list` to see approved versions and
+`nullify tools doctor` to verify project selections. Put exact versions in
+`.nullify-tools.json` and run `nullify tools run -- uv --version` to check the
+selection. Administrators can install approved binaries alongside each other
+with `nullify tools install uv@0.9.2` or provision all selected versions with
+`nullify tools sync`. See [managed tool versions](docs/managed-tools.md) for
+signing, deployment, revocation and the limits of executable checks.
+
 ## Package firewall
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.

@@ -526,11 +526,20 @@ type PkgverdictEcosystemPolicy struct {
 	Mode *string `json:"mode,omitempty"`
 }
 
+type PkgverdictManagedToolPolicy struct {
+	AutomaticInstall bool `json:"automaticInstall"`
+	DockerEnabled bool `json:"dockerEnabled"`
+	Mode string `json:"mode"`
+	RevokedDigests []string `json:"revokedDigests,omitempty"`
+	Tools []PkgverdictToolRule `json:"tools,omitempty"`
+}
+
 type PkgverdictPolicy struct {
 	AllowlistOnly *bool `json:"allowlistOnly,omitempty"`
 	AnacondaLicensed *bool `json:"anacondaLicensed,omitempty"`
 	CooldownExempt []string `json:"cooldownExempt,omitempty"`
 	Ecosystems map[string]PkgverdictEcosystemPolicy `json:"ecosystems,omitempty"`
+	ManagedTools *PkgverdictManagedToolPolicy `json:"managedTools,omitempty"`
 	Mode string `json:"mode"`
 	NameRiskWindowDays int `json:"nameRiskWindowDays"`
 	PrivateNamespaces []string `json:"privateNamespaces,omitempty"`
@@ -548,4 +557,10 @@ type PkgverdictRequestPolicy struct {
 	Enabled *bool `json:"enabled,omitempty"`
 	MaxDays *int `json:"maxDays,omitempty"`
 	RequireReason *bool `json:"requireReason,omitempty"`
+}
+
+type PkgverdictToolRule struct {
+	DefaultVersion string `json:"defaultVersion"`
+	Name string `json:"name"`
+	Versions []string `json:"versions,omitempty"`
 }

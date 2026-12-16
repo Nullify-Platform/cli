@@ -167,3 +167,16 @@ func TestManagedClientEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditedGatewayManagers(t *testing.T) {
+	paths := map[string]string{"pip": "/machine/pip", "uv": "/machine/uv", "conda": "/machine/conda"}
+	require.Equal(t, []string{""}, auditedGatewayManagers(pkgpolicy.EcosystemPyPI, paths))
+	require.Equal(t, []string{""}, auditedGatewayManagers(pkgpolicy.EcosystemConda, paths))
+	paths["pdm"] = "/machine/pdm"
+	paths["poetry"] = "/machine/poetry"
+	paths["pixi"] = "/machine/pixi"
+	require.Equal(t, []string{"pdm", "poetry"}, auditedGatewayManagers(pkgpolicy.EcosystemPyPI, paths))
+	require.Equal(t, []string{"pixi"}, auditedGatewayManagers(pkgpolicy.EcosystemConda, paths))
+	paths["pipenv"] = "/machine/pipenv"
+	require.Equal(t, []string{"pdm", "pipenv"}, auditedGatewayManagers(pkgpolicy.EcosystemPyPI, paths))
+}

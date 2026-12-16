@@ -101,7 +101,7 @@ func init() {
 	packagesCheckCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%w", err) })
 	packagesAliasesCmd.Flags().Bool("powershell", false, "Print PowerShell functions")
 	packagesRunCmd.Flags().Bool("managed", false, "Require machine settings, a pinned executable and a live gateway")
-	packagesCmd.AddCommand(packagesCheckCmd, packagesRunCmd, packagesAliasesCmd, packagesShimsCmd)
+	packagesCmd.AddCommand(packagesCheckCmd, packagesRunCmd, packagesAliasesCmd, packagesShimsCmd, newPackagesDockerCommand())
 	rootCmd.AddCommand(packagesCmd)
 }
 

@@ -112,7 +112,13 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		GatewayHost:  gatewayHost,
 		PackageRoute: auditManagedPackageRoute,
 		PackageGate: func(ctx context.Context, host, ecosystem string) error {
-			return pkgpolicy.CheckGateway(ctx, host, pkgpolicy.Ecosystem(ecosystem))
+			eco := pkgpolicy.Ecosystem(ecosystem)
+			for _, manager := range auditedGatewayManagers(eco, settings.RequiredGuardrails.PackageManagerPaths) {
+				if err := pkgpolicy.CheckManagerGateway(ctx, host, eco, manager); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 		LookPath:  exec.LookPath,
 		GitHooks:  gitHookStates,
@@ -144,6 +150,29 @@ func runDoctorManaged(cmd *cobra.Command) error {
 		return withExitCode(ExitNetworkError, sendErr)
 	}
 	return nil
+}
+
+func auditedGatewayManagers(eco pkgpolicy.Ecosystem, paths map[string]string) []string {
+	var managers []string
+	switch eco {
+	case pkgpolicy.EcosystemPyPI:
+		if paths["pdm"] != "" {
+			managers = append(managers, "pdm")
+		}
+		if paths["pipenv"] != "" {
+			managers = append(managers, "pipenv")
+		} else if paths["poetry"] != "" {
+			managers = append(managers, "poetry")
+		}
+	case pkgpolicy.EcosystemConda:
+		if paths["pixi"] != "" {
+			managers = append(managers, "pixi")
+		}
+	}
+	if len(managers) == 0 {
+		return []string{""}
+	}
+	return managers
 }
 
 func auditManagedPackageRoute(settings *managed.Settings, name string) (string, error) {

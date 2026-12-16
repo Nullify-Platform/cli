@@ -2041,6 +2041,9 @@ paths:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
       - in: query
         name: name
@@ -2228,6 +2231,9 @@ paths:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
       - in: query
         name: name
@@ -3722,6 +3728,9 @@ paths:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
       - in: query
         name: name
@@ -4542,6 +4551,9 @@ paths:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
       - in: query
         name: name
@@ -5816,6 +5828,9 @@ components:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
         kind:
           enum:
@@ -5863,6 +5878,9 @@ components:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
         name:
           maxLength: 214
@@ -6548,6 +6566,9 @@ components:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
         enforced:
           type: boolean
@@ -6675,6 +6696,9 @@ components:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
         expiresAt:
           format: date-time
@@ -6769,6 +6793,9 @@ components:
           - pytorch
           - conda
           - npm
+          - go
+          - cargo
+          - gem
           type: string
         exceptionExpiresAt:
           format: date-time
@@ -7401,6 +7428,31 @@ components:
           - enforce
           type: string
       type: object
+    PkgverdictManagedToolPolicy:
+      properties:
+        automaticInstall:
+          type: boolean
+        dockerEnabled:
+          type: boolean
+        mode:
+          type: string
+        revokedDigests:
+          items:
+            type: string
+          nullable: true
+          type: array
+        tools:
+          items:
+            $ref: '#/components/schemas/PkgverdictToolRule'
+          nullable: true
+          type: array
+      required:
+      - mode
+      - automaticInstall
+      - dockerEnabled
+      - tools
+      - revokedDigests
+      type: object
     PkgverdictMode:
       enum:
       - monitor
@@ -7423,9 +7475,11 @@ components:
         ecosystems:
           additionalProperties:
             $ref: '#/components/schemas/PkgverdictEcosystemPolicy'
-          description: Per-ecosystem overrides keyed by pypi, pytorch, conda or npm;
-            a missing key uses the tenant values
+          description: Per-ecosystem overrides keyed by pypi, pytorch, conda, npm,
+            go, cargo or gem; a missing key uses the tenant values
           type: object
+        managedTools:
+          $ref: '#/components/schemas/PkgverdictManagedToolPolicy'
         mode:
           description: monitor logs every decision and blocks nothing; enforce blocks
           enum:
@@ -7505,6 +7559,22 @@ components:
         requireReason:
           description: A request must give a reason
           type: boolean
+      type: object
+    PkgverdictToolRule:
+      properties:
+        defaultVersion:
+          type: string
+        name:
+          type: string
+        versions:
+          items:
+            type: string
+          nullable: true
+          type: array
+      required:
+      - name
+      - versions
+      - defaultVersion
       type: object
     RestErrResponse:
       properties:

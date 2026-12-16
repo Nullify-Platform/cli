@@ -1134,6 +1134,9 @@ nullify org use	<name|id>			active
 nullify packages				active
 nullify packages aliases	[manager...]		powershell	active
 nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
+nullify packages docker				active
+nullify packages docker build	<context-directory>		dockerfile-sha256,ecosystem,file,gateway,tag	active
+nullify packages docker plan			ecosystem	active
 nullify packages run	-- <manager> [arguments...]		managed	active
 nullify packages shims	<new-directory>			active
 nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
@@ -1319,6 +1322,12 @@ nullify threat				active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
 nullify threat get	<id>			active
 nullify threat list			limit	active
+nullify tools				active
+nullify tools doctor				active
+nullify tools install	<tool>@<version>			active
+nullify tools list				active
+nullify tools run	-- <tool> [arguments...]			active
+nullify tools sync				active
 nullify update			background,check	active
 nullify version				active
 nullify vuln	<CVE id>			active

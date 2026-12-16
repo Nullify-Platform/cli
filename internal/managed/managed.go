@@ -5,11 +5,14 @@ package managed
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -105,12 +108,33 @@ type Command struct {
 
 // Guardrails are the guardrails that the user cannot turn off.
 type Guardrails struct {
+	ManagedTools             bool              `json:"managedTools,omitempty"`
+	ToolCatalog              string            `json:"toolCatalog,omitempty"`
+	ToolCatalogKey           string            `json:"toolCatalogKey,omitempty"`
+	ToolDirectory            string            `json:"toolDirectory,omitempty"`
 	PackageGateway           string            `json:"packageGateway,omitempty"`
 	PackageManagerPaths      map[string]string `json:"packageManagerPaths,omitempty"`
 	PackagePolicy            bool              `json:"packagePolicy,omitempty"`
 	PackagePolicyUnavailable string            `json:"packagePolicyUnavailable,omitempty"`
 	SecretsWithholding       bool              `json:"secretsWithholding,omitempty"`
 	GitHooks                 []string          `json:"gitHooks,omitempty"`
+}
+
+// ToolKey validates the machine trust settings and returns the Ed25519 verification key.
+func (g Guardrails) ToolKey() (ed25519.PublicKey, error) {
+	u, err := url.Parse(g.ToolCatalog)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || !strings.HasPrefix(u.Path, "/") {
+		return nil, errors.New("toolCatalog requires an HTTPS URL without credentials, query or fragment")
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(g.ToolCatalogKey)
+	if err != nil || len(key) != ed25519.PublicKeySize || base64.StdEncoding.EncodeToString(key) != g.ToolCatalogKey {
+		return nil, errors.New("toolCatalogKey requires a base64-encoded Ed25519 public key")
+	}
+	dir := g.ToolDirectory
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == filepath.Dir(dir) || strings.HasPrefix(dir, `\`) || strings.ContainsAny(dir, "\x00\r\n") {
+		return nil, errors.New("toolDirectory requires an absolute local machine directory")
+	}
+	return ed25519.PublicKey(key), nil
 }
 
 // Present reports whether any managed settings file was read.
@@ -440,6 +464,16 @@ func (s *Settings) validate() error {
 			return errors.New("packageGateway requires packagePolicy, packagePolicyUnavailable deny and disableBypassPermissionsMode disable")
 		}
 	}
+	if g := s.RequiredGuardrails; g.ManagedTools {
+		if g.PackageGateway == "" {
+			return errors.New("managedTools requires a managed packageGateway")
+		}
+		if g.ToolCatalog != "" || g.ToolCatalogKey != "" || g.ToolDirectory != "" {
+			if _, err := g.ToolKey(); err != nil {
+				return err
+			}
+		}
+	}
 	for name, path := range s.RequiredGuardrails.PackageManagerPaths {
 		if s.RequiredGuardrails.PackageGateway == "" || !managerName.MatchString(name) || !filepath.IsAbs(path) ||
 			filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") {
@@ -478,7 +512,7 @@ var knownKeys = map[string]map[string]bool{
 	"host": nil, "org": nil, "minimumVersion": nil, "hooks": nil, "requiredIntegrations": nil,
 	"allowManagedPermissionRulesOnly": nil, "allowManagedHooksOnly": nil,
 	"permissions":        {"allow": true, "ask": true, "deny": true, "defaultMode": true, "disableBypassPermissionsMode": true},
-	"requiredGuardrails": {"packageGateway": true, "packageManagerPaths": true, "packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},
+	"requiredGuardrails": {"managedTools": true, "toolCatalog": true, "toolCatalogKey": true, "toolDirectory": true, "packageGateway": true, "packageManagerPaths": true, "packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},
 }
 
 // merge joins the sources: a later source wins for a single value, lists are joined without duplicates, and objects
