@@ -703,7 +703,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 			state.record(step.name, stepFailed, err.Error())
 			r.result.Steps = state.Steps
 			saveErr := state.save(context.WithoutCancel(ctx), k)
-			return errors.Join(fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step.name, err, step.name), saveErr)
+			return errors.Join(stepError(ctx, step.name, err), saveErr)
 		}
 		state.record(step.name, stepDone, "")
 		r.result.Steps = state.Steps
@@ -712,6 +712,15 @@ func (r *setupRun) steps(ctx context.Context) error {
 		}
 	}
 	return r.finish(ctx)
+}
+
+// stepError explains a setup step that stopped. A step that stopped on a
+// signal (Ctrl-C) or a deadline has no cause to fix.
+func stepError(ctx context.Context, step string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, context.Cause(ctx), step)
+	}
+	return fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step, err, step)
 }
 
 // saveState writes the setup state before the first change, with the

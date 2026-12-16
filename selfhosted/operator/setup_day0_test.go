@@ -3,6 +3,8 @@ package operator
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -95,4 +97,21 @@ func TestCollectDoesNotAskTheSandboxDNSAddress(t *testing.T) {
 		}
 	}
 	t.Fatal("no sandbox-dns-ip question: its flag would be gone")
+}
+
+func TestStepErrorSaysInterruptedAfterASignal(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := stepError(ctx, setupStepInstall, errors.New("helm upgrade: exit 1"))
+
+	require.ErrorIs(t, err, ErrSetupIncomplete)
+	require.ErrorContains(t, err, "step install was interrupted")
+	require.NotContains(t, err.Error(), "Fix the cause")
+}
+
+func TestStepErrorNamesTheCause(t *testing.T) {
+	err := stepError(t.Context(), setupStepInstall, errors.New("helm upgrade: exit 1"))
+
+	require.ErrorContains(t, err, "helm upgrade: exit 1. Fix the cause")
 }
