@@ -70,3 +70,19 @@ func TestAskValidStopsWhenTheInputEnds(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "--domain")
 }
+
+func TestTLSQuestionOffersSecretWithoutCertManager(t *testing.T) {
+	tlsDefault := func(a *answers) string {
+		for _, q := range a.questions() {
+			if q.flag == "tls-mode" {
+				return q.fallback
+			}
+		}
+		t.Fatal("no tls-mode question")
+		return ""
+	}
+
+	require.Equal(t, "secret", tlsDefault(&answers{platform: "onprem", ingressClass: "nginx", certManagerChecked: true}))
+	require.Equal(t, "certManager", tlsDefault(&answers{platform: "onprem", ingressClass: "nginx", certManagerChecked: true, certManager: true}))
+	require.Equal(t, "certManager", tlsDefault(&answers{platform: "onprem", ingressClass: "nginx"}))
+}

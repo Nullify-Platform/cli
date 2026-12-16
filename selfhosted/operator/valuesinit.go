@@ -127,7 +127,10 @@ type answers struct {
 	// certManager is true when the wizard finds the cert-manager Certificate
 	// API in the cluster: then cert-manager issues the certificates of the
 	// bundled Temporal.
-	certManager          bool
+	certManager bool
+	// certManagerChecked is true when the wizard looked for the cert-manager
+	// API in the cluster. Without it there, the TLS question offers secret.
+	certManagerChecked   bool
 	profile              string
 	domain               string
 	ingressMode          string
@@ -289,6 +292,9 @@ func (a *answers) questions() []question {
 		{field: &a.ingressMode, flag: "ingress-mode", prompt: "Routing", choices: ingressModes, fallback: "ingress", usage: "ingress (an Ingress) or gateway (Gateway API HTTPRoutes)"},
 	}
 	tlsDefault := "certManager"
+	if a.certManagerChecked && !a.certManager {
+		tlsDefault = "secret"
+	}
 	if a.ingressMode == "gateway" {
 		gatewayNamespace, _, _ := strings.Cut(a.gatewayParent, "/")
 		tlsDefault = "upstream"

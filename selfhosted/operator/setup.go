@@ -335,9 +335,8 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		}
 	}
 
-	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
-		a.certManager = true
-	}
+	_, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name")
+	a.certManager, a.certManagerChecked = err == nil, true
 	valuesFiles, err := r.answerValues(ctx, s.values)
 	if err != nil {
 		return err
