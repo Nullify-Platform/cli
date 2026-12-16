@@ -87,6 +87,8 @@ GET /admin/finding/{}	admin	get-finding
 GET /admin/fix-effort	admin	list-fix-effort
 GET /admin/getFileContents	admin	list-getFileContents
 GET /admin/getPullRequest	admin	list-getPullRequest
+GET /admin/git-firewall/policy	admin	list-git-firewall-policy
+GET /admin/git-firewall/requests	admin	list-git-firewall-requests
 GET /admin/identity/entra	admin	list-entra
 GET /admin/identity/entra/handoff	admin	list-handoff
 GET /admin/identity/entra/policy	admin	list-policy
@@ -673,6 +675,9 @@ POST /admin/findings/download	admin	create-download
 POST /admin/findings/groups	admin	create-groups
 POST /admin/findings/progress	admin	create-progress
 POST /admin/getFileOwners	admin	create-getFileOwners
+POST /admin/git-firewall/requests	admin	create-requests
+POST /admin/git-firewall/requests/consume	admin	create-consume
+POST /admin/git-firewall/requests/{}/decision	admin	create-git-firewall-requests-decision-by-id
 POST /admin/identity/entra/connect	admin	create-identity-entra-connect
 POST /admin/identity/entra/handoff	admin	create-handoff
 POST /admin/identity/entra/link	admin	create-link
@@ -1019,6 +1024,7 @@ PUT /admin/config/routing-exclusions	admin	update-routing-exclusions
 PUT /admin/config/security-owner	admin	update-security-owner
 PUT /admin/external-writes	admin	update-external-writes
 PUT /admin/fix-effort	admin	update-fix-effort
+PUT /admin/git-firewall/policy	admin	update-git-firewall-policy
 PUT /admin/identity/entra/policy	admin	update-policy
 PUT /admin/identity/google-workspace/access	admin	update-access
 PUT /admin/integrations/connections/{}/rotate	admin	update-rotate
