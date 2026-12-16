@@ -2,6 +2,7 @@ package operator
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"io"
 	"os"
@@ -140,4 +141,20 @@ func TestSupportBundleSummaryFailureCreatesNoArchive(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "summary.tar.gz")
 	require.ErrorIs(t, supportBundle(t.Context(), k, output, "", true), ErrCommand)
 	require.NoFileExists(t, output)
+}
+
+func TestSupportBundleBoundsThePodLogs(t *testing.T) {
+	calls := fakeTools(t, []response{
+		{match: "kubectl get pods --namespace nullify --output=json", out: `{"items":[{"metadata":{"name":"api-0"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`},
+		{match: "kubectl*", out: "log line\n"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	var archive bytes.Buffer
+	b := &bundle{k: k, archive: tar.NewWriter(&archive)}
+
+	b.podDetails(t.Context(), "nullify", "namespaces/nullify/", "24h")
+
+	logged, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	require.Contains(t, string(logged), "kubectl logs api-0 --namespace nullify --all-containers --prefix --since=24h --limit-bytes=5242880\n")
 }
