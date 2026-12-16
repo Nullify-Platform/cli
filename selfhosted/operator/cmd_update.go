@@ -67,7 +67,7 @@ func updateCheckCommand(s *settings) *cobra.Command {
 				}
 				result.Source = "cache"
 			} else {
-				ch, _, err := s.channel()
+				ch, _, err := s.channel(cmd.Context())
 				if err != nil {
 					return err
 				}
@@ -183,7 +183,7 @@ func updateNotesCommand(s *settings) *cobra.Command {
 					return fmt.Errorf("read the cached release index: %w", err)
 				}
 			} else {
-				if ch, _, err = s.channel(); err != nil {
+				if ch, _, err = s.channel(cmd.Context()); err != nil {
 					return err
 				}
 				releases, err := ch.Check(cmd.Context())

@@ -199,6 +199,42 @@ func (c *Client) FetchTo(ctx context.Context, d Download, w io.Writer) ([sha256.
 	return sum, nil
 }
 
+// ServedReleaseKey is the answer of GET /v1/release-key: the release signing
+// key that the distribution service publishes.
+type ServedReleaseKey struct {
+	// Fingerprint is the SHA-256 of the DER SubjectPublicKeyInfo, in lowercase hex.
+	Fingerprint  string `json:"fingerprint"`
+	PublicKeyPEM string `json:"publicKeyPem"`
+	Algorithm    string `json:"algorithm"`
+}
+
+// ReleaseKey calls GET /v1/release-key, which needs no licence.
+func (c *Client) ReleaseKey(ctx context.Context) (ServedReleaseKey, error) {
+	const path = "/v1/release-key"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base.JoinPath(path).String(), nil)
+	if err != nil {
+		return ServedReleaseKey{}, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return ServedReleaseKey{}, fmt.Errorf("call %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return ServedReleaseKey{}, fmt.Errorf("read the answer of %s: %w", path, err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return ServedReleaseKey{}, statusError(path, resp.StatusCode, answer)
+	}
+	var key ServedReleaseKey
+	if err := json.Unmarshal(answer, &key); err != nil {
+		return ServedReleaseKey{}, fmt.Errorf("decode the answer of %s: %w", path, err)
+	}
+	return key, nil
+}
+
 func (c *Client) call(ctx context.Context, path string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {

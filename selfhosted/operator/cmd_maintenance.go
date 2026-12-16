@@ -74,7 +74,7 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {
 		return src, nil
 	}
-	if src.channel, err = s.channelFor(bundle, claims); err != nil {
+	if src.channel, err = s.channelFor(ctx, bundle, claims); err != nil {
 		return nil, err
 	}
 	src.channel.Cache = cache
