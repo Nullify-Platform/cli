@@ -469,33 +469,48 @@ func refuseChartChange(ctx context.Context, k *kube, plan *helmPlan) error {
 }
 
 // refuseLicenseKeys refuses a key that the licence of the release decides.
+// A licence that cannot be read refuses every key, because the command
+// cannot tell which keys the licence decides.
 func refuseLicenseKeys(ctx context.Context, s *settings, k *kube, keys []string) error {
-	raw, err := licenseFile(ctx, s.g.license, k)
+	settings, id, err := configLicenseSettings(ctx, s, k)
 	if err != nil {
-		return nil
-	}
-	bundle, err := parseLicenseBundle(raw)
-	if err != nil {
-		return nil
-	}
-	claims, err := bundle.claims()
-	if err != nil {
-		return nil
-	}
-	settings, err := licenseSettings(claims)
-	if err != nil {
-		return nil
+		return fmt.Errorf("%w: cannot read the licence of release %s to find the settings that it decides: %w. Nothing changed. "+
+			"Pass --license with the licence file of this install, or install a licence first: nullify selfhosted license install <file> --apply",
+			ErrLicenseInvalid, k.release, err)
 	}
 	for _, key := range keys {
 		for _, setting := range settings {
 			option := setting.option()
 			if key == option || strings.HasPrefix(option, key+".") || strings.HasPrefix(key, option+".") {
 				return fmt.Errorf("%w: %s comes from the licence %s and cannot be changed here. Nothing changed. A renewed licence changes it: nullify selfhosted license install <file> --apply",
-					ErrLicenseConflict, key, claims.ID)
+					ErrLicenseConflict, key, id)
 			}
 		}
 	}
 	return nil
+}
+
+// configLicenseSettings returns the settings that the licence of the
+// release decides, and the licence ID. The licence comes from --license,
+// else from the licence Secret of the release.
+func configLicenseSettings(ctx context.Context, s *settings, k *kube) ([]licenseSetting, string, error) {
+	raw, err := licenseFile(ctx, s.g.license, k)
+	if err != nil {
+		return nil, "", err
+	}
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return nil, "", err
+	}
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return nil, "", err
+	}
+	return settings, claims.ID, nil
 }
 
 // installedChart returns the chart of the installed release: --chart, else

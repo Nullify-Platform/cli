@@ -479,6 +479,7 @@ func TestCommand(t *testing.T) {
 		{name: "config set keeps the chart version of the release", dir: noCheckout,
 			args: []string{"config", "set", "domain=b.example", "--apply", "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"admin":{"email":"admin@example.com"}}`}, {match: "helm*get metadata*", out: deployed},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)}},
 			wantOutput: []string{},
 			wantErr:    ErrInvalidOption},
