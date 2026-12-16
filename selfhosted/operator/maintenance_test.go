@@ -740,6 +740,27 @@ func rollbackBackup(t *testing.T) string {
 	return dir
 }
 
+func TestRollbackPlanNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
+	dir := rollbackBackup(t)
+	fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+		{match: "helm*get values*", out: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+	})
+	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(New(Options{}))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--kube-context", "prod"})
+
+	require.NoError(t, root.Execute())
+
+	require.Contains(t, out.String(), "note: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
+	require.Contains(t, out.String(), "dry run: nothing changed")
+}
+
 func TestRollback(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`

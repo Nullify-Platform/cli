@@ -71,6 +71,9 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 			return err
 		}
 	}
+	if server := values.runtimeServer(); server != "" && !o.skipDatabases {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", runtimeServerNote(server))
+	}
 	if o.inCluster {
 		return runBackupCronJob(ctx, k, values, o.timeout)
 	}
@@ -174,6 +177,15 @@ func checkDatabaseLayout(values *chartValues) error {
 		}
 	}
 	return nil
+}
+
+// runtimeServerNote tells what a backup, restore or rollback does not do for
+// the database of the runtime tables on server. The dumps leave it out, so a
+// restore does not replay its queues, locks and sessions.
+func runtimeServerNote(server string) string {
+	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
+		"A restore or rollback keeps its queues, locks and sessions and the schema of the newest migrations, which the earlier release must read. "+
+		"To take that server back too, restore a provider snapshot of it", server)
 }
 
 func databaseArgs(values *chartValues, database string) []string {

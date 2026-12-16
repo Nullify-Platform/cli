@@ -220,6 +220,18 @@ of the earlier run and removes the staging folder of a backup that stopped.
 `secrets init`, `restore` and `uninstall` respect the lock; `backup` runs in an
 open maintenance window.
 
+A restore or rollback replaces each database of the backup: in one
+transaction it drops the schemas, tables, views, sequences, types and routines
+that the backup does not hold (not those of extensions), then loads the dump.
+A failed restore changes nothing.
+
+The backup leaves out a separate runtime server
+(`postgresql.external.hosts.runtime`), so a restore does not replay its
+queues, locks and sessions. `backup` and the `rollback` plan say so. After a
+rollback that server keeps the schema of the newest migrations, which the
+earlier release must read. To take it back too, restore a provider snapshot of
+it.
+
 The global `--license` and `--dist-url` select the release source of
 `upgrade --to` and `migrate --to`. Without `--license`, the licence Secret of
 the release is used. Without either, and on an air-gapped install, only the

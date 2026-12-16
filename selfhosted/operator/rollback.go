@@ -105,6 +105,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 
 	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, replace the databases %s with the backup of %s, roll helm back to revision %d (chart %s), start the workloads\n",
 		k.release, strings.Join(manifest.Databases, ", "), manifest.CreatedAt.Format(time.RFC3339), revision.Revision, revision.Chart)
+	if server := values.runtimeServer(); server != "" {
+		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
+	}
 	if !o.apply {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to roll back")
 		return nil

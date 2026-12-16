@@ -26,6 +26,43 @@ func TestBackupRefusesBadRecipientBeforeWriting(t *testing.T) {
 	require.NoDirExists(t, output)
 }
 
+func TestBackupNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
+	tests := []struct {
+		name    string
+		values  string
+		options backupOptions
+		want    bool
+	}{
+		{name: "a separate runtime server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`, want: true},
+		{name: "the runtime tables on the app server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"app.test"}}}}`},
+		{name: "no runtime server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test"}}}`},
+		{name: "a backup without databases", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`,
+			options: backupOptions{skipDatabases: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "helm * get values *", out: tt.values},
+				{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+			})
+			options := tt.options
+			options.output = filepath.Join(t.TempDir(), "backup")
+			options.recipient = filepath.Join(t.TempDir(), "missing.pem")
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: &stderr}
+
+			err := backup(t.Context(), k, options)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			if tt.want {
+				require.Contains(t, stderr.String(), "the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
+				return
+			}
+			require.NotContains(t, stderr.String(), "runtime database")
+		})
+	}
+}
+
 func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 	tests := []struct {
 		name    string

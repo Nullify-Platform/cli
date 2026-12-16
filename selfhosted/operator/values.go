@@ -118,9 +118,11 @@ type chartValues struct {
 			ExistingSecret string `json:"existingSecret"`
 		} `json:"cloudnativepg"`
 		External struct {
+			Host  string `json:"host"`
 			Hosts struct {
 				VulnDatabase string `json:"vulnDatabase"`
 				Temporal     string `json:"temporal"`
+				Runtime      string `json:"runtime"`
 			} `json:"hosts"`
 			Auth             string `json:"auth"`
 			CAConfigMap      string `json:"caConfigMap"`
@@ -601,6 +603,16 @@ func (v *chartValues) tenantID() string {
 }
 
 // temporalBundled reports a release that runs its own Temporal server.
+// runtimeServer returns the separate PostgreSQL server of the runtime tables
+// (postgresql.external.hosts.runtime), or "" when the app server holds them.
+func (v *chartValues) runtimeServer() string {
+	runtime := v.PostgreSQL.External.Hosts.Runtime
+	if v.PostgreSQL.Mode != "external" || runtime == "" || runtime == v.PostgreSQL.External.Host {
+		return ""
+	}
+	return runtime
+}
+
 func (v *chartValues) temporalBundled() bool {
 	return v.Advanced.Temporal.Mode == "bundled"
 }
