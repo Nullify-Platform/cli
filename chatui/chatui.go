@@ -23,6 +23,9 @@ type ChatSession = tui.ChatSession
 // AgentSession is a ChatSession whose agent runs its own tools and waits for each approval.
 type AgentSession = tui.AgentSession
 
+// SubagentSession runs background tasks in independent conversations.
+type SubagentSession = tui.SubagentSession
+
 // ChatAPI lists, opens and reads chats.
 type ChatAPI = tui.ChatAPI
 

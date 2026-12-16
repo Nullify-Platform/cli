@@ -540,7 +540,12 @@ func askAside(ctx context.Context, api ChatAPI, reopen func(context.Context, str
 	for {
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("%w in %s", errNoAnswer, btwTimeout)
+			stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := session.CancelTurn(stop, requestID); err != nil {
+				return "", fmt.Errorf("could not stop chat %s: %w", chatID, err)
+			}
+			return "", ctx.Err()
 		case ev, ok := <-session.Events():
 			if !ok {
 				return "", errNoAnswer
@@ -549,6 +554,18 @@ func askAside(ctx context.Context, api ChatAPI, reopen func(context.Context, str
 			case chat.Fatal:
 				return "", ev.Err
 			case chat.FrameEvent:
+				if id := chat.RequestIDOf(ev.Frame); id == "" || id == requestID {
+					switch f := ev.Frame.(type) {
+					case chat.PendingActionFrame, chat.LocalToolCallFrame:
+						return "", fmt.Errorf("action needs attention. Use /resume %s", chatID)
+					case chat.AnswerCardsFrame:
+						for _, card := range f.Cards {
+							if card.Kind == "question" {
+								return "", fmt.Errorf("question needs attention. Use /resume %s", chatID)
+							}
+						}
+					}
+				}
 				end := chat.EndOfTurn(requestID, ev.Frame)
 				switch {
 				case !end.Ended:

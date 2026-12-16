@@ -215,6 +215,11 @@ chat history or model picker in this mode. See [agent backend setup, adapter
 contract and limitations](docs/agent-backends.md). The hosted chat behavior
 described below remains the default.
 
+Use `/agent reviewer <task>` for an independent review or `/workflow plan <task>`
+for an explorer followed by a planner. Open `/agents` to inspect reports,
+stop a job or put its final report in your draft. See [subagents and
+workflows](docs/workflows.md) for personal roles and multi-step workflows.
+
 For a native coding terminal, use `nullify session new work --agent codex`
 or add `--server builder` to work on a machine you manage. See
 [SSH setup, reattachment and session policy](docs/agent-backends.md#native-coding-sessions).
@@ -976,6 +981,7 @@ The CLI stores configuration in `~/.nullify/`. Limits apply to each encoded file
 | `config.json` | The active instance, interactive backend and optional adapter argv | 4 MiB |
 | `credentials.json` | Login tokens shared by instances that use the same login host | 4 MiB |
 | `hosts.json` | Each instance's login host and selected organization | 4 MiB |
+| `workflows.json` | Personal subagent roles and ordered workflows | 64 KiB |
 | `tui.json` | Theme and status line preferences | 1 MiB |
 | `settings.json` | Permission rules and user hooks | 1 MiB |
 | `projects/<id>/settings.json` | Remembered permission rules for one project | 1 MiB |

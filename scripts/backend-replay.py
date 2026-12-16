@@ -47,18 +47,24 @@ print("Fixture defensive read succeeded; unknown tool denied.")
 
 
 PROVIDER = r"""
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 assert not os.getenv("NULLIFY_TOKEN")
 prompt = sys.stdin.read()
-assert "synthetic question" in prompt
+home = Path.home()
+if "child-" in prompt:
+    assert "synthetic question" not in prompt
+    with (home / "children.jsonl").open("a") as log:
+        print(json.dumps(prompt), file=log)
+else:
+    assert "synthetic question" in prompt
+    assert "Explorer evidence" not in prompt and "Planner recommendation" not in prompt
 assert os.getenv("NULLIFY_AGENT_MCP_TOKEN")
 if Path(sys.argv[0]).name == "claude":
     assert "-p" in sys.argv and "--strict-mcp-config" in sys.argv
     assert os.getenv("CLAUDE_CONFIG_DIR").endswith("/subscriptions/claude/work-claude")
     assert not os.getenv("CLAUDE_CODE_OAUTH_TOKEN")
     if "simulate quota" in prompt:
-        import time
         release = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "release"
         deadline = time.monotonic() + 15
         while not release.exists() and time.monotonic() < deadline:
@@ -67,13 +73,104 @@ if Path(sys.argv[0]).name == "claude":
         print(json.dumps({"type":"result","is_error":True,"api_error_status":429,
                           "result":"private provider diagnostic"}))
         sys.exit(1)
-    print(json.dumps({"type":"result","result":"Claude Code fixture answered"}))
+    answer = "Reviewer evidence" if "child-review" in prompt else "Claude Code fixture answered"
+    print(json.dumps({"type":"result","result":answer}))
 else:
     assert sys.argv[1] == "exec" and "--ephemeral" in sys.argv
     assert os.getenv("CODEX_HOME").endswith("/work-codex")
-    print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"Codex fixture answered"}}))
+    if "child-hold" in prompt:
+        (home / "child.pid").write_text(str(os.getpid()))
+        time.sleep(30)
+        raise AssertionError("Background provider was never stopped")
+    if "child-plan" in prompt:
+        answer = "Planner recommendation" if "Explorer evidence" in prompt else "Explorer evidence"
+    elif "continue parent" in prompt:
+        answer = "Parent history intact"
+    else:
+        answer = "Codex fixture answered"
+    print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":answer}}))
     print(json.dumps({"type":"turn.completed"}))
 """
+
+
+def child_calls(home):
+    return [json.loads(line) for line in (home / "children.jsonl").read_text().splitlines()]
+
+
+async def claude_agents(t, home):
+    await t.submit("/agent reviewer child-review")
+    await t.expect("Agent #1 done")
+    await t.submit("/agents")
+    await t.expect("#1  done")
+    await asyncio.sleep(0.55)
+    await t.key("Enter")
+    await t.expect("Reviewer evidence")
+    await t.shot("agent-review")
+    await t.key("Escape")
+    await t.submit("/workflow plan child-fail simulate quota")
+    await t.expect("Agent #2 failed")
+    await t.submit("/agents")
+    await t.expect("#2  failed")
+    await asyncio.sleep(0.55)
+    await t.key("Enter")
+    await t.expect("Background agents", absent=True)
+    view = await t.expect("HTTP 429")
+    assert "HTTP 429" in view.rsplit("Agent #2", 1)[-1] and "private provider diagnostic" not in view
+    await t.shot("workflow-failed")
+    await t.key("Escape")
+    review, failed = child_calls(home)
+    assert "child-review" in review and "child-fail" in failed
+    assert "Reviewer evidence" not in failed
+    (home / "children.jsonl").unlink()
+
+
+async def codex_agents(t, home):
+    await t.submit("/agent reviewer child-hold")
+    await t.expect("Agent #1 started")
+    async with asyncio.timeout(6):
+        while not (home / "child.pid").exists():
+            await asyncio.sleep(0.05)
+    await t.submit("/workflow plan child-plan")
+    await t.expect("Agent #2 done")
+    await t.submit("continue parent")
+    await t.expect("Parent history intact")
+    await t.resize(52, 16)
+    await t.submit("/agents")
+    await t.expect("Background agents")
+    view = await t.expect("#2  done")
+    assert "#1  running" in view
+    await t.shot("agents-narrow")
+    await asyncio.sleep(0.55)
+    await t.key("i")
+    await t.expect("Background agents", absent=True)
+    await t.expect("Planner recommendation")
+    await t.shot("workflow-draft")
+    await t.key("Control+c")
+    await t.expect("Planner recommendation", absent=True)
+    await t.submit("/agents")
+    await t.expect("Background agents")
+    await t.key("ArrowUp")
+    await asyncio.sleep(0.55)
+    await t.key("x")
+    await t.expect("#1  stopped")
+    pid = int((home / "child.pid").read_text())
+    async with asyncio.timeout(6):
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+    await t.shot("agents-stopped")
+    await t.key("Escape")
+    await t.resize(110, 35)
+    await t.submit("/context")
+    await t.expect("Saved turns            2")
+
+    held, explorer, planner = child_calls(home)
+    assert "child-hold" in held
+    assert "child-plan" in explorer and "Explorer evidence" not in explorer
+    assert "child-plan" in planner and "Explorer evidence" in planner
 
 
 class BackendFixture(Fixture):
@@ -214,6 +311,10 @@ async def exercise(browser, output, binary):
                     await t.expect("❯ dependent follow-up")
                     await t.key("Control+u")
                     await t.expect("dependent follow-up", absent=True)
+                    await claude_agents(t, home)
+                else:
+                    await codex_agents(t, home)
+                assert len(fixture.sent) == 1
 
             await t.submit("/backend websocket")
             await t.expect("Saved backend: websocket")
@@ -228,6 +329,26 @@ async def exercise(browser, output, binary):
             await t.submit("/backend")
             await t.expect("Active: websocket")
             await t.shot("backend-restored")
+            before = fixture.chats
+            await t.submit("/workflow")
+            await t.expect("Choose a workflow")
+            await t.shot("workflow-picker")
+            await asyncio.sleep(0.55)
+            await t.key("Enter")
+            await t.expect("/workflow plan")
+            assert fixture.chats == before
+            await t.paste("review these items")
+            await t.key("Enter")
+            await t.expect("Agent #1 done")
+            assert fixture.chats == before + 2
+            first, second = fixture.sent[1:]
+            assert first["chatID"] != second["chatID"]
+            assert "review these items" in first["message"]
+            assert "Two waiting items" in second["message"]
+            assert not first.get("localTools") and not second.get("localTools")
+            await t.submit("/agents")
+            await t.expect("#1  done")
+            await t.shot("hosted-workflow")
         except Exception:
             if t.proc:
                 await t.shot("backend-failure")
@@ -252,7 +373,7 @@ async def main():
             await exercise(browser, output, binary)
         finally:
             await browser.close()
-    print(f"PASS backend selection, restart, defensive bridge and headless fallback: {output}")
+    print(f"PASS backend selection, restart, defensive bridge, agents, workflows and headless fallback: {output}")
 
 
 if __name__ == "__main__":
