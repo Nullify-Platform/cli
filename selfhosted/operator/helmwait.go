@@ -16,12 +16,8 @@ import (
 const vulnDataImportComponent = "vulndb-refresh"
 
 // vulnDatabaseComponent is the component of the vuln-database Deployment. Its
-// Pods are ready only after the first vulnerability data import ends.
+// Pods can stay unready while the first vulnerability data import runs.
 const vulnDatabaseComponent = "vuln-database"
-
-// vulnDatabaseTest is the component of the chart's helm test Pod of
-// vuln-database (<release>-test-vuln-database).
-const vulnDatabaseTest = "test-vuln-database"
 
 // vulnDataWaitNote tells the operator what the first import holds back.
 const vulnDataWaitNote = "scans wait for the first vulnerability data import; nullify selfhosted vulndata status shows its progress"

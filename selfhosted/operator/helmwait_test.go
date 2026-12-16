@@ -218,19 +218,21 @@ func TestCheckWorkloadsWarnsWhileTheFirstVulnDataImportRuns(t *testing.T) {
 	}
 }
 
-func TestRunHelmTestSkipsTheVulnDatabaseTestDuringTheImport(t *testing.T) {
+func TestRunHelmTestFailsDuringTheImportWithoutARetry(t *testing.T) {
 	const helm = "helm --namespace nullify test nullify --timeout 10m"
 	calls := fakeTools(t, []response{
-		{match: helm + " --filter !name=nullify-test-vuln-database"},
+		{match: helm + " --filter *"},
 		{match: helm, exit: 1, stderr: "FAILED http://nullify-vuln-database:8080/readyz\n"},
-		{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(firstImportPod, waitingVulnDBPod)},
+		{match: "kubectl * get pods *", out: podsJSON(firstImportPod, waitingVulnDBPod)},
+		{match: "kubectl * logs *"},
 	})
-	var stderr bytes.Buffer
-	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 
-	require.NoError(t, runHelmTest(t.Context(), k, "10m"))
-	require.Equal(t, []string{helm, "kubectl --namespace nullify get pods --selector app.kubernetes.io/instance=nullify -o json", helm + " --filter !name=nullify-test-vuln-database"}, loggedCalls(t, calls))
-	require.Contains(t, stderr.String(), "helm test runs again without nullify-test-vuln-database")
+	require.Error(t, runHelmTest(t.Context(), k, "10m"))
+	for _, call := range loggedCalls(t, calls) {
+		require.NotContains(t, call, "--filter")
+		require.NotContains(t, call, "get pods")
+	}
 }
 
 func TestHelmWaitFailsOnAFailedJob(t *testing.T) {

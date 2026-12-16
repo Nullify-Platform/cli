@@ -207,18 +207,10 @@ func isTestInstall(ctx context.Context, k *kube) (bool, error) {
 	return values.Advanced.Install.TestInstall && values.Advanced.Mocks.Enabled, nil
 }
 
-// runHelmTest runs the helm tests of the release. While the first
-// vulnerability data import runs, a failed test runs again without the
-// vuln-database test, which fails until the import ends.
+// runHelmTest runs the helm tests of the release. When a test fails, it
+// prints the logs of the retained test Pods.
 func runHelmTest(ctx context.Context, k *kube, timeout string) error {
 	err := k.helmStream(ctx, "test", k.release, "--timeout", timeout)
-	if err != nil && ctx.Err() == nil {
-		if progress, ok := releaseVulnDataImporting(ctx, k); ok {
-			test := name(k.release, vulnDatabaseTest)
-			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the first vulnerability data import runs (%s); helm test runs again without %s\n", progress, test)
-			err = k.helmStream(ctx, "test", k.release, "--timeout", timeout, "--filter", "!name="+test)
-		}
-	}
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
