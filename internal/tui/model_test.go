@@ -20,6 +20,7 @@ import (
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/permissions"
+	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
 // stubSession is a chat session that records what the model asks of it.
@@ -150,6 +151,26 @@ func TestUserCommandOutputIsKeptForTheNextMessage(t *testing.T) {
 			require.Equal(t, tt.want, m.(model).userCommand != "")
 		})
 	}
+}
+
+func TestQuietExternalTurnSkipsHostedHistory(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Session = newStubSession("external")
+	opts.Backend = "claude-code"
+	var ui tea.Model = newModel(t.Context(), opts, &backgroundWork{})
+	ui, _ = ui.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+	ui, _ = ui.Update(tea.PasteMsg{Content: "read the fixture"})
+	ui, _ = ui.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m := ui.(model)
+	require.NotNil(t, m.state.Turn)
+
+	next, cmd := m.reduce(transcript.Tick{At: m.state.Turn.LastFrame.Add(chat.ProbeAfter)})
+	require.Nil(t, cmd)
+	m = next.(model)
+	require.NotNil(t, m.state.Turn)
+	require.True(t, m.state.Turn.Probed)
+	m, _ = m.handleSessionEvent(chat.FrameEvent{Frame: chat.ResponseFrame{RequestID: m.state.Turn.RequestID, Status: chat.StatusFinished, Message: "done"}})
+	require.Nil(t, m.state.Turn)
 }
 
 func TestStalledReplyReconnects(t *testing.T) {

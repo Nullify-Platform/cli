@@ -38,16 +38,15 @@ class Interruptions(Fixture):
             if data["action"] == "subscribe":
                 self.subscriptions.append(data)
                 topic = "chat#" + data["runId"]
-                await ws.send_json(dict(v=1, type="subscription.cursor", topic=topic, data={}))
+                high_water = f"v1:{3:020}" if self.frames else ""
+                await ws.send_json(dict(v=1, type="subscription.cursor", topic=topic, cursor=high_water, data={}))
                 if not self.frames:
                     continue
+                if len(self.subscriptions) == 2:
+                    await asyncio.sleep(0.08)
+                    req.transport.abort()
+                    break
                 await ws.send_json(self.frames[-1])
-                if len(self.frames) == 3:
-                    rid = self.sent[0]["requestId"]
-                    await ws.send_json(dict(v=1, type="chat.response", id="final", topic=topic,
-                        data=dict(requestId=rid, status="Finished", messageId=rid,
-                                  message="Recovered exactly once.")))
-                    continue
             elif data["action"] == "sendMessage":
                 self.sent.append(data)
             else:
@@ -58,6 +57,12 @@ class Interruptions(Fixture):
                          data=dict(requestId=self.sent[0]["requestId"], status="In Progress", message=f"Stage {n}"))
             self.frames.append(frame)
             await ws.send_json(frame)
+            if n == 3:
+                rid = self.sent[0]["requestId"]
+                await ws.send_json(dict(v=1, type="chat.response", id="final", topic=topic, cursor=f"v1:{4:020}",
+                    data=dict(requestId=rid, status="Finished", messageId=rid,
+                              message="Recovered exactly once.")))
+                continue
             await asyncio.sleep(0.08)
             req.transport.abort()
             break
@@ -92,7 +97,7 @@ async def exercise(browser, home, output):
         assert view.count("Recovered exactly once.") == 1
         assert len(fixture.sent) == 1
         assert len(fixture.frames) == 3
-        assert [s.get("sinceId") for s in fixture.subscriptions[1:]] == [f["cursor"] for f in fixture.frames]
+        assert [s.get("sinceId") for s in fixture.subscriptions[1:]] == [f"v1:{n:020}" for n in (1, 1, 2)]
         await term.shot("reconnected")
         print(f"PASS three disconnects and one reply in {elapsed:.3f}s")
     except Exception:

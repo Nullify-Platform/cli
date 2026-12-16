@@ -273,6 +273,122 @@ func TestSessionResumesFromTheLastCursor(t *testing.T) {
 	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, srv.actions()[2])
 }
 
+func TestReplayAcknowledgementDoesNotSkipPendingFrames(t *testing.T) {
+	baseline := frameWithID("subscription.cursor", "", "v1:00000000000000000042", `{}`)
+	highWater := frameWithID("subscription.cursor", "", "v1:00000000000000000044", `{}`)
+	status := frameWithID("chat.statusMessage", "f43", "v1:00000000000000000043", `{"requestId":"r1","status":"In Progress","message":"Reading"}`)
+	srv := newWSServer(t,
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{baseline}, drop: true}}},
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{highWater}, drop: true}}},
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{highWater, status}, drop: true}}},
+		wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{highWater}}}},
+	)
+	sess, err := Open(t.Context(), srv.config(testTokens))
+	require.NoError(t, err)
+	defer sess.Close()
+
+	require.Eventually(t, func() bool { return len(srv.actions()) >= 4 }, 5*time.Second, time.Millisecond)
+	actions := srv.actions()
+	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, actions[1])
+	require.JSONEq(t, actions[1], actions[2])
+	require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000043"}`, actions[3])
+}
+
+func TestSubscriptionErrorAfterAcknowledgement(t *testing.T) {
+	baseline := frameWithID("subscription.cursor", "", "v1:00000000000000000042", `{}`)
+	transient := frame("subscription.error", `{"code":"internal","message":"backfill failed"}`)
+	denied := frame("subscription.error", `{"code":"not_found","message":"run not found"}`)
+	for _, tc := range []struct {
+		name              string
+		failure           string
+		wantErr           error
+		wantSubscriptions int
+	}{
+		{"retries backfill failures up to the limit", transient, ErrReconnectsExhausted, 3},
+		{"stops on refusal", denied, ErrChatRefused, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newWSServer(t, wsAttempt{replies: map[string]wsReply{
+				"subscribe": {frames: []string{baseline, tc.failure}},
+			}})
+			cfg := srv.config(testTokens)
+			cfg.MaxAttempts = 2
+			sess, err := Open(t.Context(), cfg)
+			require.NoError(t, err)
+			defer sess.Close()
+
+			deadline := time.After(5 * time.Second)
+			for {
+				select {
+				case ev := <-sess.Events():
+					if fatal, ok := ev.(Fatal); ok {
+						require.ErrorIs(t, fatal.Err, tc.wantErr)
+						actions := srv.actions()
+						require.Len(t, actions, tc.wantSubscriptions)
+						for _, action := range actions[1:] {
+							require.JSONEq(t, `{"action":"subscribe","runKind":"chat","runId":"01JCHAT","sinceId":"v1:00000000000000000042"}`, action)
+						}
+						return
+					}
+				case <-deadline:
+					t.Fatal("the session did not handle the subscription error")
+				}
+			}
+		})
+	}
+}
+
+type onWaitContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c onWaitContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
+func TestFatalReconnectWakesPendingWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rejection string
+		wantErr   error
+	}{
+		{"refused", "not_found", ErrChatRefused},
+		{"retries exhausted", "internal", ErrReconnectsExhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached, release := make(chan struct{}), make(chan struct{})
+			reject := sync.OnceFunc(func() { close(release) })
+			defer reject()
+			srv := newWSServer(t,
+				wsAttempt{replies: map[string]wsReply{"subscribe": {frames: []string{ack}, drop: true}}},
+				wsAttempt{replies: map[string]wsReply{"subscribe": {
+					reached: reached, release: release,
+					frames: []string{frame("subscription.error", `{"code":"`+tc.rejection+`"}`)},
+				}}},
+			)
+			cfg := srv.config(testTokens)
+			cfg.MaxAttempts = 1
+			sess, err := Open(t.Context(), cfg)
+			require.NoError(t, err)
+			defer sess.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			select {
+			case <-reached:
+			case <-ctx.Done():
+				t.Fatal("the session did not reconnect")
+			}
+			err = sess.SendMessage(onWaitContext{Context: ctx, onWait: reject}, Message{RequestID: "r1", Text: "hi"})
+			require.ErrorIs(t, err, tc.wantErr)
+			require.ErrorIs(t, sess.CancelTurn(ctx, "r1"), tc.wantErr)
+			require.Len(t, srv.actions(), 2)
+		})
+	}
+}
+
 func TestCloseDuringReconnect(t *testing.T) {
 	reached, release := make(chan struct{}), make(chan struct{})
 	srv := newWSServer(t,
