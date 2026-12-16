@@ -64,7 +64,7 @@ func TestLoginChecksAllFilesBeforeSaving(t *testing.T) {
 	require.NoError(t, SaveConfig(&Config{Host: host}))
 	require.NoError(t, os.Truncate(filepath.Join(dir, "config.json"), maxAuthBytes+1))
 
-	err := saveTenantLogin(host, &cliTokenResponse{AccessToken: "new"})
+	err := saveTenantLogin(host, &cliTokenResponse{AccessToken: "new"}, LoginOptions{})
 	require.ErrorIs(t, err, statefile.ErrTooLarge)
 	got, err := LoadCredentials()
 	require.NoError(t, err)

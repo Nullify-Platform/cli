@@ -177,6 +177,97 @@ func TestLoginRouterHost(t *testing.T) {
 	}
 }
 
+func TestManagedLoginPreservesPreferences(t *testing.T) {
+	const tenant = "acme.nullify.ai"
+	for _, tc := range []struct {
+		name     string
+		host     string
+		existing bool
+	}{
+		{"router without preferences", RouterHost, false},
+		{"router with preferences", RouterHost, true},
+		{"tenant without preferences", tenant, false},
+		{"tenant with preferences", tenant, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &fakeLoginServer{installations: `{"installations":[` + installationJSON("required", "https://api."+tenant) + `]}`}
+			newAuthServer(t, server.handle(t))
+			t.Setenv("USERPROFILE", os.Getenv("HOME"))
+			stubBrowser(t)
+			var previous *OrgPick
+			cfg := &Config{Host: "previous.nullify.ai", Backend: "codex"}
+			if tc.existing {
+				previous = &OrgPick{Name: "personal", Key: "githubOwnerId", ID: "123"}
+				require.NoError(t, SaveConfig(cfg))
+				require.NoError(t, saveHosts(Hosts{tenant: {Org: previous}}))
+			}
+
+			opts := LoginOptions{PreserveHost: true, PreserveOrg: true}
+			require.NoError(t, LoginWith(t.Context(), tc.host, InstallationPicker{Name: "required"}, opts))
+
+			saved, err := LoadConfig()
+			if tc.existing {
+				require.NoError(t, err)
+				require.Equal(t, cfg, saved)
+			} else {
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+			require.Equal(t, previous, StoredPick(tenant))
+			creds, authHost, ok, err := LookupCredentials(tenant)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, tc.host, CredentialKey(authHost))
+			require.Equal(t, "access", creds.AccessToken)
+			dataHost, err := DataHost(tc.host)
+			require.NoError(t, err)
+			require.Equal(t, tenant, dataHost)
+		})
+	}
+}
+
+func TestManagedLoginKeepsLegacyRouterPick(t *testing.T) {
+	const tenant = "acme.nullify.ai"
+	server := &fakeLoginServer{installations: `{"installations":[` + installationJSON("required", "https://api."+tenant) + `]}`}
+	newAuthServer(t, server.handle(t))
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	stubBrowser(t)
+	require.NoError(t, SaveHostCredentials(RouterHost, HostCredentials{
+		DataHost: tenant, Installation: "personal", QueryParameters: map[string]string{"githubOwnerId": "123"},
+	}))
+	require.NoError(t, LoginWith(t.Context(), RouterHost, InstallationPicker{Name: "required"}, LoginOptions{PreserveOrg: true}))
+
+	require.Equal(t, &OrgPick{Name: "personal", Key: "githubOwnerId", ID: "123"}, StoredPick(tenant))
+	cfg, err := LoadConfig()
+	require.NoError(t, err)
+	require.Equal(t, RouterHost, cfg.Host)
+}
+
+func TestManagedRouterLoginAcrossTenants(t *testing.T) {
+	const personal = "personal.nullify.ai"
+	const required = "acme.nullify.ai"
+	server := &fakeLoginServer{installations: `{"installations":[` +
+		installationJSON("personal", "https://api."+personal) + "," +
+		installationJSON("required", "https://api."+required) + `]}`}
+	newAuthServer(t, server.handle(t))
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	stubBrowser(t)
+	require.NoError(t, SaveHostCredentials(RouterHost, HostCredentials{
+		DataHost: personal, Installation: "personal", QueryParameters: map[string]string{"githubOwnerId": "personal-id"},
+	}))
+
+	require.NoError(t, LoginWith(t.Context(), RouterHost, InstallationPicker{Name: "required"}, LoginOptions{PreserveOrg: true}))
+
+	dataHost, err := DataHost(RouterHost)
+	require.NoError(t, err)
+	require.Equal(t, personal, dataHost)
+	require.Equal(t, &OrgPick{Name: "personal", Key: "githubOwnerId", ID: "personal-id"}, StoredPick(dataHost))
+	require.Nil(t, StoredPick(required))
+	creds, _, ok, err := LookupCredentials(required)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "access", creds.AccessToken)
+}
+
 func TestLoginTenantHostSkipsInstallationDiscovery(t *testing.T) {
 	server := &fakeLoginServer{}
 	newAuthServer(t, server.handle(t))

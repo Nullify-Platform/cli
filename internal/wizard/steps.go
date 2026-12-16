@@ -71,6 +71,9 @@ func AuthStep(target *string, picker auth.InstallationPicker, opts auth.LoginOpt
 	return Step{
 		Name: "Sign in to Nullify",
 		Check: func(ctx context.Context) bool {
+			if opts.PreserveHost && picker.Name == "" {
+				return auth.CheckSession(ctx, *target) == nil
+			}
 			cfg, err := auth.LoadConfig()
 			if err != nil || picker.Name != "" {
 				return false

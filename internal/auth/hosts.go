@@ -166,13 +166,19 @@ func StoredPick(dataHost string) *OrgPick {
 	}
 	for _, r := range routers {
 		rc := creds[r.Key]
-		if rc.DataHost != key {
-			continue
-		}
-		for _, k := range slices.Sorted(maps.Keys(rc.QueryParameters)) {
-			if slices.Contains(slices.Collect(maps.Values(providerKeys)), k) && rc.QueryParameters[k] != "" {
-				return &OrgPick{Name: rc.Installation, Key: k, ID: rc.QueryParameters[k]}
+		if rc.DataHost == key {
+			if pick := rc.legacyPick(); pick != nil {
+				return pick
 			}
+		}
+	}
+	return nil
+}
+
+func (c HostCredentials) legacyPick() *OrgPick {
+	for _, k := range slices.Sorted(maps.Keys(c.QueryParameters)) {
+		if slices.Contains(slices.Collect(maps.Values(providerKeys)), k) && c.QueryParameters[k] != "" {
+			return &OrgPick{Name: c.Installation, Key: k, ID: c.QueryParameters[k]}
 		}
 	}
 	return nil

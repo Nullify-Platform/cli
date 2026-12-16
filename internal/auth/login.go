@@ -66,14 +66,25 @@ type cliTokenResponse struct {
 	QueryParameters map[string]string `json:"query_parameters,omitempty"`
 }
 
-// LoginOptions changes how Login reaches the browser.
+// LoginOptions controls browser sign-in and which personal preferences the login can change.
 type LoginOptions struct {
+	// PreserveHost leaves the personal host unchanged when policy supplies the login host.
+	PreserveHost bool
+	// PreserveOrg leaves the personal organization unchanged when policy selects it.
+	PreserveOrg bool
 	// NoBrowser prints the sign-in address and does not open a browser, for a session on another computer, such as
 	// over SSH.
 	NoBrowser bool
 	// In, when set, is where the user can paste the address that the browser shows after sign-in, if that page
 	// does not load on this computer. The organization prompt reads from it too.
 	In io.Reader
+}
+
+func (opts LoginOptions) configHost(host string) string {
+	if opts.PreserveHost {
+		return ""
+	}
+	return host
 }
 
 // Login signs in for host in the browser. It is LoginWith with no options.
@@ -120,16 +131,16 @@ func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts
 	}
 
 	if onRouter {
-		return saveRouterLogin(ctx, router, tenant, tokenResp, picker)
+		return saveRouterLogin(ctx, router, tenant, tokenResp, picker, opts)
 	}
 	org, err := pickTenantOrg(ctx, host, tokenResp.AccessToken, picker)
 	if err != nil {
 		return err
 	}
-	if err := saveTenantLogin(host, tokenResp); err != nil {
+	if err := saveTenantLogin(host, tokenResp, opts); err != nil {
 		return err
 	}
-	if org == nil {
+	if org == nil || opts.PreserveOrg {
 		return nil
 	}
 	if err := RememberOrg(*org); err != nil {
@@ -291,8 +302,8 @@ func checkAuthURL(raw, authHost string) error {
 // saveTenantLogin stores a login a tenant ran itself. The query parameters it
 // returned are the server's default org, kept only for older CLI versions
 // reading this file; this version never takes them as the user's choice.
-func saveTenantLogin(host string, tokenResp *cliTokenResponse) error {
-	err := saveLogin(host, func(creds Credentials, hosts Hosts) {
+func saveTenantLogin(host string, tokenResp *cliTokenResponse, opts LoginOptions) error {
+	err := saveLogin(opts.configHost(host), func(creds Credentials, hosts Hosts) {
 		key := CredentialKey(host)
 		creds[key] = HostCredentials{
 			AccessToken:     tokenResp.AccessToken,
@@ -317,7 +328,7 @@ func saveTenantLogin(host string, tokenResp *cliTokenResponse) error {
 // listed tenant ran itself before is removed: the router's covers it now.
 // tenant, when set, limits the starting org to that tenant's. Nothing is
 // saved when no org can be selected.
-func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenResp *cliTokenResponse, picker InstallationPicker) error {
+func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenResp *cliTokenResponse, picker InstallationPicker, opts LoginOptions) error {
 	orgs, err := fetchOrgs(ctx, router.AuthHost, tokenResp.AccessToken)
 	if err != nil {
 		return err
@@ -350,7 +361,7 @@ func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenRes
 		tenants[o.DataHost()] = true
 	}
 
-	err = saveLogin(router.Key, func(creds Credentials, hosts Hosts) {
+	err = saveLogin(opts.configHost(router.Key), func(creds Credentials, hosts Hosts) {
 		for t := range tenants {
 			if t != router.Key {
 				delete(creds, t)
@@ -359,10 +370,25 @@ func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenRes
 			hc.AuthHost = router.AuthHost
 			hosts[t] = hc
 		}
+		if opts.PreserveOrg {
+			prior := creds[router.Key]
+			if hc := hosts[prior.DataHost]; prior.DataHost != "" && hc.Org == nil {
+				if pick := prior.legacyPick(); pick != nil {
+					hc.Org = pick
+					hosts[prior.DataHost] = hc
+				}
+			}
+			if tenant == "" && tenants[prior.DataHost] {
+				hostCreds.DataHost = prior.DataHost
+				hostCreds.Installation = prior.Installation
+			}
+			hostCreds.QueryParameters = nil
+		} else {
+			hc := hosts[org.DataHost()]
+			hc.Org = pickOf(org)
+			hosts[org.DataHost()] = hc
+		}
 		creds[router.Key] = hostCreds
-		hc := hosts[org.DataHost()]
-		hc.Org = pickOf(org)
-		hosts[org.DataHost()] = hc
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save login: %w", err)
