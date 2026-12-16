@@ -81,11 +81,27 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Check that the build embeds a release signing key
+      # Until Nullify publishes a self-hosted release, no release key exists and
+      # the CLI ships without one: its self-hosted commands then refuse every
+      # release (trust.ErrNoReleaseKeys). From the first key on, either in the
+      # key file or served by the distribution service, a release must embed it.
+      - name: Check that the build embeds the release signing key
         working-directory: selfhosted
-        env:
-          NULLIFY_REQUIRE_RELEASE_KEY: "1"
-        run: go test ./trust -run '^TestReleaseBuildEmbedsAKey$' -count=1
+        run: |
+          set -euo pipefail
+          served="$(curl -fsS --max-time 20 https://distribution.au.nullify.ai/v1/release-key 2>/dev/null || true)"
+          fingerprint=""
+          if [[ -n "$served" ]]; then
+            fingerprint="$(jq -er '.fingerprint | select(test("^[0-9a-f]{64}$"))' <<<"$served")" ||
+              { echo "::error::GET /v1/release-key returned no valid fingerprint"; exit 1; }
+          fi
+          if [[ -z "$fingerprint" ]] && ! grep -q 'BEGIN PUBLIC KEY' trust/release-keys.pem; then
+            echo "::warning::No release signing key exists yet: this CLI ships without one, and its self-hosted commands refuse every release."
+            echo "No self-hosted release signing key is embedded: the distribution service serves none and trust/release-keys.pem lists none." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          NULLIFY_REQUIRE_RELEASE_KEY=1 NULLIFY_SERVED_RELEASE_KEY_FINGERPRINT="$fingerprint" \
+            go test ./trust -run '^TestReleaseBuildEmbedsAKey$' -count=1
       - name: Tag the commit locally
         run: git tag "v${VERSION}"
       - name: Build every target

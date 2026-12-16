@@ -36,8 +36,11 @@ func TestEmbeddedKeysParse(t *testing.T) {
 }
 
 // TestReleaseBuildEmbedsAKey fails a release build with no release signing
-// key. The release workflow runs it with NULLIFY_REQUIRE_RELEASE_KEY=1, so a
-// CLI that cannot verify any release is never published.
+// key. The release workflow runs it with NULLIFY_REQUIRE_RELEASE_KEY=1 when
+// the distribution service serves a release key or the key file holds one, so
+// a CLI that cannot verify the published releases is never published. With
+// NULLIFY_SERVED_RELEASE_KEY_FINGERPRINT set, the build must embed the key
+// that the distribution service serves.
 func TestReleaseBuildEmbedsAKey(t *testing.T) {
 	if os.Getenv("NULLIFY_REQUIRE_RELEASE_KEY") != "1" {
 		t.Skip("set NULLIFY_REQUIRE_RELEASE_KEY=1 to require a release key")
@@ -45,6 +48,16 @@ func TestReleaseBuildEmbedsAKey(t *testing.T) {
 	keys, err := ReleaseKeys()
 	require.NoError(t, err, "add the release public key to selfhosted/trust/release-keys.pem")
 	require.NotEmpty(t, keys)
+
+	served := os.Getenv("NULLIFY_SERVED_RELEASE_KEY_FINGERPRINT")
+	if served == "" {
+		return
+	}
+	fingerprints := make([]string, 0, len(keys))
+	for _, key := range keys {
+		fingerprints = append(fingerprints, key.Fingerprint)
+	}
+	require.Contains(t, fingerprints, served, "add the key that GET /v1/release-key serves to selfhosted/trust/release-keys.pem")
 }
 
 func TestParseKeys(t *testing.T) {
