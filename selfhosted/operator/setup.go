@@ -351,14 +351,19 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	}
 	r.cleanup = append(r.cleanup, removeLicenseValues)
-	r.options = options
 
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
-		if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
-			return busyReleaseError(ctx, r.k, options.timeout, r.s.now())
-		}
-		return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup, or the key in your -f values files) and run setup again; nothing changed", err)
+		return r.refusedValues(ctx, options, err)
 	}
+	if pull, err := r.managedPull(); err != nil {
+		return err
+	} else if pull != "" {
+		options.values = append(options.values, pull)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
+		}
+	}
+	r.options = options
 	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
 		return err
 	}
@@ -373,6 +378,44 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	r.result.Endpoints = endpoints(r.values, a)
 	r.result.URL = r.values.facts.PublicURL["app"]
 	return nil
+}
+
+// refusedValues explains a render of the chart that failed.
+func (r *setupRun) refusedValues(ctx context.Context, options releaseOptions, err error) error {
+	if strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
+		return busyReleaseError(ctx, r.k, options.timeout, r.s.now())
+	}
+	return fmt.Errorf("the chart refuses the values: %w. Change the answer that the message names (a flag of nullify selfhosted setup, or the key in your -f values files) and run setup again; nothing changed", err)
+}
+
+// managedPull writes the values file that turns on the pull credentials of
+// the Nullify registry, and returns its path. It returns "" when the release
+// needs none (managedPullValues).
+func (r *setupRun) managedPull() (string, error) {
+	files, err := readValuesFiles(r.s.values)
+	if err != nil {
+		return "", err
+	}
+	values, err := r.s.managedPullValues(r.lic.claims, r.values, files)
+	if err != nil || values == nil {
+		return "", err
+	}
+	data, err := yaml.Marshal(values)
+	if err != nil {
+		return "", fmt.Errorf("encode the pull credential values: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "nullify-setup-pull-")
+	if err != nil {
+		return "", fmt.Errorf("create the pull credential values: %w", err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "pull-credentials.yaml")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	r.say("Images: the release pulls from the Nullify registry, so setup turns on the pull credentials of the licence (%s). "+
+		"To pull another way, set %s in a values file", pullCredentialsEnabledPath, pullCredentialsEnabledPath+": false")
+	return path, nil
 }
 
 // answerValues collects the answers and returns the values files of the

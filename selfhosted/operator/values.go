@@ -215,7 +215,10 @@ func (t tenantEntry) idOption() (string, string) {
 
 type advancedValues struct {
 	Images struct {
-		Registry        string `json:"registry"`
+		Registry    string `json:"registry"`
+		PullSecrets []struct {
+			Name string `json:"name"`
+		} `json:"pullSecrets"`
 		PullCredentials struct {
 			Enabled    bool   `json:"enabled"`
 			SecretName string `json:"secretName"`
