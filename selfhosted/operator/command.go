@@ -4,6 +4,7 @@
 package operator
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,16 +82,28 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		return nil, err
 	}
 	if writes && s.g.host != "" {
-		info, err := releaseInfo(cmd.Context(), k)
-		if err != nil {
-			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: cannot read the API address of release %s to compare it with --host: %v\n", k.release, err)
-			return k, nil
-		}
-		if err := s.checkHost(info.PublicURL.API); err != nil {
+		if err := s.checkReleaseHost(cmd.Context(), k); err != nil {
 			return nil, err
 		}
 	}
 	return k, nil
+}
+
+// checkReleaseHost refuses a release that serves another API address than
+// --host. A release without its facts ConfigMap is not installed yet and
+// passes. Facts that cannot be read refuse the command, because the check
+// cannot tell that --host and the context are the same install.
+func (s *settings) checkReleaseHost(ctx context.Context, k *kube) error {
+	info, err := releaseInfo(ctx, k)
+	if err != nil {
+		if strings.Contains(err.Error(), "NotFound") {
+			return nil
+		}
+		return fmt.Errorf("%w: cannot read the API address of release %s from ConfigMap %s to compare it with --host: %w. Nothing changed. "+
+			"Check that the context can read ConfigMaps in namespace %s, or run the command without --host",
+			ErrInvalidOption, k.release, name(k.release, "operator"), err, k.namespace)
+	}
+	return s.checkHost(info.PublicURL.API)
 }
 
 // checkCluster refuses the context of the selected install profile when it

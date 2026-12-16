@@ -214,7 +214,7 @@ func (s *settings) checkHost(clusterAPI string) error {
 	}
 	got, err := apiBaseURL(clusterAPI)
 	if err != nil {
-		return nil
+		return fmt.Errorf("%w: the release of this kubeconfig context records the API address %q, which is not an https address, so it cannot be compared with --host %s", ErrInvalidOption, clusterAPI, want)
 	}
 	if !strings.EqualFold(want, got) {
 		return fmt.Errorf("%w: the release of this kubeconfig context serves %s, not --host %s; check --install, --kube-context and --host", ErrInvalidOption, got, want)
