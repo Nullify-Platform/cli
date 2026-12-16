@@ -617,7 +617,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 // checkNamespaceHoldsOnlyRelease refuses to delete the release namespace when
 // it holds another Helm release or a Pod that is not of the release.
 func checkNamespaceHoldsOnlyRelease(ctx context.Context, k *kube) error {
-	out, err := k.helm(ctx, "list", "--all", "--short")
+	out, err := k.helm(ctx, append(append([]string{"list"}, helmListAnyStatus...), "--short")...)
 	if err != nil {
 		return fmt.Errorf("list the Helm releases of namespace %s: %w", k.namespace, unreachable(err))
 	}

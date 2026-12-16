@@ -423,11 +423,11 @@ func TestCommand(t *testing.T) {
 			wantErr: ErrInvalidOption},
 		{name: "purge keeps a release namespace that holds another release", dir: noCheckout,
 			args: []string{"uninstall", "--purge", "--delete-namespace", "--confirm-release", "nullify", "--apply", "--jobs-namespace", "scan-jobs", "--kube-context", "prod", "--chart", "{chart}"},
-			responses: []response{{match: "helm*list --all --short", out: "nullify\nbilling-app\n"}, {match: "helm*list*", out: "[]"},
+			responses: []response{{match: "helm*list*--short", out: "nullify\nbilling-app\n"}, {match: "helm*list*", out: "[]"},
 				{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"billing-0","labels":{"app.kubernetes.io/instance":"billing-app"}}}]}`}},
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
-				"helm --kube-context prod --namespace nullify list --all --short",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --short",
 				"kubectl --context prod --namespace nullify get pods -o json",
 			},
 			wantErr: ErrInvalidOption},
@@ -802,6 +802,19 @@ func TestLogsComponents(t *testing.T) {
 			require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), tt.wantCall)
 		})
 	}
+}
+
+func TestNamespaceCheckWorksWithHelm4(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm * list --all *", exit: 1, stderr: "Error: unknown flag: --all"},
+		{match: "helm * list *", out: "nullify\nbilling-app\n"},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	err := checkNamespaceHoldsOnlyRelease(t.Context(), k)
+
+	require.ErrorContains(t, err, "Helm release billing-app")
 }
 
 func TestReleaseInstalledWorksWithHelm4(t *testing.T) {
