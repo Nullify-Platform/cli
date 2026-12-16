@@ -15,6 +15,7 @@ const escapedJSONString = `\\"(?:[^"\\\r\n]|\\\\(?:\\"|\\\\|[^"\\\r\n]))*\\"`
 var (
 	privateKey       = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
 	bearer           = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
+	authorization    = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;"']+)`)
 	credential       = regexp.MustCompile(`(?i)(\b(?:[A-Za-z0-9_.-]*[_-])?(?:password|passwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|encryption[_-]?key|secret[_-]?key|refresh[_-]?token|access[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?token|account[_-]?key|shared[_-]?access[_-]?key|token|authorization|cookie|set-cookie)\b\s*(?:[=:]|\bis\b)\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
 	camelCredential  = regexp.MustCompile(`(\b[_a-z][A-Za-z0-9]*?(?:Token|Secret|Password|Passwd|Passphrase|ApiKey|AccessKey|AccountKey|PrivateKey|SecretKey|SigningKey|AuthKey)\b\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
 	jsonAuth         = regexp.MustCompile(`(?i)("auth"\s*:\s*)"[^"\r\n]*"`)
@@ -136,6 +137,7 @@ func plain(text string) string {
 	text = credentialFlag.ReplaceAllString(text, "${1}"+replacement)
 	text = loginPassword.ReplaceAllString(text, "${1}"+replacement)
 	text = sigV4Signature.ReplaceAllString(text, "${1}"+replacement)
+	text = authorization.ReplaceAllString(text, "${1}"+replacement)
 	text = bearer.ReplaceAllStringFunc(text, func(value string) string {
 		scheme, _, _ := strings.Cut(value, " ")
 		return scheme + " " + replacement
