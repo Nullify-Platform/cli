@@ -78,7 +78,7 @@ func TestCheckRolloutWarnsWhenAlloyHasNoEligibleNodes(t *testing.T) {
 func TestCheckPullCredentials(t *testing.T) {
 	now := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 	const success = "kubernetes.io/dockerconfigjson|2026-12-09T06:45:00Z"
-	const fix = "run nullify selfhosted license pull-secret --apply with the release's registry settings"
+	const fix = pullSecretFix
 	const inRelease = "image pull credentials (nullify)"
 	const inJobs = "image pull credentials (nullify-jobs)"
 	tests := []struct {
@@ -484,4 +484,22 @@ func TestFirstImportProgress(t *testing.T) {
 	require.Equal(t, "running nvd (since 2026-12-16T01:05:00Z); waiting epss; done osv, osv-advisories, kev", firstImportProgress(pods, "nullify-vulndb-first-import"))
 	require.Empty(t, firstImportProgress(pods, "other-vulndb-first-import"))
 	require.Empty(t, firstImportProgress(podList{}, "nullify-vulndb-first-import"))
+}
+
+func TestDoctorReportsExpiredPullSecret(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm --namespace nullify get metadata nullify --output json", out: `{"revision":3,"version":"1.4.0","appVersion":"1.4.0","status":"deployed"}`},
+		{match: "kubectl --namespace nullify get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2020-01-01T00:00:00Z"},
+		{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2020-01-01T00:00:00Z"},
+		{match: "kubectl*", out: `{"items":[]}`},
+	})
+	values, err := decodeValues(mustMap(t, `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`))
+	require.NoError(t, err)
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+
+	health(t.Context(), k, values, r)
+
+	require.Contains(t, r.results, checkResult{check: "image pull credentials (nullify)", status: statusFail,
+		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix})
 }

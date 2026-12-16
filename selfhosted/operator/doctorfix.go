@@ -54,7 +54,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 			namespaces = append(namespaces, jobs)
 		}
 		add(DoctorFix{Name: "pull-secret", Safe: true, Detail: "write new image pull Secrets " + secret + " with a registry login of the licence credential",
-			Command: "nullify selfhosted registry pull-secret refresh --apply"}, func(ctx context.Context) error {
+			Command: pullSecretFix}, func(ctx context.Context) error {
 			_, err := s.writePullSecrets(ctx, k, values, secret, namespaces)
 			return err
 		})

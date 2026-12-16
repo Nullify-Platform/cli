@@ -306,6 +306,10 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 	r.pass("cron jobs", detail)
 }
 
+// pullSecretFix writes new image pull Secrets of the release with the licence credential. A Secret that expired
+// while nothing refreshed it stops every new Pod, also the refresh CronJob, so only this command recovers it.
+const pullSecretFix = "nullify selfhosted registry pull-secret refresh --apply"
+
 // checkPullCredentials reads the type and expiration of the managed image pull Secrets.
 func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
 	credentials := values.Advanced.Images.PullCredentials
@@ -332,7 +336,7 @@ func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now
 		secretType, expiration, _ := strings.Cut(strings.TrimSpace(string(out)), "|")
 		expiresAt, parseErr := time.Parse(time.RFC3339, expiration)
 		result := checkResult{check: check, status: statusFail,
-			fix: "run nullify selfhosted license pull-secret --apply with the release's registry settings"}
+			fix: pullSecretFix}
 		switch {
 		case secretType == "":
 			result.detail = ref + " is missing"
