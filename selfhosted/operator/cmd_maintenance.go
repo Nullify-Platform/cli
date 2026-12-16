@@ -249,6 +249,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
 	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again)")
 	f.StringVar(&o.backup.recipient, "backup-recipient", "", "the certificate (PEM) the key Secrets of the backup are encrypted to (default the certificate that setup made)")
+	f.StringVar(&o.backupRecipientNew, "backup-recipient-new", "", "with --apply, make a new backup key pair in this directory and encrypt the backup to it: keep the private key backup-key.pem, which a restore needs")
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
 	confirmReleaseFlag(f, &o.confirmRelease)
 	source.add(f)
@@ -296,6 +297,8 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
 	case o.noBackup && o.release.backupDir != "":
 		return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
+	case o.backupRecipientNew != "" && (!o.apply || o.resume || o.noBackup || o.backup.recipient != ""):
+		return fmt.Errorf("%w: --backup-recipient-new makes the backup key of upgrade --apply; do not give it with --backup-recipient, --no-backup or --resume", ErrInvalidOption)
 	}
 	o.release.dryRun = !o.apply
 	return nil

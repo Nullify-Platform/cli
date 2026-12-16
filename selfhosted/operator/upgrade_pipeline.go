@@ -60,6 +60,9 @@ type upgradeOptions struct {
 	// backupVulnDatabase keeps the vulnerability database in the backup
 	// before the upgrade.
 	backupVulnDatabase bool
+	// backupRecipientNew is the directory of a new backup key pair that the
+	// backup before the upgrade is encrypted to.
+	backupRecipientNew string
 }
 
 // releaseSource gives releases whose signatures and digests are checked.

@@ -161,14 +161,26 @@ func defaultBackup(ctx context.Context, k *kube, o *upgradeOptions, from, to str
 	if err != nil {
 		return err
 	}
+	if o.backup.recipient == "" && o.backupRecipientNew != "" {
+		_, keyPath, err := newBackupRecipient(o.backupRecipientNew, k.release, time.Now())
+		if err != nil {
+			return err
+		}
+		o.backup.recipient = filepath.Join(o.backupRecipientNew, "backup-recipient.pem")
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: wrote the backup private key %s (mode 0600) and its certificate %s. "+
+			"Keep the private key, and a copy away from this machine: a restore or rollback of the backup needs it, and nobody can make it again. "+
+			"Pass --backup-recipient %s to later upgrades\n", keyPath, o.backup.recipient, o.backup.recipient)
+	}
 	if o.backup.recipient == "" {
 		state, err := readSetupState(ctx, k)
 		if err != nil {
 			return err
 		}
 		if state == nil || len(state.recipient) == 0 {
-			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to: pass --backup-recipient <cert.pem> "+
-				"(the restore needs its private key), or --no-backup --confirm-release %s when you have provider snapshots", ErrInvalidOption, k.release)
+			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to, and setup on this cluster saved none. "+
+				"Pass --backup-recipient <cert.pem> of a key pair that you keep (the restore needs its private key), "+
+				"or --backup-recipient-new <dir> to make one: the CLI writes the private key backup-key.pem (mode 0600) and the certificate backup-recipient.pem there, and you keep the private key. "+
+				"With provider snapshots, pass --no-backup --confirm-release %s instead", ErrInvalidOption, k.release)
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
