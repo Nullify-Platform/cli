@@ -23,6 +23,9 @@ type kube struct {
 	stdout     io.Writer
 	stderr     io.Writer
 	opts       Options
+	// nodeAutoscaler is set when the operator says that the cluster adds
+	// nodes for Pending Pods (--node-autoscaler).
+	nodeAutoscaler bool
 }
 
 // licenseAuthority returns the injected LicenseAuthority, else the Job of the

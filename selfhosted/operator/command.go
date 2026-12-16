@@ -29,6 +29,8 @@ type settings struct {
 	version     string
 	opts        Options
 	g           globalOptions
+	// nodeAutoscaler is --node-autoscaler.
+	nodeAutoscaler bool
 	// removeChart removes the private chart copy of licensedChart.
 	removeChart func()
 }
@@ -53,6 +55,8 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		stdout:     cmd.OutOrStdout(),
 		stderr:     cmd.ErrOrStderr(),
 		opts:       s.opts,
+
+		nodeAutoscaler: s.nodeAutoscaler,
 	}
 	name, err := k.contextName(cmd.Context())
 	if err != nil {
@@ -180,6 +184,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	flags.StringVar(&s.version, "version", "", "chart version of an OCI chart")
 	flags.StringArrayVarP(&s.values, "values", "f", nil, "values file, repeatable")
 	flags.StringVar(&s.timeout, "timeout", "", "helm wait timeout (default 45m)")
+	flags.BoolVar(&s.nodeAutoscaler, "node-autoscaler", false, "the cluster adds nodes for Pending Pods with a node autoscaler that the CLI does not detect: a node capacity shortfall then warns and does not stop the command")
 	addGlobalFlags(cmd, s)
 
 	cmd.AddCommand(
