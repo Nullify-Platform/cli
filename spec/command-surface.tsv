@@ -1304,7 +1304,7 @@ nullify selfhosted uninstall			apply,confirm-release,delete-namespace,jobs-names
 nullify selfhosted update				active
 nullify selfhosted update check			installed,offline	active
 nullify selfhosted update notes			from,offline,to	active
-nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-recipient,backup-skip-databases,check,confirm-release,no-backup,no-maintenance,no-rollback,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
+nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-include-vuln-database,backup-recipient,backup-skip-databases,check,confirm-release,no-backup,no-maintenance,no-rollback,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
 nullify selfhosted vulndata import	<bundle>		apply,db-snapshot,descriptor,descriptor-signature,release-version,signature	active

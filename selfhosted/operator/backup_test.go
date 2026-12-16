@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -250,7 +251,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 	dir := t.TempDir()
 	dumps := filepath.Join(dir, "databases")
 	require.NoError(t, os.Mkdir(dumps, 0o700))
-	databases, err := dumpDatabases(t.Context(), k, values, dumps)
+	databases, err := dumpDatabases(t.Context(), k, values, values.facts.Databases, dumps, "--skip-databases")
 	require.NoError(t, err)
 	require.Equal(t, []string{"appdb", "findings", "work", "visibility"}, databases)
 
@@ -376,6 +377,119 @@ func TestUnsafeDatabaseLayoutRefusedBeforeChanges(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidOption)
 			require.Nil(t, load)
 			require.Empty(t, loggedCalls(t, log))
+		})
+	}
+}
+
+func TestDumpedDatabasesLeaveOutTheVulnDatabaseOnlyWhenAsked(t *testing.T) {
+	values := &chartValues{}
+	values.facts.Databases = []string{"appdb", "findings", "work"}
+	values.Advanced.PostgreSQL.Databases.VulnDatabase = "findings"
+
+	names, left := dumpedDatabases(values, backupOptions{skipVulnDatabase: true})
+	require.Equal(t, []string{"appdb", "work"}, names)
+	require.Equal(t, "findings", left)
+	require.Equal(t, []string{"appdb", "findings", "work"}, values.facts.Databases)
+	require.Contains(t, vulnDatabaseNote(left), "--backup-include-vuln-database")
+
+	names, left = dumpedDatabases(values, backupOptions{})
+	require.Equal(t, []string{"appdb", "findings", "work"}, names)
+	require.Empty(t, left)
+
+	values.Advanced.PostgreSQL.Databases.VulnDatabase = "other"
+	names, left = dumpedDatabases(values, backupOptions{skipVulnDatabase: true})
+	require.Equal(t, []string{"appdb", "findings", "work"}, names)
+	require.Empty(t, left)
+}
+
+func TestUpgradeBackupLeavesOutTheVulnDatabaseByDefault(t *testing.T) {
+	cmd := upgradeCommand(&settings{})
+	flag := cmd.Flags().Lookup("backup-include-vuln-database")
+	require.NotNil(t, flag)
+	require.Equal(t, "false", flag.DefValue)
+
+	o := upgradeOptions{}.fromJournal(&journal{BackupDir: "b", IncludeVulnDatabase: true})
+	require.True(t, o.backupVulnDatabase)
+	o = upgradeOptions{backupVulnDatabase: true}.fromJournal(&journal{BackupDir: "b"})
+	require.False(t, o.backupVulnDatabase)
+}
+
+// dumpResetKubectl answers pg_dump with a partial dump and a reset
+// connection for the first $FAIL_DUMPS calls, and passes other calls to the
+// fake kubectl.
+const dumpResetKubectl = `#!/usr/bin/env bash
+if [[ "$*" == *" -- pg_dump "* ]]; then
+  printf 'kubectl %s\n' "$*" >>"$FAKE_DIR/calls.log"
+  n=$(( $(cat "$FAKE_DIR/dumps" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" >"$FAKE_DIR/dumps"
+  if (( n <= FAIL_DUMPS )); then
+    printf 'part'
+    echo 'error: read tcp: connection reset by peer' >&2
+    exit 1
+  fi
+  printf 'dump'
+  exit 0
+fi
+exec "$FAKE_DIR/base/kubectl" "$@"
+`
+
+func TestDumpDatabasesTriesAnInterruptedDumpAgain(t *testing.T) {
+	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\",\"work\"]}"}}`
+	tests := []struct {
+		name      string
+		failures  int
+		wantDumps int
+		wantErr   bool
+	}{
+		{name: "two resets then a dump", failures: 2, wantDumps: 4},
+		{name: "three resets", failures: 3, wantDumps: 3, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, []response{
+				{match: "helm * get values *", out: "{}"},
+				{match: kctl + "get configmap *", out: facts},
+				{match: kctl + "get deployment *", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`},
+			})
+			dir := filepath.Dir(log)
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "base"), 0o700))
+			require.NoError(t, os.Rename(filepath.Join(dir, "kubectl"), filepath.Join(dir, "base", "kubectl")))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(dumpResetKubectl), 0o700))
+			t.Setenv("FAIL_DUMPS", strconv.Itoa(tt.failures))
+			delay := dumpRetryDelay
+			dumpRetryDelay = 0
+			t.Cleanup(func() { dumpRetryDelay = delay })
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: &stderr}
+			values, err := installedRelease(t.Context(), k)
+			require.NoError(t, err)
+			dumps := t.TempDir()
+
+			databases, err := dumpDatabases(t.Context(), k, values, values.facts.Databases, dumps, "--backup-skip-databases")
+
+			var calls int
+			for _, call := range loggedCalls(t, log) {
+				if strings.Contains(call, " -- pg_dump ") {
+					calls++
+				}
+			}
+			require.Equal(t, tt.wantDumps, calls)
+			if tt.wantErr {
+				require.Error(t, err)
+				require.ErrorContains(t, err, "dump database appdb")
+				require.ErrorContains(t, err, "3 attempts failed")
+				require.ErrorContains(t, err, "--backup-skip-databases")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"appdb", "work"}, databases)
+			require.Contains(t, stderr.String(), "the dump of database appdb stopped")
+			require.Contains(t, stderr.String(), "attempt 3 of 3")
+			for _, database := range databases {
+				data, err := os.ReadFile(filepath.Join(dumps, database+".dump"))
+				require.NoError(t, err)
+				require.Equal(t, "dump", string(data))
+			}
 		})
 	}
 }

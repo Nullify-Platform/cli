@@ -24,8 +24,13 @@ type backupOptions struct {
 	recipient     string
 	output        string
 	skipDatabases bool
-	inCluster     bool
-	timeout       string
+	// skipVulnDatabase leaves the vulnerability database out of the dumps.
+	skipVulnDatabase bool
+	// skipFlag is the flag that leaves out the database dumps (default
+	// --skip-databases).
+	skipFlag  string
+	inCluster bool
+	timeout   string
 	// underLease is true when the caller holds the maintenance Lease.
 	underLease bool
 }
@@ -63,7 +68,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := checkBackupMode(values, o, "--skip-databases"); err != nil {
+	if err := checkBackupMode(values, o, o.skipDatabasesFlag()); err != nil {
 		return err
 	}
 	if !o.underLease {
@@ -127,7 +132,11 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		return err
 	}
 	if !o.skipDatabases {
-		manifest.Databases, err = dumpDatabases(ctx, k, values, databases)
+		names, left := dumpedDatabases(values, o)
+		if left != "" {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", vulnDatabaseNote(left))
+		}
+		manifest.Databases, err = dumpDatabases(ctx, k, values, names, databases, o.skipDatabasesFlag())
 		if err != nil {
 			return err
 		}
@@ -148,6 +157,30 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	_, _ = fmt.Fprintln(k.stdout, "The database dumps are not encrypted: store the directory encrypted. Back up the buckets in "+
 		"buckets.json with the object store's own tooling, and keep the Secrets you supplied (AI key, SCM, OIDC) yourself.")
 	return nil
+}
+
+// skipDatabasesFlag is the flag that leaves out the database dumps.
+func (o backupOptions) skipDatabasesFlag() string {
+	return firstNonEmpty(o.skipFlag, "--skip-databases")
+}
+
+// dumpedDatabases returns the databases that a local backup dumps. With
+// skipVulnDatabase it leaves out the vulnerability database and also returns
+// its name.
+func dumpedDatabases(values *chartValues, o backupOptions) ([]string, string) {
+	names := values.facts.Databases
+	vuln := values.Advanced.PostgreSQL.Databases.VulnDatabase
+	if !o.skipVulnDatabase || vuln == "" || !slices.Contains(names, vuln) {
+		return names, ""
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == vuln }), vuln
+}
+
+// vulnDatabaseNote tells that the backup leaves out the vulnerability
+// database and what that means for a rollback.
+func vulnDatabaseNote(database string) string {
+	return fmt.Sprintf("the backup leaves out the vulnerability database %s: the vulnerability data snapshot or import makes it again. "+
+		"A rollback to this backup keeps that database as the upgrade leaves it. To include it, pass --backup-include-vuln-database", database)
 }
 
 func checkBackupMode(values *chartValues, options backupOptions, skipFlag string) error {
@@ -342,38 +375,71 @@ func releaseManifest(ctx context.Context, k *kube) (backupManifest, error) {
 	}, nil
 }
 
+// dumpAttempts is how many times a backup tries the dump of one database. A
+// long dump through the Kubernetes API can stop when the API server resets
+// the connection.
+const dumpAttempts = 3
+
+// dumpRetryDelay is the time between the attempts of one dump.
+var dumpRetryDelay = 5 * time.Second
+
 // dumpDatabases streams pg_dump of each database from a toolbox Pod into
-// local files.
-func dumpDatabases(ctx context.Context, k *kube, values *chartValues, dir string) ([]string, error) {
+// local files. skipFlag is the flag that the error of a failed dump names.
+func dumpDatabases(ctx context.Context, k *kube, values *chartValues, databases []string, dir, skipFlag string) ([]string, error) {
 	box, err := startToolbox(ctx, k, values)
 	if err != nil {
 		return nil, err
 	}
 	defer box.stop(ctx)
 
-	databases := values.facts.Databases
 	for _, database := range databases {
-		path := filepath.Join(dir, database+".dump")
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("create %s: %w", path, err)
-		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: dumping database %s\n", database)
-		command := append([]string{"pg_dump", "--format=custom"}, databaseArgs(values, database)...)
-		dumpErr := box.exec(ctx, nil, file, command...)
-		closeErr := file.Close()
-		if err := errors.Join(dumpErr, closeErr); err != nil {
-			return nil, fmt.Errorf("dump database %s: %w", database, err)
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, fmt.Errorf("check dump %s: %w", path, err)
-		}
-		if info.Size() == 0 {
-			return nil, fmt.Errorf("%w: dump of %s is empty", ErrCommand, database)
+		if err := dumpDatabase(ctx, box, values, database, filepath.Join(dir, database+".dump")); err != nil {
+			return nil, fmt.Errorf("dump database %s: %w. To take the backup without the database dumps, pass %s and take a provider snapshot of the databases first", database, err, skipFlag)
 		}
 	}
 	return databases, nil
+}
+
+// dumpDatabase writes pg_dump of one database to path. It tries again when
+// the dump stops, up to dumpAttempts times.
+func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, database, path string) error {
+	command := append([]string{"pg_dump", "--format=custom"}, databaseArgs(values, database)...)
+	flag := os.O_CREATE | os.O_EXCL | os.O_WRONLY
+	var err error
+	for attempt := 1; attempt <= dumpAttempts; attempt++ {
+		if attempt > 1 {
+			_, _ = fmt.Fprintf(box.k.stderr, "nullify selfhosted: the dump of database %s stopped: %v; trying again (attempt %d of %d)\n", database, err, attempt, dumpAttempts)
+			if sleepErr := sleep(ctx, dumpRetryDelay); sleepErr != nil {
+				return errors.Join(err, sleepErr)
+			}
+			flag = os.O_TRUNC | os.O_WRONLY
+		}
+		file, openErr := os.OpenFile(path, flag, 0o600)
+		if openErr != nil {
+			return fmt.Errorf("create %s: %w", path, openErr)
+		}
+		dumpErr := box.exec(ctx, nil, file, command...)
+		closeErr := file.Close()
+		if err = errors.Join(dumpErr, closeErr); err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%d attempts failed, the last with: %w", dumpAttempts, err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("check dump %s: %w", path, err)
+	}
+	if info.Size() == 0 {
+		return fmt.Errorf("%w: the dump is empty", ErrCommand)
+	}
+	return nil
 }
 
 // runBackupCronJob starts a Job from the chart's backup CronJob and waits for
