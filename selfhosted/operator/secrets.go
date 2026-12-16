@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 // keepAnnotation keeps a Secret when helm uninstalls the release or an
@@ -925,6 +926,11 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cleanup, err := addSecretsInitLicenseValues(ctx, k, s)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
 			values, err := releaseValues(ctx, k, s, cmd)
 			if err != nil {
 				return err
@@ -966,6 +972,91 @@ func secretsCommand(s *settings) *cobra.Command {
 	initCmd.Flags().StringVar(&installKeyFile, "install-key-file", "", "PKCS #8 PEM install key that Nullify made for an air-gapped licence; needs --license")
 	cmd.AddCommand(initCmd)
 	return cmd
+}
+
+// addSecretsInitLicenseValues adds the values that the licence decides to the
+// values files of secrets init, as nullify selfhosted install does, so that
+// the chart renders with them on the Helm path. The licence is --license, else
+// the licence Secret of the release. A value that the values files already set
+// stays; a value that contradicts the licence is refused. It prints the values
+// to add for helm, and returns a function that removes the added file.
+func addSecretsInitLicenseValues(ctx context.Context, k *kube, s *settings) (func(), error) {
+	nothing := func() {}
+	if len(s.values) == 0 {
+		return nothing, nil
+	}
+	claims, found, err := secretsInitLicense(ctx, k, s)
+	if err != nil || !found {
+		return nothing, err
+	}
+	settings, err := missingLicenseSettings(claims, s.values)
+	if err != nil || len(settings) == 0 {
+		return nothing, err
+	}
+
+	file, cleanup, err := writeLicenseValues(settings)
+	if err != nil {
+		return nothing, err
+	}
+	files := s.values
+	s.values = append(slices.Clone(files), file)
+	raw, err := yaml.Marshal(licenseValues(settings))
+	if err != nil {
+		cleanup()
+		s.values = files
+		return nothing, fmt.Errorf("encode the licence values: %w", err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s decides these values, which the values files do not set; add them to the values of helm upgrade:\n%s",
+		claims.ID, raw)
+	return func() {
+		s.values = files
+		cleanup()
+	}, nil
+}
+
+// secretsInitLicense returns the claims of --license, else of the licence
+// Secret of the release when it exists.
+func secretsInitLicense(ctx context.Context, k *kube, s *settings) (LicenseClaims, bool, error) {
+	if s.g.license != "" {
+		_, claims, err := s.licenseClaims()
+		return claims, err == nil, err
+	}
+	secret := firstNonEmpty(valuesSettingOrEmpty(s.values, []string{"license", "existingSecret"}), name(k.release, "license"))
+	_, data, found, err := readSecret(ctx, k, secret)
+	if err != nil || !found || len(data[licenseSecretKey]) == 0 {
+		return LicenseClaims{}, false, err
+	}
+	bundle, err := parseLicenseBundle(data[licenseSecretKey])
+	if err != nil {
+		return LicenseClaims{}, false, err
+	}
+	claims, err := bundle.claims()
+	return claims, err == nil, err
+}
+
+func valuesSettingOrEmpty(files []string, path []string) string {
+	value, _ := valuesSetting(files, path)
+	return value
+}
+
+// missingLicenseSettings returns the settings that the licence decides and
+// the values files do not set. It refuses a values file that sets one to
+// another value.
+func missingLicenseSettings(claims LicenseClaims, files []string) ([]licenseSetting, error) {
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLicenseSettings(settings, files, nil); err != nil {
+		return nil, err
+	}
+	var missing []licenseSetting
+	for _, setting := range settings {
+		if _, set := valuesSetting(files, setting.path); !set {
+			missing = append(missing, setting)
+		}
+	}
+	return missing, nil
 }
 
 // SecretsInitPlan is the data of secrets init without --apply.
