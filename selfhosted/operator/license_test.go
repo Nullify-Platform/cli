@@ -364,6 +364,32 @@ func TestLicenseInstallPreviewRefusesWhatTheInstallRefuses(t *testing.T) {
 	}
 }
 
+func TestUnverifiedLicenseSummaryTakesALicenceForAnyInstall(t *testing.T) {
+	bundle := LicenseBundle{License: licenseDocument(t, LicenseClaims{ID: "lic-download", Customer: "acme"})}
+
+	summary, err := unverifiedLicenseSummary(bundle, "install-a")
+
+	require.NoError(t, err)
+	require.Equal(t, "lic-download", summary.ID)
+}
+
+func TestLicenseInstallOfADownloadLicenceBeforeTheRelease(t *testing.T) {
+	calls := fakeTools(t, []response{{match: "kubectl*get secret nullify-generated -o json", exit: 1, stderr: `secrets "nullify-generated" not found`}})
+	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-download", Customer: "acme"}, "credential")
+	k := &kube{context: "fixture", namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer),
+		opts: Options{License: &fakeAuthority{err: ErrReleaseMissing}}}
+	bundle, err := readLicenseBundle(file)
+	require.NoError(t, err)
+
+	require.NoError(t, installLicense(t.Context(), k, licenseInstallOptions{}, bundle))
+
+	out := k.stdout.(*bytes.Buffer).String()
+	require.Contains(t, out, "licence lic-download names no install")
+	require.Contains(t, out, "Next: nullify selfhosted setup --license <licence file> --kube-context fixture")
+	require.NotContains(t, out, `install ""`)
+	require.NotEmpty(t, loggedCalls(t, calls))
+}
+
 func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {
 	tests := []struct {
 		name        string

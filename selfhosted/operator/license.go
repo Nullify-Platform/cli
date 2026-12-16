@@ -246,10 +246,15 @@ func checkLicenseInstall(ctx context.Context, k *kube, o licenseInstallOptions, 
 // installLicense verifies the licence of bundle for the install and writes
 // the bundle to the licence Secret of the release.
 func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundle LicenseBundle) error {
+	claims, err := bundle.claims()
+	if err != nil {
+		return err
+	}
 	generatedSecret := firstNonEmpty(o.generatedSecret, name(k.release, "generated"))
 	installID, err := secretValue(ctx, k, generatedSecret, "install-id")
-	if err != nil {
-		return fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
+	if err != nil && claims.InstallID != "" {
+		return fmt.Errorf("read the install id of the licence for install %s: %w. Run nullify selfhosted license request --kube-context %s, send Nullify the token, and install the licence file that Nullify sends for it",
+			claims.InstallID, err, k.context)
 	}
 	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
 	verified := err == nil
@@ -293,7 +298,12 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
 		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), secretName)
-	if !verified {
+	switch {
+	case verified:
+	case claims.InstallID == "":
+		_, _ = fmt.Fprintf(k.stdout, "licence %s names no install, so any install of %s can use it. The release is not installed yet: it checks the licence signature when it starts. "+
+			"Next: nullify selfhosted setup --license <licence file> --kube-context %s\n", claims.ID, claims.Customer, k.context)
+	default:
 		_, _ = fmt.Fprintf(k.stdout, "the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n")
 	}
 	return nil
@@ -307,7 +317,7 @@ func unverifiedLicenseSummary(bundle LicenseBundle, installID string) (LicenseSu
 	if err != nil {
 		return LicenseSummary{}, err
 	}
-	if claims.InstallID != installID {
+	if claims.InstallID != "" && claims.InstallID != installID {
 		return LicenseSummary{}, fmt.Errorf("%w: licence %s names install %q, this install is %q", ErrLicenseWrongInstall, claims.ID, claims.InstallID, installID)
 	}
 	return LicenseSummary{ID: claims.ID, Customer: claims.Customer, Plan: claims.Plan, InstallID: claims.InstallID,
