@@ -2,6 +2,7 @@ package operator
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"io"
 	"os"
@@ -86,7 +87,7 @@ func TestRedactBundleOutput(t *testing.T) {
 }
 
 func TestRedactBundleValues(t *testing.T) {
-	data := []byte(`{"advanced":{"secretParams":{"values":{"custom":"example-token"}},"integrations":{"gitlab":{"existingSecret":"gitlab-oauth"}},"endpoint":"https://user:example-password@gitlab.example.com"},"apiKey":"example-key"}`)
+	data := []byte(`{"advanced":{"secretParams":{"values":{"custom":"example-token"}},"integrations":{"gitlab":{"existingSecret":"gitlab-oauth"}},"endpoint":"https://user:example-password@gitlab.example.com"},"apiKey":"example-key","postgresql":{"password":12345678,"port":5432}}`)
 	want := `advanced:
     endpoint: https://%5BREDACTED%5D@gitlab.example.com
     integrations:
@@ -96,6 +97,9 @@ func TestRedactBundleValues(t *testing.T) {
         values:
             custom: REDACTED
 apiKey: REDACTED
+postgresql:
+    password: REDACTED
+    port: 5432
 `
 	require.Equal(t, want, string(redactValues(data)))
 }
@@ -140,4 +144,20 @@ func TestSupportBundleSummaryFailureCreatesNoArchive(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "summary.tar.gz")
 	require.ErrorIs(t, supportBundle(t.Context(), k, output, "", true), ErrCommand)
 	require.NoFileExists(t, output)
+}
+
+func TestSupportBundleBoundsThePodLogs(t *testing.T) {
+	calls := fakeTools(t, []response{
+		{match: "kubectl get pods --namespace nullify --output=json", out: `{"items":[{"metadata":{"name":"api-0"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`},
+		{match: "kubectl*", out: "log line\n"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	var archive bytes.Buffer
+	b := &bundle{k: k, archive: tar.NewWriter(&archive)}
+
+	b.podDetails(t.Context(), "nullify", "namespaces/nullify/", "24h")
+
+	logged, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	require.Contains(t, string(logged), "kubectl logs api-0 --namespace nullify --all-containers --prefix --since=24h --limit-bytes=5242880\n")
 }

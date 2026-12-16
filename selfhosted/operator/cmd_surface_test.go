@@ -718,7 +718,8 @@ func TestConfigDiffHelpers(t *testing.T) {
 
 func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`}})
+	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`},
+		{match: "kubectl * get namespace nullify-recipe-sandbox *", out: "nullify/nullify/nullify"}})
 
 	out, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--purge", "--output", "json")
 	require.NoError(t, err)

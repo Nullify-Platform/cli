@@ -57,6 +57,12 @@ type upgradeOptions struct {
 	// license is the --license file. Without it, the licence comes from the
 	// licence Secret of the release.
 	license string
+	// backupVulnDatabase keeps the vulnerability database in the backup
+	// before the upgrade.
+	backupVulnDatabase bool
+	// backupRecipientNew is the directory of a new backup key pair that the
+	// backup before the upgrade is encrypted to.
+	backupRecipientNew string
 }
 
 // releaseSource gives releases whose signatures and digests are checked.
@@ -286,6 +292,9 @@ func printReleaseNotes(ctx context.Context, out io.Writer, src releaseSource, in
 			_, _ = fmt.Fprintln(out, strings.TrimSpace(string(notes)))
 		}
 		if m.Upgrade != nil {
+			if line := migrationLine(m.Upgrade.Migrations.Tenant.Added, m.Upgrade.Migrations.VulnDatabase.Added); line != "" {
+				_, _ = fmt.Fprintln(out, line)
+			}
 			for _, action := range m.Upgrade.RequiredActions {
 				actions = append(actions, entry.Version+": "+action)
 			}
@@ -385,6 +394,8 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		o.backup.output = o.release.backupDir
 		o.backup.chart = o.release.chart
 		o.backup.underLease = !o.noMaintenance
+		o.backup.skipVulnDatabase = !o.backupVulnDatabase
+		o.backup.skipFlag = "--backup-skip-databases"
 	}
 	if o.release.backupDir != "" && !o.resume {
 		current, err := installedRelease(ctx, k)
@@ -471,7 +482,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
 			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
 			Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient, SkipDatabases: o.backup.skipDatabases,
-			NoBackup: o.noBackup, SkipVerify: o.skipVerify, FromRevision: revision, MigrationKey: installedFacts.MigrationKey,
+			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, FromRevision: revision, MigrationKey: installedFacts.MigrationKey,
 			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}
 	j.Holder, j.State, j.Error = holder, journalRunning, ""
@@ -534,6 +545,7 @@ func (o upgradeOptions) fromJournal(j *journal) upgradeOptions {
 	o.backup.output = j.BackupDir
 	o.backup.recipient = j.Recipient
 	o.backup.skipDatabases = j.SkipDatabases
+	o.backupVulnDatabase = j.IncludeVulnDatabase
 	o.noBackup = j.NoBackup
 	o.skipVerify = j.SkipVerify
 	o.to = j.To

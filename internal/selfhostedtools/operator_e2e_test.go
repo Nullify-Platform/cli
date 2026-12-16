@@ -61,8 +61,9 @@ func newFakeCluster(t *testing.T) *fakeCluster {
 
 	installed := `[{"name":"nullify","namespace":"nullify","revision":"7","status":"deployed","chart":"nullify-1.41.0","app_version":"1.41.0"}]`
 	f.respond(t, map[string]string{
-		"helm * list *":   installed,
-		"helm * status *": `{"name":"nullify","info":{"status":"deployed"},"version":7}`,
+		"helm * list *":       installed,
+		"helm * status *":     `{"name":"nullify","info":{"status":"deployed"},"version":7}`,
+		"helm * get values *": `{}`,
 		"kubectl * get configmap nullify-operator *": `{"data":{"facts.json":"{\"version\":\"1.41.0\",\"factsSchema\":1,\"migrationKey\":\"m-0042\"}"}}`,
 		"kubectl * get secret nullify-generated *":   secretJSON(map[string]string{"install-id": "install-a"}),
 	})

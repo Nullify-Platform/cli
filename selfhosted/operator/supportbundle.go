@@ -236,9 +236,14 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		if !ready {
 			b.kubectl(ctx, dir+"describe/"+pod.Metadata.Name+".txt", "describe", "pod", pod.Metadata.Name, "--namespace", namespace)
 		}
-		b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
+		b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since,
+			fmt.Sprintf("--limit-bytes=%d", bundlePodLogBytes))
 	}
 }
+
+// bundlePodLogBytes bounds the log of each pod in a support bundle, so a
+// pod that logs much does not fill the memory of the command or the bundle.
+const bundlePodLogBytes = 5 << 20
 
 func (b *bundle) kubectl(ctx context.Context, path string, args ...string) {
 	out, err := b.k.kubectl(ctx, args...)
@@ -400,6 +405,10 @@ func redactValue(value any, key string) any {
 			return redacted
 		}
 		return redact.Text(typed)
+	case float64:
+		if secretKey.MatchString(key) && !secretRefKey.MatchString(key) {
+			return redacted
+		}
 	}
 	return value
 }

@@ -72,6 +72,9 @@ type journal struct {
 	SkipDatabases bool     `json:"skipDatabases,omitempty"`
 	NoBackup      bool     `json:"noBackup,omitempty"`
 	SkipVerify    bool     `json:"skipVerify,omitempty"`
+	// IncludeVulnDatabase is true when the backup holds the vulnerability
+	// database.
+	IncludeVulnDatabase bool `json:"includeVulnDatabase,omitempty"`
 	// FromRevision is the helm revision of the release before the upgrade.
 	FromRevision int `json:"fromRevision,omitempty"`
 	// MigrationKey and TargetMigrationKey are the migration keys of the

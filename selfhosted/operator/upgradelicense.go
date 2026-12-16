@@ -144,9 +144,11 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 }
 
 // reapplyLicenseValues runs after helm rolled the release back to an earlier
-// revision. helm rollback restores the values of that revision as they were.
-// When they do not have the settings that the licence decides, it upgrades
-// the release on its installed chart with its values and these settings.
+// revision, and after license install wrote a new licence. helm rollback
+// restores the values of that revision as they were, and a new licence can
+// decide other settings. When the values do not have the settings that the
+// licence decides, it upgrades the release on its installed chart with its
+// values and these settings.
 func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
 	ctx := cmd.Context()
 	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)

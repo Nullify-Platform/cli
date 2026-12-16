@@ -107,9 +107,9 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 	if err != nil {
 		return nil, nil
 	}
-	options := releaseOptions{license: lic}
-	if _, err := prepareInstallLicense(k, &options); err != nil {
-		return nil, nil
+	lic.secret = name(k.release, "license")
+	if values, _, err := installedValues(ctx, k); err == nil && values.License.ExistingSecret != "" {
+		lic.secret = values.License.ExistingSecret
 	}
 	installed, err := secretValue(ctx, k, lic.secret, licenseSecretKey)
 	detail := "write " + s.g.license + " (licence " + lic.claims.ID + ", expires " + lic.claims.ExpiresAt.UTC().Format(time.DateOnly) + ") to Secret " + lic.secret
@@ -119,14 +119,16 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		}
 		current, err := parseLicenseBundle(installed)
 		if err == nil {
-			if claims, err := current.claims(); err == nil && !lic.claims.ExpiresAt.After(claims.ExpiresAt) {
+			if claims, err := current.claims(); err == nil && (claims.ID == lic.claims.ID || olderLicense(lic.claims, claims)) {
 				return nil, nil
 			}
 		}
 		detail = "renew: " + detail
 	}
 	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
-	return fix, func(ctx context.Context) error { return writeInstallLicense(ctx, k, lic) }
+	return fix, func(ctx context.Context) error {
+		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}, lic.bundle)
+	}
 }
 
 // mustLicenseJSON returns the licence document of the Secret data of lic,

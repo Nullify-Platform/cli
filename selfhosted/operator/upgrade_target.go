@@ -52,6 +52,17 @@ type UpgradeCheck struct {
 	// Path lists the releases that take the install to Latest, one upgrade
 	// each, when an upgrade cannot go to Latest directly.
 	Path []string `json:"path,omitempty"`
+	// NoPath is true when Latest is newer than the installed release, but no
+	// release of the licence upgrades from the installed release.
+	NoPath bool `json:"noPath,omitempty"`
+	// MinUpgradeFrom is the minUpgradeFrom of Latest when NoPath is true.
+	MinUpgradeFrom string `json:"minUpgradeFrom,omitempty"`
+}
+
+// noPathError is the error of a check with no upgrade path.
+func (c UpgradeCheck) noPathError() error {
+	return fmt.Errorf("%w: no release of the licence upgrades from %s; release %s upgrades only from %s or later. Ask Nullify for a release that upgrades from %s",
+		release.ErrUpgradePath, c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed)
 }
 
 // upgradePath returns the releases from installed to the newest release of
@@ -92,21 +103,35 @@ func checkUpgrade(ctx context.Context, k *kube, src releaseSource) (UpgradeCheck
 	if err != nil {
 		return UpgradeCheck{}, fmt.Errorf("%w. On an air-gapped install, import the release bundle first: nullify selfhosted bundle import <nullify-<version>-offline.tar>", err)
 	}
+	return compareIndex(index, installed), nil
+}
+
+// compareIndex compares the installed release with the release index.
+func compareIndex(index *release.Index, installed string) UpgradeCheck {
 	check := UpgradeCheck{Installed: installed, UpToDate: true}
-	if latest, ok := index.Latest(); ok {
+	latest, ok := index.Latest()
+	if ok {
 		check.Latest = latest.Version
 	}
 	check.Path = upgradePath(index, installed)
+	if len(check.Path) == 0 && ok && release.Compare(latest.Version, installed) > 0 {
+		check.UpToDate, check.NoPath, check.MinUpgradeFrom = false, true, latest.MinUpgradeFrom
+	}
 	if len(check.Path) > 0 {
 		check.Next, check.UpToDate = check.Path[0], false
 		for _, entry := range index.Between(installed, check.Path[len(check.Path)-1]) {
 			check.SecurityFix = check.SecurityFix || entry.SecurityFix
 		}
 	}
-	return check, nil
+	return check
 }
 
 func (c UpgradeCheck) print(w io.Writer) {
+	if c.NoPath {
+		_, _ = fmt.Fprintf(w, "No upgrade path from release %s: release %s, the newest release of the licence, upgrades only from %s or later, and no release of the licence upgrades from %s. Ask Nullify for a release that upgrades from %s.\n",
+			c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed, c.Installed)
+		return
+	}
 	if c.UpToDate {
 		_, _ = fmt.Fprintf(w, "Release %s is up to date (the newest release of the licence is %s).\n", c.Installed, firstNonEmpty(c.Latest, c.Installed))
 		return
@@ -136,14 +161,26 @@ func defaultBackup(ctx context.Context, k *kube, o *upgradeOptions, from, to str
 	if err != nil {
 		return err
 	}
+	if o.backup.recipient == "" && o.backupRecipientNew != "" {
+		_, keyPath, err := newBackupRecipient(o.backupRecipientNew, k.release, time.Now())
+		if err != nil {
+			return err
+		}
+		o.backup.recipient = filepath.Join(o.backupRecipientNew, "backup-recipient.pem")
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: wrote the backup private key %s (mode 0600) and its certificate %s. "+
+			"Keep the private key, and a copy away from this machine: a restore or rollback of the backup needs it, and nobody can make it again. "+
+			"Pass --backup-recipient %s to later upgrades\n", keyPath, o.backup.recipient, o.backup.recipient)
+	}
 	if o.backup.recipient == "" {
 		state, err := readSetupState(ctx, k)
 		if err != nil {
 			return err
 		}
 		if state == nil || len(state.recipient) == 0 {
-			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to: pass --backup-recipient <cert.pem> "+
-				"(the restore needs its private key), or --no-backup --confirm-release %s when you have provider snapshots", ErrInvalidOption, k.release)
+			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to, and setup on this cluster saved none. "+
+				"Pass --backup-recipient <cert.pem> of a key pair that you keep (the restore needs its private key), "+
+				"or --backup-recipient-new <dir> to make one: the CLI writes the private key backup-key.pem (mode 0600) and the certificate backup-recipient.pem there, and you keep the private key. "+
+				"With provider snapshots, pass --no-backup --confirm-release %s instead", ErrInvalidOption, k.release)
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)

@@ -51,7 +51,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			version := strings.TrimPrefix(args[0], "v")
 			s.connectedDownload = true
-			ch, _, err := s.channel()
+			ch, _, err := s.channel(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -336,7 +336,7 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
 				mirrored, err = offline.MirrorBundle(cmd.Context(), dir, m, target)
 			} else {
-				ch, _, chErr := s.channel()
+				ch, _, chErr := s.channel(cmd.Context())
 				if chErr != nil {
 					return fmt.Errorf("the cache has no offline bundle images for %s and the release registry is not reachable: %w", m.Version, chErr)
 				}

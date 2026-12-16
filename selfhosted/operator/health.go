@@ -79,28 +79,31 @@ func healthCheck(ctx context.Context, k *kube) error {
 }
 
 type rolloutList struct {
-	Items []struct {
-		Kind     string `json:"kind"`
-		Metadata struct {
-			Name       string `json:"name"`
-			Generation int64  `json:"generation"`
-		} `json:"metadata"`
-		Spec struct {
-			Replicas *int `json:"replicas"`
-		} `json:"spec"`
-		Status struct {
-			ObservedGeneration     int64  `json:"observedGeneration"`
-			Replicas               int    `json:"replicas"`
-			ReadyReplicas          int    `json:"readyReplicas"`
-			UpdatedReplicas        int    `json:"updatedReplicas"`
-			DesiredNumberScheduled int    `json:"desiredNumberScheduled"`
-			NumberReady            int    `json:"numberReady"`
-			NumberAvailable        int    `json:"numberAvailable"`
-			UpdatedNumberScheduled int    `json:"updatedNumberScheduled"`
-			CurrentRevision        string `json:"currentRevision"`
-			UpdateRevision         string `json:"updateRevision"`
-		} `json:"status"`
-	} `json:"items"`
+	Items []rolloutItem `json:"items"`
+}
+
+// rolloutItem is a Deployment, StatefulSet or DaemonSet of a rolloutList.
+type rolloutItem struct {
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Name       string `json:"name"`
+		Generation int64  `json:"generation"`
+	} `json:"metadata"`
+	Spec struct {
+		Replicas *int `json:"replicas"`
+	} `json:"spec"`
+	Status struct {
+		ObservedGeneration     int64  `json:"observedGeneration"`
+		Replicas               int    `json:"replicas"`
+		ReadyReplicas          int    `json:"readyReplicas"`
+		UpdatedReplicas        int    `json:"updatedReplicas"`
+		DesiredNumberScheduled int    `json:"desiredNumberScheduled"`
+		NumberReady            int    `json:"numberReady"`
+		NumberAvailable        int    `json:"numberAvailable"`
+		UpdatedNumberScheduled int    `json:"updatedNumberScheduled"`
+		CurrentRevision        string `json:"currentRevision"`
+		UpdateRevision         string `json:"updateRevision"`
+	} `json:"status"`
 }
 
 // rolloutProblems lists the workloads that have not rolled out their
@@ -135,11 +138,28 @@ func checkRollout(ctx context.Context, k *kube, r *report) {
 		r.fail("rollout", err.Error())
 		return
 	}
+	importing := ""
+	if problems := rolloutProblems(list); len(problems) > 0 {
+		if progress, ok := releaseVulnDataImporting(ctx, k); ok {
+			importing = progress
+			vulnDatabase := name(k.release, vulnDatabaseComponent)
+			list.Items = slices.DeleteFunc(list.Items, func(item rolloutItem) bool {
+				return item.Kind == "Deployment" && item.Metadata.Name == vulnDatabase
+			})
+		}
+	}
 	if problems := rolloutProblems(list); len(problems) > 0 {
 		r.add(checkResult{check: "rollout", status: statusFail, detail: strings.Join(problems, "; "), fix: "nullify selfhosted status shows why; nullify selfhosted logs <component>"})
 		return
 	}
-	r.pass("rollout", fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out", len(list.Items)))
+	if importing != "" {
+		r.add(checkResult{check: "rollout", status: statusWarn,
+			detail: fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out; deployment/%s is ready when the first vulnerability data import ends (%s)", len(list.Items), name(k.release, vulnDatabaseComponent), importing),
+			fix:    vulnDataWaitNote})
+	}
+	if importing == "" {
+		r.pass("rollout", fmt.Sprintf("%d Deployments, StatefulSets and DaemonSets rolled out", len(list.Items)))
+	}
 	for _, item := range list.Items {
 		if item.Kind == "DaemonSet" && item.Metadata.Name == name(k.release, "alloy") && item.Status.DesiredNumberScheduled == 0 {
 			r.warn("alloy", "no eligible nodes for log and telemetry collection")
@@ -209,10 +229,15 @@ func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r
 }
 
 // cronJobProblems lists suspended CronJobs and runs that failed, missed
-// their scheduled time or exceeded their deadline.
+// their scheduled time or exceeded their deadline. It does not check the
+// key rotation CronJob: the chart suspends it, and the operator starts each
+// step with kubectl create job --from.
 func cronJobProblems(list cronJobList, now time.Time) []string {
 	var problems []string
 	for _, item := range list.Items {
+		if item.Metadata.Labels["app.kubernetes.io/component"] == "keys" {
+			continue
+		}
 		s := item.Status
 		deadline := time.Duration(item.Spec.JobTemplate.Spec.ActiveDeadlineSeconds) * time.Second
 		switch {
@@ -561,6 +586,10 @@ func checkTemporalNamespace(ctx context.Context, k *kube, values *chartValues, r
 		r.fail(check, err.Error())
 		return
 	}
+	if len(jobs.Items) == 0 && t.Mode == "external" {
+		r.pass(check, "the namespace Job of the last upgrade is removed one day after it completed; a failed namespace Job fails the upgrade")
+		return
+	}
 	if len(jobs.Items) == 0 {
 		r.add(checkResult{check: check, status: statusWarn, detail: "no namespace Job of the last install or upgrade", fix: "nullify selfhosted upgrade runs it again"})
 		return
@@ -618,7 +647,7 @@ func vulnDatabaseResult(body []byte) checkResult {
 		return checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: " + strings.Join(fresh, ", ")}
 	case "importing":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: " + strings.Join(stale, "; "),
-			fix: "the vulndb-first-import CronJob imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}
+			fix: "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}
 	case "degraded":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: fix}
 	}
@@ -639,7 +668,7 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 	if result.status != statusPass {
 		var pods podList
 		if err := k.getJSON(ctx, &pods, "pods", "--selector", "app.kubernetes.io/component=vulndb-refresh"); err == nil {
-			if progress := firstImportProgress(pods, name(k.release, "vulndb-first-import")); progress != "" {
+			if progress := firstImportProgress(pods, k.release); progress != "" {
 				result.detail += "; first import: " + progress
 			}
 		}
@@ -647,15 +676,15 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 	r.add(result)
 }
 
-// firstImportProgress describes the newest Pod of the first import CronJob
-// cronJob: the sources (the dbrefresh containers) that finished, that run,
+// firstImportProgress describes the newest Pod of the first import Job of
+// release: the sources (the dbrefresh containers) that finished, that run,
 // and that wait. It is empty when no such Pod runs.
-func firstImportProgress(pods podList, cronJob string) string {
+func firstImportProgress(pods podList, release string) string {
 	var newest *pod
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		job := firstNonEmpty(p.Metadata.Labels["batch.kubernetes.io/job-name"], p.Metadata.Labels["job-name"])
-		if !strings.HasPrefix(job, cronJob+"-") || p.Status.Phase == "Succeeded" {
+		if !isFirstImportJob(job, release) || p.Status.Phase == "Succeeded" {
 			continue
 		}
 		if newest == nil || p.Metadata.CreationTimestamp.After(newest.Metadata.CreationTimestamp) {
@@ -689,6 +718,22 @@ func firstImportProgress(pods podList, cronJob string) string {
 		parts = append(parts, "done "+strings.Join(done, ", "))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// isFirstImportJob reports whether job is the first import Job of release.
+// The chart names it <release>-vulndb-refresh, cut to 52 characters, then a
+// dash and 10 hex characters of a digest of its Pod. The Jobs of the refresh
+// CronJobs end in the digits of their schedule time.
+func isFirstImportJob(job, release string) bool {
+	base := name(release, "vulndb-refresh")
+	if len(base) > 52 {
+		base = strings.TrimSuffix(base[:52], "-")
+	}
+	digest, found := strings.CutPrefix(job, base+"-")
+	if !found || len(digest) != 10 {
+		return false
+	}
+	return strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 func checkAIGateway(ctx context.Context, k *kube, r *report) {

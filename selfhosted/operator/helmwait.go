@@ -11,38 +11,75 @@ import (
 )
 
 // vulnDataImportComponent is the component of the Jobs that import the
-// vulnerability data. The first import takes up to an hour; vuln-database
-// serves while it runs, so no install or upgrade waits for it.
+// vulnerability data. The first import takes up to an hour or more, so no
+// install or upgrade waits for it.
 const vulnDataImportComponent = "vulndb-refresh"
 
-// helmWait runs a helm command that changes the release with --wait, then
-// waits for the Jobs of the release manifest except the vulnerability data
-// import. helm --wait-for-jobs would hold the release until that import
-// ends.
-func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) error {
-	if err := k.helmStream(ctx, append(args, "--wait", "--timeout", timeout)...); err != nil {
-		return err
-	}
-	return waitReleaseJobs(ctx, k, timeout)
-}
+// vulnDatabaseComponent is the component of the vuln-database Deployment. Its
+// Pods can stay unready while the first vulnerability data import runs.
+const vulnDatabaseComponent = "vuln-database"
 
-// waitReleaseJobs waits for each Job of the deployed manifest of the
-// release that is not a vulnerability data import. A Job that its
-// ttlSecondsAfterFinished removed has finished.
-func waitReleaseJobs(ctx context.Context, k *kube, timeout string) error {
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
-	if err != nil {
-		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
-	}
-	jobs, err := releaseJobs(manifest)
-	if err != nil {
-		return err
-	}
+// vulnDataWaitNote tells the operator what the first import holds back.
+const vulnDataWaitNote = "scans wait for the first vulnerability data import; nullify selfhosted vulndata status shows its progress"
+
+// helmWait runs a helm command that changes the release, then waits up to
+// timeout for the workloads and the Jobs of the release manifest. helm
+// --wait would also wait for vuln-database, which is ready only after the
+// first vulnerability data import, and --wait-for-jobs for that import
+// itself. So the CLI waits for every workload but vuln-database with kubectl
+// rollout status, then for vuln-database until it is ready or the first
+// import runs.
+func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) error {
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
 		limit = 45 * time.Minute
 	}
 	deadline := time.Now().Add(limit)
+	if err := k.helmStream(ctx, append(args, "--timeout", timeout)...); err != nil {
+		return err
+	}
+
+	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	if err != nil {
+		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+	}
+	workloads, vulnDatabase, err := releaseWorkloads(manifest)
+	if err != nil {
+		return err
+	}
+	if err := waitRolloutsUntil(ctx, k, workloads, deadline); err != nil {
+		return err
+	}
+	if err := waitReleaseJobs(ctx, k, manifest, deadline); err != nil {
+		return err
+	}
+	if vulnDatabase == "" {
+		return nil
+	}
+	return waitVulnDatabase(ctx, k, vulnDatabase, deadline)
+}
+
+// waitRolloutsUntil waits for each workload (kind/name) with kubectl rollout
+// status until deadline.
+func waitRolloutsUntil(ctx context.Context, k *kube, workloads []string, deadline time.Time) error {
+	if len(workloads) == 0 {
+		return nil
+	}
+	left := time.Until(deadline).Round(time.Second)
+	if left <= 0 {
+		return fmt.Errorf("%w: the wait for the workloads of release %s ended before they were checked; nullify selfhosted health shows them", ErrTimeout, k.release)
+	}
+	return waitRollouts(ctx, k, workloads, left.String())
+}
+
+// waitReleaseJobs waits until deadline for each Job of the release manifest
+// that is not a vulnerability data import. A Job that its
+// ttlSecondsAfterFinished removed has finished.
+func waitReleaseJobs(ctx context.Context, k *kube, manifest []byte, deadline time.Time) error {
+	jobs, err := releaseJobs(manifest)
+	if err != nil {
+		return err
+	}
 	for _, name := range jobs {
 		found, err := k.kubectlIn(ctx, "get", "job", name, "--ignore-not-found", "--output=name")
 		if err != nil {
@@ -58,6 +95,111 @@ func waitReleaseJobs(ctx context.Context, k *kube, timeout string) error {
 	return nil
 }
 
+// waitVulnDatabase waits until the vuln-database Deployment is ready, or
+// until the first vulnerability data import runs and nothing else holds
+// the Deployment back. Then it prints the progress of the import and
+// returns: the import can take more than an hour.
+func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline time.Time) error {
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for deployment/%s, or for the first vulnerability data import to start\n", deployment)
+	for {
+		var list rolloutList
+		if err := k.getJSON(ctx, &list, "deployment", "--field-selector", "metadata.name="+deployment); err != nil {
+			return fmt.Errorf("read Deployment %s: %w", deployment, err)
+		}
+		if len(rolloutProblems(list)) == 0 {
+			return nil
+		}
+		pods, err := releasePods(ctx, k)
+		if err != nil {
+			return fmt.Errorf("list the Pods of release %s: %w", k.release, err)
+		}
+		if progress, ok := vulnDataImporting(pods, time.Now()); ok {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deployment/%s is ready when the first vulnerability data import ends (%s): %s\n", deployment, progress, vulnDataWaitNote)
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: deployment/%s was not ready and no first vulnerability data import ran; nullify selfhosted health shows why", ErrTimeout, deployment)
+		}
+		if err := sleep(ctx, pollInterval); err != nil {
+			return err
+		}
+	}
+}
+
+// vulnDataImporting reports whether the vuln-database Pods wait only for the
+// first vulnerability data import: the import runs and no vuln-database
+// Pod crashes or waits on an image, a Secret or the scheduler. progress
+// names the sources that run and for how long.
+func vulnDataImporting(pods podList, now time.Time) (string, bool) {
+	sources, started := vulnDataImport(pods)
+	if len(sources) == 0 {
+		return "", false
+	}
+	var database podList
+	for _, p := range pods.Items {
+		if p.Metadata.Labels["app.kubernetes.io/component"] == vulnDatabaseComponent {
+			database.Items = append(database.Items, p)
+		}
+	}
+	if len(crashLoops(database)) > 0 || podStartupResult(database, now, "").status == statusFail {
+		return "", false
+	}
+	return fmt.Sprintf("importing %s for %s", strings.Join(sources, ", "), now.Sub(started).Round(time.Minute)), true
+}
+
+// releaseVulnDataImporting is vulnDataImporting for the Pods of the release.
+// A Pod list that cannot be read reports no import.
+func releaseVulnDataImporting(ctx context.Context, k *kube) (string, bool) {
+	pods, err := releasePods(ctx, k)
+	if err != nil {
+		return "", false
+	}
+	return vulnDataImporting(pods, time.Now())
+}
+
+// releaseWorkloads returns the Deployments, StatefulSets and DaemonSets of a
+// manifest as kind/name, without the vuln-database Deployment, and the name
+// of that Deployment.
+func releaseWorkloads(manifest []byte) ([]string, string, error) {
+	objects, err := manifestObjects(manifest)
+	if err != nil {
+		return nil, "", err
+	}
+	var workloads []string
+	var vulnDatabase string
+	for _, encoded := range objects {
+		object, err := decodeManifestObject(encoded)
+		if err != nil {
+			return nil, "", err
+		}
+		switch {
+		case object.Kind == "Deployment" && object.Metadata.Labels["app.kubernetes.io/component"] == vulnDatabaseComponent:
+			vulnDatabase = object.Metadata.Name
+		case object.Kind == "Deployment" || object.Kind == "StatefulSet" || object.Kind == "DaemonSet":
+			workloads = append(workloads, strings.ToLower(object.Kind)+"/"+object.Metadata.Name)
+		}
+	}
+	sort.Strings(workloads)
+	return workloads, vulnDatabase, nil
+}
+
+// labeledObject is the kind, name and labels of a manifest object.
+type labeledObject struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name   string            `yaml:"name"`
+		Labels map[string]string `yaml:"labels"`
+	} `yaml:"metadata"`
+}
+
+func decodeManifestObject(encoded string) (labeledObject, error) {
+	var object labeledObject
+	if err := yaml.Unmarshal([]byte(encoded), &object); err != nil {
+		return object, fmt.Errorf("decode the manifest: %w", err)
+	}
+	return object, nil
+}
+
 // releaseJobs returns the names of the Jobs of a manifest, without the
 // vulnerability data imports.
 func releaseJobs(manifest []byte) ([]string, error) {
@@ -67,15 +209,9 @@ func releaseJobs(manifest []byte) ([]string, error) {
 	}
 	var jobs []string
 	for _, encoded := range objects {
-		var object struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Name   string            `yaml:"name"`
-				Labels map[string]string `yaml:"labels"`
-			} `yaml:"metadata"`
-		}
-		if err := yaml.Unmarshal([]byte(encoded), &object); err != nil {
-			return nil, fmt.Errorf("decode the manifest: %w", err)
+		object, err := decodeManifestObject(encoded)
+		if err != nil {
+			return nil, err
 		}
 		if object.Kind == "Job" && object.Metadata.Labels["app.kubernetes.io/component"] != vulnDataImportComponent {
 			jobs = append(jobs, object.Metadata.Name)

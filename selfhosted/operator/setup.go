@@ -43,6 +43,9 @@ type SetupResult struct {
 	BackupKey    string            `json:"backupKey,omitempty"`
 	Profile      string            `json:"profile,omitempty"`
 	NextSteps    []string          `json:"nextSteps,omitempty"`
+	// VulnDataImport is the progress of the first vulnerability data import
+	// when setup ends before it; scans wait for it.
+	VulnDataImport string `json:"vulnDataImport,omitempty"`
 }
 
 // SetupEndpoint is one address of the install and who can reach it.
@@ -778,7 +781,7 @@ func (r *setupRun) install(ctx context.Context) error {
 		args = append(args, bootstrapArgs...)
 		r.say("  the bootstrap Job makes the databases, roles, IAM grants and extensions as PostgreSQL user %s before the migrations", r.bootstrap.user)
 	}
-	r.say("  installing release %s (chart %s); helm waits up to %s for every workload", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
+	r.say("  installing release %s (chart %s); the CLI waits up to %s for every workload, and for vuln-database only until the first vulnerability data import starts", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -915,6 +918,10 @@ func (r *setupRun) finish(ctx context.Context) error {
 	r.result.NextSteps = r.nextSteps()
 
 	r.say("\nNullify is installed%s.", urlText(r.result.URL))
+	if progress, ok := releaseVulnDataImporting(ctx, r.k); ok {
+		r.result.VulnDataImport = progress
+		r.say("The first vulnerability data import runs (%s): %s.", progress, vulnDataWaitNote)
+	}
 	if r.result.Profile != "" {
 		r.say("Install profile %s selects this cluster for the next commands.", r.result.Profile)
 	}

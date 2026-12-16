@@ -25,8 +25,8 @@ func TestVerifyManifest(t *testing.T) {
 	wrongFingerprint := testManifest(s, "1.2.3", []byte("chart"))
 	wrongFingerprint.Signing.KeyFingerprint = other.key.Fingerprint
 
-	schema4 := testManifest(s, "1.2.3", []byte("chart"))
-	schema4.SchemaVersion = 4
+	schema5 := testManifest(s, "1.2.3", []byte("chart"))
+	schema5.SchemaVersion = 5
 
 	v3MissingUpgrade := testManifest(s, "1.3.0", []byte("chart"))
 	v3MissingUpgrade.SchemaVersion = SchemaV3
@@ -45,7 +45,7 @@ func TestVerifyManifest(t *testing.T) {
 		{name: "schema 2", m: v2},
 		{name: "schema 3", m: v3},
 		{name: "names another key", m: wrongFingerprint, wantErr: ErrKeyMismatch},
-		{name: "unknown schema", m: schema4, wantErr: ErrUnsupportedSchema},
+		{name: "unknown schema", m: schema5, wantErr: ErrUnsupportedSchema},
 		{name: "schema 3 without upgrade rules", m: v3MissingUpgrade, wantErr: ErrInvalidManifest},
 		{name: "bad chart digest", m: badDigest, wantErr: ErrInvalidManifest},
 		{name: "notes file outside the release directory", m: &traversalNotes, wantErr: ErrInvalidManifest},

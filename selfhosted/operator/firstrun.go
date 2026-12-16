@@ -207,6 +207,8 @@ func isTestInstall(ctx context.Context, k *kube) (bool, error) {
 	return values.Advanced.Install.TestInstall && values.Advanced.Mocks.Enabled, nil
 }
 
+// runHelmTest runs the helm tests of the release. When a test fails, it
+// prints the logs of the retained test Pods.
 func runHelmTest(ctx context.Context, k *kube, timeout string) error {
 	err := k.helmStream(ctx, "test", k.release, "--timeout", timeout)
 	if err == nil || ctx.Err() != nil {

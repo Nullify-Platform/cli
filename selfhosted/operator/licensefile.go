@@ -50,7 +50,11 @@ type LicenseClaims struct {
 	NotBefore        time.Time `json:"not_before"`
 	ExpiresAt        time.Time `json:"expires_at"`
 	GraceDays        int       `json:"grace_days"`
-	Products         []string  `json:"products"`
+	// Serial and IssuedAt order the licences of one install. The install
+	// refuses a licence that is older than the newest licence it accepted.
+	Serial   int64     `json:"serial,omitempty"`
+	IssuedAt time.Time `json:"issued_at"`
+	Products []string  `json:"products"`
 	// Limits are the ceilings of the licence (seats, repositories, monthly
 	// AI spend and others) as the file states them. Zero or absent means no
 	// limit.

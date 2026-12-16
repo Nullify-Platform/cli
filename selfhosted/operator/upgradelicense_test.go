@@ -43,12 +43,12 @@ func secretJSON(t *testing.T, data map[string]string) string {
 var euGatewayLicense = LicenseClaims{ID: "lic-1", Customer: "acme", Region: "eu", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
 
 // valuesSeenHelm installs a helm that records the content of each values
-// file of a helm upgrade --wait in values.seen, before the CLI removes it.
+// file of a helm upgrade with --timeout in values.seen, before the CLI removes it.
 func valuesSeenHelm(t *testing.T, calls string) string {
 	t.Helper()
 	dir := filepath.Dir(calls)
 	script := "#!/usr/bin/env bash\n" +
-		"if [[ \"$*\" == *--wait* ]]; then prev=; for a in \"$@\"; do if [[ $prev == --values ]]; then cat \"$a\" >>\"$FAKE_DIR/values.seen\"; printf '\\n---\\n' >>\"$FAKE_DIR/values.seen\"; fi; prev=$a; done; fi\n" +
+		"if [[ \"$*\" == *\" --timeout \"* ]]; then prev=; for a in \"$@\"; do if [[ $prev == --values ]]; then cat \"$a\" >>\"$FAKE_DIR/values.seen\"; printf '\\n---\\n' >>\"$FAKE_DIR/values.seen\"; fi; prev=$a; done; fi\n" +
 		strings.TrimPrefix(fakeToolWithInput, "#!/usr/bin/env bash\n")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "helm"), []byte(script), 0o700))
 	return filepath.Join(dir, "values.seen")
@@ -92,11 +92,11 @@ func TestUpgradeWithValuesFilesKeepsTheLicenceSettings(t *testing.T) {
 
 			var upgrade string
 			for _, call := range loggedCalls(t, calls) {
-				if strings.Contains(call, " upgrade ") && strings.Contains(call, "--wait") {
+				if strings.Contains(call, " upgrade ") && strings.Contains(call, " --timeout ") {
 					upgrade = call
 				}
 			}
-			require.Regexp(t, `upgrade nullify /chart --values `+values+` --values \S+/license-values\.yaml --wait`, upgrade)
+			require.Regexp(t, `upgrade nullify /chart --values `+values+` --values \S+/license-values\.yaml --timeout`, upgrade)
 			raw, err := os.ReadFile(seen)
 			require.NoError(t, err)
 			documents := strings.Split(strings.TrimSpace(string(raw)), "\n---")
@@ -174,7 +174,7 @@ func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
 			}
 			require.Len(t, upgrades, tt.wantUpgrades)
 			for _, upgrade := range upgrades {
-				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --wait --timeout 45m$`, upgrade)
+				require.Regexp(t, `upgrade nullify /chart --reset-then-reuse-values --values \S+/license-values\.yaml --timeout 45m$`, upgrade)
 			}
 		})
 	}

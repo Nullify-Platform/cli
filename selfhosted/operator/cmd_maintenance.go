@@ -74,7 +74,7 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {
 		return src, nil
 	}
-	if src.channel, err = s.channelFor(bundle, claims); err != nil {
+	if src.channel, err = s.channelFor(ctx, bundle, claims); err != nil {
 		return nil, err
 	}
 	src.channel.Cache = cache
@@ -154,7 +154,8 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"downgrade below the rollbackSafeTo of the installed release, and prints the release notes and required\n" +
 			"actions of every release in between. Without --apply it then prints the changes of secrets init and the\n" +
 			"preflight verdict; it changes nothing. --check only compares the installed release with the index, for\n" +
-			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available.\n" +
+			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available, and 1 when no\n" +
+			"release of the licence upgrades from the installed release.\n" +
 			"With --apply it takes the maintenance lock (Lease <release>-maintenance), records each step in the journal\n" +
 			"(ConfigMap <release>-maintenance) and runs: preflight (secrets init plan, doctor, migrate plan), maintenance\n" +
 			"mode (stop the workloads, suspend the CronJobs), backup, backup verification, secrets init, helm upgrade of\n" +
@@ -208,6 +209,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 					if !jsonMode(cmd) {
 						next.print(k.stdout)
 					}
+					if next.NoPath {
+						return next, next.noPathError()
+					}
 					if next.UpToDate {
 						return next, nil
 					}
@@ -243,7 +247,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
+	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again)")
 	f.StringVar(&o.backup.recipient, "backup-recipient", "", "the certificate (PEM) the key Secrets of the backup are encrypted to (default the certificate that setup made)")
+	f.StringVar(&o.backupRecipientNew, "backup-recipient-new", "", "with --apply, make a new backup key pair in this directory and encrypt the backup to it: keep the private key backup-key.pem, which a restore needs")
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
 	confirmReleaseFlag(f, &o.confirmRelease)
 	source.add(f)
@@ -268,6 +274,9 @@ func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
 	if err := emit(cmd, check, func(w io.Writer) error { check.print(w); return nil }); err != nil {
 		return err
 	}
+	if check.NoPath {
+		return check.noPathError()
+	}
 	if check.UpToDate {
 		return nil
 	}
@@ -288,6 +297,8 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
 	case o.noBackup && o.release.backupDir != "":
 		return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
+	case o.backupRecipientNew != "" && (!o.apply || o.resume || o.noBackup || o.backup.recipient != ""):
+		return fmt.Errorf("%w: --backup-recipient-new makes the backup key of upgrade --apply; do not give it with --backup-recipient, --no-backup or --resume", ErrInvalidOption)
 	}
 	o.release.dryRun = !o.apply
 	return nil

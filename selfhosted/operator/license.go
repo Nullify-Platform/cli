@@ -89,9 +89,11 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			"key, its match to the usage signing key. Use --signing-secret and --signing-key to match custom\n" +
 			"billing.cloud.installKeySecret values. The command then writes the licence bundle to --secret under\n" +
 			licenseSecretKey + ". A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
-			"To request an install licence, send Nullify the install id and the output of nullify selfhosted license\n" +
-			"public-key. Read the install id with\n" +
-			"kubectl get secret <release>-generated -o jsonpath='{.data.install-id}' | base64 -d.\n" +
+			"It refuses a licence that is older than the installed one (serial, then issue time) or whose grace period\n" +
+			"has ended. When the new licence decides other settings (billing mode, AI mode, region), it upgrades the\n" +
+			"release on its installed chart with them, which restarts the Pods that read them.\n" +
+			"To request an install licence or a renewal, send Nullify the token that nullify selfhosted license request\n" +
+			"prints. It holds the install id and the install public key.\n" +
 			"Without --apply it only reads the licence file and prints the unverified licence and the Secret it would write.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
@@ -107,7 +109,13 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			if !apply {
 				return previewLicenseInstall(cmd, k, o, bundle)
 			}
-			return installLicense(cmd.Context(), k, o, bundle)
+			if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
+				return err
+			}
+			if installed, err := k.releaseInstalled(cmd.Context()); err != nil || !installed {
+				return err
+			}
+			return s.reapplyLicenseValues(cmd, k)
 		},
 	}
 	f := cmd.Flags()
@@ -208,7 +216,7 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 			return fmt.Errorf("check the licence install key in Secret %s: %w", signingSecret, err)
 		}
 		if summary.InstallPublicKey != encodePublicKey(key.Public().(ed25519.PublicKey)) {
-			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license public-key", ErrLicenseInstallKey, summary.ID, signingSecret, o.signingKeyName)
+			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license request", ErrLicenseInstallKey, summary.ID, signingSecret, o.signingKeyName)
 		}
 	}
 
@@ -223,14 +231,10 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	if err != nil {
 		return err
 	}
-	if bundle.Credential == "" {
-		bundle.Credential = credentialOf(installed)
-	}
-	data, err := bundle.licenseSecretData()
+	data, err := renewedLicenseData(bundle, installed, time.Now())
 	if err != nil {
 		return err
 	}
-	keepRevocations(data, installed)
 	if revocations != nil {
 		data[revocationsSecretKey] = revocations
 	}
@@ -262,6 +266,51 @@ func unverifiedLicenseSummary(bundle LicenseBundle, installID string) (LicenseSu
 
 // credentialOf returns the credential of the licence bundle in the data of
 // a licence Secret, or an empty string.
+// renewedLicenseData returns the licence Secret data that replaces
+// installed with bundle. It refuses a licence that the install would refuse
+// as older than the installed one, and a licence whose grace period has
+// ended. A bundle without a credential keeps the credential of the installed
+// bundle, and the installed revocation list stays.
+func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, now time.Time) (map[string][]byte, error) {
+	next, err := bundle.claims()
+	if err != nil {
+		return nil, err
+	}
+	if end := next.ExpiresAt.AddDate(0, 0, next.GraceDays); !next.ExpiresAt.IsZero() && !now.Before(end) {
+		return nil, fmt.Errorf("%w: licence %s expired on %s and its grace period ended on %s. Nothing changed. Ask Nullify for a renewal",
+			ErrLicenseInvalid, next.ID, next.ExpiresAt.UTC().Format(time.DateOnly), end.UTC().Format(time.DateOnly))
+	}
+	if current, err := parseLicenseBundle(installed[licenseSecretKey]); err == nil {
+		if claims, err := current.claims(); err == nil && olderLicense(next, claims) {
+			return nil, fmt.Errorf("%w: licence %s (serial %d, issued %s) is older than the installed licence %s (serial %d, issued %s), "+
+				"and the install refuses an older licence. Nothing changed. Install the newest licence that Nullify sent",
+				ErrLicenseInvalid, next.ID, next.Serial, next.IssuedAt.UTC().Format(time.DateOnly), claims.ID, claims.Serial, claims.IssuedAt.UTC().Format(time.DateOnly))
+		}
+	}
+
+	if bundle.Credential == "" {
+		bundle.Credential = credentialOf(installed)
+	}
+	data, err := bundle.licenseSecretData()
+	if err != nil {
+		return nil, err
+	}
+	keepRevocations(data, installed)
+	return data, nil
+}
+
+// olderLicense reports whether next comes before installed in the order of
+// the install: a lower serial, or the same serial and an earlier issue time.
+func olderLicense(next, installed LicenseClaims) bool {
+	if next.ID == installed.ID {
+		return false
+	}
+	if next.Serial != installed.Serial {
+		return next.Serial < installed.Serial
+	}
+	return next.IssuedAt.Before(installed.IssuedAt)
+}
+
 func credentialOf(installed map[string][]byte) string {
 	bundle, err := parseLicenseBundle(installed[licenseSecretKey])
 	if err != nil {

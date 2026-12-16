@@ -2,9 +2,11 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,7 +30,7 @@ func (s *settings) releaseKeys() (release.KeySet, error) {
 	if d := s.opts.Distribution; d != nil && d.Keys != nil {
 		return d.Keys, nil
 	}
-	if path := settingFromEnv(s.g.releaseKeyFile, EnvReleaseKeyFile, ""); path != "" {
+	if path := s.releaseKeyFile(); path != "" {
 		return s.testReleaseKeys(path)
 	}
 	set, err := trust.ReleaseKeys()
@@ -40,6 +42,45 @@ func (s *settings) releaseKeys() (release.KeySet, error) {
 
 // EnvReleaseKeyFile is the environment variable of --release-key-file.
 const EnvReleaseKeyFile = "NULLIFY_SELFHOSTED_RELEASE_KEY_FILE"
+
+// ErrReleaseKeyMismatch is returned when the distribution service publishes a
+// release key that is not in the key file of --release-key-file.
+var ErrReleaseKeyMismatch = errors.New("the distribution service publishes another release key")
+
+// releaseKeyFile is the key file of --release-key-file or its environment
+// variable, or empty.
+func (s *settings) releaseKeyFile() string {
+	if d := s.opts.Distribution; d != nil && d.Keys != nil {
+		return ""
+	}
+	return settingFromEnv(s.g.releaseKeyFile, EnvReleaseKeyFile, "")
+}
+
+// checkServedReleaseKey reads GET /v1/release-key of the distribution service
+// and refuses when the key that it publishes is not in keys.
+func (s *settings) checkServedReleaseKey(ctx context.Context, client *release.Client, keys release.KeySet) error {
+	served, err := client.ReleaseKey(ctx)
+	if err != nil {
+		return fmt.Errorf("read the release key that the distribution service publishes, to check --release-key-file: %w", err)
+	}
+	for _, key := range keys.ReleaseKeys() {
+		if strings.EqualFold(key.Fingerprint, served.Fingerprint) {
+			if s.errOut != nil {
+				_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: the distribution service publishes release key %s, which the release key file holds\n", served.Fingerprint)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: it publishes %s, and --release-key-file holds %s", ErrReleaseKeyMismatch, served.Fingerprint, strings.Join(fingerprints(keys), ", "))
+}
+
+func fingerprints(keys release.KeySet) []string {
+	var out []string
+	for _, key := range keys.ReleaseKeys() {
+		out = append(out, key.Fingerprint)
+	}
+	return out
+}
 
 // testReleaseKeys returns the keys of the key file path (the format of
 // release-keys.pem), which replace the keys of the build for a Nullify test
@@ -71,6 +112,11 @@ func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
 	}
 	if len(set) == 0 {
 		return nil, fmt.Errorf("%w: %s has no PUBLIC KEY block", trust.ErrNoReleaseKeys, path)
+	}
+	if s.errOut != nil {
+		for _, key := range set {
+			_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: release key %s of %s\n", key.Fingerprint, path)
+		}
 	}
 	return releaseKeySet(set), nil
 }
@@ -158,17 +204,19 @@ func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
 // air-gapped install profile or licence, which never calls Nullify, except in
 // release download: a connected machine that downloads the offline bundle of
 // an air-gapped licence.
-func (s *settings) channel() (*release.Channel, LicenseClaims, error) {
+func (s *settings) channel(ctx context.Context) (*release.Channel, LicenseClaims, error) {
 	bundle, claims, err := s.licenseClaims()
 	if err != nil {
 		return nil, LicenseClaims{}, err
 	}
-	ch, err := s.channelFor(bundle, claims)
+	ch, err := s.channelFor(ctx, bundle, claims)
 	return ch, claims, err
 }
 
-// channelFor returns the release channel of a licence bundle.
-func (s *settings) channelFor(bundle LicenseBundle, claims LicenseClaims) (*release.Channel, error) {
+// channelFor returns the release channel of a licence bundle. With
+// --release-key-file, it checks that the distribution service publishes a key
+// of that file.
+func (s *settings) channelFor(ctx context.Context, bundle LicenseBundle, claims LicenseClaims) (*release.Channel, error) {
 	client, err := s.distributionClient(bundle, claims)
 	if err != nil {
 		return nil, err
@@ -176,6 +224,11 @@ func (s *settings) channelFor(bundle LicenseBundle, claims LicenseClaims) (*rele
 	keys, err := s.releaseKeys()
 	if err != nil {
 		return nil, err
+	}
+	if s.releaseKeyFile() != "" {
+		if err := s.checkServedReleaseKey(ctx, client, keys); err != nil {
+			return nil, err
+		}
 	}
 	cache, err := s.releaseCache()
 	if err != nil {
@@ -198,7 +251,8 @@ func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims
 		return nil, err
 	}
 	if bundle.Credential == "" {
-		return nil, fmt.Errorf("%w: %s has no credential; use the licence file that Nullify sent", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
+		return nil, fmt.Errorf("%w: %s has no credential. A renewal file has none: the credential of the first licence file of this installation stays valid, "+
+			"and license install keeps it in the licence Secret. Pass that first file", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
 	}
 	return release.NewClient(address, release.Credentials{License: bundle.License, Credential: bundle.Credential}, s.distributionOptions().HTTPClient)
 }
@@ -305,7 +359,7 @@ func (s *settings) checkOperable(m *release.Manifest) error {
 // release, and pulls its chart by digest. It returns the chart archive, the
 // version and the archive sha256 that release.json pins.
 func (s *settings) pullChart(ctx context.Context, version string) (string, string, string, error) {
-	ch, _, err := s.channel()
+	ch, _, err := s.channel(ctx)
 	if err != nil {
 		return "", "", "", err
 	}

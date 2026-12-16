@@ -145,3 +145,7 @@ var ErrSetupIncomplete = errors.New("setup did not finish")
 // ErrNotConfirmable is returned when a destructive command runs without a
 // terminal and without --confirm-release: --yes does not confirm it.
 var ErrNotConfirmable = errors.New("this change cannot be undone: it needs the release name")
+
+// ErrDiagnosisIncomplete reports that diagnose could not read the pods or the
+// events of the release.
+var ErrDiagnosisIncomplete = errors.New("the diagnosis is not complete")
