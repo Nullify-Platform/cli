@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/url"
 	"testing"
@@ -37,4 +38,25 @@ func TestCheckEgressNamesAnEndpointThatDoesNotResolve(t *testing.T) {
 		require.Contains(t, result.detail, "does not resolve")
 		require.Contains(t, result.fix, "ask Nullify for a licence that names the service URLs")
 	}
+}
+
+func TestEgressFailureNamesTheProxyOfThisMachineAndOfTheCluster(t *testing.T) {
+	err := errors.New("dial tcp 203.0.113.10:443: i/o timeout")
+
+	result := egressFailure("https://billing.example.test", err, &chartValues{})
+
+	require.Equal(t, statusFail, result.status)
+	require.Contains(t, result.fix, "HTTPS_PROXY=<proxy URL>")
+	require.Contains(t, result.fix, "advanced.proxy.httpsProxy")
+	require.NotContains(t, result.fix, "set the proxy of the install")
+}
+
+func TestEgressFailureWarnsWhenTheReleaseHasItsOwnProxy(t *testing.T) {
+	values := &chartValues{}
+	values.Advanced.Proxy.HTTPSProxy = "http://proxy.example.test:3128"
+
+	result := egressFailure("https://billing.example.test", errors.New("i/o timeout"), values)
+
+	require.Equal(t, statusWarn, result.status)
+	require.Contains(t, result.detail, "http://proxy.example.test:3128")
 }

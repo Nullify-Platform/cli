@@ -210,12 +210,28 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 						"ask Nullify for a licence that names the service URLs to use"})
 				continue
 			}
-			r.add(checkResult{check: "egress " + hostOf(target), status: statusFail, detail: fmt.Sprintf("this machine cannot reach %s: %v", target, err),
-				fix: "allow HTTPS (443) from the cluster nodes and from this machine to " + hostOf(target) + ", or set the proxy of the install"})
+			r.add(egressFailure(target, err, c.values))
 			continue
 		}
 		r.pass("egress "+hostOf(target), target+" answers from this machine; the cluster must reach it too")
 	}
+}
+
+// egressFailure is the row of an address of Nullify that this machine cannot
+// reach. The probe goes through $HTTPS_PROXY of this shell. When the release
+// has its own proxy (advanced.proxy.httpsProxy), the cluster reaches Nullify
+// another way, so the row is a warning.
+func egressFailure(target string, err error, values *chartValues) checkResult {
+	host := hostOf(target)
+	result := checkResult{check: "egress " + host, status: statusFail, detail: fmt.Sprintf("this machine cannot reach %s: %v", target, err),
+		fix: "allow HTTPS (443) to " + host + " from the cluster nodes and from this machine. If this machine needs a proxy, set HTTPS_PROXY=<proxy URL> in this shell and run setup again. " +
+			"If the cluster needs a proxy, set advanced.proxy.httpsProxy: <proxy URL> in a values file and pass it with -f"}
+	if values != nil && values.Advanced.Proxy.HTTPSProxy != "" {
+		result.status = statusWarn
+		result.detail += fmt.Sprintf("; the release reaches it through the proxy %s, which this check does not use", values.Advanced.Proxy.HTTPSProxy)
+		result.fix = "allow the proxy " + values.Advanced.Proxy.HTTPSProxy + " to reach " + host + " on HTTPS (443). To test this machine, set HTTPS_PROXY=<proxy URL> in this shell and run setup again"
+	}
+	return result
 }
 
 // publicHosts are the host names of the release, by role.
