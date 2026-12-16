@@ -92,9 +92,8 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			"It refuses a licence that is older than the installed one (serial, then issue time) or whose grace period\n" +
 			"has ended. When the new licence decides other settings (billing mode, AI mode, region), it upgrades the\n" +
 			"release on its installed chart with them, which restarts the Pods that read them.\n" +
-			"To request an install licence, send Nullify the install id and the output of nullify selfhosted license\n" +
-			"public-key. Read the install id with\n" +
-			"kubectl get secret <release>-generated -o jsonpath='{.data.install-id}' | base64 -d.\n" +
+			"To request an install licence or a renewal, send Nullify the token that nullify selfhosted license request\n" +
+			"prints. It holds the install id and the install public key.\n" +
 			"Without --apply it only reads the licence file and prints the unverified licence and the Secret it would write.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
@@ -217,7 +216,7 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 			return fmt.Errorf("check the licence install key in Secret %s: %w", signingSecret, err)
 		}
 		if summary.InstallPublicKey != encodePublicKey(key.Public().(ed25519.PublicKey)) {
-			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license public-key", ErrLicenseInstallKey, summary.ID, signingSecret, o.signingKeyName)
+			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license request", ErrLicenseInstallKey, summary.ID, signingSecret, o.signingKeyName)
 		}
 	}
 
