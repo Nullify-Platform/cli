@@ -68,6 +68,14 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{}},
 		{name: "one AI mode", claims: LicenseClaims{AIModes: []string{"customerGateway"}},
 			want: map[string]any{"ai": map[string]any{"mode": "customerGateway"}}},
+		{name: "the gateway without local credits needs remote billing", claims: LicenseClaims{Deployment: &LicenseDeployment{Connectivity: "connected",
+			AI: struct {
+				Source        string `json:"source,omitempty"`
+				GatewayRegion string `json:"gateway_region,omitempty"`
+			}{Source: aiSourceGateway}}},
+			want: map[string]any{"billing": map[string]any{"mode": "remote"}, "ai": map[string]any{"mode": "nullifyGateway"}}},
+		{name: "the gateway with local credits leaves the billing mode to the install", claims: LicenseClaims{AISource: aiSourceGateway, LocalCredits: json.RawMessage(`{"prices":{}}`)},
+			want: map[string]any{"ai": map[string]any{"mode": "nullifyGateway"}}},
 		{name: "several billing modes leave the choice to the install", claims: LicenseClaims{BillingModes: []string{"local", "remote"}},
 			want: map[string]any{}},
 	} {
