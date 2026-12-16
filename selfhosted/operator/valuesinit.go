@@ -224,6 +224,9 @@ type question struct {
 	optional bool
 	secret   bool
 	usage    string
+	// flagOnly is true for an answer that only a flag or a values file
+	// gives: the wizard does not ask it.
+	flagOnly bool
 }
 
 func (a *answers) external(mode string) bool { return mode == "external" }
@@ -282,7 +285,7 @@ func (a *answers) questions() []question {
 			usage: "github (a GitHub App on GitHub.com), github-enterprise (a GitHub App on GitHub Enterprise Server), gitlab (a self-managed GitLab or GitLab.com; " +
 				"the tenant is one top-level group) or bitbucket-datacenter (Bitbucket Data Center or Server; an admin connects it in the web app after the install)"},
 		{field: &a.sandboxDNSIP, flag: "sandbox-dns-ip", prompt: "Fixed ClusterIP of the sandbox DNS resolver (empty: the cluster assigns one)", optional: true,
-			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes"},
+			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes (advanced.sandbox.runtime firecracker)", flagOnly: true},
 		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
 			usage: "minimal (internal PostgreSQL and object store), production (your PostgreSQL and object store) or airgapped"},
 		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
@@ -779,7 +782,7 @@ func (a *answers) collect(p *prompter) error {
 		if *q.field == "" && a.valuesAnswered[q.flag] {
 			continue
 		}
-		if *q.field == "" && p != nil {
+		if *q.field == "" && p != nil && !q.flagOnly {
 			answer, err := p.askValid(q)
 			if err != nil {
 				return err

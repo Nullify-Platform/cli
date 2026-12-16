@@ -86,3 +86,13 @@ func TestTLSQuestionOffersSecretWithoutCertManager(t *testing.T) {
 	require.Equal(t, "certManager", tlsDefault(&answers{platform: "onprem", ingressClass: "nginx", certManagerChecked: true, certManager: true}))
 	require.Equal(t, "certManager", tlsDefault(&answers{platform: "onprem", ingressClass: "nginx"}))
 }
+
+func TestCollectDoesNotAskTheSandboxDNSAddress(t *testing.T) {
+	for _, q := range (&answers{}).questions() {
+		if q.flag == "sandbox-dns-ip" {
+			require.True(t, q.flagOnly, "only Firecracker sandboxes need it, and the wizard never sets advanced.sandbox.runtime firecracker")
+			return
+		}
+	}
+	t.Fatal("no sandbox-dns-ip question: its flag would be gone")
+}
