@@ -310,6 +310,10 @@ func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) 
 		r.add(checkResult{check: "license", status: statusWarn, detail: detail, fix: "nullify selfhosted license install <license.json> --apply"})
 		return
 	}
+	if credential, err := credentialOf(data); err == nil && credential == "" && values.Advanced.Images.PullCredentials.Enabled {
+		r.add(checkResult{check: "license credential", status: statusFail,
+			detail: fmt.Sprintf("Secret %s has no install credential: image pulls stop when the current registry login expires, and the licence sync fails", secret), fix: missingCredentialFix})
+	}
 	_, generated, _, err := readSecret(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated")))
 	installID := strings.TrimSpace(string(generated["install-id"]))
 	if err != nil || installID == "" {

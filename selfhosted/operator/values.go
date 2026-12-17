@@ -449,6 +449,8 @@ type chartFacts struct {
 	KeySecret        string               `json:"keySecret"`
 	GeneratedSecret  string               `json:"generatedSecret"`
 	MigrationKey     string               `json:"migrationKey"`
+	// LicenseCredentialKey is the key of the licence Secret under which the chart reads the install credential.
+	LicenseCredentialKey string `json:"licenseCredentialKey"`
 }
 
 // manifestObject is the part of a rendered object or ConfigMap that the

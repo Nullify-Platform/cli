@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 // gatewayForbiddenMessage is the body API Gateway sends when the tenant
@@ -29,8 +30,16 @@ func IsGatewayRouteMissing(status int, body []byte) bool {
 	return status == http.StatusNotFound && gatewayMessage(body) == gatewayNotFoundMessage
 }
 
-// IsRouteMissing reports whether the error is API Gateway's 404 for a route that this Nullify server does not have.
+// routerNotFoundBody is the plain body a service router sends for a path that it does not serve. A handler's 404 has
+// an "error" body instead.
+const routerNotFoundBody = "404 page not found"
+
+// IsRouteMissing reports whether the error is a 404 for a route that this Nullify server does not have: API Gateway's
+// {"message":"Not Found"}, or the plain "404 page not found" of a service router.
 func (e *APIError) IsRouteMissing() bool {
+	if e.StatusCode == http.StatusNotFound && strings.TrimSpace(e.Message) == routerNotFoundBody {
+		return true
+	}
 	return IsGatewayRouteMissing(e.StatusCode, []byte(e.Message))
 }
 

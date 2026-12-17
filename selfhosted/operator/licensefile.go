@@ -211,8 +211,12 @@ func (b LicenseBundle) claims() (LicenseClaims, error) {
 	return claims, nil
 }
 
-// licenseSecretData returns the data of the licence Secret of a release.
-func (b LicenseBundle) licenseSecretData() (map[string][]byte, error) {
+// licenseSecretData returns the data of the licence Secret of a release. With split the credential is under
+// its own key, for a release whose chart reads it there (splitCredentialFact).
+func (b LicenseBundle) licenseSecretData(split bool) (map[string][]byte, error) {
+	if split && b.Credential != "" {
+		return map[string][]byte{licenseSecretKey: append(slices.Clone(b.License), '\n'), licenseCredentialKey: []byte(b.Credential)}, nil
+	}
 	raw, err := b.encode()
 	if err != nil {
 		return nil, err

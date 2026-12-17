@@ -2,6 +2,7 @@ package gitfirewall
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +68,48 @@ func TestGitPolicyFetch(t *testing.T) {
 		require.NotContains(t, err.Error(), "sensitive detail")
 	}
 	require.Equal(t, int32(3), requests.Load())
+}
+
+func TestGitPolicyFetchUnavailable(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		unavailable bool
+	}{
+		{"service router missing route", http.StatusNotFound, "text/plain; charset=utf-8", "404 page not found\n", true},
+		{"gateway missing route", http.StatusNotFound, "application/json", `{"message":"Not Found"}`, true},
+		{"handler not found", http.StatusNotFound, "application/json", `{"error":"policy not found"}`, false},
+		{"unauthorized", http.StatusUnauthorized, "application/json", `{"message":"Unauthorized"}`, false},
+		{"forbidden", http.StatusForbidden, "application/json", `{"message":"Forbidden"}`, false},
+		{"server failure", http.StatusInternalServerError, "text/plain", "404 page not found", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tt.contentType)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			client := api.NewClient(strings.TrimPrefix(server.URL, "https://")+"/", "sample", nil, api.WithHTTPClient(server.Client()))
+
+			_, err := FetchPolicy(t.Context(), client)
+			require.Error(t, err)
+			require.Equal(t, tt.unavailable, errors.Is(err, ErrUnavailable))
+			if !tt.unavailable {
+				require.Contains(t, err.Error(), "Check your sign-in and workspace access")
+			}
+		})
+	}
+
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	client := api.NewClient(strings.TrimPrefix(server.URL, "https://")+"/", "sample", nil, api.WithHTTPClient(server.Client()))
+	server.Close()
+	_, err := FetchPolicy(t.Context(), client)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrUnavailable)
 }
 
 func TestGitDestination(t *testing.T) {

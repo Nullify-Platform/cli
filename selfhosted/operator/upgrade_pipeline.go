@@ -1073,6 +1073,10 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))
 	case j.FromRevision > 0 && j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey:
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: no migration ran; rolling helm back to revision %d\n", runErr, j.FromRevision)
+		if err := joinLicenseSecretFor(ctx, k, j.FromRevision); err != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm was not rolled back: %v\n", err)
+			return false, nil
+		}
 		if err := k.helmWait(ctx, u.o.release.timeout, "rollback", k.release, strconv.Itoa(j.FromRevision)); err != nil {
 			return false, nil
 		}

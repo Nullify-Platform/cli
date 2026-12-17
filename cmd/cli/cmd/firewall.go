@@ -292,7 +292,11 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		return []routingCheck{{"Authentication", false, "Run 'nullify auth login' and use personal sign-in without an API token"}}
 	}
 	git := routingCheck{"Git policy", false, "Cannot read the workspace policy. Check your access and server version"}
-	if policy, err := gitfirewall.FetchPolicy(ctx, auth.APIClient()); err == nil {
+	policy, err := gitfirewall.FetchPolicy(ctx, auth.APIClient())
+	switch {
+	case errors.Is(err, gitfirewall.ErrUnavailable):
+		git.Detail = "The Git firewall is not available on this Nullify server yet"
+	case err == nil:
 		blocked, monitored := policy.RuleCounts()
 		git.OK = blocked > 0
 		git.Detail = fmt.Sprintf("Revision %d, %d blocking and %d monitor rules", policy.Revision, blocked, monitored)

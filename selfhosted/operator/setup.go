@@ -706,7 +706,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 			}
 			return createSecrets(ctx, k, r.a)
 		}},
-		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.lic) }},
+		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.values, r.lic) }},
 		{setupStepPullSecret, r.pullSecret},
 		{setupStepSecretsInit, func(ctx context.Context) error { return initSecrets(ctx, k, r.values) }},
 		{setupStepPreflight, r.preflight},
