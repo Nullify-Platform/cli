@@ -210,6 +210,15 @@ by itself:
 | No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. |
 | No backup of the databases, and the migrations changed | It does not roll back: migrations are forward only, and only a backup or your provider snapshot returns the data. The release stays in maintenance mode with the lock. |
 
+Only a release that cannot serve rolls back: the API or another workload is
+not ready, or a migration failed. Any other failed check, for example a
+certificate, a volume that is almost full, a pull credential, an AI provider
+or the vulnerability data, does not: it is the same after a rollback. A Pod
+of a background Job, such as the first vulnerability import, is a warning.
+The upgrade then completes, prints each failed check with its fix and ends
+with exit code 12 (0: every check passed; 1: the upgrade failed). With `-o
+json` the envelope of exit code 12 has `ok: true`.
+
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the
@@ -244,7 +253,7 @@ release cache that `bundle import` fills is used.
 | --- | --- |
 | `update check [--offline] [--installed <version>]` | Lists the licensed releases newer than the installed release from the signed release index. |
 | `update notes [--from <v>] [--to <v>] [--offline]` | The release notes, required actions and value changes of each release in the range. |
-| `release download <version> [--bundle] [--dir <dir>] [--no-chart] [--no-infra]` | Downloads and verifies `release.json`, its signature, the notes and the chart. Unpacks the Terraform modules of the release into `<dir>/infra`. An `infra` directory with other content is never changed: then the modules go to `<dir>/infra-<version>`. `--bundle` downloads the offline bundle. |
+| `release download <version> [--bundle] [--dir <dir>] [--no-chart] [--no-infra]` | Downloads and verifies `release.json`, its signature, the notes and the chart. Unpacks the Terraform modules of the release into `<dir>/infra`. An `infra` directory with other content is never changed: then the modules go to `<dir>/infra-<version>`. `--bundle` downloads the offline bundle. A bundle download that stops keeps its data in `<dir>/nullify-<version>-offline.tar.part`; run the same command again to continue at the same byte. |
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
 | `bundle import <tar> [--sha256 <file>] [--signature <sig>] [--dir <dir>] [--no-infra]` | Verifies an offline bundle and puts it in the release cache. Unpacks the Terraform modules as `release download` does. |
 | `images list [--release <v>]` | The images and the chart of a release, by digest. |

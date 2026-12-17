@@ -210,14 +210,16 @@ type workload struct {
 type workloadDemand struct {
 	total     resources
 	workloads []workload
+	// cronJobs are the CronJobs, whose Pods the total does not count.
+	cronJobs []workload
 }
 
 // manifestDemand sums the Pod requests of the Deployments, StatefulSets and
 // Jobs of a rendered manifest, times their replicas or parallelism. The Jobs
 // are the release Jobs that run next to the workloads, such as the first
 // vulnerability data import, which helm and the matcher wait for. Hook Jobs
-// run before the workloads and end; DaemonSets, CronJobs and task Jobs are not
-// counted.
+// run before the workloads and end; DaemonSets and task Jobs are not counted,
+// and the CronJobs are apart.
 func manifestDemand(manifest string) (workloadDemand, error) {
 	var demand workloadDemand
 	decoder := yaml.NewDecoder(strings.NewReader(manifest))
@@ -234,6 +236,13 @@ func manifestDemand(manifest string) (workloadDemand, error) {
 				Template    struct {
 					Spec podSpec `yaml:"spec"`
 				} `yaml:"template"`
+				JobTemplate struct {
+					Spec struct {
+						Template struct {
+							Spec podSpec `yaml:"spec"`
+						} `yaml:"template"`
+					} `yaml:"spec"`
+				} `yaml:"jobTemplate"`
 			} `yaml:"spec"`
 		}
 		if err := decoder.Decode(&object); errors.Is(err, io.EOF) {
@@ -246,6 +255,14 @@ func manifestDemand(manifest string) (workloadDemand, error) {
 		case object.Kind == "Deployment" || object.Kind == "StatefulSet":
 		case object.Kind == "Job" && object.Metadata.Annotations["helm.sh/hook"] == "":
 			pods = object.Spec.Parallelism
+		case object.Kind == "CronJob":
+			pod := object.Spec.JobTemplate.Spec.Template.Spec
+			perPod, err := pod.effectiveRequests()
+			if err != nil {
+				return workloadDemand{}, fmt.Errorf("CronJob %s: %w", object.Metadata.Name, err)
+			}
+			demand.cronJobs = append(demand.cronJobs, workload{name: object.Metadata.Name, perPod: perPod, pod: pod, pods: 1})
+			continue
 		default:
 			continue
 		}
@@ -418,6 +435,42 @@ type placement struct {
 	// tooLarge are the workloads whose Pod is larger than an empty node like
 	// the largest node that accepts it, or that no node accepts.
 	tooLarge []string
+	// free is what each usable node has left after the Pods.
+	free []resources
+}
+
+// cronJobRoomResult warns about the CronJobs whose Pod no node can take next
+// to the release. Such a Pod stays Pending until a node has room. It names the
+// largest one.
+func cronJobRoomResult(cronJobs []workload, capacity nodeCapacity, plan placement) (checkResult, bool) {
+	var blocked []string
+	var largest *workload
+	for i := range cronJobs {
+		job := &cronJobs[i]
+		if firstFit(job, capacity.schedulable, plan.free) >= 0 {
+			continue
+		}
+		blocked = append(blocked, job.name)
+		if largest == nil || job.perPod.milliCPU > largest.perPod.milliCPU {
+			largest = job
+		}
+	}
+	if largest == nil {
+		return checkResult{}, false
+	}
+
+	var most resources
+	for i, n := range capacity.schedulable {
+		if largest.pod.accepts(n.node) && plan.free[i].milliCPU > most.milliCPU {
+			most = plan.free[i]
+		}
+	}
+	detail := fmt.Sprintf("no node has room for a Pod of CronJob %s next to the release: it requests %s, and the node with the most free CPU that accepts it has %s", largest.name, largest.perPod, most)
+	if len(blocked) > 1 {
+		detail += fmt.Sprintf(". %d CronJobs have this problem: %s", len(blocked), strings.Join(blocked, ", "))
+	}
+	return checkResult{check: "cron job capacity", status: statusWarn, detail: detail,
+		fix: "add a node with that much free CPU and memory, or the Pod stays Pending until one has room (sizing.md)"}, true
 }
 
 // placeRelease places each Pod of the release, largest first, on the first
@@ -450,6 +503,8 @@ func placeRelease(workloads []workload, capacity nodeCapacity, others, daemons m
 		}
 		result.pending = append(result.pending, pendingPod{workload: pod})
 	}
+
+	result.free = free
 
 	var added []schedulableNode
 	var addedFree []resources
@@ -706,4 +761,10 @@ func checkCapacity(ctx context.Context, k *kube, values *chartValues, r *report)
 	}
 	plan := placeRelease(demand.workloads, capacity, byNode, daemons)
 	r.add(capacityResult(demand, capacity, others, plan, nodeAutoscaler(ctx, k, nodes)))
+	if len(plan.pending) > 0 {
+		return
+	}
+	if result, blocked := cronJobRoomResult(demand.cronJobs, capacity, plan); blocked {
+		r.add(result)
+	}
 }

@@ -34,6 +34,10 @@ var (
 	ErrNotPublished = errors.New("the release or file is not published")
 	// ErrQuotaExceeded is returned when the daily request limit of the licence is reached.
 	ErrQuotaExceeded = errors.New("the daily request limit of the licence is reached")
+	// ErrDownloadInUse is returned when another process writes the same download.
+	ErrDownloadInUse = errors.New("another download of this file runs")
+	// ErrNoSpace is returned when a download does not fit on the disk.
+	ErrNoSpace = errors.New("not enough disk space")
 	// ErrNotCached is returned when the local cache has no copy of an item.
 	ErrNotCached = errors.New("not in the local release cache")
 )

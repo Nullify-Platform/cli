@@ -220,7 +220,7 @@ func smokeTest(ctx context.Context, k *kube, timeout string) error {
 		return err
 	}
 	if err := runHelmTest(ctx, k, timeout); err != nil {
-		return fmt.Errorf("%w: helm test: %w", ErrChecksFailed, err)
+		return fmt.Errorf("%w: %w: %w", ErrChecksFailed, errHelmTest, err)
 	}
 	return nil
 }

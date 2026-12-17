@@ -71,6 +71,7 @@ func findStuckPods(pods podList, now time.Time, managedRegistry string) []stuckP
 		if p.Status.Phase == "Succeeded" {
 			continue
 		}
+		first := len(stuck)
 		for _, condition := range p.Status.Conditions {
 			if condition.Type == "PodScheduled" && condition.Status == "False" && condition.Reason == "Unschedulable" {
 				stuck = append(stuck, stuckPod{pod: p.Metadata.Name, what: "Pod", reason: "Unschedulable", message: condition.Message, fix: unschedulableFix(condition.Message)})
@@ -97,6 +98,9 @@ func findStuckPods(pods podList, now time.Time, managedRegistry string) []stuckP
 				}
 			}
 		}
+		for i := first; i < len(stuck); i++ {
+			stuck[i].warning = stuck[i].warning || p.background()
+		}
 	}
 	return stuck
 }
@@ -105,7 +109,8 @@ func findStuckPods(pods podList, now time.Time, managedRegistry string) []stuckP
 // the values or the cluster decide: an image that cannot be pulled, a missing
 // Secret key, a Pod no node accepts or a container that the kernel killed for
 // memory. It only warns for a container that the kernel killed for memory
-// over 15 minutes ago and that is ready now. It names the Pod, the image and
+// over 15 minutes ago and that is ready now, and for a Pod of a background Job,
+// such as the first vulnerability import. It names the Pod, the image and
 // the Kubernetes message.
 func podStartupResult(pods podList, now time.Time, managedRegistry string) checkResult {
 	stuck := findStuckPods(pods, now, managedRegistry)
