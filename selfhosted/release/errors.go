@@ -34,6 +34,8 @@ var (
 	ErrNotPublished = errors.New("the release or file is not published")
 	// ErrQuotaExceeded is returned when the daily request limit of the licence is reached.
 	ErrQuotaExceeded = errors.New("the daily request limit of the licence is reached")
+	// ErrArchitecture is returned when the bundle of a release needs the name of an architecture.
+	ErrArchitecture = errors.New("name the architecture of the bundle")
 	// ErrDownloadInUse is returned when another process writes the same download.
 	ErrDownloadInUse = errors.New("another download of this file runs")
 	// ErrForeignFile is returned when the name of a partial download is a link or a file of another user.

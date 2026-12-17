@@ -47,7 +47,7 @@ func releaseCommand(s *settings) *cobra.Command {
 
 func releaseDownloadCommand(s *settings) *cobra.Command {
 	var withBundle, noChart, noInfra bool
-	var dir string
+	var dir, architecture string
 	cmd := &cobra.Command{
 		Use:   "download <version>",
 		Short: "Download release.json, its notes, chart and Terraform modules, and check their signatures and digests",
@@ -96,7 +96,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 				}
 			}
 			if withBundle {
-				if result.Bundle, err = downloadBundle(cmd.Context(), ch, version, dir); err != nil {
+				if result.Bundle, err = downloadBundle(cmd.Context(), ch, version, architecture, dir); err != nil {
 					return err
 				}
 			}
@@ -104,6 +104,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&withBundle, "bundle", false, "also download the offline bundle with its SHA-256 and signature")
+	cmd.Flags().StringVar(&architecture, "arch", "", "architecture of the offline bundle, the one of the cluster nodes: amd64 or arm64")
 	cmd.Flags().StringVar(&dir, "dir", ".", "directory for infra, and for the offline bundle with --bundle")
 	cmd.Flags().BoolVar(&noChart, "no-chart", false, "do not pull the chart")
 	cmd.Flags().BoolVar(&noInfra, "no-infra", false, "do not download and unpack the Terraform modules")
@@ -111,10 +112,10 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 }
 
 // downloadBundle ends the download on Ctrl-C with the state of the partial file.
-func downloadBundle(ctx context.Context, ch *release.Channel, version, dir string) (string, error) {
+func downloadBundle(ctx context.Context, ch *release.Channel, version, architecture, dir string) (string, error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return ch.DownloadBundle(ctx, version, dir)
+	return ch.DownloadBundle(ctx, version, architecture, dir)
 }
 
 func releaseVerifyCommand(s *settings) *cobra.Command {

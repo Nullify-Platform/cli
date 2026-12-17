@@ -330,7 +330,7 @@ func TestDownloadBundle(t *testing.T) {
 			f.dist.files["1.3.0/"+name+".sig"] = tt.sig(f.signer, t)
 			dir := t.TempDir()
 
-			path, err := f.channel.DownloadBundle(context.Background(), "1.3.0", dir)
+			path, err := f.channel.DownloadBundle(context.Background(), "1.3.0", "arm64", dir)
 			require.ErrorIs(t, err, tt.wantErr)
 			_, statErr := os.Stat(filepath.Join(dir, name))
 			if tt.wantErr == nil {
@@ -340,6 +340,26 @@ func TestDownloadBundle(t *testing.T) {
 				require.ErrorIs(t, statErr, os.ErrNotExist)
 			}
 		})
+	}
+}
+
+func TestDownloadBundleOfOneArchitecture(t *testing.T) {
+	bundle := []byte("offline bundle bytes")
+	f := newChannelFixture(t)
+	name := "nullify-1.3.0-offline-arm64.tar"
+	f.dist.artifacts[ArtifactBundle] = []string{name, name + ".sha256", name + ".sig"}
+	f.dist.files["1.3.0/"+name] = bundle
+	f.dist.files["1.3.0/"+name+".sha256"] = fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(bundle), name)
+	f.dist.files["1.3.0/"+name+".sig"] = f.signer.sign(t, bundle)
+	dir := t.TempDir()
+
+	path, err := f.channel.DownloadBundle(context.Background(), "1.3.0", "arm64", dir)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, name), path)
+
+	for architecture, want := range map[string]error{"": ErrArchitecture, "s390x": ErrArchitecture, "amd64": ErrNotPublished} {
+		_, err := f.channel.DownloadBundle(context.Background(), "1.3.0", architecture, dir)
+		require.ErrorIs(t, err, want, "architecture %q", architecture)
 	}
 }
 
