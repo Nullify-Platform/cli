@@ -112,7 +112,12 @@ jobs:
           NULLIFY_REQUIRE_RELEASE_KEY=1 NULLIFY_SERVED_RELEASE_KEY_FINGERPRINT="$fingerprint" \
             go test ./trust -run '^TestReleaseBuildEmbedsAKey$' -count=1
       - name: Tag the commit locally
-        run: git tag "v${VERSION}"
+        run: |
+          set -euo pipefail
+          # A rerun of all jobs after a failed publish finds the tag it pushed.
+          if [[ "$(git rev-list -n 1 "refs/tags/v${VERSION}" -- 2>/dev/null || true)" != "$GITHUB_SHA" ]]; then
+            git tag "v${VERSION}"
+          fi
       - name: Build every target
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -542,7 +547,7 @@ jobs:
             cat "$NOTES"
             echo "NULLIFY_NOTES_EOF"
           } >>"$GITHUB_ENV"
-      - name: Create and push tag
+      - name: Check the version and tag the commit locally
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -551,7 +556,7 @@ jobs:
             echo "::error::v${VERSION} is already published. Start a new run for a new version."
             exit 1
           fi
-          # A rerun after a failed publish finds the tag it pushed; any other
+          # A rerun after a failed publish can find the tag it pushed; any other
           # commit under that tag stops the release.
           if REMOTE_SHA="$(git ls-remote --exit-code origin "refs/tags/v${VERSION}^{}" "refs/tags/v${VERSION}" | awk 'NR == 1 { print $1 }')"; then
             git fetch --quiet origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
@@ -562,13 +567,21 @@ jobs:
             echo "v${VERSION} already points at ${GITHUB_SHA}: reusing it."
           else
             git tag "v${VERSION}"
-            git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "v${VERSION}"
           fi
+      # The tag is not on GitHub yet, so the notes name the commit.
+      - name: Write the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LATEST="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="v${VERSION}" \
+            -f target_commitish="$GITHUB_SHA" -f previous_tag_name="$LATEST" --jq .body >"$RUNNER_TEMP/release-notes.md"
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.6
-          args: release --clean
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_CURRENT_TAG: v${{ env.VERSION }}
@@ -602,7 +615,21 @@ jobs:
           subject-checksums: dist/checksums.txt
       # GoReleaser makes a draft. It goes public only after the checks and the
       # provenance above, so its notes never claim what failed.
-      - name: Publish the release
+      # The tag goes to GitHub only now, so a release that fails before this step
+      # leaves no tag.
+      - name: Push the tag and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: |
+          set -euo pipefail
+          if ! git ls-remote --exit-code origin "refs/tags/v${VERSION}" >/dev/null; then
+            git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "v${VERSION}"
+          fi
+          # A late rerun of an older version must not replace the newest one as
+          # "Latest", which the installer and the next version number read.
+          LATEST="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          IS_LATEST=false
+          if [[ "$(printf '%s\n' "$LATEST" "v${VERSION}" | sort -V | tail -n 1)" == "v${VERSION}" ]]; then
+            IS_LATEST=true
+          fi
+          gh release edit "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$IS_LATEST"
