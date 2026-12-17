@@ -133,6 +133,7 @@ func TestChartRulesMatchTheChart(t *testing.T) {
 		head := verb.Split(rule.format, -1)[0]
 		require.Contains(t, templates.String(), head, "the chart has no refusal %q", rule.format)
 	}
+	require.Contains(t, templates.String(), sandboxNetworkRefusal)
 }
 
 func TestConfirmDestructive(t *testing.T) {

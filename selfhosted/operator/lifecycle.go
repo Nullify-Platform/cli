@@ -143,6 +143,7 @@ func (r *installRun) wizard(ctx context.Context, p *prompter, apply bool) error 
 	}
 	_, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name")
 	r.a.certManager, r.a.certManagerChecked = err == nil, true
+	r.a.detectSandboxNetwork(ctx, r.k, r.k.stderr)
 	if err := r.a.collect(p); err != nil {
 		return err
 	}

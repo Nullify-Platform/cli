@@ -101,6 +101,9 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("observability-mode", "observability.mode"),
 	scalarAnswer("otlp-endpoint", "observability.otlp.endpoint"),
 	{flag: "kube-api-cidrs", path: "advanced.networkPolicy.kubeAPICIDRs", read: listAnswer("advanced.networkPolicy.kubeAPICIDRs")},
+	{flag: "sandbox-security-group-ids", path: "advanced.jobs.sandbox.securityGroupIds", read: listAnswer("advanced.jobs.sandbox.securityGroupIds")},
+	{flag: "network-policy-covers-nodes", read: ciliumPolicies},
+	scalarAnswer("network-policy-covers-nodes", "advanced.networkPolicy.coversNodeAddresses"),
 	scalarAnswer("sandbox-runtime-class", "advanced.jobs.sandbox.runtimeClassName"),
 	scalarAnswer("image-registry", "advanced.images.registry"),
 	{flag: "image-pull-secret", path: "advanced.images.pullSecrets", read: setInFiles("advanced.images.pullSecrets")},
@@ -129,6 +132,13 @@ func setInFiles(path string) func(map[string]any) (string, bool) {
 		value, ok := valuesAt(values, path)
 		return "", ok && value != ""
 	}
+}
+
+// ciliumPolicies answers, without a value, the question about the node
+// addresses: the chart takes its Cilium policies as the answer.
+func ciliumPolicies(values map[string]any) (string, bool) {
+	policies, _ := valuesAt(values, "advanced.networkPolicy.fqdnPolicies")
+	return "", policies == "cilium"
 }
 
 func listAnswer(path string) func(map[string]any) (string, bool) {

@@ -17,6 +17,7 @@
 
 ### Added
 
+- On Amazon EKS, `nullify selfhosted setup`, `install` and `config init` ask what keeps the sandbox Pods from the addresses of the nodes and the control plane: security groups of their own (`--sandbox-security-group-ids`, with `ENABLE_POD_ENI` on in the vpc-cni add-on), or Calico or Cilium as the network policy engine (`--network-policy-covers-nodes true`). The values files of `-f` answer the question too. Without an answer they stop with the text of the chart, and when the cluster shows the VPC CNI as its only network plugin they refuse a new install without security groups.
 - `nullify selfhosted setup`, `install`, `upgrade` and `doctor` fail on Amazon EKS when the VPC CNI is the only network plugin and the sandboxes have no security group of their own (`advanced.jobs.sandbox.securityGroupIds`), or when the VPC CNI runs with security groups for Pods off. The VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refused to start every sandbox while these checks passed.
 - `nullify selfhosted doctor` tests the isolation of the sandboxes on an installed release without `--in-cluster`, and `setup` and `install` run the test after the install. `doctor --no-pods` leaves it out.
 - `nullify selfhosted doctor --in-cluster` tests the isolation of the sandboxes: the row `sandbox isolation` fails when a Pod with the labels of a sandbox reaches the Kubernetes API, a kubelet, SSH of a node or the metadata service. With `--no-pods`, the probes of `--in-cluster` do not run, and `doctor` says so.

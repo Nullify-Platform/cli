@@ -567,6 +567,14 @@ func (r *setupRun) extraValues(file string, values map[string]any) (string, erro
 	return path, nil
 }
 
+// detectSandboxNetwork reads the network plugins for a new install. An
+// upgrade keeps its answers: the chart only warns about its sandbox network.
+func (r *setupRun) detectSandboxNetwork(ctx context.Context) {
+	if !r.releaseExists {
+		r.a.detectSandboxNetwork(ctx, r.k, r.cmd.ErrOrStderr())
+	}
+}
+
 // answerValues collects the answers and returns the values files of the
 // release. Without -f files it is the values file of the answers. With
 // them, the files answer the questions that they set, setup asks only the
@@ -588,6 +596,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		}
 		a.prefillFromValues(withGatewayNamespaces(merged, r.k.namespace))
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		r.detectSandboxNetwork(ctx)
 		kubeAPI := a.completeKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 		if err := r.readAWSMaster(ctx, merged); err != nil {
 			return nil, err
@@ -610,6 +619,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		}
 	} else {
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		r.detectSandboxNetwork(ctx)
 	}
 	a.createSecrets = createSecrets
 	if err := a.collect(r.p); err != nil {

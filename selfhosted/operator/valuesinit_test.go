@@ -16,12 +16,12 @@ import (
 // profileAnswers are the flags of a non-interactive run for each profile.
 var profileAnswers = map[string]answers{
 	"minimal": {
-		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
+		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
 		webhookAllowFrom: "10.0.128.0/23", postgresMode: "internal", storeMode: "internal",
 	},
 	"production": {
-		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
+		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example",
 		postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
 		webhookAllowFrom: "10.0.128.0/23",
@@ -859,5 +859,40 @@ func TestLicenceAIModeDecidesTheDefaultProviders(t *testing.T) {
 			}
 		}
 		require.Equal(t, tt.want, fallback, "licence ai.mode %q", tt.mode)
+	}
+}
+
+// TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall proves that config
+// init with a kube context refuses coversNodeAddresses where the Amazon VPC
+// CNI runs alone, unless the release exists: the chart only warns about an
+// upgrade.
+func TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		releases string
+		wantErr  error
+	}{
+		{name: "a new install", releases: "[]", wantErr: ErrInvalidOption},
+		{name: "an existing release", releases: `[{"name":"nullify"}]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "")
+			fakeTools(t, append([]response{{match: "helm*list*", out: tt.releases}}, vpcCNIAlone...))
+			output := filepath.Join(t.TempDir(), "values.yaml")
+			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+			root.AddCommand(New(Options{}))
+			root.SetOut(new(bytes.Buffer))
+			root.SetErr(new(bytes.Buffer))
+			root.SetArgs([]string{"selfhosted", "config", "init", "--values-output", output, "--kube-context", "prod", "--platform", "eks",
+				"--postgres-mode", "internal", "--object-store-mode", "internal", "--network-policy-covers-nodes", "true", "--kube-api-cidrs", "10.0.0.1/32",
+				"--domain", "acme.example", "--tls-mode", "upstream", "--admin-email", "admin@acme.example", "--dex-github-org", "acme",
+				"--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "3",
+				"--ingress-peer-cidrs", "10.0.1.0/24", "--webhook-allow-from", "10.0.3.0/24"})
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
 	}
 }

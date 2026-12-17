@@ -217,6 +217,13 @@ type answers struct {
 	sandboxRuntimeClass  string
 	temporalAddress      string
 	kubeAPICIDRs         string
+	// sandboxSecurityGroups are the security groups of the sandbox Pods on
+	// eks. Without one, networkCoversNodes says if Calico or Cilium keeps
+	// these Pods from the nodes and the control plane. vpcCNIAlone is true
+	// when the cluster shows the Amazon VPC CNI as its only network plugin.
+	sandboxSecurityGroups string
+	networkCoversNodes    string
+	vpcCNIAlone           bool
 	// scmCIDRs are the CIDRs of a GitHub Enterprise Server or Bitbucket Data
 	// Center server on a private network.
 	scmCIDRs  string
@@ -292,6 +299,19 @@ type question struct {
 	// gives: the wizard does not ask it.
 	flagOnly bool
 }
+
+// sandboxNetworkRefusal is the refusal of the chart for an eks install whose
+// sandbox Pods can reach the nodes and the control plane.
+const sandboxNetworkRefusal = "platform eks needs advanced.jobs.sandbox.securityGroupIds (the sandbox_pod_security_group_id output of infra/eks): the VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so no sandbox starts and no dependency scan finishes. With Calico or Cilium as the network policy engine, set advanced.networkPolicy.coversNodeAddresses=true; with the VPC CNI alone this value is not enough. See the page Amazon EKS, Security Groups for Pods"
+
+// vpcCNIAloneRefusal refuses an eks install without sandbox security groups
+// on a cluster whose only network plugin is the Amazon VPC CNI.
+const vpcCNIAloneRefusal = "the Amazon VPC CNI is the only network plugin of this cluster, and it does not apply NetworkPolicy to the addresses of the nodes and the control plane, " +
+	"so advanced.networkPolicy.coversNodeAddresses is not enough and the release refuses to start every sandbox. " +
+	"Give the sandbox Pods security groups of their own with --sandbox-security-group-ids (the sandbox_pod_security_group_id output of infra/eks), " +
+	"with ENABLE_POD_ENI set to \"true\" in the configuration of the vpc-cni add-on, or install Calico or Cilium as the network policy engine"
+
+var securityGroupID = regexp.MustCompile(`^sg-[0-9a-f]+$`)
 
 // alertSecretOptions maps each kind of --alert-receiver to the chart option
 // that names its Secret.
@@ -611,6 +631,19 @@ func (a *answers) questions() []question {
 			question{field: &a.modelSmall, flag: "model-small", prompt: fmt.Sprintf(modelPrompt, "small"), optional: true},
 			question{field: &a.modelStandard, flag: "model-standard", prompt: fmt.Sprintf(modelPrompt, "standard"), optional: true},
 			question{field: &a.modelLarge, flag: "model-large", prompt: fmt.Sprintf(modelPrompt, "large"), optional: true})
+	}
+
+	if a.platform == "eks" {
+		qs = append(qs, question{field: &a.sandboxSecurityGroups, flag: "sandbox-security-group-ids", optional: true,
+			prompt: "Security group IDs of the sandbox Pods, comma-separated; they need ENABLE_POD_ENI set to \"true\" in the vpc-cni add-on (empty: Calico or Cilium is the network policy engine)",
+			usage: "security group IDs of the sandbox Pods on eks, comma-separated: the sandbox_pod_security_group_id output of the Terraform module (advanced.jobs.sandbox.securityGroupIds); " +
+				"they need ENABLE_POD_ENI set to \"true\" in the configuration of the vpc-cni add-on"})
+		if a.sandboxSecurityGroups == "" {
+			qs = append(qs, question{field: &a.networkCoversNodes, flag: "network-policy-covers-nodes", choices: []string{"true", "false"},
+				prompt: "Is Calico or Cilium the network policy engine, and does it keep the sandbox Pods from the addresses of the nodes and the control plane (with the VPC CNI alone, answer false and give security groups)",
+				usage: "true says that Calico or Cilium is the network policy engine on eks and keeps the sandbox Pods from the addresses of the nodes and the control plane " +
+					"(advanced.networkPolicy.coversNodeAddresses); with the VPC CNI alone it is not enough; needed without --sandbox-security-group-ids"})
+		}
 	}
 
 	observeDefault := "bundled"
@@ -1088,6 +1121,11 @@ func (a *answers) collect(p *prompter) error {
 		if *q.field != "" && q.choices != nil && !slices.Contains(q.choices, *q.field) && *q.field != a.valuesGiven[q.flag] {
 			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, q.flag, *q.field, strings.Join(q.choices, ", "))
 		}
+		if q.flag == "sandbox-security-group-ids" {
+			if err := a.validateSandboxNetwork(); err != nil {
+				return err
+			}
+		}
 	}
 	if len(missing) == 0 {
 		if err := a.askObjectStoreCIDRs(p); err != nil {
@@ -1113,9 +1151,39 @@ func (a *answers) collect(p *prompter) error {
 			hint += ". With IAM sign-in the bundled Temporal needs a role with a password: pass --postgres-master-password so that setup makes it, " +
 				"or make the role " + a.temporalRole() + " with a password and give the password with --postgres-temporal-password"
 		}
+		if slices.Contains(missing, "--network-policy-covers-nodes") {
+			hint += ". " + sandboxNetworkRefusal + ". The flags are --sandbox-security-group-ids and --network-policy-covers-nodes"
+		}
 		return fmt.Errorf("%w: set %s%s", ErrInvalidOption, strings.Join(missing, ", "), hint)
 	}
 	return a.validate()
+}
+
+// validateSandboxNetwork refuses an eks install whose sandbox Pods can reach
+// the nodes and the control plane.
+func (a *answers) validateSandboxNetwork() error {
+	if a.platform != "eks" {
+		return nil
+	}
+	if a.sandboxSecurityGroups == "" {
+		switch {
+		case a.vpcCNIAlone:
+			return fmt.Errorf("%w: %s", ErrInvalidOption, vpcCNIAloneRefusal)
+		case a.networkCoversNodes == "false":
+			return fmt.Errorf("%w: %s", ErrInvalidOption, sandboxNetworkRefusal)
+		}
+		return nil
+	}
+
+	groups := strings.Split(a.sandboxSecurityGroups, ",")
+	for i, group := range groups {
+		groups[i] = strings.TrimSpace(group)
+		if !securityGroupID.MatchString(groups[i]) {
+			return fmt.Errorf("%w: --sandbox-security-group-ids %q (want IDs such as sg-0123456789abcdef0, comma-separated)", ErrInvalidOption, group)
+		}
+	}
+	a.sandboxSecurityGroups = strings.Join(groups, ",")
+	return nil
 }
 
 // needsObjectStoreCIDRs reports an external object store on the airgapped
@@ -1388,6 +1456,9 @@ func (a *answers) validate() error {
 		cidrs[i] = prefix.Masked().String()
 	}
 	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+	if err := a.validateSandboxNetwork(); err != nil {
+		return err
+	}
 	privateCIDRs, err := parseCIDRs("--private-cidrs", a.privateCIDRs)
 	if err != nil {
 		return err
@@ -1630,6 +1701,11 @@ func (a *answers) values() map[string]any {
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
 	advanced["networkPolicy"] = networkPolicy
+	if a.platform == "eks" && a.sandboxSecurityGroups != "" {
+		setPath(advanced, "jobs.sandbox.securityGroupIds", strings.Split(a.sandboxSecurityGroups, ","))
+	} else if a.platform == "eks" && a.networkCoversNodes == "true" {
+		networkPolicy["coversNodeAddresses"] = true
+	}
 	sandboxCIDRs := slices.Clone(a.objectStoreCIDRs)
 	if a.privateServer() {
 		serverCIDRs := a.serverCIDRs()
