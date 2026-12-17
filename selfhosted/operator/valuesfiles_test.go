@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ const eksOverlay = `platform: eks
 advanced:
   keys: {provider: awsKms, awsKms: {keyArn: arn:aws:kms:us-east-1:111111111111:key/k}}
   workloadIdentity: {aws: {roleArn: arn:aws:iam::111111111111:role/r}}
+  jobs: {sandbox: {securityGroupIds: [sg-0123456789abcdef0]}}
 ingress:
   className: alb
   allowFrom:
@@ -160,6 +162,50 @@ func TestSetupDetectsTheKubernetesAPIAddresses(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "172.20.0.1/32,fd00::1/128,10.0.36.112/32,10.0.38.89/32", r.a.kubeAPICIDRs)
 	require.Contains(t, r.cmd.ErrOrStderr().(*bytes.Buffer).String(), "detected from the kubernetes Service")
+}
+
+// TestSetupNeedsTheSandboxNetworkOnEKS proves that setup without a terminal
+// stops with the refusal of the chart, unless a flag or a values file says
+// what keeps the sandbox Pods from the nodes.
+func TestSetupNeedsTheSandboxNetworkOnEKS(t *testing.T) {
+	const (
+		eks     = "platform: eks\ningress: {className: alb, allowFrom: [{ipBlock: {cidr: 10.0.1.0/24}}]}\nexposure: {webhooks: {allowFrom: [{ipBlock: {cidr: 10.0.3.0/24}}]}}\npostgresql: {mode: internal}\nobjectStore: {mode: internal}\n"
+		groups  = "advanced.jobs.sandbox.securityGroupIds"
+		covered = "advanced.networkPolicy.coversNodeAddresses"
+	)
+	for _, tt := range []struct {
+		name    string
+		values  string
+		flags   []string
+		want    map[string]any
+		wantErr error
+		message string
+	}{
+		{name: "no answer", values: eks, wantErr: ErrInvalidOption, message: sandboxNetworkRefusal},
+		{name: "the network does not cover the nodes", values: eks, flags: []string{"--network-policy-covers-nodes", "false"}, wantErr: ErrInvalidOption, message: sandboxNetworkRefusal},
+		{name: "a file says that the network does not cover the nodes", values: eks + "advanced: {networkPolicy: {coversNodeAddresses: false}}\n", wantErr: ErrInvalidOption, message: sandboxNetworkRefusal},
+		{name: "not a security group", values: eks, flags: []string{"--sandbox-security-group-ids", "sandbox"}, wantErr: ErrInvalidOption, message: "--sandbox-security-group-ids"},
+		{name: "security groups in a flag", values: eks, flags: []string{"--sandbox-security-group-ids", "sg-0a, sg-0b"}, want: map[string]any{groups: []any{"sg-0a", "sg-0b"}, covered: nil}},
+		{name: "security groups in a file", values: eks + "advanced: {jobs: {sandbox: {securityGroupIds: [sg-0a]}}}\n", want: map[string]any{groups: []any{"sg-0a"}, covered: nil}},
+		{name: "the network covers the nodes, in a flag", values: eks, flags: []string{"--network-policy-covers-nodes", "true"}, want: map[string]any{groups: nil, covered: true}},
+		{name: "the network covers the nodes, in a file", values: eks + "advanced: {networkPolicy: {coversNodeAddresses: true}}\n", want: map[string]any{groups: nil, covered: true}},
+		{name: "the Cilium policies of the chart", values: eks + "advanced: {networkPolicy: {fqdnPolicies: cilium}}\n", want: map[string]any{groups: nil, covered: nil}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := setupWithFlags(t, nil, append(slices.Clone(eksAnswerFlags), tt.flags...)...)
+
+			files, err := r.answerValues(t.Context(), []string{writeOverlay(t, tt.values)})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.message)
+			merged, err := readValuesFiles(files)
+			require.NoError(t, err)
+			for path, want := range tt.want {
+				got, _ := valuesAt(merged, path)
+				require.Equal(t, want, got, path)
+			}
+		})
+	}
 }
 
 func TestDetectKubeAPIKeepsTheFlag(t *testing.T) {

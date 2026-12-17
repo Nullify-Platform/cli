@@ -16,12 +16,12 @@ import (
 // profileAnswers are the flags of a non-interactive run for each profile.
 var profileAnswers = map[string]answers{
 	"minimal": {
-		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
+		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
 		webhookAllowFrom: "10.0.128.0/23", postgresMode: "internal", storeMode: "internal",
 	},
 	"production": {
-		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
+		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example",
 		postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
 		webhookAllowFrom: "10.0.128.0/23",

@@ -217,6 +217,11 @@ type answers struct {
 	sandboxRuntimeClass  string
 	temporalAddress      string
 	kubeAPICIDRs         string
+	// sandboxSecurityGroups are the security groups of the sandbox Pods on
+	// eks. Without one, networkCoversNodes says if another network rule keeps
+	// these Pods from the nodes and the control plane.
+	sandboxSecurityGroups string
+	networkCoversNodes    string
 	// scmCIDRs are the CIDRs of a GitHub Enterprise Server or Bitbucket Data
 	// Center server on a private network.
 	scmCIDRs  string
@@ -292,6 +297,12 @@ type question struct {
 	// gives: the wizard does not ask it.
 	flagOnly bool
 }
+
+// sandboxNetworkRefusal is the refusal of the chart for an eks install whose
+// sandbox Pods can reach the nodes and the control plane.
+const sandboxNetworkRefusal = "platform eks needs advanced.jobs.sandbox.securityGroupIds (the sandbox_pod_security_group_id output of infra/eks): the VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so no sandbox starts and no dependency scan finishes. If Calico, Cilium or another rule of your network covers these addresses, set advanced.networkPolicy.coversNodeAddresses=true. See the page Amazon EKS, Security Groups for Pods"
+
+var securityGroupID = regexp.MustCompile(`^sg-[0-9a-f]+$`)
 
 // alertSecretOptions maps each kind of --alert-receiver to the chart option
 // that names its Secret.
@@ -611,6 +622,18 @@ func (a *answers) questions() []question {
 			question{field: &a.modelSmall, flag: "model-small", prompt: fmt.Sprintf(modelPrompt, "small"), optional: true},
 			question{field: &a.modelStandard, flag: "model-standard", prompt: fmt.Sprintf(modelPrompt, "standard"), optional: true},
 			question{field: &a.modelLarge, flag: "model-large", prompt: fmt.Sprintf(modelPrompt, "large"), optional: true})
+	}
+
+	if a.platform == "eks" {
+		qs = append(qs, question{field: &a.sandboxSecurityGroups, flag: "sandbox-security-group-ids", optional: true,
+			prompt: "Security group IDs of the sandbox Pods, comma-separated (empty: another network rule, such as Calico or Cilium, keeps them from the nodes and the control plane)",
+			usage:  "security group IDs of the sandbox Pods on eks, comma-separated: the sandbox_pod_security_group_id output of the Terraform module (advanced.jobs.sandbox.securityGroupIds)"})
+		if a.sandboxSecurityGroups == "" {
+			qs = append(qs, question{field: &a.networkCoversNodes, flag: "network-policy-covers-nodes", choices: []string{"true", "false"},
+				prompt: "Does Calico, Cilium or another rule of your network keep the sandbox Pods from the addresses of the nodes and the control plane (the VPC CNI does not)",
+				usage: "true says that Calico, Cilium or another rule of your network keeps the sandbox Pods on eks from the addresses of the nodes and the control plane, which the VPC CNI does not " +
+					"(advanced.networkPolicy.coversNodeAddresses); needed without --sandbox-security-group-ids"})
+		}
 	}
 
 	observeDefault := "bundled"
@@ -1113,9 +1136,36 @@ func (a *answers) collect(p *prompter) error {
 			hint += ". With IAM sign-in the bundled Temporal needs a role with a password: pass --postgres-master-password so that setup makes it, " +
 				"or make the role " + a.temporalRole() + " with a password and give the password with --postgres-temporal-password"
 		}
+		if slices.Contains(missing, "--network-policy-covers-nodes") {
+			hint += ". " + sandboxNetworkRefusal + ". The flags are --sandbox-security-group-ids and --network-policy-covers-nodes"
+		}
 		return fmt.Errorf("%w: set %s%s", ErrInvalidOption, strings.Join(missing, ", "), hint)
 	}
 	return a.validate()
+}
+
+// validateSandboxNetwork refuses an eks install whose sandbox Pods can reach
+// the nodes and the control plane.
+func (a *answers) validateSandboxNetwork() error {
+	if a.platform != "eks" {
+		return nil
+	}
+	if a.sandboxSecurityGroups == "" {
+		if a.networkCoversNodes == "false" {
+			return fmt.Errorf("%w: %s", ErrInvalidOption, sandboxNetworkRefusal)
+		}
+		return nil
+	}
+
+	groups := strings.Split(a.sandboxSecurityGroups, ",")
+	for i, group := range groups {
+		groups[i] = strings.TrimSpace(group)
+		if !securityGroupID.MatchString(groups[i]) {
+			return fmt.Errorf("%w: --sandbox-security-group-ids %q (want IDs such as sg-0123456789abcdef0, comma-separated)", ErrInvalidOption, group)
+		}
+	}
+	a.sandboxSecurityGroups = strings.Join(groups, ",")
+	return nil
 }
 
 // needsObjectStoreCIDRs reports an external object store on the airgapped
@@ -1388,6 +1438,9 @@ func (a *answers) validate() error {
 		cidrs[i] = prefix.Masked().String()
 	}
 	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+	if err := a.validateSandboxNetwork(); err != nil {
+		return err
+	}
 	privateCIDRs, err := parseCIDRs("--private-cidrs", a.privateCIDRs)
 	if err != nil {
 		return err
@@ -1630,6 +1683,11 @@ func (a *answers) values() map[string]any {
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
 	advanced["networkPolicy"] = networkPolicy
+	if a.platform == "eks" && a.sandboxSecurityGroups != "" {
+		setPath(advanced, "jobs.sandbox.securityGroupIds", strings.Split(a.sandboxSecurityGroups, ","))
+	} else if a.platform == "eks" && a.networkCoversNodes == "true" {
+		networkPolicy["coversNodeAddresses"] = true
+	}
 	sandboxCIDRs := slices.Clone(a.objectStoreCIDRs)
 	if a.privateServer() {
 		serverCIDRs := a.serverCIDRs()

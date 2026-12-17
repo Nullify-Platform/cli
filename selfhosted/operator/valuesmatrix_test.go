@@ -27,7 +27,7 @@ var matrixAnswers = map[string]string{
 	"postgres-mode": "internal", "object-store-mode": "internal", "postgres-host": "db.acme.example", "postgres-aws-region": "us-east-1", "postgres-ca-file": "/etc/acme/db-ca.pem",
 	"object-store-region": "us-east-1", "object-store-endpoint": "https://s3.acme.example", "bucket-prefix": "acme-nullify",
 	"ai-base-url": "https://llm.acme.example/v1", "ai-model": "sonnet-5.5:3:15", "bedrock-region": "us-east-1",
-	"bedrock-models": "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15", "otlp-endpoint": "https://otlp.acme.example", "vulndb-bundle-version": "2026-11-30",
+	"bedrock-models": "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15", "otlp-endpoint": "https://otlp.acme.example", "vulndb-bundle-version": "2026-11-30", "network-policy-covers-nodes": "true",
 }
 
 // answerAll answers every question as an operator does: with the choice of
@@ -81,6 +81,7 @@ func matrixCases(platform string) map[string]map[string]string {
 		databases[provider] = map[string]string{"postgres-mode": "external", "postgres-provider": provider}
 	}
 	if platform == "eks" {
+		cases["sandbox security group"] = map[string]string{"sandbox-security-group-ids": "sg-0123456789abcdef0"}
 		databases["aurora with passwords"] = map[string]string{"postgres-mode": "external", "postgres-provider": "aurora", "postgres-auth": "password"}
 	}
 	for name, choices := range databases {
