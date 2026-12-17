@@ -563,6 +563,7 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 // cannot start does not end by itself in time.
 func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
+	nextHint, hint := time.Now().Add(jobHintInterval), ""
 	for {
 		var j job
 		if err := k.getJSON(ctx, &j, "job", jobName); err != nil {
@@ -577,12 +578,51 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 			}
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: Job %s did not end in %s", ErrTimeout, jobName, limit)
+			return fmt.Errorf("%w: Job %s did not end in %s%s", ErrTimeout, jobName, limit, hint)
+		}
+		if now := time.Now(); !now.Before(nextHint) {
+			nextHint = now.Add(jobHintInterval)
+			if found := jobHint(ctx, k, jobName); found != hint {
+				hint = found
+				if hint != "" {
+					_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Job %s waits%s. The command continues when the cause is gone\n", jobName, hint)
+				}
+			}
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
 		}
 	}
+}
+
+// jobHintInterval is the time between two looks at why a Job does not run.
+const jobHintInterval = 30 * time.Second
+
+// jobHint says why a Job has no running Pod, as the end of a sentence, or is
+// empty: the cluster refuses the Pod, no node accepts it, or an image or a
+// Secret of it is missing.
+func jobHint(ctx context.Context, k *kube, jobName string) string {
+	var pods podList
+	if err := k.getJSON(ctx, &pods, "pods", "--selector", "batch.kubernetes.io/job-name="+jobName); err != nil {
+		return ""
+	}
+	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
+		first := stuck[0]
+		return fmt.Sprintf(": %s %s %s: %s. Fix: %s", first.pod, first.what, first.reason, truncate(cell(first.message), 240), first.fix)
+	}
+	if len(pods.Items) > 0 {
+		return ""
+	}
+
+	var events struct {
+		Items []struct {
+			Message string `json:"message"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.kind=Job,involvedObject.name="+jobName+",reason=FailedCreate"); err != nil || len(events.Items) == 0 {
+		return ""
+	}
+	return ": the cluster refuses its Pod: " + truncate(cell(events.Items[len(events.Items)-1].Message), 240)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

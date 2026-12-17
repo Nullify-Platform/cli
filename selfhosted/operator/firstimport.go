@@ -40,6 +40,23 @@ func readFirstImport(ctx context.Context, k *kube, pods podList, now time.Time) 
 	return firstImportState(jobs, pods, k.release, now), nil
 }
 
+// checkFirstImport reports the first import, whose failed sources the matcher
+// does not report when the data that it matches with is fresh.
+func checkFirstImport(ctx context.Context, k *kube, r *report) {
+	now := time.Now()
+	pods, err := releasePods(ctx, k)
+	if err != nil {
+		r.fail(vulnDataImportCheck, err.Error())
+		return
+	}
+	state, err := readFirstImport(ctx, k, pods, now)
+	if err != nil {
+		r.fail(vulnDataImportCheck, err.Error())
+		return
+	}
+	r.add(state.result(now))
+}
+
 func firstImportState(jobs jobList, pods podList, release string, now time.Time) firstImport {
 	imports := podList{Items: slices.DeleteFunc(slices.Clone(pods.Items), func(p pod) bool {
 		return !isFirstImportJob(p.jobName(), release)
