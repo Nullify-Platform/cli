@@ -37,18 +37,12 @@ func healthCheck(ctx context.Context, k *kube) error {
 	return runHealthChecks(ctx, k).result()
 }
 
-// repairedByRollback reports whether the release before the upgrade can end
-// the failure of a health check. A certificate, a volume, a pull credential,
-// an AI provider, a vulnerability source or a task Job has the same problem
-// after a rollback, which would only stop the service again and lose data.
-func repairedByRollback(check string) bool {
-	for _, prefix := range []string{"certificate ", "ingress certificate", "volume ", "gitmirror volume ", "image pull credentials", "ai providers", "vulnerability data", "pending jobs", "cron jobs"} {
-		if strings.HasPrefix(check, prefix) {
-			return false
-		}
-	}
-	return true
-}
+// servingChecks are the health checks whose failure means that the release
+// cannot serve: the API or another workload is not ready, or the migrations
+// failed. Only these start the automatic rollback of an upgrade. Every other
+// failure is the same after a rollback, which would stop the service again
+// and lose the data written since the backup.
+var servingChecks = []string{"release", "values", "expected workloads", "rollout", "pods", "crash loops", "pod startup", "migrations"}
 
 // runHealthChecks runs the health checks and prints their table.
 func runHealthChecks(ctx context.Context, k *kube) *report {

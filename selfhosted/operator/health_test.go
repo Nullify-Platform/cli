@@ -178,16 +178,6 @@ func TestCrashLoopResult(t *testing.T) {
 	}
 }
 
-func TestRepairedByRollback(t *testing.T) {
-	for check, want := range map[string]bool{
-		"rollout": true, "expected workloads": true, "crash loops": true, "pod startup": true, "temporal": true, "ai gateway": true, "gitmirror": true,
-		"certificate nullify-tls tls.crt": false, "ingress certificate": false, "volume data-nullify-postgresql-0": false, "gitmirror volume nullify-gitmirror-0": false,
-		"image pull credentials (nullify)": false, "ai providers": false, "vulnerability data": false, "pending jobs": false,
-	} {
-		require.Equal(t, want, repairedByRollback(check), check)
-	}
-}
-
 func TestPreflightResults(t *testing.T) {
 	missing := checkResult{check: "k8s-preflight", status: statusFail,
 		fix: "check the toolbox Pod events and verify the schema-runner image includes k8s-preflight"}
@@ -577,4 +567,22 @@ func TestDoctorReportsExpiredPullSecret(t *testing.T) {
 
 	require.Contains(t, r.results, checkResult{check: "image pull credentials (nullify)", status: statusFail,
 		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix})
+}
+
+func TestOnlyAReleaseThatCannotServeRollsBack(t *testing.T) {
+	fail := func(check string) *report {
+		return &report{failed: 1, results: []checkResult{{check: check, status: statusFail}}}
+	}
+	for _, check := range []string{"rollout", "expected workloads", "crash loops", "pod startup", "migrations"} {
+		u := &upgradeRun{}
+		require.ErrorIs(t, u.recordHealth(fail(check)), ErrChecksFailed, check)
+	}
+	for _, check := range []string{"certificate nullify-tls tls.crt", "ingress certificate", "volume data-nullify-postgresql-0", "image pull credentials (nullify)", "ai providers", "vulnerability data", "pending jobs", "postgres.connections"} {
+		u := &upgradeRun{}
+		require.NoError(t, u.recordHealth(fail(check)), check)
+		require.Equal(t, []string{check}, u.open)
+	}
+	u := &upgradeRun{}
+	require.NoError(t, u.recordHealth(&report{results: []checkResult{{check: "pod startup", status: statusWarn}}}))
+	require.Empty(t, u.open)
 }

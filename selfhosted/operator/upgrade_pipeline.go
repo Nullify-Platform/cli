@@ -321,6 +321,8 @@ type upgradeRun struct {
 	// cleanup is the context of the journal writes and of the work after a
 	// failure. A signal does not cancel it.
 	cleanup context.Context
+	// open names the failed checks that a rollback does not repair.
+	open []string
 }
 
 // runUpgrade upgrades the installed release. Without --apply it prints the
@@ -917,22 +919,32 @@ func (u *upgradeRun) check(ctx context.Context) error {
 	if err := checkVersion(ctx, u.k, u.want); err != nil {
 		return err
 	}
-	health := runHealthChecks(ctx, u.k)
-	var open []string
+	if err := u.recordHealth(runHealthChecks(ctx, u.k)); err != nil {
+		return err
+	}
+	err := smokeTest(ctx, u.k, firstNonEmpty(u.o.testTimeout, "10m"))
+	if err == nil {
+		return nil
+	}
+	if progress, importing := releaseVulnDataImporting(ctx, u.k); importing && errors.Is(err, errHelmTest) {
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: %v. The test also asks the vulnerability database, which is ready when its first import ends (%s)\n", err, progress)
+		u.open = append(u.open, "helm test")
+		return nil
+	}
+	return fmt.Errorf("release upgraded but the smoke test failed: %w", err)
+}
+
+// recordHealth fails when the release cannot serve, and keeps the names of the
+// other failed checks for the result of the upgrade.
+func (u *upgradeRun) recordHealth(health *report) error {
 	for _, result := range health.results {
 		if result.status != statusFail {
 			continue
 		}
-		if repairedByRollback(result.check) {
-			return fmt.Errorf("release upgraded but health checks failed: %w", health.result())
+		if slices.Contains(servingChecks, result.check) {
+			return fmt.Errorf("release upgraded but health checks failed: %s: %w", result.check, health.result())
 		}
-		open = append(open, result.check)
-	}
-	if len(open) > 0 {
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: these checks need your action: %s. The upgrade continues, because a rollback does not repair them; the table above shows the fix\n", strings.Join(open, ", "))
-	}
-	if err := smokeTest(ctx, u.k, firstNonEmpty(u.o.testTimeout, "10m")); err != nil {
-		return fmt.Errorf("release upgraded but the smoke test failed: %w", err)
+		u.open = append(u.open, result.check)
 	}
 	return nil
 }
@@ -993,7 +1005,12 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		if err := releaseLease(ctx, k, holder); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(k.stdout, "release %s upgraded to %s\n", k.release, firstNonEmpty(u.want, j.Chart, u.o.release.chart.ref))
+		target := firstNonEmpty(u.want, j.Chart, u.o.release.chart.ref)
+		_, _ = fmt.Fprintf(k.stdout, "release %s upgraded to %s\n", k.release, target)
+		if len(u.open) > 0 {
+			return &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("release %s runs %s and serves, but these checks need your action: %s. nullify selfhosted health shows each one with its fix",
+				k.release, target, strings.Join(u.open, ", "))}
+		}
 		return nil
 	}
 	if errors.Is(runErr, ErrLeaseLost) {
