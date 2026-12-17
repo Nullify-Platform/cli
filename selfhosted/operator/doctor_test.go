@@ -3,6 +3,8 @@ package operator
 import (
 	"bytes"
 	"cmp"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -188,13 +190,15 @@ func TestChangesOfAnInstallWithOpenSandboxes(t *testing.T) {
 	testHome(t)
 	runHolder(t, "me@host/run-1")
 	const (
-		open     = `"platform":"eks","domain":"a.example","advanced":{"networkPolicy":{"enabled":true}}`
-		grouped  = `"platform":"eks","domain":"a.example","advanced":{"networkPolicy":{"enabled":true},"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}`
+		open     = `"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"advanced":{"networkPolicy":{"enabled":true},"jobs":{"sandbox":{"securityGroupIds":[]}}}`
+		grouped  = `"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"advanced":{"networkPolicy":{"enabled":true},"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}`
 		known    = "the installed release has this fault already, so it does not stop this change"
 		openText = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane"
 		noENI    = "advanced.jobs.sandbox.securityGroupIds has no effect"
 	)
-	preview := []string{"upgrade", "--chart", "/chart", "-f", "/tmp/v.yaml"}
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("domain: a.example\n"), 0o600))
+	preview := []string{"upgrade", "--chart", "/chart", "-f", file, "--allow-removed-values"}
 	upgrade := append(slices.Clone(preview), "--apply", "--yes", "--confirm-release", "nullify", "--no-backup", "--no-maintenance", "--skip-verify")
 	configSet := []string{"config", "set", "domain=b.example", "--chart", "/chart", "--apply", "--yes"}
 	tests := []struct {
@@ -219,10 +223,12 @@ func TestChangesOfAnInstallWithOpenSandboxes(t *testing.T) {
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: "{" + tt.installed + "}"},
 				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`},
 				{match: "helm*--dry-run=client*", out: `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n","chart":{"metadata":{"version":"1.2.0"},"values":{` + tt.planned + `}}}`},
 				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
 				{match: "kubectl*get configmap nullify-operator*", out: operator},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 				{match: "kubectl*get pods --all-namespaces --output=jsonpath*", out: "aws-node-7xk2p\naws-node\naws-eks-nodeagent\n"},
 				{match: "kubectl*get daemonset aws-node*", out: awsNode("true", tt.podENI)},
 				{match: "kubectl*get configmap amazon-vpc-cni*", out: vpcCNIConfigMap("true")},
