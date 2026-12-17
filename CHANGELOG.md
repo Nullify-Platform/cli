@@ -15,6 +15,8 @@
 
 ### Added
 
+- `nullify selfhosted setup` limits a cluster with 16 CPUs or fewer to 4 Jobs at the same time (`advanced.jobs.maxConcurrent`), and shows the limit in its plan.
+- `nullify selfhosted setup` warns when this machine does not trust the certificate of `--tls-cert`: a missing intermediate certificate, or a private CA that the clients must trust.
 - `nullify selfhosted setup` prints the outbound addresses that a firewall must allow, with the port, the machine that opens the connection and the reason.
 - `nullify selfhosted setup` and `config init` ask for the IAM role of the ServiceAccounts on Amazon EKS (`--aws-role-arn`), and setup lists the Amazon S3 buckets to make before the install.
 - `nullify selfhosted version` prints the fingerprints of the release signing keys that the CLI trusts (`releaseKeys` in JSON), or says that the CLI has none and accepts no self-hosted release.

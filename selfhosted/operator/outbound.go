@@ -2,10 +2,13 @@ package operator
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 // SetupOutbound is one address that a firewall must let the install reach.
@@ -27,6 +30,10 @@ const (
 // outboundDocs is the page that lists every outbound destination.
 const outboundDocs = "https://docs.nullify.ai/self-hosted/network-and-data-flow"
 
+// outboundDownloads says what comes from the download host. The cluster reads
+// the snapshot; without it, the first import reads the public feeds.
+const outboundDownloads = "the release files, and the snapshot of the first vulnerability data import"
+
 // ecrRegistry matches the host of an Amazon ECR registry and gives its
 // AWS region.
 var ecrRegistry = regexp.MustCompile(`^\d+\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com$`)
@@ -43,7 +50,8 @@ var outboundUse = map[string]string{
 // for the planned release: the Nullify services of the licence region, the
 // image registry, the AI providers and the source control system. It uses the
 // addresses that the CLI and the egress checks call.
-func (c *setupCheck) outboundAddresses() []SetupOutbound {
+// downloads is the host of the release files, or empty.
+func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 	var list []SetupOutbound
 	add := func(address, from, use string) {
 		host, port, err := hostPort(address)
@@ -65,6 +73,9 @@ func (c *setupCheck) outboundAddresses() []SetupOutbound {
 		if dist, err := c.s.distributionURL(c.lic.claims); err == nil {
 			add(dist, fromMachine, outboundUse["distribution"])
 		}
+	}
+	if downloads != "" {
+		add("https://"+downloads, fromBoth, outboundDownloads)
 	}
 	for _, target := range c.clusterEgressTargets() {
 		add(target.url, fromCluster, outboundUse[target.name])
@@ -90,7 +101,32 @@ func (c *setupCheck) outboundAddresses() []SetupOutbound {
 			add(providerEndpoint(provider, c.k.catalog()), fromCluster, "AI provider "+provider.Type)
 		}
 	}
+	if c.values.Identity.Mode == "oidc" {
+		add(c.values.Identity.IssuerURL, fromCluster, "sign-in at the identity provider")
+	}
+	if c.values.Observability.Mode == "otlp" {
+		add(c.values.Observability.OTLP.Endpoint, fromCluster, "traces, metrics and logs")
+	}
 	return list
+}
+
+// downloadHost returns the host of the download links of release version. It
+// reads a real link, because the name of the bucket can change, and returns
+// only the host: the rest of the link is a temporary credential. It is
+// empty when the distribution service gives no link.
+func (s *settings) downloadHost(ctx context.Context, claims LicenseClaims, version string) string {
+	if s.offline(claims) || version == "" || s.chart != "" && !s.signedChart {
+		return ""
+	}
+	channel, _, err := s.channel(ctx)
+	if err != nil || channel.Client == nil {
+		return ""
+	}
+	links, err := channel.Client.Downloads(ctx, version, release.ArtifactRelease)
+	if err != nil || len(links) == 0 {
+		return ""
+	}
+	return hostOf(links[0].URL)
 }
 
 // objectStoreSteps tells the operator what the release needs on Amazon S3

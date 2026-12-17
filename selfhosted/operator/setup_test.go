@@ -179,19 +179,30 @@ func testCertificate(t *testing.T, hosts []string, notBefore, notAfter time.Time
 func TestCertificateFileResult(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	wildcard := testCertificate(t, []string{"*.example.com", "example.com"}, now.AddDate(0, -1, 0), now.AddDate(1, 0, 0))
-	require.Equal(t, statusPass, certificateFileResult(wildcard, []string{"example.com", "dex.example.com"}, now).status)
+	require.Equal(t, statusPass, certificateFileResult(wildcard, []string{"example.com", "dex.example.com"}, now, testRoots(wildcard)).status)
 
-	other := certificateFileResult(wildcard, []string{"nullify.acme.test"}, now)
+	other := certificateFileResult(wildcard, []string{"nullify.acme.test"}, now, testRoots(wildcard))
 	require.Equal(t, statusFail, other.status)
 	require.Contains(t, other.detail, "nullify.acme.test")
 
 	soon := testCertificate(t, []string{"example.com"}, now.AddDate(0, -1, 0), now.AddDate(0, 0, 5))
-	require.Equal(t, statusWarn, certificateFileResult(soon, []string{"example.com"}, now).status)
+	require.Equal(t, statusWarn, certificateFileResult(soon, []string{"example.com"}, now, testRoots(soon)).status)
 
 	expired := testCertificate(t, []string{"example.com"}, now.AddDate(-1, 0, 0), now.AddDate(0, 0, -1))
-	require.Equal(t, statusFail, certificateFileResult(expired, []string{"example.com"}, now).status)
+	require.Equal(t, statusFail, certificateFileResult(expired, []string{"example.com"}, now, testRoots(expired)).status)
 
-	require.Equal(t, statusFail, certificateFileResult([]byte("not pem"), nil, now).status)
+	require.Equal(t, statusFail, certificateFileResult([]byte("not pem"), nil, now, nil).status)
+
+	private := certificateFileResult(wildcard, []string{"example.com"}, now, x509.NewCertPool())
+	require.Equal(t, statusWarn, private.status)
+	require.Contains(t, private.detail, "does not trust the certificate")
+	require.Contains(t, private.fix, "intermediate certificates")
+}
+
+func testRoots(certificate []byte) *x509.CertPool {
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(certificate)
+	return roots
 }
 
 func TestSetupStateAnswers(t *testing.T) {
@@ -434,4 +445,33 @@ func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 	require.Contains(t, steps, "Open https://nullify.example.com and sign in as admin@example.com.")
 	require.Contains(t, steps, "Finish the onboarding in the web app")
 	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")
+}
+
+func TestSetupLimitsTheJobsOfASmallCluster(t *testing.T) {
+	tests := []struct {
+		name  string
+		milli int64
+		want  int
+	}{
+		{name: "the minimum cluster", milli: 11700, want: 4},
+		{name: "16 CPUs", milli: 16000, want: 4},
+		{name: "a larger cluster", milli: 16001},
+		{name: "unknown CPUs"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster := detectedCluster{MilliCPU: tt.milli}
+			a := &answers{platform: "onprem", postgresPort: "5432", concurrentJobs: cluster.concurrentJobs(), sandboxRuntimeClass: "gvisor"}
+
+			jobs := asMap(asMap(a.values()["advanced"])["jobs"])
+
+			require.Equal(t, "gvisor", asMap(jobs["sandbox"])["runtimeClassName"])
+			if tt.want == 0 {
+				require.NotContains(t, jobs, "maxConcurrent")
+				return
+			}
+			require.Equal(t, tt.want, jobs["maxConcurrent"])
+			require.Contains(t, smallClusterText(tt.want, cluster), "raise it in a values file")
+		})
+	}
 }

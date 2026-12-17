@@ -227,9 +227,12 @@ type answers struct {
 	licenseAIMode string
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
-	objectStoreCIDRs    []string
-	imageRegistry       string
-	awsRoleARN          string
+	objectStoreCIDRs []string
+	imageRegistry    string
+	awsRoleARN       string
+	// concurrentJobs is the limit of concurrent Jobs on a small cluster, or 0
+	// for the default of the chart.
+	concurrentJobs      int
 	sbomImageMirror     string
 	vulndbBundleVersion string
 
@@ -1250,6 +1253,9 @@ func (a *answers) validate() error {
 	if err := a.refuseSaaSSourceControl(); err != nil {
 		return err
 	}
+	if a.awsIdentity() && a.awsRoleARN != "" && !awsRoleARN.MatchString(a.awsRoleARN) {
+		return invalid("--aws-role-arn %q is not the ARN of an IAM role (want arn:aws:iam::<account id>:role/<name>)", a.awsRoleARN)
+	}
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
 	}
@@ -1425,6 +1431,9 @@ func (a *answers) values() map[string]any {
 	advanced := map[string]any{"jobs": map[string]any{}}
 	if a.sandboxRuntimeClass != "" {
 		advanced["jobs"] = map[string]any{"sandbox": map[string]any{"runtimeClassName": a.sandboxRuntimeClass}}
+	}
+	if a.concurrentJobs > 0 {
+		advanced["jobs"].(map[string]any)["maxConcurrent"] = a.concurrentJobs
 	}
 	if a.sandboxDNSIP != "" {
 		advanced["sandbox"] = map[string]any{"dns": map[string]any{"clusterIP": a.sandboxDNSIP}}
@@ -2203,6 +2212,9 @@ func (a *answers) postgresValuesAuth() bool {
 func (a *answers) storeWorkloadIdentity() bool {
 	return a.external(a.storeMode) && a.storeProvider == "s3" && a.storeAuth == "workloadIdentity"
 }
+
+// awsRoleARN matches the ARN of an IAM role in each AWS partition.
+var awsRoleARN = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$`)
 
 // awsIdentity reports an EKS release whose ServiceAccounts call AWS: Amazon S3,
 // Amazon RDS with IAM sign-in, or Amazon Bedrock.

@@ -21,6 +21,26 @@ type detectedCluster struct {
 	// empty.
 	Cloud string `json:"cloud,omitempty"`
 	Nodes int    `json:"nodes"`
+	// MilliCPU is the allocatable CPU of the schedulable nodes, or 0 when the
+	// nodes do not report it.
+	MilliCPU int64 `json:"milliCPU,omitempty"`
+}
+
+// smallClusterMilliCPU is the allocatable CPU at which a cluster counts as
+// small, and smallClusterJobs is the limit of its concurrent Jobs. With more
+// Jobs the scheduler keeps some of them Pending while their deadline runs.
+const (
+	smallClusterMilliCPU = 16000
+	smallClusterJobs     = 4
+)
+
+// concurrentJobs is the limit of concurrent Jobs that setup writes for the
+// cluster, or 0 for the default of the chart.
+func (d detectedCluster) concurrentJobs() int {
+	if d.MilliCPU > 0 && d.MilliCPU <= smallClusterMilliCPU {
+		return smallClusterJobs
+	}
+	return 0
 }
 
 // cloudOfProvider maps the scheme of a node providerID to its cloud.
@@ -59,6 +79,9 @@ func detectCluster(ctx context.Context, k *kube) (detectedCluster, error) {
 	}
 	facts.Platform, facts.Cloud = platformOf(nodes)
 	facts.Nodes = len(nodes.Items)
+	if capacity, err := schedulableCapacity(nodes, nil); err == nil {
+		facts.MilliCPU = capacity.allocatable.milliCPU
+	}
 	if facts.Platform != "openshift" && openshiftAPI(ctx, k) {
 		facts.Platform = "openshift"
 	}

@@ -40,6 +40,9 @@ type setupCheck struct {
 	// installed is true when the release exists: the names must then point
 	// at its load balancer.
 	installed bool
+	// roots are the certificate authorities that sign public certificates;
+	// nil means those of this machine.
+	roots *x509.CertPool
 	// bootstrap is true when setup creates the databases with the master
 	// user of --postgres-master-password.
 	bootstrap bool
@@ -349,7 +352,7 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 			return
 		}
 		hosts, _ := c.publicHosts()
-		r.add(certificateFileResult([]byte(raw), mapValues(hosts), c.now))
+		r.add(certificateFileResult([]byte(raw), mapValues(hosts), c.now, c.roots))
 	case "certManager":
 		issuer := c.values.TLS.CertManagerIssuer
 		var object struct {
@@ -391,10 +394,12 @@ func mapValues(m map[string]string) []string {
 }
 
 // certificateFileResult checks a PEM certificate chain: it is valid now and for
-// 14 more days, and the leaf covers every host.
-func certificateFileResult(raw []byte, hosts []string, now time.Time) checkResult {
+// 14 more days, the leaf covers every host, and a CA of roots signed the
+// chain. Another CA is a warning: a private CA is correct when everything that
+// connects to the install trusts it.
+func certificateFileResult(raw []byte, hosts []string, now time.Time, roots *x509.CertPool) checkResult {
 	const check = "tls certificate"
-	block, _ := pem.Decode(raw)
+	block, rest := pem.Decode(raw)
 	if block == nil || block.Type != "CERTIFICATE" {
 		return checkResult{check: check, status: statusFail, detail: "the file has no PEM certificate", fix: "give --tls-cert the PEM file of the certificate chain"}
 	}
@@ -417,6 +422,14 @@ func certificateFileResult(raw []byte, hosts []string, now time.Time) checkResul
 	if len(missing) > 0 {
 		return checkResult{check: check, status: statusFail, detail: "the certificate does not cover " + strings.Join(missing, ", "),
 			fix: "issue a certificate for every host (a wildcard *." + firstNonEmpty(parentDomain(missing[0]), missing[0]) + " covers them)"}
+	}
+	intermediates := x509.NewCertPool()
+	intermediates.AppendCertsFromPEM(rest)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: now}); err != nil {
+		return checkResult{check: check, status: statusWarn,
+			detail: fmt.Sprintf("this machine does not trust the certificate (issuer %s): %v", leaf.Issuer, err),
+			fix: "with a public CA, put the intermediate certificates after the certificate in the --tls-cert file. With a private CA, make the browsers, the source control server and the CLI trust it " +
+				"(--ca-bundle or NULLIFY_CA_BUNDLE for the CLI)"}
 	}
 	if now.Add(14 * 24 * time.Hour).After(leaf.NotAfter) {
 		return checkResult{check: check, status: statusWarn, detail: "the certificate expires on " + leaf.NotAfter.Format(time.DateOnly), fix: "renew the certificate soon"}

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,6 +13,8 @@ func TestOutboundAddressesNameTheHostThePortAndTheOpener(t *testing.T) {
 	values.GitHub.Enabled, values.GitHub.BaseURL = true, githubCom
 	values.Advanced.Images.Registry = "111122223333.dkr.ecr.eu-west-1.amazonaws.com/nullify"
 	values.Advanced.Images.PullCredentials.Enabled = true
+	values.Identity.Mode, values.Identity.IssuerURL = "oidc", "https://login.example.com/realms/acme"
+	values.Observability.Mode, values.Observability.OTLP.Endpoint = "otlp", "https://otlp.example.com:4318"
 	values.AI.Enabled = true
 	values.AI.Providers = []aiProvider{{Type: "anthropic"}, {Type: "bedrock", Region: "eu-west-1"}}
 	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, lic: &installLicenseFile{claims: LicenseClaims{Region: "eu"}}}
@@ -20,13 +23,16 @@ func TestOutboundAddressesNameTheHostThePortAndTheOpener(t *testing.T) {
 		{Host: "distribution.eu.nullify.ai", Port: "443", From: fromBoth, Use: outboundUse["distribution"]},
 		{Host: "billing.eu.nullify.ai", Port: "443", From: fromCluster, Use: outboundUse["billing"]},
 		{Host: "api.github.com", Port: "443", From: fromCluster, Use: outboundUse["source control"]},
+		{Host: "downloads.example.com", Port: "443", From: fromBoth, Use: outboundDownloads},
+		{Host: "login.example.com", Port: "443", From: fromCluster, Use: "sign-in at the identity provider"},
+		{Host: "otlp.example.com", Port: "4318", From: fromCluster, Use: "traces, metrics and logs"},
 		{Host: "github.com", Port: "443", From: fromCluster, Use: "repository clones"},
 		{Host: "codeload.github.com", Port: "443", From: fromCluster, Use: "repository archives"},
 		{Host: "111122223333.dkr.ecr.eu-west-1.amazonaws.com", Port: "443", From: fromBoth, Use: "the images of the release"},
 		{Host: "prod-eu-west-1-starport-layer-bucket.s3.eu-west-1.amazonaws.com", Port: "443", From: fromBoth, Use: "the image layers, which Amazon ECR serves from Amazon S3"},
 		{Host: "api.anthropic.com", Port: "443", From: fromCluster, Use: "AI provider anthropic"},
 		{Host: "bedrock-runtime.eu-west-1.amazonaws.com", Port: "443", From: fromCluster, Use: "AI provider bedrock"},
-	}, c.outboundAddresses())
+	}, c.outboundAddresses("downloads.example.com"))
 }
 
 func TestSetupNamesTheBucketsAndTheRoleOfAmazonS3(t *testing.T) {
@@ -77,5 +83,25 @@ func TestTheAWSRoleIsAskedOnlyWhenTheReleaseCallsAWS(t *testing.T) {
 			require.Contains(t, flags, "aws-role-arn")
 			require.Equal(t, role, asMap(identity["aws"])["roleArn"])
 		})
+	}
+}
+
+func TestTheAWSRoleMustBeAnARNOfARole(t *testing.T) {
+	for role, valid := range map[string]bool{
+		"arn:aws:iam::111122223333:role/nullify":             true,
+		"arn:aws-us-gov:iam::111122223333:role/team/nullify": true,
+		"nullify": false,
+		"arn:aws:iam::111122223333:policy/nullify": false,
+		"arn:aws:iam::111122223333:role/nullify ":  false,
+	} {
+		a := &answers{platform: "eks", scm: scmGitHub, githubBaseURL: githubCom, storeMode: "external", storeProvider: "s3", storeAuth: "workloadIdentity", awsRoleARN: role}
+
+		err := a.validate()
+
+		if valid {
+			require.NotContains(t, fmt.Sprint(err), "--aws-role-arn", role)
+		} else {
+			require.ErrorContains(t, err, "--aws-role-arn", role)
+		}
 	}
 }

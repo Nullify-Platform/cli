@@ -330,6 +330,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
+	a.concurrentJobs = r.cluster.concurrentJobs()
 	if a.profile == "" && a.licenseAirgapped {
 		a.profile = "airgapped"
 	}
@@ -671,6 +672,9 @@ func (r *setupRun) summary() {
 	}
 	r.sayOutbound()
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
+	if jobs := values.Advanced.Jobs.MaxConcurrent; jobs > 0 {
+		r.say("Jobs: at most %d at the same time (advanced.jobs.maxConcurrent)%s.", jobs, smallClusterText(jobs, r.cluster))
+	}
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
 	}
@@ -679,7 +683,8 @@ func (r *setupRun) summary() {
 // sayOutbound prints the addresses that a firewall must allow.
 func (r *setupRun) sayOutbound() {
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic}
-	r.result.Outbound = c.outboundAddresses()
+	downloads := r.s.downloadHost(r.cmd.Context(), r.lic.claims, r.values.chartVersion)
+	r.result.Outbound = c.outboundAddresses(downloads)
 	if len(r.result.Outbound) == 0 {
 		return
 	}
@@ -687,10 +692,22 @@ func (r *setupRun) sayOutbound() {
 	for _, o := range r.result.Outbound {
 		r.say("  %s:%s  from %s: %s", o.Host, o.Port, o.From, o.Use)
 	}
+	if downloads == "" && !r.s.offline(r.lic.claims) {
+		r.say("  *.s3.<AWS region>.amazonaws.com:443  from %s: %s; the download link names the host", fromBoth, outboundDownloads)
+	}
 	r.say("  Scans and the vulnerability data import call more hosts: %s", outboundDocs)
 	if r.a.saasWebhooks() && r.a.githubApp() {
 		r.say("  Inbound: GitHub.com sends the webhooks from the addresses in the hooks list of https://api.github.com/meta")
 	}
+}
+
+// smallClusterText explains the limit of concurrent Jobs that setup chose for
+// a small cluster.
+func smallClusterText(jobs int, cluster detectedCluster) string {
+	if jobs != cluster.concurrentJobs() {
+		return ""
+	}
+	return fmt.Sprintf(", because the nodes have %d CPUs together; raise it in a values file when you add nodes", cluster.MilliCPU/1000)
 }
 
 // backupAdvice says how to back up the databases of a release that makes no
