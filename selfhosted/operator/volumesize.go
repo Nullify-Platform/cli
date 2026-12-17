@@ -144,10 +144,20 @@ func growVolumes(ctx context.Context, k *kube, changes []volumeSizeChange) error
 		kubectl = "kubectl --context " + k.context + " --namespace " + k.namespace
 	}
 
-	var grow, sets, fixed []string
+	var grow, sets, fixed, larger []string
 	for _, change := range changes {
 		for _, claim := range claims.Items {
 			if !claimOf(claim.Metadata.Name, change) {
+				continue
+			}
+			need, err := claimGrowth(claim, change.planned)
+			if err != nil {
+				return err
+			}
+			if need < 0 {
+				larger = append(larger, fmt.Sprintf("%s has %s, the values make %s", claim.Metadata.Name, claim.size(), change.planned))
+			}
+			if need <= 0 {
 				continue
 			}
 			expands, err := classExpands(ctx, k, claim.Spec.StorageClassName)
@@ -165,19 +175,39 @@ func growVolumes(ctx context.Context, k *kube, changes []volumeSizeChange) error
 			sets = append(sets, change.statefulSet)
 		}
 	}
+	if len(larger) > 0 {
+		return fmt.Errorf("%w: a volume cannot become smaller (%s). Its claim is larger than its StatefulSet says. Set the size of the claim, or a larger one, in the values", ErrInvalidOption, strings.Join(larger, "; "))
+	}
 	if len(fixed) > 0 {
 		return fmt.Errorf("%w: the values make volumes larger that cannot grow, because their StorageClass does not set allowVolumeExpansion: %s. "+
 			"Keep the installed size in the values. Or take a backup, uninstall the release with its volumes, and restore the backup with the new size", ErrInvalidOption, strings.Join(fixed, ", "))
 	}
 
-	steps := append(grow,
-		kubectl+" get pvc   (wait until CAPACITY shows the new size)",
+	var steps []string
+	if len(grow) > 0 {
+		steps = append(grow, kubectl+" get pvc   (wait until CAPACITY shows the new size)")
+	}
+	steps = append(steps,
 		fmt.Sprintf("%s delete statefulset %s --cascade=orphan   (its Pods and volumes stay)", kubectl, strings.Join(sets, " ")),
 		"this command again, with --apply: it makes the StatefulSet again with the new size")
 	for i := range steps {
 		steps[i] = fmt.Sprintf("  %d. %s", i+1, steps[i])
 	}
 	return fmt.Errorf("%w: Kubernetes does not change the volume size of an installed StatefulSet. Nothing changed. To make the volumes larger, run:\n%s", ErrInvalidOption, strings.Join(steps, "\n"))
+}
+
+// claimGrowth returns the bytes that a claim lacks to the planned size. They
+// are negative when the operator grew the claim past it without the values.
+func claimGrowth(claim volumeClaim, planned string) (int64, error) {
+	have, err := parseMemory(claim.size())
+	if err != nil {
+		return 0, fmt.Errorf("size of volume claim %s: %w", claim.Metadata.Name, err)
+	}
+	want, err := parseMemory(planned)
+	if err != nil {
+		return 0, fmt.Errorf("%w: volume size %s: %w", ErrInvalidOption, planned, err)
+	}
+	return want - have, nil
 }
 
 // helmRollback rolls helm back to revision. Kubernetes refuses to change the

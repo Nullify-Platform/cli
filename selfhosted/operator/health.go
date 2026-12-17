@@ -679,26 +679,58 @@ type vulnReadyz struct {
 		DataAge string `json:"data_age"`
 		Error   string `json:"error"`
 	} `json:"syncers"`
+	Sources []struct {
+		Name     string    `json:"name"`
+		Healthy  bool      `json:"healthy"`
+		DataAsOf time.Time `json:"data_as_of"`
+		Error    string    `json:"error"`
+	} `json:"sources"`
 	EnrichmentSources []struct {
 		Name    string `json:"name"`
 		Healthy bool   `json:"healthy"`
 		Error   string `json:"error"`
 	} `json:"enrichment_sources"`
+	// FailedSources are the feeds whose last run failed.
+	FailedSources []failedFeed `json:"failed_sources"`
+}
+
+// failedFeed is a vulnerability feed whose runs fail since FailingSince.
+// LastSuccess is zero for a feed that was never imported.
+type failedFeed struct {
+	Name         string    `json:"name"`
+	FailingSince time.Time `json:"failing_since"`
+	LastSuccess  time.Time `json:"last_success_at"`
+	Error        string    `json:"error"`
+}
+
+// result says which findings a failed feed holds back. The scans run without
+// the feed, so it is a warning.
+func (f failedFeed) result() checkResult {
+	missing := "never imported, so its findings are missing"
+	if !f.LastSuccess.IsZero() {
+		missing = "last imported " + f.LastSuccess.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
+	}
+	return checkResult{check: "vulnerability feed " + f.Name, status: statusWarn,
+		detail: fmt.Sprintf("failing since %s, %s. Cause: %s", f.FailingSince.UTC().Format(time.RFC3339), missing, firstNonEmpty(cell(f.Error), "not recorded")),
+		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-" + f.Name + " tries again on its schedule"}
 }
 
 // vulnDatabaseResult judges the matcher's /readyz report: unhealthy fails,
 // degraded (stale enrichment feeds) warns.
-func vulnDatabaseResult(body []byte) checkResult {
-	var report vulnReadyz
-	if err := json.Unmarshal(body, &report); err != nil {
-		return checkResult{check: "vulnerability data", status: statusFail, detail: "unreadable /readyz: " + err.Error()}
-	}
+func vulnDatabaseResult(report vulnReadyz) checkResult {
 	var stale, fresh []string
 	for _, syncer := range report.Syncers {
 		if syncer.Healthy {
 			fresh = append(fresh, syncer.Name+" "+syncer.DataAge)
 		} else {
 			stale = append(stale, syncer.Name+": "+syncer.Error)
+		}
+	}
+	for _, source := range report.Sources {
+		if source.Healthy {
+			fresh = append(fresh, source.Name+" of "+source.DataAsOf.UTC().Format(time.RFC3339))
+		} else {
+			stale = append(stale, source.Name+": "+source.Error)
 		}
 	}
 	for _, source := range report.EnrichmentSources {
@@ -729,7 +761,12 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 		r.fail("vulnerability data", fmt.Sprintf("/readyz answered %d", status))
 		return
 	}
-	result := vulnDatabaseResult(body)
+	var report vulnReadyz
+	if err := json.Unmarshal(body, &report); err != nil {
+		r.fail("vulnerability data", "unreadable /readyz: "+err.Error())
+		return
+	}
+	result := vulnDatabaseResult(report)
 	if result.status != statusPass {
 		var pods podList
 		if err := k.getJSON(ctx, &pods, "pods", "--selector", "app.kubernetes.io/component=vulndb-refresh"); err == nil {
@@ -751,6 +788,9 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 		}
 	}
 	r.add(result)
+	for _, feed := range report.FailedSources {
+		r.add(feed.result())
+	}
 }
 
 var platformInitContainers = []string{"ca-bundle", "wait-for-schema"}
@@ -798,12 +838,21 @@ func firstImportProgress(pods podList, release string) string {
 	return strings.Join(parts, "; ")
 }
 
+// keyedImportRelease is how much of the release name the chart keeps in the
+// name of a first import CronJob with a key, so that its Jobs have a valid
+// name.
+const keyedImportRelease = 23
+
 // isFirstImportJob reports whether job is the first import Job of release.
 // The CronJob <release>-vulndb-first-import, or with the hex digits of its key
 // at the end, names its Jobs with the digits of their schedule time. An older chart has one Job, <release>-vulndb-refresh, cut
 // to 52 characters, then a dash and 10 hex characters of a digest of its Pod.
 func isFirstImportJob(job, release string) bool {
-	if run, found := strings.CutPrefix(job, name(release, "vulndb-first-import")+"-"); found {
+	run, found := strings.CutPrefix(job, name(release, "vulndb-first-import")+"-")
+	if !found {
+		run, found = strings.CutPrefix(job, strings.TrimSuffix(release[:min(len(release), keyedImportRelease)], "-")+"-vulndb-first-import-")
+	}
+	if found {
 		if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) >= 8 && strings.Trim(key, "0123456789abcdef") == "" {
 			run = rest
 		}

@@ -70,17 +70,30 @@ func unknownNames(call string, names map[string][]string, applied []byte, answer
 	known := func(kind, name string) bool {
 		kind = strings.Replace(kind, "svc", "service", 1)
 		component, ours := strings.CutPrefix(name, "nullify-")
-		if !ours || strings.Contains(answers, `"`+name+`"`) || strings.Contains(answers, "/"+name) {
+		if !ours || strings.Contains(answers, `"`+name+`"`) || strings.Contains(answers, "/"+name) || strings.Contains(answers, "name: "+name) {
 			return true
 		}
 		_, sent := made[name]
 		_, rendered := names[kind+"/"+component]
-		_, withDigest := names[kind+"/"+nameSuffix.ReplaceAllString(component, "")]
-		return sent || rendered || withDigest
+		base := nameSuffix.ReplaceAllString(component, "")
+		_, withDigest := names[kind+"/"+base]
+		_, ofCronJob := names["cronjob/"+base]
+		return sent || rendered || withDigest || kind == "job" && ofCronJob
 	}
 
 	var unknown []string
 	var pod, container string
+	if verb := slices.IndexFunc(args, func(arg string) bool { return arg == "exec" || arg == "logs" }); verb >= 0 {
+		for _, arg := range args[verb+1:] {
+			if arg == "-i" {
+				continue
+			}
+			if !strings.HasPrefix(arg, "-") {
+				pod = arg
+			}
+			break
+		}
+	}
 	for i, arg := range args {
 		next := ""
 		if i+1 < len(args) {
@@ -95,21 +108,24 @@ func unknownNames(call string, names map[string][]string, applied []byte, answer
 		if objectKind.MatchString(arg) && i > 0 && args[i-1] != "create" && next != "" && !strings.HasPrefix(next, "-") && !known(strings.TrimSuffix(arg, "s"), next) {
 			unknown = append(unknown, arg+"/"+next)
 		}
-		if arg == "exec" || arg == "logs" {
-			if !strings.Contains(next, "/") {
-				pod = next
-			}
+		if _, component, found := strings.Cut(arg, "app.kubernetes.io/component="); found {
+			component, _, _ = strings.Cut(component, ",")
+			pod = "nullify-" + component
 		}
 		if arg == "-c" {
 			container = next
 		}
 	}
-	if container == "" {
+	if container == "" || !strings.HasPrefix(pod, "nullify-") {
 		return unknown
 	}
 
 	containers, found := made[pod]
-	if !found {
+	switch {
+	case found:
+	case strings.HasPrefix(pod, "nullify-toolbox"):
+		containers = []string{toolboxContainer}
+	default:
 		containers = chartContainers(names, strings.TrimPrefix(pod, "nullify-"))
 	}
 	if !slices.Contains(containers, container) && !strings.Contains(answers, `"`+container+`"`) {
@@ -212,7 +228,10 @@ func TestUnknownNames(t *testing.T) {
 		{call: "kubectl --namespace nullify create job nullify-backup-manual-1 --from=cronjob/nullify-backups", want: []string{"cronjob/nullify-backups"}},
 		{call: "kubectl --namespace nullify exec nullify-preflight-a1b2c3 -c toolbox -- k8s-preflight -c x"},
 		{call: "kubectl --namespace nullify exec nullify-preflight-a1b2c3 -c preflight -- k8s-preflight", want: []string{"container preflight of Pod nullify-preflight-a1b2c3"}},
-		{call: "kubectl --namespace nullify exec nullify-gitmirror-shard-0 -c gitmirror-shard -- wget"},
+		{call: "kubectl --namespace nullify exec -i nullify-gitmirror-shard-0 -c gitmirror-shard -- wget"},
+		{call: "kubectl --namespace nullify delete job nullify-vulndb-osv-1 --ignore-not-found"},
+		{call: "kubectl logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --prefix -c vuln-database"},
+		{call: "kubectl logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --prefix -c app", want: []string{"container app of Pod nullify-migrate"}},
 		{call: "kubectl --namespace nullify exec nullify-gitmirror-shard-0 -c gitmirror -- wget", want: []string{"container gitmirror of Pod nullify-gitmirror-shard-0"}},
 	} {
 		require.Equal(t, tt.want, unknownNames(tt.call, chartNames(), []byte(pod), tt.answers), tt.call)
