@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- `nullify selfhosted doctor`, `health` and the other commands that start a toolbox Pod say why the Pod cannot start, such as a Secret that does not exist, and stop after about 30 seconds when only a person can fix it. For an image pull that fails they print the reason and keep waiting. Before, they waited 5 minutes and said only that the time ran out.
 - `nullify selfhosted uninstall` without `--purge` warns before it starts, also in the preview, when the installed chart version deletes the CloudNativePG database, and says that a database is kept only when helm keeps it.
 - `nullify selfhosted setup`, `preflight` and `doctor` no longer fail on an empty `postgresql.external.existingSecret` when the release signs in to PostgreSQL with IAM. Before, setup could not install on Amazon RDS or Aurora with IAM sign-in, unless a values file named a Secret there.
 - `nullify pentest --local` says at once that it is reserved for Nullify staff. Before, it pulled the scanner image and then failed with 403. The README no longer offers it.
