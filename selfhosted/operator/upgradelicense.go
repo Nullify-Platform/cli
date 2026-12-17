@@ -14,39 +14,18 @@ import (
 var licenseSecretPath = []string{"license", "existingSecret"}
 
 // releaseLicenseSettings returns the chart values that the licence of the
-// installed release decides, and license.existingSecret. The licence comes
-// from path, else from the licence Secret of the release. The name of that
-// Secret comes from the values files, else from the stored values of the
-// setup Secret, else from the installed values, else it is
-// <release>-license. A release without a licence Secret has no such
+// installed release decides, and license.existingSecret. releaseLicense
+// selects the licence. The name of the licence Secret comes from the values
+// files, else from the stored values of the setup Secret, else from the
+// installed values, else it is <release>-license. A release without a licence Secret has no such
 // settings: it returns nil.
 func releaseLicenseSettings(ctx context.Context, k *kube, path string, files []string) ([]licenseSetting, error) {
 	secret, err := licenseSecretName(ctx, k, files)
 	if err != nil {
 		return nil, err
 	}
-	var raw []byte
-	if path != "" {
-		if raw, err = os.ReadFile(path); err != nil {
-			return nil, fmt.Errorf("read the licence file: %w", err)
-		}
-	} else {
-		_, data, found, err := readSecret(ctx, k, secret)
-		if err != nil {
-			return nil, err
-		}
-		if !found || len(data[licenseSecretKey]) == 0 {
-			return nil, nil
-		}
-		raw = data[licenseSecretKey]
-	}
-
-	bundle, err := parseLicenseBundle(raw)
-	if err != nil {
-		return nil, err
-	}
-	claims, err := bundle.claims()
-	if err != nil {
+	claims, found, err := releaseLicense(ctx, k, path, secret)
+	if err != nil || !found {
 		return nil, err
 	}
 	settings, err := licenseSettings(claims)
@@ -54,6 +33,56 @@ func releaseLicenseSettings(ctx context.Context, k *kube, path string, files []s
 		return nil, err
 	}
 	return append(settings, licenseSetting{path: licenseSecretPath, value: secret}), nil
+}
+
+// releaseLicense returns the licence that decides the settings of the
+// release: the licence in the licence Secret, which the services check, or the
+// file at path when the Secret holds none or the file is a newer licence of the
+// same install. The file of an install profile stays the old one after a
+// renewal, so it never replaces the installed licence. found is false when
+// there is no licence.
+func releaseLicense(ctx context.Context, k *kube, path, secret string) (claims LicenseClaims, found bool, err error) {
+	_, data, _, err := readSecret(ctx, k, secret)
+	if err != nil {
+		return LicenseClaims{}, false, err
+	}
+	raw := data[licenseSecretKey]
+	if path == "" {
+		if len(raw) == 0 {
+			return LicenseClaims{}, false, nil
+		}
+		claims, err = licenseClaims(raw)
+		return claims, err == nil, err
+	}
+
+	file, err := os.ReadFile(path)
+	if err != nil {
+		return LicenseClaims{}, false, fmt.Errorf("read the licence file: %w", err)
+	}
+	claims, err = licenseClaims(file)
+	if err != nil {
+		return LicenseClaims{}, false, err
+	}
+	if len(raw) == 0 {
+		return claims, true, nil
+	}
+
+	installed, err := licenseClaims(raw)
+	if err != nil {
+		return LicenseClaims{}, false, fmt.Errorf("read the licence in Secret %s: %w", secret, err)
+	}
+	if claims.InstallID != installed.InstallID || olderLicense(claims, installed) {
+		return installed, true, nil
+	}
+	return claims, true, nil
+}
+
+func licenseClaims(raw []byte) (LicenseClaims, error) {
+	bundle, err := parseLicenseBundle(raw)
+	if err != nil {
+		return LicenseClaims{}, err
+	}
+	return bundle.claims()
 }
 
 // licenseSecretName returns the name of the licence Secret of the release.

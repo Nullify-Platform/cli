@@ -231,3 +231,34 @@ func TestCurrentValuesTakesTheValuesOfTheRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseLicensePrefersTheInstalledLicence(t *testing.T) {
+	installed := euGatewayLicense
+	installed.ID, installed.InstallID, installed.Serial = "lic-2", "install-a", 2
+	older, newer, download := installed, installed, installed
+	older.ID, older.Serial = "lic-1", 1
+	newer.ID, newer.Serial = "lic-3", 3
+	download.ID, download.InstallID, download.Serial = "lic-download", "", 9
+	for _, tt := range []struct {
+		name   string
+		file   LicenseClaims
+		secret string
+		want   string
+	}{
+		{name: "the file of a profile is the licence before the renewal", file: older, secret: licenseSecretJSON(t, installed), want: "lic-2"},
+		{name: "a newer file of the same install", file: newer, secret: licenseSecretJSON(t, installed), want: "lic-3"},
+		{name: "a download licence", file: download, secret: licenseSecretJSON(t, installed), want: "lic-2"},
+		{name: "no installed licence", file: older, want: "lic-1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{{match: "kubectl*get secret nullify-license*", out: tt.secret}})
+			file, _ := licenseBundleFile(t, tt.file, "credential")
+
+			claims, found, err := releaseLicense(t.Context(), testKube(), file, "nullify-license")
+
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, tt.want, claims.ID)
+		})
+	}
+}
