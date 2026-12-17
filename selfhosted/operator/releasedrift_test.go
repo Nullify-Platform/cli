@@ -50,6 +50,34 @@ func TestNoteDroppedValuesPrintsNoValue(t *testing.T) {
 	require.NotContains(t, stderr.String(), "s3cret")
 }
 
+func TestNoteDroppedValuesWithDottedKeys(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		files string
+		want  string
+	}{
+		{name: "dotted key with a changed value", files: "advanced:\n  jobs:\n    nodeSelector:\n      nullify.io/pool: tasks\n"},
+		{name: "dotted key left out", files: "advanced:\n  jobs:\n    nodeSelector:\n      zone: a\n", want: `defaults of the chart: advanced.jobs.nodeSelector.nullify\.io/pool`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm *get values*", out: `{"advanced":{"jobs":{"nodeSelector":{"nullify.io/pool":"jobs"}}}}`}})
+			files := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(files, []byte(tt.files), 0o600))
+			var stderr bytes.Buffer
+			k := testKube()
+			k.stderr = &stderr
+
+			noteDroppedValues(t.Context(), k, releaseOptions{values: []string{files}})
+
+			if tt.want == "" {
+				require.Empty(t, stderr.String())
+				return
+			}
+			require.Contains(t, stderr.String(), tt.want)
+		})
+	}
+}
+
 func TestNoteUnscheduledPods(t *testing.T) {
 	fakeTools(t, []response{{match: "kubectl *get pods*", out: `{"items":[
 		{"metadata":{"name":"scan-1"},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"0/3 nodes are available: 3 Insufficient cpu."}]}},

@@ -298,6 +298,38 @@ func TestConfigPaths(t *testing.T) {
 	require.False(t, validKey("a b"))
 }
 
+func TestConfigPathsWithDottedKeys(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		key   string
+		unset bool
+		want  map[string]any
+	}{
+		{name: "set a node selector", key: `advanced.jobs.nodeSelector.nullify\.io/pool`,
+			want: map[string]any{"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"nullify.io/pool": "tasks", "zone": "a"}}}}},
+		{name: "unset a node selector", key: `advanced.jobs.nodeSelector.nullify\.io/pool`, unset: true,
+			want: map[string]any{"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"zone": "a"}}}}},
+		{name: "set an annotation", key: `ingress.annotations.alb\.ingress\.kubernetes\.io/scheme`,
+			want: map[string]any{
+				"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"nullify.io/pool": "jobs", "zone": "a"}}},
+				"ingress":  map[string]any{"annotations": map[string]any{"alb.ingress.kubernetes.io/scheme": "tasks"}},
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := map[string]any{"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"nullify.io/pool": "jobs", "zone": "a"}}}}
+
+			if tt.unset {
+				unsetPath(values, tt.key)
+			} else {
+				setPath(values, tt.key, "tasks")
+			}
+
+			require.True(t, validKey(tt.key))
+			require.Equal(t, tt.want, values)
+		})
+	}
+}
+
 func TestBackupRecipient(t *testing.T) {
 	dir := t.TempDir()
 	cert, keyPath, err := newBackupRecipient(dir, "acme", time.Now())

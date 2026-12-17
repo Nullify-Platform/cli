@@ -188,7 +188,7 @@ func validKey(key string) bool {
 	if key == "" {
 		return false
 	}
-	for _, part := range strings.Split(key, ".") {
+	for _, part := range splitPath(key) {
 		if part == "" || strings.ContainsAny(part, " =[]") {
 			return false
 		}
@@ -214,7 +214,7 @@ func normalizeYAML(value any) any {
 }
 
 func setPath(values map[string]any, key string, value any) {
-	parts := strings.Split(key, ".")
+	parts := splitPath(key)
 	current := values
 	for _, part := range parts[:len(parts)-1] {
 		next, ok := current[part].(map[string]any)
@@ -228,7 +228,7 @@ func setPath(values map[string]any, key string, value any) {
 }
 
 func unsetPath(values map[string]any, key string) {
-	parts := strings.Split(key, ".")
+	parts := splitPath(key)
 	current := values
 	for _, part := range parts[:len(parts)-1] {
 		next, ok := current[part].(map[string]any)
