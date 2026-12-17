@@ -175,14 +175,14 @@ func TestRestorePreviewChecksTheKeyAndTheFiles(t *testing.T) {
 	require.ErrorContains(t, err, "decrypt")
 }
 
-func secretJSON(name, key, value string) string {
+func secretWith(name, key, value string) string {
 	return `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + name + `"},"data":{"` + key + `":"` + base64.StdEncoding.EncodeToString([]byte(value)) + `"}}`
 }
 
 func TestSaveReplacedSecretNeverOverwritesACopy(t *testing.T) {
 	const key = "integrations-encryption-key"
 	var fromBackup savedSecret
-	require.NoError(t, json.Unmarshal([]byte(secretJSON("nullify-generated", key, "backup")), &fromBackup))
+	require.NoError(t, json.Unmarshal([]byte(secretWith("nullify-generated", key, "backup")), &fromBackup))
 	for _, tt := range []struct {
 		name, current, earlier string
 		want                   string
@@ -194,9 +194,9 @@ func TestSaveReplacedSecretNeverOverwritesACopy(t *testing.T) {
 		{name: "a copy of an earlier restore", current: "now", earlier: "older", want: "^nullify-generated-[0-9]{14}-before-restore$", wantCreate: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			responses := []response{{match: "kubectl*get secret nullify-generated -o json", out: secretJSON("nullify-generated", key, tt.current)}}
+			responses := []response{{match: "kubectl*get secret nullify-generated -o json", out: secretWith("nullify-generated", key, tt.current)}}
 			if tt.earlier != "" {
-				responses = append(responses, response{match: "kubectl*get secret nullify-generated-before-restore*", out: secretJSON("nullify-generated-before-restore", key, tt.earlier)})
+				responses = append(responses, response{match: "kubectl*get secret nullify-generated-before-restore*", out: secretWith("nullify-generated-before-restore", key, tt.earlier)})
 			}
 			calls := fakeTools(t, responses)
 
@@ -226,8 +226,8 @@ func TestPutBackSecrets(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, []response{
-				{match: "kubectl*get secret nullify-generated-before-restore*", out: secretJSON("nullify-generated-before-restore", "k", "before")},
-				{match: "kubectl*get secret nullify-generated *", out: secretJSON("nullify-generated", "k", "backup")},
+				{match: "kubectl*get secret nullify-generated-before-restore*", out: secretWith("nullify-generated-before-restore", "k", "before")},
+				{match: "kubectl*get secret nullify-generated *", out: secretWith("nullify-generated", "k", "backup")},
 			})
 
 			require.NoError(t, putBackSecrets(t.Context(), testKube(), &tt.j))
@@ -238,7 +238,7 @@ func TestPutBackSecrets(t *testing.T) {
 				return
 			}
 			require.Len(t, log, 3)
-			require.JSONEq(t, secretJSON("nullify-generated", "k", "before"), string(callInput(t, calls, 3)))
+			require.JSONEq(t, secretWith("nullify-generated", "k", "before"), string(callInput(t, calls, 3)))
 			require.Empty(t, tt.j.SavedSecrets)
 		})
 	}
