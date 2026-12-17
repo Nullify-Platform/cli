@@ -156,7 +156,7 @@ func aiKeyFix(k *kube, option string, ref secretRef) string {
 			return fix
 		}
 	}
-	return fix + fmt.Sprintf(", then kubectl --namespace %s rollout restart deployment --selector %s", k.namespace, releaseSelector(k.release))
+	return fix + ", then " + k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release))
 }
 
 func (q *aiKeyRequest) send(ctx context.Context, client *http.Client) (int, []byte, error) {
