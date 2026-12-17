@@ -109,6 +109,15 @@ func configSetCommand(s *settings) *cobra.Command {
 			if len(args) == 0 && !o.ai.given() {
 				return fmt.Errorf("%w: give a <key>=<value>, --ai-providers or a provider key flag", ErrInvalidOption)
 			}
+			if o.ai.given() {
+				k, err := s.installedRelease(cmd)
+				if err != nil {
+					return err
+				}
+				if err := o.ai.readRelease(cmd.Context(), k, args); err != nil {
+					return err
+				}
+			}
 			aiKeys, err := o.ai.resolve()
 			if err != nil {
 				return err
@@ -267,6 +276,23 @@ func copyValues(values map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
+// installedRelease returns the cluster of the release, and refuses a release
+// that is not installed.
+func (s *settings) installedRelease(cmd *cobra.Command) (*kube, error) {
+	k, err := s.kube(cmd)
+	if err != nil {
+		return nil, err
+	}
+	installed, err := k.releaseInstalled(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	if !installed {
+		return nil, fmt.Errorf("%w: %s in namespace %s. Set up the release first: nullify selfhosted setup --license %s", ErrReleaseMissing, k.release, k.namespace, LicenseFileName)
+	}
+	return k, nil
+}
+
 // changeConfig changes the values of the installed release: it refuses
 // settings of the licence and the combinations that the chart refuses,
 // renders the installed chart with the new values, prints the change and,
@@ -274,16 +300,9 @@ func copyValues(values map[string]any) (map[string]any, error) {
 // its checks fail.
 func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys []string, change func(map[string]any), unset bool) error {
 	ctx := cmd.Context()
-	k, err := s.kube(cmd)
+	k, err := s.installedRelease(cmd)
 	if err != nil {
 		return err
-	}
-	installed, err := k.releaseInstalled(ctx)
-	if err != nil {
-		return err
-	}
-	if !installed {
-		return fmt.Errorf("%w: %s in namespace %s. Set up the release first: nullify selfhosted setup --license %s", ErrReleaseMissing, k.release, k.namespace, LicenseFileName)
 	}
 	if err := refuseLicenseKeys(ctx, s, k, keys); err != nil {
 		return err
