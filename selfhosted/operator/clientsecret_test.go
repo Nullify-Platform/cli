@@ -21,6 +21,8 @@ func TestCheckClientSecret(t *testing.T) {
 		{name: "refused in both ways", secret: secretJSON, basic: "invalid_client", post: "invalid_client", status: statusFail, detail: "expired secret; nobody can sign in"},
 		{name: "a provider that takes the secret only in the body", secret: secretJSON, basic: "invalid_client", post: "invalid_grant", status: statusPass, detail: "does not refuse"},
 		{name: "only the supported way counts", secret: secretJSON, methods: `"client_secret_post"`, post: "invalid_client", status: statusFail, detail: "expired secret"},
+		{name: "Keycloak refuses with unauthorized_client", secret: secretJSON, basic: "unauthorized_client", post: "unauthorized_client", status: statusFail, detail: "nobody can sign in"},
+		{name: "an answer about something else is not a pass", secret: secretJSON, basic: "invalid_client", post: "invalid_request", status: statusSkip, detail: "invalid_request"},
 		{name: "no OAuth answer is not a pass", secret: secretJSON, status: statusSkip, detail: "not checked from this machine"},
 		{name: "an empty Secret", secret: `{"data":{}}`, status: statusFail, detail: "has no client-secret"},
 	}
