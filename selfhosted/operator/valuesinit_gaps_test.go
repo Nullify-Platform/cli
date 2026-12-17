@@ -319,11 +319,12 @@ func TestIAMDatabaseSignIn(t *testing.T) {
 func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
 	for _, tt := range []struct {
 		name, auth, secret string
-		bootstrap, want    bool
+		bootstrap          bool
+		want               string
 	}{
-		{name: "IAM sign-in", auth: "rdsIam", want: true},
-		{name: "IAM sign-in with the master password", auth: "rdsIam", bootstrap: true},
-		{name: "IAM sign-in with a bootstrap Secret", auth: "rdsIam", secret: "master"},
+		{name: "IAM sign-in", auth: "rdsIam", want: statusFail},
+		{name: "IAM sign-in with the master password", auth: "rdsIam", bootstrap: true, want: statusSkip},
+		{name: "IAM sign-in with a bootstrap Secret", auth: "rdsIam", secret: "master", want: statusSkip},
 		{name: "password sign-in", auth: "password"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -333,9 +334,14 @@ func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
 
 			(&setupCheck{values: values, bootstrap: tt.bootstrap}).checkPostgresDatabases(r)
 
-			require.Equal(t, tt.want, len(r.results) == 1)
-			if tt.want {
-				require.Equal(t, statusFail, r.results[0].status)
+			if tt.want == "" {
+				require.Empty(t, r.results)
+				return
+			}
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+			if tt.want == statusSkip {
+				require.Contains(t, r.results[0].detail, "database_resource_id")
 			}
 		})
 	}

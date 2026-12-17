@@ -62,6 +62,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkPostgresDatabases(r)
 	c.checkObjectStore(ctx, r)
 	c.checkAdministrator(r)
+	c.checkEntraScopes(r)
 	c.checkIssuer(ctx, r)
 	c.checkIngressController(ctx, r)
 	c.checkSourceControl(ctx, r)
@@ -518,18 +519,24 @@ func (c *setupCheck) checkIngressController(ctx context.Context, r *report) {
 	}
 }
 
+// rdsSignInNote names the IAM permission that setup cannot test: a server that
+// refuses the sign-in shows first at the migrations.
+const rdsSignInNote = "the IAM sign-in is not tested before the install: the IAM role of the release needs rds-db:connect on this server. " +
+	"For a server that you made yourself, set database_resource_id in the Nullify Terraform module, which else gives no permission, and the migrations then fail"
+
 // checkPostgresDatabases fails when nothing in the install creates the
 // databases: the migration Job signs in with an IAM token and runs only the
 // schema migrations. Setup cannot sign in to look for them.
 func (c *setupCheck) checkPostgresDatabases(r *report) {
-	if c.values == nil || c.installed || c.bootstrap {
+	const check = "postgresql databases"
+	if c.values == nil || c.installed || c.values.PostgreSQL.Mode != "external" || c.values.PostgreSQL.External.Auth != "rdsIam" {
 		return
 	}
-	external := c.values.PostgreSQL.External
-	if c.values.PostgreSQL.Mode != "external" || external.Auth != "rdsIam" || external.Bootstrap.MasterSecret != "" {
+	if c.bootstrap || c.values.PostgreSQL.External.Bootstrap.MasterSecret != "" {
+		r.skip(check, rdsSignInNote)
 		return
 	}
-	r.add(checkResult{check: "postgresql databases", status: statusFail,
+	r.add(checkResult{check: check, status: statusFail,
 		detail: "with IAM sign-in (postgresql.external.auth rdsIam) the install does not create the databases, the extensions and the IAM roles, and stops at the migrations when they do not exist",
 		fix:    "pass --postgres-master-password (and --postgres-master-user) so that setup creates them, or pass --postgres-databases-exist when you created them"})
 }

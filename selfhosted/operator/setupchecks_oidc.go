@@ -46,6 +46,18 @@ func (c *setupCheck) checkAdministrator(r *report) {
 			"then pass --admin-group <object id of a group that the administrators are in>"})
 }
 
+// checkEntraScopes refuses the scope groups with Microsoft Entra ID. Entra
+// shows this error only after a person signs in, so signInRequest does not
+// find it.
+func (c *setupCheck) checkEntraScopes(r *report) {
+	if c.values == nil || c.values.Identity.Mode != "oidc" || !entraIssuer(c.values.Identity.IssuerURL) || !slices.Contains(c.values.Identity.Scopes, "groups") {
+		return
+	}
+	r.add(checkResult{check: "oidc scopes", status: statusFail,
+		detail: "identity.scopes has groups, which is not a scope of Microsoft Entra ID: every sign-in would fail",
+		fix:    "set identity.scopes: [openid, email, profile] in a values file and pass it with -f. The groups come from the groups claim of the app registration"})
+}
+
 // checkIssuer reads the discovery document of the OIDC issuer, and sends it
 // the sign-in request of the release with the client of the answers.
 func (c *setupCheck) checkIssuer(ctx context.Context, r *report) {

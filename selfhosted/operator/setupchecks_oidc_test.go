@@ -104,3 +104,30 @@ func TestSupportedScopes(t *testing.T) {
 	require.Equal(t, []string{"openid", "email", "profile"}, supportedScopes(oidcDocument{ScopesSupported: []string{"openid", "email", "offline_access"}}))
 	require.Equal(t, []string{"openid", "email", "profile", "groups"}, supportedScopes(oidcDocument{ScopesSupported: []string{"openid", "groups"}}))
 }
+
+func TestEntraRefusesTheGroupsScope(t *testing.T) {
+	const entra = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+	for _, tt := range []struct {
+		name, issuer string
+		scopes       []string
+		want         bool
+	}{
+		{name: "entra with groups", issuer: entra, scopes: []string{"openid", "email", "profile", "groups"}, want: true},
+		{name: "entra with the standard scopes", issuer: entra, scopes: []string{"openid", "email", "profile"}},
+		{name: "another issuer with groups", issuer: "https://sso.acme.example", scopes: []string{"openid", "groups"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.Identity.Mode, values.Identity.IssuerURL, values.Identity.Scopes = "oidc", tt.issuer, tt.scopes
+			r := &report{table: true}
+
+			(&setupCheck{values: values}).checkEntraScopes(r)
+
+			require.Equal(t, tt.want, len(r.results) == 1)
+			if tt.want {
+				require.Equal(t, statusFail, r.results[0].status)
+				require.Contains(t, r.results[0].fix, "identity.scopes: [openid, email, profile]")
+			}
+		})
+	}
+}
