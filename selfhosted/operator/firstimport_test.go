@@ -80,3 +80,17 @@ func TestAnUpgradeReportsAFailedFirstImportWithoutARollback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{vulnDataImportCheck}, u.open)
 }
+
+func TestCheckFirstImportReportsFailedRuns(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "kubectl * get pods *", out: podsJSON(failedImportPod)},
+		{match: "kubectl * get jobs *", out: `{"items":[` + importJob(3, "Failed") + `]}`},
+	})
+	r := &report{table: true}
+
+	checkFirstImport(t.Context(), testKube(), r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusWarn, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "the last run failed")
+}

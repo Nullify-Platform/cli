@@ -745,6 +745,9 @@ func vulnDatabaseResult(report vulnReadyz) checkResult {
 	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
 	switch report.Status {
 	case "ok":
+		if len(fresh) == 0 {
+			return checkResult{check: "vulnerability data", status: statusWarn, detail: "the matcher reports no source, so the age of the data is unknown", fix: fix}
+		}
 		return checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: " + strings.Join(fresh, ", ")}
 	case "importing":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: " + strings.Join(stale, "; "),
