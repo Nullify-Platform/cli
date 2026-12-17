@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -12,15 +14,17 @@ import (
 )
 
 func TestResumeFilter(t *testing.T) {
-	v, _ := newTestModel(t, chatOnly(t))
-	v, _ = v.Update(sessionsMsg{
-		query: "jek",
-		sessions: []chat.SessionSummary{
+	base, _ := newTestModel(t, chatOnly(t))
+	m, _ := runResume(base.(model), "jek")
+	v, _ := m.Update(sessionsMsg{
+		SessionUpdate: SessionUpdate{Sessions: []chat.SessionSummary{
 			{ID: "one", Title: "Project"},
 			{ID: "two", Title: "Jekyll 東京"},
 			{ID: "three", Title: "Jekyll"},
-		},
-		here: map[string]bool{"three": true},
+		}},
+		picker: m.picker,
+		here:   map[string]bool{"three": true},
+		done:   true,
 	})
 	p := v.(model).picker
 	require.Equal(t, "three", p.sessions[0].ID)
@@ -64,15 +68,107 @@ func TestResumeFilterDuringPageLoad(t *testing.T) {
 	require.Contains(t, v.View().Content, "page 2")
 }
 
-func TestResumeDoesNotInterruptDraft(t *testing.T) {
+func TestResumeFiltersWhileItLoads(t *testing.T) {
 	opts := chatOnly(t)
 	opts.API = &pagedChatAPI{}
 	base, _ := newTestModel(t, opts)
 	m, load := runResume(base.(model), "")
-	v, _ := m.Update(tea.PasteMsg{Content: "A new question"})
+	v, _ := m.Update(tea.PasteMsg{Content: "saved 7"})
 	v, _ = v.Update(load())
-	require.Nil(t, v.(model).picker)
-	require.Equal(t, "A new question", v.(model).input.Value())
+	require.Equal(t, []chat.SessionSummary{{ID: "7", Title: "saved 7"}}, v.(model).picker.sessions)
+	require.Empty(t, v.(model).input.Value())
+}
+
+// liveCatalog sends the updates of the test.
+type liveCatalog struct {
+	stubAPI
+	updates chan SessionUpdate
+	lookup  context.Context
+}
+
+func (a *liveCatalog) SessionCatalog(ctx context.Context) <-chan SessionUpdate {
+	a.lookup = ctx
+	return a.updates
+}
+
+func TestResumeShowsTheChatsOfEachSourceAsItAnswers(t *testing.T) {
+	down, enter := tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter}
+	tests := []struct {
+		name       string
+		keys       []tea.Msg
+		wantFirst  string
+		wantChosen string
+	}{
+		{name: "the first row stays the newest chat", wantFirst: "❯ server chat", wantChosen: "server"},
+		{name: "a highlighted chat stays highlighted", keys: []tea.Msg{down}, wantFirst: "  server chat", wantChosen: "older"},
+		{name: "the filter stays", keys: []tea.Msg{tea.PasteMsg{Content: "older"}}, wantFirst: "❯ older chat", wantChosen: "older"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &liveCatalog{updates: make(chan SessionUpdate, 1)}
+			opened := ""
+			opts := chatOnly(t)
+			opts.API = api
+			opts.Reopen = func(_ context.Context, id string) (ChatSession, error) {
+				opened = id
+				return quietSession(id), nil
+			}
+			base, _ := newTestModel(t, opts)
+
+			m, wait := runResume(base.(model), "")
+			require.Contains(t, m.View().Content, "Saved chats")
+			require.Contains(t, m.View().Content, "Loading saved chats…")
+
+			api.updates <- SessionUpdate{Sessions: []chat.SessionSummary{{ID: "newer", Title: "newer chat"}, {ID: "older", Title: "older chat"}}, Notice: "Waiting for office2"}
+			v, wait := m.Update(wait())
+			require.Contains(t, v.View().Content, "newer chat")
+			require.Contains(t, v.View().Content, "Waiting for office2")
+			require.Contains(t, v.View().Content, "Enter open")
+
+			for _, key := range tt.keys {
+				v, _ = v.Update(key)
+			}
+			api.updates <- SessionUpdate{Sessions: []chat.SessionSummary{{ID: "server", Title: "server chat"}, {ID: "newer", Title: "newer chat"}, {ID: "older", Title: "older chat"}}}
+			v, _ = v.Update(wait())
+			require.Contains(t, ansi.Strip(v.View().Content), tt.wantFirst)
+			require.NotContains(t, v.View().Content, "Waiting for")
+
+			v, open := v.Update(enter)
+			require.Nil(t, v.(model).picker)
+			require.ErrorIs(t, api.lookup.Err(), context.Canceled)
+			open()
+			require.Equal(t, tt.wantChosen, opened)
+		})
+	}
+}
+
+func TestResumeSaysWhyTheListIsEmpty(t *testing.T) {
+	tests := []struct {
+		name   string
+		update SessionUpdate
+		want   string
+	}{
+		{name: "no chats", want: "No earlier chats."},
+		{name: "no source answers", update: SessionUpdate{Err: errors.New("office server 2: timed out")}, want: "Office server 2: timed out"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &liveCatalog{updates: make(chan SessionUpdate, 1)}
+			opts := chatOnly(t)
+			opts.API = api
+			base, _ := newTestModel(t, opts)
+			m, wait := runResume(base.(model), "")
+			api.updates <- tt.update
+			close(api.updates)
+
+			v, wait := m.Update(wait())
+			v, _ = v.Update(wait())
+
+			require.Contains(t, v.View().Content, tt.want)
+			require.Contains(t, v.View().Content, "Esc close")
+			require.NotContains(t, v.View().Content, "Loading")
+		})
+	}
 }
 
 func TestListPointer(t *testing.T) {
@@ -137,6 +233,7 @@ func TestPickerIDsSurviveResize(t *testing.T) {
 	require.Contains(t, v.View().Content, "review-01")
 	require.Contains(t, v.View().Content, "review-02")
 	v, _ = v.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	v, _ = v.Update(sessionsMsg{sessions: []chat.SessionSummary{{ID: strings.Repeat("x", 36) + "-42", Title: title}}})
+	m, _ := runResume(v.(model), "")
+	v, _ = m.Update(sessionsMsg{picker: m.picker, done: true, SessionUpdate: SessionUpdate{Sessions: []chat.SessionSummary{{ID: strings.Repeat("x", 36) + "-42", Title: title}}}})
 	require.Contains(t, v.View().Content, "-42")
 }

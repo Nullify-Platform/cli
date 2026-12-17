@@ -41,6 +41,7 @@
 
 ### Fixed
 
+- `/resume` and F4 open the list of saved chats at once, and show the chats of each source when it answers. Before, the list stayed closed until the slowest source answered.
 - `nullify selfhosted upgrade` lists the migrations over a connection that the installed PostgreSQL accepts when the upgrade turns on its TLS (`postgresql.internal.tls.enabled`). Before, this step waited for a certificate that did not exist yet, and the upgrade stopped. The preview warns about a Secret that the upgrade makes itself, and no longer fails on it.
 - `nullify selfhosted setup`, `install` and `upgrade` run failed migrations again with the same command when the database is in the cluster. Before, they kept the failed Job until you deleted it.
 - `nullify selfhosted rollback` and `restore` stop before any change when Argo CD manages the release, or Flux manages it and its HelmRelease is not suspended. `restore --secrets-only` works as before.

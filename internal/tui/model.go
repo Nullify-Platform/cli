@@ -93,7 +93,6 @@ type model struct {
 	helpTab         int
 	helpTop         int
 	picker          *sessionPicker
-	loadingSessions bool
 	historyRequest  int
 	startingChat    bool
 	completions     []string
@@ -316,16 +315,13 @@ type (
 		clear   bool
 	}
 	sessionsMsg struct {
-		chatID    string
-		previous  *sessionPicker
+		SessionUpdate
+		picker    *sessionPicker
 		tokens    []string
 		nextToken string
-		sessions  []chat.SessionSummary
-		catalog   bool
-		notice    string
 		here      map[string]bool
-		err       error
-		query     string
+		updates   <-chan SessionUpdate
+		done      bool
 	}
 	approvalsMsg struct {
 		chatID  string

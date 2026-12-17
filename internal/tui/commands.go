@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -301,44 +302,71 @@ func runResume(m model, query string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
-	return m.loadSessions([]string{""}, query)
+	_, catalog := m.opts.API.(SessionCatalog)
+	m = m.closePicker()
+	m.picker = &sessionPicker{catalog: catalog, query: chat.SafeLine(query)}
+	m.overlay = overlayPicker
+	return m, m.loadSessions([]string{""})
 }
 
-func (m model) loadSessions(tokens []string, query string) (model, tea.Cmd) {
-	if m.loadingSessions {
-		return m, nil
+// closePicker closes the list of saved chats and stops its lookup.
+func (m model) closePicker() model {
+	if m.picker != nil && m.picker.cancel != nil {
+		m.picker.cancel()
 	}
-	m.loadingSessions = true
-	api, recent, folder, log, chatID, previous := m.opts.API, m.opts.Recent, m.opts.Folder, m.log, m.chatID, m.picker
-	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
-		defer cancel()
-		msg := sessionsMsg{query: query, chatID: chatID, previous: previous, tokens: tokens}
-		if catalog, ok := api.(SessionCatalog); ok {
-			msg.catalog = true
-			msg.sessions, msg.notice, msg.err = catalog.SessionCatalog(ctx)
-		} else {
-			msg.sessions, msg.nextToken, msg.err = api.ListSessions(ctx, 20, tokens[len(tokens)-1])
-		}
-		if previous != nil {
-			msg.here = previous.here
-		} else if recent != nil {
-			ids, readErr := recent.In(folder)
-			if readErr != nil {
-				log.Warn("recent chats not read", logger.Err(readErr))
+	m.overlay, m.picker = overlayNone, nil
+	return m
+}
+
+// loadSessions reads the page of the last token into the open picker.
+func (m model) loadSessions(tokens []string) tea.Cmd {
+	p := m.picker
+	if p.loading {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
+	p.loading, p.cancel = true, cancel
+
+	api, recent, folder, log := m.opts.API, m.opts.Recent, m.opts.Folder, m.log
+	msg := sessionsMsg{picker: p, tokens: tokens, here: p.here}
+	return m.rt.track(func() tea.Msg {
+		if msg.here == nil && recent != nil {
+			ids, err := recent.In(folder)
+			if err != nil {
+				log.Warn("recent chats not read", logger.Err(err))
 			}
 			msg.here = map[string]bool{}
 			for _, id := range ids {
 				msg.here[id] = true
 			}
 		}
+
+		if catalog, ok := api.(SessionCatalog); ok {
+			msg.updates = catalog.SessionCatalog(ctx)
+			return msg.next()
+		}
+		msg.Sessions, msg.nextToken, msg.Err = api.ListSessions(ctx, 20, tokens[len(tokens)-1])
+		msg.done = true
 		return msg
 	})
 }
 
+// next waits for the next update of a catalog lookup. The last message has done set.
+func (msg sessionsMsg) next() tea.Msg {
+	update, open := <-msg.updates
+	if open {
+		msg.SessionUpdate = update
+	}
+	msg.done = !open
+	return msg
+}
+
 type sessionPicker struct {
 	catalog   bool
+	loading   bool
+	cancel    context.CancelFunc
 	sources   string
+	failure   string
 	page      []chat.SessionSummary
 	first     int
 	query     string
@@ -351,39 +379,44 @@ type sessionPicker struct {
 }
 
 func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
-	m.loadingSessions = false
-	if msg.chatID != "" && (msg.chatID != m.chatID || m.picker != msg.previous || m.reopening || m.startingChat || m.state.Turn != nil || m.hookPending || m.info != nil || m.approvalOpen() || m.search != nil) {
+	p := msg.picker
+	if p != m.picker {
 		return m, nil
 	}
-	if msg.previous == nil && (m.overlay != overlayNone || m.input.Value() != "") {
-		return m, nil
+	p.show(msg)
+	if !msg.done {
+		return m, m.rt.track(msg.next)
 	}
-	if msg.err != nil || len(msg.sessions) == 0 {
-		notice := "No earlier chats."
-		if msg.notice != "" {
-			notice = chat.SafeLine(msg.notice)
-		}
-		if msg.err != nil {
-			notice = chat.Sentence(chat.SafeLine(msg.err.Error()))
-		}
-		if m.picker != nil {
-			m.picker.notice = notice
-		} else {
-			m.setHint(notice)
-		}
-		return m, nil
-	}
-	sessions := append([]chat.SessionSummary(nil), msg.sessions...)
-	sort.SliceStable(sessions, func(i, j int) bool { return msg.here[sessions[i].ID] && !msg.here[sessions[j].ID] })
-	query := chat.SafeLine(msg.query)
-	if msg.previous != nil {
-		query = msg.previous.query
-	}
-	m.picker = &sessionPicker{page: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken,
-		catalog: msg.catalog, sources: chat.SafeLine(msg.notice)}
-	m.picker.filter(query)
-	m.overlay = overlayPicker
+	p.loading = false
+	p.cancel()
 	return m, nil
+}
+
+// show puts the chats of msg in the list. The filter stays. So does a highlighted chat below the first row, because
+// the chats of a slower source can move it.
+func (p *sessionPicker) show(msg sessionsMsg) {
+	p.sources = chat.SafeLine(msg.Notice)
+	if msg.Err != nil {
+		text := chat.Sentence(chat.SafeLine(msg.Err.Error()))
+		if len(p.page) == 0 {
+			p.failure = text
+		} else {
+			p.notice = text
+		}
+		return
+	}
+
+	highlighted, first := "", 0
+	if slices.Equal(p.tokens, msg.tokens) && p.selected > 0 {
+		highlighted, first = p.sessions[p.selected].ID, p.first
+	}
+	p.page = slices.Clone(msg.Sessions)
+	sort.SliceStable(p.page, func(i, j int) bool { return msg.here[p.page[i].ID] && !msg.here[p.page[j].ID] })
+	p.here, p.tokens, p.nextToken = msg.here, msg.tokens, msg.nextToken
+	p.filter(p.query)
+	if i := slices.IndexFunc(p.sessions, func(s chat.SessionSummary) bool { return s.ID == highlighted }); i > 0 {
+		p.selected, p.first = i, first
+	}
 }
 
 // relativeTime returns how long before now the RFC 3339 time stamp at is, in words. A time stamp that cannot be
@@ -428,17 +461,17 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	p.first = m.sessionRows().first
 	switch key {
 	case "f3":
-		m.overlay, m.picker = overlayNone, nil
+		m = m.closePicker()
 		return runHome(m, "")
 	case "esc", "f4":
-		m.overlay, m.picker = overlayNone, nil
+		m = m.closePicker()
 	case "right", "pgdown":
 		if p.nextToken != "" {
-			return m.loadSessions(append(p.tokens, p.nextToken), p.query)
+			return m, m.loadSessions(append(p.tokens, p.nextToken))
 		}
 	case "left", "pgup":
 		if len(p.tokens) > 1 {
-			return m.loadSessions(p.tokens[:len(p.tokens)-1], p.query)
+			return m, m.loadSessions(p.tokens[:len(p.tokens)-1])
 		}
 	case "ctrl+u":
 		p.filter("")
@@ -456,11 +489,11 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	case "down":
 		p.selected = max(0, min(p.selected+1, len(p.sessions)-1))
 	case "enter":
-		if len(p.sessions) == 0 || m.loadingSessions {
+		if len(p.sessions) == 0 || p.loading && !p.catalog {
 			return m, nil
 		}
 		chatID := p.sessions[p.selected].ID
-		m.overlay, m.picker = overlayNone, nil
+		m = m.closePicker()
 		return m.reopen(chatID, true, false)
 	}
 	return m, nil

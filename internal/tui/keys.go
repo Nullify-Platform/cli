@@ -284,8 +284,8 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.search = nil
 		return m, nil
 	case m.overlay != overlayNone || len(m.completions) > 0:
-		m.picker = nil
-		m.overlay, m.completions = overlayNone, nil
+		m = m.closePicker()
+		m.completions = nil
 		return m, nil
 	case m.state.Turn != nil:
 		next, cmd := m.reduce(transcript.Interrupt{At: m.now()})
