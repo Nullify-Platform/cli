@@ -8,6 +8,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/output"
 )
 
@@ -70,7 +71,7 @@ func RepositoryContext(ctx context.Context, c *api.Client, repo string) (View, e
 	}
 	snapshot := &repoSnapshot{Repository: &out.Repository}
 	if url := value(out.URL); url != "" {
-		snapshot, err = readSnapshot(ctx, url, nil)
+		snapshot, err = readSnapshot(ctx, url, instance.IsSelfHosted(strings.TrimPrefix(c.BaseURL, "https://")), nil)
 		if err != nil {
 			return View{}, err
 		}

@@ -24,14 +24,19 @@ type codexServer struct {
 	drop  []string
 }
 
-// codexServerFor returns the table of the hosted server at url, or of the local server when url is empty.
-func codexServerFor(url string) codexServer {
+// codexServerFor returns the table of the hosted server at url, or of the local server that command
+// starts when url is empty.
+func codexServerFor(url string, command []string) codexServer {
 	if url != "" {
 		return codexServer{keys: []string{"url"}, lines: map[string]string{"url": "url = " + tomlString(url)}, drop: []string{"command", "args", "env", "cwd"}}
 	}
+	args := make([]string, 0, len(command)-1)
+	for _, arg := range command[1:] {
+		args = append(args, tomlString(arg))
+	}
 	return codexServer{
 		keys:  []string{"command", "args"},
-		lines: map[string]string{"command": `command = "nullify"`, "args": `args = ["mcp", "serve"]`},
+		lines: map[string]string{"command": "command = " + tomlString(command[0]), "args": "args = [" + strings.Join(args, ", ") + "]"},
 		drop:  []string{"url", "bearer_token_env_var", "http_headers", "env_http_headers"},
 	}
 }
