@@ -1001,8 +1001,8 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 		return nil
 	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
-		"find the last deployed revision with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run the same nullify selfhosted command again",
-		ErrHelmPending, state.Version, k.release, state.Info.Status, k.release, k.namespace, k.release, k.namespace)
+		"find the last deployed revision with %s, run %s, then run the same nullify selfhosted command again",
+		ErrHelmPending, state.Version, k.release, state.Info.Status, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
 }
 
 // finish records the result of an upgrade that holds the Lease. Before helm
