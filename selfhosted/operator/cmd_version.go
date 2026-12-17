@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // supportedFactsSchemas are the facts.json schemas that this CLI reads.
@@ -40,6 +41,10 @@ type VersionReport struct {
 	// Latest is the newest release that the cached index or the install's
 	// last usage report acknowledgement names.
 	Latest string `json:"latest,omitempty"`
+	// ReleaseKeys are the SHA-256 fingerprints of the release signing keys
+	// that this CLI trusts. It is empty when the CLI has no key, and then the
+	// CLI accepts no release.
+	ReleaseKeys []string `json:"releaseKeys"`
 	// Verdict is ok, update-available, cli-update-required,
 	// unsupported-facts or unknown.
 	Verdict  string   `json:"verdict"`
@@ -76,6 +81,7 @@ func versionCommand(s *settings) *cobra.Command {
 					_, _ = fmt.Fprintf(w, "Facts:     schema %d\n", report.FactsSchema)
 				}
 				_, _ = fmt.Fprintf(w, "Latest:    %s\n", firstNonEmpty(report.Latest, "unknown (run nullify selfhosted update check)"))
+				_, _ = fmt.Fprintf(w, "Keys:      %s\n", firstNonEmpty(strings.Join(report.ReleaseKeys, ", "), "none (this CLI has no Nullify release signing key, so it accepts no self-hosted release)"))
 				_, _ = fmt.Fprintf(w, "Verdict:   %s\n", report.Verdict)
 				for _, problem := range report.Problems {
 					_, _ = fmt.Fprintf(w, "  - %s\n", problem)
@@ -89,7 +95,7 @@ func versionCommand(s *settings) *cobra.Command {
 // versionReport reads the versions and the skew verdict. A source that
 // cannot be read adds a problem; it never fails the command.
 func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
-	report := VersionReport{CLI: s.opts.CLIVersion, Verdict: VerdictUnknown}
+	report := VersionReport{CLI: s.opts.CLIVersion, ReleaseKeys: []string{}, Verdict: VerdictUnknown}
 	ctx := cmd.Context()
 
 	facts, source, latest, err := s.installedVersion(ctx, cmd)
@@ -99,7 +105,12 @@ func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
 	report.Installed, report.Source, report.Latest = facts.Version, source, latest
 	report.FactsSchema, report.ReleaseManifestSHA256 = facts.FactsSchema, facts.ReleaseManifestSHA256
 
-	if keys, err := s.releaseKeys(); err == nil {
+	keys, err := s.releaseKeys()
+	if err != nil && !errors.Is(err, trust.ErrNoReleaseKeys) {
+		report.Problems = append(report.Problems, err.Error())
+	}
+	if err == nil {
+		report.ReleaseKeys = fingerprints(keys)
 		if cache, err := s.releaseCache(); err == nil {
 			if index, err := cache.Index(keys, s.now()); err == nil {
 				if entry, ok := index.Latest(); ok && (report.Latest == "" || release.Compare(entry.Version, report.Latest) > 0) {

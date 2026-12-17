@@ -22,7 +22,7 @@ const (
 )
 
 // ErrNoReleaseKeys is returned when the key set has no key.
-var ErrNoReleaseKeys = errors.New("this CLI build has no release signing key")
+var ErrNoReleaseKeys = errors.New("this CLI build has no Nullify release signing key, so it accepts no self-hosted release")
 
 // ErrMalformedKeys is returned for a key file that does not parse.
 var ErrMalformedKeys = errors.New("malformed release key file")
