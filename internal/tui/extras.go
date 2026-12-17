@@ -88,7 +88,7 @@ type externalRun struct {
 // externalCommand returns the slash command of c. It runs in the background; its text prints and its proposal opens
 // an approval panel.
 func externalCommand(c ExternalCommand) slashCommand {
-	return slashCommand{name: c.Name, aliases: c.Aliases, usage: c.Usage, description: c.Description, run: func(m model, args string) (model, tea.Cmd) {
+	return slashCommand{name: c.Name, aliases: c.Aliases, usage: c.Usage, description: c.Description, acts: c.Acts, run: func(m model, args string) (model, tea.Cmd) {
 		m.externalID++
 		id, name, rt := m.externalID, c.Name, m.rt
 		m.external = append(slices.Clone(m.external), externalRun{id: id, name: name})
@@ -179,7 +179,7 @@ func customCommand(c customcmd.Command) slashCommand {
 	if c.ArgumentHint != "" {
 		usage = "/" + c.Name + " " + chat.SafeLine(c.ArgumentHint)
 	}
-	return slashCommand{name: c.Name, usage: usage, description: chat.SafeLine(c.Description), source: c.Label(), run: func(m model, args string) (model, tea.Cmd) {
+	return slashCommand{name: c.Name, usage: usage, description: chat.SafeLine(c.Description), source: c.Label(), acts: true, run: func(m model, args string) (model, tea.Cmd) {
 		display := strings.TrimSpace("/" + c.Name + " " + args)
 		return m.sendPrompt(display, c.Expand(args))
 	}}

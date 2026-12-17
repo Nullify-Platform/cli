@@ -503,6 +503,8 @@ func TestAgentChatOffersOnlyCommandsThatWork(t *testing.T) {
 			_, ok := m.findCommand("model")
 			require.True(t, ok)
 			require.Equal(t, tt.want, strings.Contains(strings.Join(m.helpLines(), "\n"), "/rewind"))
+			_, rewind := m.clearOrRewind()
+			require.Equal(t, tt.want, rewind != nil, "double esc opens /rewind only where it is offered")
 			m, _ = m.runSlash("/compact")
 			require.Equal(t, !tt.want, strings.Contains(m.hint, "/skills for the agent's own commands"))
 		})
@@ -523,6 +525,9 @@ func TestEnterOnTheCommandList(t *testing.T) {
 		{name: "the start of two names fills the first", input: "/acc", keys: []tea.Msg{enter}, wantInput: "/accounts "},
 		{name: "the command that the user selects is filled", input: "/acc", keys: []tea.Msg{down, enter}, wantInput: "/access "},
 		{name: "a command that needs an argument is filled", input: "/ste", keys: []tea.Msg{enter}, wantInput: "/steer "},
+		{name: "a command that acts is filled", input: "/acce", keys: []tea.Msg{enter}, wantInput: "/access "},
+		{name: "exit is filled", input: "/q", keys: []tea.Msg{enter}, wantInput: "/quit "},
+		{name: "a new chat is filled", input: "/n", keys: []tea.Msg{enter}, wantInput: "/new "},
 		{name: "text after the name is kept", input: "/acc work", keys: []tea.Msg{enter}, wantInput: "/acc work", wantHint: "Unknown command /acc. Type /help for the list."},
 		{name: "a match in the description does not run", input: "/spend", keys: []tea.Msg{enter}, wantInput: "/spend",
 			wantHint: "Unknown command /spend. Did you mean /accounts?"},
@@ -540,6 +545,7 @@ func TestEnterOnTheCommandList(t *testing.T) {
 			opts := chatOnly(t)
 			opts.Commands = []ExternalCommand{command("accounts", "/accounts [name]", "List shared spend"),
 				command("access", "", "List shared folders"), command("steer", "/steer <message>", "Add a message")}
+			opts.Commands[1].Acts = true
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = update(m, tea.WindowSizeMsg{Width: 90, Height: 30})
 			for _, key := range typed(tt.input) {
@@ -575,6 +581,10 @@ func TestLiveCommandShowsItsResultAsItArrives(t *testing.T) {
 	v, _ = v.Update(posted[1])
 	require.Contains(t, v.(model).screen(), "server 1 · 40% left")
 	require.NotContains(t, v.(model).screen(), "checking")
+
+	cleared := v.(model)
+	cleared.resetTranscript()
+	require.NotContains(t, cleared.screen(), "40% left", "a new chat does not show the text of an older command")
 
 	v, printed := update(v, done)
 	require.Contains(t, printed, "the complete list")

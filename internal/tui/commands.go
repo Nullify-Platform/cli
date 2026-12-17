@@ -36,7 +36,10 @@ type slashCommand struct {
 	description string
 	// source is "project" or "user" for a custom command, and empty for the others.
 	source string
-	run    func(m model, args string) (model, tea.Cmd)
+	// acts is set for a command that changes something, such as the chat or a file. Enter on a part of its name only
+	// fills the name.
+	acts bool
+	run  func(m model, args string) (model, tea.Cmd)
 }
 
 // builtinCommands returns the commands of the CLI itself. A command that needs an option that is not set is left out
@@ -45,13 +48,13 @@ func builtinCommands(opts Options) []slashCommand {
 	commands := []slashCommand{
 		{name: "home", description: "Refresh action items, tickets and PR reviews", run: runHome},
 		{name: "help", usage: "/help [search]", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
-		{name: "clear", aliases: []string{"new"}, description: newChatDescription, run: runClear},
+		{name: "clear", aliases: []string{"new"}, description: newChatDescription, acts: true, run: runClear},
 		{name: "history", usage: "/history [page]", description: "Read saved messages, newest page first", run: runHistory},
 		{name: "resume", aliases: []string{"sessions"}, usage: "/resume [title or ID]", description: "Continue an earlier chat", run: runResume},
 		{name: "find", usage: "/find <text>", description: "Find text in the current transcript", run: runFind},
 		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", run: runReview},
 		{name: "security-review", description: "Review the security of your changes, the same as /review", run: runReview},
-		{name: "init", usage: "/init [force]", description: "Create NULLIFY.md, the project instructions for Nullify", run: confirmInit},
+		{name: "init", usage: "/init [force]", description: "Create NULLIFY.md, the project instructions for Nullify", acts: true, run: confirmInit},
 		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", run: runMemory},
 		{name: "model", usage: "/model [auto|id]", description: "Choose the model for subsequent messages in this session", run: runModel},
 		{name: "status", description: "Show the connection, organisation, folder and settings", run: runStatus},
@@ -60,7 +63,7 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "approvals", description: "Review actions that wait for your approval", run: runApprovals},
 		{name: "add-dir", usage: "/add-dir <path>", description: "Let Nullify work in one more folder", run: runAddDir},
 		{name: "diff", description: "Show the uncommitted changes and the files Nullify changed", run: runDiff},
-		{name: "rewind", aliases: []string{"checkpoint"}, description: "Restore files to a checkpoint before Nullify changed them", run: runRewind},
+		{name: "rewind", aliases: []string{"checkpoint"}, description: "Restore files to a checkpoint before Nullify changed them", acts: true, run: runRewind},
 		{name: "tasks", aliases: []string{"bashes"}, description: "List local background shell commands", run: runTasks},
 		{name: "agent", usage: "/agent [role task]", description: "Choose a role or start a background agent", run: runAgent},
 		{name: "workflow", usage: "/workflow [name task]", description: "Choose a workflow or run its agents in sequence", run: runWorkflow},
@@ -81,10 +84,10 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", run: runIDE},
 		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
 		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
-		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", run: runReconnect},
+		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", acts: true, run: runReconnect},
 		{name: "version", description: "Show the version of the Nullify CLI", run: runVersion},
 		{name: "feedback", aliases: []string{"bug"}, description: "Report a problem or suggest a change", run: runFeedback},
-		{name: "exit", aliases: []string{"quit"}, description: "Exit", run: runExit},
+		{name: "exit", aliases: []string{"quit"}, description: "Exit", acts: true, run: runExit},
 	}...)
 }
 
@@ -204,6 +207,7 @@ func (m *model) resetTranscript() {
 	m.checklist = nil
 	m.stats = sessionStats{started: m.now()}
 	m.serverQueue, m.serverPanel = nil, nil
+	m.external = nil
 	m.state = newState(m.session)
 }
 

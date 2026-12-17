@@ -340,6 +340,9 @@ func (m model) idle() bool {
 // clearOrRewind clears the input, or opens /rewind when the input is empty.
 func (m model) clearOrRewind() (tea.Model, tea.Cmd) {
 	if m.input.Value() == "" {
+		if _, ok := m.findCommand("rewind"); !ok {
+			return m, nil
+		}
 		return runRewind(m, "")
 	}
 	m.pushUndo(m.snapshot())
@@ -510,15 +513,15 @@ func (m model) unnamedChoice() bool {
 	return m.choice == 0 && strings.HasPrefix(choice, "/") && !strings.HasPrefix(choice, strings.ToLower(word))
 }
 
-// enterRuns reports that Enter runs the highlighted command: the typed text names it and no other command. Otherwise
-// Enter fills the name, so that a short prefix or an arrow key never runs a command such as /exit by mistake. A command
-// that needs an argument is filled too.
+// enterRuns reports that Enter runs the highlighted command: the typed text starts its name and no other name, the
+// command needs no argument, and it only shows something. Otherwise Enter fills the name, so that a short prefix or an
+// arrow key never runs a command that acts, such as /exit, by mistake.
 func (m model) enterRuns() bool {
 	choice := m.completions[m.choice]
 	_, word, _ := m.snapshot().completionWord()
 	c, ok := m.findCommand(strings.TrimPrefix(choice, "/"))
 	return ok && len(m.completions) == 1 && strings.TrimSpace(m.input.Value()) == word && !m.unnamedChoice() &&
-		!strings.HasPrefix(c.usage, "/"+c.name+" <")
+		!strings.HasPrefix(c.usage, "/"+c.name+" <") && !c.acts
 }
 
 func (m *model) complete() {
