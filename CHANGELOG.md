@@ -37,6 +37,7 @@
 
 - `nullify selfhosted setup` tests the OIDC issuer from each node that can run an api Pod (at most 20), and `doctor --in-cluster` from the node of each api Pod. When one node cannot reach it, some sign-ins fail.
 - `nullify selfhosted setup`, `doctor` and `config set --ai-providers` warn when the licence has pentests and the AI providers have only Claude models. The attack steps of a pentest never run on a Claude model.
+- `nullify selfhosted setup` gives a new database in the release (`postgresql.mode: internal`) a volume of 50Gi, unless a values file sets `postgresql.internal.storage`. The chart default of 20Gi is too small for the vulnerability data. An installed database keeps its size.
 - At the daily limit of the licence, the CLI says what the limit counts, when it resets and what it means for the running install.
 - `nullify selfhosted setup` prints the load balancer address of each host name. It printed one address for all of them.
 - `nullify selfhosted setup` no longer stops when this machine cannot reach a private database or object store: it warns, and tests the connection from a Pod in the cluster before the install.

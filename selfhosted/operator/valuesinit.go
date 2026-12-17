@@ -233,6 +233,9 @@ type answers struct {
 	licenseAirgapped bool
 	// licenseAIMode is the ai.mode that the licence decides, or empty.
 	licenseAIMode string
+	// postgresStorage is the volume size of a database in the release, or
+	// empty for the default of the chart.
+	postgresStorage string
 	// licensePentests is set when the licence has the pentest product.
 	licensePentests bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
@@ -1532,6 +1535,9 @@ func (a *answers) values() map[string]any {
 		"ai":            a.aiValues(),
 		"observability": map[string]any{"mode": a.observabilityMode},
 		"advanced":      advanced,
+	}
+	if a.postgresMode == "internal" && a.postgresStorage != "" {
+		setPath(values, "postgresql.internal.storage", a.postgresStorage)
 	}
 	if a.external(a.postgresMode) {
 		external := map[string]any{
