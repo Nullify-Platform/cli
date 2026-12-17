@@ -233,6 +233,8 @@ type answers struct {
 	licenseAirgapped bool
 	// licenseAIMode is the ai.mode that the licence decides, or empty.
 	licenseAIMode string
+	// licensePentests is set when the licence has the pentest product.
+	licensePentests bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
 	objectStoreCIDRs []string
@@ -1414,8 +1416,13 @@ func (a *answers) validate() error {
 		return err
 	}
 	if slices.Equal(a.aiProviderList(), []string{"bedrock"}) && !a.autofixOff && features["autofix"] != false {
+		add := "Add one (--ai-providers bedrock,fireworks or bedrock,anthropic)"
+		if a.licensePentests && features[productPentest] != false {
+			add = "Add Fireworks (--ai-providers bedrock,fireworks), which then receives the pentest prompts. " +
+				"bedrock,anthropic is enough for autofix but not for pentests: their attack steps never run on a Claude model"
+		}
 		return invalid("--ai-providers bedrock alone cannot run autofix: its sandboxes reach the model through a gateway that needs a provider with an API key. " +
-			"Add one (--ai-providers bedrock,fireworks or bedrock,anthropic), or turn autofix off with --features autofix=false")
+			add + ". Or turn autofix off with --features autofix=false")
 	}
 	return nil
 }

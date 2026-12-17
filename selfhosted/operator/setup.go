@@ -332,6 +332,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	s, a := r.s, r.a
 	a.licenseAirgapped = s.airgapped() || s.offline(r.lic.claims)
 	a.licenseAIMode = licenseAIMode(r.lic.claims)
+	a.licensePentests = slices.Contains(r.lic.claims.Products, productPentest)
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
@@ -600,6 +601,9 @@ func (r *setupRun) check(ctx context.Context) error {
 	progress := rep.progress
 	rep.progress = nil
 	for _, result := range all.results {
+		if result.check == checkPentests {
+			continue
+		}
 		if result.check == "license" {
 			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
 		}
@@ -926,6 +930,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	preflight(ctx, r.k, r.values, rep)
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
 	c.probeClusterEgress(ctx, rep)
+	c.probePlannedIssuer(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)
@@ -1071,6 +1076,7 @@ func (r *setupRun) verify(ctx context.Context) error {
 	planned := *c
 	planned.values = r.values
 	planned.probeClusterEgress(ctx, rep)
+	planned.probePlannedIssuer(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("doctor: %w", err)

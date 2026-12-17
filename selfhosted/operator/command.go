@@ -431,6 +431,7 @@ func installCommand(s *settings) *cobra.Command {
 			a.licenseAirgapped = s.airgapped() || (lic != nil && s.offline(lic.claims))
 			if lic != nil {
 				a.licenseAIMode = licenseAIMode(lic.claims)
+				a.licensePentests = slices.Contains(lic.claims.Products, productPentest)
 			}
 			p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if !apply {

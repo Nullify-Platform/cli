@@ -34,8 +34,8 @@ var egressProbePullGrace = 30 * time.Second
 // clusterEgressTargets lists the addresses outside the cluster that the
 // workloads of the release call: billing and the image distribution service
 // of the licence, the AI gateway of Nullify when it is the AI provider, the
-// OIDC issuer, the API of the source control system, and an external database
-// and object store.
+// API of the source control system, and an external database and object store.
+// probePlannedIssuer tests the OIDC issuer.
 func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 	var targets []clusterEgressTarget
 	if !c.s.offline(c.lic.claims) {
@@ -48,9 +48,6 @@ func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 		if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
 			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
 		}
-	}
-	if identity := c.values.Identity; identity.Mode == "oidc" && identity.IssuerURL != "" {
-		targets = append(targets, clusterEgressTarget{name: "oidc issuer", url: identity.IssuerURL, source: "identity.issuerURL"})
 	}
 	targets = append(targets, sourceControlTargets(c.values)...)
 	return append(targets, c.dataStoreTargets()...)
@@ -251,6 +248,20 @@ type egressProbePod struct {
 // run: a FAIL when the nodes cannot pull its image, a WARN otherwise, so
 // that a probe that cannot start never stops setup.
 func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, checkResult) {
+	box, result := createEgressProbe(ctx, k, manifest)
+	if box == nil {
+		return nil, result
+	}
+	if result := box.waitEgressProbe(ctx, time.Now().Add(egressProbePodWait)); result.status != "" {
+		box.stop(ctx)
+		return nil, result
+	}
+	return box, checkResult{}
+}
+
+// createEgressProbe creates the probe Pod. It returns nil and a WARN row when
+// the cluster refuses the Pod.
+func createEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, checkResult) {
 	pod := manifest["metadata"].(map[string]any)["name"].(string)
 	data, err := json.Marshal(manifest)
 	if err != nil {
@@ -260,12 +271,16 @@ func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*t
 		return nil, checkResult{check: "cluster egress", status: statusWarn, detail: "create the probe Pod: " + err.Error(),
 			fix: "nullify selfhosted doctor --in-cluster checks the egress after the install"}
 	}
-	box := &toolbox{k: k, pod: pod}
-	deadline := time.Now().Add(egressProbePodWait)
+	return &toolbox{k: k, pod: pod}, checkResult{}
+}
+
+// waitEgressProbe waits until the probe Pod runs. It returns an empty result,
+// or the row that says why the Pod does not run.
+func (t *toolbox) waitEgressProbe(ctx context.Context, deadline time.Time) checkResult {
 	var pullFailed time.Time
 	for {
 		var status egressProbePod
-		if err := k.getJSON(ctx, &status, "pod", pod); err == nil {
+		if err := t.k.getJSON(ctx, &status, "pod", t.pod); err == nil {
 			result, done := probePodState(status)
 			if done && result.status == statusFail {
 				if pullFailed.IsZero() {
@@ -276,17 +291,12 @@ func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*t
 				pullFailed = time.Time{}
 			}
 			if done {
-				if result.status == "" {
-					return box, checkResult{}
-				}
-				box.stop(ctx)
-				return nil, result
+				return result
 			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			box.stop(ctx)
-			return nil, checkResult{check: "cluster egress", status: statusWarn, detail: fmt.Sprintf("the probe Pod %s did not start within %s", pod, egressProbePodWait),
-				fix: "kubectl --namespace " + k.namespace + " get events shows why; nullify selfhosted doctor --in-cluster checks the egress after the install"}
+			return checkResult{check: "cluster egress", status: statusWarn, detail: fmt.Sprintf("the probe Pod %s did not start within %s", t.pod, egressProbePodWait),
+				fix: "kubectl --namespace " + t.k.namespace + " get events shows why; nullify selfhosted doctor --in-cluster checks the egress after the install"}
 		}
 		select {
 		case <-ctx.Done():

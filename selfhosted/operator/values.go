@@ -52,9 +52,10 @@ type namedRef struct {
 
 // aiProvider is one entry of ai.providers.
 type aiProvider struct {
-	Type    string `json:"type"`
-	BaseURL string `json:"baseURL"`
-	Region  string `json:"region"`
+	Type    string    `json:"type"`
+	BaseURL string    `json:"baseURL"`
+	Region  string    `json:"region"`
+	Models  []aiModel `json:"models"`
 	Auth    struct {
 		APIKeySecret      secretRef `json:"apiKeySecret"`
 		CredentialsSecret secretRef `json:"credentialsSecret"`
@@ -165,8 +166,9 @@ type chartValues struct {
 		} `json:"external"`
 	} `json:"objectStore"`
 	AI struct {
-		Enabled   bool         `json:"enabled"`
-		Providers []aiProvider `json:"providers"`
+		Enabled   bool              `json:"enabled"`
+		Providers []aiProvider      `json:"providers"`
+		Roles     map[string]aiRole `json:"roles"`
 	} `json:"ai"`
 	Observability struct {
 		Mode string `json:"mode"`
@@ -238,6 +240,9 @@ func (t tenantEntry) idOption() (string, string) {
 }
 
 type advancedValues struct {
+	AI struct {
+		FallbackModel string `json:"fallbackModel"`
+	} `json:"ai"`
 	Images struct {
 		Registry    string `json:"registry"`
 		PullSecrets []struct {

@@ -71,6 +71,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkLicense(ctx, k, values, r)
 	checkCapacity(ctx, k, values, r)
 	checkAI(values, r)
+	checkInstalledPentestModel(ctx, k, values, r)
 }
 
 // checkCluster runs the checks that need no values.
@@ -1094,6 +1095,7 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 		r.pass("postgresql", values.facts.PostgresHost+" accepts the owner role")
 	}
 
+	probeInstalledIssuer(ctx, k, values, r)
 	for _, target := range dependencyTargets(values, k.catalog()) {
 		host, port, err := hostPort(target.address)
 		if err != nil {
@@ -1164,9 +1166,6 @@ func dependencyTargets(values *chartValues, catalog *Catalog) []dependencyTarget
 	targets := []dependencyTarget{{"object store", values.facts.Blob.Endpoint}}
 	if a.Temporal.Mode == "external" {
 		targets = append(targets, dependencyTarget{"temporal", a.Temporal.External.Address})
-	}
-	if values.Identity.Mode == "oidc" {
-		targets = append(targets, dependencyTarget{"identity issuer", values.Identity.IssuerURL})
 	}
 	if a.Email.Mode == "smtp" && a.Email.SMTP.Host != "" {
 		targets = append(targets, dependencyTarget{"smtp", net.JoinHostPort(a.Email.SMTP.Host, string(a.Email.SMTP.Port))})

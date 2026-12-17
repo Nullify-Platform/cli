@@ -189,14 +189,12 @@ func TestEgressProbeReportsAPullThatKeepsFailing(t *testing.T) {
 	require.Equal(t, statusFail, result.status)
 }
 
-func TestClusterEgressTargetsHoldTheIssuerAndTheDatabase(t *testing.T) {
+func TestClusterEgressTargetsHoldTheDatabase(t *testing.T) {
 	values := &chartValues{}
-	values.Identity.Mode, values.Identity.IssuerURL = "oidc", "https://sso.corp.example/realms/acme"
 	values.PostgreSQL.Mode, values.PostgreSQL.External.Host = "external", "db.corp.example"
 	c := &setupCheck{s: &settings{}, values: values, lic: &installLicenseFile{claims: LicenseClaims{Connectivity: "airgapped"}}}
 
 	targets := c.clusterEgressTargets()
 
-	require.Contains(t, targets, clusterEgressTarget{name: "oidc issuer", url: "https://sso.corp.example/realms/acme", source: "identity.issuerURL"})
 	require.Contains(t, targets, clusterEgressTarget{name: "postgresql", url: "postgresql://db.corp.example:5432", source: "postgresql.external.host", direct: true})
 }

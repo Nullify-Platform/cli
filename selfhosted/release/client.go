@@ -157,7 +157,7 @@ func (c *Client) Downloads(ctx context.Context, version string, artifacts ...Art
 // RegistryToken calls POST /v1/registry/token.
 func (c *Client) RegistryToken(ctx context.Context) (RegistryToken, error) {
 	var token RegistryToken
-	if err := c.call(ctx, "/v1/registry/token", map[string]any{"license": c.creds.License}, &token); err != nil {
+	if err := c.call(ctx, registryTokenPath, map[string]any{"license": c.creds.License}, &token); err != nil {
 		return RegistryToken{}, err
 	}
 	if token.Registry == "" || token.Username == "" || token.Password == "" {
@@ -291,11 +291,28 @@ func statusError(path string, code int, answer []byte) error {
 	case http.StatusNotFound:
 		sentinel = ErrNotPublished
 	case http.StatusTooManyRequests:
-		sentinel, next = ErrQuotaExceeded, ". The limit resets at 00:00 UTC: run the command again then, or ask Nullify to raise the limit"
+		if body.Error == "" {
+			return fmt.Errorf("%s: HTTP %d: %s: run the command again in a minute", path, code, message)
+		}
+		sentinel, next = ErrQuotaExceeded, quotaStep(path)
 	default:
 		return fmt.Errorf("%s: HTTP %d: %s", path, code, message)
 	}
 	return fmt.Errorf("%w: %s: %s%s", sentinel, path, message, next)
+}
+
+// registryTokenPath is the path that gives a registry login.
+const registryTokenPath = "/v1/registry/token"
+
+// quotaStep says what the daily limit of path counts, when it resets and what
+// it means for the running install, which uses the same limits.
+func quotaStep(path string) string {
+	counts, waits := "requests for release files", "the next update of its vulnerability data can fail until then"
+	if path == registryTokenPath {
+		counts, waits = "registry logins", "the refresh of its image pull login can fail until then"
+	}
+	return ". The limit counts the " + counts + " of this install in one day, and it resets at 00:00 UTC. The install keeps running and scanning; only " +
+		waits + ". Run the command again after the reset, or ask Nullify support to raise the limit"
 }
 
 // renewLicenseStep is the next step after the distribution service refuses
