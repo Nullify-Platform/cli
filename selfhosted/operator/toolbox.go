@@ -86,10 +86,13 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 	if err != nil {
 		return nil, fmt.Errorf("encode toolbox Pod: %w", err)
 	}
+	t := &toolbox{k: k, pod: pod}
 	if err := k.apply(ctx, data); err != nil {
+		if ctx.Err() != nil {
+			t.stop(ctx)
+		}
 		return nil, fmt.Errorf("create toolbox Pod: %w", err)
 	}
-	t := &toolbox{k: k, pod: pod}
 	if _, err := k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+pod, "--timeout=300s"); err != nil {
 		t.stop(ctx)
 		return nil, fmt.Errorf("toolbox Pod %s did not become ready: %w", pod, err)
@@ -189,7 +192,7 @@ func toolboxManifest(release string, template podTemplate, values *chartValues, 
 		return nil, fmt.Errorf("name toolbox Pod: %w", err)
 	}
 	container := map[string]any{
-		"name":            "toolbox",
+		"name":            toolboxContainer,
 		"image":           image,
 		"imagePullPolicy": pullPolicy,
 		"command":         []any{"sleep", "21600"},
@@ -243,7 +246,7 @@ func toolboxManifest(release string, template podTemplate, values *chartValues, 
 	if mode != toolboxDatabase {
 		for _, container := range strings.Split(template.Metadata.Annotations[eksSkipContainers], ",") {
 			if strings.TrimSpace(container) == "api" {
-				metadata["annotations"] = map[string]string{eksSkipContainers: "toolbox"}
+				metadata["annotations"] = map[string]string{eksSkipContainers: toolboxContainer}
 				break
 			}
 		}
@@ -293,7 +296,7 @@ func (t *toolbox) exec(ctx context.Context, stdin io.Reader, stdout io.Writer, c
 	if stdin != nil {
 		args = append(args, "-i")
 	}
-	args = append(append(args, t.pod, "-c", "toolbox", "--"), command...)
+	args = append(append(args, t.pod, "-c", toolboxContainer, "--"), command...)
 	return t.k.kubectlStream(ctx, stdin, stdout, args...)
 }
 

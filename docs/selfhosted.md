@@ -259,7 +259,17 @@ Nullify. When the release is not installed, `restore` takes `--chart`, or
 
 `setup` and `doctor` run the same checks, also before an install with an
 external database. They use short-lived Pods of the schema-runner image.
-`doctor --no-pods` leaves them out and says "not checked".
+`doctor --no-pods` leaves them out and shows `NOT CHECKED`.
+
+The preview of `upgrade` (without `--apply`) also starts such a Pod: it runs
+the preflight of the new chart with the planned values. The command deletes the
+Pod after the checks and when you interrupt it. Kubernetes stops the Pod after
+15 minutes when the command could not delete it. An account that may not create
+Pods still gets the rest of the preview.
+
+`NOT CHECKED` is not a pass: the check applies to your install and did not run.
+The preview lists these checks apart, each with the reason and what you can
+do.
 
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
@@ -441,7 +451,7 @@ added; the CLI does not remove or rename fields while the schema stays
 | `command` | The command path, from `selfhosted`. |
 | `ok` | `false` when the command failed. |
 | `error` | The error message when `ok` is `false`. |
-| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL` or `SKIP`. |
+| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL`, `SKIP` (the check does not apply) or `NOT CHECKED` (the check applies and did not run; `detail` says why and `fix` what you can do). |
 | `data` | The result of the command (see below). |
 | `output` | The text lines of a command that has no structured result. |
 | `truncated` | `true` when the CLI cut `output` at 1 MiB. |
@@ -481,7 +491,7 @@ The `data` of each command:
 | `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases"}` |
 | `license show` | `{"verified": false, "hasCredential", "license"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
-| `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"fail"\|"skipped"}` |
+| `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"not complete"\|"fail"\|"skipped"}` |
 | `secrets init` (preview) | `{"apply", "namespace", "createNamespace", "secrets"}` |
 | `license pull-secret` (preview) | `{"apply", "licenseId", "createNamespace", "secrets", "skipped"}` |
 

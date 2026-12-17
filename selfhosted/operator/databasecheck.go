@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ const plannedCheck = "chart preflight"
 func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r *report) {
 	box, err := startToolboxMode(ctx, k, values, toolboxWorkload)
 	if err != nil {
-		r.add(checkResult{check: databaseCheck, status: statusFail, detail: "not checked: " + err.Error(),
+		r.add(checkResult{check: databaseCheck, status: statusFail, detail: "the checks did not run: " + err.Error(),
 			fix: "nullify selfhosted status; the toolbox Pod runs the schema-runner image of the api Deployment. Add --no-pods when no Pod may be created"})
 		return
 	}
@@ -40,12 +41,18 @@ func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r
 // before helm installs or upgrades it, so a check that fails stops the
 // operation before the workloads stop. It uses the Pod and the command of the
 // rendered hook: the images, the settings and the list of checks are those of
-// the target chart with the values of this operation.
+// the target chart with the values of this operation. It also takes the CA
+// bundle and the cloud identity of the target, because helm replaces those of
+// the installed release before the hook runs.
 func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, upgrade bool, r *report) {
 	notChecked := func(why, fix string) {
-		r.add(checkResult{check: plannedCheck, status: statusSkip, detail: "not checked: " + why, fix: fix})
+		r.notChecked(plannedCheck, why, fix)
 	}
-	pod, command, objects, err := plannedPreflight(values.hooks, k.release)
+	pod, command, accounts, err := plannedPreflight(values.hooks, k.release)
+	if errors.Is(err, errHookFilesTooLarge) {
+		notChecked(err.Error(), "the preflight of the chart checks it in the upgrade, before the migrations")
+		return
+	}
 	if err != nil {
 		r.fail(plannedCheck, err.Error())
 		return
@@ -67,7 +74,16 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 	var missing []string
 	for _, ref := range podReferences(spec) {
 		kind, object, _ := strings.Cut(ref, "/")
-		if objects[ref] != nil {
+		if account := accounts[ref]; account != nil {
+			why, err := changedIdentity(ctx, k, object, account)
+			if err != nil {
+				notChecked(err.Error(), "check that your kubeconfig user can read the ServiceAccounts of namespace "+k.namespace)
+				return
+			}
+			if why != "" {
+				notChecked(why, "check that the new identity may use the database and the object store; the preflight of the chart checks it in the upgrade, before the migrations")
+				return
+			}
 			continue
 		}
 		out, err := k.kubectlIn(ctx, "get", kind, object, "--ignore-not-found", "--output=name")
@@ -85,27 +101,76 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 
-	remove, err := createHookObjects(ctx, k, objects)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the preflight of the chart runs in a short-lived Pod %s in namespace %s, which is deleted after the checks\n",
+		stringAt(pod, "metadata", "name"), k.namespace)
+	remove, err := createHookObjects(ctx, k, accounts)
 	defer remove()
 	if err != nil {
-		notChecked(err.Error(), "check that your kubeconfig user can create Pods, ConfigMaps and ServiceAccounts in namespace "+k.namespace)
+		notChecked(err.Error(), "check that your kubeconfig user can create Pods and ServiceAccounts in namespace "+k.namespace)
 		return
 	}
 	box, err := startPod(ctx, k, pod)
-	if err != nil && strings.Contains(err.Error(), "forbidden") {
-		notChecked(err.Error(), "run it as a kubeconfig user that can create Pods in namespace "+k.namespace)
+	if refusedByRBAC(err) {
+		notChecked(err.Error(), podRightsFix+k.namespace)
 		return
 	}
 	if err != nil {
-		r.add(checkResult{check: plannedCheck, status: statusFail, detail: "not checked: " + err.Error(),
+		r.add(checkResult{check: plannedCheck, status: statusFail, detail: "the checks did not run: " + err.Error(),
 			fix: "kubectl --namespace " + k.namespace + " get events shows why; the install or upgrade needs the same image and Secrets. Add --no-pods to doctor when no Pod may be created"})
 		return
 	}
 	defer box.stop(ctx)
 	out, err := box.output(ctx, command...)
+	if refusedByRBAC(err) {
+		notChecked(err.Error(), podRightsFix+k.namespace)
+		return
+	}
 	for _, result := range databaseResults(preflightResults(out, err)) {
 		r.add(result)
 	}
+}
+
+const podRightsFix = "run it as a kubeconfig user that can create, watch and delete Pods and run commands in them (pods/exec) in namespace "
+
+// refusedByRBAC reports an error that comes from the rights of the kubeconfig
+// user. A quota or an admission policy refuses the hook Job in the same way,
+// so those are not among them.
+func refusedByRBAC(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "forbidden: User ")
+}
+
+// changedIdentity says why a Pod cannot have the cloud identity of the planned
+// ServiceAccount: the installed one has the same name and another identity. It
+// is empty when they are equal or when none is installed.
+func changedIdentity(ctx context.Context, k *kube, account string, planned map[string]any) (string, error) {
+	var installed struct {
+		Items []struct {
+			Metadata objectMeta `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &installed, "serviceaccounts", "--field-selector", "metadata.name="+account); err != nil {
+		return "", err
+	}
+	if len(installed.Items) == 0 {
+		return "", nil
+	}
+
+	metadata, _ := planned["metadata"].(map[string]any)
+	annotations, _ := metadata["annotations"].(map[string]any)
+	want := map[string]string{}
+	for key, value := range annotations {
+		want[key] = fmt.Sprint(value)
+	}
+	ofTools := func(key, _ string) bool {
+		return strings.HasPrefix(key, "helm.sh/") || strings.HasPrefix(key, "kubectl.kubernetes.io/")
+	}
+	maps.DeleteFunc(want, ofTools)
+	got := maps.Clone(installed.Items[0].Metadata.Annotations)
+	maps.DeleteFunc(got, ofTools)
+	if maps.Equal(got, want) {
+		return "", nil
+	}
+	return "this upgrade changes the cloud identity of ServiceAccount " + account + ", and its Pod would get the identity of the installed release", nil
 }
 
 // preflightCommand returns the command of the preflight hook with JSON
@@ -144,8 +209,8 @@ func runPostgresPreflight(ctx context.Context, box *toolbox, phase string, r *re
 func databaseResults(results []checkResult) []checkResult {
 	for _, result := range results {
 		if result.check == "postgres.extensions" && result.status == statusPass {
-			return append(results, checkResult{check: databaseCheck, status: statusSkip,
-				detail: "not checked: extension versions, a query with vector, a writable primary, long transactions and the database size; the images of this release are older than these checks",
+			return append(results, checkResult{check: databaseCheck, status: statusNotChecked,
+				detail: "extension versions, a query with vector, a writable primary, long transactions and the database size; the images of this release are older than these checks",
 				fix:    "upgrade the release"})
 		}
 	}
@@ -153,8 +218,10 @@ func databaseResults(results []checkResult) []checkResult {
 }
 
 // plannedPreflight returns a Pod of the preflight hook Job of the rendered
-// hooks that waits for commands, the command of the Job, and the hook objects
-// by kind/name that the Pod refers to. The Pod is nil when the chart renders no preflight.
+// hooks that waits for commands, the command of the Job, and the hook
+// ServiceAccounts by kind/name that the Pod uses. The Pod carries the hook
+// ConfigMaps itself, such as the CA bundle: the installed release has those of
+// its own values. The Pod is nil when the chart renders no preflight.
 func plannedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
 	rendered := map[string]map[string]any{}
 	decoder := yaml.NewDecoder(strings.NewReader(hooks))
@@ -204,13 +271,73 @@ func plannedPreflight(hooks, release string) (map[string]any, []string, map[stri
 	metadata["name"] = name(release, "preflight-"+hex.EncodeToString(suffix))
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
 
-	objects := map[string]map[string]any{}
+	if err := inlineConfigMaps(rendered, spec, metadata); err != nil {
+		return nil, nil, nil, err
+	}
+
+	accounts := map[string]map[string]any{}
 	for _, ref := range podReferences(spec) {
-		if object := rendered[ref]; object != nil {
-			objects[ref] = object
+		if object := rendered[ref]; object != nil && strings.HasPrefix(ref, "serviceaccount/") {
+			accounts[ref] = object
 		}
 	}
-	return pod, command, objects, nil
+	return pod, command, accounts, nil
+}
+
+// maxInlineBytes bounds the files that a Pod carries in annotations: 256 KiB
+// for all of them, and kubectl apply keeps a second copy of each.
+const maxInlineBytes = 100_000
+
+var errHookFilesTooLarge = errors.New("the files are too large for the Pod of the check")
+
+// inlineConfigMaps replaces the volume sources of spec that are rendered
+// ConfigMaps with annotations of the Pod, so the Pod reads the planned content
+// and no object besides the Pod is made.
+func inlineConfigMaps(rendered map[string]map[string]any, spec, metadata map[string]any) error {
+	size := 0
+	inline := func(source map[string]any) error {
+		ref, _ := source["configMap"].(map[string]any)
+		object, _ := ref["name"].(string)
+		data, _ := rendered["configmap/"+object]["data"].(map[string]any)
+		if len(data) == 0 || ref["items"] != nil {
+			return nil
+		}
+
+		annotations, _ := metadata["annotations"].(map[string]any)
+		if annotations == nil {
+			annotations = map[string]any{}
+			metadata["annotations"] = annotations
+		}
+		var items []any
+		for _, file := range sortedKeys(data) {
+			content := fmt.Sprint(data[file])
+			size += len(content)
+			key := fmt.Sprintf("nullify.io/hook-file-%d", len(annotations))
+			annotations[key] = content
+			items = append(items, map[string]any{"path": file, "fieldRef": map[string]any{"fieldPath": "metadata.annotations['" + key + "']"}})
+		}
+		if size > maxInlineBytes {
+			return fmt.Errorf("%w: with ConfigMap %s they have more than %d bytes", errHookFilesTooLarge, object, maxInlineBytes)
+		}
+		delete(source, "configMap")
+		source["downwardAPI"] = map[string]any{"items": items}
+		return nil
+	}
+
+	for _, item := range anyList(spec["volumes"]) {
+		volume, _ := item.(map[string]any)
+		if err := inline(volume); err != nil {
+			return err
+		}
+		projected, _ := volume["projected"].(map[string]any)
+		for _, source := range anyList(projected["sources"]) {
+			s, _ := source.(map[string]any)
+			if err := inline(s); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // podReferences lists the Secrets, ConfigMaps and the ServiceAccount that a

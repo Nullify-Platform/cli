@@ -482,7 +482,9 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 
 // notTestedFromValues is the detail of an external dependency that setup
 // cannot test from its answers.
-const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
+const notTestedFromValues = "external, from your values files: setup does not test this connection"
+
+const notTestedFix = "make sure that the cluster nodes reach it"
 
 // checkIngressController checks that the namespace of the ingress controller
 // has Pods: the NetworkPolicy admits that namespace only, so with a wrong
@@ -531,7 +533,7 @@ func (c *setupCheck) checkPostgresDatabases(r *report) {
 func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 	const check = "postgresql"
 	if c.a == nil && c.values != nil && c.values.PostgreSQL.Mode == "external" {
-		r.skip(check, notTestedFromValues)
+		r.notChecked(check, notTestedFromValues, notTestedFix)
 		return
 	}
 	if c.a == nil || !c.a.external(c.a.postgresMode) {
@@ -539,7 +541,7 @@ func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 		return
 	}
 	if c.a.postgresCAFile == "" && c.a.valuesAnswered["postgres-ca-file"] {
-		r.skip(check, notTestedFromValues+" (the server CA is in the ConfigMap of your values files)")
+		r.notChecked(check, notTestedFromValues+" (the server CA is in the ConfigMap of your values files)", notTestedFix)
 		return
 	}
 	address := net.JoinHostPort(c.a.postgresHost, firstNonEmpty(c.a.postgresPort, "5432"))
@@ -604,7 +606,7 @@ func certPool(path string) (*x509.CertPool, error) {
 func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 	const check = "object store"
 	if c.a == nil && c.values != nil && c.values.ObjectStore.Mode == "external" {
-		r.skip(check, notTestedFromValues)
+		r.notChecked(check, notTestedFromValues, notTestedFix)
 		return
 	}
 	if c.a == nil || !c.a.external(c.a.storeMode) {
@@ -612,7 +614,7 @@ func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 		return
 	}
 	if !c.a.externalStore() {
-		r.skip(check, notTestedFromValues)
+		r.notChecked(check, notTestedFromValues, notTestedFix)
 		return
 	}
 	endpoint := c.a.objectStoreEndpoint()

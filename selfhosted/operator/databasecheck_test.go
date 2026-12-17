@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ metadata: {name: nullify-preflight, annotations: {eks.amazonaws.com/role-arn: ro
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: nullify-hook-trust}
-data: {ca-bundle.pem: ca}
+data: {ca-bundle.pem: planned-ca}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -46,6 +47,7 @@ func externalDatabase() *chartValues {
 func TestCheckPlannedPreflightRunsThePreflightOfTheChart(t *testing.T) {
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get secret*", out: "secret/found"},
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", out: `{"check":"postgres.extension.vector","status":"fail","detail":"available (0.8.2), not created","fix":"as a superuser, run in database nullify: CREATE EXTENSION IF NOT EXISTS vector;"}`, exit: 1},
 	})
 	r := &report{out: new(strings.Builder)}
@@ -60,7 +62,7 @@ func TestCheckPlannedPreflightRunsThePreflightOfTheChart(t *testing.T) {
 	require.NotNil(t, namedContainer(pod["spec"].(map[string]any), "containers", toolboxContainer))
 	require.Contains(t, got, "-c "+toolboxContainer+" -- /usr/local/bin/k8s-preflight")
 	require.Contains(t, got, "-phase install -format json -checks postgres,connectors,datastore")
-	require.Contains(t, got, "delete configmap/nullify-hook-trust")
+	require.NotContains(t, got, "configmap", "the Pod carries the CA bundle itself")
 	require.Contains(t, got, "delete serviceaccount/nullify-preflight")
 }
 
@@ -76,7 +78,7 @@ func TestCheckPlannedPreflightSaysWhatItDidNotCheck(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := fakeTools(t, nil)
+			calls := fakeTools(t, []response{{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`}})
 			values := externalDatabase()
 			tt.change(values)
 			r := &report{out: new(strings.Builder)}
@@ -89,10 +91,111 @@ func TestCheckPlannedPreflightSaysWhatItDidNotCheck(t *testing.T) {
 				return
 			}
 			require.Len(t, r.results, 1)
-			require.Equal(t, statusSkip, r.results[0].status)
+			require.Equal(t, statusNotChecked, r.results[0].status)
 			require.Contains(t, r.results[0].detail, tt.want)
 		})
 	}
+}
+
+func TestPlannedPreflightCarriesThePlannedCABundle(t *testing.T) {
+	pod, _, accounts, err := plannedPreflight(preflightHooks, "nullify")
+
+	require.NoError(t, err)
+	require.Contains(t, accounts, "serviceaccount/nullify-preflight")
+	require.NotContains(t, podReferences(pod["spec"].(map[string]any)), "configmap/nullify-hook-trust")
+	require.Equal(t, map[string]any{"nullify.io/hook-file-0": "planned-ca"}, pod["metadata"].(map[string]any)["annotations"])
+	data, err := json.Marshal(pod["spec"])
+	require.NoError(t, err)
+	require.Contains(t, string(data), `{"downwardAPI":{"items":[{"fieldRef":{"fieldPath":"metadata.annotations['nullify.io/hook-file-0']"},"path":"ca-bundle.pem"}]}}`)
+
+	large := strings.Replace(preflightHooks, "planned-ca", strings.Repeat("a", maxInlineBytes+1), 1)
+	_, _, _, err = plannedPreflight(large, "nullify")
+	require.ErrorIs(t, err, errHookFilesTooLarge)
+}
+
+func TestCheckPlannedPreflightWithAnInstalledServiceAccount(t *testing.T) {
+	installed := func(role string) string {
+		return `{"items":[{"metadata":{"name":"nullify-preflight","annotations":{"helm.sh/hook":"pre-upgrade","eks.amazonaws.com/role-arn":"` + role + `"}}}]}`
+	}
+	for _, tt := range []struct {
+		name, role, want string
+	}{
+		{name: "the same role", role: "role", want: statusPass},
+		{name: "the upgrade changes the role", role: "old-role", want: statusNotChecked},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "kubectl*get secret*", out: "secret/found"},
+				{match: "kubectl*get serviceaccounts*", out: installed(tt.role)},
+				{match: "kubectl*get serviceaccount *", out: "serviceaccount/nullify-preflight"},
+				{match: "kubectl*exec*k8s-preflight*", out: `{"check":"postgres.version","status":"pass","detail":"17.11"}`},
+			})
+			r := &report{out: new(strings.Builder)}
+
+			checkPlannedPreflight(t.Context(), testKube(), externalDatabase(), true, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "delete serviceaccount")
+			if tt.want == statusNotChecked {
+				requireNoWrites(t, calls)
+			}
+		})
+	}
+}
+
+func TestCheckPlannedPreflightWithoutTheRightToCreatePods(t *testing.T) {
+	const refusal = `Error from server (Forbidden): error when creating "STDIN": pods is forbidden: User "viewer" cannot create resource "pods" in API group "" in the namespace "nullify"`
+	const quota = `Error from server (Forbidden): error when creating "STDIN": pods "nullify-preflight-1" is forbidden: exceeded quota: pods`
+	for _, tt := range []struct {
+		name, match, stderr, want string
+	}{
+		{name: "create", match: "kubectl*apply*", stderr: refusal, want: statusNotChecked},
+		{name: "exec", match: "kubectl*exec*", stderr: strings.Replace(refusal, "pods is", "pods/exec is", 1), want: statusNotChecked},
+		{name: "a quota refuses the hook of the upgrade too", match: "kubectl*apply*", stderr: quota, want: statusFail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get secret*", out: "secret/found"},
+				{match: "kubectl*get serviceaccounts*", out: `{"items":[{"metadata":{"name":"nullify-preflight","annotations":{"eks.amazonaws.com/role-arn":"role"}}}]}`},
+				{match: "kubectl*get serviceaccount *", out: "serviceaccount/nullify-preflight"},
+				{match: tt.match, exit: 1, stderr: tt.stderr},
+			})
+			out := new(strings.Builder)
+			r := &report{out: out}
+
+			checkPlannedPreflight(t.Context(), testKube(), externalDatabase(), true, r)
+			unchecked := r.printNotChecked("upgrade")
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+			if tt.want == statusFail {
+				require.Zero(t, unchecked)
+				return
+			}
+			require.Equal(t, 1, unchecked)
+			require.NoError(t, r.result())
+			require.Contains(t, out.String(), "NOT CHECKED. These checks did not run, so the upgrade can still fail on them:\n  chart preflight: ")
+			require.Contains(t, out.String(), "what you can do: run it as a kubeconfig user that can create")
+		})
+	}
+}
+
+func TestUpgradePlanRemovesThePodAfterAnInterruption(t *testing.T) {
+	interruptNow(t)
+	calls := fakeTools(t, []response{
+		{match: "kubectl*get secret*", out: "secret/found"},
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+	})
+	ctx, stop := interruptible(t.Context())
+	defer stop()
+	<-ctx.Done()
+
+	_, err := startPod(ctx, testKube(), map[string]any{"metadata": map[string]any{"name": "nullify-preflight-a1b2c3"}})
+
+	require.Error(t, err)
+	require.ErrorIs(t, interruption(ctx), ErrInterrupted)
+	require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), "delete pod nullify-preflight-a1b2c3")
 }
 
 func TestDatabaseResultsOfAnOlderImage(t *testing.T) {
@@ -101,8 +204,7 @@ func TestDatabaseResultsOfAnOlderImage(t *testing.T) {
 	got := databaseResults(old)
 
 	require.Len(t, got, 2)
-	require.Equal(t, statusSkip, got[1].status)
-	require.Contains(t, got[1].detail, "not checked")
+	require.Equal(t, statusNotChecked, got[1].status)
 	require.Len(t, databaseResults([]checkResult{{check: "postgres.extension.vector", status: statusPass}}), 1)
 }
 

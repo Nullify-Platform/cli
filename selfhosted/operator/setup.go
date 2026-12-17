@@ -571,6 +571,9 @@ func (r *setupRun) check(ctx context.Context) error {
 		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
 			"after setup makes the namespace and the pull Secret and before the install; a preview writes nothing")
 	}
+	if r.values.PostgreSQL.Mode == "external" && r.bootstrap == nil {
+		rep.notChecked(plannedCheck, "its Pod needs the namespace and the Secrets that setup makes", "setup --apply runs the check after it makes them and before the install")
+	}
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
@@ -878,16 +881,22 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 }
 
 func (r *setupRun) preflight(ctx context.Context) error {
+	ctx, stop := interruptible(ctx)
+	defer stop()
+
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
 	c.probeClusterEgress(ctx, rep)
 	if r.bootstrap != nil {
-		rep.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked before the install: the bootstrap Job creates the databases and the extensions with --postgres-master-password"})
+		rep.notChecked(databaseCheck, "the bootstrap Job of the install creates the databases and the extensions with --postgres-master-password, and no check can run before it", "nullify selfhosted health checks the database after the install")
 	} else {
 		checkPlannedPreflight(ctx, r.k, r.values, r.releaseExists, rep)
 	}
 	checkCloudIdentities(ctx, r.k, r.values, rep)
+	if err := interruption(ctx); err != nil {
+		return err
+	}
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)

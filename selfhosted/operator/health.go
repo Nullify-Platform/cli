@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -304,10 +305,14 @@ func cronJobProblems(list cronJobList, now time.Time) []string {
 	return problems
 }
 
+// firstImportCronJob matches the name of the first import CronJob, which newer
+// charts end with the key of the import.
+var firstImportCronJob = regexp.MustCompile(`-vulndb-first-import(-[0-9a-f]{8,})?$`)
+
 // suspendsItself reports a CronJob that suspends itself when its work is
 // complete. The first import of an older chart has no annotation.
 func suspendsItself(metadata objectMeta) bool {
-	return metadata.Annotations["nullify.io/suspends-itself"] == "true" || strings.HasSuffix(metadata.Name, "-vulndb-first-import")
+	return metadata.Annotations["nullify.io/suspends-itself"] == "true" || firstImportCronJob.MatchString(metadata.Name)
 }
 
 func cronJobNext(schedule, zone string, after time.Time) (time.Time, error) {
@@ -583,6 +588,9 @@ func preflightResults(out []byte, runErr error) []checkResult {
 			status = statusFail
 			parsed.Detail = fmt.Sprintf("unknown status %q: %s", parsed.Status, parsed.Detail)
 		}
+		if status == statusSkip && strings.HasPrefix(parsed.Detail, "not checked") {
+			status = statusNotChecked
+		}
 		results = append(results, checkResult{check: parsed.Check, status: status, detail: parsed.Detail, fix: parsed.Fix})
 	}
 	const retryPreflight = "check the toolbox Pod events, then rerun nullify selfhosted health"
@@ -624,7 +632,7 @@ func llmPreflightResult(out []byte, runErr error) checkResult {
 		}
 	}
 	if len(skipped) > 0 {
-		return checkResult{check: check, status: statusSkip, detail: strings.Join(skipped, "; ")}
+		return checkResult{check: check, status: statusNotChecked, detail: strings.Join(skipped, "; ")}
 	}
 	return checkResult{check: check, status: statusPass, detail: lastLines(out, 1)}
 }
@@ -791,12 +799,12 @@ func firstImportProgress(pods podList, release string) string {
 }
 
 // isFirstImportJob reports whether job is the first import Job of release.
-// The CronJob <release>-vulndb-first-import, or with the 8 hex digits of its key
+// The CronJob <release>-vulndb-first-import, or with the hex digits of its key
 // at the end, names its Jobs with the digits of their schedule time. An older chart has one Job, <release>-vulndb-refresh, cut
 // to 52 characters, then a dash and 10 hex characters of a digest of its Pod.
 func isFirstImportJob(job, release string) bool {
 	if run, found := strings.CutPrefix(job, name(release, "vulndb-first-import")+"-"); found {
-		if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) == 8 && strings.Trim(key, "0123456789abcdef") == "" {
+		if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) >= 8 && strings.Trim(key, "0123456789abcdef") == "" {
 			run = rest
 		}
 		return run != "" && strings.Trim(run, "0123456789") == ""

@@ -53,7 +53,7 @@ func (c *setupCheck) checkIssuer(ctx context.Context, r *report) {
 		return
 	}
 	if c.a.oidcIssuer == "" {
-		r.skip(oidcIssuerCheck, notTestedFromValues)
+		r.notChecked(oidcIssuerCheck, notTestedFromValues, notTestedFix)
 		return
 	}
 

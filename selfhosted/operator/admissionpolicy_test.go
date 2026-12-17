@@ -36,7 +36,7 @@ spec: {policyName: nullify-jobs, validationActions: [Deny]}
 		{name: "a binding that only warns", live: response{out: `{"items":[` + policy + `,` + strings.Replace(binding, "Deny", "Warn", 1) + `]}`}, status: statusFail, detail: "Binding nullify-jobs differs"},
 		{name: "a rule that allows more", live: response{out: `{"items":[` + strings.Replace(policy, `["CREATE"]`, `["DELETE"]`, 1) + `,` + binding + `]}`}, status: statusFail, detail: "Policy nullify-jobs differs"},
 		{name: "a condition that the release does not have", live: response{out: `{"items":[` + strings.Replace(policy, `"validations"`, `"matchConditions":[{"name":"x","expression":"false"}],"validations"`, 1) + `,` + binding + `]}`}, status: statusFail, detail: "Policy nullify-jobs differs"},
-		{name: "no right to read is not a pass", live: response{exit: 1, stderr: "Error from server (Forbidden): validatingadmissionpolicies is forbidden"}, status: statusSkip, detail: "not checked"},
+		{name: "no right to read is not a pass", live: response{exit: 1, stderr: "Error from server (Forbidden): validatingadmissionpolicies is forbidden"}, status: statusNotChecked, detail: "you may not read"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
