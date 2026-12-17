@@ -58,25 +58,45 @@ func (c *setupCheck) checkEntraScopes(r *report) {
 		fix:    "set identity.scopes: [openid, email, profile] in a values file and pass it with -f. The groups come from the groups claim of the app registration"})
 }
 
-// checkSessionScopes warns when identity.scopes leaves out offline_access and
-// the issuer lists it. The release then gets no refresh token, cannot ask the
-// issuer about a person again, and ends the session after uncheckedTTL. An
-// issuer that this machine cannot read adds no row. Google gives a refresh
-// token without listing the scope, and then asks for consent at each sign-in.
+// checkSessionScopes adds the row of sessionScopes. An issuer that this
+// machine cannot read adds no row.
 func checkSessionScopes(ctx context.Context, values *chartValues, r *report) {
-	identity, ttl := values.Identity, values.Advanced.Identity.Session.UncheckedTTL
-	if identity.Mode != "oidc" || identity.IssuerURL == "" || ttl == "" || len(identity.Scopes) == 0 || slices.Contains(identity.Scopes, offlineAccess) {
+	if !values.oidcIssuer() || !needsOfflineAccess(values.Identity.IssuerURL) {
 		return
 	}
-	document, err := (&setupCheck{a: &answers{oidcIssuer: identity.IssuerURL}, values: values}).discoverIssuer(ctx)
-	if err != nil || !slices.Contains(document.ScopesSupported, offlineAccess) {
+	document, err := (&setupCheck{a: &answers{oidcIssuer: values.Identity.IssuerURL}, values: values}).discoverIssuer(ctx)
+	if err != nil {
 		return
+	}
+	if result, found := sessionScopes(values, document); found {
+		r.add(result)
+	}
+}
+
+// needsOfflineAccess reports an issuer that gives a refresh token only for
+// the scope offline_access: Microsoft Entra ID and Okta. Others, such as
+// Keycloak, give one without it, and the scope then makes a session that a
+// sign-out does not end.
+func needsOfflineAccess(issuer string) bool {
+	host := strings.ToLower(hostOf(issuer))
+	return entraIssuer(issuer) || slices.ContainsFunc([]string{".okta.com", ".oktapreview.com", ".okta-emea.com"}, func(domain string) bool { return strings.HasSuffix(host, domain) })
+}
+
+// sessionScopes warns when identity.scopes leaves out offline_access and an
+// issuer that needs it lists it. The release then gets no refresh token,
+// cannot ask the issuer about a person again, and ends the session after
+// uncheckedTTL.
+func sessionScopes(values *chartValues, document oidcDocument) (checkResult, bool) {
+	identity, ttl := values.Identity, values.Advanced.Identity.Session.UncheckedTTL
+	if ttl == "" || len(identity.Scopes) == 0 || slices.Contains(identity.Scopes, offlineAccess) ||
+		!needsOfflineAccess(identity.IssuerURL) || !slices.Contains(document.ScopesSupported, offlineAccess) {
+		return checkResult{}, false
 	}
 	scopes := append(slices.Clone(identity.Scopes), offlineAccess)
-	r.add(checkResult{check: "oidc scopes", status: statusWarn,
+	return checkResult{check: "oidc scopes", status: statusWarn,
 		detail: "identity.scopes has no " + offlineAccess + ", so the issuer gives no refresh token and people sign in again after " + ttl + " (advanced.identity.session.uncheckedTTL)",
 		fix: "let the client use refresh tokens at the issuer, then run nullify selfhosted config set 'identity.scopes=[" + strings.Join(scopes, ", ") + "]' --apply and test a sign-in. " +
-			"If the issuer refuses the sign-in, set the earlier list again"})
+			"If the issuer refuses the sign-in, set the earlier list again"}, true
 }
 
 // offlineAccess is the scope that asks an issuer for a refresh token.
