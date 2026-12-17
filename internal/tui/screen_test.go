@@ -194,7 +194,7 @@ func TestResumeWaitsForAnswer(t *testing.T) {
 	require.Empty(t, m.(model).queue)
 	require.Equal(t, "summarize failures\ncheck tests\ndraft", m.(model).input.Value())
 	require.Contains(t, m.View().Content, "waiting for an answer")
-	m, _ = update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.Equal(t, []string{"summarize failures\ncheck tests\ndraft"}, sentTexts(session))
 }
 
