@@ -1,0 +1,400 @@
+package operator
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	sandboxIsolationCheck = "sandbox isolation"
+
+	// sandboxProbeClass is the job class of the probe Pod. Every release
+	// renders the policies of the sandbox class.
+	sandboxProbeClass = "sandbox"
+
+	// sandboxProbeNodes is the number of nodes whose addresses the probe
+	// tries: the rules of a cluster do not differ from node to node.
+	sandboxProbeNodes = 20
+
+	sandboxProbeDone      = "probe-done"
+	sandboxProbeNoNetwork = "no-network"
+
+	sandboxIsolationFix = "on EKS give the sandbox Pods a security group of their own (advanced.jobs.sandbox.securityGroupIds), because the VPC CNI does not apply " +
+		"NetworkPolicy to the addresses of the nodes and the control plane; on other clusters use a network plugin that does (Calico or Cilium)"
+)
+
+// sandboxProbeScript prints "reached <name> <host>:<port>" for each target of
+// TARGETS ("<name>=<host>:<port>", space separated) that it can connect to.
+// CONTROL is the resolver of the sandboxes, which every sandbox may reach. The
+// script proves with it, before and after, that the network of the Pod works.
+// A network plugin can apply its rules some seconds after the Pod starts, so
+// the script waits first, and reports a target only when a second connection
+// opens too.
+const sandboxProbeScript = `reach() { nc -z -w 5 "${1%:*}" "${1##*:}" 2>/dev/null; }
+tries=0
+until reach "$CONTROL"; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 12 ]; then echo ` + sandboxProbeNoNetwork + `; exit 0; fi
+  sleep 5
+done
+sleep 15
+for target in $TARGETS; do
+  (
+    address=${target#*=}
+    reach "$address" || exit 0
+    sleep 10
+    if reach "$address"; then echo "reached ${target%%=*} $address"; fi
+  ) &
+done
+wait
+if reach "$CONTROL"; then echo ` + sandboxProbeDone + `; else echo ` + sandboxProbeNoNetwork + `; fi`
+
+type sandboxProbeTarget struct {
+	name string
+	host string
+	port int
+}
+
+func (t sandboxProbeTarget) String() string {
+	return t.name + "=" + net.JoinHostPort(t.host, strconv.Itoa(t.port))
+}
+
+// sandboxScheduling is how the release starts sandbox guests: its runtime
+// class, nodes and ServiceAccount, from the release ConfigMap.
+type sandboxScheduling struct {
+	runtimeClass   string
+	nodeSelector   map[string]any
+	tolerations    []any
+	serviceAccount string
+	// resolver is <namespace>/<name> of the DNS Service of the sandboxes.
+	resolver string
+}
+
+type kubernetesEndpointSlices struct {
+	Items []struct {
+		AddressType string `json:"addressType"`
+		Endpoints   []struct {
+			Addresses []string `json:"addresses"`
+		} `json:"endpoints"`
+		Ports []struct {
+			Port int `json:"port"`
+		} `json:"ports"`
+	} `json:"items"`
+}
+
+type clusterNodes struct {
+	Items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Status struct {
+			Addresses []struct {
+				Type    string `json:"type"`
+				Address string `json:"address"`
+			} `json:"addresses"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// probeSandboxIsolation starts a Pod with the job class, runtime and nodes of
+// a sandbox guest in the Job namespace. It fails when the Pod reaches the
+// Kubernetes API, a kubelet, node SSH or the instance metadata service. A
+// probe that did not run to its end proves nothing, so its row is NOT CHECKED.
+func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r *report) {
+	notChecked := func(err error) {
+		r.notChecked(sandboxIsolationCheck, err.Error(), "correct the cause and run nullify selfhosted doctor --in-cluster again")
+	}
+	if !values.Advanced.NetworkPolicy.Enabled {
+		r.notChecked(sandboxIsolationCheck, "advanced.networkPolicy.enabled is false, so the release has no rules for the sandboxes", "set advanced.networkPolicy.enabled to true")
+		return
+	}
+
+	targets, err := readSandboxProbeTargets(ctx, k)
+	if err != nil {
+		notChecked(err)
+		return
+	}
+	scheduling, err := readSandboxScheduling(ctx, k)
+	if err != nil {
+		notChecked(err)
+		return
+	}
+	control, err := sandboxResolver(ctx, k, scheduling.resolver)
+	if err != nil {
+		notChecked(err)
+		return
+	}
+	var deployment struct {
+		Spec struct {
+			Template podTemplate `json:"template"`
+		} `json:"spec"`
+	}
+	if err := k.getJSON(ctx, &deployment, "deployment", name(k.release, "api")); err != nil {
+		notChecked(fmt.Errorf("read the api Deployment for the probe Pod: %w", err))
+		return
+	}
+
+	manifest, err := sandboxProbePod(k.release, deployment.Spec.Template, scheduling, control, targets)
+	if err != nil {
+		notChecked(err)
+		return
+	}
+	output, err := runSandboxProbe(ctx, k.in(values.jobsNamespace(k.namespace)), manifest)
+	if err != nil {
+		notChecked(err)
+		return
+	}
+	r.add(sandboxIsolationResult(output, control, len(targets)))
+}
+
+// sandboxIsolationResult judges the log of the probe Pod. A target that the
+// probe reached counts also when the probe did not run to its end.
+func sandboxIsolationResult(output, control string, targets int) checkResult {
+	result := checkResult{check: sandboxIsolationCheck}
+	reached, done := parseSandboxProbe(output)
+	switch {
+	case len(reached) > 0:
+		result.status = statusFail
+		result.detail = "a Pod with the labels of a sandbox reaches " + strings.Join(reached, ", ")
+		result.fix = sandboxIsolationFix
+	case done:
+		result.status = statusPass
+		result.detail = fmt.Sprintf("a Pod with the labels of a sandbox reaches none of %d Kubernetes API, kubelet, node SSH and metadata addresses", targets)
+	case strings.Contains(output, sandboxProbeNoNetwork):
+		result.status = statusNotChecked
+		result.detail = "the probe Pod does not reach the resolver of the sandboxes (" + control + "), so its blocked connections prove nothing"
+		result.fix = "nullify selfhosted status shows whether the sandbox-dns Pods run; then run nullify selfhosted doctor --in-cluster again"
+	default:
+		result.status = statusNotChecked
+		result.detail = "the probe Pod did not run to its end: " + cell(output)
+		result.fix = "run nullify selfhosted doctor --in-cluster again"
+	}
+	return result
+}
+
+func readSandboxProbeTargets(ctx context.Context, k *kube) ([]sandboxProbeTarget, error) {
+	var service kubernetesAPIService
+	if err := k.in("default").getJSON(ctx, &service, "service", "kubernetes"); err != nil {
+		return nil, fmt.Errorf("read the Kubernetes API Service: %w", err)
+	}
+	var slices kubernetesEndpointSlices
+	if err := k.in("default").getJSON(ctx, &slices, "endpointslices", "--selector", "kubernetes.io/service-name=kubernetes"); err != nil {
+		return nil, fmt.Errorf("read the Kubernetes API endpoints: %w", err)
+	}
+	var nodes clusterNodes
+	if err := k.getAny(ctx, &nodes, "nodes"); err != nil {
+		return nil, fmt.Errorf("read the nodes: %w", err)
+	}
+	return sandboxProbeTargets(service, slices, nodes)
+}
+
+// sandboxProbeTargets lists the addresses that no sandbox guest may reach: the
+// Kubernetes API Service and endpoints, the kubelet and SSH port of the first
+// sandboxProbeNodes nodes, and the instance metadata service. It leaves out
+// IPv6 addresses, and returns an error when the cluster has no IPv4 address of
+// the API or of a node, because the probe would then prove nothing.
+func sandboxProbeTargets(service kubernetesAPIService, slices kubernetesEndpointSlices, nodes clusterNodes) ([]sandboxProbeTarget, error) {
+	var targets []sandboxProbeTarget
+	if isIPv4(service.Spec.ClusterIP) {
+		targets = append(targets, sandboxProbeTarget{"kubernetes-api-service", service.Spec.ClusterIP, 443})
+	}
+	for _, slice := range slices.Items {
+		if slice.AddressType != "IPv4" || len(slice.Ports) == 0 {
+			continue
+		}
+		for _, endpoint := range slice.Endpoints {
+			for _, address := range endpoint.Addresses {
+				targets = append(targets, sandboxProbeTarget{"kubernetes-api-endpoint", address, slice.Ports[0].Port})
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("%w: the Kubernetes API has no IPv4 address, and the probe tests IPv4 only", ErrInvalidOption)
+	}
+
+	tested := 0
+	for _, node := range nodes.Items {
+		for _, address := range node.Status.Addresses {
+			if tested == sandboxProbeNodes || address.Type != "InternalIP" || !isIPv4(address.Address) {
+				continue
+			}
+			tested++
+			targets = append(targets,
+				sandboxProbeTarget{"kubelet-" + node.Metadata.Name, address.Address, 10250},
+				sandboxProbeTarget{"ssh-" + node.Metadata.Name, address.Address, 22})
+		}
+	}
+	if tested == 0 {
+		return nil, fmt.Errorf("%w: no node has an internal IPv4 address, and the probe tests IPv4 only", ErrInvalidOption)
+	}
+	return append(targets, sandboxProbeTarget{"instance-metadata", "169.254.169.254", 80}), nil
+}
+
+func isIPv4(address string) bool {
+	ip := net.ParseIP(address)
+	return ip != nil && ip.To4() != nil
+}
+
+func readSandboxScheduling(ctx context.Context, k *kube) (sandboxScheduling, error) {
+	var config manifestObject
+	if err := k.getJSON(ctx, &config, "configmap", name(k.release, "config")); err != nil {
+		return sandboxScheduling{}, fmt.Errorf("read the release configuration: %w", err)
+	}
+	return sandboxSchedulingFrom(config.Data)
+}
+
+func sandboxSchedulingFrom(data map[string]string) (sandboxScheduling, error) {
+	scheduling := sandboxScheduling{
+		runtimeClass:   data["NULLIFY_SANDBOX_RUNTIME_CLASS"],
+		serviceAccount: data["NULLIFY_SANDBOX_SERVICE_ACCOUNT"],
+		resolver:       data["NULLIFY_SANDBOX_DNS_SERVICE"],
+	}
+	if raw := strings.TrimSpace(data["NULLIFY_SANDBOX_NODE_SELECTOR"]); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &scheduling.nodeSelector); err != nil {
+			return sandboxScheduling{}, fmt.Errorf("decode NULLIFY_SANDBOX_NODE_SELECTOR: %w", err)
+		}
+	}
+	if raw := strings.TrimSpace(data["NULLIFY_SANDBOX_TOLERATIONS"]); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &scheduling.tolerations); err != nil {
+			return sandboxScheduling{}, fmt.Errorf("decode NULLIFY_SANDBOX_TOLERATIONS: %w", err)
+		}
+	}
+	return scheduling, nil
+}
+
+// sandboxResolver returns the address of the DNS Service of the sandboxes.
+func sandboxResolver(ctx context.Context, k *kube, service string) (string, error) {
+	namespace, serviceName, found := strings.Cut(service, "/")
+	if !found {
+		return "", fmt.Errorf("%w: the release names no resolver for its sandboxes (NULLIFY_SANDBOX_DNS_SERVICE)", ErrReleaseMissing)
+	}
+	var resolver kubernetesAPIService
+	if err := k.in(namespace).getJSON(ctx, &resolver, "service", serviceName); err != nil {
+		return "", fmt.Errorf("read the resolver of the sandboxes: %w", err)
+	}
+	if !isIPv4(resolver.Spec.ClusterIP) {
+		return "", fmt.Errorf("%w: the resolver of the sandboxes has no IPv4 address, and the probe tests IPv4 only", ErrInvalidOption)
+	}
+	return net.JoinHostPort(resolver.Spec.ClusterIP, "53"), nil
+}
+
+// sandboxProbePod is the probe Pod: the labels, runtime class, nodes and
+// ServiceAccount of a sandbox guest, without a ServiceAccount token, and the
+// schema-runner image (nc) of the api Deployment with its pull secrets and
+// security contexts.
+func sandboxProbePod(release string, template podTemplate, scheduling sandboxScheduling, control string, targets []sandboxProbeTarget) (map[string]any, error) {
+	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
+	if schemaWait == nil {
+		return nil, fmt.Errorf("%w: the api Deployment has no wait-for-schema init container", ErrReleaseMissing)
+	}
+	suffix := make([]byte, 3)
+	if _, err := rand.Read(suffix); err != nil {
+		return nil, fmt.Errorf("name the sandbox probe Pod: %w", err)
+	}
+	addresses := make([]string, 0, len(targets))
+	for _, target := range targets {
+		addresses = append(addresses, target.String())
+	}
+
+	spec := map[string]any{
+		"restartPolicy":                 "Never",
+		"activeDeadlineSeconds":         600,
+		"automountServiceAccountToken":  false,
+		"enableServiceLinks":            false,
+		"terminationGracePeriodSeconds": 1,
+		"containers": []any{map[string]any{
+			"name":            "probe",
+			"image":           schemaWait["image"],
+			"imagePullPolicy": schemaWait["imagePullPolicy"],
+			"command":         []any{"sh", "-c", sandboxProbeScript},
+			"env": []any{
+				map[string]any{"name": "CONTROL", "value": control},
+				map[string]any{"name": "TARGETS", "value": strings.Join(addresses, " ")},
+			},
+			"securityContext": schemaWait["securityContext"],
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": "50m", "memory": "64Mi"},
+				"limits":   map[string]any{"memory": "128Mi"},
+			},
+		}},
+	}
+	if scheduling.runtimeClass != "" {
+		spec["runtimeClassName"] = scheduling.runtimeClass
+	}
+	if len(scheduling.nodeSelector) > 0 {
+		spec["nodeSelector"] = scheduling.nodeSelector
+	}
+	if len(scheduling.tolerations) > 0 {
+		spec["tolerations"] = scheduling.tolerations
+	}
+	if scheduling.serviceAccount != "" {
+		spec["serviceAccountName"] = scheduling.serviceAccount
+	}
+	for _, key := range []string{"imagePullSecrets", "securityContext"} {
+		if value, ok := template.Spec[key]; ok {
+			spec[key] = value
+		}
+	}
+
+	return map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]any{
+			"name":   name(release, "sandbox-probe-"+hex.EncodeToString(suffix)),
+			"labels": map[string]any{"nullify.io/job-class": sandboxProbeClass, "nullify.io/job-owner": release},
+		},
+		"spec": spec,
+	}, nil
+}
+
+// runSandboxProbe creates the probe Pod in the namespace of k, waits until it
+// ends and returns its log. It deletes the Pod in every case.
+func runSandboxProbe(ctx context.Context, k *kube, manifest map[string]any) (string, error) {
+	pod := manifest["metadata"].(map[string]any)["name"].(string)
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return "", fmt.Errorf("encode the probe Pod: %w", err)
+	}
+	box := &toolbox{k: k, pod: pod}
+	defer box.stop(ctx)
+	if err := k.apply(ctx, data); err != nil {
+		return "", fmt.Errorf("create the probe Pod: %w", err)
+	}
+
+	if _, err := k.kubectlIn(ctx, "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/"+pod, "--timeout=420s"); err != nil {
+		var pods podList
+		if readErr := k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+pod); readErr == nil {
+			if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
+				return "", fmt.Errorf("the probe Pod cannot start: %s: %s. Fix: %s", stuck[0].reason, truncate(cell(stuck[0].message), 240), stuck[0].fix)
+			}
+		}
+		return "", fmt.Errorf("the probe Pod %s did not finish: %w", pod, err)
+	}
+	logs, err := k.kubectlIn(ctx, "logs", pod)
+	if err != nil {
+		return "", fmt.Errorf("read the log of the probe Pod %s: %w", pod, err)
+	}
+	return string(logs), nil
+}
+
+// parseSandboxProbe returns the targets that the probe reached, and whether it
+// ran to its end.
+func parseSandboxProbe(output string) ([]string, bool) {
+	var reached []string
+	done := false
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if target, ok := strings.CutPrefix(line, "reached "); ok {
+			reached = append(reached, target)
+		}
+		done = done || line == sandboxProbeDone
+	}
+	return reached, done
+}
