@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -38,8 +39,12 @@ func newIssuer(t *testing.T, scopes ...string) (issuer, caFile string) {
 			}
 		case "/token":
 			code := "invalid_client"
-			if _, secret, ok := r.BasicAuth(); ok && secret == "right" {
+			_, secret, _ := r.BasicAuth()
+			switch cmp.Or(secret, r.PostFormValue("client_secret")) {
+			case "right":
 				code = "invalid_grant"
+			case "wrong at Keycloak":
+				code = "unauthorized_client"
 			}
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
@@ -71,6 +76,8 @@ func TestCheckIssuerSendsTheSignInRequest(t *testing.T) {
 		{name: "a redirect URI that is not registered", client: "nullify", app: "https://nullify.other.example", scopes: standard, secret: "right",
 			failed: "oidc sign-in /api/auth/cli/callback", fix: "https://nullify.other.example/api/auth/cli/callback"},
 		{name: "a wrong secret", client: "nullify", app: "https://nullify.acme.example", scopes: standard, secret: "wrong",
+			failed: "oidc client secret", fix: "--oidc-client-secret"},
+		{name: "a wrong secret at Keycloak", client: "nullify", app: "https://nullify.acme.example", scopes: standard, secret: "wrong at Keycloak",
 			failed: "oidc client secret", fix: "--oidc-client-secret"},
 	}
 	for _, tt := range tests {

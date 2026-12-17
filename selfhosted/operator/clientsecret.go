@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,12 +25,8 @@ const (
 // the client secret.
 var errClientRefused = errors.New("the identity provider refuses the client secret")
 
-// checkClientSecret asks the token endpoint of the identity provider about a
-// code that nobody has. A provider that refuses the client answers
-// invalid_client, or unauthorized_client as Keycloak does, before it looks at
-// the code, and then nobody can sign in. Only invalid_grant means that the
-// provider accepted the client and looked at the code. The
-// request starts no session and changes nothing at the provider.
+// checkClientSecret tests the installed client secret at the identity
+// provider. When the provider refuses it, nobody can sign in.
 func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values *chartValues, r *report) {
 	identity := values.Identity
 	if identity.Mode != "oidc" || identity.ClientSecretSecret == "" || identity.IssuerURL == "" || identity.ClientID == "" {
@@ -51,7 +48,10 @@ func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values
 		return
 	}
 
-	err = askTokenEndpoint(ctx, client, identity.IssuerURL, identity.ClientID, secret)
+	endpoint, err := discoverTokenEndpoint(ctx, client, identity.IssuerURL)
+	if err == nil {
+		err = testClientSecret(ctx, client, endpoint, identity.ClientID, secret, "https://localhost/nullify-doctor-check")
+	}
 	switch {
 	case errors.Is(err, errClientRefused):
 		r.add(checkResult{check: clientSecretCheck, status: statusFail,
@@ -65,38 +65,34 @@ func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values
 	}
 }
 
-// askTokenEndpoint returns errClientRefused when the provider refuses the
-// client with every way to send the secret that it supports, and another error
-// when it gives no answer that tells.
-func askTokenEndpoint(ctx context.Context, client *http.Client, issuer, clientID, secret string) error {
+// tokenEndpoint is what a discovery document says about the token endpoint.
+type tokenEndpoint struct {
+	URL     string   `json:"token_endpoint"`
+	Methods []string `json:"token_endpoint_auth_methods_supported"`
+}
+
+// testClientSecret asks the token endpoint about a code that nobody has. Only
+// invalid_grant means that the provider accepted the client and looked at the
+// code: then it returns nil. It returns errClientRefused when the provider
+// refuses the client with every way to send the secret that it supports, and
+// another error when no answer tells. The request starts no session and
+// changes nothing at the provider.
+func testClientSecret(ctx context.Context, client *http.Client, endpoint tokenEndpoint, clientID, secret, redirectURI string) error {
+	address, err := url.Parse(endpoint.URL)
+	if err != nil || address.Scheme != "https" {
+		return fmt.Errorf("%w: the discovery document names no https token endpoint", ErrInvalidOption)
+	}
 	// The secret must not go to the target of a redirect.
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	direct.Timeout = probeTimeout
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(issuer, "/")+"/.well-known/openid-configuration", nil)
-	if err != nil {
-		return fmt.Errorf("read the discovery document: %w", err)
-	}
-	var discovery struct {
-		TokenEndpoint string   `json:"token_endpoint"`
-		Methods       []string `json:"token_endpoint_auth_methods_supported"`
-	}
-	status, err := doJSON(&direct, request, &discovery)
-	if err != nil {
-		return fmt.Errorf("read the discovery document: %w", err)
-	}
-	endpoint, err := url.Parse(discovery.TokenEndpoint)
-	if status != http.StatusOK || err != nil || endpoint.Scheme != "https" {
-		return fmt.Errorf("%w: the discovery document of %s names no https token endpoint (status %d)", ErrInvalidOption, issuer, status)
-	}
-
 	var refused, unclear error
 	for _, method := range []string{"client_secret_basic", "client_secret_post"} {
-		if len(discovery.Methods) > 0 && !slices.Contains(discovery.Methods, method) {
+		if len(endpoint.Methods) > 0 && !slices.Contains(endpoint.Methods, method) {
 			continue
 		}
-		answer, err := tryClient(ctx, &direct, endpoint.String(), method, clientID, secret)
+		answer, err := tryClient(ctx, &direct, address.String(), method, clientID, secret, redirectURI)
 		if err != nil {
 			return err
 		}
@@ -104,21 +100,41 @@ func askTokenEndpoint(ctx context.Context, client *http.Client, issuer, clientID
 		case "invalid_grant":
 			return nil
 		case "invalid_client", "unauthorized_client":
-			refused = errClientRefused
+			refused = fmt.Errorf("%w (%s)", errClientRefused, answer.Error)
 			if answer.Description != "" {
-				refused = fmt.Errorf("%w: %s", errClientRefused, truncate(cell(answer.Description), 240))
+				refused = fmt.Errorf("%w: %s", refused, truncate(cell(answer.Description), 240))
 			}
 		default:
 			unclear = fmt.Errorf("%w: the token endpoint answers %q to a test code, which does not tell", ErrInvalidOption, truncate(cell(answer.Error), 80))
 		}
 	}
-	if unclear != nil {
+
+	switch {
+	case unclear != nil:
 		return unclear
-	}
-	if refused == nil {
+	case refused == nil:
 		return fmt.Errorf("%w: the provider supports no client secret at its token endpoint", ErrInvalidOption)
 	}
 	return refused
+}
+
+func discoverTokenEndpoint(ctx context.Context, client *http.Client, issuer string) (tokenEndpoint, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return tokenEndpoint{}, fmt.Errorf("read the discovery document: %w", err)
+	}
+	bounded := *client
+	bounded.Timeout = probeTimeout
+
+	var endpoint tokenEndpoint
+	status, err := doJSON(&bounded, request, &endpoint)
+	if err != nil {
+		return tokenEndpoint{}, fmt.Errorf("read the discovery document: %w", err)
+	}
+	if status != http.StatusOK {
+		return tokenEndpoint{}, fmt.Errorf("%w: the discovery document of %s answers status %d", ErrInvalidOption, issuer, status)
+	}
+	return endpoint, nil
 }
 
 type tokenError struct {
@@ -126,8 +142,8 @@ type tokenError struct {
 	Description string `json:"error_description"`
 }
 
-func tryClient(ctx context.Context, client *http.Client, endpoint, method, clientID, secret string) (tokenError, error) {
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {"nullify-doctor-check"}, "redirect_uri": {"https://localhost/nullify-doctor-check"}}
+func tryClient(ctx context.Context, client *http.Client, endpoint, method, clientID, secret, redirectURI string) (tokenError, error) {
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {"nullify-client-check"}, "redirect_uri": {redirectURI}, "code_verifier": {rand.Text() + rand.Text()}}
 	if method == "client_secret_post" {
 		form.Set("client_id", clientID)
 		form.Set("client_secret", secret)
