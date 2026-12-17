@@ -27,6 +27,11 @@ func status(ctx context.Context, k *kube) error {
 	if !checkRelease(ctx, k, r) {
 		return r.result()
 	}
+	if state, err := readMaintenanceState(ctx, k); err != nil {
+		r.fail(maintenanceCheck, err.Error())
+	} else if result := state.result(k); result.status != statusPass {
+		r.add(result)
+	}
 	_, _ = fmt.Fprintln(k.stdout)
 	if err := k.kubectlStream(ctx, nil, k.stdout, "get", "deployment,statefulset,daemonset,job,cronjob", "--selector", releaseSelector(k.release), "--output=wide"); err != nil {
 		return err
@@ -41,6 +46,9 @@ func status(ctx context.Context, k *kube) error {
 		jobs = values.jobsNamespace(k.namespace)
 	}
 	if jobs != k.namespace {
+		if err := k.in(jobs).kubectlStream(ctx, nil, k.stdout, "get", "pods", "--selector", releaseSelector(k.release), "--output=custom-columns="+podColumns, "--no-headers"); err != nil {
+			return err
+		}
 		if err := k.in(jobs).kubectlStream(ctx, nil, k.stdout, "get", "pods", "--selector", "nullify.io/job-owner="+k.release,
 			"--output=custom-columns="+podColumns, "--no-headers"); err != nil {
 			return err

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -70,7 +72,7 @@ const cnpgBackupFix = "check postgresql.cloudnativepg.backup (destination, crede
 // scheduled backup that did not complete cannot be recovered to a recent time.
 func cnpgBackupResult(clusterName string, backups []cnpgBackup, schedule cnpgScheduledBackup, now time.Time) checkResult {
 	result := checkResult{check: "postgres cluster " + clusterName + " base backup", status: statusWarn, fix: cnpgBackupFix}
-	var completed, failed *cnpgBackup
+	var completed, failed, open *cnpgBackup
 	for i, b := range backups {
 		if b.Spec.Cluster.Name != clusterName {
 			continue
@@ -83,6 +85,10 @@ func cnpgBackupResult(clusterName string, backups []cnpgBackup, schedule cnpgSch
 		case cnpgBackupFailed:
 			if failed == nil || b.Metadata.CreationTimestamp.After(failed.Metadata.CreationTimestamp) {
 				failed = &backups[i]
+			}
+		default:
+			if open == nil || b.Metadata.CreationTimestamp.After(open.Metadata.CreationTimestamp) {
+				open = &backups[i]
 			}
 		}
 	}
@@ -103,11 +109,32 @@ func cnpgBackupResult(clusterName string, backups []cnpgBackup, schedule cnpgSch
 		result.fix = "run nullify selfhosted backup --in-cluster --apply to take the first base backup now"
 	case completed == nil:
 		result.detail = last
+		if open != nil {
+			result.detail += "; base backup " + open.Metadata.Name + " is " + firstNonEmpty(open.Status.Phase, "pending") + " since " + open.Metadata.CreationTimestamp.UTC().Format(time.RFC3339)
+		}
 	case schedule.Status.LastScheduleTime != nil && completed.endedAt().Before(*schedule.Status.LastScheduleTime) && now.Sub(*schedule.Status.LastScheduleTime) > cnpgBackupLate:
 		result.detail = "the base backup scheduled at " + schedule.Status.LastScheduleTime.UTC().Format(time.RFC3339) + " did not complete; " + last
 	default:
 		return checkResult{check: result.check, status: statusPass, detail: last}
 	}
+	return result
+}
+
+// nameBlockedArchive adds to the fix of a backup problem that the network
+// policies of the chart let the instances reach a private archive only when
+// the values declare its addresses.
+func nameBlockedArchive(result checkResult, values *chartValues) checkResult {
+	archive := values.PostgreSQL.CloudNativePG.Backup
+	endpoint, err := url.Parse(archive.EndpointURL)
+	if result.status == statusPass || err != nil || endpoint.Hostname() == "" || len(archive.EndpointCIDRs) > 0 {
+		return result
+	}
+	host := endpoint.Hostname()
+	labels := strings.Split(host, ".")
+	if net.ParseIP(host) != nil || len(labels) > 2 && labels[2] == "svc" {
+		return result
+	}
+	result.fix += "; when " + host + " has a private address, set postgresql.cloudnativepg.backup.endpointCIDRs to it, because the network policies block it otherwise"
 	return result
 }
 
@@ -146,6 +173,9 @@ func checkBackups(ctx context.Context, k *kube, values *chartValues, onlyRecover
 		return
 	}
 	results := append(cnpgArchiveResults(cluster), readCNPGBackupResult(ctx, k, clusterName, now))
+	for i := range results {
+		results[i] = nameBlockedArchive(results[i], values)
+	}
 	for _, result := range results {
 		if onlyRecovery && result.status == statusWarn {
 			result.status = statusFail

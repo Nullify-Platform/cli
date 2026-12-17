@@ -532,6 +532,18 @@ func configLicenseSettings(ctx context.Context, s *settings, k *kube) ([]license
 	return settings, claims.ID, nil
 }
 
+// releaseChart returns the chart of the installed release for a command that
+// changes no version: --chart, the recorded chart source or the default chart
+// of the build, else the signed chart of the installed version from the
+// licence. cleanup removes a private chart copy.
+func (s *settings) releaseChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
+	chart, err := resolveInstalledChart(cmd.Context(), k, s.chart, s.version)
+	if !errors.Is(err, ErrNoChart) {
+		return chart, func() {}, err
+	}
+	return s.installedChart(cmd, k)
+}
+
 // installedChart returns the chart of the installed release: --chart, else
 // the signed chart of the installed version from the licence, else the
 // recorded chart source. A --license file without a credential uses the

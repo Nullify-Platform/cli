@@ -882,6 +882,8 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	if !checkRelease(ctx, k, r) {
 		return
 	}
+	k = k.withJobs(values)
+	checkMaintenance(ctx, k, r)
 	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
 	checkCronJobs(ctx, k, time.Now(), r)
 	checkPullCredentials(ctx, k, values, time.Now(), r)
@@ -978,7 +980,7 @@ type workloadList struct {
 
 func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r *report) {
 	var workloads workloadList
-	if err := k.getJSON(ctx, &workloads, "deployment,statefulset", "--selector", releaseSelector(k.release)); err != nil {
+	if err := k.getRelease(ctx, &workloads, "deployment,statefulset"); err != nil {
 		r.fail("workloads", err.Error())
 		return
 	}

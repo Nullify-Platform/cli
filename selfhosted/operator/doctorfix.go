@@ -78,11 +78,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: "helm history " + k.release + " --namespace " + k.namespace}, nil)
 	}
-	if lease, err := readLease(ctx, k); err == nil && lease != nil {
-		j, _ := readJournal(ctx, k)
-		if lease.expired(time.Now()) || j.ended() {
-			add(DoctorFix{Name: "lock", Detail: "the maintenance lock (" + lease.describe() + ") belongs to a run that ended. Check nullify selfhosted maintenance status first",
-				Command: "nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release}, nil)
+	if state, err := readMaintenanceState(ctx, k); err == nil && !state.running() {
+		if result := state.result(k); result.status != statusPass {
+			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand(k)}, nil)
 		}
 	}
 

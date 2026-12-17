@@ -34,7 +34,8 @@ const (
 // healthCheck runs every health check of an installed release and prints
 // them as one table.
 func healthCheck(ctx context.Context, k *kube) error {
-	return runHealthChecks(ctx, k).result()
+	r := runHealthChecks(ctx, k, checkMaintenance)
+	return r.result()
 }
 
 // servingChecks are the health checks whose failure means that the release
@@ -44,10 +45,14 @@ func healthCheck(ctx context.Context, k *kube) error {
 // and lose the data written since the backup.
 var servingChecks = []string{"release", "values", "expected workloads", "rollout", "pods", "crash loops", "pod startup", "migrations"}
 
-// runHealthChecks runs the health checks and prints their table.
-func runHealthChecks(ctx context.Context, k *kube) *report {
+// runHealthChecks runs the health checks and the more checks, and prints
+// their table.
+func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) *report {
 	r := &report{out: k.stdout, table: true}
 	defer r.flush()
+	for _, check := range more {
+		check(ctx, k, r)
+	}
 
 	if !checkRelease(ctx, k, r) {
 		return r
@@ -57,6 +62,7 @@ func runHealthChecks(ctx context.Context, k *kube) *report {
 		r.fail("values", err.Error())
 		return r
 	}
+	k = k.withJobs(values)
 	now := time.Now()
 
 	pods, podsErr := releasePods(ctx, k)
@@ -148,7 +154,7 @@ func rolloutProblems(list rolloutList) []string {
 
 func checkRollout(ctx context.Context, k *kube, r *report) {
 	var list rolloutList
-	if err := k.getJSON(ctx, &list, "deployment,statefulset,daemonset", "--selector", releaseSelector(k.release)); err != nil {
+	if err := k.getRelease(ctx, &list, "deployment,statefulset,daemonset"); err != nil {
 		r.fail("rollout", err.Error())
 		return
 	}
@@ -320,7 +326,7 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 	}
 	if problems := cronJobProblems(list, now); len(problems) > 0 {
 		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
-			fix: "nullify selfhosted logs <component>; a suspended CronJob after a failed restore: run nullify selfhosted restore --apply again"})
+			fix: "nullify selfhosted logs <component>; nullify selfhosted maintenance status shows the operation that suspended a CronJob, and nullify selfhosted maintenance off --apply resumes it"})
 		return
 	}
 	var running, waiting, succeeded int
@@ -468,7 +474,7 @@ type containerStatus struct {
 
 func releasePods(ctx context.Context, k *kube) (podList, error) {
 	var pods podList
-	err := k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(k.release))
+	err := k.getRelease(ctx, &pods, "pods")
 	return pods, err
 }
 
