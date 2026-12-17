@@ -76,6 +76,9 @@ func startToolboxMode(ctx context.Context, k *kube, values *chartValues, mode to
 	return t, nil
 }
 
+// toolboxContainer is the container in which the commands of a toolbox run.
+const toolboxContainer = "toolbox"
+
 // startPod creates the Pod of manifest and waits until it is ready.
 func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, error) {
 	pod := manifest["metadata"].(map[string]any)["name"].(string)
@@ -305,7 +308,7 @@ func (t *toolbox) psql(ctx context.Context, stdin io.Reader, stdout io.Writer, a
 // output runs a command in the toolbox and returns its stdout. It stops
 // after execLimit.
 func (t *toolbox) output(ctx context.Context, command ...string) ([]byte, error) {
-	return t.k.execOutput(ctx, t.pod, "toolbox", command...)
+	return t.k.execOutput(ctx, t.pod, toolboxContainer, command...)
 }
 
 // execOutput runs a command in a container and returns its stdout. It stops

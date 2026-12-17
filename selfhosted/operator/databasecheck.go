@@ -141,6 +141,7 @@ func plannedPreflight(hooks, release string) (map[string]any, map[string]map[str
 		return nil, nil, fmt.Errorf("%w: the preflight Job of the chart has %d containers, not 1", ErrCommand, len(containers))
 	}
 	container, _ := containers[0].(map[string]any)
+	container["name"] = toolboxContainer
 	container["command"] = []any{"sleep", "900"}
 	delete(container, "args")
 	spec["activeDeadlineSeconds"] = 900
