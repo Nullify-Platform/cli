@@ -114,7 +114,7 @@ func (n *unresolvedNames) LookupHost(_ context.Context, host string) ([]string, 
 
 func TestCheckNamesResolvesEachHostOnce(t *testing.T) {
 	values := &chartValues{Domain: "acme.example"}
-	values.facts.PublicURL = map[string]string{"app": "https://acme.example", "api": "https://acme.example/api", "dex": "https://dex.acme.example"}
+	values.facts.PublicURL = map[string]string{"ui": "https://acme.example", "api": "https://acme.example/api", "dex": "https://dex.acme.example"}
 	names := &unresolvedNames{}
 	c := &setupCheck{values: values, net: names}
 	r := &report{table: true}
@@ -173,7 +173,7 @@ func selfSignedCertificate(t *testing.T) *x509.Certificate {
 
 func TestAddNameWarningsShowsTheNamesThatDoNotResolveAfterTheInstall(t *testing.T) {
 	values := &chartValues{Domain: "acme.example"}
-	values.facts.PublicURL = map[string]string{"app": "https://acme.example", "dex": "https://dex.acme.example"}
+	values.facts.PublicURL = map[string]string{"ui": "https://acme.example", "dex": "https://dex.acme.example"}
 	c := &setupCheck{values: values, net: &unresolvedNames{}, installed: true}
 	r := &report{table: true}
 

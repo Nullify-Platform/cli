@@ -148,7 +148,7 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 				tt.change(a, fake)
 			}
 			values := &chartValues{}
-			values.facts.PublicURL = map[string]string{"app": "https://nullify.acme.example", "api": "https://nullify.acme.example/api"}
+			values.facts.PublicURL = map[string]string{"ui": "https://nullify.acme.example", "api": "https://nullify.acme.example/api"}
 			c := &setupCheck{a: a, values: values, now: time.Now()}
 			r := &report{table: true}
 

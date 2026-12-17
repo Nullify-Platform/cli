@@ -299,7 +299,7 @@ func (r *setupRun) alreadySetUp(ctx context.Context) error {
 	if values, err := installedRelease(ctx, r.k); err == nil {
 		r.values = values
 		r.result.Endpoints = endpoints(values, nil)
-		r.result.URL = values.facts.PublicURL["app"]
+		r.result.URL = values.appURL()
 	}
 	r.result.Profile = r.saveProfileIf(r.apply)
 	r.result.NextSteps = []string{
@@ -390,7 +390,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	}
 	r.result.ChartVersion = r.values.chartVersion
 	r.result.Endpoints = endpoints(r.values, a)
-	r.result.URL = r.values.facts.PublicURL["app"]
+	r.result.URL = r.values.appURL()
 	return nil
 }
 
@@ -990,7 +990,7 @@ func (r *setupRun) finish(ctx context.Context) error {
 	}
 	r.result.Installed, r.result.Steps = true, state.Steps
 	r.result.Endpoints = endpoints(r.values, r.a)
-	r.result.URL = r.values.facts.PublicURL["app"]
+	r.result.URL = r.values.appURL()
 	r.result.Profile = r.saveProfile()
 	r.result.NextSteps = r.nextSteps()
 
@@ -1016,6 +1016,7 @@ func (r *setupRun) nextSteps() []string {
 		for _, e := range r.result.Endpoints {
 			hosts = append(hosts, hostOf(e.URL))
 		}
+		slices.Sort(hosts)
 		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(slices.Compact(hosts), ", "), address))
 	}
 	if r.a.adminEmail != "" {
@@ -1031,8 +1032,9 @@ func (r *setupRun) nextSteps() []string {
 	case r.a.scm == scmGitLab:
 		steps = append(steps, "Finish the GitLab connection: nullify selfhosted bootstrap prints the webhook URL and the steps.")
 	default:
-		steps = append(steps, "Install the GitHub App on your organization: nullify selfhosted bootstrap prints its webhook URL and callback URLs.")
+		steps = append(steps, "Make sure that the GitHub App has the webhook URL and the callback URLs of this install: nullify selfhosted bootstrap prints them.")
 	}
+	steps = append(steps, "Finish the onboarding in the web app as an administrator.")
 	if r.result.BackupKey != "" {
 		steps = append(steps, "Copy the backup key "+r.result.BackupKey+" to safe storage; restore needs it.")
 	}

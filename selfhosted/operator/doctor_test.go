@@ -95,7 +95,7 @@ func TestCheckWebhooks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.webhooks, func(t *testing.T) {
 			values := &chartValues{Webhooks: tt.webhooks}
-			values.facts.PublicURL = map[string]string{"app": "https://acme.example"}
+			values.facts.PublicURL = map[string]string{"ui": "https://acme.example"}
 			r := &report{table: true}
 
 			checkWebhooks(values, r)
@@ -107,7 +107,7 @@ func TestCheckWebhooks(t *testing.T) {
 func TestCheckWebhooksNamesThePublicWebhookHost(t *testing.T) {
 	values := &chartValues{Webhooks: "direct"}
 	values.Exposure.Webhooks.Host = "hooks.acme.example"
-	values.facts.PublicURL = map[string]string{"app": "https://acme.example"}
+	values.facts.PublicURL = map[string]string{"ui": "https://acme.example"}
 	r := &report{table: true}
 
 	checkWebhooks(values, r)
