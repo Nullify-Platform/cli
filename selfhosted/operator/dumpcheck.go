@@ -11,12 +11,17 @@ import (
 )
 
 // dumpTargetSQL prints one line for each thing that stops a restore into this
-// database: an owner that the restoring role cannot hand objects to, and an
-// extension that the server does not have. The first line is the version.
+// database: an owner that the restoring role cannot hand objects to, an owner
+// that PostgreSQL refuses as the new owner of a table, and an extension that
+// the server does not have. The first line is the version.
 const dumpTargetSQL = `SELECT current_setting('server_version_num')::int / 10000;
 SELECT format('role %s owns objects of the dump, and %s cannot act as it', coalesce(r.rolname, o || ' (missing)'), current_user)
 FROM unnest(string_to_array(:'owners', ',')) o LEFT JOIN pg_roles r ON r.rolname = o
 WHERE r.oid IS NULL OR NOT pg_has_role(current_user, r.oid, 'MEMBER') ORDER BY 1;
+SELECT format('role %s owns tables of the dump, and it has no CREATE right on schema public', r.rolname)
+FROM unnest(string_to_array(:'creators', ',')) o JOIN pg_roles r ON r.rolname = o
+WHERE r.rolname <> current_user AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+  AND to_regnamespace('public') IS NOT NULL AND NOT has_schema_privilege(r.oid, to_regnamespace('public'), 'CREATE') ORDER BY 1;
 SELECT format('the server does not have extension %s', e) FROM unnest(string_to_array(:'extensions', ',')) e
 WHERE NOT EXISTS (SELECT FROM pg_available_extensions a WHERE a.name = e) ORDER BY 1;
 `
@@ -25,8 +30,11 @@ var dumpServerVersion = regexp.MustCompile(`(?m)^; +Dumped from database version
 
 // dumpNeeds is what a dump needs from the server that it is restored into.
 type dumpNeeds struct {
-	major      int
-	owners     []string
+	major  int
+	owners []string
+	// creators are the owners of the tables, sequences, views and other
+	// objects of schema public.
+	creators   []string
 	extensions []string
 }
 
@@ -49,12 +57,17 @@ func parseDumpNeeds(toc string) dumpNeeds {
 		case fields[2] == "EXTENSION" && fields[4] != "pg_stat_statements":
 			needs.extensions = append(needs.extensions, fields[4])
 		case !strings.HasSuffix(line, " ") && fields[2] != "EXTENSION":
-			needs.owners = append(needs.owners, fields[len(fields)-1])
+			owner := fields[len(fields)-1]
+			needs.owners = append(needs.owners, owner)
+			if fields[3] == "public" {
+				needs.creators = append(needs.creators, owner)
+			}
 		}
 	}
-	slices.Sort(needs.owners)
-	slices.Sort(needs.extensions)
-	needs.owners, needs.extensions = slices.Compact(needs.owners), slices.Compact(needs.extensions)
+	for _, names := range []*[]string{&needs.owners, &needs.creators, &needs.extensions} {
+		slices.Sort(*names)
+		*names = slices.Compact(*names)
+	}
 	return needs
 }
 
@@ -62,7 +75,7 @@ func parseDumpNeeds(toc string) dumpNeeds {
 // database, or nothing.
 func checkDumpTarget(ctx context.Context, box *toolbox, values *chartValues, database, toc string) ([]string, error) {
 	needs := parseDumpNeeds(toc)
-	command := append([]string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "owners=" + strings.Join(needs.owners, ","), "-v", "extensions=" + strings.Join(needs.extensions, ",")},
+	command := append([]string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "creators=" + strings.Join(needs.creators, ","), "-v", "owners=" + strings.Join(needs.owners, ","), "-v", "extensions=" + strings.Join(needs.extensions, ",")},
 		databaseArgs(values, database)...)
 
 	answer, err := askDumpTarget(ctx, box, command)

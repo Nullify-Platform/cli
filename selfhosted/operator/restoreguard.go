@@ -2,7 +2,7 @@ package operator
 
 import (
 	"context"
-	"errors"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"slices"
@@ -168,11 +168,15 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 	}
 	defer remove()
 	if installed {
-		id, err := secretValue(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, values.facts.GeneratedSecret, name(k.release, "generated")), "install-id")
-		if err != nil && !errors.Is(err, ErrReleaseMissing) {
+		generated := firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, values.facts.GeneratedSecret, name(k.release, "generated"))
+		_, data, found, err := readSecret(ctx, k, generated)
+		if err != nil {
 			return err
 		}
-		state.installID = strings.TrimSpace(string(id))
+		if !found {
+			data = savedSecretData(secrets, generated)
+		}
+		state.installID = strings.TrimSpace(string(data["install-id"]))
 	}
 
 	var contents []databaseContent
@@ -209,6 +213,23 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 		}
 	}
 	return state.checkContent(contents)
+}
+
+// savedSecretData returns the decoded data of a Secret of the backup, which a
+// restore puts back when the release lost it.
+func savedSecretData(secrets []savedSecret, secretName string) map[string][]byte {
+	data := map[string][]byte{}
+	for _, secret := range secrets {
+		if secret.Metadata.Name != secretName {
+			continue
+		}
+		for key, encoded := range secret.Data {
+			if value, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+				data[key] = value
+			}
+		}
+	}
+	return data
 }
 
 func otherSessionsError(host, sessions, state string) error {
