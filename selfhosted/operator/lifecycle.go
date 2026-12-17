@@ -200,7 +200,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	if !o.skipPreflight {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, values, r)
-		checkPlannedDatabase(ctx, k, values, r)
+		checkPlannedPreflight(ctx, k, values, false, r)
 		checkCloudIdentities(ctx, k, values, r)
 		if err := r.result(); err != nil {
 			return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)%s", err, retryHint)
@@ -423,6 +423,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 
 	r := &report{out: k.stdout}
 	preflight(ctx, k, values, r)
+	checkPlannedPreflight(ctx, k, values, true, r)
 	preflightErr := r.result()
 	if preflightErr != nil && created > 0 {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight read the Secrets before secrets init; a failed check of a Secret that secrets init would create can pass in the upgrade")

@@ -507,6 +507,7 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify status nullify --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --timeout 45m",
 				"helm --kube-context prod --namespace nullify history nullify --max 5",
+				"kubectl --context prod --namespace nullify logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=preflight --all-containers --prefix --tail=50 --ignore-errors",
 				"kubectl --context prod --namespace nullify logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --all-containers --prefix --tail=50 --ignore-errors",
 			},
 			wantErr: ErrCommand},

@@ -869,7 +869,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
-	checkPlannedDatabase(ctx, u.k, u.values, r)
+	checkPlannedPreflight(ctx, u.k, u.values, true, r)
 	checkCloudIdentities(ctx, u.k, u.values, r)
 	checked := &report{out: u.k.stdout, table: true}
 	for _, result := range r.results {
@@ -921,7 +921,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		_ = k.helmStream(ctx, "history", k.release, "--max", "5")
-		printMigrationLogs(ctx, k)
+		printHookLogs(ctx, k)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade did not finish. %s\n", releaseFix("failed", k))
 		return fmt.Errorf("upgrade release %s: %w", k.release, err)
 	}

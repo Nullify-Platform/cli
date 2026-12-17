@@ -865,7 +865,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	if r.bootstrap != nil {
 		rep.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked before the install: the bootstrap Job creates the databases and the extensions with --postgres-master-password"})
 	} else {
-		checkPlannedDatabase(ctx, r.k, r.values, rep)
+		checkPlannedPreflight(ctx, r.k, r.values, r.releaseExists, rep)
 	}
 	checkCloudIdentities(ctx, r.k, r.values, rep)
 	rep.flush()
@@ -915,7 +915,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	stopWatch()
 	<-done
 	if err != nil {
-		printMigrationLogs(ctx, k)
+		printHookLogs(ctx, k)
 		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
 	}
 	return nil

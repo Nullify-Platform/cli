@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,10 @@ import (
 // databaseCheck is the row that says why the database was not checked. The
 // checks of k8s-preflight have their own rows (postgres.*).
 const databaseCheck = "database"
+
+// plannedCheck is the row that says why the preflight of the chart did not
+// run. Each of its checks has its own row.
+const plannedCheck = "chart preflight"
 
 // checkInstalledDatabase runs the PostgreSQL checks of k8s-preflight in a
 // toolbox Pod of the installed release.
@@ -31,24 +36,30 @@ func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r
 	runPostgresPreflight(ctx, box, "health", r)
 }
 
-// checkPlannedDatabase runs the PostgreSQL checks of the chart before helm
-// installs or upgrades it, so a wrong external database stops the operation
-// before anything changes. It uses the Pod of the preflight hook of the chart.
-// The internal database does not exist before the release.
-func checkPlannedDatabase(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if values.PostgreSQL.Mode != "external" {
+// checkPlannedPreflight runs the checks of the preflight hook of the chart
+// before helm installs or upgrades it, so a check that fails stops the
+// operation before the workloads stop. It uses the Pod and the command of the
+// rendered hook: the images, the settings and the list of checks are those of
+// the target chart with the values of this operation.
+func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, upgrade bool, r *report) {
+	notChecked := func(why, fix string) {
+		r.add(checkResult{check: plannedCheck, status: statusSkip, detail: "not checked: " + why, fix: fix})
+	}
+	pod, command, objects, err := plannedPreflight(values.hooks, k.release)
+	if err != nil {
+		r.fail(plannedCheck, err.Error())
 		return
 	}
-	notChecked := func(why, fix string) {
-		r.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked: " + why, fix: fix})
-	}
-	pod, objects, err := plannedPreflight(values.hooks, k.release)
-	if err != nil {
-		r.fail(databaseCheck, err.Error())
+	if pod == nil && values.PostgreSQL.Mode != "external" {
 		return
 	}
 	if pod == nil {
 		notChecked("the values turn the preflight of the chart off", "set advanced.preflight.enabled to true")
+		return
+	}
+
+	command = preflightCommand(command, upgrade)
+	if len(command) == 0 {
 		return
 	}
 
@@ -70,7 +81,7 @@ func checkPlannedDatabase(ctx context.Context, k *kube, values *chartValues, r *
 	}
 	if len(missing) > 0 {
 		notChecked("the Pod of the check needs "+strings.Join(missing, ", ")+", which does not exist yet",
-			"nullify selfhosted setup --apply makes the Secrets and runs this check before it installs; or create them and run doctor again")
+			"nullify selfhosted setup --apply makes the Secrets of an install, and nullify selfhosted secrets init --apply those of an upgrade; or create them, and run the command again")
 		return
 	}
 
@@ -81,13 +92,44 @@ func checkPlannedDatabase(ctx context.Context, k *kube, values *chartValues, r *
 		return
 	}
 	box, err := startPod(ctx, k, pod)
+	if err != nil && strings.Contains(err.Error(), "forbidden") {
+		notChecked(err.Error(), "run it as a kubeconfig user that can create Pods in namespace "+k.namespace)
+		return
+	}
 	if err != nil {
-		r.add(checkResult{check: databaseCheck, status: statusFail, detail: "not checked: " + err.Error(),
-			fix: "kubectl --namespace " + k.namespace + " get events shows why; the install needs the same image and Secrets. Add --no-pods to doctor when no Pod may be created"})
+		r.add(checkResult{check: plannedCheck, status: statusFail, detail: "not checked: " + err.Error(),
+			fix: "kubectl --namespace " + k.namespace + " get events shows why; the install or upgrade needs the same image and Secrets. Add --no-pods to doctor when no Pod may be created"})
 		return
 	}
 	defer box.stop(ctx)
-	runPostgresPreflight(ctx, box, "install", r)
+	out, err := box.output(ctx, command...)
+	for _, result := range databaseResults(preflightResults(out, err)) {
+		r.add(result)
+	}
+}
+
+// preflightCommand returns the command of the preflight hook with JSON
+// output. An install has no data stores to compare, so it leaves that check
+// out; the command is empty when nothing is left to check.
+func preflightCommand(command []string, upgrade bool) []string {
+	command = slices.Clone(command)
+	set := func(flag, value string) {
+		if i := slices.Index(command, flag); i >= 0 && i+1 < len(command) {
+			command[i+1] = value
+			return
+		}
+		command = append(command, flag, value)
+	}
+	set("-format", "json")
+
+	if i := slices.Index(command, "-checks"); i >= 0 && i+1 < len(command) && !upgrade {
+		checks := slices.DeleteFunc(strings.Split(command[i+1], ","), func(check string) bool { return check == "datastore" })
+		if len(checks) == 0 {
+			return nil
+		}
+		set("-checks", strings.Join(checks, ","))
+	}
+	return command
 }
 
 func runPostgresPreflight(ctx context.Context, box *toolbox, phase string, r *report) {
@@ -111,9 +153,9 @@ func databaseResults(results []checkResult) []checkResult {
 }
 
 // plannedPreflight returns a Pod of the preflight hook Job of the rendered
-// hooks that waits for commands, and the hook objects by kind/name that the
-// Pod refers to. The Pod is nil when the chart renders no preflight.
-func plannedPreflight(hooks, release string) (map[string]any, map[string]map[string]any, error) {
+// hooks that waits for commands, the command of the Job, and the hook objects
+// by kind/name that the Pod refers to. The Pod is nil when the chart renders no preflight.
+func plannedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
 	rendered := map[string]map[string]any{}
 	decoder := yaml.NewDecoder(strings.NewReader(hooks))
 	for {
@@ -123,14 +165,14 @@ func plannedPreflight(hooks, release string) (map[string]any, map[string]map[str
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("decode the hooks of the chart: %w", err)
+			return nil, nil, nil, fmt.Errorf("decode the hooks of the chart: %w", err)
 		}
 		metadata, _ := object["metadata"].(map[string]any)
 		rendered[strings.ToLower(fmt.Sprintf("%v/%v", object["kind"], metadata["name"]))] = object
 	}
 	job := rendered["job/"+name(release, "preflight")]
 	if job == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	jobSpec, _ := job["spec"].(map[string]any)
@@ -138,9 +180,13 @@ func plannedPreflight(hooks, release string) (map[string]any, map[string]map[str
 	spec, _ := template["spec"].(map[string]any)
 	containers, _ := spec["containers"].([]any)
 	if len(containers) != 1 {
-		return nil, nil, fmt.Errorf("%w: the preflight Job of the chart has %d containers, not 1", ErrCommand, len(containers))
+		return nil, nil, nil, fmt.Errorf("%w: the preflight Job of the chart has %d containers, not 1", ErrCommand, len(containers))
 	}
 	container, _ := containers[0].(map[string]any)
+	var command []string
+	for _, argument := range append(slices.Clone(anyList(container["command"])), anyList(container["args"])...) {
+		command = append(command, fmt.Sprint(argument))
+	}
 	container["name"] = toolboxContainer
 	container["command"] = []any{"sleep", "900"}
 	delete(container, "args")
@@ -149,7 +195,7 @@ func plannedPreflight(hooks, release string) (map[string]any, map[string]map[str
 
 	suffix := make([]byte, 3)
 	if _, err := rand.Read(suffix); err != nil {
-		return nil, nil, fmt.Errorf("name the preflight Pod: %w", err)
+		return nil, nil, nil, fmt.Errorf("name the preflight Pod: %w", err)
 	}
 	metadata, _ := template["metadata"].(map[string]any)
 	if metadata == nil {
@@ -164,7 +210,7 @@ func plannedPreflight(hooks, release string) (map[string]any, map[string]map[str
 			objects[ref] = object
 		}
 	}
-	return pod, objects, nil
+	return pod, command, objects, nil
 }
 
 // podReferences lists the Secrets, ConfigMaps and the ServiceAccount that a
@@ -220,7 +266,7 @@ func createHookObjects(ctx context.Context, k *kube, objects map[string]map[stri
 		defer cancel()
 		for _, ref := range created {
 			if _, err := k.kubectlIn(cleanup, "delete", ref, "--ignore-not-found", "--wait=false"); err != nil {
-				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: remove %s of the database check: %v\n", ref, err)
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: remove %s of the chart preflight: %v\n", ref, err)
 			}
 		}
 	}
@@ -239,7 +285,7 @@ func createHookObjects(ctx context.Context, k *kube, objects map[string]map[stri
 		}
 		created = append(created, ref)
 		if err := k.apply(ctx, data); err != nil {
-			return remove, fmt.Errorf("create %s for the database check: %w", ref, err)
+			return remove, fmt.Errorf("create %s for the chart preflight: %w", ref, err)
 		}
 	}
 	return remove, nil
