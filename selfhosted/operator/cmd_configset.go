@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -397,6 +398,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		if err := printConfigDiff(out, result.Diff, before, after, o.show); err != nil {
 			return err
 		}
+	}
+	if slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") }) {
+		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
 	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
 	if len(o.ai.keys) > 0 && !jsonMode(cmd) {

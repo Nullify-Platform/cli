@@ -545,9 +545,11 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 	address := values.facts.TemporalAddress
 	host, port, err := hostPort(address)
 	if err == nil {
-		_, err = box.output(ctx, "nc", "-z", "-w", "10", host, port)
+		_, err = box.dial(ctx, host, port)
 	}
-	if err != nil {
+	if errors.Is(err, ErrConnectionLost) {
+		r.add(dialNotTested("temporal", address, err))
+	} else if err != nil {
 		r.add(checkResult{check: "temporal", status: statusFail, detail: "no TCP connection to " + address + ": " + err.Error(),
 			fix: "nullify selfhosted logs temporal; with advanced.temporal.mode external check the address, the firewall and the NetworkPolicy egress"})
 	} else {
