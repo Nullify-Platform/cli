@@ -27,12 +27,9 @@ func TestCrashLoops(t *testing.T) {
 }
 
 func TestVulnDataImport(t *testing.T) {
-	sources, started := vulnDataImport(decodeJSON[podList](t, hintPods))
-	require.Equal(t, []string{"osv-advisories"}, sources)
-	require.Equal(t, time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC), started)
-
-	sources, _ = vulnDataImport(decodeJSON[podList](t, `{"items":[{"metadata":{"name":"nullify-api-1","labels":{"app.kubernetes.io/component":"api"}},"status":{"phase":"Running","containerStatuses":[{"name":"api","state":{"running":{"startedAt":"2026-12-16T10:00:00Z"}}}]}}]}`))
-	require.Empty(t, sources)
+	state := firstImportState(jobList{}, decodeJSON[podList](t, hintPods), "nullify", time.Now())
+	require.Equal(t, []string{"osv-advisories"}, state.sources)
+	require.Equal(t, time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC), state.started)
 }
 
 func TestLastError(t *testing.T) {

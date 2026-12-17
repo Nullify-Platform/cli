@@ -39,17 +39,13 @@ func crashLoops(pods podList) []crashingContainer {
 	return crashing
 }
 
-// vulnDataImport returns the sources that the first vulnerability data
-// import (a Job of the CronJob <release>-vulndb-first-import, or the Job
-// <release>-vulndb-refresh-<digest> of an older chart; not a scheduled
-// refresh) runs now, and when the oldest of them started.
+// vulnDataImport returns the sources that the Pods of the first vulnerability
+// data import run now, and when the oldest of them started.
 func vulnDataImport(pods podList) ([]string, time.Time) {
 	var sources []string
 	var started time.Time
 	for _, p := range pods.Items {
-		job := p.Metadata.Labels["job-name"]
-		first := strings.Contains(job, "-vulndb-refresh-") || strings.Contains(job, "-vulndb-first-import-")
-		if p.Metadata.Labels["app.kubernetes.io/component"] != vulnDataImportComponent || !first || p.Status.Phase != "Pending" && p.Status.Phase != "Running" {
+		if p.Status.Phase != "Pending" && p.Status.Phase != "Running" {
 			continue
 		}
 		for _, status := range append(append([]containerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {

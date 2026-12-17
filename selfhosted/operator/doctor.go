@@ -1002,7 +1002,7 @@ func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r 
 	}
 	importing := ""
 	if vulnDatabase != "" {
-		progress, ok := releaseVulnDataImporting(ctx, k)
+		progress, ok := releaseVulnDataHold(ctx, k)
 		if ok {
 			importing = progress
 		} else {
