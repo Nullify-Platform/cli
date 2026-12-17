@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -58,14 +59,12 @@ func checkVolumeSizes(ctx context.Context, k *kube, planned *chartValues) error 
 	if err != nil || len(next) == 0 {
 		return err
 	}
-	var installed struct {
-		Items []volumeSizeSet `json:"items"`
-	}
-	if err := k.getJSON(ctx, &installed, "statefulset", "--selector", releaseSelector(k.release)); err != nil {
+	installed, err := installedVolumeSizes(ctx, k)
+	if err != nil {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: cannot read the StatefulSets of release %s, so the upgrade does not check the size of their volumes: %v\n", k.release, err)
 		return nil
 	}
-	changes, err := volumeSizeChanges(installed.Items, next)
+	changes, err := volumeSizeChanges(installed, next)
 	if err != nil || len(changes) == 0 {
 		return err
 	}
@@ -179,6 +178,57 @@ func growVolumes(ctx context.Context, k *kube, changes []volumeSizeChange) error
 		steps[i] = fmt.Sprintf("  %d. %s", i+1, steps[i])
 	}
 	return fmt.Errorf("%w: Kubernetes does not change the volume size of an installed StatefulSet. Nothing changed. To make the volumes larger, run:\n%s", ErrInvalidOption, strings.Join(steps, "\n"))
+}
+
+// helmRollback rolls helm back to revision. Kubernetes refuses to change the
+// volume size of a StatefulSet, so a rollback past a change of it would fail:
+// helmRollback first deletes such a StatefulSet and leaves its Pods and
+// volumes. helm makes it again, and the volumes keep their size.
+func helmRollback(ctx context.Context, k *kube, timeout string, revision int) error {
+	if err := orphanResizedSets(ctx, k, revision); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: cannot compare the volume sizes with revision %d: %v\n", revision, err)
+	}
+	return k.helmWait(ctx, timeout, "rollback", k.release, strconv.Itoa(revision))
+}
+
+func orphanResizedSets(ctx context.Context, k *kube, revision int) error {
+	manifest, err := k.helm(ctx, "get", "manifest", k.release, "--revision", strconv.Itoa(revision))
+	if err != nil {
+		return err
+	}
+	target, err := plannedVolumeSizes(string(manifest))
+	if err != nil || len(target) == 0 {
+		return err
+	}
+	installed, err := installedVolumeSizes(ctx, k)
+	if err != nil {
+		return err
+	}
+	changes, err := volumeSizeChanges(installed, target)
+	if err != nil {
+		return err
+	}
+
+	var sets []string
+	for _, change := range changes {
+		if slices.Contains(sets, change.statefulSet) {
+			continue
+		}
+		sets = append(sets, change.statefulSet)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: revision %d has another volume size for StatefulSet %s; deleting the StatefulSet and keeping its Pods and volumes, so that helm makes it again\n", revision, change.statefulSet)
+		if _, err := k.kubectlIn(ctx, "delete", "statefulset", change.statefulSet, "--cascade=orphan"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installedVolumeSizes(ctx context.Context, k *kube) ([]volumeSizeSet, error) {
+	var list struct {
+		Items []volumeSizeSet `json:"items"`
+	}
+	err := k.getJSON(ctx, &list, "statefulset", "--selector", releaseSelector(k.release))
+	return list.Items, err
 }
 
 // claimOf reports whether name is the volume claim of a Pod of the

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1149,7 +1148,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm was not rolled back: %v\n", err)
 			return false, nil
 		}
-		if err := k.helmWait(ctx, u.o.release.timeout, "rollback", k.release, strconv.Itoa(j.FromRevision)); err != nil {
+		if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
 			return false, nil
 		}
 		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {

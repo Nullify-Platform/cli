@@ -2,6 +2,7 @@ package operator
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,24 @@ func TestCheckVolumeSizes(t *testing.T) {
 			}
 			require.ErrorIs(t, err, ErrInvalidOption)
 			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestHelmRollbackPastAVolumeSize(t *testing.T) {
+	const manifest = "kind: StatefulSet\nmetadata: {name: nullify-postgresql}\n" +
+		"spec: {volumeClaimTemplates: [{metadata: {name: data}, spec: {resources: {requests: {storage: 20Gi}}}}]}\n"
+	for size, deletes := range map[string]bool{"20Gi": false, "50Gi": true} {
+		t.Run(size, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "helm * get manifest nullify --revision 3*", out: manifest},
+				{match: "kubectl * get statefulset *", out: `{"items":[{"metadata":{"name":"nullify-postgresql"},"spec":{"volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"resources":{"requests":{"storage":"` + size + `"}}}}]}}]}`},
+			})
+
+			require.NoError(t, orphanResizedSets(t.Context(), testKube(), 3))
+
+			log := strings.Join(loggedCalls(t, calls), "\n")
+			require.Equal(t, deletes, strings.Contains(log, "delete statefulset nullify-postgresql --cascade=orphan"), log)
 		})
 	}
 }

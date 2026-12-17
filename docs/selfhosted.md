@@ -208,7 +208,9 @@ because Kubernetes does not change it on an installed StatefulSet. A smaller
 size is refused. For a larger size, the command changes nothing and prints the
 steps: grow each volume claim, delete the StatefulSet with `--cascade=orphan`
 (its Pods and volumes stay), then run the command again. The StorageClass must
-set `allowVolumeExpansion`.
+set `allowVolumeExpansion`. A rollback to a revision with another size deletes
+the StatefulSet in the same way and makes it again; the volumes keep their
+larger size.
 
 When `helm upgrade` or the checks after it fail, `upgrade --apply` rolls back
 by itself:

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -651,7 +650,7 @@ func rollbackConfig(ctx context.Context, k *kube, revision int, timeout string) 
 		return false, nil
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the change failed; rolling release %s back to revision %d\n", k.release, revision)
-	if err := k.helmWait(ctx, timeout, "rollback", k.release, strconv.Itoa(revision)); err != nil {
+	if err := helmRollback(ctx, k, timeout, revision); err != nil {
 		return false, err
 	}
 	return true, nil
