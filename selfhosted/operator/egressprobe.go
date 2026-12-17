@@ -37,11 +37,44 @@ var egressProbePullGrace = 30 * time.Second
 // the policies block.
 var policyWait = 10 * time.Second
 
-// waitPolicies waits for the NetworkPolicies of an installed release.
-func waitPolicies(ctx context.Context, values *chartValues, installed bool) {
-	if installed && values.Advanced.NetworkPolicy.Enabled {
-		_ = sleep(ctx, policyWait)
+// waitPolicies waits for the NetworkPolicies that apply to a new Pod: those of
+// an installed release, and those that the namespace already has. It returns
+// the names of the policies of the namespace before the install.
+func waitPolicies(ctx context.Context, k *kube, values *chartValues, installed bool) []string {
+	if installed {
+		if values.Advanced.NetworkPolicy.Enabled {
+			_ = sleep(ctx, policyWait)
+		}
+		return nil
 	}
+
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, "networkpolicies"); err == nil && len(list.Items) == 0 {
+		return nil
+	}
+	_ = sleep(ctx, policyWait)
+
+	var names []string
+	for _, policy := range list.Items {
+		names = append(names, policy.Metadata.Name)
+	}
+	return names
+}
+
+// withNamespacePolicies adds the NetworkPolicies that the namespace had before
+// the install to the fix of a failed connection.
+func withNamespacePolicies(result checkResult, namespace string, policies []string) checkResult {
+	if result.status == statusFail && len(policies) > 0 {
+		result.fix = fmt.Sprintf("namespace %s already has the NetworkPolicy %s: make sure that it allows this connection and DNS for the Pods of the release. Else %s",
+			namespace, strings.Join(policies, ", "), result.fix)
+	}
+	return result
 }
 
 // clusterEgressTargets lists the addresses outside the cluster that the
@@ -125,7 +158,7 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 		return
 	}
 	defer box.stop(ctx)
-	waitPolicies(ctx, c.values, c.installed)
+	policies := waitPolicies(ctx, c.k, c.values, c.installed)
 
 	for _, target := range targets {
 		through := c.values
@@ -143,7 +176,7 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 			r.add(dialNotTested(check+" "+hostOf(target.url), dest, err))
 			continue
 		}
-		r.add(egressProbeResult(target, dest, proxy, out, err, c.values, c.installed))
+		r.add(withNamespacePolicies(egressProbeResult(target, dest, proxy, out, err, c.values, c.installed), c.k.namespace, policies))
 	}
 }
 

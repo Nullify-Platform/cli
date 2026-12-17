@@ -627,8 +627,12 @@ func TestOwnRegistryHoldsTheThirdPartyImages(t *testing.T) {
 	images, _ := valuesAt(a.values(), "advanced.images")
 
 	require.Equal(t, map[string]any{
-		"registry": "registry.corp.example", "mirror": "registry.corp.example/nullify/third-party", "pullSecrets": []string{"corp-registry"},
+		"registry": "registry.corp.example", "mirror": "registry.corp.example/nullify/third-party", "pullSecrets": []any{map[string]any{"name": "corp-registry"}},
 	}, images)
+
+	decoded, err := decodeValues(a.values())
+	require.NoError(t, err)
+	require.Equal(t, "corp-registry", decoded.Advanced.Images.PullSecrets[0].Name)
 }
 
 // TestSetupStateInstallAgain checks that setup repeats the steps of a

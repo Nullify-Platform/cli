@@ -211,6 +211,9 @@ func TestValuesInitRender(t *testing.T) {
 		}},
 		{name: "observability off", profile: "minimal", change: func(a *answers) { a.observabilityMode = "off" }},
 		{name: "relay webhooks", profile: "production", change: func(a *answers) { a.webhooks = "relay" }},
+		{name: "own registry with a pull secret", profile: "production", change: func(a *answers) {
+			a.imageRegistry, a.imagePullSecret = "registry.corp.example", "corp-registry"
+		}},
 		{name: "airgapped with a container mirror", profile: "airgapped", change: func(a *answers) { a.sbomImageMirror = "mirror.acme.internal:5000" }},
 	}
 	for _, tt := range tests {
