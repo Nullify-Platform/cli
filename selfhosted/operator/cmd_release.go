@@ -27,6 +27,11 @@ type ReleaseFiles struct {
 	Chart string `json:"chart,omitempty"`
 	// Bundle is the offline bundle that release download --bundle wrote.
 	Bundle string `json:"bundle,omitempty"`
+	// Infra is the directory of the Terraform modules that release download unpacked, or the verified archive
+	// in the cache for release verify.
+	Infra string `json:"infra,omitempty"`
+	// InfraNote says why infra is not in the usual directory, or why there is none.
+	InfraNote string `json:"infraNote,omitempty"`
 	// KeyFingerprint is the release key that signed release.json.
 	KeyFingerprint string `json:"keyFingerprint"`
 }
@@ -38,15 +43,20 @@ func releaseCommand(s *settings) *cobra.Command {
 }
 
 func releaseDownloadCommand(s *settings) *cobra.Command {
-	var withBundle, noChart bool
+	var withBundle, noChart, noInfra bool
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "download <version>",
-		Short: "Download release.json, its notes and its chart, check their signatures and digests, and cache them",
+		Short: "Download release.json, its notes, chart and Terraform modules, and check their signatures and digests",
 		Long: "download gets release.json of the version with the licence credential, checks it against the signed release\n" +
 			"index and the release key, gets the release notes, catalog and migrations bundle it pins, and pulls the chart\n" +
-			"by digest, into ~/.nullify/selfhosted/releases/<version>/. --bundle also downloads the offline bundle\n" +
-			"(air-gapped licences) into --dir, for nullify selfhosted bundle import on the air-gapped side.",
+			"by digest, into ~/.nullify/selfhosted/releases/<version>/. It unpacks the Terraform modules of the release\n" +
+			"into <dir>/infra. It never changes an infra directory that has other content, for example your edits or the\n" +
+			"modules of an earlier release: then the modules go to <dir>/infra-<version>, for you to compare.\n" +
+			"--bundle also downloads the offline bundle (air-gapped licences) into --dir, for nullify selfhosted bundle\n" +
+			"import on the air-gapped side.",
+		Example: "  nullify selfhosted release download 1.4.0 --license nullify-license.json\n" +
+			"  cd infra/eks",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			version := strings.TrimPrefix(args[0], "v")
@@ -68,6 +78,19 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 					return err
 				}
 			}
+			if !noInfra {
+				archive, err := ch.FetchInfra(cmd.Context(), downloaded.Manifest)
+				switch {
+				case errors.Is(err, release.ErrNotPublished):
+					result.InfraNote = "the distribution service does not serve the Terraform modules of this release; the release itself is complete"
+				case err != nil:
+					return err
+				default:
+					if result.Infra, result.InfraNote, err = unpackInfra(archive, version, dir); err != nil {
+						return err
+					}
+				}
+			}
 			if withBundle {
 				if result.Bundle, err = ch.DownloadBundle(cmd.Context(), version, dir); err != nil {
 					return err
@@ -77,8 +100,9 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&withBundle, "bundle", false, "also download the offline bundle with its SHA-256 and signature")
-	cmd.Flags().StringVar(&dir, "dir", ".", "with --bundle, the directory of the offline bundle")
+	cmd.Flags().StringVar(&dir, "dir", ".", "directory for infra, and for the offline bundle with --bundle")
 	cmd.Flags().BoolVar(&noChart, "no-chart", false, "do not pull the chart")
+	cmd.Flags().BoolVar(&noInfra, "no-infra", false, "do not download and unpack the Terraform modules")
 	return cmd
 }
 
@@ -88,7 +112,7 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 		Use:   "verify [<version>]",
 		Short: "Check the signature of a cached release, or of release.json files, and the chart and pinned files",
 		Long: "verify <version> checks the cached release.json of the version against the release key, and the chart\n" +
-			"archive, release notes, catalog and migrations bundle in the cache against the digests it pins. --file,\n" +
+			"archive, release notes, catalog, migrations bundle and Terraform modules in the cache against the digests it pins. --file,\n" +
 			"--signature and --chart check files from elsewhere, for example a copy that a colleague downloaded. It makes\n" +
 			"no network call.",
 		Args: cobra.MaximumNArgs(1),
@@ -127,7 +151,7 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 			} else if !errors.Is(err, release.ErrNotCached) {
 				return err
 			}
-			for _, pinned := range []*release.File{m.Notes, m.Catalog, m.Migrations} {
+			for _, pinned := range []*release.File{m.Notes, m.Catalog, m.Migrations, m.Infra} {
 				if pinned == nil {
 					continue
 				}
@@ -140,6 +164,9 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 				}
 				if err := checkSHA256(pinned.File, data, pinned.SHA256); err != nil {
 					return err
+				}
+				if pinned == m.Infra {
+					result.Infra = filepath.Join(dir, pinned.File)
 				}
 			}
 			return emit(cmd, result, func(w io.Writer) error { return printReleaseFiles(w, "verified", result) })
@@ -194,7 +221,41 @@ func printReleaseFiles(w io.Writer, verb string, result ReleaseFiles) error {
 	if result.Bundle != "" {
 		_, _ = fmt.Fprintf(w, "  offline bundle: %s\n", result.Bundle)
 	}
+	printInfra(w, result.Infra, result.InfraNote)
 	return nil
+}
+
+// unpackInfra unpacks the Terraform module archive of version into dir. It returns the directory of the
+// modules and a note for the operator. archive is nil for a release without the modules.
+func unpackInfra(archive []byte, version, dir string) (string, string, error) {
+	if archive == nil {
+		return "", "release " + version + " has no Terraform modules; the release itself is complete", nil
+	}
+	unpacked, err := offline.UnpackInfra(archive, version, dir)
+	if err != nil {
+		return "", "", err
+	}
+
+	path, err := filepath.Abs(unpacked.Dir)
+	if err != nil {
+		return "", "", err
+	}
+	if unpacked.Kept != "" {
+		return path, fmt.Sprintf("%s has other content and was not changed; compare it with: diff -ru %s %s", unpacked.Kept, unpacked.Kept, unpacked.Dir), nil
+	}
+	if unpacked.Unchanged {
+		return path, "already has the modules of this release; nothing was changed", nil
+	}
+	return path, "", nil
+}
+
+func printInfra(w io.Writer, dir, note string) {
+	if dir != "" {
+		_, _ = fmt.Fprintf(w, "  terraform modules: %s\n", dir)
+	}
+	if note != "" {
+		_, _ = fmt.Fprintf(w, "  terraform modules: %s\n", note)
+	}
 }
 
 // ImportedBundle is the data of bundle import.
@@ -204,17 +265,23 @@ type ImportedBundle struct {
 	// IndexStored is false when the cache kept a newer release index.
 	IndexStored bool   `json:"indexStored"`
 	IndexNote   string `json:"indexNote,omitempty"`
+	// Infra is the directory of the Terraform modules that the import unpacked.
+	Infra string `json:"infra,omitempty"`
+	// InfraNote says why infra is not in the usual directory, or why there is none.
+	InfraNote string `json:"infraNote,omitempty"`
 }
 
 func bundleCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "bundle", Short: "Import offline bundles for air-gapped installs"}
-	var sumFile, sigFile string
+	var sumFile, sigFile, dir string
+	var noInfra bool
 	importCmd := &cobra.Command{
 		Use:   "import <nullify-<version>-offline.tar>",
 		Short: "Check the SHA-256 and the signature of an offline bundle and extract it into the release cache",
 		Long: "import checks the bundle against <bundle>.sha256 and the release key signature <bundle>.sig before it reads\n" +
 			"the bundle, extracts it into ~/.nullify/selfhosted/releases/<version>/ (no links, absolute paths or ..), and\n" +
-			"checks release.json, the chart and every pinned file. Then nullify selfhosted images mirror copies its\n" +
+			"checks release.json, the chart and every pinned file. It unpacks the Terraform modules of the release into\n" +
+			"<dir>/infra, or into <dir>/infra-<version> when infra has other content, which it never changes. Then nullify selfhosted images mirror copies its\n" +
 			"images, and install and upgrade use its chart.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -234,11 +301,21 @@ func bundleCommand(s *settings) *cobra.Command {
 			if imported.IndexNotStored != nil {
 				result.IndexNote = imported.IndexNotStored.Error()
 			}
+			if !noInfra {
+				archive, err := cachedInfra(cache, imported.Manifest)
+				if err != nil {
+					return err
+				}
+				if result.Infra, result.InfraNote, err = unpackInfra(archive, imported.Version, dir); err != nil {
+					return fmt.Errorf("release %s is imported into %s: %w", imported.Version, imported.Dir, err)
+				}
+			}
 			return emit(cmd, result, func(w io.Writer) error {
 				_, _ = fmt.Fprintf(w, "imported release %s into %s\n", result.Version, result.Dir)
 				if result.IndexNote != "" {
 					_, _ = fmt.Fprintf(w, "kept the cached release index: %s\n", result.IndexNote)
 				}
+				printInfra(w, result.Infra, result.InfraNote)
 				_, err := fmt.Fprintf(w, "next: nullify selfhosted images mirror --release %s --to <registry> --apply\n", result.Version)
 				return err
 			})
@@ -246,8 +323,23 @@ func bundleCommand(s *settings) *cobra.Command {
 	}
 	importCmd.Flags().StringVar(&sumFile, "sha256", "", "sha256sum file of the bundle (default <bundle>.sha256)")
 	importCmd.Flags().StringVar(&sigFile, "signature", "", "cosign signature of the bundle (default <bundle>.sig)")
+	importCmd.Flags().StringVar(&dir, "dir", ".", "directory for infra")
+	importCmd.Flags().BoolVar(&noInfra, "no-infra", false, "do not unpack the Terraform modules")
 	cmd.AddCommand(importCmd)
 	return cmd
+}
+
+// cachedInfra returns the Terraform module archive of m that the bundle import verified and cached, or nil
+// when the release or its bundle has none.
+func cachedInfra(cache *release.Cache, m *release.Manifest) ([]byte, error) {
+	if m.Infra == nil {
+		return nil, nil
+	}
+	archive, err := cache.ReadFile(m.Version, m.Infra.File)
+	if errors.Is(err, release.ErrNotCached) {
+		return nil, nil
+	}
+	return archive, err
 }
 
 // ImageRow is one OCI artifact of a release, for images list and images

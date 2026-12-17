@@ -316,7 +316,7 @@ func checkContent(dir, version string, keys release.KeySet, now time.Time) (*Imp
 	for _, binary := range m.Binaries {
 		pinned = append(pinned, release.File{File: binary.Archive, SHA256: binary.SHA256})
 	}
-	for _, file := range []*release.File{m.Notes, m.Catalog, m.Migrations} {
+	for _, file := range []*release.File{m.Notes, m.Catalog, m.Migrations, m.Infra} {
 		if file != nil {
 			pinned = append(pinned, *file)
 		}

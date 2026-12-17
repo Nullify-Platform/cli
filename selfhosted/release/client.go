@@ -38,6 +38,8 @@ const (
 	ArtifactCatalog Artifact = "catalog"
 	// ArtifactMigrations is the database migrations bundle of a release (schema 3).
 	ArtifactMigrations Artifact = "migrations"
+	// ArtifactInfra is the archive of the Terraform modules of a release.
+	ArtifactInfra Artifact = "infra"
 )
 
 // Credentials is the content of the licence file (nullify-license.json): the signed licence document and the

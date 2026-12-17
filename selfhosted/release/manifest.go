@@ -50,6 +50,8 @@ type Manifest struct {
 	FactsSchema int             `json:"factsSchema,omitempty"`
 	Catalog     *File           `json:"catalog,omitempty"`
 	Migrations  *File           `json:"migrationsBundle,omitempty"`
+	// Infra is the archive of the Terraform modules. Older releases have none.
+	Infra *File `json:"infra,omitempty"`
 }
 
 // Source is the source commit and tag of a release.
@@ -256,6 +258,9 @@ func (m *Manifest) validate() error {
 		if _, digest, ok := strings.Cut(image.Source, "@"); !ok || !digestPattern.MatchString(digest) || image.Mirror == "" {
 			return fmt.Errorf("%w: third-party image %q", ErrInvalidManifest, image.Source)
 		}
+	}
+	if m.Infra != nil && (!isFileName(m.Infra.File) || !sha256Pattern.MatchString(m.Infra.SHA256)) {
+		return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, m.Infra.File, m.Infra.SHA256)
 	}
 	return m.validateV3()
 }

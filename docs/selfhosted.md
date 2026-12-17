@@ -244,9 +244,9 @@ release cache that `bundle import` fills is used.
 | --- | --- |
 | `update check [--offline] [--installed <version>]` | Lists the licensed releases newer than the installed release from the signed release index. |
 | `update notes [--from <v>] [--to <v>] [--offline]` | The release notes, required actions and value changes of each release in the range. |
-| `release download <version> [--bundle] [--dir <dir>] [--no-chart]` | Downloads and verifies `release.json`, its signature, the notes and the chart. `--bundle` downloads the offline bundle. |
+| `release download <version> [--bundle] [--dir <dir>] [--no-chart] [--no-infra]` | Downloads and verifies `release.json`, its signature, the notes and the chart. Unpacks the Terraform modules of the release into `<dir>/infra`. An `infra` directory with other content is never changed: then the modules go to `<dir>/infra-<version>`. `--bundle` downloads the offline bundle. |
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
-| `bundle import <tar> [--sha256 <hex>] [--signature <sig>]` | Verifies an offline bundle and puts it in the release cache. |
+| `bundle import <tar> [--sha256 <file>] [--signature <sig>] [--dir <dir>] [--no-infra]` | Verifies an offline bundle and puts it in the release cache. Unpacks the Terraform modules as `release download` does. |
 | `images list [--release <v>]` | The images and the chart of a release, by digest. |
 | `images mirror --release <v> --to <registry> [-f <values>] [--apply]` | Copies the images of a release, with their signatures, to your registry. With `-f`, it leaves out the images that `advanced.images.overrides` of those values replaces. |
 
@@ -398,8 +398,8 @@ The `data` of each command:
 | `version` | `{"cli", "installed", "source", "factsSchema", "releaseManifestSHA256", "latest", "verdict", "problems"}` |
 | `update check` | `{"source": "distribution"\|"cache", "installed", "latest", "available": [<index entry>], "securityFix", "unsupported", "registry"}` |
 | `update notes` | `{"from", "to", "releases": [{"version", "securityFix", "minUpgradeFrom", "requiredActions", "newValues", "removedValues", "notes"}]}` |
-| `release download`, `release verify` | `{"version", "dir", "chart", "bundle", "keyFingerprint"}` |
-| `bundle import` | `{"version", "dir", "indexStored", "indexNote"}` |
+| `release download`, `release verify` | `{"version", "dir", "chart", "bundle", "infra", "infraNote", "keyFingerprint"}` |
+| `bundle import` | `{"version", "dir", "indexStored", "indexNote", "infra", "infraNote"}` |
 | `images list`, `images mirror` | `{"version", "target", "applied", "images": [{"kind", "name", "path", "digest", "tag", "signatures"}]}` |
 | `registry login` | `{"registry", "expiresAt", "tool"}` |
 | `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied"}` |
