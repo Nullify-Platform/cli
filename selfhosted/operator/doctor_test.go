@@ -142,6 +142,7 @@ func TestCNIEnforcement(t *testing.T) {
 	const (
 		eks    = `{"platform":"eks"}`
 		groups = `{"platform":"eks","advanced":{"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}}`
+		covers = `{"platform":"eks","advanced":{"networkPolicy":{"coversNodeAddresses":true}}}`
 	)
 	tests := []struct {
 		name      string
@@ -159,6 +160,9 @@ func TestCNIEnforcement(t *testing.T) {
 		{name: "eks with security groups that the plugin ignores", values: groups, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
 			want: checkResult{check: cniCheck, status: statusFail, fix: `set ENABLE_POD_ENI to "true" in the configuration of the vpc-cni add-on`,
 				detail: "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"}},
+		{name: "eks with coversNodeAddresses and the VPC CNI alone", values: covers, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
+			want: checkResult{check: cniCheck, status: statusFail, fix: sandboxIsolationFix,
+				detail: "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, and advanced.networkPolicy.coversNodeAddresses counts only with Calico or Cilium as the network policy engine, which this cluster does not run; the release refuses to start every sandbox"}},
 		{name: "eks default: the agent runs with network policy off", names: eksPods, daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
 		{name: "eks with the agent flag but no controller", names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
 		{name: "eks with the controller but not the agent", names: eksPods, daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("true"), want: vpcOff},

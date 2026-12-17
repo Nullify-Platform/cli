@@ -558,6 +558,10 @@ func vpcCNISandboxes(vpc vpcCNI, values *chartValues) checkResult {
 		result.status = statusFail
 		result.detail = "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"
 		result.fix = podENIFix
+	case values.Advanced.NetworkPolicy.CoversNodeAddresses:
+		result.status = statusFail
+		result.detail = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, and advanced.networkPolicy.coversNodeAddresses counts only with Calico or Cilium as the network policy engine, which this cluster does not run; the release refuses to start every sandbox"
+		result.fix = sandboxIsolationFix
 	default:
 		result.status = statusFail
 		result.detail = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refuses to start every sandbox and no dependency scan finishes"
