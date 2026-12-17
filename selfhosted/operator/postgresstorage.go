@@ -15,14 +15,11 @@ const newPostgresStorage = "50Gi"
 // postgresStorage returns the size of the volume of the database in the
 // release. A database that exists keeps its size, because Kubernetes refuses a
 // change to the volume claim templates of a StatefulSet.
-func (r *setupRun) postgresStorage(ctx context.Context) (string, error) {
-	set := name(r.k.release, "postgresql")
-	out, err := r.k.kubectlIn(ctx, "get", "statefulset", set, "--ignore-not-found", "-o", "json")
+func (k *kube) postgresStorage(ctx context.Context) (string, error) {
+	set := name(k.release, "postgresql")
+	out, err := k.kubectlIn(ctx, "get", "statefulset", set, "--ignore-not-found", "-o", "json")
 	if err != nil {
-		if r.releaseExists {
-			return "", fmt.Errorf("read the size of the database volume of StatefulSet %s: %w", set, err)
-		}
-		return newPostgresStorage, nil
+		return "", fmt.Errorf("read the size of the database volume of StatefulSet %s: %w", set, err)
 	}
 	if strings.TrimSpace(string(out)) == "" {
 		return newPostgresStorage, nil
@@ -49,3 +46,23 @@ func (r *setupRun) postgresStorage(ctx context.Context) (string, error) {
 	}
 	return "", nil
 }
+
+// sizePostgres sets the size of the database volume for a values file. It
+// reports false when k is nil or the cluster does not answer, so that nobody
+// knows whether a database exists.
+func (a *answers) sizePostgres(ctx context.Context, k *kube) bool {
+	a.postgresStorage = newPostgresStorage
+	if k == nil {
+		return false
+	}
+	size, err := k.postgresStorage(ctx)
+	if err != nil {
+		return false
+	}
+	a.postgresStorage = size
+	return true
+}
+
+// postgresSizeNote is the line for a values file whose database size was not
+// checked against a cluster.
+const postgresSizeNote = "NOTE: postgresql.internal.storage is " + newPostgresStorage + ", the size for a new install. An existing install must keep the size that it has: set that size in the file, or run the command again with --kube-context\n"

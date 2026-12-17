@@ -532,11 +532,14 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	}
 
 	if a.postgresMode == "internal" {
-		size, err := r.postgresStorage(ctx)
-		if err != nil {
+		size, err := r.k.postgresStorage(ctx)
+		if err != nil && r.releaseExists {
 			return nil, err
 		}
 		a.postgresStorage = size
+		if err != nil {
+			a.postgresStorage = newPostgresStorage
+		}
 	}
 
 	dir, err := os.MkdirTemp("", "nullify-setup-")
