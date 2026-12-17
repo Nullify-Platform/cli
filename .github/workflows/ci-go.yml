@@ -1,5 +1,12 @@
 name: CI Go
+# On main it tests each merge, because pull requests that merge one after the
+# other were not tested together. release.yml calls it and publishes only when
+# it passes.
 on:
+  workflow_call:
+  push:
+    branches:
+      - main
   pull_request:
     paths:
       - .github/workflows/ci-go.yml
@@ -50,6 +57,7 @@ jobs:
           git status --porcelain internal/api internal/commands spec
           test -z "$(git status --porcelain internal/api internal/commands spec)"
       - name: command surface keeps every command in the base branch
+        if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
