@@ -36,6 +36,9 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 		limit = 45 * time.Minute
 	}
 	deadline := time.Now().Add(limit)
+	if err := deleteFailedMigrations(ctx, k); err != nil {
+		return err
+	}
 	if err := k.helmStream(ctx, append(args, "--timeout", timeout)...); err != nil {
 		return err
 	}
