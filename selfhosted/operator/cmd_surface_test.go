@@ -613,6 +613,24 @@ func TestLicenseRequestCommand(t *testing.T) {
 	require.True(t, strings.HasPrefix(request.Token, licenseRequestPrefix))
 }
 
+func TestLicenseRequestPreviewDoesNotReplaceALostIdentity(t *testing.T) {
+	testHome(t)
+	secret := generatedSecret(t, secretLabels("nullify"))
+	calls := fakeTools(t, []response{
+		{match: "helm*list*", out: "[]"},
+		{match: "kubectl * get secret nullify-generated *-o json", out: secret, next: "{}"},
+	})
+
+	_, _, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c")
+
+	require.ErrorIs(t, err, ErrReleaseMissing)
+	reads := loggedCalls(t, calls)
+	require.Len(t, reads, 3)
+	require.Contains(t, reads[0], " list ")
+	require.Contains(t, reads[1], " get secret ")
+	require.Contains(t, reads[2], " get secret ")
+}
+
 func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T) {
 	testHome(t)
 	calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl * get secret nullify-generated *-o json"}})

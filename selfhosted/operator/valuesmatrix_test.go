@@ -236,10 +236,13 @@ func TestSetupAnswersRender(t *testing.T) {
 				answerAll(t, a, choices)
 				require.NoError(t, valuesInit(nil, &bytes.Buffer{}, a))
 
-				out, err := exec.CommandContext(t.Context(), helm, "template", "nullify", chart, "--namespace", "nullify",
-					"--values", overlay, "--values", a.output).CombinedOutput()
+				var stderr bytes.Buffer
+				cmd := exec.CommandContext(t.Context(), helm, "template", "nullify", chart, "--namespace", "nullify",
+					"--values", overlay, "--values", a.output)
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
 
-				require.NoError(t, err, "%s", lastLines(out, 5))
+				require.NoError(t, err, "%s", lastLines(stderr.Bytes(), 5))
 				require.Empty(t, missingSecretKeys(t, out, a), "the manifests read keys that setup does not write to its Secrets and ConfigMaps")
 			})
 		}

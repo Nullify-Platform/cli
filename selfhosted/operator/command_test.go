@@ -189,6 +189,21 @@ func backupFixture(t *testing.T) (string, string) {
 	return dir, key
 }
 
+func TestBackupVerifyOfflineSecretsKey(t *testing.T) {
+	dir, key := backupFixture(t)
+	_, wrongKey := backupFixture(t)
+	calls := fakeTools(t, nil)
+
+	out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key)
+	require.NoError(t, err)
+	require.Contains(t, out, "PASS  key Secrets: --secrets-key opens "+secretsFile)
+
+	out, _, err = runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", wrongKey)
+	require.ErrorIs(t, err, ErrChecksFailed)
+	require.Contains(t, out, "FAIL  key Secrets")
+	require.Empty(t, loggedCalls(t, calls))
+}
+
 // plannedRestore is the dry run of the release that a restore of
 // backupFixture installs: an external PostgreSQL and object store, no
 // observability, and the database of the backup.
