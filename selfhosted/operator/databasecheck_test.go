@@ -55,6 +55,10 @@ func TestCheckPlannedDatabaseRunsThePreflightOfTheChart(t *testing.T) {
 	require.Equal(t, []checkResult{{check: "postgres.extension.vector", status: statusFail, detail: "available (0.8.2), not created",
 		fix: "as a superuser, run in database nullify: CREATE EXTENSION IF NOT EXISTS vector;"}}, r.results)
 	got := strings.Join(loggedCalls(t, calls), "\n")
+	pod, _, err := plannedPreflight(preflightHooks, "nullify")
+	require.NoError(t, err)
+	require.NotNil(t, namedContainer(pod["spec"].(map[string]any), "containers", toolboxContainer))
+	require.Contains(t, got, "-c "+toolboxContainer+" -- /usr/local/bin/k8s-preflight")
 	require.Contains(t, got, "-phase install -format json -checks postgres")
 	require.Contains(t, got, "delete configmap/nullify-hook-trust")
 	require.Contains(t, got, "delete serviceaccount/nullify-preflight")
