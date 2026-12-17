@@ -173,7 +173,7 @@ workload.
 | `upgrade --check` | Compares the installed release with the release index of the licence and renders the verified chart of the next release with the values of the install, for CI and cron. It changes nothing. Exit code 0: up to date; 10: an upgrade is available; 11: an upgrade is available, but its chart refuses the values of the install. For 10 and 11 the JSON envelope has `ok: true` and `data.next`, `data.latest`, `data.securityFix`, `data.path`, `data.values` (`accepted`, `refused` or `notRendered`) and `data.valuesDetail` (why). With `notRendered` the exit code is 10: run `upgrade` without `--apply` before the maintenance window. |
 | `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. |
 | `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
-| `migrate reset-runtime [--apply]` | After a snapshot or point-in-time restore with the tools of your provider: removes the old locks, cached answers and pending sign-ins from the app and runtime databases. It needs an open maintenance window (`maintenance on --apply`). `restore` and `rollback` do this step themselves. |
+| `migrate reset-runtime [--apply]` | After a snapshot or point-in-time restore with the tools of your provider: removes the old locks, cached answers and pending sign-ins from the app and runtime databases. It needs an open maintenance window (`maintenance on --apply`) or a failed upgrade, whose workloads it stops. `restore` and `rollback` do this step themselves. |
 | `migrate backfill [--apply]` | Starts a run of the data backfill of the installed release now, for example after the cause of a failed run is fixed. It does nothing while a run is active. |
 | `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. Without `--resume`, it takes a free lock and frees it after, or runs in an open maintenance window and keeps that lock. |
 | `rollback --backup <dir> [--restore-again] [--confirm-release <release>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. A rollback that failed after the restore continues when you run it again: it keeps the databases and the data written since. To restore them a second time, add `--restore-again`. |
@@ -210,7 +210,7 @@ by itself:
 | helm made no new revision | Nothing changed: it starts the workloads again and closes the journal. |
 | The backup has the databases | It runs `rollback --backup <dir>`: it restores every database from the backup and rolls helm back to the revision of the backup. The data written after the backup is lost; the release was in maintenance mode, so no scan wrote data. |
 | No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. |
-| No backup of the databases, and the migrations changed | It does not roll back: migrations are forward only, and only a backup or your provider snapshot returns the data. The release stays in maintenance mode with the lock. |
+| No backup of the databases, and the migrations changed | It does not roll back: migrations are forward only, and only a backup or your provider snapshot returns the data. The release stays in maintenance mode with the lock. To go back, restore the snapshot to the same endpoint, then run `migrate reset-runtime --apply`, `helm rollback` and `maintenance off --apply --force`: the error prints the commands. |
 
 Only a release that cannot serve rolls back: the API or another workload is
 not ready, or a migration failed. Any other failed check, for example a
@@ -376,7 +376,7 @@ revision, a stale maintenance lock) for you to run after you check them.
 | Command | What it does |
 | --- | --- |
 | `vulndata status` | The age of each vulnerability data source. The matcher refuses data older than 48 hours. |
-| `vulndata import <bundle> (--descriptor <id.json> \| --release-version <version>) [--signature] [--descriptor-signature] [--apply]` | For air-gapped installs. See below. |
+| `vulndata import <bundle> (--descriptor <id.json> \| --release-version <version>) [--signature] [--descriptor-signature] [--db-snapshot <id.json>] [--bucket-prefix <prefix> \| --apply]` | For air-gapped installs. See below. |
 
 `vulndata import` checks the bundle against its release key signature (default
 `<bundle>.sig`). The id and the SHA-256 of the bundle come from a signed
@@ -397,6 +397,12 @@ path), and the command refuses the import unless it equals the digest of the
 verified bundle. Then the Job sets the runtime bundle version, and the
 `vulndb-bundle` CronJob imports it at its next run. No `helm upgrade` is
 necessary, and the cluster never calls Nullify.
+
+`--db-snapshot <id.json>` also checks the vulnerability database snapshot of
+the offline bundle: the signature of the descriptor, and the size and SHA-256
+of `<id>.dump` beside it. It prints the object of each file. Before the
+install there is no release to read the bucket from: pass `--bucket-prefix`
+with the answer that `setup` gets, and the command needs no cluster.
 
 ## JSON output
 

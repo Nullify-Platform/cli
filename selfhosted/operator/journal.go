@@ -195,10 +195,16 @@ func (j *journal) revertHint(k *kube) string {
 		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --confirm-release %s --apply", j.BackupDir, k.release)
 	}
 	if j.FromRevision > 0 {
-		return fmt.Sprintf(", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback %s %d --namespace %s, "+
-			"then nullify selfhosted maintenance off --apply --force", k.release, j.FromRevision, k.namespace)
+		return fmt.Sprintf(", or revert it: restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
+			"then %s", j.snapshotRevert(k))
 	}
 	return ""
+}
+
+// snapshotRevert names the commands that take a failed upgrade back when the
+// databases hold the provider snapshot again.
+func (j *journal) snapshotRevert(k *kube) string {
+	return fmt.Sprintf("helm rollback %s %d --namespace %s, then nullify selfhosted maintenance off --apply --force", k.release, j.FromRevision, k.namespace)
 }
 
 // save checks that the run of the journal still holds the maintenance Lease,

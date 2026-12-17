@@ -50,9 +50,20 @@ func resetRuntimeState(ctx context.Context, k *kube, values *chartValues) error 
 	return nil
 }
 
+// allowsRuntimeReset reports whether the runtime state may be reset in the
+// state of j: in an open maintenance window, or after a failed upgrade, whose
+// workloads can still run.
+func allowsRuntimeReset(j *journal) (allowed, failedUpgrade bool) {
+	if j == nil {
+		return false, false
+	}
+	failedUpgrade = j.Operation == operationUpgrade && j.resumable()
+	return failedUpgrade || j.Operation == operationMaintenance && j.State == journalHeld, failedUpgrade
+}
+
 // resetRuntimeAfterProviderRestore runs the schema-runner command on the app
 // database and the separate runtime database of the release, in an open
-// maintenance window. It is for a database that the tools of the provider
+// maintenance window or after a failed upgrade, whose workloads it stops. It is for a database that the tools of the provider
 // restored.
 func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOptions, apply bool) (string, error) {
 	job, err := renderMigrationJob(ctx, k, o, migrateResetRuntime)
@@ -71,8 +82,18 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 	if err != nil {
 		return "", err
 	}
-	if j == nil || j.Operation != operationMaintenance || j.State != journalHeld {
+	allowed, failedUpgrade := allowsRuntimeReset(j)
+	if !allowed {
 		return "", fmt.Errorf("%w: the workloads must be stopped, because this removes the locks of running scans. Run nullify selfhosted maintenance on --apply, then this command again, then nullify selfhosted maintenance off --apply", ErrWritersRunning)
+	}
+	if failedUpgrade {
+		values, err := installedRelease(ctx, k)
+		if err != nil {
+			return "", err
+		}
+		if err := quiesce(ctx, k, values, cleanupRolloutLimit.String()); err != nil {
+			return "", fmt.Errorf("stop the workloads of the failed upgrade: %w", err)
+		}
 	}
 	if err := runMigrationJob(ctx, k, job, k.stdout); err != nil {
 		return job.name, err
@@ -80,7 +101,11 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 	if err := reopenBackfill(ctx, k); err != nil {
 		return job.name, err
 	}
-	_, _ = fmt.Fprintln(k.stdout, "the runtime state is reset. Start the workloads with nullify selfhosted maintenance off --apply")
+	next := "Start the workloads with nullify selfhosted maintenance off --apply"
+	if failedUpgrade {
+		next = "To end the failed upgrade, run " + j.snapshotRevert(k)
+	}
+	_, _ = fmt.Fprintln(k.stdout, "the runtime state is reset. "+next)
 	return job.name, nil
 }
 

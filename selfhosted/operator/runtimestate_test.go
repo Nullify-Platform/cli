@@ -38,3 +38,25 @@ func TestResetRuntimeSteps(t *testing.T) {
 		map[string]any{"name": "tenant-runtime", "args": []any{"--set", "tenant", "reset-runtime"}},
 	}, jobPodSpec(object)["containers"])
 }
+
+func TestAllowsRuntimeReset(t *testing.T) {
+	for _, tt := range []struct {
+		name                   string
+		j                      *journal
+		allowed, failedUpgrade bool
+	}{
+		{name: "no maintenance"},
+		{name: "an open maintenance window", j: &journal{Operation: operationMaintenance, State: journalHeld}, allowed: true},
+		{name: "a failed upgrade", j: &journal{Operation: operationUpgrade, State: journalFailed}, allowed: true, failedUpgrade: true},
+		{name: "an upgrade that runs", j: &journal{Operation: operationUpgrade, State: journalRunning}},
+		{name: "an upgrade that ended", j: &journal{Operation: operationUpgrade, State: journalDone}},
+		{name: "a failed restore", j: &journal{Operation: operationRestore, State: journalFailed}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			allowed, failedUpgrade := allowsRuntimeReset(tt.j)
+
+			require.Equal(t, tt.allowed, allowed)
+			require.Equal(t, tt.failedUpgrade, failedUpgrade)
+		})
+	}
+}

@@ -426,8 +426,8 @@ func migrateCommand(s *settings) *cobra.Command {
 		Short: "Empty the runtime state of databases that the tools of your provider restored",
 		Long: "reset-runtime empties the runtime locks, the response cache and the pending sign-ins that a snapshot or\n" +
 			"point-in-time restore of your provider brought back. Without it, scans can wait up to 25 hours for a lock of\n" +
-			"that time. Run it in a maintenance window, before the workloads start. nullify selfhosted restore and rollback\n" +
-			"do this step themselves.",
+			"that time. Run it in a maintenance window, or after a failed upgrade, whose workloads it stops. nullify\n" +
+			"selfhosted restore and rollback do this step themselves.",
 		Example: "  nullify selfhosted maintenance on --apply\n" +
 			"  nullify selfhosted migrate reset-runtime --apply\n" +
 			"  nullify selfhosted maintenance off --apply",

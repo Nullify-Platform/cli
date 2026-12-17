@@ -1314,7 +1314,7 @@ nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-include-vul
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
 nullify selfhosted vulndata download			dir	active
-nullify selfhosted vulndata import	<bundle>		apply,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
+nullify selfhosted vulndata import	<bundle>		apply,bucket-prefix,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
 nullify session			server	active
 nullify session attach	<name>			active

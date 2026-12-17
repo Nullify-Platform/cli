@@ -97,7 +97,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if values.facts.ReadonlyPostgres.TokenAuth {
-		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, then run helm rollback %s %d", ErrInvalidOption, k.release, revision.Revision)
+		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, run nullify selfhosted migrate reset-runtime --apply, then helm rollback %s %d --namespace %s", ErrInvalidOption, k.release, revision.Revision, k.namespace)
 	}
 	if err := checkDatabaseLayout(values); err != nil {
 		return err

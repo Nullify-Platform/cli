@@ -185,7 +185,7 @@ func vulnDatabaseNote(database string) string {
 
 func checkBackupMode(values *chartValues, options backupOptions, skipFlag string) error {
 	if values.facts.ReadonlyPostgres.TokenAuth && (options.inCluster || !options.skipDatabases) {
-		return fmt.Errorf("%w: PostgreSQL cloud token authentication requires provider database snapshots; use a local backup with %s to save only the release values and key Secrets", ErrInvalidOption, skipFlag)
+		return fmt.Errorf("%w: the CLI cannot dump a database that signs in with cloud tokens. %s. Then use a local backup with %s to save only the release values and key Secrets", ErrInvalidOption, snapshotStep(values.facts.PostgresHost), skipFlag)
 	}
 	if !options.inCluster && !options.skipDatabases {
 		return checkDatabaseLayout(values)
