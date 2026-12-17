@@ -31,10 +31,11 @@ var (
 const (
 	tocAttempts = 3
 	tocMarker   = "nullify-status:"
-	// tocScript prints the table of contents of the dump on stdin, and then its exit code, so that a failed
-	// connection is not taken for a bad dump. It reads the rest of stdin, because kubectl exec can hang when
+	// tocScript prints the table of contents of the dump on stdin, and then the exit code of pg_restore, so
+	// that a failed connection is not taken for a bad dump. The script itself succeeds: kubectl would report an
+	// exit code to the operator, also for a dump that needs a second read with more bytes. It reads the rest of stdin, because kubectl exec can hang when
 	// the command ends before its stdin does.
-	tocScript = `pg_restore --list 2>&1; status=$?; printf '\n` + tocMarker + `%s\n' "$status"; cat >/dev/null; exit "$status"`
+	tocScript = `pg_restore --list 2>&1; status=$?; printf '\n` + tocMarker + `%s\n' "$status"; cat >/dev/null`
 	// restoreStrikes is how many checks in a row must find no running restore before the CLI stops to wait.
 	restoreStrikes = 3
 )

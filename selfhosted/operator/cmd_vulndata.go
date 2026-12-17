@@ -94,6 +94,7 @@ func vulndataStatusCommand(s *settings) *cobra.Command {
 				return err
 			}
 			checkVulnDatabase(cmd.Context(), k, r)
+			checkFirstImport(cmd.Context(), k, r)
 			return r.result()
 		},
 	}
