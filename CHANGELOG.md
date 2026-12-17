@@ -17,6 +17,8 @@
 
 ### Added
 
+- `nullify selfhosted setup`, `install`, `upgrade` and `doctor` fail on Amazon EKS when the VPC CNI is the only network plugin and the sandboxes have no security group of their own (`advanced.jobs.sandbox.securityGroupIds`), or when the VPC CNI runs with security groups for Pods off. The VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refused to start every sandbox while these checks passed. `advanced.networkPolicy.coversNodeAddresses: true` says that another rule does it, and makes this a warning.
+- `nullify selfhosted doctor` tests the isolation of the sandboxes on an installed release without `--in-cluster`, and `setup` and `install` run the test after the install. `doctor --no-pods` leaves it out.
 - `nullify selfhosted doctor --in-cluster` tests the isolation of the sandboxes: the row `sandbox isolation` fails when a Pod with the labels of a sandbox reaches the Kubernetes API, a kubelet, SSH of a node or the metadata service. With `--no-pods`, the probes of `--in-cluster` do not run, and `doctor` says so.
 - `nullify selfhosted setup` and `config init` ask where critical alerts go (`--alert-receiver slack:SECRET`, `pagerduty:SECRET` or `webhook:SECRET`). `setup`, `preflight` and `doctor` warn when an install with the bundled Grafana has no alert receiver, or when its NetworkPolicies close every external address.
 - `nullify selfhosted doctor` and `preflight` warn when the nodes that accept the task Jobs have no room for the Jobs that `advanced.jobs.maxConcurrent` allows in its three pools together, and name the value that fits.

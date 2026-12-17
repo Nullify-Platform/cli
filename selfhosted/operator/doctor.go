@@ -58,7 +58,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkSandboxDNS(ctx, k, values, r)
 	checkSCMPrivateRanges(ctx, k, values, r)
 	if values.Advanced.NetworkPolicy.Enabled {
-		checkCNI(ctx, k, r)
+		checkCNI(ctx, k, values, r)
 		checkKubeAPIEgress(ctx, k, values, r)
 	}
 	checkStorage(ctx, k, values, r)
@@ -386,7 +386,7 @@ func checkNamespace(ctx context.Context, k *kube, r *report) {
 	r.pass("namespace pod security", k.namespace+" enforces restricted")
 }
 
-func checkCNI(ctx context.Context, k *kube, r *report) {
+func checkCNI(ctx context.Context, k *kube, values *chartValues, r *report) {
 	out, err := k.kubectl(ctx, "get", "pods", "--all-namespaces", "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{range .spec.containers[*]}{.name}{\"\\n\"}{end}{end}")
 	if err != nil {
 		r.fail(cniCheck, "cannot list the pods of the cluster: "+err.Error())
@@ -402,17 +402,20 @@ func checkCNI(ctx context.Context, k *kube, r *report) {
 		r.fail(cniCheck, "cannot read the amazon-vpc-cni ConfigMap: "+err.Error())
 		return
 	}
-	r.add(cniEnforcement(strings.Fields(string(out)), daemonSet, configMap))
+	r.add(cniEnforcement(strings.Fields(string(out)), daemonSet, configMap, values))
 }
 
 // vpcCNI is the network policy state of the Amazon VPC CNI: enableNetworkPolicy
 // of the add-on sets --enable-network-policy=true on the aws-eks-nodeagent
 // container of the aws-node DaemonSet and enable-network-policy-controller in
 // the amazon-vpc-cni ConfigMap. The agent enforces nothing without both.
+// podENI is ENABLE_POD_ENI of the aws-node container, which security groups
+// for Pods need.
 type vpcCNI struct {
 	installed  bool
 	agent      bool
 	controller bool
+	podENI     bool
 }
 
 func vpcCNIOf(daemonSet, configMap []byte) (vpcCNI, error) {
@@ -426,6 +429,10 @@ func vpcCNIOf(daemonSet, configMap []byte) (vpcCNI, error) {
 					Containers []struct {
 						Name string   `json:"name"`
 						Args []string `json:"args"`
+						Env  []struct {
+							Name  string `json:"name"`
+							Value string `json:"value"`
+						} `json:"env"`
 					} `json:"containers"`
 				} `json:"spec"`
 			} `json:"template"`
@@ -438,6 +445,11 @@ func vpcCNIOf(daemonSet, configMap []byte) (vpcCNI, error) {
 	for _, container := range ds.Spec.Template.Spec.Containers {
 		if container.Name == "aws-eks-nodeagent" && slices.Contains(container.Args, "--enable-network-policy=true") {
 			state.agent = true
+		}
+		for _, env := range container.Env {
+			if container.Name == "aws-node" && env.Name == "ENABLE_POD_ENI" && env.Value == "true" {
+				state.podENI = true
+			}
 		}
 	}
 	if len(strings.TrimSpace(string(configMap))) == 0 {
@@ -458,7 +470,7 @@ func vpcCNIOf(daemonSet, configMap []byte) (vpcCNI, error) {
 // the sandbox Jobs would reach the database and the platform services. names
 // are the pod and container names of the cluster; daemonSet and configMap the
 // aws-node DaemonSet and amazon-vpc-cni ConfigMap, empty when absent.
-func cniEnforcement(names []string, daemonSet, configMap []byte) checkResult {
+func cniEnforcement(names []string, daemonSet, configMap []byte, values *chartValues) checkResult {
 	plugin := func(prefixes []string) string {
 		for _, n := range names {
 			for _, prefix := range prefixes {
@@ -478,7 +490,7 @@ func cniEnforcement(names []string, daemonSet, configMap []byte) checkResult {
 	}
 	if vpc.installed {
 		if vpc.agent && vpc.controller {
-			return checkResult{check: cniCheck, status: statusPass, detail: "the Amazon VPC CNI enforces NetworkPolicy (enableNetworkPolicy)"}
+			return vpcCNISandboxes(vpc, values)
 		}
 		return checkResult{check: cniCheck, status: statusFail,
 			detail: "the Amazon VPC CNI runs with network policy off, so the release policies have no effect and sandbox Jobs are not isolated",
@@ -489,8 +501,39 @@ func cniEnforcement(names []string, daemonSet, configMap []byte) checkResult {
 			detail: name + " does not enforce NetworkPolicy, so the release policies have no effect and sandbox Jobs are not isolated",
 			fix:    "use a network plugin that enforces NetworkPolicy, such as Calico or Cilium"}
 	}
-	return checkResult{check: cniCheck, status: statusWarn,
+	unknown := checkResult{check: cniCheck, status: statusWarn,
 		detail: "no known network plugin found; no sandbox guest starts until its isolation probe proves that NetworkPolicy is enforced"}
+	if values.Platform == "eks" && len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) == 0 {
+		unknown.fix = sandboxIsolationFix
+	}
+	return unknown
+}
+
+// vpcCNISandboxes judges the Amazon VPC CNI with network policy on. It applies
+// the policies to Pod addresses only, so without a security group of its own a
+// sandbox reaches the Kubernetes API and the nodes, and the release then
+// refuses to start every sandbox.
+func vpcCNISandboxes(vpc vpcCNI, values *chartValues) checkResult {
+	const open = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane"
+	result := checkResult{check: cniCheck}
+	switch {
+	case len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) > 0 && vpc.podENI:
+		result.status = statusPass
+		result.detail = "the Amazon VPC CNI enforces NetworkPolicy (enableNetworkPolicy), and the sandboxes have security groups of their own"
+	case len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) > 0:
+		result.status = statusFail
+		result.detail = "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"
+		result.fix = `set ENABLE_POD_ENI to "true" in the configuration of the vpc-cni add-on`
+	case values.Advanced.NetworkPolicy.CoversNodeAddresses:
+		result.status = statusWarn
+		result.detail = open + "; the values say that another rule does (advanced.networkPolicy.coversNodeAddresses)"
+		result.fix = "after the install, nullify selfhosted doctor tests it in the row " + sandboxIsolationCheck
+	default:
+		result.status = statusFail
+		result.detail = open + ", so the release refuses to start every sandbox and no dependency scan finishes"
+		result.fix = sandboxIsolationFix
+	}
+	return result
 }
 
 type kubernetesAPIService struct {

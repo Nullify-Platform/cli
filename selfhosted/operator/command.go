@@ -252,7 +252,9 @@ func doctorCommand(s *settings) *cobra.Command {
 			"the release, workloads (with those of the features the values turn on), migrations, wrapping key and the age of the vulnerability data.\n" +
 			"It checks PostgreSQL from a temporary Pod: the version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with\n" +
 			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
-			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity. --no-pods leaves both out. --in-cluster also probes the other dependencies from a Pod.\n" +
+			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity, and tests\n" +
+			"that a Pod with the labels of a sandbox cannot reach the Kubernetes API, the nodes or the metadata service. --no-pods leaves them out.\n" +
+			"--in-cluster also probes the other dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
@@ -332,23 +334,25 @@ func doctorCommand(s *settings) *cobra.Command {
 					if len(s.values) == 0 {
 						checkInstalledIdentities(ctx, k, values, r)
 					}
+					probeSandboxIsolation(ctx, k, values, r)
 				}
 				if inCluster && !noPods {
 					probeDependencies(ctx, k, values, r)
-					probeSandboxIsolation(ctx, k, values, r)
 					checkBlobStore(ctx, k, values, r)
 				}
 				if drain {
 					drainWorkers(ctx, k, values, r)
 				}
 			}
-			if inCluster && (noPods || !installed) {
-				why, next := "--no-pods", "run doctor --in-cluster without --no-pods"
+			if noPods || !installed {
+				why, next := "--no-pods", "run doctor without --no-pods"
 				if !installed {
-					why, next = "the release is not installed", "run doctor --in-cluster after the install"
+					why, next = "the release is not installed", "run doctor after the install"
 				}
-				r.notChecked("in-cluster dependencies", why, next)
 				r.notChecked(sandboxIsolationCheck, why, next)
+				if inCluster {
+					r.notChecked("in-cluster dependencies", why, next+", with --in-cluster")
+				}
 			}
 			if !fix {
 				return r.result()
@@ -364,8 +368,8 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
 	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
-	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database, the cloud identities and the probes of --in-cluster are then not checked")
-	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, check that a Pod with the labels of a sandbox cannot reach the Kubernetes API, the nodes or the metadata service, and check object store conditional writes and presigned URLs from this machine")
+	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database, the cloud identities, the isolation of the sandboxes and the probes of --in-cluster are then not checked")
+	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
 }
 

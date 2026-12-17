@@ -1188,6 +1188,7 @@ func (r *setupRun) verify(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
 	health(ctx, k, values, rep)
+	probeSandboxIsolation(ctx, k, values, rep)
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
 	addNameWarnings(ctx, c, rep)
 	planned := *c

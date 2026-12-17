@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"strings"
 	"testing"
 
@@ -117,10 +118,11 @@ func TestCheckWebhooksNamesThePublicWebhookHost(t *testing.T) {
 
 // awsNode is the aws-node DaemonSet of the vpc-cni add-on, trimmed to its
 // containers. The aws-eks-nodeagent container runs whether network policy is
-// on or off.
-func awsNode(networkPolicy string) string {
+// on or off. podENI is ENABLE_POD_ENI, which security groups for Pods need.
+func awsNode(networkPolicy, podENI string) string {
 	return `{"kind":"DaemonSet","metadata":{"name":"aws-node","namespace":"kube-system"},"spec":{"template":{"spec":{"containers":[
-		{"name":"aws-node","image":"602401143452.dkr.ecr.us-west-2.amazonaws.com/amazon-k8s-cni:v1.19.2-eksbuild.1"},
+		{"name":"aws-node","image":"602401143452.dkr.ecr.us-west-2.amazonaws.com/amazon-k8s-cni:v1.19.2-eksbuild.1",
+		 "env":[{"name":"ENABLE_POD_ENI","value":"` + podENI + `"}]},
 		{"name":"aws-eks-nodeagent","image":"602401143452.dkr.ecr.us-west-2.amazonaws.com/amazon/aws-network-policy-agent:v1.1.6-eksbuild.1",
 		 "args":["--enable-ipv6=false","--enable-network-policy=` + networkPolicy + `","--enable-cloudwatch-logs=false","--enable-policy-event-logs=false","--metrics-bind-addr=:8162","--health-probe-bind-addr=:8163"]}]}}}}`
 }
@@ -134,20 +136,35 @@ func TestCNIEnforcement(t *testing.T) {
 	vpcOff := checkResult{check: cniCheck, status: statusFail,
 		detail: "the Amazon VPC CNI runs with network policy off, so the release policies have no effect and sandbox Jobs are not isolated",
 		fix:    `set enableNetworkPolicy to "true" in the configuration of the vpc-cni add-on, or install Calico or Cilium`}
+	const (
+		eks      = `{"platform":"eks"}`
+		groups   = `{"platform":"eks","advanced":{"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}}`
+		declared = `{"platform":"eks","advanced":{"networkPolicy":{"coversNodeAddresses":true}}}`
+	)
 	tests := []struct {
 		name      string
+		values    string
 		names     []string
 		daemonSet string
 		configMap string
 		want      checkResult
 	}{
-		{name: "eks with enableNetworkPolicy", names: eksPods, daemonSet: awsNode("true"), configMap: vpcCNIConfigMap("true"),
-			want: checkResult{check: cniCheck, status: statusPass, detail: "the Amazon VPC CNI enforces NetworkPolicy (enableNetworkPolicy)"}},
-		{name: "eks default: the agent runs with network policy off", names: eksPods, daemonSet: awsNode("false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
-		{name: "eks with the agent flag but no controller", names: eksPods, daemonSet: awsNode("true"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
-		{name: "eks with the controller but not the agent", names: eksPods, daemonSet: awsNode("false"), configMap: vpcCNIConfigMap("true"), want: vpcOff},
-		{name: "eks without the ConfigMap", names: eksPods, daemonSet: awsNode("true"), want: vpcOff},
-		{name: "eks with calico for network policy", names: append([]string{"calico-node-4k2xv", "calico-node"}, eksPods...), daemonSet: awsNode("false"), configMap: vpcCNIConfigMap("false"),
+		{name: "eks with enableNetworkPolicy alone leaves the nodes and the control plane open", values: eks, names: eksPods, daemonSet: awsNode("true", "true"), configMap: vpcCNIConfigMap("true"),
+			want: checkResult{check: cniCheck, status: statusFail, fix: sandboxIsolationFix,
+				detail: "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refuses to start every sandbox and no dependency scan finishes"}},
+		{name: "eks with security groups for the sandboxes", values: groups, names: eksPods, daemonSet: awsNode("true", "true"), configMap: vpcCNIConfigMap("true"),
+			want: checkResult{check: cniCheck, status: statusPass, detail: "the Amazon VPC CNI enforces NetworkPolicy (enableNetworkPolicy), and the sandboxes have security groups of their own"}},
+		{name: "eks with security groups that the plugin ignores", values: groups, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
+			want: checkResult{check: cniCheck, status: statusFail, fix: `set ENABLE_POD_ENI to "true" in the configuration of the vpc-cni add-on`,
+				detail: "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"}},
+		{name: "eks with another rule that the values declare", values: declared, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
+			want: checkResult{check: cniCheck, status: statusWarn, fix: "after the install, nullify selfhosted doctor tests it in the row sandbox isolation",
+				detail: "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane; the values say that another rule does (advanced.networkPolicy.coversNodeAddresses)"}},
+		{name: "eks default: the agent runs with network policy off", names: eksPods, daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
+		{name: "eks with the agent flag but no controller", names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
+		{name: "eks with the controller but not the agent", names: eksPods, daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("true"), want: vpcOff},
+		{name: "eks without the ConfigMap", names: eksPods, daemonSet: awsNode("true", "false"), want: vpcOff},
+		{name: "eks with calico for network policy", names: append([]string{"calico-node-4k2xv", "calico-node"}, eksPods...), daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("false"),
 			want: checkResult{check: cniCheck, status: statusPass, detail: "calico enforces NetworkPolicy"}},
 		{name: "gke dataplane v2", names: []string{"anetd-8f2kq", "cilium-agent"}, want: checkResult{check: cniCheck, status: statusPass, detail: "anetd enforces NetworkPolicy"}},
 		{name: "flannel", names: []string{"kube-flannel-ds-x7d2l", "kube-flannel"}, want: checkResult{check: cniCheck, status: statusFail,
@@ -155,10 +172,14 @@ func TestCNIEnforcement(t *testing.T) {
 			fix:    "use a network plugin that enforces NetworkPolicy, such as Calico or Cilium"}},
 		{name: "an unknown plugin", names: []string{"kindnet-5bq7z", "kindnet-cni"}, want: checkResult{check: cniCheck, status: statusWarn,
 			detail: "no known network plugin found; no sandbox guest starts until its isolation probe proves that NetworkPolicy is enforced"}},
+		{name: "an unknown plugin on eks names the fix", values: eks, names: []string{"coredns-5d78c9869d-abcde", "coredns"}, want: checkResult{check: cniCheck, status: statusWarn, fix: sandboxIsolationFix,
+			detail: "no known network plugin found; no sandbox guest starts until its isolation probe proves that NetworkPolicy is enforced"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, cniEnforcement(tt.names, []byte(tt.daemonSet), []byte(tt.configMap)))
+			values, err := decodeValues(mustMap(t, cmp.Or(tt.values, "{}")))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, cniEnforcement(tt.names, []byte(tt.daemonSet), []byte(tt.configMap), values))
 		})
 	}
 }

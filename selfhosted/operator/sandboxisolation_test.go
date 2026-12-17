@@ -27,6 +27,17 @@ const (
 		"initContainers":[{"name":"wait-for-schema","image":"registry.example/schema-runner:1"}]}}}}`
 )
 
+// sandboxProbeCluster answers the reads that the isolation test makes before
+// it starts its Pod.
+var sandboxProbeCluster = []response{
+	{match: "kubectl*--namespace default get service kubernetes*", out: testAPIService},
+	{match: "kubectl*get endpointslices*", out: testAPISlices},
+	{match: "kubectl*get nodes*", out: testProbeNodes},
+	{match: "kubectl*get configmap nullify-config*", out: testProbeConfig},
+	{match: "kubectl*--namespace nullify-jobs get service nullify-sandbox-dns*", out: `{"spec":{"clusterIP":"172.20.0.53"}}`},
+	{match: "kubectl*get deployment nullify-api*", out: testProbeAPI},
+}
+
 func TestSandboxProbeTargets(t *testing.T) {
 	var service kubernetesAPIService
 	require.NoError(t, json.Unmarshal([]byte(testAPIService), &service))
@@ -59,15 +70,8 @@ func TestSandboxProbeTargets(t *testing.T) {
 
 func TestProbeSandboxIsolation(t *testing.T) {
 	const control = "172.20.0.53:53"
-	setup := []response{
-		{match: "kubectl*--namespace default get service kubernetes*", out: testAPIService},
-		{match: "kubectl*get endpointslices*", out: testAPISlices},
-		{match: "kubectl*get nodes*", out: testProbeNodes},
-		{match: "kubectl*get configmap nullify-config*", out: testProbeConfig},
-		{match: "kubectl*--namespace nullify-jobs get service nullify-sandbox-dns*", out: `{"spec":{"clusterIP":"172.20.0.53"}}`},
-		{match: "kubectl*get deployment nullify-api*", out: testProbeAPI},
-	}
-	const again = "run nullify selfhosted doctor --in-cluster again"
+	setup := sandboxProbeCluster
+	const again = "run nullify selfhosted doctor again"
 	tests := []struct {
 		name      string
 		responses []response
@@ -107,6 +111,43 @@ func TestProbeSandboxIsolation(t *testing.T) {
 			require.Equal(t, tt.want.fix, got.fix)
 			calls := strings.Join(loggedCalls(t, log), "\n")
 			require.Equal(t, tt.wantPod, strings.Contains(calls, " delete pod nullify-sandbox-probe-"), "the probe Pod is deleted")
+		})
+	}
+}
+
+// TestCommandsTestTheSandboxes proves that an open sandbox network shows
+// without the --in-cluster flag, and at the end of an install.
+func TestCommandsTestTheSandboxes(t *testing.T) {
+	testHome(t)
+	const open = "FAIL  sandbox isolation: a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443"
+	networkPolicy := `{"advanced":{"networkPolicy":{"enabled":true}}}`
+	release := append([]response{
+		{match: "kubectl*logs nullify-sandbox-probe-*", out: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n"},
+		{match: "helm*get values*", out: networkPolicy},
+		{match: "helm*get metadata*", out: deployed},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{}"}}`},
+	}, sandboxProbeCluster...)
+	tests := []struct {
+		name      string
+		args      []string
+		responses []response
+		want      string
+	}{
+		{name: "doctor", args: []string{"doctor"}, responses: []response{{match: "helm*list*", out: installed}}, want: open},
+		{name: "doctor --no-pods", args: []string{"doctor", "--no-pods"}, responses: []response{{match: "helm*list*", out: installed}},
+			want: "NOT CHECKED  sandbox isolation: --no-pods (fix: run doctor without --no-pods)"},
+		{name: "doctor before the install", args: []string{"doctor", "--chart", "/chart", "-f", "/tmp/values.yaml"},
+			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}},
+			want:      "NOT CHECKED  sandbox isolation: the release is not installed (fix: run doctor after the install)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, append(tt.responses, release...))
+			root, out := commandRoot(t, append([]string{"--kube-context", "prod"}, tt.args...)...)
+
+			require.ErrorIs(t, root.Execute(), ErrChecksFailed)
+
+			require.Contains(t, out.String(), tt.want)
 		})
 	}
 }
