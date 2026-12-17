@@ -250,3 +250,34 @@ func TestCheckPlannedPreflightWithAMissingPostgresCertificate(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckPlannedPreflightOpensThePlannedEgressOfAnUpgrade(t *testing.T) {
+	const policies = preflightHooks + `
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nullify-hook-egress}
+spec: {egress: [{to: [{ipBlock: {cidr: 10.20.0.0/16}}]}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nullify-other}
+`
+	for _, upgrade := range []bool{true, false} {
+		calls := fakeToolsWithInput(t, []response{
+			{match: "kubectl*get secret*", out: "secret/found"},
+			{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+			{match: "kubectl*exec*k8s-preflight*", out: `{"check":"postgres.version","status":"pass","detail":"17.11"}`},
+		})
+		values := externalDatabase()
+		values.hooks = policies
+		r := &report{out: new(strings.Builder)}
+
+		checkPlannedPreflight(t.Context(), testKube(), values, upgrade, r)
+
+		got := strings.Join(loggedCalls(t, calls), "\n")
+		require.Equal(t, statusPass, r.results[0].status)
+		require.Equal(t, upgrade, strings.Contains(got, "delete networkpolicy/nullify-hook-egress"))
+		require.NotContains(t, got, "nullify-other")
+	}
+}
