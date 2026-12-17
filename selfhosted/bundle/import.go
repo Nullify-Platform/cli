@@ -56,7 +56,7 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 	if opts.Now != nil {
 		now = opts.Now
 	}
-	sum, bundleKey, err := checkBundle(bundlePath, keys, opts)
+	sum, bundleKey, err := checkBundle(ctx, bundlePath, keys, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 // checkBundle checks the bundle against its sha256sum file and its signature and returns its SHA-256 and the
 // key that signed it. The signed time of the bundle is the publication time of its release, which only the
 // content gives, so the caller checks that the key was valid then.
-func checkBundle(bundlePath string, keys release.KeySet, opts Options) ([sha256.Size]byte, release.Key, error) {
+func checkBundle(ctx context.Context, bundlePath string, keys release.KeySet, opts Options) ([sha256.Size]byte, release.Key, error) {
 	var sum [sha256.Size]byte
 	sumPath, sigPath := opts.SHA256File, opts.SignatureFile
 	if sumPath == "" {
@@ -148,7 +148,7 @@ func checkBundle(bundlePath string, keys release.KeySet, opts Options) ([sha256.
 	}
 	defer file.Close()
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
+	if _, err := io.Copy(hasher, contextReader{ctx, file}); err != nil {
 		return sum, release.Key{}, fmt.Errorf("read the bundle: %w", err)
 	}
 	copy(sum[:], hasher.Sum(nil))
@@ -163,7 +163,21 @@ func checkBundle(bundlePath string, keys release.KeySet, opts Options) ([sha256.
 	return sum, key, nil
 }
 
-// extract writes the bundle entries into dir and returns the name of the top directory of the bundle. It hashes the bundle again while it reads and returns ErrChanged when the
+// contextReader stops a read of a bundle of many gigabytes when ctx ends.
+type contextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+// extract writes the bundle entries into dir and returns the name of the top directory of the bundle. It hashes
+// the bundle again while it reads and returns ErrChanged when the
 // content is not the content that checkBundle verified.
 func extract(ctx context.Context, bundlePath, dir string, want [sha256.Size]byte) (string, error) {
 	file, err := os.Open(bundlePath)
@@ -178,7 +192,7 @@ func extract(ctx context.Context, bundlePath, dir string, want [sha256.Size]byte
 	defer root.Close()
 
 	hasher := sha256.New()
-	reader := tar.NewReader(io.TeeReader(file, hasher))
+	reader := tar.NewReader(io.TeeReader(contextReader{ctx, file}, hasher))
 	top := ""
 	for entries := 0; ; entries++ {
 		if err := ctx.Err(); err != nil {
@@ -190,6 +204,9 @@ func extract(ctx context.Context, bundlePath, dir string, want [sha256.Size]byte
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrBadBundle, err)

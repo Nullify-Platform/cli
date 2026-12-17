@@ -413,7 +413,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		o.backup.skipVulnDatabase = !o.backupVulnDatabase
 		o.backup.skipFlag = "--backup-skip-databases"
 	}
-	if o.release.backupDir != "" && !o.resume {
+	if !o.noBackup && !o.resume {
 		current, err := installedRelease(ctx, k)
 		if err != nil {
 			return err
@@ -889,6 +889,8 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
+	checkPlannedDatabase(ctx, u.k, u.values, r)
+	checkCloudIdentities(ctx, u.k, u.values, r)
 	checked := &report{out: u.k.stdout, table: true}
 	for _, result := range r.results {
 		if result.status == statusFail && result.fix == secretsInitFix {
@@ -901,6 +903,9 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		checked.warn("backups", "the installed release cannot be read: "+err.Error())
 	} else {
 		checkBackups(ctx, u.k, installed, u.o.backup.skipDatabases && !u.o.noBackup, time.Now(), checked)
+		if installed.facts.MigrationKey != u.values.facts.MigrationKey {
+			checkBackfillFinished(ctx, u.k, checked)
+		}
 	}
 	imagesErr := checkReleaseImages(ctx, u.k, u.values, checked)
 	checked.flush()
@@ -943,6 +948,13 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	return status(ctx, k)
 }
 
+// healthAttempts is how often an upgrade runs the health checks before it
+// judges that the new version cannot serve. One failed read of the cluster or
+// one restart of a container must not start a rollback.
+const healthAttempts = 3
+
+var healthRetryInterval = 20 * time.Second
+
 // check runs the health checks and the smoke test, and checks that the
 // release reports the target version and has completed the migrations of its
 // key.
@@ -950,14 +962,24 @@ func (u *upgradeRun) check(ctx context.Context) error {
 	if err := checkVersion(ctx, u.k, u.want); err != nil {
 		return err
 	}
-	if err := u.recordHealth(runHealthChecks(ctx, u.k)); err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		err := u.recordHealth(runHealthChecks(ctx, u.k))
+		if err == nil {
+			break
+		}
+		if attempt == healthAttempts {
+			return err
+		}
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: %v; checking again in %s\n", err, healthRetryInterval)
+		if err := sleep(ctx, healthRetryInterval); err != nil {
+			return err
+		}
 	}
 	err := smokeTest(ctx, u.k, firstNonEmpty(u.o.testTimeout, "10m"))
 	if err == nil {
 		return nil
 	}
-	if progress, importing := releaseVulnDataImporting(ctx, u.k); importing && errors.Is(err, errHelmTest) {
+	if progress, importing := releaseVulnDataHold(ctx, u.k); importing && errors.Is(err, errHelmTest) {
 		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: %v. The test also asks the vulnerability database, which is ready when its first import ends (%s)\n", err, progress)
 		u.open = append(u.open, "helm test")
 		return nil
@@ -968,11 +990,12 @@ func (u *upgradeRun) check(ctx context.Context) error {
 // recordHealth fails when the release cannot serve, and keeps the names of the
 // other failed checks for the result of the upgrade.
 func (u *upgradeRun) recordHealth(health *report) error {
+	u.open = nil
 	for _, result := range health.results {
-		if result.status != statusFail {
+		if result.status != statusFail && !result.needsAction {
 			continue
 		}
-		if slices.Contains(servingChecks, result.check) {
+		if result.status == statusFail && slices.Contains(servingChecks, result.check) {
 			return fmt.Errorf("release upgraded but health checks failed: %s: %w", result.check, health.result())
 		}
 		u.open = append(u.open, result.check)
@@ -1015,8 +1038,8 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 		return nil
 	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
-		"find the last deployed revision with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run the same nullify selfhosted command again",
-		ErrHelmPending, state.Version, k.release, state.Info.Status, k.release, k.namespace, k.release, k.namespace)
+		"find the last deployed revision with %s, run %s, then run the same nullify selfhosted command again",
+		ErrHelmPending, state.Version, k.release, state.Info.Status, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
 }
 
 // finish records the result of an upgrade that holds the Lease. Before helm

@@ -27,7 +27,7 @@ type DoctorFix struct {
 // doctorFixes finds the fixes of the problems that doctor found, and with
 // apply makes the safe fixes: new image pull Secrets, the licence Secret
 // from a newer --license file, the Secrets that secrets init makes, and the
-// object store users.
+// object store users and the admission policies.
 func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues, r *report, apply bool) ([]DoctorFix, error) {
 	var fixes []DoctorFix
 	var runs []func(context.Context) error
@@ -36,7 +36,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		runs = append(runs, run)
 	}
 
-	pull, initNeeded, usersMissing := false, false, false
+	pull, initNeeded, usersMissing, policies := false, false, false, false
 	for _, result := range r.results {
 		if result.status != statusFail && result.status != statusWarn {
 			continue
@@ -49,6 +49,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		}
 		if result.fix == objectStoreUsersFix {
 			usersMissing = true
+		}
+		if result.fix == policyFix {
+			policies = true
 		}
 	}
 	if pull && values != nil && values.Advanced.Images.PullCredentials.Enabled {
@@ -75,14 +78,16 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		add(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,
 			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) })
 	}
-	if err := checkHelmNotPending(ctx, k); err != nil {
-		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: "helm history " + k.release + " --namespace " + k.namespace}, nil)
+	if policies {
+		add(DoctorFix{Name: "admission-policies", Safe: true, Detail: "write the missing and changed admission policies of the installed release again",
+			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return restorePolicies(ctx, k) })
 	}
-	if lease, err := readLease(ctx, k); err == nil && lease != nil {
-		j, _ := readJournal(ctx, k)
-		if lease.expired(time.Now()) || j.ended() {
-			add(DoctorFix{Name: "lock", Detail: "the maintenance lock (" + lease.describe() + ") belongs to a run that ended. Check nullify selfhosted maintenance status first",
-				Command: "nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release}, nil)
+	if err := checkHelmNotPending(ctx, k); err != nil {
+		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: k.helmHint("history " + k.release)}, nil)
+	}
+	if state, err := readMaintenanceState(ctx, k); err == nil && !state.running() {
+		if result := state.result(k); result.status != statusPass {
+			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand(k)}, nil)
 		}
 	}
 

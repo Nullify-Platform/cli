@@ -1256,7 +1256,7 @@ nullify selfhosted config show	[key]		all	active
 nullify selfhosted config unset	<key>...		apply,show,test-timeout	active
 nullify selfhosted config validate			set	active
 nullify selfhosted diagnose			log-lines,since	active
-nullify selfhosted doctor			apply,drain-workers,fix,in-cluster	active
+nullify selfhosted doctor			apply,drain-workers,fix,in-cluster,no-pods	active
 nullify selfhosted events			since,warnings	active
 nullify selfhosted health			watch	active
 nullify selfhosted images				active
@@ -1279,11 +1279,13 @@ nullify selfhosted license usage export			file,from,license-secret,signing-key,s
 nullify selfhosted logs	<component> [-- kubectl logs flags...]		since,tail	active
 nullify selfhosted maintenance				active
 nullify selfhosted maintenance off			apply,force	active
-nullify selfhosted maintenance on			apply	active
+nullify selfhosted maintenance on			apply,stop-temporal	active
 nullify selfhosted maintenance status				active
 nullify selfhosted maintenance unlock			apply,confirm-release,force	active
 nullify selfhosted migrate				active
+nullify selfhosted migrate backfill			apply	active
 nullify selfhosted migrate plan			release-cache,to	active
+nullify selfhosted migrate reset-runtime			apply	active
 nullify selfhosted migrate status				active
 nullify selfhosted migrate up			apply,release-cache,resume,to	active
 nullify selfhosted registry				active
@@ -1312,7 +1314,7 @@ nullify selfhosted upgrade			allow-data-store-change,allow-downgrade,apply,backu
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
 nullify selfhosted vulndata download			db-snapshot,dir	active
-nullify selfhosted vulndata import	<bundle>		apply,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
+nullify selfhosted vulndata import	<bundle>		apply,bucket-prefix,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
 nullify session			server	active
 nullify session attach	<name>			active

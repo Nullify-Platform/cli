@@ -1062,3 +1062,28 @@ func TestCustomerCommandsOfTheInternalBinary(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseChartUsesTheSignedChartOfTheInstalledVersion(t *testing.T) {
+	testHome(t)
+	f := newReleaseFixture(t)
+	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	fakeTools(t, []response{
+		{match: "helm*history*", out: `[{"status":"deployed","description":"Upgrade complete"}]`},
+		{match: "helm*get metadata*", out: `{"chart":"nullify","version":"1.1.0","status":"deployed"}`},
+	})
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(new(strings.Builder))
+
+	s := &settings{opts: f.options(), g: globalOptions{distURL: f.server.URL, license: licence}}
+	chart, cleanup, err := s.installedChart(cmd, testKube())
+	require.NoError(t, err)
+	require.Contains(t, chart.ref, "nullify-1.1.0.tgz")
+	cleanup()
+	require.NoFileExists(t, chart.ref)
+
+	s = &settings{opts: f.options(), chart: "./mine.tgz"}
+	chart, _, err = s.installedChart(cmd, testKube())
+	require.NoError(t, err)
+	require.Equal(t, "./mine.tgz", chart.ref)
+}

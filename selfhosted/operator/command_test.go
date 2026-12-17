@@ -232,9 +232,13 @@ func TestCommand(t *testing.T) {
 		return []string{
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get metadata nullify --output json",
+			"kubectl " + global + " --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+			"kubectl " + global + " --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
+			"kubectl " + global + " --namespace nullify get cronjobs " + selector + ",app.kubernetes.io/component=backfill -o json",
 			"kubectl " + global + " --namespace nullify get deployment,statefulset,daemonset,job,cronjob " + selector + " --output=wide",
 			"kubectl " + global + " --namespace nullify get pods " + selector + " --output=custom-columns=" + podColumns,
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get values nullify --all --output json",
+			"kubectl " + global + " --namespace nullify-jobs get pods " + selector + " --output=custom-columns=" + podColumns + " --no-headers",
 			"kubectl " + global + " --namespace nullify-jobs get pods --selector nullify.io/job-owner=nullify --output=custom-columns=" + podColumns + " --no-headers",
 		}
 	}
@@ -308,6 +312,8 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --output json",
@@ -328,6 +334,8 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --output json",
@@ -348,6 +356,8 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --output json",
@@ -385,6 +395,8 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-setup --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
+				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --output json",
@@ -466,9 +478,11 @@ func TestCommand(t *testing.T) {
 			},
 			wantErr: ErrInvalidOption},
 		{name: "purge runs the chart's purge script on the selected context", dir: noCheckout,
-			args:      []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--kube-context", "prod", "--chart", "{chart}"},
-			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"}},
-			want:      "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n",
+			args: []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--kube-context", "prod", "--chart", "{chart}"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"},
+				{match: "kubectl*get secrets*", out: "nullify-generated-before-restore\nother-before-restore\n"}},
+			want: "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n" +
+				"a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace nullify nullify-generated-before-restore\n",
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
@@ -477,6 +491,7 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod config view --minify --flatten --context prod",
+				"kubectl --context prod --namespace nullify get secrets --output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 			}},
 		{name: "purge of an absent release passes the Job namespace", dir: noCheckout,
@@ -488,6 +503,7 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod config view --minify --flatten --context prod",
+				"kubectl --context prod --namespace nullify get secrets --output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}",
 			}},
 		{name: "failed upgrade reports the target and reads its history", dir: noCheckout,
 			args: []string{"upgrade", "--apply", "--yes", "--confirm-release", "nullify", "--no-backup", "--no-maintenance", "--skip-verify", "--kube-context", "prod", "--chart", "/chart", "-f", "/tmp/v.yaml", "--skip-preflight"},
@@ -744,7 +760,7 @@ func TestCommand(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := fakeTools(t, tt.responses)
+			calls := fakeTools(t, append(slices.Clone(tt.responses), response{match: "kubectl*get cronjobs*component=backfill*", out: noItems}, response{match: "kubectl*get configmap nullify-operator -o json", out: operator}))
 			t.Chdir(tt.dir(t))
 			for _, key := range []string{"K8S_CONTEXT", "K8S_NAMESPACE", "K8S_RELEASE", "K8S_TIMEOUT"} {
 				t.Setenv(key, "")

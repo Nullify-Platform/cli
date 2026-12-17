@@ -403,7 +403,51 @@ func migrateCommand(s *settings) *cobra.Command {
 	upCmd.Flags().BoolVar(&resume, "resume", false, "run the migrations of the unfinished upgrade of the maintenance journal")
 	upSource.add(upCmd.Flags())
 
-	cmd.AddCommand(planCmd, statusCmd, upCmd)
+	var start bool
+	backfillCmd := &cobra.Command{
+		Use:   "backfill",
+		Short: "Start a run of the data backfill of the installed release now",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			return withResult(cmd, k, func() (any, error) {
+				job, err := startBackfill(cmd.Context(), k, start)
+				return migrateResult{Command: backfillComponent, Apply: start, Job: job}, err
+			})
+		},
+	}
+	backfillCmd.Flags().BoolVar(&start, "apply", false, "start the run (default: preview only)")
+
+	var reset bool
+	resetCmd := &cobra.Command{
+		Use:   migrateResetRuntime,
+		Short: "Empty the runtime state of databases that the tools of your provider restored",
+		Long: "reset-runtime empties the runtime locks, the response cache and the pending sign-ins that a snapshot or\n" +
+			"point-in-time restore of your provider brought back. Without it, scans can wait up to 25 hours for a lock of\n" +
+			"that time. Run it in a maintenance window, or after a failed upgrade, whose workloads it stops. nullify\n" +
+			"selfhosted restore and rollback do this step themselves.",
+		Example: "  nullify selfhosted maintenance on --apply\n" +
+			"  nullify selfhosted migrate reset-runtime --apply\n" +
+			"  nullify selfhosted maintenance off --apply",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, o, remove, err := migrateTarget(cmd, s, "", nil, false)
+			if err != nil {
+				return err
+			}
+			defer remove()
+			return withResult(cmd, k, func() (any, error) {
+				job, err := resetRuntimeAfterProviderRestore(cmd.Context(), k, o, reset)
+				return migrateResult{Command: migrateResetRuntime, Apply: reset, Chart: o.chart.ref, Job: job}, err
+			})
+		},
+	}
+	resetCmd.Flags().BoolVar(&reset, "apply", false, "empty the runtime state (default: preview only)")
+
+	cmd.AddCommand(planCmd, statusCmd, upCmd, backfillCmd, resetCmd)
 	return cmd
 }
 
@@ -472,10 +516,12 @@ func migrateChart(cmd *cobra.Command, s *settings, to string, source *sourceFlag
 		o.chart = chartSource{ref: path}
 		return k, o, remove, nil
 	}
-	if o.chart, err = resolveInstalledChart(ctx, k, s.chart, s.version); err != nil {
+	chart, cleanup, err := s.installedChart(cmd, k)
+	if err != nil {
 		return nil, o, none, err
 	}
-	return k, o, none, nil
+	o.chart = chart
+	return k, o, cleanup, nil
 }
 
 // migrateUpApply runs the migrations under the maintenance Lease. Without
@@ -576,7 +622,9 @@ func rollbackCommand(s *settings) *cobra.Command {
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
-					err = s.reapplyLicenseValues(cmd, k)
+					if reapplyErr := s.reapplyLicenseValues(cmd, k); reapplyErr != nil {
+						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
+					}
 				}
 				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}), err
 			})
@@ -594,7 +642,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		Use:   "maintenance",
 		Short: "Stop and start the workloads of the release, and show or remove its maintenance lock",
 		Long: "maintenance on --apply takes the maintenance lock (Lease <release>-maintenance), stops the Deployments, suspends\n" +
-			"the CronJobs and deletes the unfinished Jobs; off --apply starts them again and frees the lock. status shows the\n" +
+			"the CronJobs and deletes the unfinished Jobs; off --apply starts them again and frees the lock. Before you restore\n" +
+			"a snapshot of the databases with the tools of your provider, use on --stop-temporal --apply. After a failed\n" +
+			"upgrade, on --apply stops everything, Temporal included, and the upgrade stays open. status shows the\n" +
 			"lock and the journal of the last upgrade, rollback or maintenance window. unlock --force removes the lock of an\n" +
 			"operation that no longer runs.",
 	}
@@ -623,8 +673,13 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		c.Flags().BoolVar(&apply, "apply", false, "make the change (default: preview only)")
 		return c
 	}
+	var stopTemporal bool
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
-		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs", maintenanceOn)
+		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs",
+		func(ctx context.Context, k *kube, timeout string) error {
+			return maintenanceOn(ctx, k, timeout, stopTemporal)
+		})
+	on.Flags().BoolVar(&stopTemporal, "stop-temporal", false, "also stop the Temporal server of the release: needed before you restore a snapshot of its databases")
 	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
 		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
@@ -700,8 +755,13 @@ func backupCommand(s *settings) *cobra.Command {
 			return err
 		}
 		o.timeout = s.timeoutValue()
-		if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-			return err
+		if !preview && !o.inCluster {
+			chart, cleanup, err := s.installedChart(cmd, k)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			o.chart = chart
 		}
 		return withResult(cmd, k, func() (any, error) {
 			result := backupResult{Apply: !preview, Dir: o.output}
