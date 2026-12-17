@@ -17,6 +17,7 @@
 
 ### Added
 
+- `nullify selfhosted secrets init`, `install` and `upgrade` make the certificate of the bundled PostgreSQL (`<release>-postgresql-tls`) for a chart that uses it, and `health` checks when it expires.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
@@ -35,6 +36,7 @@
 
 ### Fixed
 
+- The check before `nullify selfhosted upgrade` uses the network policy that the new chart makes for its hooks, so it reaches a database server that only the new values name.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
 - `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.
 - `nullify selfhosted setup` waits for the NetworkPolicies that the namespace already has before it tests a connection, and names them when the connection fails. Before, a blocked connection could pass.

@@ -99,7 +99,16 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the preflight of the chart runs in a short-lived Pod %s in namespace %s, which is deleted after the checks\n",
 		stringAt(pod, "metadata", "name"), k.namespace)
-	remove, err := createHookObjects(ctx, k, accounts)
+	objects := maps.Clone(accounts)
+	if upgrade {
+		policies, err := hookEgress(values.hooks, k.release)
+		if err != nil {
+			r.fail(plannedCheck, err.Error())
+			return
+		}
+		maps.Copy(objects, policies)
+	}
+	remove, err := createHookObjects(ctx, k, objects)
 	defer remove()
 	if err != nil {
 		notChecked(err.Error(), "check that your kubeconfig user can create Pods and ServiceAccounts in namespace "+k.namespace)
@@ -122,8 +131,28 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	for _, result := range databaseResults(preflightResults(out, err)) {
+		if result.check == postgresTLSCheck && result.status == statusFail && postgresTLSIsMadeLater(ctx, k, values) {
+			result = checkResult{check: postgresTLSCheck, status: statusPass, detail: "secrets init makes the certificate of the bundled PostgreSQL before the release changes"}
+		}
 		r.add(result)
 	}
+}
+
+// postgresTLSCheck is the row of the chart preflight on the certificate of the
+// bundled PostgreSQL.
+const postgresTLSCheck = "datastore.postgresTLS"
+
+// postgresTLSIsMadeLater reports whether the certificate Secret is missing only
+// because secrets init, a later step of the same command, makes it. With
+// migrations as a hook the answer is false: the preflight then has another
+// reason to stop, which it gives only when the Secret exists.
+func postgresTLSIsMadeLater(ctx context.Context, k *kube, values *chartValues) bool {
+	tls := values.PostgreSQL.Internal.TLS
+	if !tls.Enabled || tls.ExistingSecret != "" || values.Advanced.Migrations.Mode == "hook" {
+		return false
+	}
+	_, _, found, err := readSecret(ctx, k, name(k.release, "postgresql-tls"))
+	return err == nil && !found
 }
 
 const podRightsFix = "run it as a kubeconfig user that can create, watch and delete Pods and run commands in them (pods/exec) in namespace "
@@ -213,11 +242,8 @@ func databaseResults(results []checkResult) []checkResult {
 	return results
 }
 
-// plannedPreflight returns a Pod of the preflight hook Job of the rendered
-// hooks that waits for commands, the command of the Job, and the hook objects
-// by kind/name that the Pod refers to. The Pod is nil when the chart renders no
-// preflight.
-func plannedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
+// renderedHooks returns the hook objects of a rendered chart by kind/name.
+func renderedHooks(hooks string) (map[string]map[string]any, error) {
 	rendered := map[string]map[string]any{}
 	decoder := yaml.NewDecoder(strings.NewReader(hooks))
 	for {
@@ -227,10 +253,41 @@ func plannedPreflight(hooks, release string) (map[string]any, []string, map[stri
 			break
 		}
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("decode the hooks of the chart: %w", err)
+			return nil, fmt.Errorf("decode the hooks of the chart: %w", err)
 		}
 		metadata, _ := object["metadata"].(map[string]any)
 		rendered[strings.ToLower(fmt.Sprintf("%v/%v", object["kind"], metadata["name"]))] = object
+	}
+	return rendered, nil
+}
+
+// hookEgress returns the network policies that the chart makes for its hooks
+// of an upgrade. The installed release has the policies of its own values,
+// which can block a server that only the new values name.
+func hookEgress(hooks, release string) (map[string]map[string]any, error) {
+	rendered, err := renderedHooks(hooks)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(rendered, func(ref string, _ map[string]any) bool {
+		kind, object, _ := strings.Cut(ref, "/")
+		return !isNetworkPolicy(kind) || object != name(release, "hook-egress")
+	})
+	return rendered, nil
+}
+
+func isNetworkPolicy(kind string) bool {
+	return kind == "networkpolicy" || kind == "ciliumnetworkpolicy"
+}
+
+// plannedPreflight returns a Pod of the preflight hook Job of the rendered
+// hooks that waits for commands, the command of the Job, and the hook objects
+// by kind/name that the Pod refers to. The Pod is nil when the chart renders no
+// preflight.
+func plannedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
+	rendered, err := renderedHooks(hooks)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	job := rendered["job/"+name(release, "preflight")]
 	if job == nil {
@@ -411,7 +468,8 @@ func anyList(value any) []any {
 	return list
 }
 
-// createHookObjects creates the hook objects that do not exist. The returned
+// createHookObjects creates the hook objects that do not exist, and replaces a
+// network policy that a failed upgrade left with other rules. The returned
 // function removes what it created, so helm finds nothing of this check.
 func createHookObjects(ctx context.Context, k *kube, objects map[string]map[string]any) (func(), error) {
 	var created []string
@@ -430,7 +488,7 @@ func createHookObjects(ctx context.Context, k *kube, objects map[string]map[stri
 		if err != nil {
 			return remove, err
 		}
-		if strings.TrimSpace(string(out)) != "" {
+		if strings.TrimSpace(string(out)) != "" && !isNetworkPolicy(kind) {
 			continue
 		}
 		data, err := json.Marshal(objects[ref])

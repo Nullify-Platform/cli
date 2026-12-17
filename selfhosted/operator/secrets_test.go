@@ -39,11 +39,12 @@ func TestSecretPlans(t *testing.T) {
 			values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"}}`,
 			want:   []planSummary{generated}},
 		{name: "bundled services and per-workload roles",
-			values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"internal","internal":{"tls":{"enabled":true}}},"observability":{"mode":"bundled"},
+			values: `{"postgresql":{"mode":"internal","internal":{"tls":{"enabled":true}}},"objectStore":{"mode":"internal","internal":{"tls":{"enabled":true}}},"observability":{"mode":"bundled"},
 				"advanced":{"postgresql":{"roles":{"workloads":{"pkgfirewall":"nullify_pkgfirewall","api":"nullify_api","jobs":""}}}}}`,
 			want: []planSummary{generated,
 				{Name: "acme-postgresql", Type: "Opaque", Owned: true, Keys: []string{"owner-password", "app-password", "readonly-password", "vulndb-app-password",
 					"vulndb-readonly-password", "temporal-password", "nullify_api-password", "nullify_pkgfirewall-password"}},
+				{Name: "acme-postgresql-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt"}},
 				{Name: "acme-minio", Type: "Opaque", Owned: true, Keys: []string{"access-key-id", "secret-access-key"}},
 				{Name: "acme-minio-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt"}},
 				{Name: "acme-grafana", Type: "Opaque", Owned: true, Keys: []string{"admin-user", "admin-password", "alert-status-token"}},
@@ -97,7 +98,7 @@ func TestSecretPlanMissing(t *testing.T) {
 	require.NoError(t, err)
 
 	minio := secretPlan{name: "acme-minio-tls", groups: []keyGroup{
-		minioCertificate([]string{"acme-minio"}),
+		serverCertificate("minio", []string{"acme-minio"}),
 		randomKey("access-key-id", 20, alphanumeric),
 	}}
 	gateway := secretPlan{name: "acme-generated", groups: []keyGroup{ed25519Pair("ai-gateway-private.pem", "ai-gateway-public.pem")}}
@@ -208,7 +209,7 @@ func TestCloudNativePGOwnerCredentials(t *testing.T) {
 }
 
 func TestSecretKeyFormats(t *testing.T) {
-	values, err := decodeValues(mustMap(t, `{"domain":"nullify.acme.example","postgresql":{"mode":"internal"},"objectStore":{"mode":"internal","internal":{"tls":{"enabled":true}}},
+	values, err := decodeValues(mustMap(t, `{"domain":"nullify.acme.example","postgresql":{"mode":"internal","internal":{"tls":{"enabled":true}}},"objectStore":{"mode":"internal","internal":{"tls":{"enabled":true}}},
 		"observability":{"mode":"bundled"},"advanced":{"jobs":{"clusterDomain":"cluster.local"}}}`))
 	require.NoError(t, err)
 	data := map[string][]byte{}
@@ -284,8 +285,12 @@ func TestSecretKeyFormats(t *testing.T) {
 		{key: "acme-postgresql/readonly-password", check: alphanumericOf(32)},
 		{key: "acme-minio/access-key-id", check: alphanumericOf(20)},
 		{key: "acme-minio/secret-access-key", check: alphanumericOf(40)},
+		{key: "acme-postgresql-tls/tls.crt", check: func(value []byte) error {
+			return verifyServer(value, data["acme-postgresql-tls/ca.crt"], []string{"acme-postgresql", "acme-postgresql.nullify",
+				"acme-postgresql.nullify.svc", "acme-postgresql.nullify.svc.cluster.local"})
+		}},
 		{key: "acme-minio-tls/tls.crt", check: func(value []byte) error {
-			return verifyMinio(value, data["acme-minio-tls/ca.crt"], []string{"acme-minio", "acme-minio.nullify", "acme-minio.nullify.svc",
+			return verifyServer(value, data["acme-minio-tls/ca.crt"], []string{"acme-minio", "acme-minio.nullify", "acme-minio.nullify.svc",
 				"acme-minio.nullify.svc.cluster.local", "blob.nullify.acme.example"})
 		}},
 		{key: "acme-grafana/admin-user", check: func(value []byte) error { return matches(regexp.MustCompile("^admin$"), value) }},
@@ -331,7 +336,7 @@ func parseRSA(value []byte) error {
 	return nil
 }
 
-func verifyMinio(certificate, ca []byte, names []string) error {
+func verifyServer(certificate, ca []byte, names []string) error {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca) {
 		return fmt.Errorf("ca.crt holds no certificate")

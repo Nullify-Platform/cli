@@ -934,7 +934,7 @@ func certificateResult(check string, cert *x509.Certificate, now time.Time) chec
 }
 
 // checkCertificates checks the TLS Secrets of the release Ingresses and the
-// certificate and CA of the internal MinIO.
+// certificates and CAs of the internal MinIO and PostgreSQL.
 func checkCertificates(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
 	var ingresses struct {
 		Items []struct {
@@ -961,6 +961,9 @@ func checkCertificates(ctx context.Context, k *kube, values *chartValues, now ti
 	if values.facts.Blob.TLSSecret != "" {
 		secrets[values.facts.Blob.TLSSecret] = []string{"tls.crt", "ca.crt"}
 	}
+	if secret := values.facts.PostgresTLS.Secret; secret != "" {
+		secrets[secret] = []string{"tls.crt", "ca.crt"}
+	}
 	for _, secret := range sortedKeys(secrets) {
 		var object struct {
 			Data map[string]string `json:"data"`
@@ -986,7 +989,7 @@ func checkCertificates(ctx context.Context, k *kube, values *chartValues, now ti
 		}
 	}
 	if len(secrets) == 0 {
-		r.skip("certificates", "no ingress TLS Secret (tls.mode upstream or gateway) and no internal MinIO TLS")
+		r.skip("certificates", "no ingress TLS Secret (tls.mode upstream or gateway) and no TLS of the internal MinIO or PostgreSQL")
 	}
 }
 
