@@ -39,7 +39,7 @@ func TestUpgradeUsesTheArchitectureOfTheBundle(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeTools(t, []response{{match: "kubectl * get nodes *", out: `{"items":[` + tt.nodes + `]}`}})
+			fakeTools(t, []response{{match: "kubectl *get nodes *", out: `{"items":[` + tt.nodes + `]}`}})
 			dir := t.TempDir()
 			if tt.bundle != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "bundle.json"), []byte(tt.bundle), 0o600))
