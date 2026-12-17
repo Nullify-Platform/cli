@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -139,6 +141,10 @@ func TestCommandsTestTheSandboxes(t *testing.T) {
 		{name: "doctor before the install", args: []string{"doctor", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}},
 			want:      "NOT CHECKED  sandbox isolation: the release is not installed (fix: run doctor after the install)"},
+		{name: "install", args: []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
+			responses: []response{{match: "helm*list*", out: "[]", next: installed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)}},
+			want: open},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,6 +156,27 @@ func TestCommandsTestTheSandboxes(t *testing.T) {
 			require.Contains(t, out.String(), tt.want)
 		})
 	}
+}
+
+// TestSetupTestsTheSandboxes proves that the last step of setup starts the
+// isolation test.
+func TestSetupTestsTheSandboxes(t *testing.T) {
+	testHome(t)
+	fakeTools(t, append([]response{
+		{match: "kubectl*logs nullify-sandbox-probe-*", out: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n"},
+		{match: "helm*get values*", out: `{"advanced":{"networkPolicy":{"enabled":true}}}`},
+		{match: "helm*get metadata*", out: deployed},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{}"}}`},
+	}, sandboxProbeCluster...))
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&out)
+	r := &setupRun{cmd: cmd, s: &settings{opts: Options{Network: unresolvedNetwork{}}}, a: &answers{}, k: testKube(), values: &chartValues{}, lic: &installLicenseFile{}}
+
+	require.ErrorIs(t, r.doctorInstalled(t.Context()), ErrChecksFailed)
+
+	require.Contains(t, out.String(), "a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443")
 }
 
 func TestProbeSandboxIsolationWithoutNetworkPolicies(t *testing.T) {

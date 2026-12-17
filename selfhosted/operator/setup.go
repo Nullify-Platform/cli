@@ -1181,6 +1181,13 @@ func (r *setupRun) verify(ctx context.Context) error {
 	if err := healthCheck(ctx, k); err != nil {
 		return fmt.Errorf("health: %w", err)
 	}
+	return r.doctorInstalled(ctx)
+}
+
+// doctorInstalled runs the doctor checks of the installed release, the
+// isolation test of the sandboxes included.
+func (r *setupRun) doctorInstalled(ctx context.Context) error {
+	k := r.k
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
