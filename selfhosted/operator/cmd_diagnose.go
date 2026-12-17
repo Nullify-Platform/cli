@@ -427,6 +427,22 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 		}
 	} else {
 		plan.Keeps = append(plan.Keeps, data...)
+		if installed {
+			values, _, err := installedValues(cmd.Context(), k)
+			if err != nil {
+				return err
+			}
+			kept, deleted, err := releaseClusters(cmd.Context(), k, values)
+			if warning := deletedClusterWarning(deleted, err); warning != "" {
+				_, _ = fmt.Fprintln(k.stderr, warning)
+			}
+			for _, cluster := range deleted {
+				plan.Deletes = append(plan.Deletes, "the CloudNativePG database "+cluster+" and its volumes, which this chart version does not keep")
+			}
+			for _, cluster := range kept {
+				plan.Keeps = append(plan.Keeps, "the CloudNativePG database "+cluster+", whose Pods still run")
+			}
+		}
 		plan.Keeps = append(plan.Keeps, "task Jobs that still run in the Job namespace", "the PersistentVolumes of the kept claims and their cloud disks, which still cost money")
 	}
 	return emit(cmd, plan, func(w io.Writer) error {
