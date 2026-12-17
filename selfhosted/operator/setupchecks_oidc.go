@@ -58,6 +58,30 @@ func (c *setupCheck) checkEntraScopes(r *report) {
 		fix:    "set identity.scopes: [openid, email, profile] in a values file and pass it with -f. The groups come from the groups claim of the app registration"})
 }
 
+// checkSessionScopes warns when identity.scopes leaves out offline_access and
+// the issuer lists it. The release then gets no refresh token, cannot ask the
+// issuer about a person again, and ends the session after uncheckedTTL. An
+// issuer that this machine cannot read adds no row. Google gives a refresh
+// token without listing the scope, and then asks for consent at each sign-in.
+func checkSessionScopes(ctx context.Context, values *chartValues, r *report) {
+	identity, ttl := values.Identity, values.Advanced.Identity.Session.UncheckedTTL
+	if identity.Mode != "oidc" || identity.IssuerURL == "" || ttl == "" || len(identity.Scopes) == 0 || slices.Contains(identity.Scopes, offlineAccess) {
+		return
+	}
+	document, err := (&setupCheck{a: &answers{oidcIssuer: identity.IssuerURL}, values: values}).discoverIssuer(ctx)
+	if err != nil || !slices.Contains(document.ScopesSupported, offlineAccess) {
+		return
+	}
+	scopes := append(slices.Clone(identity.Scopes), offlineAccess)
+	r.add(checkResult{check: "oidc scopes", status: statusWarn,
+		detail: "identity.scopes has no " + offlineAccess + ", so the issuer gives no refresh token and people sign in again after " + ttl + " (advanced.identity.session.uncheckedTTL)",
+		fix: "let the client use refresh tokens at the issuer, then run nullify selfhosted config set 'identity.scopes=[" + strings.Join(scopes, ", ") + "]' --apply and test a sign-in. " +
+			"If the issuer refuses the sign-in, set the earlier list again"})
+}
+
+// offlineAccess is the scope that asks an issuer for a refresh token.
+const offlineAccess = "offline_access"
+
 // checkIssuer reads the discovery document of the OIDC issuer, and sends it
 // the sign-in request of the release with the client of the answers.
 func (c *setupCheck) checkIssuer(ctx context.Context, r *report) {

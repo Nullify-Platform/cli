@@ -176,3 +176,37 @@ func TestSetupWritesScopesOnlyForAnOlderChart(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckSessionScopes(t *testing.T) {
+	standard := []string{"openid", "email", "profile"}
+	offline := []string{"openid", "email", "profile", "offline_access"}
+	for _, tt := range []struct {
+		name             string
+		ttl              string
+		scopes, supports []string
+		want             bool
+	}{
+		{name: "a list without offline_access", ttl: "1h", scopes: standard, supports: offline, want: true},
+		{name: "a list with offline_access", ttl: "1h", scopes: offline, supports: offline},
+		{name: "an issuer that does not list it", ttl: "1h", scopes: standard, supports: standard},
+		{name: "no list", ttl: "1h", supports: offline},
+		{name: "an older chart", scopes: standard, supports: offline},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			issuer, caFile := newIssuer(t, tt.supports...)
+			values := &chartValues{}
+			values.Identity.Mode, values.Identity.IssuerURL, values.Identity.Scopes = "oidc", issuer, tt.scopes
+			values.Advanced.Identity.Session.UncheckedTTL = tt.ttl
+			values.Advanced.Trust.CABundle = string(mustRead(t, caFile))
+			r := &report{table: true}
+
+			checkSessionScopes(t.Context(), values, r)
+
+			require.Equal(t, tt.want, len(r.results) == 1)
+			if tt.want {
+				require.Equal(t, statusWarn, r.results[0].status)
+				require.Contains(t, r.results[0].fix, "identity.scopes=[openid, email, profile, offline_access]")
+			}
+		})
+	}
+}

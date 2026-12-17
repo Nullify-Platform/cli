@@ -240,6 +240,13 @@ func (t tenantEntry) idOption() (string, string) {
 }
 
 type advancedValues struct {
+	Identity struct {
+		Session struct {
+			// UncheckedTTL is empty for a chart that does not ask the OIDC
+			// issuer about a person again.
+			UncheckedTTL string `json:"uncheckedTTL"`
+		} `json:"session"`
+	} `json:"identity"`
 	AI struct {
 		FallbackModel string `json:"fallbackModel"`
 	} `json:"ai"`

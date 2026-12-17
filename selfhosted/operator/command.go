@@ -298,6 +298,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
+			checkSessionScopes(ctx, values, r)
 			if installed {
 				if len(s.values) > 0 {
 					if values, err = installedRelease(ctx, k); err != nil {
