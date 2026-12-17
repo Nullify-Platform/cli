@@ -447,7 +447,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		if err != nil {
 			return nil, err
 		}
-		a.prefillFromValues(merged)
+		a.prefillFromValues(withGatewayNamespaces(merged, r.k.namespace))
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 		if err := a.collect(r.p); err != nil {
 			return nil, fmt.Errorf("%w. %s", err, hint)
