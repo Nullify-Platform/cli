@@ -612,7 +612,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 			"one way back to an older chart, because the data goes back too: the data written since the backup is lost.\n" +
 			"Restore the object store buckets of buckets.json with the store's own tooling if they changed.\n" +
 			"A rollback that failed continues when you run it again: it never restores the databases twice without --restore-again.",
-		Example: "  nullify selfhosted rollback --backup ./backup-1.3.2 --apply",
+		Example: "  nullify selfhosted rollback --backup ./backup-1.3.2 --confirm-release nullify --apply",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if o.backupDir == "" {

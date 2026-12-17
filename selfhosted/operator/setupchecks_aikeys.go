@@ -50,6 +50,8 @@ func (c *setupCheck) checkAIKeyInputs(ctx context.Context, r *report) {
 		case err != nil:
 			r.add(checkResult{check: check, status: statusWarn, detail: where + ": " + withoutSecrets(err.Error(), request.keys),
 				fix: "check that this machine reaches the provider; helm test and nullify selfhosted health check the key from the cluster"})
+		case status == http.StatusOK && request.worksWithoutKey(ctx, client):
+			r.notChecked(check, where+": "+listsWithoutKey, "run helm test after the install: it asks the provider from the cluster")
 		case status == http.StatusOK:
 			r.pass(check, where+": HTTP 200, the key of --"+flag+" is accepted")
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:

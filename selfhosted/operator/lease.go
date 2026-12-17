@@ -162,8 +162,8 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 	case current.expired(now):
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the maintenance lock of %s expired (%s); taking it over\n", k.release, current.describe())
 	default:
-		return nil, fmt.Errorf("%w: %s. nullify selfhosted maintenance status shows its journal; when that run no longer runs, nullify selfhosted maintenance unlock --force --apply removes the lock",
-			ErrMaintenanceLocked, current.describe())
+		return nil, fmt.Errorf("%w: %s. nullify selfhosted maintenance status shows its journal; when that run no longer runs, nullify selfhosted maintenance unlock --force --apply --confirm-release %s removes the lock",
+			ErrMaintenanceLocked, current.describe(), k.release)
 	}
 	l.Metadata.ResourceVersion = current.Metadata.ResourceVersion
 	if err := writeLease(ctx, k, "replace", l); err != nil {

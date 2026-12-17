@@ -618,7 +618,8 @@ func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cl
 		}
 		path, _, remove, err := privateChart(target.chart, j.ChartSHA256)
 		if err != nil {
-			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and when the release cache no longer has the chart of the operation, revert with nullify selfhosted rollback --backup <dir> --apply (it %s)", err, replacesData)
+			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and when the release cache no longer has the chart of the operation, revert with nullify selfhosted rollback --backup %s --confirm-release %s --apply (it %s)",
+				err, firstNonEmpty(j.BackupDir, "<dir>"), k.release, replacesData)
 		}
 		return &resumedChart{ref: path, downgrade: release.Compare(j.To, target.from) < 0, remove: remove}, nil
 	}
@@ -729,8 +730,8 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 	case j.Operation != operation:
 		return nil, fmt.Errorf("%w: the unfinished operation of release %s is %s, not %s", ErrNoJournal, k.release, j.Operation, operation)
 	case j.State == journalRunning:
-		return nil, fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends. When that run no longer runs, nullify selfhosted maintenance unlock --force --apply marks it failed",
-			ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
+		return nil, fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends. When that run no longer runs, nullify selfhosted maintenance unlock --force --apply --confirm-release %s marks it failed",
+			ErrMaintenanceLocked, j.Operation, k.release, j.Holder, k.release)
 	case !j.resumable():
 		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
 	}
