@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,10 +49,17 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 	}{
 		{name: "a Secret that the Pod mounts does not exist", limit: time.Hour, waits: 2, want: `secret "github-app" not found`, responses: []response{
 			{match: "kubectl *get pods *", out: waiting},
-			{match: "kubectl *get events *", out: `{"items":[{"message":"MountVolume.SetUp failed for volume \"github-app\" : secret \"github-app\" not found"}]}`},
+			{match: "kubectl *get events *", out: `{"items":[{"reason":"FailedMount","message":"MountVolume.SetUp failed for volume \"github-app\" : secret \"github-app\" not found"}]}`},
 		}},
 		{name: "a Secret key of the environment does not exist", limit: time.Hour, waits: 2, want: "CreateContainerConfigError: couldn't find key url", responses: []response{
 			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"CreateContainerConfigError","message":"couldn't find key url"`, 1)},
+		}},
+		{name: "an old mount event and an image pull that still runs", waits: 1, want: "timed out waiting for the condition", responses: []response{
+			{match: "kubectl *get pods *", out: waiting},
+			{match: "kubectl *get events *", out: `{"items":[{"reason":"FailedMount","message":"configmap \"kube-root-ca.crt\" not found"},{"reason":"Pulling","message":"Pulling image"}]}`},
+		}},
+		{name: "an image pull that fails gets the whole time", limit: 100 * time.Millisecond, waits: -1, want: "ImagePullBackOff: 503", responses: []response{
+			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"503"`, 1)},
 		}},
 		{name: "no known reason at the end of the time", waits: 1, want: "timed out waiting for the condition", responses: []response{
 			{match: "kubectl *get pods *", out: waiting},
@@ -67,11 +75,19 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 				response{match: "kubectl *apply *"}, response{match: "kubectl *delete pod *"},
 				response{match: "kubectl *wait *", exit: 1, stderr: timedOut}))
 
-			_, err := startPod(t.Context(), testKube(), map[string]any{"metadata": map[string]any{"name": "box"}})
+			k := testKube()
+			k.stderr = new(bytes.Buffer)
+
+			_, err := startPod(t.Context(), k, map[string]any{"metadata": map[string]any{"name": "box"}})
 
 			require.ErrorContains(t, err, tt.want)
 			log := strings.Join(loggedCalls(t, calls), "\n")
-			require.Equal(t, tt.waits, strings.Count(log, " wait "))
+			if tt.waits >= 0 {
+				require.Equal(t, tt.waits, strings.Count(log, " wait "))
+			} else {
+				require.GreaterOrEqual(t, strings.Count(log, " wait "), 2)
+				require.Equal(t, 1, strings.Count(k.stderr.(*bytes.Buffer).String(), "does not start yet"))
+			}
 			require.Contains(t, log, "delete pod box")
 		})
 	}
