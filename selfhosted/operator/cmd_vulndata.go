@@ -132,7 +132,7 @@ type vulnDataSources struct {
 func vulndataImportCommand(s *settings) *cobra.Command {
 	var src vulnDataSources
 	var apply bool
-	var dbSnapshot string
+	var dbSnapshot, bucketPrefix string
 	cmd := &cobra.Command{
 		Use:   "import <bundle>",
 		Short: "Check a signed vulnerability data bundle and request its import, with no helm upgrade",
@@ -141,11 +141,12 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			"descriptor (--descriptor, vuln-data/<id>.json) with its release key signature (--descriptor-signature,\n" +
 			"default <descriptor>.sig). Then extract the bundle to the bucket and prefix of advanced.vulnDatabase.toolData\n" +
 			"(bundleBucket, bundlePrefix) with your object store tools. With --apply it runs a Job of the release that\n" +
-			"checks that the object store holds exactly the files of the verified bundle under that id, and sets the\n" +
+			"checks that the object store holds the files of the verified bundle under that id, and sets the\n" +
 			"bundle-version runtime parameter, so the vulndb-bundle CronJob imports it at its next run. No helm upgrade is\n" +
 			"needed. The cluster never calls Nullify.",
 		Example: "  nullify selfhosted vulndata import vdb-0123456789abcdef.tar --descriptor vdb-0123456789abcdef.json --apply\n" +
-			"  nullify selfhosted vulndata import vdb-0123456789abcdef.tar --release-version 1.42.0 --apply",
+			"  nullify selfhosted vulndata import vdb-0123456789abcdef.tar --release-version 1.42.0 --apply\n" +
+			"  nullify selfhosted vulndata import vdb-0123456789abcdef.tar --release-version 1.42.0 --db-snapshot vuln-db/vdbs-0123456789abcdef.json --bucket-prefix acme",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			src.bundle = args[0]
@@ -158,28 +159,24 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 				return err
 			}
 
-			k, err := s.kube(cmd)
-			if err != nil {
-				return err
+			var k *kube
+			store := vulnDataStore{bucket: bucketPrefix + toolDataBucketSuffix, bundlePrefix: defaultBundlePrefix}
+			if bucketPrefix == "" {
+				if k, err = s.kube(cmd); err != nil {
+					return err
+				}
+				if store, err = installedVulnDataStore(cmd.Context(), k); err != nil {
+					return err
+				}
 			}
-			_, raw, err := installedValues(cmd.Context(), k)
-			if err != nil {
-				return err
-			}
-			source, _ := lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", "source"})
-			result.Bucket, _ = lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", "bundleBucket"})
-			result.Prefix, _ = lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", "bundlePrefix"})
+			result.Bucket, result.Prefix = store.bucket, store.bundlePrefix
 			result.Location = "s3://" + result.Bucket + "/" + strings.Trim(result.Prefix, "/") + "/"
-			if source != "bundle" {
-				return fmt.Errorf("%w: advanced.vulnDatabase.toolData.source is %q; set it to bundle with bundleBucket and bundlePrefix to import bundles", ErrInvalidOption, source)
-			}
 			if dbSnapshot != "" {
 				keys, err := s.releaseKeys()
 				if err != nil {
 					return err
 				}
-				prefix, _ := lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", "snapshotPrefix"})
-				snapshot, err := verifyDBSnapshot(keys, s.now(), dbSnapshot, result.Bucket, prefix)
+				snapshot, err := verifyDBSnapshot(keys, s.now(), dbSnapshot, store.bucket, store.snapshotPrefix)
 				if err != nil {
 					return err
 				}
@@ -207,7 +204,11 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 					_, err := fmt.Fprintf(w, "the cluster confirmed the files of %s and requested its import; the vulndb-bundle CronJob imports it at its next run (nullify selfhosted vulndata status)\n", result.ID)
 					return err
 				}
-				_, err := fmt.Fprintf(w, "next: extract the bundle to %s with your object store tools, then run this command again with --apply\n", result.Location)
+				next := "run this command again with --apply"
+				if bucketPrefix != "" {
+					next = "install the release with setup: the first import reads the files"
+				}
+				_, err := fmt.Fprintf(w, "next: extract the bundle to %s with your object store tools, then %s\n", result.Location, next)
 				return err
 			})
 		},
@@ -219,8 +220,40 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 	f.StringVar(&src.signature, "signature", "", "cosign signature of the bundle (default <bundle>.sig)")
 	f.BoolVar(&apply, "apply", false, "request the import in the cluster (default: check the bundle only)")
 	f.StringVar(&dbSnapshot, "db-snapshot", "", "also check the vulnerability database snapshot of the offline bundle (vuln-db/<id>.json, with <id>.json.sig and <id>.dump beside it) and print where to copy it")
+	f.StringVar(&bucketPrefix, "bucket-prefix", "", "before the install: the bucket name prefix that setup gets, to print where to copy the files without a cluster")
 	cmd.MarkFlagsMutuallyExclusive("descriptor", "release-version")
+	cmd.MarkFlagsMutuallyExclusive("bucket-prefix", "apply")
 	return cmd
+}
+
+const (
+	// toolDataBucketSuffix ends the name of the vulnerability data bucket that setup writes to the values.
+	toolDataBucketSuffix = "-vulndb-tooldata"
+	// defaultBundlePrefix is the default of advanced.vulnDatabase.toolData.bundlePrefix.
+	defaultBundlePrefix = "vulndb/current"
+)
+
+// vulnDataStore is where a release reads the vulnerability data.
+type vulnDataStore struct {
+	bucket, bundlePrefix, snapshotPrefix string
+}
+
+func installedVulnDataStore(ctx context.Context, k *kube) (vulnDataStore, error) {
+	_, raw, err := installedValues(ctx, k)
+	if err != nil && strings.Contains(err.Error(), "release: not found") {
+		return vulnDataStore{}, fmt.Errorf("%w. Before the install, pass --bucket-prefix", err)
+	}
+	if err != nil {
+		return vulnDataStore{}, err
+	}
+	value := func(key string) string {
+		v, _ := lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", key})
+		return v
+	}
+	if source := value("source"); source != "bundle" {
+		return vulnDataStore{}, fmt.Errorf("%w: advanced.vulnDatabase.toolData.source is %q; set it to bundle with bundleBucket and bundlePrefix to import bundles", ErrInvalidOption, source)
+	}
+	return vulnDataStore{bucket: value("bundleBucket"), bundlePrefix: value("bundlePrefix"), snapshotPrefix: value("snapshotPrefix")}, nil
 }
 
 // verifyVulnData checks the bundle against its release key signature, and

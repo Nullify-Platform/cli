@@ -304,7 +304,9 @@ func bundleCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			imported, err := offline.Import(cmd.Context(), args[0], keys, cache, offline.Options{SHA256File: sumFile, SignatureFile: sigFile, Now: s.now})
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			imported, err := offline.Import(ctx, args[0], keys, cache, offline.Options{SHA256File: sumFile, SignatureFile: sigFile, Now: s.now})
 			if err != nil {
 				return err
 			}

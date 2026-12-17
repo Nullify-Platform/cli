@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 )
@@ -370,6 +371,41 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 		return nil, nil, err
 	}
 	return present, func(ctx context.Context) error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
+}
+
+// chartOfRestore returns the chart of the upgrade that follows a restore: the
+// chart of the installed release, or the chart of the backup when the release
+// is absent or older than the backup. cleanup removes a private chart copy.
+func (s *settings) chartOfRestore(cmd *cobra.Command, k *kube, o restoreOptions) (chartSource, func(), error) {
+	if s.chart != "" || s.opts.DefaultChart != "" {
+		chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+		return chart, func() {}, err
+	}
+	backupVersion := ""
+	if o.from != "" {
+		backup, err := readBackup(o.from, o.secretsOnly)
+		if err != nil {
+			return chartSource{}, nil, err
+		}
+		backupVersion = backup.ChartVersion
+	}
+	installed, err := k.releaseInstalled(cmd.Context())
+	if err != nil {
+		return chartSource{}, nil, err
+	}
+	if !installed && o.from == "" {
+		return chartSource{}, nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	if installed {
+		metadata, err := readReleaseMetadata(cmd.Context(), k)
+		if err != nil {
+			return chartSource{}, nil, err
+		}
+		if backupVersion == "" || semver.Compare("v"+metadata.Version, "v"+backupVersion) >= 0 {
+			return s.installedChart(cmd, k)
+		}
+	}
+	return s.chartWithoutRelease(cmd, k, backupVersion)
 }
 
 // restoreChart pins the chart of the upgrade that follows the restore. It

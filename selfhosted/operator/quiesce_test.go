@@ -28,6 +28,7 @@ const (
 
 	owned           = selector + ",app.kubernetes.io/name=nullify"
 	listCronJobs    = kctl + "get cronjobs " + owned + " -o json"
+	listBackfill    = kctl + "get cronjobs " + selector + ",app.kubernetes.io/component=backfill -o json"
 	listDeployments = kctl + "get deployments " + owned + " -o json"
 	podFilter       = " --field-selector status.phase!=Succeeded,status.phase!=Failed -o json"
 	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name" + podFilter
@@ -99,6 +100,7 @@ func TestReplaceData(t *testing.T) {
 				listDeployPods,
 			}, jobCalls, []string{
 				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
+				listBackfill,
 				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --timeout 10m",
 				"helm --namespace nullify get manifest nullify",
 				listDeployments,
@@ -111,7 +113,7 @@ func TestReplaceData(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			log := fakeTools(t, tt.responses)
+			log := fakeTools(t, append([]response{{match: listBackfill, out: noItems}}, tt.responses...))
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 			values := &chartValues{facts: chartFacts{Databases: []string{"nullify"}}}
 			values.Advanced.Jobs.Namespace = "scan-jobs"

@@ -111,3 +111,36 @@ func TestBackupInClusterTakesACNPGBaseBackup(t *testing.T) {
 
 	require.ErrorIs(t, backupInCluster(t.Context(), testKube(), &chartValues{}, "1m"), ErrInvalidOption)
 }
+
+func TestNameBlockedArchive(t *testing.T) {
+	stuck := checkResult{check: "postgres cluster nullify-pg base backup", status: statusWarn, fix: cnpgBackupFix}
+	tests := []struct {
+		name     string
+		endpoint string
+		cidrs    []string
+		result   checkResult
+		want     string
+	}{
+		{name: "a name outside the cluster", endpoint: "https://minio.example.com:9000", result: stuck, want: "when minio.example.com has a private address"},
+		{name: "declared addresses", endpoint: "https://minio.example.com:9000", cidrs: []string{"10.0.0.5/32"}, result: stuck},
+		{name: "an address", endpoint: "https://10.0.0.5:9000", result: stuck},
+		{name: "a Service", endpoint: "http://minio.storage.svc:9000", result: stuck},
+		{name: "a cloud store", result: stuck},
+		{name: "a passing check", endpoint: "https://minio.example.com:9000", result: checkResult{status: statusPass}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.PostgreSQL.CloudNativePG.Backup.EndpointURL = tt.endpoint
+			values.PostgreSQL.CloudNativePG.Backup.EndpointCIDRs = tt.cidrs
+
+			got := nameBlockedArchive(tt.result, values)
+
+			if tt.want == "" {
+				require.Equal(t, tt.result, got)
+				return
+			}
+			require.Contains(t, got.fix, tt.want)
+		})
+	}
+}

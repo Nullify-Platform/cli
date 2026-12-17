@@ -376,3 +376,35 @@ func TestImportChecksTheKeyAtThePublicationTime(t *testing.T) {
 		})
 	}
 }
+
+// cancelAfter ends a context after a number of checks, so that the import stops
+// in the middle of the bundle.
+type cancelAfter struct {
+	context.Context
+	checks int
+}
+
+func (c *cancelAfter) Err() error {
+	c.checks--
+	if c.checks < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestInterruptedImportLeavesNoFiles(t *testing.T) {
+	f := newFixture(t, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
+	path := f.write(t, t.TempDir(), f.entries)
+	for _, checks := range []int{0, 3, 6} {
+		cache := release.NewCache(filepath.Join(t.TempDir(), "releases"))
+
+		_, err := Import(&cancelAfter{Context: context.Background(), checks: checks}, path, release.Keys{f.signer.key}, cache, Options{})
+
+		require.ErrorIs(t, err, context.Canceled)
+		files, err := filepath.Glob(filepath.Join(cache.Root(), "*"))
+		require.NoError(t, err)
+		hidden, err := filepath.Glob(filepath.Join(cache.Root(), ".*"))
+		require.NoError(t, err)
+		require.Empty(t, append(files, hidden...))
+	}
+}
