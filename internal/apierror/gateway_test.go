@@ -43,6 +43,9 @@ func TestIsGatewayRouteMissing(t *testing.T) {
 		{name: "other message", err: &APIError{StatusCode: http.StatusNotFound, Message: `{"message":"Missing"}`}},
 		{name: "extra fields", err: &APIError{StatusCode: http.StatusNotFound, Message: `{"message":"Not Found","code":"x"}`}},
 		{name: "403", err: &APIError{StatusCode: http.StatusForbidden, Message: `{"message":"Not Found"}`}},
+		{name: "service router no such route", err: &APIError{StatusCode: http.StatusNotFound, Message: "404 page not found\n"}, want: true},
+		{name: "service router body on 405", err: &APIError{StatusCode: http.StatusMethodNotAllowed, Message: "404 page not found"}},
+		{name: "service router body with more text", err: &APIError{StatusCode: http.StatusNotFound, Message: "404 page not found: policy"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
