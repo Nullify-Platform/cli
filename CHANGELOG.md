@@ -5,7 +5,7 @@
 ### Breaking
 
 - `nullify selfhosted setup`, `install` and `config init` on a managed cloud no longer put the database and the object store in the cluster by default: pass `-f values-infra.yaml`, or choose with `--postgres-mode` and `--object-store-mode`.
-- `nullify selfhosted upgrade` refuses values that change `postgresql.mode` or `objectStore.mode`, because it does not move the data. `--allow-data-store-change` allows it, and the message says how to move the data.
+- `nullify selfhosted upgrade` refuses values that change `postgresql.mode` or `objectStore.mode`, because it does not move the data. `--allow-data-store-change` allows it.
 - `nullify selfhosted license request` previews without `--apply` when the cluster has no install id and install key yet, as every other command that writes to the cluster. Add `--apply` to make them and print the token. On a cluster that has them, it prints the token without `--apply`.
 - `nullify selfhosted setup`, `install` and `license install` refuse a download licence (a licence that names no install) before they change the cluster. No release accepts one: before, `setup` installed the whole release and then failed in its last step. The message gives the `license request` command that gets the licence of the cluster.
 - `nullify selfhosted` asks for the release name before more changes that cannot be undone: every `uninstall` (not only `--purge`), `restore` of the databases, `rollback`, `maintenance unlock` and `upgrade --no-backup`. Type it on the terminal or pass `--confirm-release <release>`; `--yes` alone no longer confirms them. The `restore` and `rollback` tools pass `--confirm-release` with the release of the approved plan.
