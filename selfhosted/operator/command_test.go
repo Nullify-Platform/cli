@@ -715,7 +715,7 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify uninstall nullify --wait --timeout 30m",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
-				"kubectl --context prod --namespace nullify get clusters.postgresql.cnpg.io --selector " + selector + ",app.kubernetes.io/name=nullify --output name",
+				"kubectl --context prod --namespace nullify get clusters.postgresql.cnpg.io " + selector + ",app.kubernetes.io/name=nullify --output name",
 			}},
 		{name: "a failed uninstall frees the maintenance lock so the same command can run again", dir: noCheckout,
 			args: []string{"uninstall", "--apply", "--confirm-release", "nullify", "--kube-context", "prod"},
