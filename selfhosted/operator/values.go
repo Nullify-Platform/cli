@@ -133,8 +133,9 @@ type chartValues struct {
 		CloudNativePG struct {
 			ExistingSecret string `json:"existingSecret"`
 			Backup         struct {
-				EndpointURL   string   `json:"endpointURL"`
-				EndpointCIDRs []string `json:"endpointCIDRs"`
+				DestinationPath string   `json:"destinationPath"`
+				EndpointURL     string   `json:"endpointURL"`
+				EndpointCIDRs   []string `json:"endpointCIDRs"`
 			} `json:"backup"`
 		} `json:"cloudnativepg"`
 		External struct {

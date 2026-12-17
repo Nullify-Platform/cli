@@ -134,6 +134,11 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 	}
 	_, _ = fmt.Fprintln(k.stderr, databaseTarget(k, values))
+	if !installed && !o.rehearsal {
+		if warning := sharedBackupWarning(k, values); warning != "" {
+			_, _ = fmt.Fprintln(k.stderr, warning)
+		}
+	}
 	if err := confirmRestore(k, in, o, question); err != nil {
 		return err
 	}

@@ -712,6 +712,9 @@ type restorePreview struct {
 	KeepsDatabases bool `json:"keepsDatabases,omitempty"`
 	// Target names the cluster and the database servers.
 	Target string `json:"target,omitempty"`
+	// Warning names the backup stores that the restored release would share
+	// with the installation of the backup.
+	Warning string `json:"warning,omitempty"`
 	// SecretsKeyChecked is true when --secrets-key decrypted the Secrets.
 	SecretsKeyChecked bool `json:"secretsKeyChecked,omitempty"`
 }
@@ -750,10 +753,13 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
 	if !o.secretsOnly {
-		if preview.Target, err = previewRestoreTarget(cmd.Context(), k, o, preview.Backup); err != nil {
+		if preview.Target, preview.Warning, err = previewRestoreTarget(cmd.Context(), k, o, preview.Backup); err != nil {
 			return err
 		}
 		text += preview.Target + "\n"
+		if preview.Warning != "" {
+			text += preview.Warning + "\n"
+		}
 	}
 	return emit(cmd, preview, func(w io.Writer) error {
 		_, err := io.WriteString(w, text)
@@ -762,39 +768,42 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 }
 
 // previewRestoreTarget names the databases that a restore would replace, and
-// checks the values of a rehearsal. It asks no database, because that needs a
-// Pod.
-func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, backup *backupManifest) (string, error) {
+// checks the values of a rehearsal. Its second result is the warning about
+// shared backup stores. It asks no database, because that needs a Pod.
+func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, backup *backupManifest) (target, warning string, err error) {
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if installed && len(o.values) > 0 {
-		return "", errRehearsalInstalled(k)
+		return "", "", errRehearsalInstalled(k)
 	}
 	if !installed && o.stamp != "" {
-		return "", fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+		return "", "", fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
 	}
 	if backup != nil {
 		if o.chart, err = restoreChart(ctx, k, o.chart, backup.ChartVersion, installed); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	values, err := restoreTarget(ctx, k, installed, restoreInstallArgs(k, o, o.values))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if o.rehearsal {
 		if err := planRehearsal(ctx, k, o, values); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 
-	target := databaseTarget(k, values)
+	if !installed && !o.rehearsal {
+		warning = sharedBackupWarning(k, values)
+	}
+	target = databaseTarget(k, values)
 	if values.PostgreSQL.Mode == "external" {
 		target += ". With --apply, the restore first asks these databases whether another installation uses them"
 	}
-	return target, nil
+	return target, warning, nil
 }
 
 func uninstallCommand(s *settings) *cobra.Command {

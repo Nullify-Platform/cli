@@ -106,6 +106,53 @@ func TestCheckRehearsal(t *testing.T) {
 	require.ErrorContains(t, checkRehearsal(scheduled, backup), "scheduled backups to bucket nullify-backups")
 }
 
+func TestRehearsalRefusesThePostgreSQLArchiveOfTheBackup(t *testing.T) {
+	archive := func(mode, path string) *chartValues {
+		values := &chartValues{}
+		values.PostgreSQL.Mode, values.PostgreSQL.CloudNativePG.Backup.DestinationPath = mode, path
+		return values
+	}
+	backup := archive("cloudnativepg", "s3://wal/nullify")
+
+	for _, path := range []string{"s3://wal/nullify", "s3://wal/nullify/"} {
+		err := checkRehearsal(archive("cloudnativepg", path), backup)
+		require.ErrorIs(t, err, ErrOtherInstallation)
+		require.ErrorContains(t, err, "PostgreSQL archive to s3://wal/nullify of the backup")
+	}
+
+	require.NoError(t, checkRehearsal(archive("cloudnativepg", "s3://wal/copy"), backup))
+	require.NoError(t, checkRehearsal(archive("cloudnativepg", ""), backup))
+	require.NoError(t, checkRehearsal(archive("internal", "s3://wal/nullify"), backup))
+}
+
+func TestSharedBackupWarning(t *testing.T) {
+	values := &chartValues{}
+	values.PostgreSQL.Mode = "cloudnativepg"
+	values.Advanced.Backup.Bucket = "nullify-backups"
+	require.Empty(t, sharedBackupWarning(testKube(), values))
+
+	values.Advanced.Backup.Enabled = true
+	values.PostgreSQL.CloudNativePG.Backup.DestinationPath = "s3://wal/nullify"
+	warning := sharedBackupWarning(testKube(), values)
+	require.Contains(t, warning, "scheduled backups to bucket nullify-backups and its PostgreSQL archive to s3://wal/nullify")
+	require.Contains(t, warning, "--rehearsal")
+}
+
+// TestRestorePreviewWarnsAboutSharedBackupStores runs the preview of a plain
+// restore on a cluster that does not have the release.
+func TestRestorePreviewWarnsAboutSharedBackupStores(t *testing.T) {
+	testHome(t)
+	dir, key := backupFixture(t)
+	withBackup := strings.Replace(plannedRestore, `"observability":`, `"advanced":{"backup":{"enabled":true,"bucket":"nullify-backups"}},"observability":`, 1)
+	fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: withBackup}})
+
+	out, _, err := runSelfhosted(t, Options{}, "restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart")
+
+	require.NoError(t, err)
+	require.Contains(t, out, "WARNING: release nullify is not on this cluster")
+	require.Contains(t, out, "bucket nullify-backups")
+}
+
 // TestRestoreRefusesTheDatabasesOfAnotherInstallation runs restore --apply on
 // a new cluster with the production address in the backup.
 func TestRestoreRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
