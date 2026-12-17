@@ -53,6 +53,9 @@ type secretPlan struct {
 	groups     []keyGroup
 	// equal lists pairs of keys that must hold the same value.
 	equal [][2]string
+	// optional are keys that the release can start without. The CLI makes them in
+	// an owned Secret, and a Secret without them is complete.
+	optional []string
 }
 
 // keys lists every key of the plan.
@@ -95,7 +98,7 @@ func (p secretPlan) missing(existing map[string][]byte) (map[string][]byte, erro
 func (p secretPlan) problems(data map[string][]byte) []string {
 	var problems []string
 	for _, key := range p.keys() {
-		if len(data[key]) == 0 {
+		if len(data[key]) == 0 && !slices.Contains(p.optional, key) {
 			problems = append(problems, "no key "+key)
 		}
 	}
@@ -153,6 +156,9 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 
 	if mode := values.PostgreSQL.Mode; mode == "internal" || mode == "cloudnativepg" {
 		postgres := secretPlan{name: name(release, "postgresql"), owned: true, secretType: "Opaque", groups: postgresGroups(values.workloadRoles(), mode == "cloudnativepg")}
+		if key := values.dexPasswordKey(); key != "" {
+			postgres.optional = []string{key}
+		}
 		if mode == "cloudnativepg" {
 			postgres.equal = [][2]string{{"owner-password", "password"}}
 		}
@@ -257,9 +263,10 @@ func generatedGroups() []keyGroup {
 }
 
 // workloadRoles are the roles of their own of the workloads: the
-// advanced.postgresql.roles.workloads entries and, with the git mirror, the
-// only role that may write its signing keys, which no workload signs in as
-// (the chart's nullify.postgresWorkloadRoles).
+// advanced.postgresql.roles.workloads entries, with the git mirror the only
+// role that may write its signing keys, which no workload signs in as (the
+// chart's nullify.postgresWorkloadRoles), and in Dex mode the owner of the Dex
+// database.
 func (v *chartValues) workloadRoles() map[string]string {
 	roles := maps.Clone(v.Advanced.PostgreSQL.Roles.Workloads)
 	if roles == nil {
@@ -268,7 +275,60 @@ func (v *chartValues) workloadRoles() map[string]string {
 	if v.Advanced.Gitmirror.Enabled && v.Advanced.PostgreSQL.Roles.RuntimeParamWriter != "" {
 		roles["runtime-param-writer"] = v.Advanced.PostgreSQL.Roles.RuntimeParamWriter
 	}
+	if v.dexPasswordKey() != "" {
+		roles["dex"] = v.Advanced.PostgreSQL.Roles.Dex
+	}
 	return roles
+}
+
+// dexPasswordKey is the key of the password of the Dex role, or empty when the
+// values give Dex no database. Dex cannot sign in to a server with a cloud token.
+func (v *chartValues) dexPasswordKey() string {
+	external := v.PostgreSQL.External
+	tokenAuth := v.PostgreSQL.Mode == "external" && external.Auth != "" && external.Auth != "password"
+	if v.Identity.Mode != "dex" || v.Advanced.PostgreSQL.Roles.Dex == "" || tokenAuth {
+		return ""
+	}
+	return v.Advanced.PostgreSQL.Roles.Dex + "-password"
+}
+
+// checkDexStorage warns when Dex keeps its sessions in memory, because the
+// database Secret has no password of its role.
+func checkDexStorage(ctx context.Context, k *kube, values *chartValues, r *report) {
+	key := values.dexPasswordKey()
+	if key == "" {
+		return
+	}
+	secretName, fix := name(k.release, "postgresql"), secretsInitFix+", then upgrade the release"
+	addKey := "add the key " + key + " to the Secret, then upgrade the release"
+	switch values.PostgreSQL.Mode {
+	case "external":
+		secretName, fix = values.PostgreSQL.External.ExistingSecret, addKey
+	case "internal":
+		if custom := values.PostgreSQL.Internal.ExistingSecret; custom != "" {
+			secretName, fix = custom, addKey
+		}
+	case "cloudnativepg":
+		if custom := values.PostgreSQL.CloudNativePG.ExistingSecret; custom != "" {
+			secretName, fix = custom, addKey
+		}
+	}
+	if secretName == "" {
+		return
+	}
+
+	const check = "dex sessions"
+	_, data, found, err := readSecret(ctx, k, secretName)
+	switch {
+	case err != nil:
+		r.fail(check, err.Error())
+	case !found:
+	case len(data[key]) == 0:
+		r.add(checkResult{check: check, status: statusWarn, fix: fix,
+			detail: "Secret " + secretName + " has no key " + key + ": Dex keeps its sessions in memory, and people sign in again after each restart of Dex"})
+	default:
+		r.pass(check, "Dex has the password of its database")
+	}
 }
 
 // postgresGroups are the role passwords of the bundled PostgreSQL. With

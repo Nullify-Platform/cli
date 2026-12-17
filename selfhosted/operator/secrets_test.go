@@ -55,6 +55,13 @@ func TestSecretPlans(t *testing.T) {
 				{Name: "acme-postgresql", Type: "Opaque", Owned: true, Keys: []string{"owner-password", "app-password", "readonly-password", "vulndb-app-password",
 					"vulndb-readonly-password", "temporal-password", "nullify_api-password", "nullify_params_writer-password"}},
 			}},
+		{name: "the Dex role gets a password in Dex mode",
+			values: `{"identity":{"mode":"dex"},"postgresql":{"mode":"internal"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
+				"advanced":{"postgresql":{"roles":{"dex":"nullify_dex"}}}}`,
+			want: []planSummary{generated,
+				{Name: "acme-postgresql", Type: "Opaque", Owned: true, Keys: []string{"owner-password", "app-password", "readonly-password", "vulndb-app-password",
+					"vulndb-readonly-password", "temporal-password", "nullify_dex-password"}},
+			}},
 		{name: "bundled Temporal with certificates from secrets init",
 			values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
 				"advanced":{"temporal":{"mode":"bundled","bundled":{"tls":{"enabled":true,"certificates":"secrets"}}}}}`,
@@ -376,4 +383,18 @@ func TestNeedsPatch(t *testing.T) {
 			require.Equal(t, tt.want, needsPatch(tt.secret, tt.added, "nullify"))
 		})
 	}
+}
+
+func TestDexPasswordIsOptional(t *testing.T) {
+	plan := secretPlan{
+		name: "acme-postgres", optional: []string{"nullify_dex-password"},
+		groups: []keyGroup{randomKey("app-password", 32, alphanumeric), randomKey("nullify_dex-password", 32, alphanumeric)},
+	}
+
+	require.Equal(t, []string{"no key app-password"}, plan.problems(nil))
+	require.Empty(t, plan.problems(map[string][]byte{"app-password": []byte("secret")}))
+
+	added, err := plan.missing(map[string][]byte{"app-password": []byte("secret")})
+	require.NoError(t, err)
+	require.Len(t, added["nullify_dex-password"], 32, "secrets init still makes the key")
 }

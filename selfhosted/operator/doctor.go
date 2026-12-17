@@ -64,6 +64,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkIngress(ctx, k, values, r)
 	checkReferences(ctx, k, values, r)
 	checkSecretPlans(ctx, k, values, r)
+	checkDexStorage(ctx, k, values, r)
 	checkIdentity(values, r)
 	checkPlatformIdentity(values, r)
 	checkLoadBalancers(ctx, k, values, r)

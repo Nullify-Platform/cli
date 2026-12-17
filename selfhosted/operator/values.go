@@ -287,6 +287,7 @@ type advancedValues struct {
 		Roles struct {
 			Workloads          map[string]string `json:"workloads"`
 			RuntimeParamWriter string            `json:"runtimeParamWriter"`
+			Dex                string            `json:"dex"`
 		} `json:"roles"`
 	} `json:"postgresql"`
 	EnvSecrets []string `json:"envSecrets"`
