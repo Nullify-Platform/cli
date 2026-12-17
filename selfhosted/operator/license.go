@@ -150,7 +150,11 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 					"The operation that holds the release applies them when it continues or ends\n", err)
 				return nil
 			}
-			return s.reapplyLicenseValues(cmd, k)
+			if err := s.reapplyLicenseValues(cmd, k); err != nil {
+				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
+					"To try again, run the same license install command again", o.secret, err)
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()

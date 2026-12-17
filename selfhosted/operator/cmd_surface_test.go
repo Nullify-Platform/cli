@@ -460,8 +460,8 @@ func TestLicensedChartPullsTheSignedChart(t *testing.T) {
 	s.removeChart()
 	require.NoFileExists(t, s.chart)
 
-	s = &settings{opts: f.options(), version: "1.1.0", g: globalOptions{distURL: f.server.URL, license: licence}}
-	require.NoError(t, s.licensedChart(cmd, lic))
+	s = &settings{opts: f.options(), version: "1.1.0", g: globalOptions{distURL: f.server.URL}}
+	require.NoError(t, s.licensedChart(cmd, lic), "the licence of the cluster is enough, without --license")
 	require.Contains(t, s.chart, "nullify-1.1.0.tgz")
 
 	old := f.options()

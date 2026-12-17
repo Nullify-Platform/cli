@@ -179,3 +179,27 @@ func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
 		})
 	}
 }
+
+func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.T) {
+	claims := euGatewayLicense
+	claims.InstallID = "install-a"
+	file, _ := licenseBundleFile(t, claims, "credential")
+	fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
+		{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
+		{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
+		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
+	})
+	cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m",
+		opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: claims.ID}}}})
+	cmd.SetOut(new(strings.Builder))
+	cmd.SetErr(new(strings.Builder))
+	cmd.SetArgs([]string{file, "--apply"})
+
+	err := cmd.ExecuteContext(t.Context())
+
+	require.ErrorContains(t, err, "the licence is stored in Secret nullify-license and stays there")
+	require.ErrorContains(t, err, "helm upgrade nullify: exit 1")
+	require.ErrorContains(t, err, "run the same license install command again")
+}
