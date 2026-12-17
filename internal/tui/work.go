@@ -213,37 +213,47 @@ func (m model) workKey(key string) (tea.Model, tea.Cmd) {
 		if page.NextState != "" {
 			return m.loadWork(1, page.NextState)
 		}
+	case "g":
+		if page.Reviews != nil {
+			return m.openWorkItem(output.WorkItem{Browse: page.Reviews})
+		}
 	case "r":
 		return m.loadWork(n, page.State)
 	case "enter":
 		if len(page.Items) > 0 {
-			return m.loadWork(0, page.State)
+			return m.openWorkItem(page.Items[p.selected])
 		}
 	}
 	return m, nil
 }
 
+func (m model) openWorkItem(item output.WorkItem) (tea.Model, tea.Cmd) {
+	return m.requestWork(func(ctx context.Context) workDoneMsg {
+		if item.Browse != nil {
+			page, err := item.Browse(ctx)
+			return workDoneMsg{child: true, page: page, err: err}
+		}
+		detail, err := item.Open(ctx)
+		return workDoneMsg{detail: detail, err: err}
+	})
+}
+
 func (m model) loadWork(number int, state string) (tea.Model, tea.Cmd) {
-	p := m.info
-	w := p.work
-	selected := p.selected
-	page := w.page
+	load := m.info.work.page.Load
+	return m.requestWork(func(ctx context.Context) workDoneMsg {
+		page, err := load(ctx, number, state)
+		return workDoneMsg{page: page, err: err}
+	})
+}
+
+func (m model) requestWork(read func(context.Context) workDoneMsg) (tea.Model, tea.Cmd) {
+	w := m.info.work
 	ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
 	w.cancel = cancel
 	return m, m.rt.track(func() tea.Msg {
 		defer cancel()
-		msg := workDoneMsg{browser: w}
-		if number == 0 {
-			item := page.Items[selected]
-			if item.Browse != nil {
-				msg.child = true
-				msg.page, msg.err = item.Browse(ctx)
-			} else {
-				msg.detail, msg.err = item.Open(ctx)
-			}
-		} else {
-			msg.page, msg.err = page.Load(ctx, number, state)
-		}
+		msg := read(ctx)
+		msg.browser = w
 		return msg
 	})
 }

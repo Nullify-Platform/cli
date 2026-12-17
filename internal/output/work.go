@@ -10,6 +10,7 @@ type WorkPage struct {
 	More, Unpaged      bool
 	Empty              string
 	Items              []WorkItem
+	Reviews            func(context.Context) (*WorkPage, error)
 	Load               func(context.Context, int, string) (*WorkPage, error)
 }
 

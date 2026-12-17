@@ -12,6 +12,7 @@ import (
 // ExternalCommand is a slash command that another package provides.
 type ExternalCommand struct {
 	Name, Usage, Description string
+	HomeLabel                string
 	Aliases                  []string
 	Run                      func(ctx context.Context, args string) (CommandResult, error)
 }

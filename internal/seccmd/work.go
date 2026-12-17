@@ -54,6 +54,12 @@ func actionPage(c *api.Client, p Page, team, state, text string, out *models.End
 	}
 	if team != "" {
 		page.Scope += " · team " + output.Cell(team, 64)
+	} else {
+		page.Scope += " · g GitHub PRs"
+		page.Reviews = func(ctx context.Context) (*output.WorkPage, error) {
+			v, err := ListReviews(ctx, Page{1, p.Limit})
+			return v.work, err
+		}
 	}
 	for _, it := range out.ActionItems {
 		label := decisionLabel(it)

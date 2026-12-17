@@ -42,10 +42,11 @@ type slashCommand struct {
 // only when the brief says to hide it; the others say that they are not available.
 func builtinCommands(opts Options) []slashCommand {
 	commands := []slashCommand{
-		{name: "help", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
+		{name: "home", description: "Refresh action items, tickets and PR reviews", run: runHome},
+		{name: "help", usage: "/help [search]", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
 		{name: "clear", aliases: []string{"new"}, description: newChatDescription, run: runClear},
 		{name: "history", usage: "/history [page]", description: "Read saved messages, newest page first", run: runHistory},
-		{name: "resume", usage: "/resume [title or ID]", description: "Continue an earlier chat", run: runResume},
+		{name: "resume", aliases: []string{"sessions"}, usage: "/resume [title or ID]", description: "Continue an earlier chat", run: runResume},
 		{name: "find", usage: "/find <text>", description: "Find text in the current transcript", run: runFind},
 		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", run: runReview},
 		{name: "security-review", description: "Review the security of your changes, the same as /review", run: runReview},
@@ -138,6 +139,9 @@ func (m model) isCommand(text string) bool {
 func (m model) runSlash(text string) (model, tea.Cmd) {
 	name, args, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
 	if c, ok := m.findCommand(name); ok {
+		if strings.TrimSpace(args) == "--help" {
+			return runHelp(m, "/"+c.name)
+		}
 		return c.run(m, strings.TrimSpace(args))
 	}
 	m.setHint("Unknown command /" + name + ". Type /help for the list.")
@@ -153,8 +157,12 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-func runHelp(m model, _ string) (model, tea.Cmd) {
+func runHelp(m model, query string) (model, tea.Cmd) {
 	m.overlay, m.helpTab, m.helpTop = overlayHelp, 0, 0
+	m.helpQuery = strings.ToLower(query)
+	if query != "" {
+		m.helpTab = 1
+	}
 	return m, nil
 }
 
@@ -175,6 +183,7 @@ func (m *model) resetTranscript() {
 	if m.info != nil && m.info.kind == infoWork {
 		*m = m.closeInfo()
 	}
+	m.home.open = false
 	m.generation++
 	m.scrollback = transcriptBuffer{}
 	m.historyRequest++
@@ -418,7 +427,10 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	p := m.picker
 	p.first = m.sessionRows().first
 	switch key {
-	case "esc":
+	case "f3":
+		m.overlay, m.picker = overlayNone, nil
+		return runHome(m, "")
+	case "esc", "f4":
 		m.overlay, m.picker = overlayNone, nil
 	case "right", "pgdown":
 		if p.nextToken != "" {
@@ -807,6 +819,7 @@ var helpGeneral = []string{
 }
 
 var shortcutRows = [][2]string{
+	{"F3 / F4", "Home / saved sessions"},
 	{"/", "commands"},
 	{"@", "point at a file"},
 	{"!", "run a command yourself"},

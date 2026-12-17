@@ -2,29 +2,29 @@
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │  General  [Commands]  Shortcuts                                                        │
 │                                                                                        │
-│ /help                        Show what Nullify can do, the commands and the shortcuts  │
+│ /home                        Refresh action items, tickets and PR reviews              │
+│ /help [search]               Show what Nullify can do, the commands and the shortcuts  │
 │ /clear (/new)                Clear the screen (Nullify keeps this chat's context)      │
 │ /history [page]              Read saved messages, newest page first                    │
-│ /resume [title or ID]        Continue an earlier chat                                  │
+│ /resume [title or ID] (/sessions) Continue an earlier chat                             │
 │ /find <text>                 Find text in the current transcript                       │
-│ /review [--staged | --base ref] [-- paths...] Review the security of your changes sin… │
+│ /review [--staged | --base ref] [-- paths...]                                          │
+│   Review the security of your changes since the base branch                            │
 │ /security-review             Review the security of your changes, the same as /review  │
 │ /init [force]                Create NULLIFY.md, the project instructions for Nullify   │
 │ /memory                      Show the project instructions and edit NULLIFY.md         │
 │ /model [auto|id]             Choose the model for subsequent messages in this session  │
 │ /status                      Show the connection, organisation, folder and settings    │
 │ /statusline [cmd|off]        Show or set the status line under the input               │
-│ /permissions                 List the rules that allow, ask about or deny local actio… │
+│ /permissions                                                                           │
+│   List the rules that allow, ask about or deny local actions                           │
 │ /approvals                   Review actions that wait for your approval                │
 │ /add-dir <path>              Let Nullify work in one more folder                       │
-│ /diff                        Show the uncommitted changes and the files Nullify chang… │
+│ /diff                                                                                  │
+│   Show the uncommitted changes and the files Nullify changed                           │
 │ /rewind (/checkpoint)        Restore files to a checkpoint before Nullify changed them │
 │ /tasks (/bashes)             List local background shell commands                      │
-│ /agent [role task]           Choose a role or start a background agent                 │
-│ /workflow [name task]        Choose a workflow or run its agents in sequence           │
-│ /agents                      Inspect, stop or use results from background agents       │
-│ /btw <question>              Ask a side question that does not join this chat          │
 │                                                                                        │
-│ ↑ ↓ to scroll (1-22 of 37) · tab to switch · esc to close                              │
+│ ↑ ↓ to scroll (1-22 of 41) · tab to switch · esc to close                              │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
   Chat only · local tools off · /help commands                                 ● connected

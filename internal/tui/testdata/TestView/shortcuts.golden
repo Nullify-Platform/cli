@@ -13,18 +13,18 @@
 
 
 
-
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 ❯ [37m[m[7;37mA[msk Nullify or type / for commands                                                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-  /              commands                          ctrl+r         search earlier prompts
-  @              point at a file                   ctrl+g         open in your editor
-  !              run a command yourself            ctrl+b         background a ! command
-  shift+tab      switch mode                       f2             toggle terminal selecti…
-  esc            stop the reply                    ctrl+t         show the subtasks
-  esc esc        clear the input, or rewind files  ctrl+o         show full details
-  \ enter        new line (or shift+enter, ctrl+j) ctrl+_         undo typing
-  ↑ ↓            earlier prompts in this project   ctrl+l         redraw the screen
-  PgUp PgDn      scroll chat · End for latest      ctrl+c ctrl+c  exit
+  F3 / F4        Home / saved sessions             ctrl+r         search earlier prompts
+  /              commands                          ctrl+g         open in your editor
+  @              point at a file                   ctrl+b         background a ! command
+  !              run a command yourself            f2             toggle terminal selecti…
+  shift+tab      switch mode                       ctrl+t         show the subtasks
+  esc            stop the reply                    ctrl+o         show full details
+  esc esc        clear the input, or rewind files  ctrl+_         undo typing
+  \ enter        new line (or shift+enter, ctrl+j) ctrl+l         redraw the screen
+  ↑ ↓            earlier prompts in this project   ctrl+c ctrl+c  exit
+  PgUp PgDn      scroll chat · End for latest
   acme · ask before edits and commands
   ? shortcuts · /help commands · /exit quit                                    ● connected

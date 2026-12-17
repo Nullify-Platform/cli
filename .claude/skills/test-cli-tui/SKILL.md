@@ -18,11 +18,15 @@ npm install --prefix bin/tui --no-save --no-package-lock --ignore-scripts --no-a
 PYTHONDONTWRITEBYTECODE=1 uv run --script .agents/skills/test-cli-tui/scripts/replay.py
 ```
 
-The replay captures the welcome screen at 110×30 and 52×16. It drags across an action label, fills a command by clicking each column and checks that no action item request or chat message was sent. It also verifies undo and clearing a draft. At 52×18, it checks that the question and the end of the reply stay visible together.
+The replay captures the welcome screen at 110×30 and 52×16. It drags across an action label, fills a command by clicking each column and checks that the only action item request came from Home and no chat message was sent. It also verifies undo and clearing a draft. At 52×18, it checks that the question and the end of the reply stay visible together.
 
 The replay pages through twelve synthetic file matches and inserts a path halfway through a draft. It checks that Enter fills the path before a slash command can run.
 
 For `/model`, the replay cancels a click and confirms another choice with Enter. It verifies the next message’s model ID. For `/resume`, it clicks and scrolls at 42×10, filters across two pages and checks the exact chat history request after Enter. Esc and typing must leave the history request count unchanged.
+
+The replay checks priority order in `/tickets`, opens `/reviews --help` and uses F3 and F4 to move between the session list and Home.
+
+For `/inbox reviews`, a fixture replaces `gh`. Check the two PR authors, the selected link and that no Manager request was sent.
 
 For `/inbox` and `/campaigns`, the replay checks each Manager read and verifies that no new prompt was sent. It opens the second action item with the mouse and Enter, verifies the end of a long question and its linked finding and PR, then returns to the same row. It also checks a filtered team across pages, empty states and refresh at 42×10. The campaign fixture includes three mapped findings. Esc closes a list and puts the page in the transcript for selection.
 
@@ -32,7 +36,7 @@ For `/repo`, click Repo context on the welcome screen and open a project. Check 
 
 The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
 
-Read the printed `bin/tui/run-*/` path. A successful candidate produces 32 PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+Read the printed `bin/tui/run-*/` path. A successful candidate produces 38 PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
 
 ## Add a scenario
 

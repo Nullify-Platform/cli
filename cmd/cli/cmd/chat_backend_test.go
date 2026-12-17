@@ -42,3 +42,14 @@ func TestExternalChatRejectsHostedOptionsBeforeAuth(t *testing.T) {
 		require.ErrorContains(t, err, "external backends do not support")
 	}
 }
+
+func TestReadCommands(t *testing.T) {
+	var names []string
+	for _, cmd := range ReadCommands() {
+		names = append(names, cmd.Name)
+	}
+	require.Subset(t, names, []string{"reviews", "tickets", "inbox", "repo", "findings", "integrations", "activity", "campaigns", "search"})
+	require.NotContains(t, names, "fix")
+	require.NotContains(t, names, "allowlist")
+	require.NotContains(t, names, "ticket")
+}

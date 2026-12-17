@@ -40,7 +40,17 @@ func init() {
 			return seccmd.GetAction(ctx, c, args[0])
 		})
 	}}
-	actions.AddCommand(list, get)
+	reviews := &cobra.Command{Use: "reviews", Short: "List open PRs requesting your review across GitHub repositories (requires gh)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		page, _ := cmd.Flags().GetInt("page")
+		limit, _ := cmd.Flags().GetInt("limit")
+		v, err := seccmd.ListReviews(cmd.Context(), seccmd.Page{Number: page, Limit: limit})
+		if err != nil {
+			return securityError(err)
+		}
+		return printView(cmd, v.Data, func() (string, error) { return v.Text, nil })
+	}}
+	pageFlags(reviews)
+	actions.AddCommand(list, get, reviews)
 	activity := &cobra.Command{Use: "activity", Short: "Show recent organisation events", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return runPage(cmd, seccmd.Activity) }}
 	pageFlags(activity)
 	rootCmd.AddCommand(actions, activity)

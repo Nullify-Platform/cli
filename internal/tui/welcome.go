@@ -15,7 +15,7 @@ type welcomeLink struct {
 }
 
 func (m model) showWelcome() bool {
-	return (m.canPoint() || m.opts.Connect != nil) && len(m.scrollback.lines) == 0 && m.state.Turn == nil &&
+	return (m.canPoint() || m.opts.Connect != nil) && (m.home.open || len(m.scrollback.lines) == 0) && m.state.Turn == nil &&
 		m.running == nil && m.userRun == nil && m.external == 0
 }
 
@@ -47,6 +47,12 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	}
 	muted := m.theme.Muted.Render
 	title := m.theme.Accent.Render("▚ ") + m.theme.Bold.Render("Nullify") + muted("  "+version)
+	if len(m.home.rows) > 0 && m.opts.Backend == "" {
+		navigation := "F3 Home · F4 Sessions"
+		if gap := width - ansi.StringWidth(title) - ansi.StringWidth(navigation); gap >= 2 {
+			title += strings.Repeat(" ", gap) + muted(navigation)
+		}
+	}
 	lines := []string{ansi.Truncate(title, width, "…")}
 	if height >= 5 {
 		context := chat.SafeLine(joinNonEmpty(" · ", m.opts.Org, m.opts.Host))
@@ -73,7 +79,17 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 
 	var links []welcomeLink
 	if m.opts.Connect == nil && m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
-		security := []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
+		security := []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
+		if len(m.home.rows) > 0 && height >= len(lines)+len(m.home.rows)+2 {
+			for _, row := range m.home.rows {
+				label := "/" + row.name
+				links = append(links, welcomeLink{label, 0, width, len(lines)})
+				lines = append(lines, ansi.Truncate(m.theme.Accent.Render(label+strings.Repeat(" ", max(1, 11-len(label))))+m.theme.Bold.Render(row.label)+" · "+row.summary, width, "…"))
+			}
+			security = slices.DeleteFunc(security, func(s shortcut) bool {
+				return slices.ContainsFunc(m.home.rows, func(row homeRow) bool { return row.name == s.name })
+			})
+		}
 		workspace := []shortcut{{"resume", "Continue a chat"}}
 		if m.opts.Backend != "" {
 			workspace = nil
