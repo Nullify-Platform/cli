@@ -1573,7 +1573,7 @@ func (a *answers) values() map[string]any {
 	if registry := strings.TrimRight(a.imageRegistry, "/"); registry != "" {
 		images := map[string]any{"registry": registry, "mirror": registry + "/nullify/third-party"}
 		if a.imagePullSecret != "" {
-			images["pullSecrets"] = []string{a.imagePullSecret}
+			images["pullSecrets"] = []any{map[string]any{"name": a.imagePullSecret}}
 		}
 		advanced["images"] = images
 	}

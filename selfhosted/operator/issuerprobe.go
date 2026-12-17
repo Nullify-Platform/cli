@@ -17,6 +17,9 @@ const issuerProbeNodes = 20
 // checkIssuerReach is the name of the row of the issuer probe.
 const checkIssuerReach = "identity issuer"
 
+// notStartedFix is the fix for a probe Pod that did not start.
+const notStartedFix = "remove the cause, because it can stop the Pods of the release too, then run the same command again"
+
 // issuerReach is what the issuer probe found on each node.
 type issuerReach struct {
 	reached  []string
@@ -25,6 +28,8 @@ type issuerReach struct {
 	cause    string
 	// lost is the error of a probe Pod that started and gave no result.
 	lost error
+	// notStarted says why a probe Pod did not start, or is "".
+	notStarted string
 	// proxy is the proxy that the probe tested in place of the issuer, or "".
 	proxy string
 }
@@ -139,9 +144,10 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 			return
 		}
 		manifest["spec"].(map[string]any)["nodeName"] = node
-		box, _ := createEgressProbe(ctx, k, manifest)
+		box, result := createEgressProbe(ctx, k, manifest)
 		if box == nil {
 			reach.untested = append(reach.untested, node)
+			reach.notStarted = result.detail
 			continue
 		}
 		boxes[node] = box
@@ -156,12 +162,14 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 		}
 		if result := boxes[node].waitEgressProbe(ctx, deadline); result.status != "" {
 			reach.untested = append(reach.untested, node)
+			reach.notStarted = result.detail
 			continue
 		}
 		running = append(running, node)
 	}
+	var policies []string
 	if len(running) > 0 {
-		waitPolicies(ctx, values, installed)
+		policies = waitPolicies(ctx, k, values, installed)
 	}
 
 	for _, node := range running {
@@ -177,7 +185,7 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 			reach.reached = append(reach.reached, node)
 		}
 	}
-	r.add(issuerReachResult(reach, dest, values, installed))
+	r.add(withNamespacePolicies(issuerReachResult(reach, dest, values, installed), k.namespace, policies))
 }
 
 // issuerReachResult is the row of the issuer probe.
@@ -194,8 +202,13 @@ func issuerReachResult(reach issuerReach, dest string, values *chartValues, inst
 		return dialNotTested(checkIssuerReach, dest, reach.lost)
 	case len(reach.failed) == 0 && len(reach.reached) == 0:
 		result.status = statusWarn
-		result.detail = "no probe Pod started, so " + dest + " is not tested"
-		result.fix = "nullify selfhosted doctor --in-cluster tests it again"
+		result.detail = "no probe Pod started, so " + dest + " is not tested: " + reach.notStarted
+		result.fix = notStartedFix
+		return result
+	case len(reach.failed) == 0 && reach.notStarted != "":
+		result.status = statusWarn
+		result.detail += untested + ": " + reach.notStarted
+		result.fix = notStartedFix
 		return result
 	case len(reach.failed) == 0:
 		result.detail += untested

@@ -57,44 +57,49 @@ func NewS3Uploader(accessKeyID, secretAccessKey, sessionToken, region, bucket, k
 	}
 }
 
-// Upload reads the file, wraps it in an envelope, and uploads to S3 as latest.json
-// and history/{timestamp}.json.
-func (u *S3Uploader) Upload(ctx context.Context, filePath string, metadata ContextMetadata) error {
-	payload, err := os.ReadFile(filePath)
+// ContextFiles returns the names, relative to the key prefix, of the objects
+// that one context upload writes: the current state, which each upload
+// replaces, and an immutable copy for the history.
+func ContextFiles(now time.Time) []string {
+	return []string{
+		"latest.json",
+		"history/" + now.UTC().Format("2006-01-02T15-04-05Z") + ".json",
+	}
+}
+
+// Upload reads the file, wraps it in an envelope, and uploads it to S3 under
+// each name in files.
+func (u *S3Uploader) Upload(ctx context.Context, filePath string, metadata ContextMetadata, files []string) error {
+	envelope, err := contextEnvelope(filePath, metadata)
 	if err != nil {
-		return fmt.Errorf("failed to read file %s: %w", filePath, err)
+		return err
 	}
 
-	// Validate that the payload is valid JSON
+	for _, file := range files {
+		key := u.keyPrefix + file
+		if err := u.putObject(ctx, key, envelope); err != nil {
+			return fmt.Errorf("failed to upload %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func contextEnvelope(filePath string, metadata ContextMetadata) ([]byte, error) {
+	payload, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
+	}
 	if !json.Valid(payload) {
-		return fmt.Errorf("file %s is not valid JSON", filePath)
+		return nil, fmt.Errorf("file %s is not valid JSON", filePath)
 	}
 
 	metadata.UploadedAt = time.Now().UTC().Format(time.RFC3339)
 
-	envelope := ContextEnvelope{
-		Metadata: metadata,
-		Payload:  json.RawMessage(payload),
-	}
-
-	envelopeJSON, err := json.Marshal(envelope)
+	envelope, err := json.Marshal(ContextEnvelope{Metadata: metadata, Payload: json.RawMessage(payload)})
 	if err != nil {
-		return fmt.Errorf("failed to marshal envelope: %w", err)
+		return nil, fmt.Errorf("failed to marshal envelope: %w", err)
 	}
-
-	// Upload latest.json (current state — overwritten each time)
-	latestKey := u.keyPrefix + "latest.json"
-	if err := u.putObject(ctx, latestKey, envelopeJSON); err != nil {
-		return fmt.Errorf("failed to upload %s: %w", latestKey, err)
-	}
-
-	// Upload history/{timestamp}.json (immutable historical copy)
-	historyKey := u.keyPrefix + "history/" + time.Now().UTC().Format("2006-01-02T15-04-05Z") + ".json"
-	if err := u.putObject(ctx, historyKey, envelopeJSON); err != nil {
-		return fmt.Errorf("failed to upload %s: %w", historyKey, err)
-	}
-
-	return nil
+	return envelope, nil
 }
 
 func (u *S3Uploader) putObject(ctx context.Context, key string, data []byte) error {

@@ -1,9 +1,12 @@
 package commands
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/nullify-platform/cli/internal/api"
@@ -14,7 +17,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const maxUploadSize = 50 << 20 // 50 MB
+const (
+	maxUploadSize          = 50 << 20 // 50 MB
+	presignedUploadTimeout = 10 * time.Minute
+)
 
 // RegisterContextPushCommand adds the 'push' subcommand to the existing 'context' command.
 // Must be called after RegisterContextCommands.
@@ -122,7 +128,8 @@ func RegisterContextPushCommand(parent *cobra.Command, getClient ClientFactory) 
 				logger.String("name", name),
 			)
 
-			creds, err := client.CreateAdminContextIngest(ctx, api.CreateAdminContextIngestInput{
+			files := upload.ContextFiles(time.Now())
+			grant, err := client.CreateAdminContextIngest(ctx, api.CreateAdminContextIngestInput{
 				ContextType: contextType,
 				Repository:  repo,
 				Branch:      nonzeroPointer(branch),
@@ -131,24 +138,11 @@ func RegisterContextPushCommand(parent *cobra.Command, getClient ClientFactory) 
 				PrNumber:    nonzeroPointer(prNumber),
 				FromPR:      nonzeroPointer(fromPR),
 				CommitSha:   nonzeroPointer(commitSHA),
+				Files:       files,
 			})
 			if err != nil {
 				return fmt.Errorf("failed to get upload credentials: %w", err)
 			}
-			if err := validateContextUploadCredentials(creds); err != nil {
-				return err
-			}
-
-			uploader := upload.NewS3Uploader(
-				*creds.Credentials.AccessKeyID,
-				*creds.Credentials.SecretAccessKey,
-				*creds.Credentials.SessionToken,
-				*creds.Region,
-				*creds.Bucket,
-				*creds.KeyPrefix,
-				aws.ToString(creds.KmsKeyArn),
-			)
-
 			metadata := upload.ContextMetadata{
 				ContextType: contextType,
 				Repository:  repo,
@@ -162,10 +156,11 @@ func RegisterContextPushCommand(parent *cobra.Command, getClient ClientFactory) 
 			}
 
 			logger.L(ctx).Info("uploading", logger.String("file", filePath))
-			if err := uploader.Upload(ctx, filePath, metadata); err != nil {
+			location, err := sendContext(ctx, grant, filePath, metadata, files)
+			if err != nil {
 				return fmt.Errorf("failed to upload %s: %w", filePath, err)
 			}
-			fmt.Printf("Uploaded %s → s3://%s/%slatest.json\n", filePath, *creds.Bucket, *creds.KeyPrefix)
+			fmt.Printf("Uploaded %s → %s\n", filePath, location)
 
 			return nil
 		},
@@ -191,6 +186,57 @@ func nonzeroPointer[T comparable](value T) *T {
 		return nil
 	}
 	return &value
+}
+
+// sendContext uploads the file with what the API granted, which is temporary
+// credentials or one presigned URL for each name in files. It returns where
+// the current state is.
+func sendContext(ctx context.Context, grant *models.EndpointsContextIngestOutput, filePath string, metadata upload.ContextMetadata, files []string) (string, error) {
+	if len(grant.Uploads) > 0 {
+		presigned, err := presignedFiles(grant.Uploads, files)
+		if err != nil {
+			return "", err
+		}
+		client := &http.Client{Timeout: presignedUploadTimeout}
+		if err := upload.UploadPresigned(ctx, client, filePath, metadata, presigned); err != nil {
+			return "", err
+		}
+		return aws.ToString(grant.Bucket) + "/" + aws.ToString(grant.KeyPrefix) + files[0], nil
+	}
+
+	if err := validateContextUploadCredentials(grant); err != nil {
+		return "", err
+	}
+	uploader := upload.NewS3Uploader(
+		*grant.Credentials.AccessKeyID,
+		*grant.Credentials.SecretAccessKey,
+		*grant.Credentials.SessionToken,
+		*grant.Region,
+		*grant.Bucket,
+		*grant.KeyPrefix,
+		aws.ToString(grant.KmsKeyArn),
+	)
+	if err := uploader.Upload(ctx, filePath, metadata, files); err != nil {
+		return "", err
+	}
+	return "s3://" + *grant.Bucket + "/" + *grant.KeyPrefix + files[0], nil
+}
+
+// presignedFiles returns the granted URL of each name in files, in the same order.
+func presignedFiles(uploads []models.EndpointsContextIngestUpload, files []string) ([]upload.PresignedFile, error) {
+	urls := make(map[string]string, len(uploads))
+	for _, granted := range uploads {
+		urls[aws.ToString(granted.File)] = aws.ToString(granted.URL)
+	}
+
+	presigned := make([]upload.PresignedFile, 0, len(files))
+	for _, file := range files {
+		if urls[file] == "" {
+			return nil, fmt.Errorf("the API returned no upload URL for %s", file)
+		}
+		presigned = append(presigned, upload.PresignedFile{File: file, URL: urls[file]})
+	}
+	return presigned, nil
 }
 
 func validateContextUploadCredentials(out *models.EndpointsContextIngestOutput) error {
