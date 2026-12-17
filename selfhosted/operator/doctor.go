@@ -46,6 +46,8 @@ var nonEnforcingCNIs = []string{"kube-flannel", "flannel"}
 
 const cniCheck = "network policy enforcement"
 
+const podENIFix = `set ENABLE_POD_ENI to "true" in the configuration of the vpc-cni add-on`
+
 // preflight checks that the cluster can run the release the values describe.
 func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	if !checkCluster(ctx, k, r) {
@@ -387,22 +389,55 @@ func checkNamespace(ctx context.Context, k *kube, r *report) {
 }
 
 func checkCNI(ctx context.Context, k *kube, values *chartValues, r *report) {
+	r.add(clusterCNI(ctx, k, values))
+}
+
+// clusterCNI reads the network plugin of the cluster and judges it for values.
+func clusterCNI(ctx context.Context, k *kube, values *chartValues) checkResult {
+	failed := func(detail string) checkResult {
+		return checkResult{check: cniCheck, status: statusFail, detail: detail}
+	}
 	out, err := k.kubectl(ctx, "get", "pods", "--all-namespaces", "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{range .spec.containers[*]}{.name}{\"\\n\"}{end}{end}")
 	if err != nil {
-		r.fail(cniCheck, "cannot list the pods of the cluster: "+err.Error())
-		return
+		return failed("cannot list the pods of the cluster: " + err.Error())
 	}
 	daemonSet, err := k.kubectl(ctx, "get", "daemonset", "aws-node", "--namespace", "kube-system", "--ignore-not-found", "--output=json")
 	if err != nil {
-		r.fail(cniCheck, "cannot read the aws-node DaemonSet: "+err.Error())
-		return
+		return failed("cannot read the aws-node DaemonSet: " + err.Error())
 	}
 	configMap, err := k.kubectl(ctx, "get", "configmap", "amazon-vpc-cni", "--namespace", "kube-system", "--ignore-not-found", "--output=json")
 	if err != nil {
-		r.fail(cniCheck, "cannot read the amazon-vpc-cni ConfigMap: "+err.Error())
-		return
+		return failed("cannot read the amazon-vpc-cni ConfigMap: " + err.Error())
 	}
-	r.add(cniEnforcement(strings.Fields(string(out)), daemonSet, configMap, values))
+	return cniEnforcement(strings.Fields(string(out)), daemonSet, configMap, values)
+}
+
+// reviseUpgrade returns the changes to the preflight rows of an upgrade and of
+// a change of the values.
+func reviseUpgrade(ctx context.Context, k *kube) func(checkResult) checkResult {
+	return func(result checkResult) checkResult {
+		return allowInstalledSandboxFault(ctx, k, madeBySecretsInit(result))
+	}
+}
+
+// allowInstalledSandboxFault makes the row of a network plugin that leaves the
+// sandboxes open a warning when the installed release has the same fault: the
+// change does not make it worse, and can be the change that corrects something
+// else. A change that introduces the fault still fails.
+func allowInstalledSandboxFault(ctx context.Context, k *kube, result checkResult) checkResult {
+	if result.check != cniCheck || result.status != statusFail || !slices.Contains([]string{sandboxIsolationFix, podENIFix}, result.fix) {
+		return result
+	}
+	installed, err := installedRelease(ctx, k)
+	if err != nil {
+		result.detail += "; the installed release cannot be read, so this change may introduce it: " + err.Error()
+		return result
+	}
+	if installed.Advanced.NetworkPolicy.Enabled && clusterCNI(ctx, k, installed).status == statusFail {
+		result.status = statusWarn
+		result.detail += "; the installed release has this fault already, so it does not stop this change"
+	}
+	return result
 }
 
 // vpcCNI is the network policy state of the Amazon VPC CNI: enableNetworkPolicy
@@ -514,7 +549,6 @@ func cniEnforcement(names []string, daemonSet, configMap []byte, values *chartVa
 // sandbox reaches the Kubernetes API and the nodes, and the release then
 // refuses to start every sandbox.
 func vpcCNISandboxes(vpc vpcCNI, values *chartValues) checkResult {
-	const open = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane"
 	result := checkResult{check: cniCheck}
 	switch {
 	case len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) > 0 && vpc.podENI:
@@ -523,14 +557,10 @@ func vpcCNISandboxes(vpc vpcCNI, values *chartValues) checkResult {
 	case len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) > 0:
 		result.status = statusFail
 		result.detail = "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"
-		result.fix = `set ENABLE_POD_ENI to "true" in the configuration of the vpc-cni add-on`
-	case values.Advanced.NetworkPolicy.CoversNodeAddresses:
-		result.status = statusWarn
-		result.detail = open + "; the values say that another rule does (advanced.networkPolicy.coversNodeAddresses)"
-		result.fix = "after the install, nullify selfhosted doctor tests it in the row " + sandboxIsolationCheck
+		result.fix = podENIFix
 	default:
 		result.status = statusFail
-		result.detail = open + ", so the release refuses to start every sandbox and no dependency scan finishes"
+		result.detail = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refuses to start every sandbox and no dependency scan finishes"
 		result.fix = sandboxIsolationFix
 	}
 	return result

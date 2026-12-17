@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -976,8 +977,8 @@ func (r *setupRun) steps(ctx context.Context) error {
 // stepError explains a setup step that stopped. A step that stopped on a
 // signal (Ctrl-C) or a deadline has no cause to fix.
 func stepError(ctx context.Context, step string, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, context.Cause(ctx), step)
+	if cause := context.Cause(ctx); cause != nil || errors.Is(err, ErrInterrupted) {
+		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, cmp.Or(cause, err), step)
 	}
 	return fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step, err, step)
 }
@@ -1195,7 +1196,9 @@ func (r *setupRun) doctorInstalled(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
 	health(ctx, k, values, rep)
-	probeSandboxIsolation(ctx, k, values, rep)
+	if err := testInstalledSandboxes(ctx, k, values, rep); err != nil {
+		return fmt.Errorf("release %s is installed, but %w", k.release, err)
+	}
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
 	addNameWarnings(ctx, c, rep)
 	planned := *c

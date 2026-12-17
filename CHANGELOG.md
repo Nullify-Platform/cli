@@ -17,7 +17,7 @@
 
 ### Added
 
-- `nullify selfhosted setup`, `install`, `upgrade` and `doctor` fail on Amazon EKS when the VPC CNI is the only network plugin and the sandboxes have no security group of their own (`advanced.jobs.sandbox.securityGroupIds`), or when the VPC CNI runs with security groups for Pods off. The VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refused to start every sandbox while these checks passed. `advanced.networkPolicy.coversNodeAddresses: true` says that another rule does it, and makes this a warning.
+- `nullify selfhosted setup`, `install`, `upgrade` and `doctor` fail on Amazon EKS when the VPC CNI is the only network plugin and the sandboxes have no security group of their own (`advanced.jobs.sandbox.securityGroupIds`), or when the VPC CNI runs with security groups for Pods off. The VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refused to start every sandbox while these checks passed.
 - `nullify selfhosted doctor` tests the isolation of the sandboxes on an installed release without `--in-cluster`, and `setup` and `install` run the test after the install. `doctor --no-pods` leaves it out.
 - `nullify selfhosted doctor --in-cluster` tests the isolation of the sandboxes: the row `sandbox isolation` fails when a Pod with the labels of a sandbox reaches the Kubernetes API, a kubelet, SSH of a node or the metadata service. With `--no-pods`, the probes of `--in-cluster` do not run, and `doctor` says so.
 - `nullify selfhosted setup` and `config init` ask where critical alerts go (`--alert-receiver slack:SECRET`, `pagerduty:SECRET` or `webhook:SECRET`). `setup`, `preflight` and `doctor` warn when an install with the bundled Grafana has no alert receiver, or when its NetworkPolicies close every external address.
@@ -41,6 +41,10 @@
 
 ### Fixed
 
+- `nullify selfhosted upgrade` and `config set --apply` no longer stop for every change on an Amazon EKS install whose sandboxes have no security group of their own. When the installed release has this fault already, the row `network policy enforcement` is a warning. A change that introduces the fault still fails.
+- `nullify selfhosted setup` and `install` say that the sandboxes do not start only when the test Pod reaches an address that the release tests too. Another address that the Pod reaches (an API endpoint, a kubelet, SSH of a node or the metadata service) is in the new row `sandbox exposure`: `doctor` fails on it, and `setup` and `install` warn and finish.
+- The isolation test of the sandboxes says that it starts, stops early when its Pod failed or its image cannot be pulled, and deletes its Pod on Ctrl-C in `setup` and `install`.
+- The fix of an open sandbox network on Amazon EKS also names `ENABLE_POD_ENI`, without which the security group has no effect.
 - `nullify selfhosted upgrade` lists the migrations over a connection that the installed PostgreSQL accepts when the upgrade turns on its TLS (`postgresql.internal.tls.enabled`). Before, this step waited for a certificate that did not exist yet, and the upgrade stopped. The preview warns about a Secret that the upgrade makes itself, and no longer fails on it.
 - `nullify selfhosted setup`, `install` and `upgrade` run failed migrations again with the same command when the database is in the cluster. Before, they kept the failed Job until you deleted it.
 - `nullify selfhosted rollback` and `restore` stop before any change when Argo CD manages the release, or Flux manages it and its HelmRelease is not suspended. `restore --secrets-only` works as before.

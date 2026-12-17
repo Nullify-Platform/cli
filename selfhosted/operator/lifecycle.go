@@ -235,7 +235,11 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 			return fmt.Errorf("release %s is installed, but %w (nullify selfhosted doctor shows the licence check)", k.release, err)
 		}
 	}
-	if err := testInstalledSandboxes(ctx, k, values); err != nil {
+	sandboxes := &report{out: k.stdout}
+	if err := testInstalledSandboxes(ctx, k, values, sandboxes); err != nil {
+		return fmt.Errorf("release %s is installed, but %w", k.release, err)
+	}
+	if err := sandboxes.result(); err != nil {
 		return fmt.Errorf("release %s is installed, but its sandboxes do not start: %w", k.release, err)
 	}
 	return nil
@@ -444,7 +448,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 		return secretsErr
 	}
 
-	r := &report{out: k.stdout, revise: madeBySecretsInit}
+	r := &report{out: k.stdout, revise: reviseUpgrade(ctx, k)}
 	preflight(ctx, k, values, r)
 	checkPlannedPreflight(ctx, k, values, true, r)
 	if err := interruption(ctx); err != nil {
