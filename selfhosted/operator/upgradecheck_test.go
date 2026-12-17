@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,40 @@ func TestUpgradeCheckRendersTheNextChart(t *testing.T) {
 					require.Contains(t, call, "--dry-run=client")
 				}
 			}
+		})
+	}
+}
+
+func TestUpgradeRefusesToMoveADataStore(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		installed string
+		planned   func(*chartValues)
+		allow     bool
+		want      string
+	}{
+		{name: "the same stores", installed: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"internal"}}`,
+			planned: func(v *chartValues) { v.PostgreSQL.Mode, v.ObjectStore.Mode = "internal", "internal" }},
+		{name: "the database moves out", installed: `{"postgresql":{"mode":"internal"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "external" }, want: "empty database"},
+		{name: "the database moves in", installed: `{"postgresql":{"mode":"external"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "internal" }, want: "empty database"},
+		{name: "the database moves to another one in the cluster", installed: `{"postgresql":{"mode":"internal"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "cloudnativepg" }, want: "empty database"},
+		{name: "the buckets move out", installed: `{"objectStore":{"mode":"internal"}}`, planned: func(v *chartValues) { v.ObjectStore.Mode = "external" }, want: "empty object store"},
+		{name: "the operator copied the data", installed: `{"postgresql":{"mode":"internal"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "external" }, allow: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm * get values *", out: tt.installed}})
+			planned := &chartValues{}
+			tt.planned(planned)
+
+			err := refuseDataStoreChange(t.Context(), &kube{context: "prod", namespace: "nullify", release: "nullify", stderr: io.Discard}, planned, tt.allow)
+
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, "--allow-data-store-change")
 		})
 	}
 }

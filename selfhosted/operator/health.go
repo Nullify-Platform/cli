@@ -403,6 +403,7 @@ type pod struct {
 		Namespace         string            `json:"namespace"`
 		Labels            map[string]string `json:"labels"`
 		CreationTimestamp time.Time         `json:"creationTimestamp"`
+		DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
 		OwnerReferences   []struct {
 			Kind string `json:"kind"`
 		} `json:"ownerReferences"`
@@ -890,14 +891,34 @@ func checkCertificates(ctx context.Context, k *kube, values *chartValues, now ti
 }
 
 // pendingJobs lists the Pods of Jobs that have waited longer than the limit.
-func pendingJobs(pods podList, now time.Time) []string {
-	var pending []string
+// pendingJobs names the Job Pods that are Pending too long. A Pod that cannot
+// start, such as one whose image does not pull, is stuck; every other one
+// waits for capacity, which a busy small cluster does on its own.
+func pendingJobs(pods podList, now time.Time) (stuck, waiting []string) {
 	for _, p := range pods.Items {
-		if p.Status.Phase == "Pending" && now.Sub(p.Metadata.CreationTimestamp) > jobPendingLimit {
-			pending = append(pending, fmt.Sprintf("%s (%s)", firstNonEmpty(p.Metadata.Labels["job-name"], p.Metadata.Name), now.Sub(p.Metadata.CreationTimestamp).Round(time.Minute)))
+		age := now.Sub(p.Metadata.CreationTimestamp)
+		if p.Status.Phase != "Pending" || p.Metadata.DeletionTimestamp != nil || age <= jobPendingLimit {
+			continue
+		}
+		entry := fmt.Sprintf("%s (%s)", firstNonEmpty(p.Metadata.Labels["job-name"], p.Metadata.Name), age.Round(time.Minute))
+		if reason := startFailure(p); reason != "" {
+			stuck = append(stuck, entry+": "+reason)
+			continue
+		}
+		waiting = append(waiting, entry)
+	}
+	return stuck, waiting
+}
+
+// startFailure returns the reason why a container of the Pod cannot start, or
+// "" when the Pod only waits.
+func startFailure(p pod) string {
+	for _, c := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+		if c.State.Waiting != nil && !slices.Contains([]string{"", "ContainerCreating", "PodInitializing"}, c.State.Waiting.Reason) {
+			return c.State.Waiting.Reason
 		}
 	}
-	return pending
+	return ""
 }
 
 func checkPendingJobs(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
@@ -911,9 +932,15 @@ func checkPendingJobs(ctx context.Context, k *kube, values *chartValues, now tim
 		r.fail("pending jobs", err.Error())
 		return
 	}
-	if pending := pendingJobs(pods, now); len(pending) > 0 {
-		r.add(checkResult{check: "pending jobs", status: statusFail, detail: "pending over 10 minutes in " + namespace + ": " + strings.Join(pending, ", "),
-			fix: "kubectl describe pod in " + namespace + ": capacity, ResourceQuota, RuntimeClass or image pull"})
+	stuck, waiting := pendingJobs(pods, now)
+	if len(stuck) > 0 {
+		r.add(checkResult{check: "pending jobs", status: statusFail, detail: "cannot start in " + namespace + ": " + strings.Join(stuck, ", "),
+			fix: "kubectl describe pod in " + namespace + ": image pull, Secret or RuntimeClass"})
+		return
+	}
+	if len(waiting) > 0 {
+		r.add(checkResult{check: "pending jobs", status: statusWarn, detail: "waiting over 10 minutes in " + namespace + ": " + strings.Join(waiting, ", "),
+			fix: "add nodes, or lower advanced.jobs.maxConcurrent; kubectl describe pod in " + namespace + " shows what a Pod waits for (capacity, ResourceQuota or a volume)"})
 		return
 	}
 	r.pass("pending jobs", "no Job Pod in "+namespace+" pending over 10 minutes")

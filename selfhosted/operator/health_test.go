@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -295,8 +296,15 @@ func TestPendingJobs(t *testing.T) {
 	pods := `{"items":[
 		{"metadata":{"name":"sast-1-abc","labels":{"job-name":"sast-1"},"creationTimestamp":"2026-11-30T11:30:00Z"},"status":{"phase":"Pending"}},
 		{"metadata":{"name":"sca-2-abc","labels":{"job-name":"sca-2"},"creationTimestamp":"2026-11-30T11:55:00Z"},"status":{"phase":"Pending"}},
+		{"metadata":{"name":"sbom-4-abc","labels":{"job-name":"sbom-4"},"creationTimestamp":"2026-11-30T11:30:00Z"},
+			"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}},
+		{"metadata":{"name":"guest-5-abc","creationTimestamp":"2026-11-30T11:30:00Z","deletionTimestamp":"2026-11-30T11:58:00Z"},"status":{"phase":"Pending"}},
 		{"metadata":{"name":"dast-3-abc","creationTimestamp":"2026-11-30T10:00:00Z"},"status":{"phase":"Running"}}]}`
-	require.Equal(t, []string{"sast-1 (30m0s)"}, pendingJobs(decodeJSON[podList](t, pods), now))
+
+	stuck, waiting := pendingJobs(decodeJSON[podList](t, pods), now)
+
+	require.Equal(t, []string{"sbom-4 (30m0s): ImagePullBackOff"}, stuck)
+	require.Equal(t, []string{"sast-1 (30m0s)"}, waiting)
 }
 
 func TestVolumeResult(t *testing.T) {
@@ -585,4 +593,11 @@ func TestOnlyAReleaseThatCannotServeRollsBack(t *testing.T) {
 	u := &upgradeRun{}
 	require.NoError(t, u.recordHealth(&report{results: []checkResult{{check: "pod startup", status: statusWarn}}}))
 	require.Empty(t, u.open)
+}
+
+func TestNeedsAction(t *testing.T) {
+	require.True(t, needsAction(fmt.Errorf("upgrade: %w", &outcomeError{code: ExitNeedsAction, err: ErrChecksFailed})))
+	require.False(t, needsAction(ErrChecksFailed))
+	require.False(t, needsAction(&outcomeError{code: ExitUpdateAvailable, err: ErrChecksFailed}))
+	require.False(t, needsAction(nil))
 }
