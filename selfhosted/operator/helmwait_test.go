@@ -123,6 +123,7 @@ func TestHelmWaitReadsEachWorkloadInItsOwnNamespace(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: "helm * get manifest nullify", out: twoNamespacesManifest},
 		{match: "helm *"},
+		{match: "kubectl --namespace nullify get jobs *,nullify.io/migration-key -o json", out: `{"items":[]}`},
 		{match: "kubectl --namespace nullify rollout status deployment/nullify-api *"},
 		{match: "kubectl --namespace nullify-jobs rollout status deployment/nullify-sandbox-dns *"},
 		{match: jobStatus + "--ignore-not-found --output=name", out: "job.batch/nullify-jobs-init\n"},
