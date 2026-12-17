@@ -700,12 +700,10 @@ func TestCommand(t *testing.T) {
 			},
 			wantErr: ErrCommand},
 		{name: "uninstall without purge keeps the data and needs no chart", dir: noCheckout,
-			args: []string{"uninstall", "--apply", "--confirm-release", "nullify", "--kube-context", "prod"},
-			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`},
-				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: "cluster.postgresql.cnpg.io/nullify-pg\n"}},
+			args:      []string{"uninstall", "--apply", "--confirm-release", "nullify", "--kube-context", "prod"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`}},
 			want: "release nullify removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes (cloud disks that still cost money), " +
-				"namespace nullify-recipe-sandbox, and namespace nullify-jobs with any task Jobs that still run. uninstall --purge --apply deletes them\n" +
-				"The database cluster.postgresql.cnpg.io/nullify-pg is also kept, and its Pods still run. A new install of release nullify uses it again\n",
+				"namespace nullify-recipe-sandbox, and namespace nullify-jobs with any task Jobs that still run. uninstall --purge --apply deletes them\n",
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
@@ -715,7 +713,6 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify uninstall nullify --wait --timeout 30m",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
-				"kubectl --context prod --namespace nullify get clusters.postgresql.cnpg.io " + selector + ",app.kubernetes.io/name=nullify --output name",
 			}},
 		{name: "a failed uninstall frees the maintenance lock so the same command can run again", dir: noCheckout,
 			args: []string{"uninstall", "--apply", "--confirm-release", "nullify", "--kube-context", "prod"},
