@@ -20,6 +20,8 @@ func TestOutboundAddressesNameTheHostThePortAndTheOpener(t *testing.T) {
 		{Host: "distribution.eu.nullify.ai", Port: "443", From: fromBoth, Use: outboundUse["distribution"]},
 		{Host: "billing.eu.nullify.ai", Port: "443", From: fromCluster, Use: outboundUse["billing"]},
 		{Host: "api.github.com", Port: "443", From: fromCluster, Use: outboundUse["source control"]},
+		{Host: "github.com", Port: "443", From: fromCluster, Use: "repository clones"},
+		{Host: "codeload.github.com", Port: "443", From: fromCluster, Use: "repository archives"},
 		{Host: "111122223333.dkr.ecr.eu-west-1.amazonaws.com", Port: "443", From: fromBoth, Use: "the images of the release"},
 		{Host: "prod-eu-west-1-starport-layer-bucket.s3.eu-west-1.amazonaws.com", Port: "443", From: fromBoth, Use: "the image layers, which Amazon ECR serves from Amazon S3"},
 		{Host: "api.anthropic.com", Port: "443", From: fromCluster, Use: "AI provider anthropic"},
