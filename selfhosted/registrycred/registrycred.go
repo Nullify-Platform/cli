@@ -65,7 +65,7 @@ type Credential struct {
 // NewerLicenseNotice is the line that tells the operator to install the
 // newer licence newerLicenseID.
 func NewerLicenseNotice(newerLicenseID string) string {
-	return fmt.Sprintf("a newer licence exists; install it (licence %s). Nullify refuses the older licence 7 days after the newer one starts.", newerLicenseID)
+	return fmt.Sprintf("a newer licence exists; install it (licence %s) with nullify selfhosted license install nullify-license.json --apply. Nullify refuses the older licence 7 days after the newer one starts.", newerLicenseID)
 }
 
 // Client calls the token service.

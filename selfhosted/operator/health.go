@@ -3,6 +3,7 @@ package operator
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -51,6 +52,7 @@ func healthCheck(ctx context.Context, k *kube) error {
 	checkRollout(ctx, k, r)
 	checkCronJobs(ctx, k, now, r)
 	checkPullCredentials(ctx, k, values, now, r)
+	checkObjectStoreUsers(ctx, k, values, r)
 	if podsErr != nil {
 		r.fail("pods", podsErr.Error())
 	} else {
@@ -447,17 +449,19 @@ func releasePods(ctx context.Context, k *kube) (podList, error) {
 // crashLoopResult fails when a container of the release is in
 // CrashLoopBackOff.
 func crashLoopResult(pods podList) checkResult {
-	var looping []string
+	var looping, fixes []string
 	for _, p := range pods.Items {
-		for _, container := range p.Status.ContainerStatuses {
+		for _, container := range append(append([]containerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
 			if container.State.Waiting != nil && container.State.Waiting.Reason == "CrashLoopBackOff" {
 				looping = append(looping, p.Metadata.Name+"/"+container.Name)
+				fixes = append(fixes, fmt.Sprintf("nullify selfhosted logs %s -- --previous -c %s",
+					cmp.Or(p.Metadata.Labels["app.kubernetes.io/component"], p.Metadata.Name), container.Name))
 			}
 		}
 	}
 	if len(looping) > 0 {
 		return checkResult{check: "crash loops", status: statusFail, detail: strings.Join(looping, ", ") + " in CrashLoopBackOff",
-			fix: "nullify selfhosted logs <component> -- --previous shows the last crash"}
+			fix: strings.Join(slices.Compact(fixes), "; ") + " shows the last crash"}
 	}
 	return checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}
 }

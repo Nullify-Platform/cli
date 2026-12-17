@@ -822,6 +822,46 @@ func TestRollback(t *testing.T) {
 	}
 }
 
+// TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished checks that a
+// rollback that runs again after a failed helm rollback does not restore the
+// databases again, which would lose the data written since.
+func TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished(t *testing.T) {
+	holder := runHolder(t, "me@host/run-2")
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	dir := rollbackBackup(t)
+	prior := journal{Operation: operationRollback, Holder: "me@host/run-1", BackupDir: dir, State: journalFailed,
+		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepRestore, State: stepDone}, {Name: stepRollback, State: stepFailed}}}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, prior)},
+		{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
+		{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
+		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+		{match: "kubectl*get deployments*", out: `{"items":[]}`},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
+		{match: "kubectl*get jobs*", out: `{"items":[]}`},
+	})
+	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(New(Options{}))
+	root.SetOut(new(bytes.Buffer))
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+
+	require.NoError(t, root.Execute())
+
+	got := loggedCalls(t, calls)
+	for _, call := range got {
+		require.NotContains(t, call, "pg_restore")
+	}
+	require.Less(t, indexOf(t, got, "get cronjobs"), indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m"))
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, journalDone, j.State)
+	require.Equal(t, []string{"restore=done", "quiesce=done", "rollback=done", "resume=done"}, stepStates(j))
+}
+
 func TestRenderMigrationStatusJob(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -972,7 +1012,7 @@ func TestBackupVerifyReadsEachDump(t *testing.T) {
 			})
 			var out bytes.Buffer
 
-			err := verifyBackup(t.Context(), testKube(), dir, &out)
+			err := verifyBackup(t.Context(), testKube(), dir, "", &out)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Contains(t, out.String(), "PASS  checksums: every file matches checksums.sha256")
@@ -1108,4 +1148,20 @@ func TestBackupCreateWithoutApplyWritesNothing(t *testing.T) {
 	for _, call := range loggedCalls(t, calls) {
 		require.NotRegexp(t, ` (patch|delete|create|apply|replace|exec) `, call)
 	}
+}
+
+// TestUnlockEndsARunningJournalWithoutALease checks that maintenance unlock
+// marks a journal that says running as failed when its Lease is gone, so a
+// resume can continue it.
+func TestUnlockEndsARunningJournalWithoutALease(t *testing.T) {
+	running := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalRunning}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get lease*", out: ""},
+		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, running)},
+	})
+
+	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), nil, true, true, "nullify"))
+
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, journalFailed, j.State)
 }

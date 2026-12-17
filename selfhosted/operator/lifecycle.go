@@ -124,7 +124,7 @@ func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		run.cleanup()
 		return nil, fmt.Errorf("%w%s", err, run.retryHint)
 	}
-	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
 		run.cleanup()
 		return nil, err
 	}
@@ -557,7 +557,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 		jobsNamespace = values.jobsNamespace(k.namespace)
 	}
-	what := fmt.Sprintf("Uninstall removes release %s and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
+	what := fmt.Sprintf("Uninstall removes release %s and its pipeline workers and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
 	if o.purge {
 		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
 			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
@@ -576,25 +576,54 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 
-	release, err := lockUninstall(ctx, k, installed)
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	release, err := lockUninstall(sig.cleanup, k, installed)
 	if err != nil {
 		return err
 	}
+	if err := removeRelease(sig.run, k, o); err != nil {
+		if releaseErr := release(); releaseErr != nil {
+			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force --apply --confirm-release %s", releaseErr, k.release))
+		}
+		return fmt.Errorf("%w. Run the same uninstall command again", err)
+	}
+	if err := release(); err != nil {
+		return err
+	}
+
+	if !o.purge {
+		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
+			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s with any task Jobs that still run. "+
+			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
+		return nil
+	}
+	if o.deleteNamespace {
+		step := []string{"delete", "namespace", k.namespace, "--ignore-not-found", "--wait=true"}
+		if err := stream(sig.run, nil, k.stdout, k.stderr, label("kubectl", step), "kubectl", k.kubectlArgs(step)...); err != nil {
+			return fmt.Errorf("delete namespace %s: %w. Run the same command again", k.namespace, err)
+		}
+	}
+	return nil
+}
+
+// removeRelease uninstalls the Helm release and deletes the pipeline worker
+// Deployments, which the chart keeps on uninstall with worker versioning and
+// which hold no data. With purge it then runs the purge script of the chart.
+func removeRelease(ctx context.Context, k *kube, o uninstallOptions) error {
 	if !o.purge {
 		if err := k.helmStream(ctx, "uninstall", k.release, "--wait", "--timeout", "30m"); err != nil {
 			return fmt.Errorf("uninstall release %s: %w", k.release, err)
 		}
-		if err := release(); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(k.stdout, "release %s removed; the generated Secrets, PVCs and the Job namespace are kept (--purge deletes them)\n", k.release)
-		return nil
 	}
-
 	if _, err := k.kubectlIn(ctx, "delete", "deployment", "--selector", ownedSelector(k.release)+",app.kubernetes.io/component=pipelineworker",
 		"--ignore-not-found", "--wait=true", "--timeout=10m"); err != nil {
 		return fmt.Errorf("delete the kept pipeline worker Deployments of release %s: %w", k.release, err)
 	}
+	if !o.purge {
+		return nil
+	}
+
 	dir, cleanup, err := chartScripts(ctx, k, o.chart)
 	if err != nil {
 		return err
@@ -606,15 +635,6 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	}
 	if err := runChartScript(ctx, k, dir, "uninstall-purge.sh", args...); err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
-	}
-	if err := release(); err != nil {
-		return err
-	}
-	if o.deleteNamespace {
-		step := []string{"delete", "namespace", k.namespace, "--ignore-not-found", "--wait=true"}
-		if err := stream(ctx, nil, k.stdout, k.stderr, label("kubectl", step), "kubectl", k.kubectlArgs(step)...); err != nil {
-			return fmt.Errorf("delete namespace %s: %w", k.namespace, err)
-		}
 	}
 	return nil
 }

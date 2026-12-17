@@ -12,7 +12,7 @@ import (
 
 // DoctorFix is one fix that doctor --fix found.
 type DoctorFix struct {
-	// Name is pull-secret, license, secrets-init, helm-pending or lock.
+	// Name is pull-secret, license, secrets-init, object-store-users, helm-pending or lock.
 	Name   string `json:"name"`
 	Detail string `json:"detail"`
 	// Command is the command that makes the fix.
@@ -26,7 +26,8 @@ type DoctorFix struct {
 
 // doctorFixes finds the fixes of the problems that doctor found, and with
 // apply makes the safe fixes: new image pull Secrets, the licence Secret
-// from a newer --license file, and the Secrets that secrets init makes.
+// from a newer --license file, the Secrets that secrets init makes, and the
+// object store users.
 func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues, r *report, apply bool) ([]DoctorFix, error) {
 	var fixes []DoctorFix
 	var runs []func(context.Context) error
@@ -35,7 +36,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		runs = append(runs, run)
 	}
 
-	pull, initNeeded := false, false
+	pull, initNeeded, usersMissing := false, false, false
 	for _, result := range r.results {
 		if result.status != statusFail && result.status != statusWarn {
 			continue
@@ -45,6 +46,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		}
 		if result.fix == secretsInitFix {
 			initNeeded = true
+		}
+		if result.fix == objectStoreUsersFix {
+			usersMissing = true
 		}
 	}
 	if pull && values != nil && values.Advanced.Images.PullCredentials.Enabled {
@@ -66,6 +70,10 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	if initNeeded && values != nil {
 		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
 			Command: secretsInitFix}, func(ctx context.Context) error { return initSecrets(ctx, k, values) })
+	}
+	if usersMissing && values != nil {
+		add(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,
+			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) })
 	}
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: "helm history " + k.release + " --namespace " + k.namespace}, nil)
@@ -108,7 +116,8 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		return nil, nil
 	}
 	lic.secret = name(k.release, "license")
-	if values, _, err := installedValues(ctx, k); err == nil && values.License.ExistingSecret != "" {
+	values, computed, valuesErr := installedValues(ctx, k)
+	if valuesErr == nil && values.License.ExistingSecret != "" {
 		lic.secret = values.License.ExistingSecret
 	}
 	installed, err := licenseSecretFile(ctx, k, lic.secret)
@@ -127,8 +136,18 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		detail = "renew: " + detail
 	}
 	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
+	if settings, err := licenseSettings(lic.claims); err == nil && valuesErr == nil {
+		if drift := licenseDrift(settings, computed); len(drift) > 0 {
+			fix.Safe = false
+			fix.Detail += ". The licence changes " + strings.Join(drift, ", ") + ", so the command also upgrades the release on its chart and restarts Pods"
+		}
+	}
 	return fix, func(ctx context.Context) error {
-		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}, lic.bundle)
+		refs, err := readReleaseSecrets(ctx, k)
+		if err != nil {
+			return err
+		}
+		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}.withDefaults(refs), lic.bundle)
 	}
 }
 

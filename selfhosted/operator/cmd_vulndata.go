@@ -63,8 +63,8 @@ var vulnDataID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 const vulnDataRequestTimeout = 15 * time.Minute
 
 func vulndataCommand(s *settings) *cobra.Command {
-	cmd := &cobra.Command{Use: "vulndata", Short: "Check and import the vulnerability data of the release"}
-	cmd.AddCommand(vulndataStatusCommand(s), vulndataImportCommand(s))
+	cmd := &cobra.Command{Use: "vulndata", Short: "Check, download and import the vulnerability data of the release"}
+	cmd.AddCommand(vulndataStatusCommand(s), vulndataDownloadCommand(s), vulndataImportCommand(s))
 	return cmd
 }
 
@@ -407,17 +407,20 @@ func requestVulnDataImport(ctx context.Context, k *kube, id, contentDigest strin
 	if err != nil {
 		return "", fmt.Errorf("encode Job %s: %w", jobName, err)
 	}
+	if _, err := k.kubectlIn(ctx, "delete", "job", jobName, "--ignore-not-found", "--wait=true", "--cascade=foreground"); err != nil {
+		return "", fmt.Errorf("delete Job %s of an earlier import: %w", jobName, err)
+	}
 	if err := k.create(ctx, data); err != nil {
 		return "", fmt.Errorf("create Job %s: %w", jobName, err)
 	}
 	waitErr := waitJob(ctx, k, jobName, vulnDataRequestTimeout)
 	logs, _ := k.kubectlIn(ctx, "logs", "job/"+jobName, "--all-containers", "--tail=50")
 	log := strings.TrimSpace(string(logs))
-	if waitErr != nil {
-		return log, fmt.Errorf("%w; the Job log:\n%s", waitErr, log)
-	}
 	if _, err := k.kubectlIn(context.WithoutCancel(ctx), "delete", "job", jobName, "--ignore-not-found", "--wait=false", "--cascade=background"); err != nil {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: delete Job %s: %v\n", jobName, err)
+	}
+	if waitErr != nil {
+		return log, fmt.Errorf("%w; the Job log:\n%s\nFix the cause, then run the same vulndata import command again", waitErr, log)
 	}
 	return log, checkVulnDataConfirmation(logs, id, contentDigest)
 }

@@ -161,3 +161,20 @@ func TestSupportBundleBoundsThePodLogs(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(logged), "kubectl logs api-0 --namespace nullify --all-containers --prefix --since=24h --limit-bytes=5242880\n")
 }
+
+// TestRedactValuesMasksEnvironmentVariableCredentials checks that a
+// credential in an env map of the values, whose name has underscores, is
+// masked, and that a plain setting stays.
+func TestRedactValuesMasksEnvironmentVariableCredentials(t *testing.T) {
+	data := []byte(`{"advanced":{"api":{"env":{"OPENAI_API_KEY":"abc","SIGNING_KEY":"x","ENCRYPTION_KEY":"y","PRIVATE_KEY":"z","LOG_LEVEL":"debug"}}}}`)
+	want := `advanced:
+    api:
+        env:
+            ENCRYPTION_KEY: REDACTED
+            LOG_LEVEL: debug
+            OPENAI_API_KEY: REDACTED
+            PRIVATE_KEY: REDACTED
+            SIGNING_KEY: REDACTED
+`
+	require.Equal(t, want, string(redactValues(data)))
+}

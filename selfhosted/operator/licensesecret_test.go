@@ -81,7 +81,7 @@ func TestLicenseRenewalKeepsTheCredential(t *testing.T) {
 			_, bundle := licenseBundleFile(t, tt.next, tt.credential)
 			k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: io.Discard, opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: tt.wantID}}}}
 
-			err := installLicense(t.Context(), k, licenseInstallOptions{}, bundle)
+			err := installLicense(t.Context(), k, licenseInstallOptions{}.withDefaults(defaultReleaseSecrets(k)), bundle)
 
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
@@ -175,6 +175,7 @@ func TestRollbackJoinsTheCredentialForAnOlderChart(t *testing.T) {
 
 func TestEveryReaderJoinsTheSplitSecret(t *testing.T) {
 	fakeTools(t, []response{
+		{match: "helm*list*", out: "[]"},
 		{match: "helm*get values*", out: "{}"},
 		{match: "kubectl*get secret nullify-license*", out: secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-1"}, "cred", true))},
 	})
@@ -206,6 +207,7 @@ func TestPullSecretSendsTheCredentialOfTheLicenceSecret(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{
+				{match: "helm*list*", out: "[]"},
 				{match: "kubectl*get namespace*", out: "namespace/nullify"},
 				{match: "kubectl*get secret nullify-license*", out: secretObject(t, tt.installed)},
 				{match: "kubectl*"},

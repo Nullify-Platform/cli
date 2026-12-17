@@ -38,11 +38,12 @@ const InputDir = "/var/run/nullify/input"
 
 // LicenseVerifyJob checks a licence with the trusted keys of the release.
 //
-//	/api selfhosted license-verify --license-file <file> --install-id <id> --deployment <Deployment JSON>
+//	/api selfhosted license-verify --license-file <file> --install-id <id> --deployment <Deployment JSON> [--admit] [--revocations-file <file>]
 //
 // The file is a licence bundle or a signed licence document. The result is a
-// LicenseSummary. A licence that is not accepted gives a JobError with the
-// code wrong_install, untrusted, invalid or install_key.
+// LicenseSummary. A licence that is not accepted gives a JobError with a code
+// of jobErrors. --admit also applies the checks of the running install. An
+// older release does not know the last two flags: it exits without a result.
 var LicenseVerifyJob = JobContract{Args: []string{"selfhosted", "license-verify"}}
 
 // UsageExportJob writes the signed usage report of the release.
@@ -70,7 +71,28 @@ var jobErrors = map[string]error{
 	"untrusted":     ErrLicenseUntrusted,
 	"invalid":       ErrLicenseInvalid,
 	"install_key":   ErrLicenseInstallKey,
+
+	"revoked":             ErrLicenseRefused,
+	"revocations_missing": ErrLicenseRefused,
+	"superseded":          ErrLicenseRefused,
+	"not_yet_valid":       ErrLicenseRefused,
+	"expired":             ErrLicenseRefused,
+	"clock_rollback":      ErrLicenseRefused,
 }
+
+// jobErrorFixes are the next steps for the JobError codes of ErrLicenseRefused.
+var jobErrorFixes = map[string]string{
+	"revoked":             "ask Nullify for a new licence of this install",
+	"revocations_missing": "ask Nullify for the revocation list of this install, and add --revocations <revocations.json>",
+	"superseded":          "install the newest licence that Nullify sent. If the older one is correct, ask Nullify to issue it again",
+	"not_yet_valid":       "run the command again after the start of the licence, and check the clock of the cluster nodes",
+	"expired":             "ask Nullify for a renewal",
+	"clock_rollback":      "correct the clock of the cluster nodes, then run the command again. If the clock is correct, contact Nullify",
+}
+
+// errNoJobResult is returned when a JobContract command failed without a result, as an older release does for
+// a command or a flag that it does not know.
+var errNoJobResult = errors.New("the command wrote no result")
 
 // jobInput is a Secret key that a Job mounts.
 type jobInput struct {
@@ -127,7 +149,7 @@ func runAPIJob(ctx context.Context, k *kube, contract JobContract, flags []strin
 	result, found := jobResult(logs)
 	if !found {
 		if waitErr != nil {
-			return fmt.Errorf("%w; the api image of the release may not have the command %s (upgrade the release)", waitErr, strings.Join(contract.Args, " "))
+			return fmt.Errorf("%w; %w: the api image of the release may not have the command %s (upgrade the release)", waitErr, errNoJobResult, strings.Join(contract.Args, " "))
 		}
 		return fmt.Errorf("%w: Job %s wrote no result", ErrCommand, jobName)
 	}
@@ -157,6 +179,9 @@ func decodeJobError(result []byte, waitErr error) error {
 	var failure JobError
 	if err := json.Unmarshal(result, &failure); err != nil || failure.Message == "" {
 		return waitErr
+	}
+	if fix, ok := jobErrorFixes[failure.Code]; ok {
+		return fmt.Errorf("%w: %s. Next: %s", jobErrors[failure.Code], failure.Message, fix)
 	}
 	if sentinel, ok := jobErrors[failure.Code]; ok {
 		return fmt.Errorf("%w: %s", sentinel, failure.Message)
@@ -207,14 +232,14 @@ func apiJobManifest(release string, template podTemplate, args []string, inputs 
 		labels = map[string]string{}
 	}
 	labels["app.kubernetes.io/component"] = "toolbox"
-	suffix := make([]byte, 3)
-	if _, err := rand.Read(suffix); err != nil {
+	suffix, err := randomSuffix()
+	if err != nil {
 		return nil, fmt.Errorf("name the Job: %w", err)
 	}
 	return map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
-		"metadata":   map[string]any{"name": name(release, "operator-"+hex.EncodeToString(suffix)), "labels": labels},
+		"metadata":   map[string]any{"name": name(release, "operator-"+suffix), "labels": labels},
 		"spec": map[string]any{
 			"backoffLimit":            0,
 			"activeDeadlineSeconds":   int(apiJobTimeout.Seconds()),
@@ -225,6 +250,14 @@ func apiJobManifest(release string, template podTemplate, args []string, inputs 
 			},
 		},
 	}, nil
+}
+
+func randomSuffix() (string, error) {
+	suffix := make([]byte, 3)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(suffix), nil
 }
 
 // inputSecrets returns the distinct Secrets of inputs in order.
@@ -249,8 +282,16 @@ type clusterLicenseAuthority struct {
 func (a clusterLicenseAuthority) Verify(ctx context.Context, req LicenseRequest) (LicenseSummary, error) {
 	secret := req.Secret
 	if secret == "" {
-		secret = name(a.k.release, "license-candidate")
-		if err := writeSecret(ctx, a.k, a.k.namespace, secret, "Opaque", map[string][]byte{licenseSecretKey: req.License}, nil); err != nil {
+		suffix, err := randomSuffix()
+		if err != nil {
+			return LicenseSummary{}, fmt.Errorf("name the candidate licence Secret: %w", err)
+		}
+		secret = name(a.k.release, "license-candidate-"+suffix)
+		data := map[string][]byte{licenseSecretKey: req.License}
+		if len(req.Revocations) > 0 {
+			data[revocationsSecretKey] = req.Revocations
+		}
+		if err := writeSecret(ctx, a.k, a.k.namespace, secret, "Opaque", data, nil); err != nil {
 			return LicenseSummary{}, err
 		}
 		defer func() {
@@ -264,10 +305,23 @@ func (a clusterLicenseAuthority) Verify(ctx context.Context, req LicenseRequest)
 		return LicenseSummary{}, fmt.Errorf("encode the deployment of the licence check: %w", err)
 	}
 	input := jobInput{secret: secret, key: licenseSecretKey}
-	flags := []string{"--license-file", input.path(), "--install-id", req.InstallID, "--deployment", string(deployment)}
+	flags := []string{"--license-file", input.path(), "--install-id", strings.TrimSpace(req.InstallID), "--deployment", string(deployment)}
 
 	var summary LicenseSummary
-	if err := runAPIJob(ctx, a.k, LicenseVerifyJob, flags, []jobInput{input}, &summary); err != nil {
+	if !req.Admit {
+		return summary, runAPIJob(ctx, a.k, LicenseVerifyJob, flags, []jobInput{input}, &summary)
+	}
+	admitFlags := append(slices.Clone(flags), "--admit")
+	if len(req.Revocations) > 0 {
+		admitFlags = append(admitFlags, "--revocations-file", jobInput{secret: secret, key: revocationsSecretKey}.path())
+	}
+	err = runAPIJob(ctx, a.k, LicenseVerifyJob, admitFlags, []jobInput{input}, &summary)
+	if errors.Is(err, errNoJobResult) && ctx.Err() == nil {
+		if err = runAPIJob(ctx, a.k, LicenseVerifyJob, flags, []jobInput{input}, &summary); err == nil {
+			summary.IntegrityNote = "this release cannot check the licence against the licence state of the install before it is written; nullify selfhosted status shows if the install refuses it"
+		}
+	}
+	if err != nil {
 		return LicenseSummary{}, err
 	}
 	return summary, nil

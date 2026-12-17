@@ -328,7 +328,7 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		path, version, sum = filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version, m.Chart.ArchiveSHA256
 	} else {
 		var err error
-		if path, version, sum, err = s.pullChart(cmd.Context(), s.version); err != nil {
+		if path, version, sum, err = s.pullChart(cmd.Context(), lic, s.version); err != nil {
 			return err
 		}
 	}
@@ -355,11 +355,11 @@ func (s *settings) checkOperable(m *release.Manifest) error {
 }
 
 // pullChart downloads release.json of version (default the newest release
-// that the licence allows), checks it, checks that this CLI can operate the
+// that lic allows), checks it, checks that this CLI can operate the
 // release, and pulls its chart by digest. It returns the chart archive, the
 // version and the archive sha256 that release.json pins.
-func (s *settings) pullChart(ctx context.Context, version string) (string, string, string, error) {
-	ch, _, err := s.channel(ctx)
+func (s *settings) pullChart(ctx context.Context, lic *installLicenseFile, version string) (string, string, string, error) {
+	ch, err := s.channelFor(ctx, lic.bundle, lic.claims)
 	if err != nil {
 		return "", "", "", err
 	}

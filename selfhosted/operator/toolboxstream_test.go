@@ -88,7 +88,7 @@ func TestBackupVerifyEndsOnAFailedConnection(t *testing.T) {
 				response{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`})
 			var out bytes.Buffer
 
-			err := verifyBackup(t.Context(), testKube(), dir, &out)
+			err := verifyBackup(t.Context(), testKube(), dir, "", &out)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.notErr != nil {
@@ -120,7 +120,7 @@ func TestASignalStopsBackupVerifyAndDeletesItsToolboxPod(t *testing.T) {
 	}()
 	var out bytes.Buffer
 
-	err := verifyBackup(ctx, testKube(), rollbackBackup(t), &out)
+	err := verifyBackup(ctx, testKube(), rollbackBackup(t), "", &out)
 
 	require.ErrorIs(t, err, ErrInterrupted)
 	require.Contains(t, out.String(), "not checked: the check was stopped")
