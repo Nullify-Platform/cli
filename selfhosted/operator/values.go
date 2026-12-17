@@ -36,9 +36,14 @@ func (s *scalar) UnmarshalJSON(data []byte) error {
 
 // alertReceiver names the Secrets of an alert receiver of one severity.
 type alertReceiver struct {
-	SlackWebhookSecret string `json:"slackWebhookSecret"`
-	PagerdutySecret    string `json:"pagerdutySecret"`
-	WebhookSecret      string `json:"webhookSecret"`
+	Email              []string `json:"email"`
+	SlackWebhookSecret string   `json:"slackWebhookSecret"`
+	PagerdutySecret    string   `json:"pagerdutySecret"`
+	WebhookSecret      string   `json:"webhookSecret"`
+}
+
+func (r alertReceiver) empty() bool {
+	return len(r.Email) == 0 && r.SlackWebhookSecret == "" && r.PagerdutySecret == "" && r.WebhookSecret == ""
 }
 
 type secretRef struct {

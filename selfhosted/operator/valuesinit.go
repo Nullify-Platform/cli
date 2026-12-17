@@ -212,6 +212,7 @@ type answers struct {
 	modelLarge           string
 	observabilityMode    string
 	otlpEndpoint         string
+	alertReceiver        string
 	features             string
 	sandboxRuntimeClass  string
 	temporalAddress      string
@@ -290,6 +291,20 @@ type question struct {
 	// flagOnly is true for an answer that only a flag or a values file
 	// gives: the wizard does not ask it.
 	flagOnly bool
+}
+
+// alertSecretOptions maps each kind of --alert-receiver to the chart option
+// that names its Secret.
+var alertSecretOptions = map[string]string{"slack": "slackWebhookSecret", "pagerduty": "pagerdutySecret", "webhook": "webhookSecret"}
+
+var alertSecretName = regexp.MustCompile(`^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
+
+// alertReceiverSecret returns the chart option and the Secret name of
+// --alert-receiver, and false when the answer is empty or not valid.
+func (a *answers) alertReceiverSecret() (option, secret string, ok bool) {
+	kind, secret, _ := strings.Cut(a.alertReceiver, ":")
+	option = alertSecretOptions[kind]
+	return option, secret, option != "" && alertSecretName.MatchString(secret)
 }
 
 func (a *answers) external(mode string) bool { return mode == "external" }
@@ -603,6 +618,10 @@ func (a *answers) questions() []question {
 		usage: "bundled (Grafana, Loki, Tempo, Prometheus in the release), otlp (your OTLP endpoint) or off"})
 	if a.observabilityMode == "otlp" {
 		qs = append(qs, question{field: &a.otlpEndpoint, flag: "otlp-endpoint", prompt: "OTLP/HTTP endpoint URL"})
+	}
+	if a.observabilityMode == "bundled" {
+		qs = append(qs, question{field: &a.alertReceiver, flag: "alert-receiver", prompt: "Where critical alerts go, as slack:SECRET, pagerduty:SECRET or webhook:SECRET with a Secret of the release namespace (empty: nobody is told, set it later)", optional: true,
+			usage: "where critical alerts go, as slack:SECRET, pagerduty:SECRET or webhook:SECRET (observability.alerting.receivers.critical); make the Secret in the release namespace first: key url for slack and webhook, key integration-key for pagerduty"})
 	}
 	qs = append(qs,
 		question{field: &a.kubeAPICIDRs, flag: "kube-api-cidrs", prompt: "CIDRs of the Kubernetes API server, comma-separated (the kubernetes Service IP and its endpoints)"},
@@ -1383,6 +1402,15 @@ func (a *answers) validate() error {
 		return err
 	}
 
+	if a.alertReceiver != "" {
+		if a.observabilityMode != "bundled" {
+			return invalid("--alert-receiver needs --observability-mode bundled: the Grafana of the release sends the alerts")
+		}
+		if _, _, ok := a.alertReceiverSecret(); !ok {
+			return invalid("--alert-receiver %q (want slack:SECRET, pagerduty:SECRET or webhook:SECRET, where SECRET is the name of a Secret and not the URL or the key)", a.alertReceiver)
+		}
+	}
+
 	for _, cidr := range strings.Split(a.ingressPeerCIDRs, ",") {
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(cidr)); a.ingressPeerCIDRs != "" && err != nil {
 			return invalid("--ingress-peer-cidrs %q (want CIDRs such as 10.0.0.0/16, comma-separated)", a.ingressPeerCIDRs)
@@ -1555,6 +1583,9 @@ func (a *answers) values() map[string]any {
 	}
 	if a.observabilityMode == "otlp" {
 		values["observability"].(map[string]any)["otlp"] = map[string]any{"endpoint": a.otlpEndpoint}
+	}
+	if option, secret, ok := a.alertReceiverSecret(); ok {
+		setPath(values, "observability.alerting.receivers.critical."+option, secret)
 	}
 	features, _ := a.featureValues()
 	if a.profile == "airgapped" && a.sbomImageMirror == "" {
