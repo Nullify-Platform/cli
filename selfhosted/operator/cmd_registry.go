@@ -267,7 +267,7 @@ func (s *settings) registryToken(ctx context.Context, k *kube) (release.Registry
 
 // licenseSecretBundle reads the licence bundle of the Secret <release>-license.
 func licenseSecretBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
-	raw, err := secretValue(ctx, k, name(k.release, "license"), licenseSecretKey)
+	raw, err := licenseSecretFile(ctx, k, name(k.release, "license"))
 	if err != nil {
 		return LicenseBundle{}, err
 	}

@@ -130,6 +130,7 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 	const getCustom = get + "custom-key -o json"
 	const getLicence = get + "nullify-license --ignore-not-found -o name"
 	const readLicence = get + "nullify-license --ignore-not-found -o json"
+	const readFacts = "kubectl --context fixture --namespace nullify get configmap nullify-operator --ignore-not-found --output=json"
 	const replace = "kubectl --context fixture --namespace nullify replace -f -"
 	const listRelease = "helm --kube-context fixture --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"
 	const success = "wrote licence lic-1 (customer acme, plan enterprise, expires 2027-12-01) to Secret nullify-license\n"
@@ -148,26 +149,26 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 		wantErr        error
 	}{
 		{name: "matching key replaces the licence", publicKey: encodePublicKey(installPublic), credential: "new-credential",
-			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential"},
+			wantCalls: []string{getGenerated, readLicence, readFacts, getGenerated, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential"},
 		{name: "mismatched key leaves the licence untouched", publicKey: encodePublicKey(otherPublic), credential: "new-credential",
-			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
+			wantCalls: []string{getGenerated, readLicence, readFacts, getGenerated}, wantErr: ErrLicenseInstallKey},
 		{name: "explicit custom Secret and key", publicKey: encodePublicKey(installPublic), credential: "new-credential",
 			args:      []string{"--signing-secret", "custom-key", "--signing-key", "private.pem"},
-			wantCalls: []string{getGenerated, getCustom, readLicence, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential"},
+			wantCalls: []string{getGenerated, readLicence, readFacts, getCustom, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential"},
 		{name: "renewal keeps the installed credential",
-			wantCalls: []string{getGenerated, readLicence, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "installed-credential"},
+			wantCalls: []string{getGenerated, readLicence, readFacts, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "installed-credential"},
 		{name: "a new licence keeps the installed revocation list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
 			installedList: `{"format":"nullify-revocations/v1","payload":"installed"}`,
-			wantCalls:     []string{getGenerated, getGenerated, readLicence, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential",
+			wantCalls:     []string{getGenerated, readLicence, readFacts, getGenerated, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential",
 			wantList: `{"format":"nullify-revocations/v1","payload":"installed"}`},
 		{name: "--revocations replaces the installed list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
 			installedList: `{"format":"nullify-revocations/v1","payload":"installed"}`, listFile: `{"format":"nullify-revocations/v1","payload":"new"}`,
-			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential",
+			wantCalls: []string{getGenerated, readLicence, readFacts, getGenerated, getLicence, replace, listRelease}, wantOutput: success, wantCredential: "new-credential",
 			wantList: `{"format":"nullify-revocations/v1","payload":"new"}`},
 		{name: "--revocations refuses a file that is not a revocation list", publicKey: encodePublicKey(installPublic), credential: "new-credential",
-			listFile: `{"format":"nullify-license/v4"}`, wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInvalid},
+			listFile: `{"format":"nullify-license/v4"}`, wantCalls: []string{getGenerated, readLicence, readFacts, getGenerated}, wantErr: ErrLicenseInvalid},
 		{name: "a licence of another install leaves the licence untouched", credential: "new-credential", verifyErr: ErrLicenseWrongInstall,
-			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
+			wantCalls: []string{getGenerated, readLicence, readFacts}, wantErr: ErrLicenseWrongInstall},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -186,6 +187,7 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 				{match: getGenerated, out: encodeSecret(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})},
 				{match: getCustom, out: encodeSecret(map[string][]byte{"private.pem": pem})},
 				{match: readLicence, out: encodeSecret(installedData)},
+				{match: readFacts, out: `{"data":{"facts.json":"{}"}}`},
 				{match: getLicence, out: "secret/nullify-license\n"},
 				{match: replace},
 				{match: listRelease, out: "[]"},
@@ -236,6 +238,7 @@ func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
 	const getGenerated = get + "nullify-generated -o json"
 	const getLicence = get + "nullify-license --ignore-not-found -o name"
 	const readLicence = get + "nullify-license --ignore-not-found -o json"
+	const readFacts = "kubectl --context fixture --namespace nullify get configmap nullify-operator --ignore-not-found --output=json"
 	const create = "kubectl --context fixture --namespace nullify create -f -"
 	const listRelease = "helm --kube-context fixture --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"
 	tests := []struct {
@@ -247,15 +250,15 @@ func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
 	}{
 		{name: "a licence of this install is written",
 			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(installPublic), Plan: "enterprise", ExpiresAt: time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)},
-			wantCalls: []string{getGenerated, getGenerated, readLicence, getLicence, create, listRelease},
+			wantCalls: []string{getGenerated, readLicence, readFacts, getGenerated, getLicence, create, listRelease},
 			wantOutput: "wrote licence lic-1 (customer acme, plan enterprise, expires 2027-01-14) to Secret nullify-license\n" +
 				"the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n"},
 		{name: "a licence of another install is refused",
 			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-b", Plan: "enterprise"},
-			wantCalls: []string{getGenerated}, wantErr: ErrLicenseWrongInstall},
+			wantCalls: []string{getGenerated, readLicence, readFacts}, wantErr: ErrLicenseWrongInstall},
 		{name: "a licence of another install key is refused",
 			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(otherPublic), Plan: "enterprise"},
-			wantCalls: []string{getGenerated, getGenerated}, wantErr: ErrLicenseInstallKey},
+			wantCalls: []string{getGenerated, readLicence, readFacts, getGenerated}, wantErr: ErrLicenseInstallKey},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -263,6 +266,7 @@ func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
 			calls := fakeTools(t, []response{
 				{match: getGenerated, out: string(generated)},
 				{match: readLicence},
+				{match: readFacts},
 				{match: getLicence},
 				{match: create},
 				{match: listRelease, out: "[]"},
@@ -485,7 +489,7 @@ func TestRenewedLicenseData(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, bundle := licenseBundleFile(t, tt.claims, tt.credential)
 
-			data, err := renewedLicenseData(bundle, installed, now)
+			data, err := renewedLicenseData(bundle, installed, false, now)
 
 			if tt.wantErr != "" {
 				require.ErrorIs(t, err, ErrLicenseInvalid)

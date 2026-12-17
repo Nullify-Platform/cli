@@ -103,7 +103,7 @@ func licenseFile(ctx context.Context, path string, k *kube) ([]byte, error) {
 	if !found || len(data[licenseSecretKey]) == 0 {
 		return nil, fmt.Errorf("%w: Secret %s has no %s; pass --license %s", ErrInvalidOption, secret, licenseSecretKey, LicenseFileName)
 	}
-	return data[licenseSecretKey], nil
+	return joinedLicense(data)
 }
 
 // jsonMode reports a command that runs with --output json.
