@@ -377,6 +377,14 @@ Run `/model` to list the models advertised by your server. Click a row, scroll o
 
 Use `/inbox` for open action items ordered by priority across the teams you can see. Items can belong to other people. Start with `/inbox --team <id> --state active` to focus on one team. Tab cycles through waiting, active and snoozed, keeping your team and page size. Each state starts on page one.
 
+Press F3 or type `/home` to refresh Home. Press Esc to return to the conversation. F4 or `/sessions` opens saved chats when supported. Filter by title or ID, then press Enter to resume. F3 returns directly from the list to Home. Search commands with `/help reviews` or see usage with `/reviews --help`.
+
+Home previews open Nullify action items, your highest priority ticket and GitHub review requests. Each source loads independently on the computer running the terminal. Use `/tickets` for the list. With `LINEAR_API_KEY` set, it reads up to 100 open Linear issues assigned to you with urgent or high priority. Otherwise it checks your 100 most recently updated matching GitHub issues for labels such as P0, P1, urgent, critical or high. Use `/tickets --source github` or `/tickets --source linear` to choose explicitly.
+
+For your personal GitHub review queue, run `nullify actions reviews` or type `/reviews` or `/inbox reviews` in chat. From the unfiltered team inbox, press `g` for GitHub reviews and Esc to return to your selected action. This lists open pull requests requesting your review across repositories, including Nullify autofixes and PRs from other authors. Select a row and press Enter for the author and link. Use the arrow keys to change pages and R to refresh.
+
+Install GitHub CLI and run `gh auth login` on the machine running the chat client. The queue uses the active GitHub account and `GH_HOST` (default `github.com`). Home queries GitHub at startup and on refresh. Team filters and Nullify organization settings do not restrict these results. Use `--page` and `--limit` to page through the first 1,000 matches, or `nullify actions reviews -o json` for scripts.
+
 Use `/campaigns` for remediation campaigns. Open a campaign to see the progress of its mapped findings and counts of findings with open autofix PRs or tickets, when reported.
 
 | In either list | Action |

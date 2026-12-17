@@ -46,6 +46,13 @@ func (s *Service) queueView(ctx context.Context, name, line string) (Result, err
 	if err := p.Validate(); err != nil {
 		return Result{}, err
 	}
+	if name == "reviews" {
+		if len(a.positionals) != 0 {
+			return Result{}, fmt.Errorf("%w: /reviews takes only --page and --limit", ErrUsage)
+		}
+		view, err := ListReviews(ctx, p)
+		return Result{Text: view.Text, Work: view.work}, err
+	}
 	c, err := s.deps.Client(ctx)
 	if err != nil {
 		return Result{}, err
@@ -68,6 +75,9 @@ func (s *Service) queueView(ctx context.Context, name, line string) (Result, err
 
 // Inbox lists visible work or reads an item.
 func (s *Service) Inbox(ctx context.Context, line string) (Result, error) {
+	if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "reviews" {
+		return s.queueView(ctx, "reviews", strings.Join(fields[1:], " "))
+	}
 	return s.queueView(ctx, "inbox", line)
 }
 

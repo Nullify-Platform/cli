@@ -15,7 +15,7 @@ type welcomeLink struct {
 }
 
 func (m model) showWelcome() bool {
-	return m.canPoint() && len(m.scrollback.lines) == 0 && m.state.Turn == nil &&
+	return m.canPoint() && (m.home.open || len(m.scrollback.lines) == 0) && m.state.Turn == nil &&
 		m.running == nil && m.userRun == nil && m.external == 0
 }
 
@@ -73,7 +73,17 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 
 	var links []welcomeLink
 	if m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
-		security := []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
+		security := []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
+		if len(m.home.rows) > 0 && height >= len(lines)+len(m.home.rows)+2 {
+			for _, row := range m.home.rows {
+				label := "/" + row.name
+				links = append(links, welcomeLink{label, 0, width, len(lines)})
+				lines = append(lines, ansi.Truncate(m.theme.Accent.Render(label+strings.Repeat(" ", max(1, 11-len(label))))+m.theme.Bold.Render(row.label)+" · "+row.summary, width, "…"))
+			}
+			security = slices.DeleteFunc(security, func(s shortcut) bool {
+				return slices.ContainsFunc(m.home.rows, func(row homeRow) bool { return row.name == s.name })
+			})
+		}
 		workspace := []shortcut{{"resume", "Continue a chat"}}
 		if m.opts.Backend != "" {
 			workspace = nil

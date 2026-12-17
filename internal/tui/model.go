@@ -88,6 +88,8 @@ type model struct {
 	serverPanel *choicePanel
 
 	overlay         overlay
+	home            homeState
+	helpQuery       string
 	helpTab         int
 	helpTop         int
 	picker          *sessionPicker
@@ -494,6 +496,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.reopened(msg)
 	case historyPageMsg:
 		return m.historyPageLoaded(msg)
+	case homeLoadedMsg:
+		if msg.id == m.home.id {
+			m.home.rows[msg.index].summary = msg.summary
+		}
+		return m, nil
 	case sessionsMsg:
 		return m.sessionsLoaded(msg)
 	case approvalsMsg:
@@ -557,6 +564,9 @@ func (m model) start() (tea.Model, tea.Cmd) {
 	m.loadHistory(m.opts.History)
 	m.opts.History = nil
 	var cmds []tea.Cmd
+	if !m.opts.Resumed && len(m.scrollback.lines) == 0 && m.opts.Prompt == "" {
+		cmds = append(cmds, m.refreshHome())
+	}
 	for _, info := range m.opts.Info {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.width)))
 	}
@@ -754,6 +764,7 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		m.setHint(reopeningHint)
 		return m, nil
 	}
+	m.home.open = false
 	m.submission++
 	save := m.addHistory(trimmed)
 

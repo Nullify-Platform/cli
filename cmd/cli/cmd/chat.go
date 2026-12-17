@@ -1011,7 +1011,8 @@ func chatDoctorDeps(setup chatSetup, clientFn func(context.Context) (*api.Client
 // externalCommand adapts a security command to the chat.
 func externalCommand(c seccmd.Command) tui.ExternalCommand {
 	run := c.Run
-	return tui.ExternalCommand{Name: c.Name, Usage: c.Usage, Description: c.Description, Aliases: c.Aliases,
+	home := map[string]string{"inbox": "Action items", "tickets": "My tickets", "reviews": "PR reviews"}
+	return tui.ExternalCommand{HomeLabel: home[c.Name], Name: c.Name, Usage: c.Usage, Description: c.Description, Aliases: c.Aliases,
 		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
 			r, err := run(ctx, args)
 			out := tui.CommandResult{Text: r.Text, Posture: r.Posture, Work: r.Work}

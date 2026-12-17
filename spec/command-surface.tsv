@@ -2,6 +2,7 @@ nullify			ca-bundle,continue,debug,github-token,host,ide,model,no-color,nullify-
 nullify actions				active
 nullify actions get	<id>			active
 nullify actions list			limit,page,state,team	active
+nullify actions reviews			limit,page	active
 nullify activity			limit,page	active
 nullify api				active
 nullify api admin				active

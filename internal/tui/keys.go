@@ -73,7 +73,27 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch key {
+	case "f3":
+		if m.home.open {
+			m.home.open = false
+			return m, nil
+		}
+		return runHome(m, "")
+	case "f4":
+		if _, ok := m.findCommand("resume"); !ok {
+			m.setHint("Saved sessions unavailable on this backend")
+			return m, nil
+		}
+		if m.input.Value() != "" {
+			m.setHint("Clear the draft before switching sessions")
+			return m, nil
+		}
+		return runResume(m, "")
 	case "esc":
+		if m.home.open && m.input.Value() == "" {
+			m.home.open = false
+			return m, nil
+		}
 		return m.esc()
 	case "alt+esc":
 		return m.doubleEsc()
@@ -421,6 +441,7 @@ func (m *model) refreshCompletions() tea.Cmd {
 	}
 	prefix, word, _ := draft.completionWord()
 	if prefix == "" && strings.HasPrefix(word, "/") && !strings.Contains(draft.value, "\n") {
+		word = strings.ToLower(word)
 		if _, ok := m.findCommand(strings.TrimPrefix(word, "/")); ok {
 			m.completions = append(m.completions, word)
 		}
@@ -428,6 +449,20 @@ func (m *model) refreshCompletions() tea.Cmd {
 			name := "/" + c.name
 			if name != word && strings.HasPrefix(name, word) {
 				m.completions = append(m.completions, name)
+			}
+			if len(word) > 1 {
+				for _, alias := range c.aliases {
+					if "/"+alias != word && strings.HasPrefix("/"+alias, word) {
+						m.completions = append(m.completions, "/"+alias)
+					}
+				}
+			}
+		}
+		if len(m.completions) == 0 && len(word) >= 4 {
+			for _, c := range m.cmds {
+				if m.matchesHelp(c, word[1:]) {
+					m.completions = append(m.completions, "/"+c.name)
+				}
 			}
 		}
 		return nil

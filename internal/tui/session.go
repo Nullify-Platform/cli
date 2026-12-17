@@ -96,7 +96,7 @@ func (m model) loadState() model {
 
 	m.cmds = builtinCommands(m.opts)
 	if m.opts.Backend != "" {
-		allowed := map[string]bool{"help": true, "find": true, "status": true, "clear": true,
+		allowed := map[string]bool{"home": true, "help": true, "find": true, "status": true, "clear": true,
 			"agent": true, "workflow": true, "agents": true, "context": true, "export": true, "copy": true, "theme": true,
 			"version": true, "feedback": true, "exit": true, "reconnect": true}
 		var commands []slashCommand

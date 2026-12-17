@@ -7,11 +7,14 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/nullify-platform/cli/chatui"
 	"github.com/nullify-platform/cli/internal/agentbackend"
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
 	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
+	"github.com/nullify-platform/cli/internal/seccmd"
 	"github.com/nullify-platform/cli/internal/tui"
 )
 
@@ -80,7 +83,30 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, o
 		OS: runtime.GOOS, Arch: runtime.GOARCH, LogPath: logPath,
 		Prompt: prompt, Color: !noColor, StateDir: chatStateDir(),
 		Local:    tui.LocalTools{OffReason: "External backend: only defensive Nullify reads are available."},
-		Commands: []tui.ExternalCommand{backendCommand(cfg.Backend)},
+		Commands: append([]tui.ExternalCommand{backendCommand(cfg.Backend)}, readCommands(func(context.Context) (*api.Client, error) { return client, nil })...),
 		Info:     []string{"Backend: " + cfg.Backend + ". Prompts and retrieved defensive data go to this provider. Replies appear when each turn finishes. Use /context to check conversation size and /clear to start over."},
 	}, nil
+}
+
+// ReadCommands returns the read-only chat commands for an embedded terminal.
+// It resolves the organisation without a terminal prompt on the first API read.
+func ReadCommands() []chatui.ExternalCommand {
+	return readCommands(func(ctx context.Context) (*api.Client, error) {
+		auth, err := resolveScopedAuth(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		return auth.APIClient(), nil
+	})
+}
+
+func readCommands(client func(context.Context) (*api.Client, error)) []chatui.ExternalCommand {
+	var commands []chatui.ExternalCommand
+	for _, c := range seccmd.New(seccmd.Deps{Client: client}).Commands() {
+		switch c.Name {
+		case "inbox", "reviews", "tickets", "activity", "campaigns", "findings", "triage", "repo", "network", "exposure", "vuln", "sbom", "posture", "threats", "search", "integrations", "memories":
+			commands = append(commands, externalCommand(c))
+		}
+	}
+	return commands
 }

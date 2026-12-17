@@ -376,6 +376,9 @@ func (m model) shortcutsView() string {
 
 func (m model) footerView() string {
 	left := "? shortcuts · /help commands · /exit quit"
+	if m.canPoint() && m.opts.Backend == "" && m.state.Turn == nil {
+		left = "? shortcuts · /help · F3 Home · F4 Sessions"
+	}
 	if m.width < 56 {
 		left = "? shortcuts · /help"
 	}
@@ -592,6 +595,9 @@ func (m model) previewLines(prompt localtools.Prompt, inner int) []string {
 		}
 	}
 	if reason := chat.SafeLine(prompt.Decision.Reason); reason != "" {
+		if len(body) == 0 {
+			body = append(body, "No matching commands. Try /help.")
+		}
 		body = append(body, "")
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText(reason, inner))...)
 	}
@@ -676,6 +682,10 @@ func (m model) helpMaxTop() int {
 	return max(len(m.helpLines())-m.helpRows(), 0)
 }
 
+func (m model) matchesHelp(c slashCommand, query string) bool {
+	return strings.Contains(strings.ToLower("/"+c.name+" "+strings.Join(c.aliases, " ")+" "+c.usage+" "+m.describe(c)), query)
+}
+
 // helpLines returns the lines of the open help tab.
 func (m model) helpLines() []string {
 	inner := m.helpWidth() - 4
@@ -698,6 +708,9 @@ func (m model) helpLines() []string {
 		}
 	case 1:
 		for _, c := range m.cmds {
+			if !m.matchesHelp(c, m.helpQuery) {
+				continue
+			}
 			name := "/" + c.name
 			if c.usage != "" {
 				name = c.usage
@@ -705,7 +718,7 @@ func (m model) helpLines() []string {
 			if len(c.aliases) > 0 {
 				name += " (/" + strings.Join(c.aliases, ", /") + ")"
 			}
-			if inner < 64 {
+			if inner < 64 || max(28, ansi.StringWidth(name))+1+ansi.StringWidth(m.describe(c)) > inner {
 				body = append(body, wrapText(name, inner)...)
 				body = append(body, styleLines(m.theme.Muted.Render, wrapText("  "+m.describe(c), inner))...)
 			} else {
@@ -782,7 +795,7 @@ func (m model) pickerView() string {
 	if len(p.sessions) > 0 {
 		detail = "ID  " + transcript.TailCells(chat.SafeLine(p.sessions[p.selected].ID), width-8)
 	}
-	help := "Enter open · Esc close"
+	help := "Enter open · F3 Home · Esc close"
 	if width < 65 {
 		help = "Enter open · Esc"
 	}

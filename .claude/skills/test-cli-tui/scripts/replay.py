@@ -559,6 +559,15 @@ async def run(browser, exe, output, before=False):
         project = home / "project"
         (project / "bin").mkdir(parents=True)
         (project / "bin/cli").symlink_to(exe)
+        gh = project / "bin/gh"
+        gh.write_text("""#!/bin/sh
+case "$*" in
+*assignee:@me*) echo '{"total_count":2,"items":[{"title":"High ticket","labels":[{"name":"p1"}],"html_url":"https://github.com/demo/api/issues/3"},{"title":"Restore CI","labels":[{"name":"P0"}],"html_url":"https://github.com/demo/api/issues/2"}]}'; exit ;;
+esac
+echo '{"total_count":2,"items":[{"title":"Autofix dependency","html_url":"https://github.com/demo/api/pull/21","user":{"login":"nullify[bot]"}},{"title":"Improve docs","html_url":"https://github.com/demo/docs/pull/34","user":{"login":"alex"}}]}'
+""")
+        gh.chmod(0o700)
+        env["PATH"] = str(gh.parent) + os.pathsep + env["PATH"]
         for cmd in [
             ["init", "-q", "-b", "main"],
             ["remote", "add", "origin", "https://github.com/demo/project.git"],
@@ -567,6 +576,7 @@ async def run(browser, exe, output, before=False):
 
         t = Terminal(await browser.new_page(), output)
         try:
+            env.pop("LINEAR_API_KEY", None)
             await t.start(project, env, 110, 30)
             await exercise(t, fixture, project, before)
         except Exception:
@@ -588,6 +598,8 @@ async def exercise(t, fixture, project, before):
     fixture.fail_posture = False
 
     if not before:
+        await t.expect("Restore CI")
+        await t.expect("Autofix dependency")
         home = await t.expect("Click to fill")
         await t.shot("welcome")
         row = await t.row("Continue a chat")
@@ -611,7 +623,8 @@ async def exercise(t, fixture, project, before):
         await t.shot("shortcut")
         await t.key("Control+u")
         await t.expect("Quick start")
-        assert not fixture.work_requests and not fixture.sent
+        assert fixture.work_requests == [("GET", "action-items")] and not fixture.sent
+        fixture.work_requests.clear()
         await t.resize(110, 30)
         await t.submit("/i")
         assert not (project / "NULLIFY.md").exists()
@@ -658,6 +671,12 @@ async def exercise(t, fixture, project, before):
     await t.expect("❯ Medium · Review")
     assert fixture.work_requests == [("GET", "action-items")]
     await t.shot("inbox")
+    await t.expect("g GitHub PRs")
+    await t.key("g")
+    await t.expect("Autofix dependency")
+    await t.key("Escape")
+    await t.expect("❯ Medium · Review")
+    assert fixture.work_requests == [("GET", "action-items")]
     await t.key("Enter")
     await t.expect("for the next release?")
     await t.expect("F-42")
@@ -688,6 +707,20 @@ async def exercise(t, fixture, project, before):
     await t.expect("lines above latest")
     await t.key("End")
     await t.resize(110, 30)
+
+    reads, prompts = list(fixture.work_requests), list(fixture.sent)
+    await t.submit("/inbox reviews")
+    await t.expect("PR reviews · page 1")
+    await t.expect("Autofix dependency")
+    await t.key("ArrowDown")
+    await t.expect("@alex")
+    await t.shot("reviews")
+    await t.key("Enter")
+    await t.expect("demo/docs/pull/34")
+    await t.shot("review-detail")
+    await t.key("Escape")
+    await t.key("Escape")
+    assert fixture.work_requests == reads and fixture.sent == prompts
 
     await t.submit("/find A-106")
     await t.expect("Matching lines")

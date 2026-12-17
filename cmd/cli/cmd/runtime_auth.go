@@ -49,6 +49,10 @@ var coverTenant = auth.CoverTenant
 // Stored credentials no longer carry the org: a login's saved
 // query_parameters were the server's default, not the user's choice.
 func resolveCommandAuth(ctx context.Context) (*commandAuthContext, error) {
+	return resolveScopedAuth(ctx, stdinIsTTY())
+}
+
+func resolveScopedAuth(ctx context.Context, interactive bool) (*commandAuthContext, error) {
 	authCtx, err := resolveCommandToken(ctx)
 	if err != nil {
 		return nil, err
@@ -56,7 +60,7 @@ func resolveCommandAuth(ctx context.Context) (*commandAuthContext, error) {
 
 	in := orgInputsFor(authCtx.DataHost, orgFlag, "--org")
 	in.AnyHost = authCtx.OnRouter
-	scope, err := resolveOrgScope(ctx, authCtx.DataHost, authCtx.Token, in, stdinIsTTY())
+	scope, err := resolveOrgScope(ctx, authCtx.DataHost, authCtx.Token, in, interactive)
 	if err != nil {
 		return nil, authError("%w", err)
 	}
