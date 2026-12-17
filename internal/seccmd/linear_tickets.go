@@ -38,7 +38,7 @@ func linearTickets(ctx context.Context, key string) (ticketBatch, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ticketBatch{}, fmt.Errorf("Linear returned HTTP %d", resp.StatusCode)
+		return ticketBatch{}, fmt.Errorf("request to Linear returned HTTP %d", resp.StatusCode)
 	}
 	return decodeLinearTickets(resp.Body)
 }
