@@ -410,8 +410,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 }
 
 // readAWSMaster reads the master user that the values files name, unless a
-// flag answers the question or the release exists. A secret that this AWS
-// identity cannot read stops nothing here: the PostgreSQL row of the checks
+// flag answers the question. A secret that this AWS identity cannot read stops nothing here: the PostgreSQL row of the checks
 // then asks for the flag.
 func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) error {
 	values, err := decodeValues(merged)
