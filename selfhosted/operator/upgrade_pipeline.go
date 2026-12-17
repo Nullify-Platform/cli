@@ -863,6 +863,11 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		}
 		checked.add(result)
 	}
+	if installed, err := installedRelease(ctx, u.k); err != nil {
+		checked.warn("backups", "the installed release cannot be read: "+err.Error())
+	} else {
+		checkBackups(ctx, u.k, installed, u.o.backup.skipDatabases && !u.o.noBackup, time.Now(), checked)
+	}
 	imagesErr := checkReleaseImages(ctx, u.k, u.values, checked)
 	checked.flush()
 	if imagesErr != nil {
