@@ -25,6 +25,10 @@ type clusterEgressTarget struct {
 // egressProbePodWait is how long the egress probe Pod may take to start.
 var egressProbePodWait = 3 * time.Minute
 
+// egressProbePullGrace is how long an image pull may fail before the probe
+// reports it: the kubelet tries again, and one failed pull is often short.
+var egressProbePullGrace = 30 * time.Second
+
 // clusterEgressTargets lists the addresses outside the cluster that the
 // workloads of the release call: billing and the image distribution service
 // of the licence, the AI gateway of Nullify when it is the AI provider, and
@@ -233,10 +237,20 @@ func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*t
 	}
 	box := &toolbox{k: k, pod: pod}
 	deadline := time.Now().Add(egressProbePodWait)
+	var pullFailed time.Time
 	for {
 		var status egressProbePod
 		if err := k.getJSON(ctx, &status, "pod", pod); err == nil {
-			if result, done := probePodState(status); done {
+			result, done := probePodState(status)
+			if done && result.status == statusFail {
+				if pullFailed.IsZero() {
+					pullFailed = time.Now()
+				}
+				done = time.Since(pullFailed) >= egressProbePullGrace
+			} else {
+				pullFailed = time.Time{}
+			}
+			if done {
 				if result.status == "" {
 					return box, checkResult{}
 				}

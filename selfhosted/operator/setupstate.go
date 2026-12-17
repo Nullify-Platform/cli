@@ -156,11 +156,16 @@ func (s *setupState) record(step, state, detail string) {
 	}
 }
 
-// saveAnswers keeps the answers of the questions that are no secret value.
+// saveAnswers keeps the answers of the questions that are no secret value. It
+// leaves out the answers of the values files: the next run reads the files
+// again, and they can have changed.
 func (s *setupState) saveAnswers(a *answers) {
 	s.Answers = map[string]string{}
 	for _, q := range a.questions() {
 		if q.secret || q.field == nil || *q.field == "" || slices.ContainsFunc(secretFlags, func(f struct{ flag, usage string }) bool { return f.flag == q.flag }) {
+			continue
+		}
+		if given, ok := a.valuesGiven[q.flag]; ok && given == *q.field {
 			continue
 		}
 		s.Answers[q.flag] = *q.field

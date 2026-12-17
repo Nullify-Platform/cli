@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -160,4 +162,27 @@ func TestSourceControlTargetsUseTheGitHubAPIHost(t *testing.T) {
 	targets := sourceControlTargets(values)
 
 	require.Equal(t, []clusterEgressTarget{{"source control", "https://api.github.com", "github.baseURL"}}, targets)
+}
+
+func TestEgressProbeWaitsForAPullThatRecovers(t *testing.T) {
+	const pod = `{"status":{"containerStatuses":[{"ready":%t,"state":{"waiting":{"reason":%q}}}]}}`
+	fakeTools(t, []response{{match: "kubectl * get pod probe *", out: fmt.Sprintf(pod, false, "ErrImagePull"), next: fmt.Sprintf(pod, true, "")}})
+	k := &kube{context: "c", namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	box, result := startEgressProbe(t.Context(), k, map[string]any{"metadata": map[string]any{"name": "probe"}})
+
+	require.NotNil(t, box, "%+v", result)
+}
+
+func TestEgressProbeReportsAPullThatKeepsFailing(t *testing.T) {
+	grace := egressProbePullGrace
+	egressProbePullGrace = 0
+	t.Cleanup(func() { egressProbePullGrace = grace })
+	fakeTools(t, []response{{match: "kubectl * get pod probe *", out: `{"status":{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}`}})
+	k := &kube{context: "c", namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	box, result := startEgressProbe(t.Context(), k, map[string]any{"metadata": map[string]any{"name": "probe"}})
+
+	require.Nil(t, box)
+	require.Equal(t, statusFail, result.status)
 }

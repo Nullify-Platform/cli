@@ -186,3 +186,39 @@ func TestAddNameWarningsShowsTheNamesThatDoNotResolveAfterTheInstall(t *testing.
 	}
 	require.NoError(t, r.result())
 }
+
+func TestCheckIngressController(t *testing.T) {
+	for _, tt := range []struct {
+		name, out, status string
+		code              int
+	}{
+		{name: "running controller", out: "pod/controller-1\n", status: statusPass},
+		{name: "no Pods", status: statusFail},
+		{name: "no permission", out: "forbidden", code: 1, status: statusWarn},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl *get pods --namespace ingress-nginx *", out: tt.out, exit: tt.code}})
+			c := &setupCheck{k: &kube{context: "c", namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}, a: &answers{ingressPeerNamespace: "ingress-nginx"}}
+			r := &report{table: true}
+
+			c.checkIngressController(t.Context(), r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.status, r.results[0].status)
+			if tt.status != statusPass {
+				require.Contains(t, r.results[0].fix, "--ingress-peer-namespace")
+			}
+		})
+	}
+}
+
+func TestSavedAnswersLeaveOutTheValuesFiles(t *testing.T) {
+	a := &answers{platform: "gke", domain: "acme.example"}
+	a.prefillFromValues(map[string]any{"objectStore": map[string]any{"mode": "external", "external": map[string]any{"provider": "gcs"}}})
+	var state setupState
+
+	state.saveAnswers(a)
+
+	require.Equal(t, "acme.example", state.Answers["domain"])
+	require.NotContains(t, state.Answers, "object-store-provider", "a changed file must win in the next run")
+}

@@ -58,6 +58,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkPostgresDatabases(r)
 	c.checkObjectStore(ctx, r)
 	c.checkIssuer(ctx, r)
+	c.checkIngressController(ctx, r)
 	c.checkSourceControl(ctx, r)
 	c.checkGitHubAppCredentials(ctx, r)
 	c.checkAIGateway(ctx, r)
@@ -468,6 +469,29 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 // notTestedFromValues is the detail of an external dependency that setup
 // cannot test from its answers.
 const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
+
+// checkIngressController checks that the namespace of the ingress controller
+// has Pods: the NetworkPolicy admits that namespace only, so with a wrong
+// one nobody reaches the web app after the install.
+func (c *setupCheck) checkIngressController(ctx context.Context, r *report) {
+	if c.a == nil || c.a.ingressPeerNamespace == "" || c.a.ingressMode == "none" {
+		return
+	}
+	const check = "ingress controller"
+	namespace := c.a.ingressPeerNamespace
+	fix := "name the namespace of the ingress controller or Gateway Pods with --ingress-peer-namespace (kubectl get pods --all-namespaces lists them)"
+
+	out, err := c.k.kubectl(ctx, "get", "pods", "--namespace", namespace, "--field-selector", "status.phase=Running", "--output", "name")
+	switch {
+	case err != nil:
+		r.add(checkResult{check: check, status: statusWarn, detail: "list the Pods of namespace " + namespace + ": " + err.Error(), fix: fix})
+	case strings.TrimSpace(string(out)) == "":
+		r.add(checkResult{check: check, status: statusFail, fix: fix,
+			detail: "namespace " + namespace + " has no running Pods, and the NetworkPolicy of the release admits only the ingress controller there"})
+	default:
+		r.pass(check, "the NetworkPolicy admits the Pods of namespace "+namespace)
+	}
+}
 
 // checkPostgresDatabases warns when nothing in the install creates the
 // databases: the migration Job signs in with an IAM token and runs only the
