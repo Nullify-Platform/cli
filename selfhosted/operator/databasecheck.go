@@ -48,7 +48,7 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 	notChecked := func(why, fix string) {
 		r.notChecked(plannedCheck, why, fix)
 	}
-	pod, command, accounts, err := plannedPreflight(values.hooks, k.release)
+	pod, command, accounts, err := selfContainedPreflight(values.hooks, k.release)
 	if errors.Is(err, errHookFilesTooLarge) {
 		notChecked(err.Error(), "the preflight of the chart checks it in the upgrade, before the migrations")
 		return
@@ -71,29 +71,25 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 	}
 
 	spec, _ := pod["spec"].(map[string]any)
-	var missing []string
 	for _, ref := range podReferences(spec) {
-		kind, object, _ := strings.Cut(ref, "/")
-		if account := accounts[ref]; account != nil {
-			why, err := changedIdentity(ctx, k, object, account)
-			if err != nil {
-				notChecked(err.Error(), "check that your kubeconfig user can read the ServiceAccounts of namespace "+k.namespace)
-				return
-			}
-			if why != "" {
-				notChecked(why, "check that the new identity may use the database and the object store; the preflight of the chart checks it in the upgrade, before the migrations")
-				return
-			}
+		account := accounts[ref]
+		if account == nil {
 			continue
 		}
-		out, err := k.kubectlIn(ctx, "get", kind, object, "--ignore-not-found", "--output=name")
+		why, err := changedIdentity(ctx, k, strings.TrimPrefix(ref, "serviceaccount/"), account)
 		if err != nil {
-			notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it")
+			notChecked(err.Error(), "check that your kubeconfig user can read the ServiceAccounts of namespace "+k.namespace)
 			return
 		}
-		if strings.TrimSpace(string(out)) == "" {
-			missing = append(missing, ref)
+		if why != "" {
+			notChecked(why, "check that the new identity may use the database and the object store; the preflight of the chart checks it in the upgrade, before the migrations")
+			return
 		}
+	}
+	missing, err := missingReferences(ctx, k, spec, accounts)
+	if err != nil {
+		notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it")
+		return
 	}
 	if len(missing) > 0 {
 		notChecked("the Pod of the check needs "+strings.Join(missing, ", ")+", which does not exist yet",
@@ -218,10 +214,9 @@ func databaseResults(results []checkResult) []checkResult {
 }
 
 // plannedPreflight returns a Pod of the preflight hook Job of the rendered
-// hooks that waits for commands, the command of the Job, and the hook
-// ServiceAccounts by kind/name that the Pod uses. The Pod carries the hook
-// ConfigMaps itself, such as the CA bundle: the installed release has those of
-// its own values. The Pod is nil when the chart renders no preflight.
+// hooks that waits for commands, the command of the Job, and the hook objects
+// by kind/name that the Pod refers to. The Pod is nil when the chart renders no
+// preflight.
 func plannedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
 	rendered := map[string]map[string]any{}
 	decoder := yaml.NewDecoder(strings.NewReader(hooks))
@@ -271,17 +266,29 @@ func plannedPreflight(hooks, release string) (map[string]any, []string, map[stri
 	metadata["name"] = name(release, "preflight-"+hex.EncodeToString(suffix))
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
 
-	if err := inlineConfigMaps(rendered, spec, metadata); err != nil {
+	objects := map[string]map[string]any{}
+	for _, ref := range podReferences(spec) {
+		if object := rendered[ref]; object != nil {
+			objects[ref] = object
+		}
+	}
+	return pod, command, objects, nil
+}
+
+// selfContainedPreflight is plannedPreflight with a Pod that carries the hook
+// ConfigMaps itself, such as the CA bundle: the installed release has those of
+// its own values. Of the hook objects, it returns the ServiceAccounts.
+func selfContainedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
+	pod, command, objects, err := plannedPreflight(hooks, release)
+	if err != nil || pod == nil {
+		return nil, nil, nil, err
+	}
+	if err := inlineConfigMaps(objects, pod["spec"].(map[string]any), pod["metadata"].(map[string]any)); err != nil {
 		return nil, nil, nil, err
 	}
 
-	accounts := map[string]map[string]any{}
-	for _, ref := range podReferences(spec) {
-		if object := rendered[ref]; object != nil && strings.HasPrefix(ref, "serviceaccount/") {
-			accounts[ref] = object
-		}
-	}
-	return pod, command, accounts, nil
+	maps.DeleteFunc(objects, func(ref string, _ map[string]any) bool { return !strings.HasPrefix(ref, "serviceaccount/") })
+	return pod, command, objects, nil
 }
 
 // maxInlineBytes bounds the files that a Pod carries in annotations: 256 KiB

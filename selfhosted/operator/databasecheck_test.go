@@ -97,8 +97,8 @@ func TestCheckPlannedPreflightSaysWhatItDidNotCheck(t *testing.T) {
 	}
 }
 
-func TestPlannedPreflightCarriesThePlannedCABundle(t *testing.T) {
-	pod, _, accounts, err := plannedPreflight(preflightHooks, "nullify")
+func TestSelfContainedPreflightCarriesThePlannedCABundle(t *testing.T) {
+	pod, _, accounts, err := selfContainedPreflight(preflightHooks, "nullify")
 
 	require.NoError(t, err)
 	require.Contains(t, accounts, "serviceaccount/nullify-preflight")
@@ -109,8 +109,12 @@ func TestPlannedPreflightCarriesThePlannedCABundle(t *testing.T) {
 	require.Contains(t, string(data), `{"downwardAPI":{"items":[{"fieldRef":{"fieldPath":"metadata.annotations['nullify.io/hook-file-0']"},"path":"ca-bundle.pem"}]}}`)
 
 	large := strings.Replace(preflightHooks, "planned-ca", strings.Repeat("a", maxInlineBytes+1), 1)
-	_, _, _, err = plannedPreflight(large, "nullify")
+	_, _, _, err = selfContainedPreflight(large, "nullify")
 	require.ErrorIs(t, err, errHookFilesTooLarge)
+
+	_, _, objects, err := plannedPreflight(large, "nullify")
+	require.NoError(t, err, "a restore makes the objects of the Pod, so it takes a CA bundle of any size")
+	require.Contains(t, objects, "configmap/nullify-hook-trust")
 }
 
 func TestCheckPlannedPreflightWithAnInstalledServiceAccount(t *testing.T) {
