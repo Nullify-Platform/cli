@@ -1256,7 +1256,7 @@ nullify selfhosted config show	[key]		all	active
 nullify selfhosted config unset	<key>...		apply,show,test-timeout	active
 nullify selfhosted config validate			set	active
 nullify selfhosted diagnose			log-lines,since	active
-nullify selfhosted doctor			apply,drain-workers,fix,in-cluster	active
+nullify selfhosted doctor			apply,drain-workers,fix,in-cluster,no-pods	active
 nullify selfhosted events			since,warnings	active
 nullify selfhosted health			watch	active
 nullify selfhosted images				active
