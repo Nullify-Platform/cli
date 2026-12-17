@@ -96,6 +96,10 @@ var ErrVersionMismatch = errors.New("the release reports another version than th
 // a CLI before checksums wrote.
 var ErrNoChecksums = errors.New("the backup has no checksums file")
 
+// ErrOtherInstallation is returned when a restore would write to a database
+// or a bucket that another installation uses.
+var ErrOtherInstallation = errors.New("another installation uses the target of the restore")
+
 // ErrLeaseLost is returned when the maintenance Lease of a run goes to
 // another holder while the run is in progress.
 var ErrLeaseLost = errors.New("the run lost the maintenance lock of the release")

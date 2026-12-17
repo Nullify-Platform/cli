@@ -673,7 +673,15 @@ func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.W
 			r.fail(check, "pg_restore lists no entries")
 			continue
 		}
-		r.pass(check, fmt.Sprintf("pg_restore lists %d entries", entries))
+		problems, err := checkDumpTarget(ctx, box, values, database, toc)
+		switch {
+		case err != nil:
+			r.fail(check, "not checked against the database: "+err.Error())
+		case len(problems) > 0:
+			r.fail(check, "a restore into this database would fail: "+strings.Join(problems, "; "))
+		default:
+			r.pass(check, fmt.Sprintf("pg_restore lists %d entries, and the roles, the extensions and the version of the database fit", entries))
+		}
 	}
 	return r.result()
 }

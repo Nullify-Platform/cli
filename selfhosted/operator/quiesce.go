@@ -99,7 +99,12 @@ type stepRunner func(name string, run func() error) error
 // runs the migrations again with an upgrade and starts everything again. When
 // a step before the upgrade fails, the writers stay stopped.
 func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOptions, load func(context.Context) error, step stepRunner) error {
-	if err := step(stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }); err != nil {
+	if err := step(stepQuiesce, func() error {
+		if err := stopWriters(ctx, k, values, o.timeout); err != nil {
+			return err
+		}
+		return checkNoForeignSessions(ctx, k, values)
+	}); err != nil {
 		return err
 	}
 	if err := step(stepRestore, func() error {
