@@ -243,7 +243,7 @@ func TestVersionVerdicts(t *testing.T) {
 	require.NoError(t, err)
 	var report VersionReport
 	dataOf(t, decodeEnvelope(t, out), &report)
-	require.Equal(t, VersionReport{CLI: "0.50.0", Installed: "1.1.0", Source: planeAPI, Latest: "1.2.0", Verdict: VerdictUpdateAvailable}, report)
+	require.Equal(t, VersionReport{CLI: "0.50.0", Installed: "1.1.0", Source: planeAPI, Latest: "1.2.0", ReleaseKeys: []string{f.signer.key.Fingerprint}, Verdict: VerdictUpdateAvailable}, report)
 
 	f.cacheRelease(t, "1.1.0")
 	opts.CLIVersion = "0.39.0"

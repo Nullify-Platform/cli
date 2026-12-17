@@ -15,12 +15,14 @@
 
 ### Added
 
+- `nullify selfhosted version` prints the fingerprints of the release signing keys that the CLI trusts (`releaseKeys` in JSON), or says that the CLI has none and accepts no self-hosted release.
 - `nullify selfhosted setup` checks the AI provider keys of `--anthropic-api-key`, `--fireworks-api-key` and `--ai-gateway-api-key` before the install with a model list request from this machine. A rejected key fails the preview; before, it showed only at `helm test` after the install, or at the first scan.
 - `nullify selfhosted setup` checks the GitHub App before the install. With `--github-app-id` and `--github-private-key`, it signs in to GitHub (or GitHub Enterprise Server, with the CA of `--scm-ca-file`) as the App and fails when GitHub refuses the key, when `--github-app-slug` or `--github-client-id` is not of that App, when the App lacks a permission or event that Nullify needs, when its webhook URL is not the webhook URL of the install (with direct webhooks), when `--github-installation-id` is not an installation of the App on `--github-owner-id`, or when the installation has not accepted the permissions. Each row names the value to fix. When this machine cannot reach GitHub, the row is a warning.
 - `nullify selfhosted images mirror -f values.yaml` leaves out the images that `advanced.images.overrides` of the values replaces, so that a registry that holds your own images does not also get the release images. It reads the `overrideKey` of each image of `release.json`; a release without it copies every image as before.
 
 ### Fixed
 
+- A CLI with no release signing key no longer suggests `--chart` as a way around the signature check. `--release-key-file` is refused for a licence that is not a Nullify test licence also when the command reads the licence from the cluster.
 - The last lines of `nullify selfhosted setup` give the address of the web app, name each DNS name one time, tell the administrator to finish the onboarding, and no longer tell the operator to install a GitHub App that is already installed.
 - `nullify selfhosted health` and the last step of `setup` check an object store in the release at its in-cluster address. They used the public blob host, so a first install failed until that host had a DNS record, and behind a private load balancer also after that.
 - The wait of `nullify selfhosted setup` and `install` no longer reports the Temporal servers as a fault while the Temporal schema Job runs. It told the operator to stop a first install that was healthy.

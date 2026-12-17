@@ -27,7 +27,7 @@ All commands of the group take these flags:
 | `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address of the licence region. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
-| `--release-key-file <file>` | For Nullify test installs only. Release signing keys that replace the keys built into the CLI. Default: `$NULLIFY_SELFHOSTED_RELEASE_KEY_FILE`. The CLI warns on every use and refuses the option with a licence that is not a Nullify test licence. |
+| `--release-key-file <file>` | For Nullify test installs only. Release signing keys that replace the keys built into the CLI. Default: `$NULLIFY_SELFHOSTED_RELEASE_KEY_FILE`. The CLI warns on every use and refuses the option with a licence that is not a Nullify test licence, also when it reads the licence from the cluster. |
 
 A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
 Then the profile.
@@ -151,7 +151,7 @@ workload.
 | `bootstrap` | Checks the first-run path after the install, and prints the webhook URL, redirect URIs and next steps. |
 | `install --license <file> [-f <values>] [--apply]` | Logs in to the registry with the licence credential, pulls the signed chart of the newest licensed release by digest, verifies it and, with `--apply`, installs it. Without `--apply` it renders the chart and prints the namespace and Secrets it would write and the preflight verdict; it writes nothing (the wizard writes its values to a temporary file). The licence sets the connectivity, billing (including `billing.cloud.region`), and AI settings. The install stops when a values file or `--set` gives one of these settings another value. `--chart` uses your chart instead. For an air-gapped licence, the install uses the chart that `bundle import` cached. |
 | `status [--plane auto\|api\|cluster]` | The install state from `GET /admin/install`: release, licence, limits, modes, usage reports, updates, vulnerability data, migrations and maintenance. Falls back to the cluster. |
-| `version` | The CLI version, the installed version, the facts schema and a verdict (see below). |
+| `version` | The CLI version, the installed version, the facts schema, the fingerprints of the release signing keys that the CLI trusts, and a verdict (see below). Without a key, the CLI accepts no self-hosted release. |
 | `info` | The products, API address and modes. Stops when `--host` names another install than the cluster. |
 | `uninstall [--keep-data] [--purge] [--confirm-release <release>] --apply` | Without `--apply`, prints what it would delete and keep. Every uninstall needs the release name, typed or with `--confirm-release`. `--purge` also deletes the data. |
 
@@ -397,7 +397,7 @@ The `data` of each command:
 | --- | --- |
 | `install list` | `{"current", "installs": [{"name", "host", "kubeContext", "kubeconfig", "namespace", "release", "license", "region", "distUrl", "connectivity"}]}` |
 | `status` | `{"release", "namespace", "revision", "version", "chartVersion", "licenseId", "migrationVersion", "maintenance", "plane": "api"\|"cluster", "install": <GET /admin/install>, "apiError", "cluster"}`. The fields from `release` to `maintenance` hold no time and change only when the release changes; a field is absent when that plane does not know it (the API gives no revision or chart version). On the cluster plane, `migrationVersion` is the `migrationKey` of the facts ConfigMap and `maintenance` is `true` while the maintenance Lease exists. |
-| `version` | `{"cli", "installed", "source", "factsSchema", "releaseManifestSHA256", "latest", "verdict", "problems"}` |
+| `version` | `{"cli", "installed", "source", "factsSchema", "releaseManifestSHA256", "latest", "releaseKeys", "verdict", "problems"}` |
 | `update check` | `{"source": "distribution"\|"cache", "installed", "latest", "available": [<index entry>], "securityFix", "unsupported", "registry"}` |
 | `update notes` | `{"from", "to", "releases": [{"version", "securityFix", "minUpgradeFrom", "requiredActions", "newValues", "removedValues", "notes"}]}` |
 | `release download`, `release verify` | `{"version", "dir", "chart", "bundle", "infra", "infraNote", "keyFingerprint"}` |
