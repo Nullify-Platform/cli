@@ -18,7 +18,7 @@ var profileAnswers = map[string]answers{
 	"minimal": {
 		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
 		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
-		webhookAllowFrom: "10.0.128.0/23",
+		webhookAllowFrom: "10.0.128.0/23", postgresMode: "internal", storeMode: "internal",
 	},
 	"production": {
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
@@ -29,7 +29,7 @@ var profileAnswers = map[string]answers{
 	"gitlab": {
 		kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", scm: "gitlab",
 		gitlabBaseURL: "https://gitlab.acme.example", gitlabGroupID: "9", gitlabGroupName: "acme", gitlabOAuthClientID: "connect-app", gitlabSigninClientID: "signin-app",
-		adminEmail: "admin@acme.example",
+		adminEmail: "admin@acme.example", postgresMode: "internal", storeMode: "internal",
 	},
 	"airgapped": {
 		platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "airgapped", domain: "nullify.acme.internal", tlsMode: "upstream", identityMode: "oidc", oidcIssuer: "https://sso.acme.internal",
@@ -776,7 +776,7 @@ func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
 		{name: "github-enterprise on the airgapped profile needs the server CIDRs", profile: "airgapped", change: func(a *answers) { a.scmCIDRs = "" },
 			wantErr: "set --scm-cidrs"},
 		{name: "github-enterprise on the airgapped profile", profile: "airgapped", change: func(*answers) {}},
-		{name: "gitlab self-managed with an air-gapped licence", profile: "gitlab", change: func(a *answers) { a.licenseAirgapped = true }},
+		{name: "gitlab self-managed with an air-gapped licence", profile: "gitlab", change: func(a *answers) { a.licenseAirgapped, a.scmCIDRs = true, "10.20.0.30/32" }},
 		{name: "bitbucket-datacenter with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { a.licenseAirgapped = true }},
 	}
 	for _, tt := range tests {

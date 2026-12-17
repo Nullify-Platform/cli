@@ -347,6 +347,10 @@ func (r *setupRun) prepare(ctx context.Context) error {
 
 	_, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name")
 	a.certManager, a.certManagerChecked = err == nil, true
+	if unusedInfraValues(s.values) {
+		r.say("\nNOTE: this folder has %s, the output of the Nullify Terraform module, and this run does not use it. "+
+			"To use its database and buckets, stop and run the same command with -f %s.", infraValuesFile, infraValuesFile)
+	}
 	valuesFiles, err := r.answerValues(ctx, s.values)
 	if err != nil {
 		return err
@@ -471,6 +475,11 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	a.createSecrets = createSecrets
 	if err := a.collect(r.p); err != nil {
 		return nil, fmt.Errorf("%w. %s", err, hint)
+	}
+	if a.identityMode == "oidc" && a.oidcIssuer != "" {
+		if document, err := (&setupCheck{a: a}).discoverIssuer(ctx); err == nil {
+			a.oidcScopes = supportedScopes(document)
+		}
 	}
 
 	dir, err := os.MkdirTemp("", "nullify-setup-")
@@ -671,9 +680,13 @@ func (r *setupRun) summary() {
 		r.say("\nRepositories: as soon as the release runs, and before anybody signs in, it clones the repositories that the GitHub App can read. To limit them, give the App access to fewer repositories on GitHub first.")
 	}
 	r.sayOutbound()
-	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
+	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode, values.PostgreSQL.External.Host),
+		dataPlace(values.ObjectStore.Mode, hostOf(values.facts.Blob.Endpoint)), aiText(values))
+	if r.a.managedCloud() && (values.PostgreSQL.Mode != "external" || values.ObjectStore.Mode != "external") {
+		r.say("  For a trial only: data in the cluster is lost with its volumes, and a later move to your cloud database or buckets is a manual copy.")
+	}
 	if jobs := values.Advanced.Jobs.MaxConcurrent; jobs > 0 {
-		r.say("Jobs: at most %d at the same time (advanced.jobs.maxConcurrent)%s.", jobs, smallClusterText(jobs, r.cluster))
+		r.say("Jobs: at most %d at the same time in each of the three pools: tasks, functions, and calls of a running Job (advanced.jobs.maxConcurrent)%s.", jobs, smallClusterText(jobs, r.cluster))
 	}
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
@@ -719,11 +732,14 @@ func backupAdvice(postgresMode string) string {
 	return "Use the snapshots of your database service."
 }
 
-func dataPlace(mode string) string {
-	if mode == "external" {
+func dataPlace(mode, host string) string {
+	switch {
+	case mode != "external":
+		return "runs in the cluster"
+	case host == "":
 		return "is yours (managed)"
 	}
-	return "runs in the cluster"
+	return "is yours (managed), at " + host
 }
 
 func aiText(values *chartValues) string {

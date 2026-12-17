@@ -176,6 +176,10 @@ type answers struct {
 	gitlabOAuthClientID  string
 	gitlabSigninClientID string
 	oidcIssuer           string
+	adminGroup           string
+	// oidcScopes are the scopes that the OIDC issuer supports; nil keeps the
+	// default of the chart.
+	oidcScopes           []string
 	oidcClientID         string
 	dexGitHubOrg         string
 	githubBaseURL        string
@@ -217,8 +221,12 @@ type answers struct {
 	kubeAPICIDRs         string
 	// scmCIDRs are the CIDRs of a GitHub Enterprise Server or Bitbucket Data
 	// Center server on a private network.
-	scmCIDRs               string
-	scmCAFile              string
+	scmCIDRs  string
+	scmCAFile string
+	// privateCIDRs and privateCAFile are the CIDRs and the CA of an identity
+	// provider or an AI gateway on the customer's network.
+	privateCIDRs           string
+	privateCAFile          string
 	bitbucketWorkspaceID   string
 	bitbucketWorkspaceName string
 	// licenseAirgapped is set when the licence of the install is air-gapped.
@@ -229,6 +237,7 @@ type answers struct {
 	// sandbox guests reach when the release has no public egress.
 	objectStoreCIDRs []string
 	imageRegistry    string
+	imagePullSecret  string
 	awsRoleARN       string
 	// concurrentJobs is the limit of concurrent Jobs on a small cluster, or 0
 	// for the default of the chart.
@@ -301,15 +310,33 @@ func (a *answers) githubApp() bool {
 }
 
 // privateServer reports a source control server on the customer's network:
-// GitHub Enterprise Server or Bitbucket Data Center.
+// GitHub Enterprise Server, Bitbucket Data Center or GitLab Self-Managed.
 func (a *answers) privateServer() bool {
-	return a.scm == scmGitHubEnterprise || a.scm == scmBitbucketDataCenter
+	return a.scm == scmGitHubEnterprise || a.scm == scmBitbucketDataCenter || a.selfManagedGitLab()
+}
+
+func (a *answers) selfManagedGitLab() bool {
+	return a.scm == scmGitLab && a.gitlabBaseURL != "" && hostOf(a.gitlabBaseURL) != "gitlab.com"
+}
+
+// managedCloud reports a managed Kubernetes service of a cloud, which has
+// managed databases and buckets.
+func (a *answers) managedCloud() bool {
+	for _, platform := range managedPlatformOfCloud {
+		if a.platform == platform {
+			return true
+		}
+	}
+	return false
 }
 
 // scmCAConfigMap is the ConfigMap of the CA of the source control server.
 func (a *answers) scmCAConfigMap() string {
 	if a.scm == scmBitbucketDataCenter {
 		return "bitbucket-ca"
+	}
+	if a.scm == scmGitLab {
+		return "gitlab-ca"
 	}
 	return "ghes-ca"
 }
@@ -327,6 +354,14 @@ func (a *answers) gateway() bool { return a.aiProviders == "openaiCompatible" }
 // the licence, with no provider of the customer.
 func (a *answers) nullifyGateway() bool { return a.aiProviders == aiProviderNullify }
 
+// dataStoreHint tells the customer of a managed cloud what internal means.
+func (a *answers) dataStoreHint(service string) string {
+	if !a.managedCloud() {
+		return ""
+	}
+	return ": external (the " + service + " of your cloud; with the Nullify Terraform module, stop and pass -f values-infra.yaml), or internal (in the cluster, for a trial only)"
+}
+
 // questions lists the answers in the order they are asked. Later questions
 // depend on earlier answers, so the list is built again after each answer.
 func (a *answers) questions() []question {
@@ -335,6 +370,10 @@ func (a *answers) questions() []question {
 			return minimal
 		}
 		return other
+	}
+	storeDefault := profileDefault("internal", "external")
+	if a.managedCloud() && storeDefault == "internal" {
+		storeDefault = ""
 	}
 	aiDefault := "anthropic,fireworks"
 	switch {
@@ -415,7 +454,9 @@ func (a *answers) questions() []question {
 	case a.identityMode == "oidc":
 		qs = append(qs,
 			question{field: &a.oidcIssuer, flag: "oidc-issuer", prompt: "OIDC issuer URL"},
-			question{field: &a.oidcClientID, flag: "oidc-client-id", prompt: "OIDC client id", fallback: "nullify"})
+			question{field: &a.oidcClientID, flag: "oidc-client-id", prompt: "OIDC client id", fallback: "nullify"},
+			question{field: &a.adminGroup, flag: "admin-group", prompt: adminGroupPrompt(a.oidcIssuer), optional: !entraIssuer(a.oidcIssuer),
+				usage: "group of the OIDC issuer whose members are administrators (identity.roleMapping); with Microsoft Entra ID, the object id of the group, and required"})
 	case a.scm == scmGitLab:
 		qs = append(qs, question{field: &a.gitlabSigninClientID, flag: "gitlab-signin-client-id", prompt: "Client id of the GitLab OAuth application for sign-in (Dex)"})
 	case a.githubApp():
@@ -429,9 +470,9 @@ func (a *answers) questions() []question {
 			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "Workspace id of the tenant: a stable id that you choose (letters, digits and dashes; the tenant is Bitbucket-<id>)"},
 			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Display name of the tenant", fallback: a.bitbucketWorkspaceID},
 			question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "Private CIDRs of the Bitbucket Data Center server, comma-separated (RFC 1918, /16 or narrower)",
-				usage: "CIDRs of the GitHub Enterprise Server or Bitbucket Data Center server, comma-separated (Bitbucket Data Center: RFC 1918, /16 or narrower)"},
+				usage: "CIDRs of the GitHub Enterprise Server, GitLab Self-Managed or Bitbucket Data Center server, comma-separated (Bitbucket Data Center: RFC 1918, /16 or narrower)"},
 			question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true,
-				usage: "PEM file of the CA that signed the GitHub Enterprise Server or Bitbucket Data Center certificate"},
+				usage: "PEM file of the CA that signed the certificate of the GitHub Enterprise Server, GitLab Self-Managed or Bitbucket Data Center server"},
 		)
 	case scmGitLab:
 		qs = append(qs,
@@ -440,6 +481,11 @@ func (a *answers) questions() []question {
 			question{field: &a.gitlabGroupName, flag: "gitlab-group-name", prompt: "Path of the top-level GitLab group"},
 			question{field: &a.gitlabOAuthClientID, flag: "gitlab-oauth-client-id", prompt: "Client id of the GitLab OAuth application of the connect flow (empty: the token path only)", optional: true},
 		)
+		if a.selfManagedGitLab() {
+			qs = append(qs,
+				question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "CIDRs of the GitLab server, comma-separated (empty: on a public address)", optional: !a.airgapped()},
+				question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true})
+		}
 	default:
 		baseURL := question{field: &a.githubBaseURL, flag: "github-base-url", prompt: "GitHub URL", fallback: githubCom,
 			usage: "GitHub Enterprise Server URL (https origin; --scm github-enterprise)"}
@@ -463,8 +509,8 @@ func (a *answers) questions() []question {
 		}
 	}
 	qs = append(qs,
-		question{field: &a.adminEmail, flag: "admin-email", prompt: "Email of the first administrator"},
-		question{field: &a.postgresMode, flag: "postgres-mode", prompt: "PostgreSQL", choices: dependencyModes, fallback: profileDefault("internal", "external"),
+		question{field: &a.adminEmail, flag: "admin-email", prompt: "Email of the first administrator", optional: a.identityMode == "oidc" && a.adminGroup != ""},
+		question{field: &a.postgresMode, flag: "postgres-mode", prompt: "PostgreSQL" + a.dataStoreHint("database"), choices: dependencyModes, fallback: storeDefault,
 			usage: "internal (a PostgreSQL StatefulSet in the release) or external (your server)"},
 	)
 	if a.external(a.postgresMode) {
@@ -494,7 +540,7 @@ func (a *answers) questions() []question {
 		}
 	}
 
-	qs = append(qs, question{field: &a.storeMode, flag: "object-store-mode", prompt: "Object store", choices: dependencyModes, fallback: profileDefault("internal", "external"),
+	qs = append(qs, question{field: &a.storeMode, flag: "object-store-mode", prompt: "Object store" + a.dataStoreHint("buckets"), choices: dependencyModes, fallback: storeDefault,
 		usage: "internal (MinIO in the release) or external (Amazon S3 or an S3-compatible store)"})
 	if a.external(a.storeMode) {
 		qs = append(qs,
@@ -536,6 +582,13 @@ func (a *answers) questions() []question {
 			question{field: &a.aiBaseURL, flag: "ai-base-url", prompt: "OpenAI-compatible gateway base URL"},
 			question{field: &a.aiModelSpec, flag: "ai-model", prompt: "Gateway model as id:inputUSD:outputUSD per million tokens; the id is a Nullify model id, e.g. sonnet-5.5:3:15"})
 	}
+	if a.identityMode == "oidc" || a.gateway() {
+		qs = append(qs,
+			question{field: &a.privateCIDRs, flag: "private-cidrs", prompt: "CIDRs of your identity provider and AI gateway, comma-separated (empty: on public addresses)", optional: true,
+				usage: "CIDRs of the OIDC issuer and the AI gateway when they are on your network, comma-separated (advanced.networkPolicy.allowedEgressCIDRs): the release NetworkPolicies admit no other private address"},
+			question{field: &a.privateCAFile, flag: "private-ca-file", prompt: "PEM file of the CA that signed the certificates of your identity provider and AI gateway (empty: a public CA)", optional: true,
+				usage: "PEM file of the private CA that signed the certificate of the OIDC issuer or the AI gateway; setup puts it in a ConfigMap that the release trusts"})
+	}
 	if a.aiProviderList() != nil {
 		modelPrompt := "Model of the %s tier (empty keeps each agent's model; e.g. glm-5.3-flash, sonnet-5.5, opus-5.5)"
 		qs = append(qs,
@@ -554,8 +607,13 @@ func (a *answers) questions() []question {
 		question{field: &a.kubeAPICIDRs, flag: "kube-api-cidrs", prompt: "CIDRs of the Kubernetes API server, comma-separated (the kubernetes Service IP and its endpoints)"},
 		question{field: &a.features, flag: "features", prompt: "Feature changes as name=true|false, comma-separated (empty keeps the defaults)", optional: true},
 		question{field: &a.sandboxRuntimeClass, flag: "sandbox-runtime-class", prompt: "RuntimeClass of the sandbox Jobs (empty: the class of the platform)", optional: true},
-		question{field: &a.imageRegistry, flag: "image-registry", prompt: "Registry that mirrors the Nullify images (empty: the published registry)", optional: true},
+		question{field: &a.imageRegistry, flag: "image-registry", prompt: "Registry that mirrors the Nullify images (empty: the published registry)", optional: true,
+			usage: "registry that nullify selfhosted images mirror --to filled: setup takes the Nullify images from it, and the third-party images from <registry>/nullify/third-party"},
 	)
+	if a.imageRegistry != "" {
+		qs = append(qs, question{field: &a.imagePullSecret, flag: "image-pull-secret", prompt: "Image pull Secret of your registry (empty: the nodes sign in to it)", optional: true,
+			usage: "name of a Secret of type kubernetes.io/dockerconfigjson for --image-registry; make it in the release namespace and in the Job namespace before the install"})
+	}
 	if a.profile != "minimal" {
 		qs = append(qs, question{field: &a.temporalAddress, flag: "temporal-address", prompt: "Temporal frontend host:port (empty: Temporal in the release)", optional: true})
 	}
@@ -780,9 +838,7 @@ func (a *answers) secrets() []secretSpec {
 	case a.githubApp():
 		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{{key: "GITHUB_CLIENT_SECRET", flag: "github-client-secret", prompt: "GitHub App client secret"}}})
 	}
-	if a.privateServer() && a.scmCAFile != "" {
-		specs = append(specs, secretSpec{name: a.scmCAConfigMap(), configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.scmCAFile}}})
-	}
+	specs = append(specs, a.caSecrets()...)
 	var aiKeys []secretItem
 	for _, provider := range append(a.aiProviderList(), a.valuesAIProviders...) {
 		switch provider {
@@ -1028,6 +1084,11 @@ func (a *answers) collect(p *prompter) error {
 		if slices.Contains(missing, "--github-app-id") && a.domain != "" {
 			hint += ". " + a.githubAppSteps()
 		}
+		if a.managedCloud() && (slices.Contains(missing, "--postgres-mode") || slices.Contains(missing, "--object-store-mode")) {
+			hint += ". On " + a.platform + ", say where the data goes: pass the values file of the Nullify Terraform module (-f values-infra.yaml), " +
+				"or --postgres-mode external and --object-store-mode external with your own database and buckets. " +
+				"For a trial only, --postgres-mode internal --object-store-mode internal keeps the data in the cluster"
+		}
 		if slices.Contains(missing, "--postgres-temporal-password") {
 			hint += ". With IAM sign-in the bundled Temporal needs a role with a password: pass --postgres-master-password so that setup makes it, " +
 				"or make the role " + a.temporalRole() + " with a password and give the password with --postgres-temporal-password"
@@ -1070,25 +1131,32 @@ func (a *answers) askObjectStoreCIDRs(p *prompter) error {
 	return nil
 }
 
+// parseCIDRs reads the comma-separated CIDRs of flag and normalizes them.
+func parseCIDRs(flag, value string) ([]string, error) {
+	var cidrs []string
+	for _, cidr := range strings.Split(value, ",") {
+		if cidr = strings.TrimSpace(cidr); cidr == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil || prefix.Addr().Is4In6() {
+			return nil, fmt.Errorf("%w: %s contains an invalid CIDR %q", ErrInvalidOption, flag, cidr)
+		}
+		if prefix.Bits() == 0 {
+			return nil, fmt.Errorf("%w: %s requires a nonzero prefix for %q", ErrInvalidOption, flag, cidr)
+		}
+		cidrs = append(cidrs, prefix.Masked().String())
+	}
+	return cidrs, nil
+}
+
 // validateObjectStoreCIDRs refuses an external object store without public
 // egress and without CIDRs, with the message of the chart, and normalizes
 // the CIDRs.
 func (a *answers) validateObjectStoreCIDRs() error {
-	var cidrs []string
-	for _, value := range a.objectStoreCIDRs {
-		for _, cidr := range strings.Split(value, ",") {
-			if cidr = strings.TrimSpace(cidr); cidr == "" {
-				continue
-			}
-			prefix, err := netip.ParsePrefix(cidr)
-			if err != nil || prefix.Addr().Is4In6() {
-				return fmt.Errorf("%w: --object-store-cidr contains an invalid CIDR %q", ErrInvalidOption, cidr)
-			}
-			if prefix.Bits() == 0 {
-				return fmt.Errorf("%w: --object-store-cidr requires a nonzero prefix for %q", ErrInvalidOption, cidr)
-			}
-			cidrs = append(cidrs, prefix.Masked().String())
-		}
+	cidrs, err := parseCIDRs("--object-store-cidr", strings.Join(a.objectStoreCIDRs, ","))
+	if err != nil {
+		return err
 	}
 	a.objectStoreCIDRs = cidrs
 	if a.needsObjectStoreCIDRs() && len(cidrs) == 0 {
@@ -1174,22 +1242,15 @@ func (a *answers) validatePrivateServer() error {
 		}
 	}
 
-	var cidrs []string
-	for _, cidr := range strings.Split(a.scmCIDRs, ",") {
-		if cidr = strings.TrimSpace(cidr); cidr == "" {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil || prefix.Addr().Is4In6() {
-			return fmt.Errorf("%w: --scm-cidrs contains an invalid CIDR %q", ErrInvalidOption, cidr)
-		}
-		if prefix.Bits() == 0 {
-			return fmt.Errorf("%w: --scm-cidrs requires a nonzero prefix for %q", ErrInvalidOption, cidr)
-		}
+	cidrs, err := parseCIDRs("--scm-cidrs", a.scmCIDRs)
+	if err != nil {
+		return err
+	}
+	for _, cidr := range cidrs {
+		prefix := netip.MustParsePrefix(cidr)
 		if a.scm == scmBitbucketDataCenter && (!prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || prefix.Bits() < 16) {
 			return fmt.Errorf("%w: --scm-cidrs %q: Bitbucket Data Center takes private (RFC 1918) IPv4 ranges of /16 or narrower", ErrInvalidOption, cidr)
 		}
-		cidrs = append(cidrs, prefix.Masked().String())
 	}
 	if a.privateServer() && a.airgapped() && len(cidrs) == 0 && !a.valuesAnswered["scm-cidrs"] {
 		return fmt.Errorf("%w: an air-gapped install reaches the source control server only at its addresses: set --scm-cidrs", ErrInvalidOption)
@@ -1223,7 +1284,7 @@ func (a *answers) validateGitLab() error {
 		return fmt.Errorf("%w: --gitlab-base-url %q is not a URL (want https://gitlab.example.com, the external_url of GitLab)", ErrInvalidOption, a.gitlabBaseURL)
 	case parsed.Scheme != "https":
 		return fmt.Errorf("%w: --gitlab-base-url %q must be https: Nullify sends the access token and the webhook secret to it. Put TLS on GitLab "+
-			"(its CA goes in advanced.trust.caConfigMap)", ErrInvalidOption, a.gitlabBaseURL)
+			"(give its CA with --scm-ca-file)", ErrInvalidOption, a.gitlabBaseURL)
 	}
 	if id, err := strconv.ParseUint(a.gitlabGroupID, 10, 64); err != nil || id == 0 {
 		return fmt.Errorf("%w: --gitlab-group-id %q is not the numeric id of a top-level group (GitLab, the group page, Settings, General, Group ID)", ErrInvalidOption, a.gitlabGroupID)
@@ -1307,6 +1368,16 @@ func (a *answers) validate() error {
 		cidrs[i] = prefix.Masked().String()
 	}
 	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+	privateCIDRs, err := parseCIDRs("--private-cidrs", a.privateCIDRs)
+	if err != nil {
+		return err
+	}
+	a.privateCIDRs = strings.Join(privateCIDRs, ",")
+	if a.privateCAFile != "" {
+		if _, err := certPool(a.privateCAFile); err != nil {
+			return fmt.Errorf("--private-ca-file: %w", err)
+		}
+	}
 	if err := a.validateObjectStoreCIDRs(); err != nil {
 		return err
 	}
@@ -1487,8 +1558,12 @@ func (a *answers) values() map[string]any {
 		values["features"] = features
 	}
 
-	if a.imageRegistry != "" {
-		advanced["images"] = map[string]any{"registry": a.imageRegistry}
+	if registry := strings.TrimRight(a.imageRegistry, "/"); registry != "" {
+		images := map[string]any{"registry": registry, "mirror": registry + "/nullify/third-party"}
+		if a.imagePullSecret != "" {
+			images["pullSecrets"] = []string{a.imagePullSecret}
+		}
+		advanced["images"] = images
 	}
 	if a.awsIdentity() && a.awsRoleARN != "" {
 		advanced["workloadIdentity"] = map[string]any{"aws": map[string]any{"roleArn": a.awsRoleARN}}
@@ -1531,6 +1606,14 @@ func (a *answers) values() map[string]any {
 			networkPolicy["allowedEgressCIDRs"] = serverCIDRs
 		}
 	}
+	if a.privateCAFile != "" {
+		configMap, _ := a.privateCA()
+		advanced["trust"] = map[string]any{"caConfigMap": configMap}
+	}
+	if a.privateCIDRs != "" {
+		allowed, _ := networkPolicy["allowedEgressCIDRs"].([]string)
+		networkPolicy["allowedEgressCIDRs"] = uniqueCIDRs(append(slices.Clone(allowed), strings.Split(a.privateCIDRs, ",")...))
+	}
 	if sandboxCIDRs = uniqueCIDRs(sandboxCIDRs); len(sandboxCIDRs) > 0 {
 		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = sandboxCIDRs
 	}
@@ -1550,6 +1633,34 @@ func (a *answers) values() map[string]any {
 		values["exposure"] = exposure
 	}
 	return values
+}
+
+// privateCA returns the ConfigMap and the key of the CA of --private-ca-file.
+// The release reads one ConfigMap of CAs, so the CA of the source control
+// server and this one share it.
+func (a *answers) privateCA() (configMap, key string) {
+	if a.privateServer() && a.scmCAFile != "" {
+		return a.scmCAConfigMap(), "private-ca.crt"
+	}
+	return "private-ca", "ca.crt"
+}
+
+// caSecrets lists the ConfigMap of the private CAs that the release trusts.
+func (a *answers) caSecrets() []secretSpec {
+	var keys []secretItem
+	name := a.scmCAConfigMap()
+	if a.privateServer() && a.scmCAFile != "" {
+		keys = append(keys, secretItem{key: "ca.crt", file: true, path: a.scmCAFile})
+	}
+	if a.privateCAFile != "" {
+		var key string
+		name, key = a.privateCA()
+		keys = append(keys, secretItem{key: key, file: true, path: a.privateCAFile})
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return []secretSpec{{name: name, configMap: true, keys: keys}}
 }
 
 // uniqueCIDRs drops the repeated CIDRs and keeps the order.
@@ -1651,7 +1762,14 @@ func gatewayParentRef(spec string) map[string]any {
 
 func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
-		return map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
+		identity := map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
+		if a.oidcScopes != nil {
+			identity["scopes"] = a.oidcScopes
+		}
+		if a.adminGroup != "" {
+			identity["roleMapping"] = []any{map[string]any{"group": a.adminGroup, "role": "admin"}}
+		}
+		return identity
 	}
 	if a.scm == scmFromValues || a.otherConnectors {
 		return map[string]any{"mode": "dex"}
@@ -2122,6 +2240,7 @@ func (a *answers) allQuestions() []question {
 	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode = "eks", "airgapped", "gateway", "certManager", "oidc"
 	a.postgresMode, a.storeMode, a.storeProvider = "external", "external", "s3Compatible"
 	a.aiProviders, a.observabilityMode, a.createSecrets = "openaiCompatible", "otlp", false
+	a.imageRegistry = "registry.example.com"
 	all := a.questions()
 	a.postgresProvider, a.postgresAuth, a.storeProvider, a.aiProviders = "aurora", "rdsIam", "s3", "bedrock"
 	all = append(all, a.questions()...)
@@ -2261,4 +2380,34 @@ func storeEndpointHint(platform string) string {
 		return " (https://s3.oss-<region>-internal.aliyuncs.com)"
 	}
 	return ""
+}
+
+// entraHosts are the sign-in hosts of Microsoft Entra ID in each cloud.
+var entraHosts = []string{"login.microsoftonline.com", "sts.windows.net", "login.microsoftonline.us", "login.partner.microsoftonline.cn"}
+
+func entraIssuer(issuer string) bool {
+	return slices.Contains(entraHosts, strings.ToLower(hostOf(issuer)))
+}
+
+func adminGroupPrompt(issuer string) string {
+	if entraIssuer(issuer) {
+		return "Object id of the Microsoft Entra ID group whose members are administrators (Entra does not verify emails, so an email alone makes no administrator)"
+	}
+	return "Group whose members are administrators (empty: only the first administrator)"
+}
+
+// infraValuesFile is the values file that the Nullify Terraform modules write.
+const infraValuesFile = "values-infra.yaml"
+
+// unusedInfraValues reports a values file of the Nullify Terraform module in
+// the current folder that no -f names.
+func unusedInfraValues(files []string) bool {
+	found, err := os.Stat(infraValuesFile)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(files, func(file string) bool {
+		given, err := os.Stat(file)
+		return err == nil && os.SameFile(found, given)
+	})
 }
