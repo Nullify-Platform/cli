@@ -1082,6 +1082,7 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 	box, err := startOperatorToolbox(ctx, k, values)
 	if err != nil {
 		r.fail("toolbox Pod", err.Error())
+		probeInstalledIssuer(ctx, k, values, r)
 		return
 	}
 	defer box.stop(ctx)
