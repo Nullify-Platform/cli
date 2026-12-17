@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -15,6 +16,8 @@ const (
 	// sends every five minutes.
 	alertsSilentAfter = 20 * time.Minute
 	alertStatusKey    = "alert-status-token"
+	// receiversUnsetRule fires while the values name no receiver for alerts.
+	receiversUnsetRule = "nfy-alert-routing-unset"
 )
 
 // alertsSQL reads the last delivery of Grafana, and the rule, severity and
@@ -67,6 +70,16 @@ func checkAlerts(ctx context.Context, box *toolbox, values *chartValues, r *repo
 		return
 	}
 	r.add(state.result())
+	if state.receiversUnset() {
+		r.add(checkResult{check: "alert receivers", status: statusWarn, detail: "no receiver is set, so alerts show only in Grafana and in the settings of Nullify",
+			fix: "set an email, Slack, PagerDuty or webhook receiver in observability.alerting.receivers"})
+	}
+}
+
+// receiversUnset reports whether the rule fires that says that the values name
+// no receiver. It is a setup hint and no fault of the install.
+func (s alertState) receiversUnset() bool {
+	return slices.ContainsFunc(s.Alerts, func(alert alertRecord) bool { return alert.Rule == receiversUnsetRule && alert.EndedAt == nil })
 }
 
 func (s alertState) result() checkResult {
@@ -82,7 +95,7 @@ func (s alertState) result() checkResult {
 
 	var firing []string
 	for _, alert := range s.Alerts {
-		if alert.EndedAt == nil {
+		if alert.EndedAt == nil && alert.Rule != receiversUnsetRule {
 			firing = append(firing, fmt.Sprintf("%s (%s, since %s)", alert.Rule, alert.Severity, alert.StartedAt.UTC().Format(time.RFC3339)))
 		}
 	}
