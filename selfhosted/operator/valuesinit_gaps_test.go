@@ -90,7 +90,7 @@ func TestDirectWebhooksNeedThePeersOfTheWebhookIngress(t *testing.T) {
 func TestBedrockProvider(t *testing.T) {
 	eks := func(providers, models string) answers {
 		a := profileAnswers["production"]
-		a.platform, a.ingressPeerCIDRs, a.webhookAllowFrom = "eks", "10.0.0.0/19", "10.0.128.0/23"
+		a.platform, a.tlsMode, a.ingressPeerCIDRs, a.webhookAllowFrom = "eks", "upstream", "10.0.0.0/19", "10.0.128.0/23"
 		a.aiProviders, a.bedrockRegion, a.bedrockModelSpec = providers, "us-east-1", models
 		a.postgresAWSRegion = "us-east-1"
 		return a
@@ -175,6 +175,161 @@ func TestTLSDefaultsToUpstreamOnALB(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, valueAt(t, values, "tls.mode"))
+		})
+	}
+}
+
+// TestTLSOnAnALB checks every way to give tls.mode on an install that has an
+// ALB: the chart refuses each mode but upstream.
+func TestTLSOnAnALB(t *testing.T) {
+	answersOf := func(class, mode string) answers {
+		a := profileAnswers["minimal"]
+		a.platform, a.webhookClass, a.ingressClass, a.ingressPeerCIDRs, a.tlsMode = "eks", "", class, "10.0.0.0/19", mode
+		if class == "nginx" {
+			a.ingressPeerCIDRs = ""
+		}
+		return a
+	}
+
+	for _, class := range []string{"alb", "nginx"} {
+		for _, mode := range []string{"certManager", "secret"} {
+			t.Run(mode+" with the private class "+class, func(t *testing.T) {
+				_, err := initValues(t, answersOf(class, mode))
+
+				require.ErrorIs(t, err, ErrInvalidOption)
+				require.ErrorContains(t, err, "Use --tls-mode upstream")
+			})
+		}
+
+		t.Run("the question offers upstream only with the private class "+class, func(t *testing.T) {
+			a := answersOf(class, "")
+			for _, q := range a.questions() {
+				if q.flag == "tls-mode" {
+					require.Equal(t, []string{"upstream"}, q.choices)
+					require.Equal(t, "upstream", q.fallback)
+				}
+			}
+
+			values, err := initValues(t, a)
+
+			require.NoError(t, err)
+			require.Equal(t, "upstream", valueAt(t, values, "tls.mode"))
+		})
+	}
+
+	t.Run("a private nginx class with relay webhooks has no ALB", func(t *testing.T) {
+		a := answersOf("nginx", "certManager")
+		a.webhooks = "relay"
+
+		values, err := initValues(t, a)
+
+		require.NoError(t, err)
+		require.Equal(t, "certManager", valueAt(t, values, "tls.mode"))
+	})
+}
+
+func TestSetupRefusesValuesFilesWithACertificateSecretOnAnALB(t *testing.T) {
+	for _, mode := range []string{"certManager", "secret"} {
+		r := setupWithFlags(t, nil, eksAnswerFlags...)
+
+		_, err := r.answerValues(t.Context(), []string{writeOverlay(t, "platform: eks\ntls: {mode: "+mode+", certManagerIssuer: ca, secretName: web}\n")})
+
+		require.ErrorIs(t, err, ErrInvalidOption)
+	}
+}
+
+func TestPublicWebhookIngressAnswers(t *testing.T) {
+	t.Run("nginx names the namespace of the private controller", func(t *testing.T) {
+		values, err := initValues(t, profileAnswers["minimal"])
+
+		require.NoError(t, err)
+		require.Equal(t, []any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "ingress-nginx"}}}},
+			valueAt(t, values, "ingress.allowFrom"))
+	})
+
+	t.Run("a Gateway install names the public Gateway", func(t *testing.T) {
+		a := profileAnswers["minimal"]
+		a.ingressMode, a.gatewayParent, a.webhookGateway, a.tlsMode, a.tlsIssuer, a.webhookClass = "gateway", "gateways/private/https", "gateways/public/hooks", "upstream", "", ""
+
+		values, err := initValues(t, a)
+
+		require.NoError(t, err)
+		require.Equal(t, []any{map[string]any{"namespace": "gateways", "name": "public", "sectionName": "hooks"}}, valueAt(t, values, "exposure.webhooks.gateway.parentRefs"))
+	})
+
+	for name, tt := range map[string]struct {
+		change func(*answers)
+		want   string
+	}{
+		"a Gateway install without the public Gateway": {func(a *answers) {
+			a.ingressMode, a.gatewayParent, a.tlsMode, a.tlsIssuer = "gateway", "gateways/private", "upstream", ""
+		}, "--webhook-gateway-parent"},
+		"the private class":  {func(a *answers) { a.webhookClass = "nginx" }, "also the class of the private ingress"},
+		"the private domain": {func(a *answers) { a.webhookHost = a.domain }, "is also --domain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := profileAnswers["minimal"]
+			tt.change(&a)
+
+			_, err := initValues(t, a)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestIAMDatabaseSignIn(t *testing.T) {
+	iam := profileAnswers["production"]
+	iam.platform, iam.tlsMode, iam.ingressPeerCIDRs, iam.webhookAllowFrom, iam.postgresAWSRegion = "eks", "upstream", "10.0.0.0/19", "10.0.128.0/23", "us-east-1"
+
+	t.Run("the CA file makes the ConfigMap that the values name", func(t *testing.T) {
+		a := iam
+		values, err := initValues(t, a)
+		require.NoError(t, err)
+		require.Equal(t, postgresCAConfigMap, valueAt(t, values, "postgresql.external.caConfigMap"))
+
+		require.NoError(t, a.collect(nil))
+		var names []string
+		for _, spec := range a.secrets() {
+			names = append(names, spec.name)
+		}
+		require.Contains(t, names, postgresCAConfigMap)
+		require.NotContains(t, names, postgresSecretName)
+	})
+
+	t.Run("the owner role cannot provision", func(t *testing.T) {
+		a := iam
+		a.postgresProvision = "true"
+
+		_, err := initValues(t, a)
+
+		require.ErrorIs(t, err, ErrInvalidOption)
+		require.ErrorContains(t, err, "--postgres-master-password")
+	})
+}
+
+func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
+	for _, tt := range []struct {
+		name, auth, secret string
+		bootstrap, want    bool
+	}{
+		{name: "IAM sign-in", auth: "rdsIam", want: true},
+		{name: "IAM sign-in with the master password", auth: "rdsIam", bootstrap: true},
+		{name: "IAM sign-in with a bootstrap Secret", auth: "rdsIam", secret: "master"},
+		{name: "password sign-in", auth: "password"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.PostgreSQL.Mode, values.PostgreSQL.External.Auth, values.PostgreSQL.External.Bootstrap.MasterSecret = "external", tt.auth, tt.secret
+			r := &report{table: true}
+
+			(&setupCheck{values: values, bootstrap: tt.bootstrap}).checkPostgresDatabases(r)
+
+			require.Equal(t, tt.want, len(r.results) == 1)
+			if tt.want {
+				require.Equal(t, statusWarn, r.results[0].status)
+			}
 		})
 	}
 }

@@ -18,7 +18,7 @@ import (
 func TestValuesInitEKSKeepsTheInfraOverlayIdentity(t *testing.T) {
 	eks := func(change func(a *answers)) answers {
 		a := profileAnswers["production"]
-		a.platform, a.postgresProvider, a.storeRegion = "eks", "aurora", "ap-southeast-2"
+		a.platform, a.tlsMode, a.postgresProvider, a.storeRegion = "eks", "upstream", "aurora", "ap-southeast-2"
 		a.ingressPeerCIDRs = "10.0.0.0/19"
 		change(&a)
 		return a
@@ -34,10 +34,11 @@ func TestValuesInitEKSKeepsTheInfraOverlayIdentity(t *testing.T) {
 		{name: "eks defaults",
 			answers: eks(func(a *answers) { a.postgresAWSRegion = "ap-southeast-2" }),
 			want: map[string]any{
-				"objectStore.external.auth": "workloadIdentity", "postgresql.external.auth": "rdsIam", "postgresql.external.awsRegion": "ap-southeast-2",
+				"objectStore.external.auth": "workloadIdentity", "objectStore.external.createBuckets": false, "postgresql.external.auth": "rdsIam", "postgresql.external.awsRegion": "ap-southeast-2",
+				"postgresql.external.provision": false, "postgresql.external.ownerUser": postgresIAMOwner,
 			},
 			wantAbsent: []string{"objectStore.external.accessKey", "postgresql.external.existingSecret", "advanced.backup"},
-			notWantOut: []string{objectStoreSecret, postgresSecretName},
+			notWantOut: []string{objectStoreSecret, "secret generic " + postgresSecretName + " "},
 		},
 		{name: "eks with access keys and passwords",
 			answers: eks(func(a *answers) { a.postgresAuth, a.storeAuth = "password", "accessKey" }),
@@ -88,7 +89,7 @@ func TestValuesInitEKSKeepsTheInfraOverlayIdentity(t *testing.T) {
 // AWS region of the database, which the token is signed for.
 func TestValuesInitRDSIAMNeedsTheRegion(t *testing.T) {
 	a := profileAnswers["production"]
-	a.platform, a.postgresProvider, a.output = "eks", "aurora", filepath.Join(t.TempDir(), "values.yaml")
+	a.platform, a.tlsMode, a.postgresProvider, a.output = "eks", "upstream", "aurora", filepath.Join(t.TempDir(), "values.yaml")
 	a.ingressPeerCIDRs = "10.0.0.0/19"
 
 	err := valuesInit(nil, &bytes.Buffer{}, &a)

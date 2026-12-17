@@ -161,7 +161,7 @@ var chartRules = []chartRule{
 		when: func(v valueTree) bool {
 			return v.truthy("advanced.backup.enabled") && v.truthy("advanced.backup.target.endpoint") && !v.truthy("advanced.backup.target.existingSecret")
 		}},
-	{format: "advanced.vulnDatabase.threatCatalog.source=online cannot be used with advanced.vulnDatabase.toolData.source=bundle: the bundle carries the threat catalog, so set threatCatalog.source=bundle",
+	{format: "advanced.vulnDatabase.threatCatalog.source=online cannot be used with advanced.vulnDatabase.toolData.source=bundle: an install with offline vulnerability data has no route to the catalog; set threatCatalog.source=off (the offline bundle that Nullify publishes carries no threat catalog)",
 		when: func(v valueTree) bool {
 			return v.text("advanced.vulnDatabase.threatCatalog.source") == "online" && v.text("advanced.vulnDatabase.toolData.source") == "bundle"
 		}},

@@ -40,6 +40,9 @@ type setupCheck struct {
 	// installed is true when the release exists: the names must then point
 	// at its load balancer.
 	installed bool
+	// bootstrap is true when setup creates the databases with the master
+	// user of --postgres-master-password.
+	bootstrap bool
 }
 
 // run runs every setup check that applies.
@@ -52,6 +55,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkCertificate(ctx, r)
 	c.checkLoadBalancer(ctx, r)
 	c.checkPostgres(ctx, r)
+	c.checkPostgresDatabases(r)
 	c.checkObjectStore(ctx, r)
 	c.checkIssuer(ctx, r)
 	c.checkSourceControl(ctx, r)
@@ -93,10 +97,11 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 	const check = "licence install"
 	claims := c.lic.claims
 	if claims.InstallID == "" {
+		r.add(checkResult{check: check, status: statusFail, detail: downloadLicense(claims), fix: c.k.installLicenseFix()})
 		return
 	}
 	secret := firstNonEmpty(c.values.Advanced.Secrets.GeneratedSecret, name(c.k.release, "generated"))
-	request := fmt.Sprintf("nullify selfhosted license request --kube-context %s --namespace %s --release %s", c.k.context, c.k.namespace, c.k.release)
+	request := c.k.licenseRequestCommand()
 	_, data, found, err := readSecret(ctx, c.k, secret)
 	if err != nil {
 		r.fail(check, err.Error())
@@ -302,7 +307,7 @@ func exposedRole(role string, a *answers) bool {
 // saasWebhooks reports whether a source control service on the internet
 // sends webhooks to the install.
 func (a *answers) saasWebhooks() bool {
-	if a.webhooks == "relay" || a.profile == "airgapped" || a.licenseAirgapped {
+	if a.webhooks == "relay" || a.ingressMode == "none" || a.profile == "airgapped" || a.licenseAirgapped {
 		return false
 	}
 	switch a.scm {
@@ -449,7 +454,7 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 	switch {
 	case len(internal) > 0:
 		r.pass(check, "private: "+strings.Join(internal, ", "))
-	case slices.Contains(cloudIngressClasses, c.values.Ingress.ClassName) || (c.values.Ingress.ClassName == "" && slices.Contains([]string{"eks", "gke"}, c.values.Platform)):
+	case slices.Contains(cloudIngressClasses, c.values.Ingress.ClassName) || (c.values.Ingress.ClassName == "" && slices.Contains([]string{"eks", "gke", "oke"}, c.values.Platform)):
 		r.pass(check, "the cloud ingress class makes the load balancer at the install")
 	case len(public) > 0:
 		r.add(checkResult{check: check, status: statusWarn, detail: "only public load balancers: " + strings.Join(public, ", "),
@@ -463,6 +468,22 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 // notTestedFromValues is the detail of an external dependency that setup
 // cannot test from its answers.
 const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
+
+// checkPostgresDatabases warns when nothing in the install creates the
+// databases: the migration Job signs in with an IAM token and runs only the
+// schema migrations. Setup cannot sign in to look for them.
+func (c *setupCheck) checkPostgresDatabases(r *report) {
+	if c.values == nil || c.installed || c.bootstrap {
+		return
+	}
+	external := c.values.PostgreSQL.External
+	if c.values.PostgreSQL.Mode != "external" || external.Auth != "rdsIam" || external.Bootstrap.MasterSecret != "" {
+		return
+	}
+	r.add(checkResult{check: "postgresql databases", status: statusWarn,
+		detail: "with IAM sign-in (postgresql.external.auth rdsIam) the install does not create the databases, the extensions and the IAM roles, and stops at the migrations when they do not exist",
+		fix:    "pass --postgres-master-password (and --postgres-master-user) so that setup creates them; ignore this row when you created them"})
+}
 
 // checkPostgres connects to an external PostgreSQL server and checks its
 // TLS certificate as the sslmode of the answers does.
@@ -547,6 +568,10 @@ func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 	}
 	if c.a == nil || !c.a.external(c.a.storeMode) {
 		r.skip(check, "in the cluster")
+		return
+	}
+	if !c.a.externalStore() {
+		r.skip(check, notTestedFromValues)
 		return
 	}
 	endpoint := c.a.objectStoreEndpoint()

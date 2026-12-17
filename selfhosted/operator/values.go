@@ -129,6 +129,9 @@ type chartValues struct {
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
 			OwnerUser        string `json:"ownerUser"`
+			Bootstrap        struct {
+				MasterSecret string `json:"masterSecret"`
+			} `json:"bootstrap"`
 		} `json:"external"`
 	} `json:"postgresql"`
 	ObjectStore struct {

@@ -64,7 +64,7 @@ func TestCheckInstallIdentity(t *testing.T) {
 		status string
 		detail string
 	}{
-		{name: "no install id in the licence", claims: LicenseClaims{}},
+		{name: "a download licence", claims: LicenseClaims{ID: "lic-1"}, status: statusFail, detail: "lic-1 is a download licence"},
 		{name: "no install keys yet", claims: LicenseClaims{InstallID: "install-a"}, status: statusFail, detail: "has no install id yet"},
 		{name: "another install", claims: LicenseClaims{InstallID: "install-a"}, out: secret("install-b"), status: statusFail, detail: "this cluster is install install-b"},
 		{name: "another install key", claims: LicenseClaims{InstallID: "install-a", InstallPublicKey: "b3RoZXI="}, out: secret("install-a"), status: statusFail, detail: "names install key b3RoZXI="},
@@ -76,10 +76,6 @@ func TestCheckInstallIdentity(t *testing.T) {
 			c := &setupCheck{k: k, values: &chartValues{}, lic: &installLicenseFile{claims: tt.claims}}
 			r := &report{table: true}
 			c.checkInstallIdentity(t.Context(), r)
-			if tt.status == "" {
-				require.Empty(t, r.results)
-				return
-			}
 			require.Len(t, r.results, 1)
 			require.Equal(t, tt.status, r.results[0].status)
 			require.Contains(t, r.results[0].detail, tt.detail)

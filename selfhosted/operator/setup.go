@@ -543,7 +543,7 @@ func (r *setupRun) check(ctx context.Context) error {
 		rep.add(result)
 	}
 	rep.progress = progress
-	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
 	c.run(ctx, rep)
 	if len(c.clusterEgressTargets()) > 0 {
 		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
@@ -778,7 +778,7 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 func (r *setupRun) preflight(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
-	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
 	c.probeClusterEgress(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {

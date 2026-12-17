@@ -33,6 +33,9 @@ const (
 	scmGitHubEnterprise    = "github-enterprise"
 	scmGitLab              = "gitlab"
 	scmBitbucketDataCenter = "bitbucket-datacenter"
+	// scmFromValues is the answer for source control that only the -f values
+	// files of setup write: Bitbucket Cloud and Azure DevOps.
+	scmFromValues = "values-files"
 )
 
 // githubCom is the URL of GitHub.com.
@@ -42,6 +45,11 @@ const githubCom = "https://github.com"
 // ends TLS with an ACM certificate and cannot use a certificate in a
 // Kubernetes Secret.
 const albIngressClass = "alb"
+
+// postgresIAMOwner is the default owner role with RDS IAM sign-in. It is not
+// postgres, the usual master user: the rds_iam grant stops the password
+// sign-in of a role, and the bootstrap Job signs in as the master user.
+const postgresIAMOwner = "nullify_owner"
 
 // scmCAMountPath is the file of the advanced.trust.caConfigMap CA in the Dex
 // Pod.
@@ -69,7 +77,7 @@ var (
 
 	// knownIngressClasses are the classes whose controller Pods the chart
 	// admits without ingress.allowFrom.
-	knownIngressClasses = []string{"nginx", "nginx-internal", "traefik", "webapprouting.kubernetes.azure.com", "openshift-default"}
+	knownIngressClasses = []string{"nginx", "nginx-internal", "traefik", "webapprouting.kubernetes.azure.com"}
 	observeModes        = []string{"bundled", "otlp", "off"}
 
 	// platformPublicClasses is the internet-facing class of the webhook
@@ -78,9 +86,16 @@ var (
 	// class.
 	platformPublicClasses = map[string]string{"eks": "alb", "gke": "gce", "aks": "nginx-public", "iks": "public-iks-k8s-nginx", "openshift": "openshift-public"}
 
+	// anyNamespaceIngressPods are the classes whose default peers are Pods
+	// with one label in any namespace; the value is the usual namespace of
+	// the controller. The Pods of a public controller of the same kind match
+	// these peers too, so with a public webhook ingress the chart requires
+	// ingress.allowFrom.
+	anyNamespaceIngressPods = map[string]string{"nginx": "ingress-nginx", "traefik": "traefik"}
+
 	// cloudIngressClasses are the classes of cloud load balancers that send
 	// traffic straight to Pod IPs; ingress.allowFrom needs their ranges.
-	cloudIngressClasses = []string{"alb", "gce", "gce-internal", "azure-application-gateway"}
+	cloudIngressClasses = []string{"alb", "gce", "gce-internal", "azure-application-gateway", "native-ic-ingress-class"}
 
 	// nullifyGatewayModels are the models that the Nullify AI gateway serves
 	// (ai.mode=nullifyGateway in the chart).
@@ -123,6 +138,9 @@ type answers struct {
 	webhooks     string
 	webhookHost  string
 	webhookClass string
+	// webhookGateway is the internet-facing Gateway of the webhook host, as
+	// namespace/name[/section], with ingress.mode gateway.
+	webhookGateway string
 	// webhookAllowFrom are the CIDRs that reach the webhook port of the api:
 	// the subnets of the internet-facing load balancer or the Pods of its
 	// controller (exposure.webhooks.allowFrom).
@@ -217,6 +235,16 @@ type answers struct {
 	// valuesAnswered holds the flags of the questions that the -f values
 	// files of setup answer. Setup does not ask them.
 	valuesAnswered map[string]bool
+	// valuesGiven holds the answers that the values files give, by flag. The
+	// chart checks them: it takes more choices than the questions offer.
+	valuesGiven map[string]string
+	// otherConnectors is true when the values files sign people in through
+	// Dex connectors other than GitHub and GitLab, such as LDAP. Setup then
+	// does not know the keys of the connector Secret.
+	otherConnectors bool
+	// valuesAIProviders are the AI providers of a values file that also names
+	// providers which no --ai-providers answer gives. Setup makes their keys.
+	valuesAIProviders []string
 	// referenced holds the names that the merged values of setup use. When
 	// it is set, setup makes only the Secrets that the values name.
 	referenced map[string]bool
@@ -239,6 +267,12 @@ type question struct {
 }
 
 func (a *answers) external(mode string) bool { return mode == "external" }
+
+// externalStore reports an external object store that the questions write. The
+// values files of setup write the others (Google Cloud Storage, Azure Blob).
+func (a *answers) externalStore() bool {
+	return a.external(a.storeMode) && (a.storeProvider == "" || slices.Contains(storeProviders, a.storeProvider))
+}
 
 // airgapped reports an air-gapped install: the airgapped profile or an
 // air-gapped licence.
@@ -281,7 +315,7 @@ func (a *answers) nullifyGateway() bool { return a.aiProviders == aiProviderNull
 // depend on earlier answers, so the list is built again after each answer.
 func (a *answers) questions() []question {
 	profileDefault := func(minimal, other string) string {
-		if a.profile == "minimal" {
+		if a.profile == "minimal" || a.valuesAnswered["profile"] {
 			return minimal
 		}
 		return other
@@ -310,7 +344,7 @@ func (a *answers) questions() []question {
 				"or relay (they cannot: the install reads the GitHub deliveries and the changes of each relay connection itself, and nothing is public)"},
 		{field: &a.ingressMode, flag: "ingress-mode", prompt: "Routing", choices: ingressModes, fallback: "ingress", usage: "ingress (an Ingress) or gateway (Gateway API HTTPRoutes)"},
 	}
-	tlsDefault := "certManager"
+	tlsDefault, tlsChoices := "certManager", tlsModes
 	if a.certManagerChecked && !a.certManager {
 		tlsDefault = "secret"
 	}
@@ -321,23 +355,31 @@ func (a *answers) questions() []question {
 			question{field: &a.gatewayParent, flag: "gateway-parent", prompt: "Gateway as namespace/name[/section]"},
 			question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
-	} else {
+	} else if a.ingressMode != "none" {
 		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: presetIngressClass(a.platform)})
-		if a.ingressClass == albIngressClass {
+		if a.usesALB() {
 			tlsDefault = "upstream"
+			if a.tlsMode == "" {
+				tlsChoices = []string{"upstream"}
+			}
 		}
 		switch {
-		case slices.Contains(knownIngressClasses, a.ingressClass):
+		case anyNamespaceIngressPods[a.ingressClass] != "" && a.saasWebhooks():
+			qs = append(qs, question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the private ingress controller Pods, which the NetworkPolicy admits",
+				fallback: firstNonEmpty(ingressNamespaceDefault(a.platform), anyNamespaceIngressPods[a.ingressClass]),
+				usage:    "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
+		case a.chartAdmitsIngressClass():
 		case slices.Contains(cloudIngressClasses, a.ingressClass):
 			qs = append(qs, question{field: &a.ingressPeerCIDRs, flag: "ingress-peer-cidrs",
 				prompt: "Address ranges of the cloud load balancers that send traffic to the Pods, comma-separated, which the NetworkPolicy admits"})
 		default:
 			qs = append(qs, question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the ingress controller Pods, which the NetworkPolicy admits",
-				usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
+				fallback: ingressNamespaceDefault(a.platform),
+				usage:    "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
 		}
 	}
-	qs = append(qs, question{field: &a.tlsMode, flag: "tls-mode", prompt: "TLS", choices: tlsModes, fallback: tlsDefault,
-		usage: "certManager (a ClusterIssuer issues the certificate; ingress mode only), secret (the Secret nullify-tls) or upstream (a load balancer or the Gateway listener ends TLS)"})
+	qs = append(qs, question{field: &a.tlsMode, flag: "tls-mode", prompt: "TLS", choices: tlsChoices, fallback: tlsDefault,
+		usage: "certManager (a ClusterIssuer issues the certificate; ingress mode only), secret (the Secret nullify-tls) or upstream (a load balancer or the Gateway listener ends TLS; the only choice with an AWS ALB, which takes its certificate from ACM)"})
 	if a.tlsMode == "certManager" {
 		qs = append(qs, question{field: &a.tlsIssuer, flag: "tls-issuer", prompt: "cert-manager ClusterIssuer"})
 	}
@@ -360,6 +402,7 @@ func (a *answers) questions() []question {
 	}
 
 	switch a.scm {
+	case scmFromValues:
 	case scmBitbucketDataCenter:
 		qs = append(qs,
 			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "Workspace id of the tenant: a stable id that you choose (letters, digits and dashes; the tenant is Bitbucket-<id>)"},
@@ -386,7 +429,7 @@ func (a *answers) questions() []question {
 			baseURL,
 			question{field: &a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
 			question{field: &a.githubAppSlug, flag: "github-app-slug", prompt: "GitHub App slug (the name in its URL)", optional: true},
-			question{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id"},
+			question{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id", optional: a.identityMode == "oidc" && a.valuesAnswered["github-app-id"]},
 			question{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
 			question{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
 			question{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (install the App on the organization first; the id ends its settings URL, .../settings/installations/<id>)",
@@ -407,10 +450,12 @@ func (a *answers) questions() []question {
 		qs = append(qs,
 			question{field: &a.postgresProvider, flag: "postgres-provider", prompt: "PostgreSQL provider", choices: postgresVendors, fallback: "generic"},
 		)
+		ownerDefault := "postgres"
 		if a.awsDatabase() {
 			qs = append(qs, question{field: &a.postgresAuth, flag: "postgres-auth", prompt: "PostgreSQL sign-in: password, or rdsIam (an RDS IAM token from the workload identity)",
 				choices: postgresAuths, fallback: awsDefault(a.platform, "rdsIam", "password")})
 			if a.postgresAuth == "rdsIam" {
+				ownerDefault = postgresIAMOwner
 				qs = append(qs, question{field: &a.postgresAWSRegion, flag: "postgres-aws-region", prompt: "AWS region of the database"})
 			}
 		}
@@ -420,16 +465,22 @@ func (a *answers) questions() []question {
 			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: postgresSSLModes, fallback: "verify-full"},
 			question{field: &a.postgresCAFile, flag: "postgres-ca-file", prompt: "PEM file of the PostgreSQL server CA (cloudsql, alloydb, oci, ibm and alibaba: the CA of the server; empty uses the bundled CA of rds, aurora and azure)",
 				optional: !slices.Contains([]string{"cloudsql", "alloydb", "oci", "ibm", "alibaba"}, a.postgresProvider)},
-			question{field: &a.postgresOwnerUser, flag: "postgres-owner-user", prompt: "PostgreSQL owner role", fallback: "postgres"},
-			question{field: &a.postgresProvision, flag: "postgres-provision", prompt: "Owner role creates the databases, roles and extensions", choices: booleans, fallback: "true"},
+			question{field: &a.postgresOwnerUser, flag: "postgres-owner-user", prompt: "PostgreSQL owner role", fallback: ownerDefault},
 		)
+		if !a.postgresTokenAuth() {
+			qs = append(qs, question{field: &a.postgresProvision, flag: "postgres-provision", prompt: "Owner role creates the databases, roles and extensions", choices: booleans, fallback: "true",
+				usage: "true: the owner role creates the databases, the roles and the extensions; false: you create them first. Only with password sign-in: with rdsIam, --postgres-master-password of setup creates them, or you do"})
+		}
 	}
 
 	qs = append(qs, question{field: &a.storeMode, flag: "object-store-mode", prompt: "Object store", choices: dependencyModes, fallback: profileDefault("internal", "external"),
 		usage: "internal (MinIO in the release) or external (Amazon S3 or an S3-compatible store)"})
 	if a.external(a.storeMode) {
 		qs = append(qs,
-			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform)},
+			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform)})
+	}
+	if a.externalStore() {
+		qs = append(qs,
 			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region (oke: the OCI region; iks: the COS region; ack: the region id such as cn-hangzhou)", fallback: "us-east-1"})
 		if a.storeProvider == "s3" {
 			qs = append(qs, question{field: &a.storeAuth, flag: "object-store-auth", prompt: "Object store sign-in: accessKey (a key in a Secret), or workloadIdentity (the IAM role of the ServiceAccounts)",
@@ -440,6 +491,8 @@ func (a *answers) questions() []question {
 				question{field: &a.storeEndpoint, flag: "object-store-endpoint", prompt: "Object store endpoint URL" + storeEndpointHint(a.platform)},
 				question{field: &a.storePathStyle, flag: "object-store-path-style", prompt: "Path-style addressing", choices: booleans, fallback: storePathStyleDefault(a.platform)})
 		}
+	}
+	if a.external(a.storeMode) {
 		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix (bucket names are global on S3: use your own)"})
 	} else {
 		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix", fallback: "nullify"})
@@ -490,7 +543,10 @@ func (a *answers) questions() []question {
 		qs = append(qs, question{field: &a.webhookHost, flag: "webhook-host", prompt: "Public DNS name of the webhook ingress, the only address on the internet",
 			fallback: webhookHostDefault(a.domain),
 			usage:    "public DNS name of the webhook ingress (exposure.webhooks.host), for example hooks.example.com: the only public address, for the webhooks of GitHub.com or GitLab.com; every other address stays private"})
-		if platformPublicClasses[a.platform] == "" {
+		if a.ingressMode == "gateway" {
+			qs = append(qs, question{field: &a.webhookGateway, flag: "webhook-gateway-parent", prompt: "Internet-facing Gateway of the webhook host as namespace/name[/section]",
+				usage: "internet-facing Gateway of the webhook host as namespace/name[/section] (exposure.webhooks.gateway.parentRefs), with --ingress-mode gateway"})
+		} else if platformPublicClasses[a.platform] == "" {
 			qs = append(qs, question{field: &a.webhookClass, flag: "webhook-ingress-class", prompt: "IngressClass of your internet-facing ingress controller, for the webhook ingress",
 				usage: "IngressClass of the internet-facing controller for the webhook ingress (exposure.webhooks.className); eks, gke, aks, iks and openshift have a default"})
 		}
@@ -503,6 +559,38 @@ func (a *answers) questions() []question {
 		qs = append(qs, a.secretQuestions()...)
 	}
 	return qs
+}
+
+// usesALB reports an ALB for the private ingress or for the public webhook
+// ingress. An ALB takes its certificate from ACM, so tls.mode is upstream.
+func (a *answers) usesALB() bool {
+	return a.ingressClass == albIngressClass || (a.saasWebhooks() && a.publicWebhookClass() == albIngressClass)
+}
+
+// publicWebhookClass is the class of the public webhook ingress: the answer,
+// or the class that the chart takes for the platform.
+func (a *answers) publicWebhookClass() string {
+	return firstNonEmpty(a.webhookClass, platformPublicClasses[a.platform])
+}
+
+// chartAdmitsIngressClass reports that the chart admits the controller Pods
+// of the ingress class without ingress.allowFrom: a known class, or the class
+// openshift-<name> of an OpenShift IngressController. The nginx controller of
+// ACK does not have the labels that the chart expects.
+func (a *answers) chartAdmitsIngressClass() bool {
+	if a.platform == "ack" && a.ingressClass == "nginx" {
+		return false
+	}
+	return slices.Contains(knownIngressClasses, a.ingressClass) || strings.HasPrefix(a.ingressClass, "openshift-")
+}
+
+// ingressNamespaceDefault is the namespace of the ingress controller that the
+// provider manages.
+func ingressNamespaceDefault(platform string) string {
+	if platform == "ack" || platform == "iks" {
+		return "kube-system"
+	}
+	return ""
 }
 
 func webhookHostDefault(domain string) string {
@@ -522,6 +610,9 @@ func (a *answers) exposureValues() map[string]any {
 	if a.webhookClass != "" {
 		webhooks["className"] = a.webhookClass
 	}
+	if a.webhookGateway != "" {
+		webhooks["gateway"] = map[string]any{"parentRefs": []any{gatewayParentRef(a.webhookGateway)}}
+	}
 	if a.webhookAllowFrom != "" {
 		var peers []any
 		for _, cidr := range strings.Split(a.webhookAllowFrom, ",") {
@@ -537,7 +628,7 @@ func (a *answers) exposureValues() map[string]any {
 // router Pods for an OpenShift IngressController. Every other class needs
 // exposure.webhooks.allowFrom, or the chart refuses the render.
 func (a *answers) chartDerivesWebhookPeers() bool {
-	class := firstNonEmpty(a.webhookClass, platformPublicClasses[a.platform])
+	class := a.publicWebhookClass()
 	return class == "gce" || strings.HasPrefix(class, "openshift-")
 }
 
@@ -610,6 +701,7 @@ func (a *answers) secrets() []secretSpec {
 		}})
 	}
 	switch {
+	case a.identityMode != "oidc" && a.otherConnectors:
 	case a.identityMode == "oidc":
 		specs = append(specs, secretSpec{name: oidcSecret, keys: []secretItem{{key: "client-secret", flag: "oidc-client-secret", prompt: "OIDC client secret"}}})
 	case a.scm == scmGitLab:
@@ -625,7 +717,7 @@ func (a *answers) secrets() []secretSpec {
 		specs = append(specs, secretSpec{name: a.scmCAConfigMap(), configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.scmCAFile}}})
 	}
 	var aiKeys []secretItem
-	for _, provider := range a.aiProviderList() {
+	for _, provider := range append(a.aiProviderList(), a.valuesAIProviders...) {
 		switch provider {
 		case "anthropic":
 			aiKeys = append(aiKeys, secretItem{key: "anthropic-api-key", flag: "anthropic-api-key", prompt: "Anthropic API key"})
@@ -656,11 +748,11 @@ func (a *answers) secrets() []secretSpec {
 			role("vulndb-app-password", "postgres-vulndb-app-password", "password of the vulnerability database app role"),
 			role("vulndb-readonly-password", "postgres-vulndb-readonly-password", "password of the vulnerability database readonly role"),
 		}})
-		if a.postgresCAFile != "" {
-			specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.postgresCAFile}}})
-		}
 	}
-	if a.external(a.storeMode) && !a.storeWorkloadIdentity() {
+	if a.external(a.postgresMode) && a.postgresCAFile != "" {
+		specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.postgresCAFile}}})
+	}
+	if a.externalStore() && !a.storeWorkloadIdentity() {
 		specs = append(specs, secretSpec{name: objectStoreSecret, keys: []secretItem{
 			{key: "access-key-id", flag: "object-store-access-key-id", prompt: "object store access key id"},
 			{key: "secret-access-key", flag: "object-store-secret-access-key", prompt: "object store secret access key"},
@@ -811,7 +903,7 @@ func (a *answers) collect(p *prompter) error {
 		if *q.field == "" && !q.optional {
 			missing = append(missing, "--"+q.flag)
 		}
-		if *q.field != "" && q.choices != nil && !slices.Contains(q.choices, *q.field) {
+		if *q.field != "" && q.choices != nil && !slices.Contains(q.choices, *q.field) && *q.field != a.valuesGiven[q.flag] {
 			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, q.flag, *q.field, strings.Join(q.choices, ", "))
 		}
 	}
@@ -836,7 +928,7 @@ func (a *answers) collect(p *prompter) error {
 // profile: the sandbox guests have no public egress and reach the store
 // only at its CIDRs.
 func (a *answers) needsObjectStoreCIDRs() bool {
-	return a.profile == "airgapped" && a.external(a.storeMode)
+	return a.profile == "airgapped" && a.externalStore()
 }
 
 // objectStoreEndpoint is the address of the external object store, as the
@@ -986,7 +1078,7 @@ func (a *answers) validatePrivateServer() error {
 		}
 		cidrs = append(cidrs, prefix.Masked().String())
 	}
-	if a.privateServer() && a.airgapped() && len(cidrs) == 0 {
+	if a.privateServer() && a.airgapped() && len(cidrs) == 0 && !a.valuesAnswered["scm-cidrs"] {
 		return fmt.Errorf("%w: an air-gapped install reaches the source control server only at its addresses: set --scm-cidrs", ErrInvalidOption)
 	}
 	a.scmCIDRs = strings.Join(cidrs, ",")
@@ -1051,7 +1143,7 @@ func (a *answers) validate() error {
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
 	}
-	if _, err := mail.ParseAddress(a.adminEmail); err != nil {
+	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !a.valuesAnswered["admin-email"]) {
 		return invalid("--admin-email %q is not an email address", a.adminEmail)
 	}
 	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "github-installation-id": a.githubInstallationID, "postgres-port": a.postgresPort} {
@@ -1060,12 +1152,21 @@ func (a *answers) validate() error {
 		}
 	}
 	if a.ingressMode == "gateway" {
-		if parts := strings.Split(a.gatewayParent, "/"); len(parts) < 2 || len(parts) > 3 || parts[0] == "" || parts[1] == "" {
-			return invalid("--gateway-parent %q (want namespace/name or namespace/name/section)", a.gatewayParent)
+		for flag, spec := range map[string]string{"gateway-parent": a.gatewayParent, "webhook-gateway-parent": a.webhookGateway} {
+			if spec == "" {
+				continue
+			}
+			if parts := strings.Split(spec, "/"); len(parts) < 2 || len(parts) > 3 || parts[0] == "" || parts[1] == "" {
+				return invalid("--%s %q (want namespace/name or namespace/name/section)", flag, spec)
+			}
 		}
 		if a.tlsMode == "certManager" {
 			return invalid("--tls-mode certManager works with --ingress-mode ingress only: the Gateway listener holds the certificate, so use upstream")
 		}
+	}
+	if a.ingressMode == "ingress" && a.tlsMode != "upstream" && a.usesALB() {
+		return invalid("--tls-mode %s does not work with the ingress class alb: an ALB takes its certificate from ACM and ignores Kubernetes TLS Secrets. "+
+			"Use --tls-mode upstream, with an ACM certificate for each host", a.tlsMode)
 	}
 	if ip := net.ParseIP(a.sandboxDNSIP); a.sandboxDNSIP != "" && ip == nil {
 		return invalid("--sandbox-dns-ip %q is not an IP address", a.sandboxDNSIP)
@@ -1091,12 +1192,24 @@ func (a *answers) validate() error {
 			return invalid("--ingress-peer-cidrs %q (want CIDRs such as 10.0.0.0/16, comma-separated)", a.ingressPeerCIDRs)
 		}
 	}
+	if a.saasWebhooks() {
+		if a.webhookHost == a.domain && a.domain != "" {
+			return invalid("--webhook-host %q is also --domain: the webhook ingress needs a DNS name of its own, for example hooks.%s", a.webhookHost, a.domain)
+		}
+		if class := a.publicWebhookClass(); a.ingressMode == "ingress" && class != "" && class == a.ingressClass && class != albIngressClass {
+			return invalid("--webhook-ingress-class %s is also the class of the private ingress: name an internet-facing class of its own", class)
+		}
+	}
 	if a.webhookAllowFrom != "" {
 		cidrs, err := nonzeroCIDRs("webhook-allow-from", a.webhookAllowFrom)
 		if err != nil {
 			return err
 		}
 		a.webhookAllowFrom = cidrs
+	}
+	if a.postgresTokenAuth() && a.postgresProvision == "true" {
+		return invalid("--postgres-provision true needs password sign-in: with IAM sign-in the owner role cannot create the databases. " +
+			"Remove the answer, and give setup --postgres-master-password so that it creates them, or create them first")
 	}
 	if err := a.validateAI(); err != nil {
 		return err
@@ -1146,7 +1259,7 @@ func (a *answers) validateAI() error {
 			return err
 		}
 		id := model["id"].(string)
-		if !slices.Contains(allowed, id) {
+		if !slices.Contains(allowed, id) && a.aiModelSpec != a.valuesGiven["ai-model"] {
 			return fmt.Errorf("%w: --ai-model %q (the id is one of %s)", ErrInvalidOption, id, strings.Join(allowed, ", "))
 		}
 		a.aiModel = model
@@ -1160,7 +1273,7 @@ func (a *answers) validateAI() error {
 		a.bedrockModels = models
 	}
 	for flag, model := range map[string]string{"model-small": a.modelSmall, "model-standard": a.modelStandard, "model-large": a.modelLarge} {
-		if model != "" && !slices.Contains(allowed, model) {
+		if model != "" && !slices.Contains(allowed, model) && model != a.valuesGiven[flag] {
 			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, flag, model, strings.Join(allowed, ", "))
 		}
 	}
@@ -1218,13 +1331,15 @@ func (a *answers) values() map[string]any {
 			"sslMode":        a.postgresSSLMode,
 			"existingSecret": postgresSecretName,
 			"ownerUser":      a.postgresOwnerUser,
-			"provision":      a.postgresProvision == "true",
+			"provision":      a.postgresProvision == "true" && !a.postgresTokenAuth(),
 		}
 		if a.postgresCAFile != "" {
 			external["caConfigMap"] = postgresCAConfigMap
 		}
 		if a.postgresTokenAuth() {
 			delete(external, "existingSecret")
+		}
+		if a.awsDatabase() && a.postgresAuth == "rdsIam" {
 			external["auth"], external["awsRegion"] = "rdsIam", a.postgresAWSRegion
 		}
 		values["postgresql"].(map[string]any)["external"] = external
@@ -1369,23 +1484,31 @@ func (a *answers) ingressValues() map[string]any {
 		ingress["allowFrom"] = peers
 	}
 	if a.ingressMode == "gateway" {
-		parts := strings.Split(a.gatewayParent, "/")
-		parent := map[string]any{"namespace": parts[0], "name": parts[1]}
-		if len(parts) == 3 {
-			parent["sectionName"] = parts[2]
-		}
-		ingress["gateway"] = map[string]any{"parentRefs": []any{parent}}
+		ingress["gateway"] = map[string]any{"parentRefs": []any{gatewayParentRef(a.gatewayParent)}}
 		return ingress
 	}
-	if a.ingressClass != presetIngressClass(a.platform) {
+	if a.ingressClass != "" && a.ingressClass != presetIngressClass(a.platform) {
 		ingress["className"] = a.ingressClass
 	}
 	return ingress
 }
 
+// gatewayParentRef is the parentRefs entry of namespace/name[/section].
+func gatewayParentRef(spec string) map[string]any {
+	parts := strings.Split(spec, "/")
+	parent := map[string]any{"namespace": parts[0], "name": parts[1]}
+	if len(parts) == 3 {
+		parent["sectionName"] = parts[2]
+	}
+	return parent
+}
+
 func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
 		return map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
+	}
+	if a.scm == scmFromValues || a.otherConnectors {
+		return map[string]any{"mode": "dex"}
 	}
 	if a.scm == scmGitLab {
 		return map[string]any{"mode": "dex", "dex": map[string]any{
@@ -1443,12 +1566,12 @@ func (a *answers) githubValues() map[string]any {
 
 func (a *answers) objectStoreValues() map[string]any {
 	store := map[string]any{"mode": a.storeMode, "bucketPrefix": a.bucketPrefix}
-	if !a.external(a.storeMode) {
+	if !a.externalStore() {
 		return store
 	}
 	external := map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": objectStoreSecret}}
 	if a.storeWorkloadIdentity() {
-		external = map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "workloadIdentity"}
+		external = map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "workloadIdentity", "createBuckets": false}
 	}
 	if a.storeProvider == "s3Compatible" {
 		external["endpoint"] = a.storeEndpoint
@@ -1463,6 +1586,9 @@ func (a *answers) objectStoreValues() map[string]any {
 // role that an answer sets.
 func (a *answers) aiValues() map[string]any {
 	providers := a.aiProviderList()
+	if a.aiProviders == "" {
+		return map[string]any{}
+	}
 	if providers == nil {
 		return map[string]any{"enabled": false}
 	}
@@ -1858,6 +1984,8 @@ func (a *answers) allQuestions() []question {
 		a.scm = scm
 		all = append(all, a.questions()...)
 	}
+	a.scm, a.githubBaseURL, a.webhooks, a.licenseAirgapped, a.ingressMode = scmGitHub, "", "direct", false, "gateway"
+	all = append(all, a.questions()...)
 	*a = saved
 	return all
 }
@@ -1883,10 +2011,16 @@ func (a *answers) awsDatabase() bool {
 }
 
 // postgresTokenAuth is true when the release signs in to PostgreSQL with an
-// RDS IAM token. Then the release has no password Secret, and advanced.backup
+// IAM token of the cloud. Then the release has no password Secret, and advanced.backup
 // is off: the chart backs up only with password sign-in.
 func (a *answers) postgresTokenAuth() bool {
-	return a.awsDatabase() && a.postgresAuth == "rdsIam"
+	return (a.awsDatabase() && a.postgresAuth == "rdsIam") || a.postgresValuesAuth()
+}
+
+// postgresValuesAuth reports token sign-in that only the -f values files of
+// setup write: Cloud SQL IAM and Microsoft Entra ID.
+func (a *answers) postgresValuesAuth() bool {
+	return a.external(a.postgresMode) && slices.Contains([]string{"cloudSqlIam", "azureAd"}, a.valuesGiven["postgres-auth"])
 }
 
 // storeWorkloadIdentity is true when the release signs in to Amazon S3 with

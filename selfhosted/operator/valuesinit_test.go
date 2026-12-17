@@ -159,9 +159,11 @@ func TestValuesInitRender(t *testing.T) {
 			a.identityMode, a.oidcIssuer, a.gitlabSigninClientID = "oidc", "https://sso.acme.example", ""
 		}},
 		{name: "gitlab with relay webhooks", profile: "gitlab", change: func(a *answers) { a.webhooks = "relay" }},
-		{name: "gateway routes", profile: "minimal", change: func(a *answers) { a.ingressMode, a.gatewayParent = "gateway", "gateways/public/https" }},
+		{name: "gateway routes", profile: "minimal", change: func(a *answers) {
+			a.ingressMode, a.gatewayParent, a.webhookGateway = "gateway", "gateways/private/https", "gateways/public/https"
+		}},
 		{name: "gateway routes with upstream tls", profile: "production", change: func(a *answers) {
-			a.ingressMode, a.gatewayParent, a.tlsMode = "gateway", "gateways/public", "upstream"
+			a.ingressMode, a.gatewayParent, a.webhookGateway, a.tlsMode = "gateway", "gateways/private", "gateways/public", "upstream"
 		}},
 		{name: "tls from a secret", profile: "minimal", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "secret", "" }},
 		{name: "tls upstream", profile: "minimal", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "upstream", "" }},
@@ -169,7 +171,7 @@ func TestValuesInitRender(t *testing.T) {
 			a.ingressClass, a.ingressPeerNamespace = "haproxy", "haproxy-controller"
 		}},
 		{name: "eks with the ranges of its load balancers", profile: "production", change: func(a *answers) {
-			a.platform, a.ingressPeerCIDRs = "eks", "10.0.0.0/16"
+			a.platform, a.ingressPeerCIDRs, a.tlsMode, a.postgresAWSRegion = "eks", "10.0.0.0/16", "upstream", "us-east-1"
 		}},
 		{name: "gke", profile: "minimal", change: func(a *answers) { a.platform, a.ingressPeerCIDRs = "gke", "35.191.0.0/16,130.211.0.0/22" }},
 		{name: "tls from cert-manager", profile: "production", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "certManager", "letsencrypt" }},
@@ -238,6 +240,9 @@ func TestValuesInitRefuses(t *testing.T) {
 		change  func(*answers)
 		wantErr error
 	}{
+		{name: "a Kubernetes TLS Secret on an ALB", profile: "production", change: func(a *answers) {
+			a.platform, a.ingressPeerCIDRs = "eks", "10.0.0.0/16"
+		}, wantErr: ErrInvalidOption},
 		{name: "complete answers", profile: "minimal", change: func(*answers) {}},
 		{name: "production needs its database host", profile: "production", change: func(a *answers) { a.postgresHost = "" }, wantErr: ErrInvalidOption},
 		{name: "rds takes the bundled CA", profile: "production", change: func(a *answers) { a.postgresCAFile = "" }},
