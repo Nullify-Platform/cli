@@ -527,6 +527,8 @@ func TestEnterOnTheCommandList(t *testing.T) {
 		{name: "a command that needs an argument is filled", input: "/ste", keys: []tea.Msg{enter}, wantInput: "/steer "},
 		{name: "a command that acts is filled", input: "/acce", keys: []tea.Msg{enter}, wantInput: "/access "},
 		{name: "exit is filled", input: "/q", keys: []tea.Msg{enter}, wantInput: "/quit "},
+		{name: "a review is filled", input: "/rev", keys: []tea.Msg{enter}, wantInput: "/review "},
+		{name: "an export is filled", input: "/exp", keys: []tea.Msg{enter}, wantInput: "/export "},
 		{name: "a new chat is filled", input: "/n", keys: []tea.Msg{enter}, wantInput: "/new "},
 		{name: "text after the name is kept", input: "/acc work", keys: []tea.Msg{enter}, wantInput: "/acc work", wantHint: "Unknown command /acc. Type /help for the list."},
 		{name: "a match in the description does not run", input: "/spend", keys: []tea.Msg{enter}, wantInput: "/spend",

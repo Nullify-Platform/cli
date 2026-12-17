@@ -52,10 +52,10 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "history", usage: "/history [page]", description: "Read saved messages, newest page first", run: runHistory},
 		{name: "resume", aliases: []string{"sessions"}, usage: "/resume [title or ID]", description: "Continue an earlier chat", run: runResume},
 		{name: "find", usage: "/find <text>", description: "Find text in the current transcript", run: runFind},
-		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", run: runReview},
-		{name: "security-review", description: "Review the security of your changes, the same as /review", run: runReview},
+		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", acts: true, run: runReview},
+		{name: "security-review", description: "Review the security of your changes, the same as /review", acts: true, run: runReview},
 		{name: "init", usage: "/init [force]", description: "Create NULLIFY.md, the project instructions for Nullify", acts: true, run: confirmInit},
-		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", run: runMemory},
+		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", acts: true, run: runMemory},
 		{name: "model", usage: "/model [auto|id]", description: "Choose the model for subsequent messages in this session", run: runModel},
 		{name: "status", description: "Show the connection, organisation, folder and settings", run: runStatus},
 		{name: "statusline", usage: "/statusline [cmd|off]", description: "Show or set the status line under the input", run: runStatusLine},
@@ -78,10 +78,10 @@ func builtinCommands(opts Options) []slashCommand {
 			slashCommand{name: "cost", description: "Show organisation usage since this session started, the same as /usage", run: runUsage})
 	}
 	return append(commands, []slashCommand{
-		{name: "export", usage: "/export [file]", description: "Save the loaded messages as a Markdown file", run: runExport},
+		{name: "export", usage: "/export [file]", description: "Save the loaded messages as a Markdown file", acts: true, run: runExport},
 		{name: "copy", description: "Copy the last reply to the clipboard", run: runCopy},
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
-		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", run: runIDE},
+		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", acts: true, run: runIDE},
 		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
 		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
 		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", acts: true, run: runReconnect},
