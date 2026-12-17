@@ -139,8 +139,14 @@ func printInstallState(w io.Writer, state *InstallState) error {
 		licence += ": " + lic.Reason
 	}
 	line("Licence:      %s", licence)
-	if sync := licenseSyncLine(state.LicenseSync); sync != "" {
-		line("Licence sync: %s", sync)
+	if state.LicenseSync != nil {
+		sync := licenseSyncLine(*state.LicenseSync)
+		if sync == "" && state.Modes.Billing != "offline" {
+			sync = "off. This install does not receive a renewal from Nullify: install each licence file with nullify selfhosted license install <license.json> --apply"
+		}
+		if sync != "" {
+			line("Licence sync: %s", sync)
+		}
 	}
 	if lic.Region != "" || lic.Connectivity != "" {
 		line("Profile:      region %s, %s, AI %s", firstNonEmpty(lic.Region, "-"), firstNonEmpty(lic.Connectivity, "-"), firstNonEmpty(lic.AISource, "-"))
@@ -209,8 +215,7 @@ func usageReportWarning(report InstallUsageReport, now time.Time) string {
 		"and read the log of the last usage-report Job: nullify selfhosted support-bundle collects it"
 }
 
-// licenseSyncLine describes the last licence sync. It is empty for an install that does not sync its licence,
-// and for a release that does not report the sync.
+// licenseSyncLine describes the last licence sync. It is empty for an install that does not sync its licence.
 func licenseSyncLine(sync InstallLicenseSync) string {
 	if sync.Error != "" {
 		return "unknown" + suffix(sync.Error)

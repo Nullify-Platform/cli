@@ -95,7 +95,7 @@ func TestLicenseInstallPendingUsesTheSecretsOfTheRelease(t *testing.T) {
 func TestStatusShowsTheLicenceSyncAndTheReportDeadline(t *testing.T) {
 	soon := time.Now().Add(time.Hour)
 	state := InstallState{
-		LicenseSync: InstallLicenseSync{Enabled: true, Result: "settings_changed", PendingLicenseID: "lic-2", Next: "nullify selfhosted license install --pending --apply"},
+		LicenseSync: &InstallLicenseSync{Enabled: true, Result: "settings_changed", PendingLicenseID: "lic-2", Next: "nullify selfhosted license install --pending --apply"},
 		UsageReport: InstallUsageReport{OverdueAt: &soon},
 	}
 	var out bytes.Buffer
@@ -109,4 +109,12 @@ func TestStatusShowsTheLicenceSyncAndTheReportDeadline(t *testing.T) {
 	require.NoError(t, printInstallState(&out, &InstallState{UsageReport: InstallUsageReport{OverdueAt: &later}}))
 	require.NotContains(t, out.String(), "Licence sync")
 	require.NotContains(t, out.String(), "WARNING")
+
+	out.Reset()
+	require.NoError(t, printInstallState(&out, &InstallState{LicenseSync: &InstallLicenseSync{}, Modes: InstallModes{Billing: "local"}}))
+	require.Contains(t, out.String(), "Licence sync: off. This install does not receive a renewal from Nullify")
+
+	out.Reset()
+	require.NoError(t, printInstallState(&out, &InstallState{LicenseSync: &InstallLicenseSync{}, Modes: InstallModes{Billing: "offline"}}))
+	require.NotContains(t, out.String(), "Licence sync")
 }

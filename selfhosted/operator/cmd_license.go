@@ -24,6 +24,10 @@ const (
 	licenseRequestKeyID  = "install"
 )
 
+// licencePerInstall says why two installs never share a licence.
+const licencePerInstall = "Do not copy the\n" +
+	"generated Secret of one install to another: the two then share one licence, with its limits and its usage."
+
 // licenseRequestPayload is the signed part of a licence request token.
 type licenseRequestPayload struct {
 	InstallID        string    `json:"install_id"`
@@ -63,7 +67,8 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 			"and changes nothing. It never changes an install id or key that exists, and then needs no --apply.\n" +
 			"Send the token to Nullify: staff check it and send back the licence bundle (" + LicenseFileName + ")\n" +
 			"that names this install. Then run nullify selfhosted setup or license install with it. The token holds no\n" +
-			"secret and is valid for 30 days.",
+			"secret and is valid for 30 days.\n" +
+			"Each install needs its own request and licence, a test install too. " + licencePerInstall,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)

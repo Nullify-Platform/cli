@@ -128,7 +128,8 @@ func setupCommand(s *settings) *cobra.Command {
 			"With --apply it creates the namespace and the Secrets, installs the release, waits for it, runs health and\n" +
 			"doctor, and prints the URL and the next steps. The answers and the values are kept in the cluster (Secret\n" +
 			"<release>-setup), so later commands (config set, upgrade) never need a values file, and a setup that stops\n" +
-			"continues from the step that failed when you run it again.",
+			"continues from the step that failed when you run it again.\n" +
+			"Each install needs its own licence, a test install too. " + licencePerInstall,
 		Example: "  nullify selfhosted setup --license " + LicenseFileName + "\n" +
 			"  nullify selfhosted setup --license " + LicenseFileName + " --apply\n" +
 			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
@@ -194,6 +195,7 @@ func (r *setupRun) run(ctx context.Context) error {
 	r.say("Cluster: context %s, %d nodes, platform %s%s (cluster %s)", r.k.context, r.cluster.Nodes, r.cluster.Platform, cloudText(r.cluster.Cloud), r.cluster.ClusterID)
 	r.say("Licence: %s for %s, %s, region %s, products %s", lic.claims.ID, lic.claims.Customer, r.result.Connectivity,
 		firstNonEmpty(r.result.Region, "au"), strings.Join(lic.claims.Products, ", "))
+	r.say("Use this licence for this install only. A second install, such as one for tests, needs its own licence")
 
 	if r.state, err = readSetupState(ctx, r.k); err != nil {
 		return err
