@@ -251,7 +251,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			"the release, workloads (with those of the features the values turn on), migrations and wrapping key.\n" +
 			"It checks PostgreSQL from a temporary Pod: the version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with\n" +
 			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
-			"database. --no-pods leaves this out. --in-cluster also probes the other dependencies from a Pod.\n" +
+			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity. --no-pods leaves both out. --in-cluster also probes the other dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
@@ -306,8 +306,10 @@ func doctorCommand(s *settings) *cobra.Command {
 			checkAIKeys(ctx, k, values, r)
 			if noPods {
 				r.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked: --no-pods", fix: "run doctor without --no-pods"})
+				r.add(checkResult{check: identityCheck, status: statusSkip, detail: "not checked: --no-pods", fix: "run doctor without --no-pods"})
 			} else if !installed || len(s.values) > 0 {
 				checkPlannedDatabase(ctx, k, values, r)
+				checkCloudIdentities(ctx, k, values, r)
 			}
 			if installed {
 				if len(s.values) > 0 {
@@ -318,6 +320,9 @@ func doctorCommand(s *settings) *cobra.Command {
 				health(ctx, k, values, r)
 				if !noPods {
 					checkInstalledDatabase(ctx, k, values, r)
+					if len(s.values) == 0 {
+						checkInstalledIdentities(ctx, k, values, r)
+					}
 				}
 				if inCluster {
 					probeDependencies(ctx, k, values, r)
@@ -341,7 +346,7 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
 	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
-	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database is then not checked")
+	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database and the cloud identities are then not checked")
 	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
 }
