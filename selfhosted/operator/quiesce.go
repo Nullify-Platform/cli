@@ -395,7 +395,7 @@ func startDeployments(ctx context.Context, k *kube, timeout string, only []strin
 	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)); err != nil {
 		return fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
 	}
-	var started []string
+	var started []waitTarget
 	for _, item := range list.Items {
 		saved := item.Metadata.Annotations[replicasAnnotation]
 		if saved == "" || (only != nil && !slices.Contains(only, item.Metadata.Name)) {
@@ -411,15 +411,15 @@ func startDeployments(ctx context.Context, k *kube, timeout string, only []strin
 		if err := k.patch(ctx, "deployment/"+item.Metadata.Name, map[string]any{replicasAnnotation: nil}, map[string]any{"replicas": replicas}); err != nil {
 			return fmt.Errorf("start Deployment %s: %w", item.Metadata.Name, err)
 		}
-		started = append(started, "deployment/"+item.Metadata.Name)
+		started = append(started, waitTarget{ref: "deployment/" + item.Metadata.Name})
 	}
 	return waitRollouts(ctx, k, started, timeout)
 }
 
-// waitRollouts waits until each Deployment is ready, and prints the progress.
-// timeout is the limit for all the Deployments together, not for each.
-func waitRollouts(ctx context.Context, k *kube, deployments []string, timeout string) error {
-	if len(deployments) == 0 {
+// waitRollouts waits until each workload is ready, and prints the progress.
+// timeout is the limit for all the workloads together, not for each.
+func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout string) error {
+	if len(workloads) == 0 {
 		return nil
 	}
 	limit, err := time.ParseDuration(timeout)
@@ -427,19 +427,20 @@ func waitRollouts(ctx context.Context, k *kube, deployments []string, timeout st
 		return fmt.Errorf("%w: timeout %q: %w", ErrInvalidOption, timeout, err)
 	}
 	deadline := time.Now().Add(limit)
-	for i, deployment := range deployments {
+	for i, w := range workloads {
+		in := k.inNamespaceOf(w)
 		wait := timeout
 		if i > 0 {
 			left := time.Until(deadline).Round(time.Second)
 			if left <= 0 {
-				return fmt.Errorf("%w: %d Deployments, from %s on, were not ready within %s; they start without the CLI: nullify selfhosted health shows them",
-					ErrTimeout, len(deployments)-i, deployment, timeout)
+				return fmt.Errorf("%w: %d workloads, from %s on, were not ready within %s; they start without the CLI: nullify selfhosted health shows them",
+					ErrTimeout, len(workloads)-i, w.ref, timeout)
 			}
 			wait = left.String()
 		}
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for %s to be ready (%d of %d, up to %s)\n", deployment, i+1, len(deployments), wait)
-		if _, err := k.kubectlIn(ctx, "rollout", "status", deployment, "--timeout="+wait); err != nil {
-			return fmt.Errorf("start %s: %w", deployment, err)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for %s to be ready (%d of %d, up to %s)\n", w.ref, i+1, len(workloads), wait)
+		if _, err := in.kubectlIn(ctx, "rollout", "status", w.ref, "--timeout="+wait); err != nil {
+			return fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, err)
 		}
 	}
 	return nil

@@ -558,7 +558,8 @@ func rollbackCommand(s *settings) *cobra.Command {
 		Long: "rollback --backup <dir> takes the maintenance lock, stops what writes to the databases, restores the database\n" +
 			"dumps of the backup, rolls helm back to the revision of the backup and starts the workloads again. It is the\n" +
 			"one way back to an older chart, because the data goes back too: the data written since the backup is lost.\n" +
-			"Restore the object store buckets of buckets.json with the store's own tooling if they changed.",
+			"Restore the object store buckets of buckets.json with the store's own tooling if they changed.\n" +
+			"A rollback that failed continues when you run it again: it never restores the databases twice without --restore-again.",
 		Example: "  nullify selfhosted rollback --backup ./backup-1.3.2 --apply",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -582,6 +583,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.backupDir, "backup", "", "backup directory that nullify selfhosted upgrade or backup wrote")
 	cmd.Flags().BoolVar(&o.apply, "apply", false, "roll back (default: preview only)")
+	cmd.Flags().BoolVar(&o.restoreAgain, "restore-again", false, "restore the databases although a rollback already restored them: the data written since then is lost")
 	confirmReleaseFlag(cmd.Flags(), &o.confirmRelease)
 	return cmd
 }

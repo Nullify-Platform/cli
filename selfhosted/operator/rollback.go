@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ type rollbackOptions struct {
 	timeout        string
 	apply          bool
 	yes            bool
+	restoreAgain   bool
 	confirmRelease string
 }
 
@@ -67,6 +70,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return err
 	}
+	if o.backupDir, err = filepath.Abs(o.backupDir); err != nil {
+		return fmt.Errorf("find the backup folder: %w", err)
+	}
 	if manifest.Release != "" && (manifest.Release != k.release || manifest.Namespace != k.namespace) {
 		return fmt.Errorf("%w: the backup is of release %s in namespace %s, not %s in %s", ErrInvalidBackup, manifest.Release, manifest.Namespace, k.release, k.namespace)
 	}
@@ -102,9 +108,25 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			return fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
 		}
 	}
+	sum, err := fileSHA256(filepath.Join(o.backupDir, checksumsFile))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", checksumsFile, err)
+	}
+	prior, err := readJournal(ctx, k)
+	if err != nil {
+		return err
+	}
+	keepData, err := keepsRestoredData(prior, sum, manifest, o)
+	if err != nil {
+		return err
+	}
 
-	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, replace the databases %s with the backup of %s, roll helm back to revision %d (chart %s), start the workloads\n",
-		k.release, strings.Join(manifest.Databases, ", "), manifest.CreatedAt.Format(time.RFC3339), revision.Revision, revision.Chart)
+	data := fmt.Sprintf("replace the databases %s with the backup of %s", strings.Join(manifest.Databases, ", "), manifest.CreatedAt.Format(time.RFC3339))
+	if keepData {
+		data = fmt.Sprintf("keep the databases, because an earlier run of this rollback restored them at %s", prior.step(stepRestore).At.Format(time.RFC3339))
+	}
+	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, %s, roll helm back to revision %d (chart %s), start the workloads\n",
+		k.release, data, revision.Revision, revision.Chart)
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
 	}
@@ -115,15 +137,15 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return fmt.Errorf("%w. Nothing changed", err)
 	}
-	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, fmt.Sprintf("Rollback replaces the databases of release %s with the backup of %s: the data written since the backup is lost",
-		k.release, manifest.CreatedAt.Format(time.RFC3339))); err != nil {
+	warning := fmt.Sprintf("Rollback replaces the databases of release %s with the backup of %s: the data written since the backup is lost",
+		k.release, manifest.CreatedAt.Format(time.RFC3339))
+	if keepData {
+		warning = fmt.Sprintf("Rollback stops release %s, rolls its chart back and starts it again. It keeps the data", k.release)
+	}
+	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, warning); err != nil {
 		return err
 	}
 
-	prior, err := readJournal(ctx, k)
-	if err != nil {
-		return err
-	}
 	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
 		return refuseUnfinished(ctx, k)
 	}
@@ -132,9 +154,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	from, _ := installedVersion(ctx, k)
-	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir,
+	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
 		State: journalRunning, StartedAt: time.Now().UTC()}
-	if prior.unfinished() && prior.Operation == operationRollback && prior.BackupDir == o.backupDir {
+	if keepData {
 		for _, step := range prior.Steps {
 			if step.State == stepDone && (step.Name == stepRestore || step.Name == stepRollback) {
 				j.Steps = append(j.Steps, step)
@@ -168,7 +190,12 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: fix the cause and run the rollback again", err), j.save(cleanup, k, time.Now()))
+		again := "fix the cause and run the rollback again"
+		if j.stepDone(stepRestore) {
+			again += fmt.Sprintf(" with the same --backup. The databases were restored at %s. To repeat the rollback is safe: it does not restore them again, so the data written since then stays",
+				j.step(stepRestore).At.Format(time.RFC3339))
+		}
+		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", err, again), j.save(cleanup, k, time.Now()))
 	}
 	j.State = journalDone
 	if err := j.save(cleanup, k, time.Now()); err != nil {
@@ -179,6 +206,34 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
 	return nil
+}
+
+// keepsRestoredData reports whether an unfinished rollback already restored
+// this backup, so this run must only finish the other steps. It fails when the
+// last operation of the release is a rollback that restored the databases and
+// this run would restore them again: the application served users since.
+func keepsRestoredData(prior *journal, sum string, manifest backupManifest, o rollbackOptions) (bool, error) {
+	if o.restoreAgain || prior == nil || prior.Operation != operationRollback || !prior.stepDone(stepRestore) {
+		return false, nil
+	}
+	same := prior.BackupSHA256 == sum
+	if prior.BackupSHA256 == "" {
+		same = sameFolder(prior.BackupDir, o.backupDir)
+	}
+	if same && prior.unfinished() {
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: a rollback already restored the databases at %s, from the backup %s. To restore the backup of %s now loses all the data written since. "+
+		"If you want that, add --restore-again. nullify selfhosted maintenance status shows the last rollback",
+		ErrInvalidOption, prior.step(stepRestore).At.Format(time.RFC3339), prior.BackupDir, manifest.CreatedAt.Format(time.RFC3339))
+}
+
+// sameFolder reports whether two paths name one folder. An older journal can
+// hold a relative path.
+func sameFolder(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // rollbackSteps runs the steps of a rollback on ctx and writes the journal

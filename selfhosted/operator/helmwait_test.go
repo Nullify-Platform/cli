@@ -31,7 +31,7 @@ metadata:
 func TestReleaseJobsSkipsTheVulnDataImport(t *testing.T) {
 	jobs, err := releaseJobs([]byte(jobsManifest))
 	require.NoError(t, err)
-	require.Equal(t, []string{"nullify-blob-init"}, jobs)
+	require.Equal(t, []waitTarget{{ref: "job/nullify-blob-init"}}, jobs)
 }
 
 func TestHelmWaitDoesNotWaitForTheVulnDataImport(t *testing.T) {
@@ -88,8 +88,63 @@ func podsJSON(pods ...string) string {
 func TestReleaseWorkloadsSetsVulnDatabaseApart(t *testing.T) {
 	workloads, vulnDatabase, err := releaseWorkloads([]byte(vulnDatabaseManifest))
 	require.NoError(t, err)
-	require.Equal(t, []string{"deployment/nullify-api", "statefulset/nullify-postgresql"}, workloads)
-	require.Equal(t, "nullify-vuln-database", vulnDatabase)
+	require.Equal(t, []waitTarget{{ref: "deployment/nullify-api"}, {ref: "statefulset/nullify-postgresql"}}, workloads)
+	require.Equal(t, waitTarget{ref: "deployment/nullify-vuln-database"}, vulnDatabase)
+}
+
+const twoNamespacesManifest = `---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullify-api
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullify-sandbox-dns
+  namespace: nullify-jobs
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-jobs-init
+  namespace: nullify-jobs
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullify-vuln-database
+  namespace: nullify-data
+  labels: {app.kubernetes.io/component: vuln-database}
+`
+
+func TestHelmWaitReadsEachWorkloadInItsOwnNamespace(t *testing.T) {
+	const jobStatus = "kubectl --namespace nullify-jobs get job nullify-jobs-init "
+	calls := fakeTools(t, []response{
+		{match: "helm * get manifest nullify", out: twoNamespacesManifest},
+		{match: "helm *"},
+		{match: "kubectl --namespace nullify rollout status deployment/nullify-api *"},
+		{match: "kubectl --namespace nullify-jobs rollout status deployment/nullify-sandbox-dns *"},
+		{match: jobStatus + "--ignore-not-found --output=name", out: "job.batch/nullify-jobs-init\n"},
+		{match: jobStatus + "-o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
+		{match: "kubectl --namespace nullify-data get deployment --field-selector metadata.name=nullify-vuln-database -o json", out: vulnDatabaseReady},
+		{match: "*", exit: 1, stderr: "Error from server (NotFound)\n"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	require.NoError(t, k.helmWait(t.Context(), "45m", "rollback", "nullify", "3"))
+	require.Contains(t, loggedCalls(t, calls), jobStatus+"-o json", "a Job outside the release namespace is not skipped")
+}
+
+func TestAMissingWorkloadNamesItsNamespace(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "helm * get manifest nullify", out: twoNamespacesManifest},
+		{match: "helm *"},
+		{match: "kubectl --namespace nullify-jobs rollout status *", exit: 1, stderr: "Error from server (NotFound)\n"},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	require.ErrorContains(t, k.helmWait(t.Context(), "45m", "upgrade", "nullify", "chart.tgz"), "start deployment/nullify-sandbox-dns of namespace nullify-jobs")
 }
 
 func TestHelmWaitEndsWhileTheFirstVulnDataImportRuns(t *testing.T) {

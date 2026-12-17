@@ -839,16 +839,19 @@ func TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished(t *testing.T) {
 		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, prior)},
 		{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
 		{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
-		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+		{match: "kubectl*get cronjobs*", out: `{"items":[` +
+			`{"metadata":{"name":"nullify-retention","annotations":{"` + suspendAnnotation + `":"false"}},"spec":{"suspend":true}},` +
+			`{"metadata":{"name":"nullify-keys","annotations":{"` + suspendAnnotation + `":"true"}},"spec":{"suspend":true}}]}`},
 		{match: "kubectl*get deployments*", out: `{"items":[]}`},
 		{match: "kubectl*get pods*", out: `{"items":[]}`},
 		{match: "kubectl*get jobs*", out: `{"items":[]}`},
 	})
+	t.Chdir(filepath.Dir(dir))
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(New(Options{}))
 	root.SetOut(new(bytes.Buffer))
 	root.SetErr(new(bytes.Buffer))
-	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", "./" + filepath.Base(dir), "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
 
 	require.NoError(t, root.Execute())
 
@@ -857,9 +860,51 @@ func TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished(t *testing.T) {
 		require.NotContains(t, call, "pg_restore")
 	}
 	require.Less(t, indexOf(t, got, "get cronjobs"), indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m"))
+	indexOf(t, got, `patch cronjob/nullify-retention --type=merge --patch {"metadata":{"annotations":{"`+suspendAnnotation+`":null}},"spec":{"suspend":false}}`)
+	indexOf(t, got, `patch cronjob/nullify-keys --type=merge --patch {"metadata":{"annotations":{"`+suspendAnnotation+`":null}},"spec":{"suspend":true}}`)
+	indexOf(t, got, "delete lease nullify-maintenance")
 	j, _ := lastJournal(t, calls)
 	require.Equal(t, journalDone, j.State)
 	require.Equal(t, []string{"restore=done", "quiesce=done", "rollback=done", "resume=done"}, stepStates(j))
+}
+
+func TestRollbackRestoresAgainOnlyOnAnExplicitChoice(t *testing.T) {
+	dir := t.TempDir()
+	restored := []journalStep{{Name: stepRestore, State: stepDone}}
+	for _, tt := range []struct {
+		name     string
+		prior    *journal
+		again    bool
+		wantKeep bool
+		wantErr  error
+	}{
+		{name: "no earlier operation"},
+		{name: "the failed upgrade before the rollback", prior: &journal{Operation: operationUpgrade, State: journalFailed, BackupDir: dir}},
+		{name: "a restore that did not finish runs again in full",
+			prior: &journal{Operation: operationRollback, State: journalInterrupted, BackupDir: dir, Steps: []journalStep{{Name: stepRestore, State: stepFailed}}}},
+		{name: "the same backup in another folder", wantKeep: true,
+			prior: &journal{Operation: operationRollback, State: journalFailed, BackupDir: "/elsewhere", BackupSHA256: "sum", Steps: restored}},
+		{name: "a journal without the checksum", wantKeep: true,
+			prior: &journal{Operation: operationRollback, State: journalFailed, BackupDir: dir, Steps: restored}},
+		{name: "another backup", wantErr: ErrInvalidOption,
+			prior: &journal{Operation: operationRollback, State: journalFailed, BackupDir: dir, BackupSHA256: "other", Steps: restored}},
+		{name: "a finished rollback", wantErr: ErrInvalidOption,
+			prior: &journal{Operation: operationRollback, State: journalDone, BackupDir: dir, BackupSHA256: "sum", Steps: restored}},
+		{name: "a rollback that maintenance off --force ended", wantErr: ErrInvalidOption,
+			prior: &journal{Operation: operationRollback, State: journalForced, BackupDir: dir, BackupSHA256: "sum", Steps: restored}},
+		{name: "the explicit choice", again: true,
+			prior: &journal{Operation: operationRollback, State: journalFailed, BackupDir: dir, BackupSHA256: "sum", Steps: restored}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			keep, err := keepsRestoredData(tt.prior, "sum", backupManifest{}, rollbackOptions{backupDir: dir, restoreAgain: tt.again})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantKeep, keep)
+			if tt.wantErr != nil {
+				require.ErrorContains(t, err, "--restore-again")
+			}
+		})
+	}
 }
 
 func TestRenderMigrationStatusJob(t *testing.T) {
