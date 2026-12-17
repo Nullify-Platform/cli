@@ -68,8 +68,17 @@ func startToolboxMode(ctx context.Context, k *kube, values *chartValues, mode to
 	if err != nil {
 		return nil, err
 	}
-	pod := manifest["metadata"].(map[string]any)["name"].(string)
+	t, err := startPod(ctx, k, manifest)
+	if err != nil {
+		return nil, err
+	}
+	t.tokenAuth = values.facts.ReadonlyPostgres.TokenAuth
+	return t, nil
+}
 
+// startPod creates the Pod of manifest and waits until it is ready.
+func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, error) {
+	pod := manifest["metadata"].(map[string]any)["name"].(string)
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("encode toolbox Pod: %w", err)
@@ -77,7 +86,7 @@ func startToolboxMode(ctx context.Context, k *kube, values *chartValues, mode to
 	if err := k.apply(ctx, data); err != nil {
 		return nil, fmt.Errorf("create toolbox Pod: %w", err)
 	}
-	t := &toolbox{k: k, pod: pod, tokenAuth: values.facts.ReadonlyPostgres.TokenAuth}
+	t := &toolbox{k: k, pod: pod}
 	if _, err := k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+pod, "--timeout=300s"); err != nil {
 		t.stop(ctx)
 		return nil, fmt.Errorf("toolbox Pod %s did not become ready: %w", pod, err)

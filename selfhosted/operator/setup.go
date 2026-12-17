@@ -862,6 +862,11 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	preflight(ctx, r.k, r.values, rep)
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
 	c.probeClusterEgress(ctx, rep)
+	if r.bootstrap != nil {
+		rep.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked before the install: the bootstrap Job creates the databases and the extensions with --postgres-master-password"})
+	} else {
+		checkPlannedDatabase(ctx, r.k, r.values, rep)
+	}
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)

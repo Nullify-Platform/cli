@@ -239,7 +239,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 }
 
 func doctorCommand(s *settings) *cobra.Command {
-	var inCluster, drain, fix, apply bool
+	var inCluster, noPods, drain, fix, apply bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check that the cluster can run the release, and the health of an installed release",
@@ -248,7 +248,10 @@ func doctorCommand(s *settings) *cobra.Command {
 			"or of the installed release; with -f, helm renders the chart, which refuses wrong values. It checks the platform\n" +
 			"value and that every Secret of nullify selfhosted secrets init has its keys. It sends each AI provider with an API key\n" +
 			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also checks\n" +
-			"the release, workloads (with those of the features the values turn on), migrations and wrapping key. --in-cluster also probes the dependencies from a Pod.\n" +
+			"the release, workloads (with those of the features the values turn on), migrations and wrapping key.\n" +
+			"It checks PostgreSQL from a temporary Pod: the version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with\n" +
+			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
+			"database. --no-pods leaves this out. --in-cluster also probes the other dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
@@ -301,6 +304,11 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
+			if noPods {
+				r.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked: --no-pods", fix: "run doctor without --no-pods"})
+			} else if !installed || len(s.values) > 0 {
+				checkPlannedDatabase(ctx, k, values, r)
+			}
 			if installed {
 				if len(s.values) > 0 {
 					if values, err = installedRelease(ctx, k); err != nil {
@@ -308,6 +316,9 @@ func doctorCommand(s *settings) *cobra.Command {
 					}
 				}
 				health(ctx, k, values, r)
+				if !noPods {
+					checkInstalledDatabase(ctx, k, values, r)
+				}
 				if inCluster {
 					probeDependencies(ctx, k, values, r)
 					checkBlobStore(ctx, k, values, r)
@@ -330,6 +341,7 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
 	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
+	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database is then not checked")
 	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
 }

@@ -516,7 +516,7 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 
 	probeKubeAPI(ctx, k, box, values, r)
 	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "postgres,objectstore")
-	for _, result := range preflightResults(out, err) {
+	for _, result := range databaseResults(preflightResults(out, err)) {
 		r.add(result)
 	}
 
