@@ -26,7 +26,9 @@ var errClientRefused = errors.New("the identity provider refuses the client secr
 
 // checkClientSecret asks the token endpoint of the identity provider about a
 // code that nobody has. A provider that refuses the client answers
-// invalid_client before it looks at the code, and then nobody can sign in. The
+// invalid_client, or unauthorized_client as Keycloak does, before it looks at
+// the code, and then nobody can sign in. Only invalid_grant means that the
+// provider accepted the client and looked at the code. The
 // request starts no session and changes nothing at the provider.
 func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values *chartValues, r *report) {
 	identity := values.Identity
@@ -34,8 +36,8 @@ func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values
 		return
 	}
 	notChecked := func(err error) {
-		r.add(checkResult{check: clientSecretCheck, status: statusNotChecked, detail: "no answer to this machine: " + err.Error(),
-			fix: "run doctor on a machine that reaches " + identity.IssuerURL})
+		r.add(checkResult{check: clientSecretCheck, status: statusNotChecked, detail: "no clear answer to this machine: " + err.Error(),
+			fix: "run doctor on a machine that reaches " + identity.IssuerURL + ", or sign in once to test the secret"})
 	}
 
 	_, data, found, err := readSecret(ctx, k, identity.ClientSecretSecret)
@@ -89,7 +91,7 @@ func askTokenEndpoint(ctx context.Context, client *http.Client, issuer, clientID
 		return fmt.Errorf("%w: the discovery document of %s names no https token endpoint (status %d)", ErrInvalidOption, issuer, status)
 	}
 
-	var refused error
+	var refused, unclear error
 	for _, method := range []string{"client_secret_basic", "client_secret_post"} {
 		if len(discovery.Methods) > 0 && !slices.Contains(discovery.Methods, method) {
 			continue
@@ -98,13 +100,20 @@ func askTokenEndpoint(ctx context.Context, client *http.Client, issuer, clientID
 		if err != nil {
 			return err
 		}
-		if answer.Error != "invalid_client" {
+		switch answer.Error {
+		case "invalid_grant":
 			return nil
+		case "invalid_client", "unauthorized_client":
+			refused = errClientRefused
+			if answer.Description != "" {
+				refused = fmt.Errorf("%w: %s", errClientRefused, truncate(cell(answer.Description), 240))
+			}
+		default:
+			unclear = fmt.Errorf("%w: the token endpoint answers %q to a test code, which does not tell", ErrInvalidOption, truncate(cell(answer.Error), 80))
 		}
-		refused = errClientRefused
-		if answer.Description != "" {
-			refused = fmt.Errorf("%w: %s", errClientRefused, truncate(cell(answer.Description), 240))
-		}
+	}
+	if unclear != nil {
+		return unclear
 	}
 	if refused == nil {
 		return fmt.Errorf("%w: the provider supports no client secret at its token endpoint", ErrInvalidOption)
