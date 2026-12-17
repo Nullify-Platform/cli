@@ -888,7 +888,13 @@ async def exercise(t, fixture, project, before):
     await t.key("Control+c")
 
     await t.resize(82, 22)
-    await t.submit("/resume")
+    await t.submit("/sessions")
+    await t.expect("Demo chat 01")
+    await t.key("F3")
+    await t.expect("F3 Home · F4 Sessions")
+    await t.expect("Restore CI")
+    await t.shot("session-home")
+    await t.key("F4")
     await t.expect("Demo chat 01")
     for _ in range(19):
         await t.keys.press("ArrowDown")

@@ -88,7 +88,7 @@ func (s ticketSource) page(ctx context.Context) (*output.WorkPage, error) {
 		id, title, url := output.Cell(item.id, 128), output.Cell(item.title, 220), output.Cell(item.url, 512)
 		detail := fmt.Sprintf("%s · %s\n%s\n%s", priority, id, title, url)
 		fmt.Fprintf(&b, "\n%s", detail)
-		page.Items = append(page.Items, output.WorkItem{ID: id, Title: title, Status: priority, Context: s.name + " · " + id,
+		page.Items = append(page.Items, output.WorkItem{ID: id, Title: title, Status: priority, Context: s.name,
 			Open: func(context.Context) (string, error) { return detail, nil },
 		})
 	}

@@ -47,6 +47,12 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	}
 	muted := m.theme.Muted.Render
 	title := m.theme.Accent.Render("▚ ") + m.theme.Bold.Render("Nullify") + muted("  "+version)
+	if len(m.home.rows) > 0 && m.opts.Backend == "" {
+		navigation := "F3 Home · F4 Sessions"
+		if gap := width - ansi.StringWidth(title) - ansi.StringWidth(navigation); gap >= 2 {
+			title += strings.Repeat(" ", gap) + muted(navigation)
+		}
+	}
 	lines := []string{ansi.Truncate(title, width, "…")}
 	if height >= 5 {
 		context := chat.SafeLine(joinNonEmpty(" · ", m.opts.Org, m.opts.Host))
