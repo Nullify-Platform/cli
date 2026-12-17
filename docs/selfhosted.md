@@ -219,6 +219,23 @@ The upgrade then completes, prints each failed check with its fix and ends
 with exit code 12 (0: every check passed; 1: the upgrade failed). With `-o
 json` the envelope of exit code 12 has `ok: true`.
 
+A first vulnerability import that failed or cannot start does not roll back
+either, but the upgrade names it and ends with exit code 12. `rollback
+--apply` also ends with exit code 12 when the rollback is complete and the
+licence settings still need an action.
+
+Before an upgrade changes anything, its preflight also runs these checks:
+
+| Row | What it proves |
+| --- | --- |
+| `postgres.*` | The external PostgreSQL has a supported version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with vector that works, the rights of the owner role, free connections and no long or blocked transaction. The fix has the SQL and the role that runs it. |
+| `cloud identity <ServiceAccount>` | The cloud accepts each ServiceAccount of the new chart that has a cloud identity. Only a refusal fails; no answer is a warning. |
+| `terraform module` | The values come from the Terraform module of this release. A difference is a warning. |
+
+`setup` and `doctor` run the same checks, also before an install with an
+external database. They use short-lived Pods of the schema-runner image.
+`doctor --no-pods` leaves them out and says "not checked".
+
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the

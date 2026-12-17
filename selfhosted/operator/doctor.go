@@ -66,6 +66,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkSecretPlans(ctx, k, values, r)
 	checkIdentity(values, r)
 	checkPlatformIdentity(values, r)
+	checkTerraformModule(values, r)
 	checkLoadBalancers(ctx, k, values, r)
 	checkSourceControl(ctx, values, r)
 	checkLicense(ctx, k, values, r)

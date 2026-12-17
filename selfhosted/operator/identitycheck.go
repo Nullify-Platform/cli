@@ -54,6 +54,25 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 	}
 }
 
+// checkTerraformModule warns when the cloud resources come from another
+// revision of the Terraform module than the one of the planned release. It
+// says nothing when the values name no module.
+func checkTerraformModule(values *chartValues, r *report) {
+	const check = "terraform module"
+	used := values.Advanced.Install.TerraformModule
+	module, _, _ := strings.Cut(used, "-")
+	released := values.facts.TerraformModules[module]
+	switch {
+	case used == "" || released == "":
+	case used == released:
+		r.pass(check, "the values come from the "+module+" module of this release")
+	default:
+		r.add(checkResult{check: check, status: statusWarn,
+			detail: fmt.Sprintf("the values come from revision %s of the %s module, and this release has %s", used, module, released),
+			fix:    "nullify selfhosted release download gets the modules of this release; run terraform plan in infra/" + module + ", apply its changes before the upgrade, and add its values_overlay output with -f"})
+	}
+}
+
 // checkInstalledIdentities is checkCloudIdentities for the installed release.
 func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues, r *report) {
 	manifest, err := k.helm(ctx, "get", "manifest", k.release)
