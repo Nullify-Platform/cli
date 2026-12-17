@@ -73,11 +73,12 @@ The installer always checks the archive against the release's SHA-256 checksums.
 ### Go
 
 ```sh
-go install github.com/nullify-platform/cli/cmd/cli@latest
-mv "$(go env GOPATH)/bin/cli" "$(go env GOPATH)/bin/nullify"
+git clone --branch <release tag> --depth 1 https://github.com/Nullify-Platform/cli.git
+cd cli
+go build -o nullify ./cmd/cli
 ```
 
-`go install` names the binary `cli`, after its directory, and puts it in `$(go env GOPATH)/bin` (or `$GOBIN` when set). Rename it to `nullify`, as above, so the commands in this README work.
+Then move `nullify` to a directory on your `PATH`. `go install` with a version does not work for this module, because its `go.mod` has a `replace` directive.
 
 ### Windows
 
