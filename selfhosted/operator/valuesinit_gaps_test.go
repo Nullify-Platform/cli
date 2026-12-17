@@ -448,3 +448,17 @@ func TestGatewayWithoutANamespaceIsInTheReleaseNamespace(t *testing.T) {
 	}
 	require.NotContains(t, files["ingress"].(map[string]any)["gateway"].(map[string]any)["parentRefs"].([]any)[0], "namespace", "the files stay as the operator wrote them")
 }
+
+func TestManagedGatewayGivesItsAddressRanges(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.ingressMode, a.gatewayParent, a.webhookGateway, a.tlsMode, a.tlsIssuer, a.webhookClass = "gateway", "gateways/private", "gateways/public", "upstream", "", ""
+	a.ingressPeerNamespace, a.ingressPeerCIDRs = "", "10.9.0.0/23, 35.191.0.0/16"
+
+	values, err := initValues(t, a)
+
+	require.NoError(t, err)
+	require.Equal(t, []any{
+		map[string]any{"ipBlock": map[string]any{"cidr": "10.9.0.0/23"}},
+		map[string]any{"ipBlock": map[string]any{"cidr": "35.191.0.0/16"}},
+	}, valueAt(t, values, "ingress.allowFrom"), "a Gateway with no Pods in the cluster admits no namespace")
+}

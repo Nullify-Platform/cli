@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- `nullify selfhosted setup` takes `--ingress-peer-cidrs` with `--ingress-mode gateway`, for a Gateway whose load balancer runs outside the cluster, such as a GKE Gateway. Such a Gateway has no proxy Pods, and the check of the ingress controller namespace stopped the install.
 - `nullify selfhosted setup -f` reads a Gateway reference without a namespace as the namespace of the release. It made the NetworkPolicy admit the namespace `<nil>`, so nobody could reach the web app.
 - `nullify selfhosted setup` checks that the namespace of the ingress controller has running Pods before the install. A setup that continues reads changed `-f` values files again, and does not keep their old answers. The egress probe allows a short image pull failure.
 - `nullify selfhosted setup` asks for what the chart needs, and refuses early what the chart refuses. On `openshift` it asks for a private IngressClass, because the default one is public. It requires the server CA of a generic PostgreSQL with certificate checks, and `verify-full` with `rds`, `aurora` and `azure`. The Bitbucket Data Center tenant name defaults to the workspace id. Amazon Bedrock alone needs `--features autofix=false`.

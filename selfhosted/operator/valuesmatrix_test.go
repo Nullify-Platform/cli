@@ -70,6 +70,7 @@ func matrixCases(platform string) map[string]map[string]string {
 	}[platform]...)
 	for _, webhooks := range []string{"direct", "relay"} {
 		cases["gateway "+webhooks] = map[string]string{"ingress-mode": "gateway", "webhooks": webhooks}
+		cases["managed gateway "+webhooks] = map[string]string{"ingress-mode": "gateway", "webhooks": webhooks, "ingress-peer-cidrs": "10.9.0.0/23,35.191.0.0/16"}
 		for _, class := range classes {
 			cases["class "+class+" "+webhooks] = map[string]string{"ingress-class": class, "webhooks": webhooks}
 		}
