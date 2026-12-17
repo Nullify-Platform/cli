@@ -639,6 +639,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.1.9\n"}},
 			wantCalls: []string{
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
@@ -656,6 +657,7 @@ func TestCommand(t *testing.T) {
 			},
 			wantCalls: []string{
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
@@ -677,6 +679,7 @@ func TestCommand(t *testing.T) {
 			},
 			wantCalls: []string{
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --dry-run=client --output json",

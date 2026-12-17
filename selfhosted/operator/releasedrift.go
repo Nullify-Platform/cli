@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -45,6 +46,40 @@ func refuseGitOps(ctx context.Context, k *kube) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s manages release %s from Git and would undo this change. Change the values or the chart version in the Git repository. Nothing changed", ErrInvalidOption, owner, k.release)
+}
+
+// checkGitOpsRecovery refuses a rollback or a restore while Flux or Argo CD
+// can change the release: it would start the workloads during the restore, or
+// upgrade the release again after it. The operator suspends Flux first. helm
+// knows no release of Argo CD, so the CLI cannot change one.
+func checkGitOpsRecovery(ctx context.Context, k *kube) error {
+	owner := gitOpsOwner(ctx, k)
+	if owner == "" {
+		return nil
+	}
+	helmRelease, flux := strings.CutPrefix(owner, "Flux (HelmRelease ")
+	if !flux {
+		return fmt.Errorf("%w: %s manages release %s, and helm knows no such release, so this command cannot change it. Turn off the automatic sync of the application, restore the databases with the tools of your database provider, and set the chart version of the backup in the Git repository. Nothing changed", ErrInvalidOption, owner, k.release)
+	}
+	namespace, name, _ := strings.Cut(strings.TrimSuffix(helmRelease, ")"), "/")
+
+	var state struct {
+		Spec struct {
+			Suspend bool `json:"suspend"`
+		} `json:"spec"`
+	}
+	data, err := k.kubectl(ctx, "get", "helmreleases.helm.toolkit.fluxcd.io", name, "--namespace", namespace, "-o", "json")
+	if err != nil {
+		return fmt.Errorf("read whether %s is suspended: %w. Nothing changed", owner, err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return fmt.Errorf("decode HelmRelease %s/%s: %w", namespace, name, err)
+	}
+	if state.Spec.Suspend {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s is suspended. Before you resume it, set the chart version and the values of the recovered release in the Git repository: Flux applies what Git has\n", owner)
+		return nil
+	}
+	return fmt.Errorf("%w: %s manages release %s and would undo this change. Suspend it and run this command again: flux suspend helmrelease %s --namespace %s. Nothing changed", ErrInvalidOption, owner, k.release, name, namespace)
 }
 
 // missingRelease explains why helm has no release.
