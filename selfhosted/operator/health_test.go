@@ -109,6 +109,13 @@ func TestCheckPullCredentials(t *testing.T) {
 			want:      []checkResult{{check: inRelease, status: statusPass, detail: "Secret nullify/pull expires at 2026-12-09T06:45:00Z"}},
 		},
 		{
+			name:      "a login that nothing refreshed in time warns before it expires",
+			values:    `{"advanced":{"images":{"pullCredentials":{"enabled":true}},"jobs":{"namespace":"nullify"}}}`,
+			responses: []response{{match: "kubectl --namespace nullify get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2026-12-09T06:09:00Z"}},
+			want: []checkResult{{check: inRelease, status: statusWarn, fix: fix,
+				detail: "Secret nullify/nullify-registry expires at 2026-12-09T06:09:00Z and its refresh is overdue: after that, no new Pod can pull an image"}},
+		},
+		{
 			name:   "missing Secret and wrong type",
 			values: `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`,
 			responses: []response{
@@ -341,7 +348,9 @@ func TestVulnDatabaseResult(t *testing.T) {
 		{name: "no source", body: `{"status":"ok"}`,
 			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "the matcher reports no source, so the age of the data is unknown", fix: fix}},
 		{name: "stale enrichment", body: `{"status":"degraded","syncers":[{"name":"osv","healthy":true}],"enrichment_sources":[{"name":"kev","healthy":false,"error":"stale ingestion or upstream data"}]}`,
-			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: kev: stale ingestion or upstream data", fix: fix}},
+			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: kev: stale ingestion or upstream data", fix: staleVulnDataFix}},
+		{name: "stale native publication", body: `{"status":"degraded","sources":[{"name":"osv","healthy":false,"error":"native advisory publication is stale"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: osv: native advisory publication is stale", fix: staleVulnDataFix}},
 		{name: "stale matcher data", body: `{"status":"unhealthy","syncers":[{"name":"grype","healthy":false,"error":"stale data"}]}`,
 			want: checkResult{check: "vulnerability data", status: statusFail, detail: "unhealthy: grype: stale data", fix: fix}},
 		{name: "fresh native publication", body: `{"status":"ok","sources":[{"name":"osv","healthy":true,"data_as_of":"2026-12-17T01:00:00Z"}]}`,
