@@ -298,7 +298,7 @@ func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 		case err != nil && c.installed:
 			r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not resolve: %v", host, err),
 				fix: "create a DNS record for " + host + " that points at " + firstNonEmpty(loadBalancers.of(host),
-					"the address of the ingress load balancer (kubectl --namespace "+c.k.namespace+" get ingress,gateway shows it)")})
+					"the address of the ingress load balancer ("+c.addressCommand()+" shows it)")})
 		case err != nil:
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s does not resolve yet", host),
 				fix: "after the install, point " + host + " at the address of the ingress load balancer; setup prints it"})
@@ -309,6 +309,14 @@ func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 			r.pass(check, strings.Join(addresses, ", "))
 		}
 	}
+}
+
+// addressCommand is the command that shows the address of the load balancer.
+func (c *setupCheck) addressCommand() string {
+	if c.values != nil && c.values.Ingress.Mode == "gateway" {
+		return "kubectl get gateway --all-namespaces"
+	}
+	return "kubectl --namespace " + c.k.namespace + " get ingress"
 }
 
 // exposedRole reports whether the host of the role must be public: only

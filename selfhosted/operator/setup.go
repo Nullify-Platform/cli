@@ -405,7 +405,10 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
 		return err
 	}
-	if r.bootstrap == nil {
+	if r.bootstrap == nil && r.awsMaster != nil {
+		if err := refuseOwnerAsMaster(r.awsMaster.user, r.values); err != nil {
+			return err
+		}
 		r.bootstrap = r.awsMaster
 	}
 	if r.bootstrap != nil {
@@ -422,8 +425,8 @@ func (r *setupRun) prepare(ctx context.Context) error {
 }
 
 // readAWSMaster reads the master user that the values files name, unless a
-// flag answers the question. A secret that this AWS identity cannot read stops nothing here: the PostgreSQL row of the checks
-// then asks for the flag.
+// flag answers the question. A secret that this AWS identity cannot read stops
+// nothing here: the PostgreSQL row of the checks then asks for the flag.
 func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) error {
 	values, err := decodeValues(merged)
 	if err != nil {
@@ -442,9 +445,6 @@ func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) err
 	if err != nil {
 		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "NOTE: cannot read the PostgreSQL master password from %s: %v. Sign in to AWS with an identity that has secretsmanager:GetSecretValue on it (and kms:Decrypt on its key), or pass --postgres-master-password.\n", arn, err)
 		return nil
-	}
-	if master.user == firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres") {
-		return fmt.Errorf("%w: the master user %s is also the owner role (postgresql.external.ownerUser). Set postgresql.external.ownerUser to another role, for example nullify_owner", ErrInvalidOption, master.user)
 	}
 	r.awsMaster, r.a.postgresMaster = master, true
 	return nil

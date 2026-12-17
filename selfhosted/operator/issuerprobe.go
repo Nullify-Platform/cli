@@ -25,6 +25,8 @@ type issuerReach struct {
 	cause    string
 	// lost is the error of a probe Pod that started and gave no result.
 	lost error
+	// proxy is the proxy that the probe tested in place of the issuer, or "".
+	proxy string
 }
 
 // probePlannedIssuer tests the OIDC issuer from each node that can run an api
@@ -111,7 +113,7 @@ func apiNodes(ctx context.Context, k *kube, template podTemplate) ([]string, err
 // probeIssuer starts a probe Pod on each node, and opens a TCP connection from
 // it to the issuer, or to the proxy of advanced.proxy.httpsProxy.
 func probeIssuer(ctx context.Context, k *kube, values *chartValues, template podTemplate, nodes []string, installed bool, r *report) {
-	dest, _, err := probeDestination(values.Identity.IssuerURL, values)
+	dest, proxy, err := probeDestination(values.Identity.IssuerURL, values)
 	if err != nil {
 		r.fail(checkIssuerReach, err.Error())
 		return
@@ -121,7 +123,7 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 		return
 	}
 
-	var reach issuerReach
+	reach := issuerReach{proxy: proxy}
 	tested := nodes[:min(len(nodes), issuerProbeNodes)]
 	reach.untested = slices.Clone(nodes[len(tested):])
 	boxes := map[string]*toolbox{}
@@ -208,6 +210,20 @@ func issuerReachResult(reach issuerReach, dest string, values *chartValues, inst
 	result.detail += untested
 
 	host := hostOf(values.Identity.IssuerURL)
+	unresolved := strings.Contains(reach.cause, "bad address")
+	switch {
+	case reach.proxy != "" && unresolved:
+		result.fix = "correct advanced.proxy.httpsProxy, or make the DNS of the cluster resolve " + hostOf(reach.proxy)
+		return result
+	case reach.proxy != "":
+		result.fix = "check advanced.proxy.httpsProxy, and allow port " + portOf(dest) + " from these nodes to the proxy. If the proxy is in your network, list its address in advanced.networkPolicy.allowedEgressCIDRs. " +
+			"If " + host + " needs no proxy, add it to advanced.proxy.noProxy"
+		return result
+	case unresolved:
+		result.fix = "make the DNS of the cluster resolve " + host + " (a private zone of your cloud, or a CoreDNS forwarder to your resolvers)"
+		return result
+	}
+
 	result.fix = "allow HTTPS (" + portOf(dest) + ") from these nodes to " + host + " in your firewall or security groups"
 	if installed && values.Advanced.NetworkPolicy.Enabled {
 		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs. If an ingress controller of this cluster serves " + host +

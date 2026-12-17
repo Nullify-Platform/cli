@@ -74,7 +74,7 @@ func (c *setupCheck) dataStoreTargets() []clusterEgressTarget {
 		targets = append(targets, clusterEgressTarget{name: "postgresql", url: "postgresql://" + address, source: "postgresql.external.host", direct: true})
 	}
 	if c.a != nil && c.a.external(c.a.storeMode) && c.a.externalStore() {
-		targets = append(targets, clusterEgressTarget{name: "object store", url: c.a.objectStoreEndpoint(), source: "objectStore.external"})
+		targets = append(targets, clusterEgressTarget{name: "object store", url: c.a.objectStoreEndpoint(), source: "objectStore.external", direct: true})
 	}
 	return targets
 }
@@ -286,11 +286,13 @@ func createEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*
 	if err != nil {
 		return nil, checkResult{check: "cluster egress", status: statusWarn, detail: "encode the probe Pod: " + err.Error()}
 	}
+	box := &toolbox{k: k, pod: pod}
 	if err := k.apply(ctx, data); err != nil {
+		box.stop(ctx)
 		return nil, checkResult{check: "cluster egress", status: statusWarn, detail: "create the probe Pod: " + err.Error(),
 			fix: "nullify selfhosted doctor --in-cluster checks the egress after the install"}
 	}
-	return &toolbox{k: k, pod: pod}, checkResult{}
+	return box, checkResult{}
 }
 
 // waitEgressProbe waits until the probe Pod runs. It returns an empty result,
@@ -419,6 +421,9 @@ func egressProbeResult(target clusterEgressTarget, dest, proxy string, out []byt
 		result.detail = fmt.Sprintf("a Pod of the release cannot open a connection to the proxy %s, which advanced.proxy.httpsProxy names for %s", dest, host)
 		result.fix = "check advanced.proxy.httpsProxy. If the proxy is in your network, list its address in advanced.networkPolicy.allowedEgressCIDRs. " +
 			"If " + host + " needs no proxy, add it to advanced.proxy.noProxy"
+	case unresolved && target.direct:
+		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
+		result.fix = "check the host, and make the DNS of the cluster resolve it (a private zone of your cloud, or a CoreDNS forwarder to your resolvers). The release reaches it without advanced.proxy.httpsProxy"
 	case unresolved:
 		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
 		result.fix = "make the DNS of the cluster resolve " + host + " (a CoreDNS forwarder to your resolvers), or set advanced.proxy.httpsProxy: <proxy URL> so that the proxy resolves it"

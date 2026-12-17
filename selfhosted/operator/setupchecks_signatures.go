@@ -11,7 +11,7 @@ import (
 var signaturePolicies = []struct{ crd, name, mode, needs string }{
 	{crd: "clusterpolicies.kyverno.io", name: "Kyverno", mode: "kyverno", needs: "Kyverno 1.12 or later"},
 	{crd: "clusterimagepolicies.policy.sigstore.dev", name: "Sigstore policy-controller", mode: "policyController",
-		needs: "the label policy.sigstore.dev/include=true on the release namespace"},
+		needs: "the label policy.sigstore.dev/include=true on the release namespace, and on a Job or recipe sandbox namespace that you made yourself"},
 }
 
 // checkImageSignatures recommends the signature check that the cluster can

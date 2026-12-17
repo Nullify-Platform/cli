@@ -102,3 +102,37 @@ func TestIssuerReachResultOfALostExecDoesNotBlameTheNetwork(t *testing.T) {
 	require.Contains(t, got.detail, "is not tested")
 	require.NotContains(t, got.fix, "allowedEgressCIDRs")
 }
+
+func TestIssuerReachResultNamesTheProxyAndTheDNS(t *testing.T) {
+	values := issuerValues()
+	values.Advanced.NetworkPolicy.Enabled = true
+	tests := []struct {
+		name  string
+		proxy string
+		cause string
+		fix   string
+	}{
+		{name: "the proxy is blocked", proxy: "http://proxy:3128", cause: "timed out", fix: "add it to advanced.proxy.noProxy"},
+		{name: "the proxy does not resolve", proxy: "http://proxy:3128", cause: "nc: bad address 'proxy'", fix: "correct advanced.proxy.httpsProxy"},
+		{name: "the issuer does not resolve", cause: "nc: bad address 'sso.corp.example'", fix: "make the DNS of the cluster resolve sso.corp.example"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := issuerReachResult(issuerReach{failed: []string{"a"}, cause: tt.cause, proxy: tt.proxy}, "proxy:3128", values, true)
+
+			require.Equal(t, statusFail, got.status)
+			require.Contains(t, got.fix, tt.fix)
+			require.NotContains(t, got.fix, "controller Pods")
+		})
+	}
+}
+
+func TestRefuseOwnerAsMasterReadsThePlannedOwner(t *testing.T) {
+	values := &chartValues{}
+	require.ErrorIs(t, refuseOwnerAsMaster("postgres", values), ErrInvalidOption)
+
+	values.PostgreSQL.External.OwnerUser = "nullify_owner"
+
+	require.NoError(t, refuseOwnerAsMaster("postgres", values))
+	require.ErrorIs(t, refuseOwnerAsMaster("nullify_owner", values), ErrInvalidOption)
+}
