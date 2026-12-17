@@ -28,6 +28,7 @@ type VulnDataDownload struct {
 
 func vulndataDownloadCommand(s *settings) *cobra.Command {
 	var version, dir string
+	var dbSnapshot bool
 	cmd := &cobra.Command{
 		Use:   "download",
 		Short: "Download a signed vulnerability data bundle with its descriptor, and check their signatures",
@@ -36,9 +37,12 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 			"<id>.tar, <id>.tar.sig, <id>.json and <id>.json.sig to --dir only after it checked the descriptor signature,\n" +
 			"the SHA-256 of the bundle and the bundle signature with the release key. Run it on a connected machine,\n" +
 			"carry the files to the air-gapped side, and import them with nullify selfhosted vulndata import. A\n" +
-			"download that stops continues when you run the same command again.",
+			"download that stops continues when you run the same command again.\n" +
+			"--db-snapshot gets the vulnerability database snapshot of release --version instead: <id>.dump, <id>.json and\n" +
+			"<id>.json.sig. The first import of an install restores it, which is faster than the import of every feed.",
 		Example: "  nullify selfhosted vulndata download --dir ./vuln-data\n" +
-			"  nullify selfhosted vulndata download --version 1.42.0 --dir ./vuln-data",
+			"  nullify selfhosted vulndata download --version 1.42.0 --dir ./vuln-data\n" +
+			"  nullify selfhosted vulndata download --version 1.42.0 --db-snapshot --dir ./vuln-data",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -47,6 +51,17 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 			ch, _, err := s.channel(ctx)
 			if err != nil {
 				return err
+			}
+			if dbSnapshot {
+				snapshot, err := s.downloadDBSnapshot(ctx, ch.Client, strings.TrimPrefix(version, "v"), dir)
+				if err != nil {
+					return err
+				}
+				return emit(cmd, snapshot, func(w io.Writer) error {
+					_, _ = fmt.Fprintf(w, "vulnerability database snapshot %s (built %s) downloaded to %s and verified with release key %s\n", snapshot.ID, snapshot.BuiltAt, dir, snapshot.Key)
+					_, err := fmt.Fprintf(w, "next: copy the files to the air-gapped side, then run nullify selfhosted vulndata import <vdb-id>.tar --db-snapshot %s, which prints where to copy them\n", snapshot.Descriptor)
+					return err
+				})
 			}
 			result, err := s.downloadVulnData(ctx, ch.Client, strings.TrimPrefix(version, "v"), dir)
 			if err != nil {
@@ -62,6 +77,7 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&version, "version", "", "release version whose pinned bundle to get, or a bundle id vdb-<id> (default: the newest bundle)")
 	cmd.Flags().StringVar(&dir, "dir", ".", "directory of the downloaded files")
+	cmd.Flags().BoolVar(&dbSnapshot, "db-snapshot", false, "get the vulnerability database snapshot of release --version and not the bundle")
 	return cmd
 }
 
@@ -140,6 +156,86 @@ func (s *settings) downloadVulnData(ctx context.Context, client *release.Client,
 	for field, suffix := range targets {
 		if err := os.Rename(filepath.Join(staging, "bundle"+suffix), *field); err != nil {
 			return VulnDataDownload{}, fmt.Errorf("write %s: %w", *field, err)
+		}
+	}
+	return result, nil
+}
+
+// DBSnapshotDownload is the data of vulndata download --db-snapshot.
+type DBSnapshotDownload struct {
+	ID                  string `json:"id"`
+	BuiltAt             string `json:"builtAt"`
+	Dump                string `json:"dump"`
+	Descriptor          string `json:"descriptor"`
+	DescriptorSignature string `json:"descriptorSignature"`
+	Key                 string `json:"key"`
+}
+
+// downloadDBSnapshot writes the vulnerability database snapshot of release version to dir. It checks the signed
+// descriptor before the download of the dump and the SHA-256 of the dump after it. A dump download that stopped
+// continues in the next call.
+func (s *settings) downloadDBSnapshot(ctx context.Context, client *release.Client, version, dir string) (DBSnapshotDownload, error) {
+	if !release.ValidVersion(version) {
+		return DBSnapshotDownload{}, fmt.Errorf("%w: --db-snapshot needs --version <release version>", ErrInvalidOption)
+	}
+	link := func(ctx context.Context, suffix string) (release.Download, error) {
+		downloads, err := client.Downloads(ctx, version, release.ArtifactVulnDBSnapshot)
+		if err != nil {
+			return release.Download{}, err
+		}
+		for _, d := range downloads {
+			if strings.HasSuffix(d.Name, suffix) {
+				return d, nil
+			}
+		}
+		return release.Download{}, fmt.Errorf("%w: the %s file of the vulnerability database snapshot of %s", release.ErrNotPublished, suffix, version)
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return DBSnapshotDownload{}, fmt.Errorf("create %s: %w", dir, err)
+	}
+	staging, err := os.MkdirTemp(dir, ".vuln-db-*")
+	if err != nil {
+		return DBSnapshotDownload{}, fmt.Errorf("create a staging directory in %s: %w", dir, err)
+	}
+	defer os.RemoveAll(staging)
+	staged := filepath.Join(staging, "snapshot.json")
+	for _, suffix := range []string{".json", ".json.sig"} {
+		file, err := link(ctx, suffix)
+		if err != nil {
+			return DBSnapshotDownload{}, err
+		}
+		if err := fetchFile(ctx, client, file, filepath.Join(staging, "snapshot"+suffix)); err != nil {
+			return DBSnapshotDownload{}, err
+		}
+	}
+
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return DBSnapshotDownload{}, err
+	}
+	described, key, err := readDBSnapshotDescriptor(keys, s.now(), staged)
+	if err != nil {
+		return DBSnapshotDownload{}, err
+	}
+	sum, err := release.ParseSHA256File([]byte(described.SHA256))
+	if err != nil {
+		return DBSnapshotDownload{}, fmt.Errorf("read the snapshot descriptor: %w", err)
+	}
+	name := filepath.Join(dir, described.ID)
+	result := DBSnapshotDownload{ID: described.ID, BuiltAt: described.BuiltAt, Key: key.Fingerprint,
+		Dump: name + ".dump", Descriptor: name + ".json", DescriptorSignature: name + ".json.sig"}
+	if _, err := os.Lstat(result.Dump); err == nil {
+		return DBSnapshotDownload{}, fmt.Errorf("%w: %s exists; use it, or move it away and run the command again", ErrOutputExists, result.Dump)
+	}
+
+	dump := release.LargeFile{Version: described.ID, SHA256: sum, Link: func(ctx context.Context) (release.Download, error) { return link(ctx, ".dump") }}
+	if err := client.FetchLargeFile(ctx, result.Dump, dump); err != nil {
+		return DBSnapshotDownload{}, err
+	}
+	for from, to := range map[string]string{staged: result.Descriptor, staged + ".sig": result.DescriptorSignature} {
+		if err := os.Rename(from, to); err != nil {
+			return DBSnapshotDownload{}, fmt.Errorf("write %s: %w", to, err)
 		}
 	}
 	return result, nil

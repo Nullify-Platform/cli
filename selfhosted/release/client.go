@@ -32,6 +32,8 @@ const (
 	ArtifactBundle Artifact = "bundle"
 	// ArtifactVulnData is the newest signed vulnerability data bundle. It needs the air-gapped entitlement.
 	ArtifactVulnData Artifact = "vuln-data"
+	// ArtifactVulnDBSnapshot is the signed vulnerability database snapshot that a release pins.
+	ArtifactVulnDBSnapshot Artifact = "vuln-db-snapshot"
 	// ArtifactNotes is the release notes of a release (schema 3).
 	ArtifactNotes Artifact = "notes"
 	// ArtifactCatalog is the model and provider catalog of a release (schema 3).

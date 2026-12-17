@@ -397,6 +397,14 @@ func (r *setupRun) prepare(ctx context.Context) error {
 			return r.refusedValues(ctx, options, err)
 		}
 	}
+	if platform, err := r.bundlePlatform(ctx); err != nil {
+		return err
+	} else if platform != "" {
+		options.values = append(options.values, platform)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
+		}
+	}
 	if scopes, err := r.olderChartScopes(); err != nil {
 		return err
 	} else if scopes != "" {
@@ -481,6 +489,32 @@ func (r *setupRun) managedPull() (string, error) {
 	r.say("Images: the release pulls from the Nullify registry, so setup turns on the pull credentials of the licence (%s). "+
 		"To pull another way, set %s in a values file", pullCredentialsEnabledPath, pullCredentialsEnabledPath+": false")
 	return path, nil
+}
+
+// bundlePlatform writes the values file that selects the images of the
+// architecture of the imported offline bundle, and returns its path. It
+// returns "" when the release needs none.
+func (r *setupRun) bundlePlatform(ctx context.Context) (string, error) {
+	if !r.s.signedChart {
+		return "", nil
+	}
+	m, cache, err := r.s.cachedRelease(r.values.chartVersion)
+	if err != nil {
+		return "", fmt.Errorf("read release.json of chart %s: %w", r.values.chartVersion, err)
+	}
+	dir, err := cache.Dir(m.Version)
+	if err != nil {
+		return "", err
+	}
+	platform, note, err := bundlePlatform(ctx, r.k, m, dir, r.values)
+	if err != nil || platform == "" {
+		return "", err
+	}
+	r.say("%s", note)
+	if platform == r.values.Advanced.Images.Platform {
+		return "", nil
+	}
+	return r.extraValues("platform.yaml", map[string]any{"advanced": map[string]any{"images": map[string]any{"platform": platform}}})
 }
 
 // olderChartScopes writes the values file with the scopes of the sign-in for

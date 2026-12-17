@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -82,8 +84,16 @@ func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, 
 	mirroredPaths := map[string]bool{}
 
 	images := filepath.Join(dir, "images")
+	architecture, err := Architecture(dir)
+	if err != nil {
+		return nil, err
+	}
+	if architecture != "" {
+		return mirrorShared(ctx, dir, m, architecture, skip, to)
+	}
+
 	var out []Mirrored
-	err := filepath.WalkDir(images, func(p string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(images, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -135,6 +145,70 @@ func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, 
 		return out, fmt.Errorf("%w: the bundle has no image layout for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
 	}
 	return out, nil
+}
+
+// mirrorShared copies the images of a bundle with one OCI layout for all repositories. It copies exactly the images
+// of architecture that m pins, as MirrorBundle does.
+func mirrorShared(ctx context.Context, dir string, m *release.Manifest, architecture string, skip map[string]bool, to Target) ([]Mirrored, error) {
+	digests, err := platformDigests(dir, m, architecture)
+	if err != nil {
+		return nil, err
+	}
+	index, manifest, err := readLayout(filepath.Join(dir, "images"))
+	if err != nil {
+		return nil, err
+	}
+	entries := map[string][]v1.Descriptor{}
+	for _, desc := range manifest.Manifests {
+		repository := desc.Annotations[repositoryAnnotation]
+		entries[repository] = append(entries[repository], desc)
+	}
+
+	var out []Mirrored
+	var missing []string
+	for _, ref := range m.ImageList() {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		found, ok := entries[ref.Path]
+		delete(entries, ref.Path)
+		switch {
+		case !ok && ref.Kind != release.KindChart:
+			missing = append(missing, ref.Path)
+			continue
+		case !ok || skip[ref.Path]:
+			continue
+		}
+		if ref.Kind != release.KindChart {
+			ref.Digest = digests[ref.Digest]
+		}
+		mirrored, err := mirrorEntries(ctx, index, found, ref.Path, ref, m.Version, to)
+		if err != nil {
+			return out, fmt.Errorf("mirror %s: %w", ref.Path, err)
+		}
+		out = append(out, mirrored)
+	}
+	if len(missing) > 0 {
+		return out, fmt.Errorf("%w: the bundle has no image for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
+	}
+	if len(entries) > 0 {
+		return out, fmt.Errorf("%w: these images of the bundle are not in release.json: %s", ErrBadBundle,
+			strings.Join(slices.Sorted(maps.Keys(entries)), ", "))
+	}
+	return out, nil
+}
+
+func readLayout(dir string) (v1.ImageIndex, *v1.IndexManifest, error) {
+	layoutPath, err := layout.FromPath(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	index, err := layoutPath.ImageIndex()
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest, err := index.IndexManifest()
+	return index, manifest, err
 }
 
 // mirrorRemote copies one artifact by digest from the release registry and then its signatures.
@@ -212,18 +286,16 @@ func writeIndex(ctx context.Context, index v1.ImageIndex, target name.Repository
 // mirrorLayout copies one `cosign save` OCI layout: the image or image index, then its signatures and
 // attestations under the cosign tags of its digest.
 func mirrorLayout(ctx context.Context, dir, repoPath string, pin release.ImageRef, version string, to Target) (Mirrored, error) {
-	layoutPath, err := layout.FromPath(dir)
+	index, manifest, err := readLayout(dir)
 	if err != nil {
 		return Mirrored{}, err
 	}
-	index, err := layoutPath.ImageIndex()
-	if err != nil {
-		return Mirrored{}, err
-	}
-	manifest, err := index.IndexManifest()
-	if err != nil {
-		return Mirrored{}, err
-	}
+	return mirrorEntries(ctx, index, manifest.Manifests, repoPath, pin, version, to)
+}
+
+// mirrorEntries copies the image of entries, which must have the digest of pin, then its signatures and
+// attestations. index is the OCI layout that holds entries.
+func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descriptor, repoPath string, pin release.ImageRef, version string, to Target) (Mirrored, error) {
 	target, err := to.repository(repoPath)
 	if err != nil {
 		return Mirrored{}, err
@@ -231,13 +303,13 @@ func mirrorLayout(ctx context.Context, dir, repoPath string, pin release.ImageRe
 
 	var main *v1.Descriptor
 	var signatures []v1.Descriptor
-	for i, desc := range manifest.Manifests {
+	for i, desc := range entries {
 		switch desc.Annotations[cosignKindAnnotation] {
 		case cosignImage, cosignImageIndex:
 			if main != nil {
 				return Mirrored{}, fmt.Errorf("%w: %s has more than one image", ErrBadBundle, repoPath)
 			}
-			main = &manifest.Manifests[i]
+			main = &entries[i]
 		case cosignSignatures, cosignAttestations:
 			signatures = append(signatures, desc)
 		}

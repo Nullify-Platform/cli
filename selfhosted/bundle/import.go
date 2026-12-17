@@ -37,9 +37,11 @@ type Options struct {
 
 // Imported is an offline bundle in the release cache.
 type Imported struct {
-	Version  string
-	Dir      string
-	Manifest *release.Manifest
+	Version string
+	// Architecture is the architecture of the images of the bundle, or empty when it has every architecture.
+	Architecture string
+	Dir          string
+	Manifest     *release.Manifest
 	// Index is the release index of the bundle when it is newer than the cached index.
 	Index *release.Index
 	// IndexNotStored says why the cache kept its index, when the bundle index is older.
@@ -68,9 +70,20 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 	}
 	defer os.RemoveAll(staging)
 
-	version, err := extract(ctx, bundlePath, staging, sum)
+	top, err := extract(ctx, bundlePath, staging, sum)
 	if err != nil {
 		return nil, err
+	}
+	version, topArchitecture, err := parseTop(top)
+	if err != nil {
+		return nil, err
+	}
+	architecture, err := Architecture(staging)
+	if err != nil {
+		return nil, err
+	}
+	if architecture != topArchitecture {
+		return nil, fmt.Errorf("%w: the top directory %s holds a bundle for architecture %q", ErrBadBundle, top, architecture)
 	}
 
 	imported, signedAt, err := checkContent(staging, version, keys, now())
@@ -79,6 +92,12 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 	}
 	if err := release.CheckKeyTime(bundleKey, signedAt); err != nil {
 		return nil, fmt.Errorf("verify the bundle: %w", err)
+	}
+	imported.Architecture = architecture
+	if architecture != "" {
+		if _, err := platformDigests(staging, imported.Manifest, architecture); err != nil {
+			return nil, err
+		}
 	}
 	index, err := storeIndex(staging, keys, now(), cache)
 	switch {
@@ -157,8 +176,8 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.Reader.Read(p)
 }
 
-// extract writes the bundle entries into dir and returns the release version from the top directory name
-// nullify-<version>-offline. It hashes the bundle again while it reads and returns ErrChanged when the
+// extract writes the bundle entries into dir and returns the name of the top directory of the bundle. It hashes
+// the bundle again while it reads and returns ErrChanged when the
 // content is not the content that checkBundle verified.
 func extract(ctx context.Context, bundlePath, dir string, want [sha256.Size]byte) (string, error) {
 	file, err := os.Open(bundlePath)
@@ -220,12 +239,7 @@ func extract(ctx context.Context, bundlePath, dir string, want [sha256.Size]byte
 		return "", ErrChanged
 	}
 
-	version, ok := strings.CutPrefix(top, "nullify-")
-	version, ok2 := strings.CutSuffix(version, "-offline")
-	if !ok || !ok2 || !release.ValidVersion(version) {
-		return "", fmt.Errorf("%w: top directory %q is not nullify-<version>-offline", ErrBadBundle, top)
-	}
-	return version, nil
+	return top, nil
 }
 
 // entryPath splits a tar entry name into its top directory and the local path below it. It refuses an

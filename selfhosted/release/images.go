@@ -4,6 +4,9 @@ import (
 	"strings"
 )
 
+// Architectures are the architectures of the images of a release. An offline bundle can have the images of one.
+var Architectures = []string{"amd64", "arm64"}
+
 // ImageKind says what an ImageRef is.
 type ImageKind string
 
