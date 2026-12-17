@@ -117,9 +117,9 @@ func waitReleaseJobs(ctx context.Context, k *kube, manifest []byte, deadline tim
 }
 
 // waitVulnDatabase waits until the vuln-database Deployment is ready, or
-// until the first vulnerability data import runs and nothing else holds
-// the Deployment back. Then it prints the progress of the import and
-// returns: the import can take more than an hour.
+// until only the first vulnerability data import holds it back. Then it
+// prints the state of the import and returns: the import can take more than
+// an hour, and a failed import does not stop the rest of the release.
 func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline time.Time) error {
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for deployment/%s, or for the first vulnerability data import to start\n", deployment)
 	for {
@@ -134,7 +134,12 @@ func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline 
 		if err != nil {
 			return fmt.Errorf("list the Pods of release %s: %w", k.release, err)
 		}
-		if progress, ok := vulnDataImporting(pods, time.Now()); ok {
+		now := time.Now()
+		state, err := readFirstImport(ctx, k, pods, now)
+		if err != nil {
+			return err
+		}
+		if progress, ok := vulnDataHold(pods, state, now); ok {
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deployment/%s is ready when the first vulnerability data import ends (%s): %s\n", deployment, progress, vulnDataWaitNote)
 			return nil
 		}
@@ -147,13 +152,13 @@ func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline 
 	}
 }
 
-// vulnDataImporting reports whether the vuln-database Pods wait only for the
-// first vulnerability data import: the import runs and no vuln-database
-// Pod crashes or waits on an image, a Secret or the scheduler. progress
-// names the sources that run and for how long.
-func vulnDataImporting(pods podList, now time.Time) (string, bool) {
-	sources, started := vulnDataImport(pods)
-	if len(sources) == 0 {
+// vulnDataHold reports whether the vuln-database Pods wait only for the first
+// vulnerability data import: the import runs, failed or does not start, and no
+// vuln-database Pod crashes or waits on an image, a Secret or the scheduler.
+// The text says what the import does.
+func vulnDataHold(pods podList, state firstImport, now time.Time) (string, bool) {
+	unfinished := state.unfinished(now)
+	if unfinished == "" {
 		return "", false
 	}
 	var database podList
@@ -165,17 +170,22 @@ func vulnDataImporting(pods podList, now time.Time) (string, bool) {
 	if len(crashLoops(database)) > 0 || podStartupResult(database, now, "").status == statusFail {
 		return "", false
 	}
-	return fmt.Sprintf("importing %s for %s", strings.Join(sources, ", "), now.Sub(started).Round(time.Minute)), true
+	return unfinished, true
 }
 
-// releaseVulnDataImporting is vulnDataImporting for the Pods of the release.
-// A Pod list that cannot be read reports no import.
-func releaseVulnDataImporting(ctx context.Context, k *kube) (string, bool) {
+// releaseVulnDataHold is vulnDataHold for the release. A Pod or Job list that
+// cannot be read reports no import.
+func releaseVulnDataHold(ctx context.Context, k *kube) (string, bool) {
 	pods, err := releasePods(ctx, k)
 	if err != nil {
 		return "", false
 	}
-	return vulnDataImporting(pods, time.Now())
+	now := time.Now()
+	state, err := readFirstImport(ctx, k, pods, now)
+	if err != nil {
+		return "", false
+	}
+	return vulnDataHold(pods, state, now)
 }
 
 // releaseWorkloads returns the Deployments, StatefulSets and DaemonSets of a
@@ -250,16 +260,4 @@ func releaseJobs(manifest []byte) ([]waitTarget, error) {
 	}
 	sortTargets(jobs)
 	return jobs, nil
-}
-
-// vulnDataResult warns while the first vulnerability data import runs:
-// dependency findings start after it ends.
-func vulnDataResult(pods podList, now time.Time) checkResult {
-	sources, started := vulnDataImport(pods)
-	if len(sources) == 0 {
-		return checkResult{check: "vulnerability data import", status: statusPass, detail: "no import runs"}
-	}
-	return checkResult{check: "vulnerability data import", status: statusWarn,
-		detail: fmt.Sprintf("importing: %v for %s; dependency (SCA) findings start when it ends", sources, now.Sub(started).Round(time.Minute)),
-		fix:    "wait; nullify selfhosted logs vulndb-refresh shows the import"}
 }

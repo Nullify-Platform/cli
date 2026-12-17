@@ -944,7 +944,7 @@ func (u *upgradeRun) check(ctx context.Context) error {
 	if err == nil {
 		return nil
 	}
-	if progress, importing := releaseVulnDataImporting(ctx, u.k); importing && errors.Is(err, errHelmTest) {
+	if progress, importing := releaseVulnDataHold(ctx, u.k); importing && errors.Is(err, errHelmTest) {
 		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: %v. The test also asks the vulnerability database, which is ready when its first import ends (%s)\n", err, progress)
 		u.open = append(u.open, "helm test")
 		return nil
@@ -957,10 +957,10 @@ func (u *upgradeRun) check(ctx context.Context) error {
 func (u *upgradeRun) recordHealth(health *report) error {
 	u.open = nil
 	for _, result := range health.results {
-		if result.status != statusFail {
+		if result.status != statusFail && !result.needsAction {
 			continue
 		}
-		if slices.Contains(servingChecks, result.check) {
+		if result.status == statusFail && slices.Contains(servingChecks, result.check) {
 			return fmt.Errorf("release upgraded but health checks failed: %s: %w", result.check, health.result())
 		}
 		u.open = append(u.open, result.check)

@@ -1052,9 +1052,9 @@ func (r *setupRun) finish(ctx context.Context) error {
 	r.result.NextSteps = r.nextSteps()
 
 	r.say("\nNullify is installed%s.", urlText(r.result.URL))
-	if progress, ok := releaseVulnDataImporting(ctx, r.k); ok {
+	if progress, ok := releaseVulnDataHold(ctx, r.k); ok {
 		r.result.VulnDataImport = progress
-		r.say("The first vulnerability data import runs (%s): %s.", progress, vulnDataWaitNote)
+		r.say("The first vulnerability data import has not ended (%s): %s.", progress, vulnDataWaitNote)
 	}
 	if r.result.Profile != "" {
 		r.say("Install profile %s selects this cluster for the next commands.", r.result.Profile)
