@@ -98,3 +98,38 @@ func TestBusyReleaseError(t *testing.T) {
 		})
 	}
 }
+
+func TestRolloutNotesCallTheTemporalSchemaWaitNormal(t *testing.T) {
+	pods := `{"items":[
+ {"metadata":{"name":"nullify-temporal-history-1","labels":{"app.kubernetes.io/component":"temporal-history"}},"status":{"phase":"Running",
+  "containerStatuses":[{"name":"temporal","restartCount":4,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+ {"metadata":{"name":"nullify-temporal-matching-1","labels":{"app.kubernetes.io/component":"temporal-matching"}},"status":{"phase":"Running",
+  "containerStatuses":[{"name":"temporal","restartCount":4,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`
+	tests := []struct {
+		name   string
+		log    string
+		normal int
+		crash  int
+	}{
+		{name: "before the schema Job ends", normal: 1,
+			log: `Unable to create server. Error: sql schema version compatibility check failed: ERROR: relation "schema_version" does not exist (SQLSTATE 42P01)`},
+		{name: "another cause", crash: 2, log: `Unable to create server. Error: password authentication failed`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl * get pods *", out: pods},
+				{match: "kubectl * logs *", out: tt.log},
+			})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			var out bytes.Buffer
+			shown := map[string]bool{}
+
+			rolloutNotes(t.Context(), k, &out, shown, time.Now())
+			rolloutNotes(t.Context(), k, &out, shown, time.Now())
+
+			require.Equal(t, tt.normal, strings.Count(out.String(), "this is normal in a first install"), out.String())
+			require.Equal(t, tt.crash, strings.Count(out.String(), "press Ctrl-C"), out.String())
+		})
+	}
+}

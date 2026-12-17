@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- The wait of `nullify selfhosted setup` and `install` no longer reports the Temporal servers as a fault while the Temporal schema Job runs. It told the operator to stop a first install that was healthy.
 - The egress probe of `nullify selfhosted setup` runs before the first install. The cluster refused its Pod, because it named a priority class that only the install makes, so the check gave a warning and tested nothing.
 - The plan of `nullify selfhosted setup` names a backup that works for PostgreSQL in the cluster. It named the snapshots of a database service.
 - `nullify selfhosted setup` says that a Gateway needs its own limit of the webhook source addresses: the chart refuses `exposure.webhooks.sourceRanges` and `providerRanges` with `ingress.mode: gateway`.
