@@ -433,3 +433,23 @@ func TestOpenShiftAsksForAPrivateClass(t *testing.T) {
 	a.allowPublicApp = true
 	require.Equal(t, "openshift-default", a.ingressClassDefault())
 }
+
+func TestSetupTellsHowToCreateTheGitHubAppBeforeItsIDs(t *testing.T) {
+	a := &answers{platform: "onprem", profile: "minimal", domain: "nullify.acme.example", scm: scmGitHub}
+
+	err := a.collect(nil)
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "webhook URL https://"+webhookHostDefault(a.domain)+githubWebhookPath)
+	require.ErrorContains(t, err, "callback URL https://dex.nullify.acme.example/dex/callback")
+
+	a.webhookHost, a.identityMode = "hooks.acme.example", "oidc"
+	steps := a.githubAppSteps()
+
+	require.Contains(t, steps, "webhook URL https://hooks.acme.example"+githubWebhookPath)
+	require.NotContains(t, steps, "dex")
+
+	a.webhooks = "relay"
+
+	require.Contains(t, a.githubAppSteps(), "no webhook URL")
+}

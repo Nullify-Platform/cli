@@ -944,6 +944,31 @@ func answerProblem(q question, answer string) string {
 	return ""
 }
 
+// githubAppSteps tells how to create the GitHub App before the install: its
+// ids are answers of setup, and they exist only after the App is installed
+// on the organization. GitHub does not call the addresses at that time.
+func (a *answers) githubAppSteps() string {
+	planned := *a
+	if planned.saasWebhooks() && planned.webhookHost == "" {
+		planned.webhookHost = webhookHostDefault(a.domain)
+	}
+	app := "https://" + a.domain
+
+	webhook := "webhook URL " + planned.webhookOrigin(app) + githubWebhookPath
+	if planned.saasWebhooks() && a.webhookHost == "" {
+		webhook += " (or the host that you give as --webhook-host)"
+	}
+	if a.webhooks == "relay" {
+		webhook = "no webhook URL"
+	}
+	callback := ""
+	if a.identityMode != "oidc" {
+		callback = " and callback URL https://dex." + a.domain + "/dex/callback"
+	}
+	return "Create the GitHub App and install it on the organization before you continue: Nullify does not have to run for that. " +
+		"Give the App the " + webhook + callback + ", and the permissions and events of the source control guide"
+}
+
 // collect asks for every answer that no flag gave when p is a terminal,
 // fills defaults and checks the answers.
 func (a *answers) collect(p *prompter) error {
@@ -957,6 +982,9 @@ func (a *answers) collect(p *prompter) error {
 			continue
 		}
 		if *q.field == "" && p != nil && !q.flagOnly {
+			if q.flag == "github-app-id" {
+				_, _ = fmt.Fprintf(p.out, "%s.\n", a.githubAppSteps())
+			}
 			answer, err := p.askValid(q)
 			if err != nil {
 				return err
@@ -984,6 +1012,9 @@ func (a *answers) collect(p *prompter) error {
 			hint = ". The questions write a GitHub.com install by default. For GitLab, pass --scm gitlab; for GitHub Enterprise Server, --scm github-enterprise; " +
 				"for Bitbucket Data Center, --scm bitbucket-datacenter. For Bitbucket Cloud or Azure DevOps, write the values by hand " +
 				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f <values> --apply"
+		}
+		if slices.Contains(missing, "--github-app-id") && a.domain != "" {
+			hint += ". " + a.githubAppSteps()
 		}
 		if slices.Contains(missing, "--postgres-temporal-password") {
 			hint += ". With IAM sign-in the bundled Temporal needs a role with a password: pass --postgres-master-password so that setup makes it, " +
