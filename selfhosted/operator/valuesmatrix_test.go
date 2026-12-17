@@ -245,6 +245,7 @@ func TestSetupAnswersRender(t *testing.T) {
 
 				require.NoError(t, err, "%s", lastLines(stderr.Bytes(), 5))
 				require.Empty(t, missingSecretKeys(t, out, a), "the manifests read keys that setup does not write to its Secrets and ConfigMaps")
+				require.Empty(t, emptyRequiredSecrets(t, filepath.Join(chart, "values.yaml"), a.output), "doctor asks for a Secret that the chart does not need")
 			})
 		}
 	}
@@ -268,4 +269,31 @@ func TestMissingSecretKeysFindsAKeyThatSetupDoesNotWrite(t *testing.T) {
 `, app.name, app.keys[0].key)
 
 	require.Equal(t, []string{"secret/" + app.name + "/absent"}, missingSecretKeys(t, []byte(manifest), a))
+}
+
+// emptyRequiredSecrets returns the Secret options that doctor fails because
+// the values leave them empty.
+func emptyRequiredSecrets(t *testing.T, files ...string) []string {
+	t.Helper()
+	merged, err := readValuesFiles(files)
+	require.NoError(t, err)
+	values, err := decodeValues(merged)
+	require.NoError(t, err)
+
+	var empty []string
+	for option, secret := range values.referencedSecrets() {
+		if secret == "" && required(option, values) {
+			empty = append(empty, option)
+		}
+	}
+	return empty
+}
+
+func TestDoctorNeedsTheRoleSecretOnlyForPasswordSignIn(t *testing.T) {
+	for auth, want := range map[string]bool{"": true, "password": true, "rdsIam": false} {
+		values := &chartValues{}
+		values.PostgreSQL.Mode, values.PostgreSQL.External.Auth = "external", auth
+
+		require.Equal(t, want, required("postgresql.external.existingSecret", values), auth)
+	}
 }
