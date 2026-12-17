@@ -29,7 +29,8 @@ type oidcDocument struct {
 
 // checkAdministrator refuses a Microsoft Entra ID install whose only
 // administrator is admin.email: Entra sends no email_verified claim, and the
-// release makes an administrator only from a verified email or a group.
+// release makes an administrator only from a verified email, a group or the
+// object id of a person in admin.subject.
 func (c *setupCheck) checkAdministrator(r *report) {
 	if c.values == nil || c.values.Identity.Mode != "oidc" || !entraIssuer(c.values.Identity.IssuerURL) {
 		return
@@ -40,11 +41,78 @@ func (c *setupCheck) checkAdministrator(r *report) {
 			return
 		}
 	}
+	if c.values.Admin.Subject != "" {
+		if c.values.Identity.Claims.Subject != "oid" {
+			r.add(checkResult{check: "administrator", status: statusFail,
+				detail: "admin.subject names no person of Microsoft Entra ID without identity.claims.subject: oid, because the default subject of Entra is another value",
+				fix:    "set identity.claims.subject: oid in the values file that sets admin.subject, and give admin.subject the object id of the person"})
+			return
+		}
+		r.pass("administrator", "admin.subject names a person of Microsoft Entra ID by object id")
+		return
+	}
 	r.add(checkResult{check: "administrator", status: statusFail,
 		detail: "Microsoft Entra ID does not say that an email is verified, so --admin-email alone makes no administrator and nobody could manage the install",
 		fix: "in the Entra app registration, add the groups claim to the ID token (Token configuration, Add groups claim, Security groups), " +
-			"then pass --admin-group <object id of a group that the administrators are in>"})
+			"then pass --admin-group <object id of a group that the administrators are in>. Or, for a release that has admin.subject, " +
+			"set admin.subject: <object id of the person> and identity.claims.subject: oid in a values file and pass it with -f"})
 }
+
+// checkEntraScopes refuses the scope groups with Microsoft Entra ID. Entra
+// shows this error only after a person signs in, so signInRequest does not
+// find it.
+func (c *setupCheck) checkEntraScopes(r *report) {
+	if c.values == nil || c.values.Identity.Mode != "oidc" || !entraIssuer(c.values.Identity.IssuerURL) || !slices.Contains(c.values.Identity.Scopes, "groups") {
+		return
+	}
+	r.add(checkResult{check: "oidc scopes", status: statusFail,
+		detail: "identity.scopes has groups, which is not a scope of Microsoft Entra ID: every sign-in would fail",
+		fix:    "set identity.scopes: [openid, email, profile] in a values file and pass it with -f. The groups come from the groups claim of the app registration"})
+}
+
+// checkSessionScopes adds the row of sessionScopes. An issuer that this
+// machine cannot read adds no row.
+func checkSessionScopes(ctx context.Context, values *chartValues, r *report) {
+	if !values.oidcIssuer() || !needsOfflineAccess(values.Identity.IssuerURL) {
+		return
+	}
+	document, err := (&setupCheck{a: &answers{oidcIssuer: values.Identity.IssuerURL}, values: values}).discoverIssuer(ctx)
+	if err != nil {
+		return
+	}
+	if result, found := sessionScopes(values, document); found {
+		r.add(result)
+	}
+}
+
+// needsOfflineAccess reports an issuer that gives a refresh token only for
+// the scope offline_access: Microsoft Entra ID and Okta. Others, such as
+// Keycloak, give one without it, and the scope then makes a session that a
+// sign-out does not end.
+func needsOfflineAccess(issuer string) bool {
+	host := strings.ToLower(hostOf(issuer))
+	return entraIssuer(issuer) || slices.ContainsFunc([]string{".okta.com", ".oktapreview.com", ".okta-emea.com"}, func(domain string) bool { return strings.HasSuffix(host, domain) })
+}
+
+// sessionScopes warns when identity.scopes leaves out offline_access and an
+// issuer that needs it lists it. The release then gets no refresh token,
+// cannot ask the issuer about a person again, and ends the session after
+// uncheckedTTL.
+func sessionScopes(values *chartValues, document oidcDocument) (checkResult, bool) {
+	identity, ttl := values.Identity, values.Advanced.Identity.Session.UncheckedTTL
+	if ttl == "" || len(identity.Scopes) == 0 || slices.Contains(identity.Scopes, offlineAccess) ||
+		!needsOfflineAccess(identity.IssuerURL) || !slices.Contains(document.ScopesSupported, offlineAccess) {
+		return checkResult{}, false
+	}
+	scopes := append(slices.Clone(identity.Scopes), offlineAccess)
+	return checkResult{check: "oidc scopes", status: statusWarn,
+		detail: "identity.scopes has no " + offlineAccess + ", so the issuer gives no refresh token and people sign in again after " + ttl + " (advanced.identity.session.uncheckedTTL)",
+		fix: "let the client use refresh tokens at the issuer, then run nullify selfhosted config set 'identity.scopes=[" + strings.Join(scopes, ", ") + "]' --apply and test a sign-in. " +
+			"If the issuer refuses the sign-in, set the earlier list again"}, true
+}
+
+// offlineAccess is the scope that asks an issuer for a refresh token.
+const offlineAccess = "offline_access"
 
 // checkIssuer reads the discovery document of the OIDC issuer, and sends it
 // the sign-in request of the release with the client of the answers.
@@ -115,9 +183,13 @@ func (c *setupCheck) signInRequest(ctx context.Context, client *http.Client, doc
 	if err != nil || target.Host == "" {
 		return checkResult{check: check, status: statusWarn, detail: "the discovery document names no authorization endpoint, so the sign-in request is not tested"}
 	}
+	scopes := c.values.Identity.Scopes
+	if len(scopes) == 0 {
+		scopes = supportedScopes(document)
+	}
 	query := target.Query()
 	for key, value := range map[string]string{
-		"client_id": c.values.Identity.ClientID, "redirect_uri": redirectURI, "response_type": "code", "scope": strings.Join(c.values.Identity.Scopes, " "),
+		"client_id": c.values.Identity.ClientID, "redirect_uri": redirectURI, "response_type": "code", "scope": strings.Join(scopes, " "),
 		"state": rand.Text(), "nonce": rand.Text(), "code_challenge": rand.Text() + rand.Text()[:17], "code_challenge_method": "S256",
 	} {
 		query.Set(key, value)

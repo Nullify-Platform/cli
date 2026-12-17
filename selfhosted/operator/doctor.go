@@ -71,6 +71,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkLicense(ctx, k, values, r)
 	checkCapacity(ctx, k, values, r)
 	checkAI(values, r)
+	checkInstalledPentestModel(ctx, k, values, r)
 }
 
 // checkCluster runs the checks that need no values.
@@ -557,6 +558,30 @@ func (a *answers) detectKubeAPI(ctx context.Context, k *kube, out io.Writer) {
 	}
 	a.kubeAPICIDRs = cidrs
 	_, _ = fmt.Fprintf(out, "Kubernetes API addresses: %s (detected from the kubernetes Service and its EndpointSlices; --kube-api-cidrs replaces them)\n", cidrs)
+}
+
+// completeKubeAPI adds the Kubernetes API addresses of the cluster that the
+// CIDRs of the values files do not cover, such as the Service address, which
+// a Terraform module does not know. It returns the complete list, or nil when
+// nothing is missing or the cluster does not show the addresses.
+func (a *answers) completeKubeAPI(ctx context.Context, k *kube, out io.Writer) []string {
+	if !a.valuesAnswered["kube-api-cidrs"] {
+		return nil
+	}
+	addresses, err := kubeAPIAddresses(ctx, k)
+	if err != nil {
+		return nil
+	}
+	cidrs := strings.Split(a.kubeAPICIDRs, ",")
+	missing := uncoveredKubeAPICIDRs(cidrs, addresses)
+	if len(missing) == 0 {
+		return nil
+	}
+
+	cidrs = append(cidrs, missing...)
+	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+	_, _ = fmt.Fprintf(out, "Kubernetes API addresses: added %s to the CIDRs of your values files\n", strings.Join(missing, ","))
+	return cidrs
 }
 
 func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {
@@ -1070,13 +1095,19 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 		r.pass("postgresql", values.facts.PostgresHost+" accepts the owner role")
 	}
 
+	probeInstalledIssuer(ctx, k, values, r)
 	for _, target := range dependencyTargets(values, k.catalog()) {
 		host, port, err := hostPort(target.address)
 		if err != nil {
 			r.fail(target.check, err.Error())
 			continue
 		}
-		if _, err := box.output(ctx, "nc", "-z", "-w", "10", host, port); err != nil {
+		_, err = box.dial(ctx, host, port)
+		if errors.Is(err, ErrConnectionLost) {
+			r.add(dialNotTested(target.check, net.JoinHostPort(host, port), err))
+			continue
+		}
+		if err != nil {
 			detail := fmt.Sprintf("no TCP connection to %s:%s from the release namespace (NetworkPolicy egress or firewall)", host, port)
 			if values.Advanced.Proxy.HTTPSProxy != "" {
 				r.warn(target.check, detail+"; with proxy.httpsProxy set, the release may reach it only through the proxy")
@@ -1122,7 +1153,12 @@ func probeKubeAPI(ctx context.Context, k *kube, box *toolbox, values *chartValue
 		return
 	}
 	ip := service.Spec.ClusterIP
-	if _, err := box.output(ctx, "nc", "-z", "-w", "10", ip, "443"); err != nil {
+	_, err := box.dial(ctx, ip, "443")
+	if errors.Is(err, ErrConnectionLost) {
+		r.add(dialNotTested(check, net.JoinHostPort(ip, "443"), err))
+		return
+	}
+	if err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: "no TCP connection to " + net.JoinHostPort(ip, "443") + " from the toolbox Pod",
 			fix: "check advanced.networkPolicy.kubeAPICIDRs against the Service IP and the control plane endpoint addresses"})
 		return
@@ -1140,9 +1176,6 @@ func dependencyTargets(values *chartValues, catalog *Catalog) []dependencyTarget
 	targets := []dependencyTarget{{"object store", values.facts.Blob.Endpoint}}
 	if a.Temporal.Mode == "external" {
 		targets = append(targets, dependencyTarget{"temporal", a.Temporal.External.Address})
-	}
-	if values.Identity.Mode == "oidc" {
-		targets = append(targets, dependencyTarget{"identity issuer", values.Identity.IssuerURL})
 	}
 	if a.Email.Mode == "smtp" && a.Email.SMTP.Host != "" {
 		targets = append(targets, dependencyTarget{"smtp", net.JoinHostPort(a.Email.SMTP.Host, string(a.Email.SMTP.Port))})

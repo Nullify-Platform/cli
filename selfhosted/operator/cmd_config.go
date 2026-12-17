@@ -57,13 +57,23 @@ func configInitCommand(s *settings) *cobra.Command {
 				}
 				a.licenseAirgapped = s.offline(claims)
 				a.licenseAIMode = licenseAIMode(claims)
+				a.licensePentests = slices.Contains(claims.Products, productPentest)
 			}
+			var cluster *kube
 			if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
 				if k, err := s.kube(cmd); err == nil {
 					a.detectKubeAPI(cmd.Context(), k, cmd.ErrOrStderr())
+					cluster = k
 				}
 			}
-			return valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a)
+			a.sizePostgres(cmd.Context(), cluster)
+			if err := valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
+				return err
+			}
+			if a.postgresMode == "internal" && a.postgresStorageGuess {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "NOTE: "+postgresSizeNote)
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
