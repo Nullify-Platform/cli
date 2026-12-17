@@ -581,12 +581,20 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
 	}
 	jobsNamespace := cmp.Or(o.jobsNamespace, "of its Jobs")
+	values := &chartValues{}
 	if installed {
-		values, _, err := installedValues(ctx, k)
-		if err != nil {
+		if values, _, err = installedValues(ctx, k); err != nil {
 			return err
 		}
 		jobsNamespace = values.jobsNamespace(k.namespace)
+	}
+	var deletedClusters []string
+	if !o.purge {
+		var clustersErr error
+		_, deletedClusters, clustersErr = releaseClusters(ctx, k, values)
+		if warning := deletedClusterWarning(deletedClusters, clustersErr); warning != "" {
+			_, _ = fmt.Fprintln(k.stderr, warning)
+		}
 	}
 	what := fmt.Sprintf("Uninstall removes release %s and its pipeline workers and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
 	if o.purge {
@@ -627,6 +635,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
 			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s with any task Jobs that still run. "+
 			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
+		noteClusters(ctx, k, values, deletedClusters)
 		return nil
 	}
 	if o.deleteNamespace {
@@ -757,6 +766,61 @@ func confirm(in io.Reader, want string) error {
 		return ErrNotConfirmed
 	}
 	return nil
+}
+
+// keepPolicy is the annotation that makes helm keep an object at an uninstall.
+const keepPolicy = "helm.sh/resource-policy"
+
+// releaseClusters names the CloudNativePG clusters of the release: those that
+// an uninstall keeps, and those that it deletes with their volumes because the
+// chart does not set the keep policy. A cluster in deletion is in neither list.
+func releaseClusters(ctx context.Context, k *kube, values *chartValues) (kept, deleted []string, err error) {
+	if values.PostgreSQL.Mode != "cloudnativepg" {
+		return nil, nil, nil
+	}
+	var list struct {
+		Items []struct {
+			Metadata objectMeta `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, "clusters.postgresql.cnpg.io", "--selector", ownedSelector(k.release)); err != nil {
+		return nil, nil, fmt.Errorf("read the CloudNativePG clusters of release %s: %w", k.release, err)
+	}
+
+	for _, item := range list.Items {
+		switch {
+		case item.Metadata.DeletionTimestamp != "":
+		case item.Metadata.Annotations[keepPolicy] == "keep":
+			kept = append(kept, item.Metadata.Name)
+		default:
+			deleted = append(deleted, item.Metadata.Name)
+		}
+	}
+	return kept, deleted, nil
+}
+
+// deletedClusterWarning says before an uninstall that it deletes the database.
+// It is empty when the uninstall keeps the database.
+func deletedClusterWarning(deleted []string, err error) string {
+	const advice = "Take a backup with nullify selfhosted backup first"
+	switch {
+	case err != nil:
+		return fmt.Sprintf("WARNING: it is not known whether the uninstall keeps the database: %v. Some chart versions delete it with its volumes. %s", err, advice)
+	case len(deleted) > 0:
+		return fmt.Sprintf("WARNING: the uninstall of this chart version deletes the CloudNativePG database %s and its volumes. The data cannot be read again without a backup. %s", strings.Join(deleted, ", "), advice)
+	}
+	return ""
+}
+
+// noteClusters says after an uninstall which databases it deleted, and which
+// it kept, because the Pods of a kept database still run.
+func noteClusters(ctx context.Context, k *kube, values *chartValues, deleted []string) {
+	if len(deleted) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "Not kept: the database %s and its volumes. This chart version deletes them at an uninstall\n", strings.Join(deleted, ", "))
+	}
+	if kept, _, err := releaseClusters(ctx, k, values); err == nil && len(kept) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "The database %s is also kept, and its Pods still run. A new install of release %s uses it again\n", strings.Join(kept, ", "), k.release)
+	}
 }
 
 // noteSavedSecrets names the copies of replaced Secrets that a restore made.

@@ -786,6 +786,44 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotConfirmable)
 }
 
+func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
+	const keep = `"annotations":{"helm.sh/resource-policy":"keep"}`
+	cluster := func(fields string) string { return `{"items":[{"metadata":{"name":"nullify-pg",` + fields + `}}]}` }
+	for _, tt := range []struct {
+		name       string
+		clusters   response
+		wantOut    string
+		wantStderr string
+	}{
+		{name: "kept", clusters: response{out: cluster(keep)}, wantOut: "The database nullify-pg is also kept"},
+		{name: "not kept by the chart", clusters: response{out: cluster(`"labels":{}`)}, wantOut: "Not kept: the database nullify-pg", wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes"},
+		{name: "already in deletion", clusters: response{out: cluster(keep + `,"deletionTimestamp":"2026-12-17T08:00:00Z"`)}},
+		{name: "not readable", clusters: response{exit: 1, stderr: "Forbidden"}, wantStderr: "not known whether the uninstall keeps the database"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			tt.clusters.match = "kubectl*get clusters.postgresql.cnpg.io*"
+			fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`}, tt.clusters})
+
+			out, stderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply")
+			require.NoError(t, err)
+			_, note, found := strings.Cut(out, "uninstall --purge --apply deletes them\n")
+			require.True(t, found, out)
+			if tt.wantOut == "" {
+				require.Empty(t, note)
+			}
+			require.Contains(t, note, tt.wantOut)
+			require.Contains(t, stderr, tt.wantStderr)
+
+			preview, stderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
+			require.NoError(t, err)
+			require.Contains(t, stderr, tt.wantStderr)
+			require.Equal(t, tt.name == "kept", strings.Contains(preview, "database nullify-pg, whose Pods still run"))
+			require.Equal(t, tt.name == "not kept by the chart", strings.Contains(preview, "database nullify-pg and its volumes"))
+		})
+	}
+}
+
 func TestSupportBundleFlags(t *testing.T) {
 	testHome(t)
 	_, _, err := runSelfhosted(t, Options{}, "support-bundle", "--since", "1h")

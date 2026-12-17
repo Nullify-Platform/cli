@@ -276,3 +276,27 @@ func TestWaitJob(t *testing.T) {
 		})
 	}
 }
+
+func TestJobHint(t *testing.T) {
+	for _, tt := range []struct{ name, pods, events, want string }{
+		{name: "a running Pod", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"containerStatuses":[{"name":"record","state":{"running":{}}}]}}]}`},
+		{name: "an image that cannot be pulled", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"initContainerStatuses":[{"name":"schema","state":{"waiting":{"reason":"ImagePullBackOff","message":"401 Unauthorized"}}}]}}]}`,
+			want: "ImagePullBackOff: 401 Unauthorized. Fix: "},
+		{name: "no node", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"0/1 nodes are available"}]}}]}`,
+			want: "migrate-1 Pod Unschedulable: 0/1 nodes are available. Fix: "},
+		{name: "a quota", pods: `{"items":[]}`, events: `{"items":[{"message":"pods is forbidden: exceeded quota"}]}`,
+			want: ": the cluster refuses its Pod: pods is forbidden: exceeded quota"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl * get pods *", out: tt.pods}, {match: "kubectl * get events *", out: tt.events}})
+
+			got := jobHint(t.Context(), testKube(), "migrate")
+
+			if tt.want == "" {
+				require.Empty(t, got)
+				return
+			}
+			require.Contains(t, got, tt.want)
+		})
+	}
+}

@@ -55,6 +55,9 @@ type Env struct {
 	MCPURL string
 	// MCPNote tells the user why the plan uses the local server. Empty adds no note.
 	MCPNote string
+	// CABundle is the absolute path of the extra certificate authorities of the CLI. The local server gets it as
+	// an argument, because an editor often starts without the environment of the shell. Empty passes none.
+	CABundle string
 }
 
 // FileChange is a file that a plan writes. Before is nil when the file does not exist.
@@ -95,8 +98,32 @@ type serverEntry struct {
 	Args    []string `json:"args"`
 }
 
-// stdioServer is the MCP server entry of Claude Code, Cursor and VS Code.
-var stdioServer = serverEntry{Type: "stdio", Command: mcpCommand[0], Args: mcpCommand[1:]}
+// userCommand is mcpCommand for a configuration that only this user reads, with the CA bundle of the CLI.
+func (p *planner) userCommand() []string {
+	if p.env.CABundle == "" {
+		return mcpCommand
+	}
+	return append(slices.Clone(mcpCommand), "--ca-bundle", p.env.CABundle)
+}
+
+// stdioServer is the local MCP server entry of Claude Code, Cursor and VS Code. People share a project
+// configuration, so it never holds the path of a CA bundle on this computer.
+func (p *planner) stdioServer() serverEntry {
+	command := mcpCommand
+	if p.plan.Scope == ScopeUser {
+		command = p.userCommand()
+	}
+	return serverEntry{Type: "stdio", Command: command[0], Args: command[1:]}
+}
+
+// sharedCABundleNote tells the user how the local server of a project configuration finds the CA bundle.
+func (p *planner) sharedCABundleNote() {
+	if p.env.CABundle == "" || p.env.MCPURL != "" || p.plan.Scope != ScopeProject {
+		return
+	}
+	p.plan.Notes = append(p.plan.Notes, "The project configuration does not name your CA bundle, because other people use that file. "+
+		"Set NULLIFY_CA_BUNDLE="+p.env.CABundle+" in the environment that starts the editor or agent, or every Nullify call there can fail with a certificate error.")
+}
 
 // Build plans the integration of target at scope. An empty scope is the default of the target: project, except
 // for Codex, whose MCP server is in the user configuration.
