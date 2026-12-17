@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -172,9 +173,10 @@ func selfSignedCertificate(t *testing.T) *x509.Certificate {
 }
 
 func TestAddNameWarningsShowsTheNamesThatDoNotResolveAfterTheInstall(t *testing.T) {
+	fakeTools(t, nil)
 	values := &chartValues{Domain: "acme.example"}
 	values.facts.PublicURL = map[string]string{"ui": "https://acme.example", "dex": "https://dex.acme.example"}
-	c := &setupCheck{values: values, net: &unresolvedNames{}, installed: true}
+	c := &setupCheck{values: values, net: &unresolvedNames{}, installed: true, k: &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}
 	r := &report{table: true}
 
 	addNameWarnings(t.Context(), c, r)
@@ -221,4 +223,41 @@ func TestSavedAnswersLeaveOutTheValuesFiles(t *testing.T) {
 
 	require.Equal(t, "acme.example", state.Answers["domain"])
 	require.NotContains(t, state.Answers, "object-store-provider", "a changed file must win in the next run")
+}
+
+func TestUnreachable(t *testing.T) {
+	require.True(t, unreachable(&net.OpError{Op: "dial", Err: errors.New("i/o timeout")}))
+	require.True(t, unreachable(fmt.Errorf("get: %w", &net.DNSError{Err: "no such host"})))
+	require.False(t, unreachable(errors.New("the server does not accept TLS")), "a server that answers wrongly is a mistake")
+	require.False(t, unreachable(nil))
+}
+
+func TestCheckImageSignatures(t *testing.T) {
+	kyverno := response{match: "kubectl *get crd clusterpolicies.kyverno.io *", out: "customresourcedefinition.apiextensions.k8s.io/clusterpolicies.kyverno.io"}
+	for _, tt := range []struct {
+		name, mode string
+		responses  []response
+		status     string
+		text       string
+	}{
+		{name: "on", mode: "kyverno", status: statusPass, text: "admits only signed"},
+		{name: "Kyverno", mode: "off", responses: []response{kyverno}, status: statusWarn, text: "verifySignatures.mode: kyverno"},
+		{name: "policy-controller", responses: []response{{match: "kubectl *clusterpolicies.kyverno.io *"}, {match: "kubectl *clusterimagepolicies.policy.sigstore.dev *", out: "found"}},
+			status: statusWarn, text: "verifySignatures.mode: policyController"},
+		{name: "neither", responses: []response{{match: "kubectl *"}}, status: statusSkip, text: "does not check the signatures"},
+		{name: "no access", responses: []response{{match: "kubectl *", exit: 1}}, status: statusWarn, text: "cannot say"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, tt.responses)
+			values := &chartValues{}
+			values.Advanced.Images.VerifySignatures.Mode = tt.mode
+			r := &report{table: true}
+
+			(&setupCheck{values: values, k: &kube{namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}).checkImageSignatures(t.Context(), r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.status, r.results[0].status)
+			require.Contains(t, r.results[0].detail+r.results[0].fix, tt.text)
+		})
+	}
 }

@@ -95,7 +95,7 @@ func TestProbeDestination(t *testing.T) {
 }
 
 func TestEgressProbeResultNamesTheValueToFix(t *testing.T) {
-	billing := clusterEgressTarget{"billing", "https://billing.example.test", "the licence region"}
+	billing := clusterEgressTarget{name: "billing", url: "https://billing.example.test", source: "the licence region"}
 	refused := errors.New("command terminated with exit code 1")
 	unresolved := errors.New("command terminated with exit code 1: nc: bad address 'billing.example.test'")
 	no := false
@@ -163,7 +163,7 @@ func TestSourceControlTargetsUseTheGitHubAPIHost(t *testing.T) {
 
 	targets := sourceControlTargets(values)
 
-	require.Equal(t, []clusterEgressTarget{{"source control", "https://api.github.com", "github.baseURL"}}, targets)
+	require.Equal(t, []clusterEgressTarget{{name: "source control", url: "https://api.github.com", source: "github.baseURL"}}, targets)
 }
 
 func TestEgressProbeWaitsForAPullThatRecovers(t *testing.T) {

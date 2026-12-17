@@ -559,6 +559,30 @@ func (a *answers) detectKubeAPI(ctx context.Context, k *kube, out io.Writer) {
 	_, _ = fmt.Fprintf(out, "Kubernetes API addresses: %s (detected from the kubernetes Service and its EndpointSlices; --kube-api-cidrs replaces them)\n", cidrs)
 }
 
+// completeKubeAPI adds the Kubernetes API addresses of the cluster that the
+// CIDRs of the values files do not cover, such as the Service address, which
+// a Terraform module does not know. It returns the complete list, or nil when
+// nothing is missing or the cluster does not show the addresses.
+func (a *answers) completeKubeAPI(ctx context.Context, k *kube, out io.Writer) []string {
+	if !a.valuesAnswered["kube-api-cidrs"] {
+		return nil
+	}
+	addresses, err := kubeAPIAddresses(ctx, k)
+	if err != nil {
+		return nil
+	}
+	cidrs := strings.Split(a.kubeAPICIDRs, ",")
+	missing := uncoveredKubeAPICIDRs(cidrs, addresses)
+	if len(missing) == 0 {
+		return nil
+	}
+
+	cidrs = append(cidrs, missing...)
+	a.kubeAPICIDRs = strings.Join(cidrs, ",")
+	_, _ = fmt.Fprintf(out, "Kubernetes API addresses: added %s to the CIDRs of your values files\n", strings.Join(missing, ","))
+	return cidrs
+}
+
 func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {
 	var prefixes []netip.Prefix
 	for _, cidr := range cidrs {

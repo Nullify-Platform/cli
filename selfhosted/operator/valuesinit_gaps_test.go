@@ -335,7 +335,7 @@ func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
 
 			require.Equal(t, tt.want, len(r.results) == 1)
 			if tt.want {
-				require.Equal(t, statusWarn, r.results[0].status)
+				require.Equal(t, statusFail, r.results[0].status)
 			}
 		})
 	}

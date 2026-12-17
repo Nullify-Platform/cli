@@ -130,6 +130,7 @@ type chartValues struct {
 		} `json:"cloudnativepg"`
 		External struct {
 			Host  string `json:"host"`
+			Port  scalar `json:"port"`
 			Hosts struct {
 				VulnDatabase string `json:"vulnDatabase"`
 				Temporal     string `json:"temporal"`
@@ -141,7 +142,9 @@ type chartValues struct {
 			ExistingSecret   string `json:"existingSecret"`
 			OwnerUser        string `json:"ownerUser"`
 			Bootstrap        struct {
-				MasterSecret string `json:"masterSecret"`
+				MasterSecret            string `json:"masterSecret"`
+				MasterUser              string `json:"masterUser"`
+				MasterPasswordSecretARN string `json:"masterPasswordSecretArn"`
 			} `json:"bootstrap"`
 		} `json:"external"`
 	} `json:"postgresql"`
@@ -244,6 +247,9 @@ type advancedValues struct {
 			Enabled    bool   `json:"enabled"`
 			SecretName string `json:"secretName"`
 		} `json:"pullCredentials"`
+		VerifySignatures struct {
+			Mode string `json:"mode"`
+		} `json:"verifySignatures"`
 		Overrides map[string]any `json:"overrides"`
 	} `json:"images"`
 	Install struct {

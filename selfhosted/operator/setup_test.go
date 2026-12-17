@@ -432,7 +432,9 @@ func TestBackupAdviceNamesASourceThatExists(t *testing.T) {
 
 func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 	fakeTools(t, []response{
-		{match: "kubectl * get ingress *", out: `{"items":[{"status":{"loadBalancer":{"ingress":[{"ip":"10.0.4.10"}]}}}]}`},
+		{match: "kubectl * get ingress *", out: `{"items":[
+			{"spec":{"rules":[{"host":"nullify.example.com"}]},"status":{"loadBalancer":{"ingress":[{"ip":"10.0.4.10"}]}}},
+			{"spec":{"rules":[{"host":"blob.nullify.example.com"}]},"status":{"loadBalancer":{"ingress":[{"hostname":"lb-2.example.com"}]}}}]}`},
 	})
 	values := &chartValues{}
 	values.facts.PublicURL = map[string]string{"api": "https://nullify.example.com/api", "blob": "https://blob.nullify.example.com", "ui": "https://nullify.example.com"}
@@ -446,7 +448,8 @@ func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 
 	steps := strings.Join(r.nextSteps(), "\n")
 
-	require.Contains(t, steps, "Point the DNS names blob.nullify.example.com, nullify.example.com at 10.0.4.10", "each name one time")
+	require.Contains(t, steps, "Point the DNS names nullify.example.com at 10.0.4.10 ", "each name one time")
+	require.Contains(t, steps, "Point the DNS names blob.nullify.example.com at lb-2.example.com ", "each Ingress can have its own load balancer")
 	require.Contains(t, steps, "Open https://nullify.example.com and sign in as admin@example.com.")
 	require.Contains(t, steps, "Finish the onboarding in the web app")
 	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")

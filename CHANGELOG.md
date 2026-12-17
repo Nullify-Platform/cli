@@ -17,6 +17,9 @@
 
 ### Added
 
+- `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
+- `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
+- `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
 - `nullify selfhosted setup` tests the OIDC client before it changes the cluster: the issuer name, the client id, both redirect URIs, the scopes and the client secret. It asks only for the scopes that the issuer advertises, because Keycloak refuses a sign-in with an unknown scope.
 - `nullify selfhosted setup --admin-group` gives the admin role to a group of the OIDC issuer. Setup refuses Microsoft Entra ID without it: Entra does not say that an email is verified, so `--admin-email` alone makes no administrator.
 - `nullify selfhosted setup --private-cidrs` and `--private-ca-file` connect an identity provider or an AI gateway on a private network. Setup finds a private address that the NetworkPolicies block, and a certificate that the install does not trust. `--scm-cidrs` and `--scm-ca-file` also work with GitLab Self-Managed.
@@ -32,6 +35,8 @@
 
 ### Fixed
 
+- `nullify selfhosted setup` prints the load balancer address of each host name. It printed one address for all of them.
+- `nullify selfhosted setup` no longer stops when this machine cannot reach a private database or object store: it warns, and tests the connection from a Pod in the cluster before the install.
 - `nullify selfhosted config set --apply` keeps a change when the release serves and a check needs your action, and ends with exit code 12, as `upgrade` does. It rolled back a correct change when scan Jobs waited for CPU.
 - `nullify selfhosted health` warns about Jobs that wait for capacity, and fails only for Jobs that cannot start. It ignores Pods that are being deleted.
 - `nullify selfhosted setup --image-registry` also takes the third-party images, such as Temporal and Dex, from that registry. They still came from the Nullify registry, which an air-gapped cluster cannot reach. `--image-pull-secret` names the pull Secret of the registry.

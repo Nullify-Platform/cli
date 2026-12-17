@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // postgresBootstrapValue is the chart value that names the Secret with the
@@ -44,6 +45,31 @@ func newPostgresBootstrap(user, passwordInput string, values *chartValues) (*pos
 		return nil, fmt.Errorf("--postgres-master-password: %w", err)
 	}
 	return &postgresBootstrap{user: user, password: password}, nil
+}
+
+// masterFromAWS reads the master user that the values of the Terraform module
+// name, with the AWS identity of the person who runs setup. The password is
+// in AWS Secrets Manager; it goes into no file and no argument.
+func masterFromAWS(ctx context.Context, values *chartValues) (*postgresBootstrap, error) {
+	arn := values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN
+	parts := strings.Split(arn, ":")
+	if len(parts) != 7 || parts[0] != "arn" || parts[2] != "secretsmanager" {
+		return nil, fmt.Errorf("%w: postgresql.external.bootstrap.masterPasswordSecretArn %q is not the ARN of an AWS Secrets Manager secret", ErrInvalidOption, arn)
+	}
+
+	out, err := capture(ctx, nil, "aws secretsmanager get-secret-value", "aws", "secretsmanager", "get-secret-value",
+		"--region", parts[3], "--secret-id", arn, "--query", "SecretString", "--output", "text")
+	if err != nil {
+		return nil, err
+	}
+	var secret struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(out, &secret); err != nil || secret.Password == "" {
+		return nil, fmt.Errorf("%w: the AWS secret %s has no key password", ErrInvalidOption, arn)
+	}
+	return &postgresBootstrap{user: firstNonEmpty(values.PostgreSQL.External.Bootstrap.MasterUser, secret.Username, "postgres"), password: secret.Password}, nil
 }
 
 // create writes the Secret of the master user and returns the helm

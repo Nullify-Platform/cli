@@ -20,6 +20,8 @@ type clusterEgressTarget struct {
 	name   string
 	url    string
 	source string
+	// direct is true for a server that the release reaches without the proxy.
+	direct bool
 }
 
 // egressProbePodWait is how long the egress probe Pod may take to start.
@@ -37,16 +39,30 @@ func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 	var targets []clusterEgressTarget
 	if !c.s.offline(c.lic.claims) {
 		if endpoints, err := c.lic.claims.Endpoints(); err == nil {
-			targets = append(targets, clusterEgressTarget{"billing", endpoints.BillingURL, "the licence region"})
+			targets = append(targets, clusterEgressTarget{name: "billing", url: endpoints.BillingURL, source: "the licence region"})
 			if c.lic.claims.AISourceValue() == "nullify-gateway" && endpoints.GatewayURL != "" {
-				targets = append(targets, clusterEgressTarget{"ai gateway", endpoints.GatewayURL, "the licence (AI from the Nullify gateway)"})
+				targets = append(targets, clusterEgressTarget{name: "ai gateway", url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)"})
 			}
 		}
 		if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
-			targets = append(targets, clusterEgressTarget{"distribution", dist, "the licence (the pull credential refresh)"})
+			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
 		}
 	}
-	return append(targets, sourceControlTargets(c.values)...)
+	targets = append(targets, sourceControlTargets(c.values)...)
+	return append(targets, c.dataStoreTargets()...)
+}
+
+// dataStoreTargets are the external database and object store.
+func (c *setupCheck) dataStoreTargets() []clusterEgressTarget {
+	var targets []clusterEgressTarget
+	if external := c.values.PostgreSQL.External; c.values.PostgreSQL.Mode == "external" && external.Host != "" {
+		address := net.JoinHostPort(external.Host, firstNonEmpty(string(external.Port), "5432"))
+		targets = append(targets, clusterEgressTarget{name: "postgresql", url: "postgresql://" + address, source: "postgresql.external.host", direct: true})
+	}
+	if c.a != nil && c.a.external(c.a.storeMode) && c.a.externalStore() {
+		targets = append(targets, clusterEgressTarget{name: "object store", url: c.a.objectStoreEndpoint(), source: "objectStore.external"})
+	}
+	return targets
 }
 
 // sourceControlTargets are the API addresses of the source control systems
@@ -58,10 +74,10 @@ func sourceControlTargets(values *chartValues) []clusterEgressTarget {
 		if endpoint.option == "github.baseURL" && strings.TrimSuffix(target, "/") == githubCom {
 			target = "https://api.github.com"
 		}
-		targets = append(targets, clusterEgressTarget{"source control", target, endpoint.option})
+		targets = append(targets, clusterEgressTarget{name: "source control", url: target, source: endpoint.option})
 	}
 	if bitbucket := values.Advanced.SCM.Bitbucket; bitbucket.Enabled {
-		targets = append(targets, clusterEgressTarget{"source control", firstNonEmpty(bitbucket.BaseURL, "https://api.bitbucket.org"), "advanced.scm.bitbucket.baseURL"})
+		targets = append(targets, clusterEgressTarget{name: "source control", url: firstNonEmpty(bitbucket.BaseURL, "https://api.bitbucket.org"), source: "advanced.scm.bitbucket.baseURL"})
 	}
 	return targets
 }
@@ -97,7 +113,11 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 	defer box.stop(ctx)
 
 	for _, target := range targets {
-		dest, proxy, err := probeDestination(target.url, c.values)
+		through := c.values
+		if target.direct {
+			through = &chartValues{}
+		}
+		dest, proxy, err := probeDestination(target.url, through)
 		if err != nil {
 			r.fail(check+" "+target.name, err.Error())
 			continue
@@ -369,6 +389,9 @@ func egressProbeResult(target clusterEgressTarget, dest, proxy string, out []byt
 	case unresolved:
 		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
 		result.fix = "make the DNS of the cluster resolve " + host + " (a CoreDNS forwarder to your resolvers), or set advanced.proxy.httpsProxy: <proxy URL> so that the proxy resolves it"
+	case target.direct:
+		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names%s", dest, target.source, when)
+		result.fix = "allow port " + portOf(dest) + " from the cluster nodes (and from the Pods, when they have their own security groups) to " + host + " in your firewall or security groups, and check the host and the port"
 	case installed && privateEgressOnly(values, host):
 		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names", dest, target.source)
 		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs (the release NetworkPolicies admit no other address), or set advanced.proxy.httpsProxy"
