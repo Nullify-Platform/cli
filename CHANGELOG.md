@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- `nullify selfhosted doctor`, `health` and the other commands that start a toolbox Pod say why the Pod cannot start, such as a Secret that does not exist, and stop after about 30 seconds for such a reason. Before, they waited 5 minutes and said only that the time ran out.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
 - `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.
 - `nullify selfhosted setup` waits for the NetworkPolicies that the namespace already has before it tests a connection, and names them when the connection fails. Before, a blocked connection could pass.

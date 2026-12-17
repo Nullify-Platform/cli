@@ -108,11 +108,68 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 		}
 		return nil, fmt.Errorf("create toolbox Pod: %w", err)
 	}
-	if _, err := k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+pod, "--timeout=300s"); err != nil {
+	if err := t.waitReady(ctx, time.Now().Add(toolboxStartLimit)); err != nil {
 		t.stop(ctx)
 		return nil, fmt.Errorf("toolbox Pod %s did not become ready: %w", pod, err)
 	}
 	return t, nil
+}
+
+// toolboxStartLimit is how long a toolbox Pod may take to start, for example
+// while a node autoscaler adds a node.
+var toolboxStartLimit = 5 * time.Minute
+
+// errPodBlocked is the reason that Kubernetes gives for a Pod that does not
+// start.
+var errPodBlocked = errors.New("the Pod cannot start")
+
+// waitReady waits until the Pod is ready. It stops early when Kubernetes gives
+// a lasting reason two times, 15 seconds apart.
+func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
+	blocked := false
+	for {
+		_, err := t.k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+t.pod, "--timeout=15s")
+		if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "timed out waiting for the condition") {
+			return err
+		}
+
+		reason, lasting := t.startBlock(ctx)
+		if reason != "" && (lasting && blocked || time.Now().After(deadline)) {
+			return fmt.Errorf("%w: %s", errPodBlocked, reason)
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		blocked = lasting
+	}
+}
+
+// startBlock returns why the Pod does not start, or "". A lasting reason needs
+// a change by a person; a node autoscaler can end an unschedulable Pod.
+func (t *toolbox) startBlock(ctx context.Context) (reason string, lasting bool) {
+	var pods podList
+	if err := t.k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+t.pod); err != nil {
+		return "", false
+	}
+	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
+		first := stuck[0]
+		return fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix), first.reason != "Unschedulable"
+	}
+
+	var events struct {
+		Items []struct {
+			Message string `json:"message"`
+		} `json:"items"`
+	}
+	if err := t.k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.name="+t.pod+",reason=FailedMount"); err != nil {
+		return "", false
+	}
+	for _, event := range events.Items {
+		if strings.Contains(event.Message, "not found") || strings.Contains(event.Message, "references non-existent") {
+			return truncate(cell(event.Message), 240) + " (nullify selfhosted doctor lists every Secret and ConfigMap that the values name)", true
+		}
+	}
+	return "", false
 }
 
 func toolboxManifest(release string, template podTemplate, values *chartValues, mode toolboxMode) (map[string]any, error) {
