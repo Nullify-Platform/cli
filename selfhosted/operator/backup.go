@@ -80,7 +80,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", runtimeServerNote(server))
 	}
 	if o.inCluster {
-		return runBackupCronJob(ctx, k, values, o.timeout)
+		return backupInCluster(ctx, k, values, o.timeout)
 	}
 	if err := checkBackupTarget(ctx, o); err != nil {
 		return err
@@ -442,16 +442,31 @@ func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, databa
 	return nil
 }
 
-// runBackupCronJob starts a Job from the chart's backup CronJob and waits for
-// it.
-func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, timeout string) error {
-	if !values.Advanced.Backup.Enabled {
-		return fmt.Errorf("%w: --in-cluster needs advanced.backup.enabled in the release values", ErrInvalidOption)
+// backupInCluster runs each backup that the release takes by itself once: the
+// chart's backup CronJob and the base backup of CloudNativePG.
+func backupInCluster(ctx context.Context, k *kube, values *chartValues, timeout string) error {
+	cnpg := values.PostgreSQL.Mode == "cloudnativepg"
+	if !values.Advanced.Backup.Enabled && !cnpg {
+		return fmt.Errorf("%w: --in-cluster needs advanced.backup.enabled or postgresql.mode cloudnativepg in the release values", ErrInvalidOption)
 	}
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
 		return fmt.Errorf("%w: --timeout %q: %w", ErrInvalidOption, timeout, err)
 	}
+	if cnpg {
+		if err := runCNPGBackup(ctx, k, limit); err != nil {
+			return err
+		}
+	}
+	if values.Advanced.Backup.Enabled {
+		return runBackupCronJob(ctx, k, values, limit)
+	}
+	return nil
+}
+
+// runBackupCronJob starts a Job from the chart's backup CronJob and waits for
+// it.
+func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit time.Duration) error {
 	job := name(k.release, "backup-manual-"+strconv.FormatInt(time.Now().Unix(), 10))
 	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
 		return fmt.Errorf("start backup Job: %w", err)

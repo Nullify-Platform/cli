@@ -689,7 +689,7 @@ func backupCommand(s *settings) *cobra.Command {
 		f.StringVar(&o.output, "dir", "", "backup directory (must be empty or absent)")
 		f.StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (the chart's export-secrets.sh)")
 		f.BoolVar(&o.skipDatabases, "skip-databases", false, "save values and Secrets only")
-		f.BoolVar(&o.inCluster, "in-cluster", false, "run the chart's backup CronJob once and wait for it")
+		f.BoolVar(&o.inCluster, "in-cluster", false, "run the scheduled backups of the release once and wait for them: the chart's backup CronJob and the CloudNativePG base backup")
 	}
 	run := func(cmd *cobra.Command, preview bool) error {
 		k, err := s.kube(cmd)
@@ -708,7 +708,7 @@ func backupCommand(s *settings) *cobra.Command {
 						return result, err
 					}
 				}
-				_, _ = fmt.Fprintf(k.stdout, "dry run: would back up release %s to %s. Add --apply\n", k.release, firstNonEmpty(o.output, "the backup CronJob"))
+				_, _ = fmt.Fprintf(k.stdout, "dry run: would back up release %s to %s. Add --apply\n", k.release, firstNonEmpty(o.output, "its scheduled backup store"))
 				return result, nil
 			}
 			if err := backup(cmd.Context(), k, o); err != nil {
@@ -724,7 +724,8 @@ func backupCommand(s *settings) *cobra.Command {
 	}
 	long := "backup writes release.json, values.yaml, the key Secrets encrypted to --recipient (the chart's\n" +
 		"export-secrets.sh), buckets.json, a pg_dump of every database and checksums.sha256 to --dir.\n" +
-		"--in-cluster runs the chart's backup CronJob once instead."
+		"--in-cluster runs the scheduled backups of the release once instead: the chart's backup CronJob, and the base\n" +
+		"backup of postgresql.mode cloudnativepg."
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Save the release values, Secrets and database dumps to a local directory (with --apply)",

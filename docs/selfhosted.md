@@ -177,7 +177,7 @@ workload.
 | `rollback --backup <dir> [--confirm-release <release>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. |
 | `maintenance on\|off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. `off` refuses a run in progress and an unfinished upgrade, rollback or restore unless you add `--force`. |
 | `maintenance unlock --force [--confirm-release <release>] [--apply]` | Removes the lock of an operation that no longer runs. |
-| `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the backup CronJob once. |
+| `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the scheduled backups of the release once: the backup CronJob, and the base backup of `postgresql.mode: cloudnativepg`. `doctor`, `health` and the preflight of `upgrade` warn when the last of these backups failed or is missing. With `--backup-skip-databases`, the preflight refuses the upgrade of a CloudNativePG install without a good base backup and WAL archive. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. |
 | `restore --from <dir> --secrets-key <pem> [--secrets-only] [--apply]` | Restores the key Secrets and the databases of a backup. `--stamp` restores an in-cluster backup. |
 

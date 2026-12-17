@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // cnpgHealthyPhase is the status.phase of a CloudNativePG Cluster whose
@@ -56,9 +57,15 @@ func cnpgClusterResults(cluster cnpgCluster) []checkResult {
 	default:
 		out = append(out, checkResult{check: check, status: statusPass, detail: fmt.Sprintf("%d/%d instances ready, primary %s", s.ReadyInstances, cluster.Spec.Instances, s.CurrentPrimary)})
 	}
-	for _, c := range s.Conditions {
+	return append(out, cnpgArchiveResults(cluster)...)
+}
+
+// cnpgArchiveResults warns when the last WAL file was not archived.
+func cnpgArchiveResults(cluster cnpgCluster) []checkResult {
+	var out []checkResult
+	for _, c := range cluster.Status.Conditions {
 		if c.Type == "ContinuousArchiving" && c.Status == "False" {
-			out = append(out, checkResult{check: check + " WAL archive", status: statusWarn, detail: c.Message,
+			out = append(out, checkResult{check: "postgres cluster " + cluster.Metadata.Name + " WAL archive", status: statusWarn, detail: c.Message,
 				fix: "check postgresql.cloudnativepg.backup (destination, credentials) and the Barman Cloud plugin"})
 		}
 	}
@@ -101,4 +108,5 @@ func checkPostgresCluster(ctx context.Context, k *kube, values *chartValues, r *
 	for _, result := range cnpgClusterResults(cluster) {
 		r.add(result)
 	}
+	r.add(readCNPGBackupResult(ctx, k, clusterName, time.Now()))
 }

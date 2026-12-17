@@ -35,11 +35,20 @@ func status(ctx context.Context, k *kube) error {
 	if err := k.kubectlStream(ctx, nil, k.stdout, "get", "pods", "--selector", releaseSelector(k.release), "--output=custom-columns="+podColumns); err != nil {
 		return err
 	}
-	if jobs := jobsNamespaceOf(ctx, k); jobs != k.namespace {
+	jobs := k.namespace + "-jobs"
+	values, _, valuesErr := installedValues(ctx, k)
+	if valuesErr == nil {
+		jobs = values.jobsNamespace(k.namespace)
+	}
+	if jobs != k.namespace {
 		if err := k.in(jobs).kubectlStream(ctx, nil, k.stdout, "get", "pods", "--selector", "nullify.io/job-owner="+k.release,
 			"--output=custom-columns="+podColumns, "--no-headers"); err != nil {
 			return err
 		}
+	}
+	if valuesErr == nil && (values.Advanced.Backup.Enabled || values.PostgreSQL.Mode == "cloudnativepg") {
+		_, _ = fmt.Fprintln(k.stdout)
+		checkBackups(ctx, k, values, false, time.Now(), r)
 	}
 	return r.result()
 }
