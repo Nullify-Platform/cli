@@ -92,14 +92,15 @@ func (a *liveCatalog) SessionCatalog(ctx context.Context) <-chan SessionUpdate {
 }
 
 func TestResumeShowsTheChatsOfEachSourceAsItAnswers(t *testing.T) {
-	down, enter := tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter}
+	down, home, enter := tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyHome}, tea.KeyPressMsg{Code: tea.KeyEnter}
 	tests := []struct {
 		name       string
 		keys       []tea.Msg
 		wantFirst  string
 		wantChosen string
 	}{
-		{name: "the first row stays the newest chat", wantFirst: "❯ server chat", wantChosen: "server"},
+		{name: "an untouched list highlights the newest chat", wantFirst: "❯ server chat", wantChosen: "server"},
+		{name: "a first row that the user chose stays highlighted", keys: []tea.Msg{home}, wantFirst: "  server chat", wantChosen: "newer"},
 		{name: "a highlighted chat stays highlighted", keys: []tea.Msg{down}, wantFirst: "  server chat", wantChosen: "older"},
 		{name: "the filter stays", keys: []tea.Msg{tea.PasteMsg{Content: "older"}}, wantFirst: "❯ older chat", wantChosen: "older"},
 	}
@@ -118,11 +119,15 @@ func TestResumeShowsTheChatsOfEachSourceAsItAnswers(t *testing.T) {
 			m, wait := runResume(base.(model), "")
 			require.Contains(t, m.View().Content, "Saved chats")
 			require.Contains(t, m.View().Content, "Loading saved chats…")
-
-			api.updates <- SessionUpdate{Sessions: []chat.SessionSummary{{ID: "newer", Title: "newer chat"}, {ID: "older", Title: "older chat"}}, Notice: "Waiting for office2"}
+			api.updates <- SessionUpdate{Notice: "Waiting for server2, local"}
 			v, wait := m.Update(wait())
+			require.Contains(t, v.View().Content, "Loading saved chats…")
+			require.Regexp(t, `Waiting for server2, local\s+│`, ansi.Strip(v.View().Content))
+
+			api.updates <- SessionUpdate{Sessions: []chat.SessionSummary{{ID: "newer", Title: "newer chat"}, {ID: "older", Title: "older chat"}}, Notice: "Waiting for server2"}
+			v, wait = v.Update(wait())
 			require.Contains(t, v.View().Content, "newer chat")
-			require.Contains(t, v.View().Content, "Waiting for office2")
+			require.Contains(t, v.View().Content, "Waiting for server2")
 			require.Contains(t, v.View().Content, "Enter open")
 
 			for _, key := range tt.keys {
@@ -142,6 +147,69 @@ func TestResumeShowsTheChatsOfEachSourceAsItAnswers(t *testing.T) {
 	}
 }
 
+func TestClosingTheListStopsItsLookup(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{name: "esc", msg: tea.KeyPressMsg{Code: tea.KeyEsc}},
+		{name: "f3", msg: tea.KeyPressMsg{Code: tea.KeyF3}},
+		{name: "f4", msg: tea.KeyPressMsg{Code: tea.KeyF4}},
+		{name: "ctrl+c", msg: tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}},
+		{name: "a panel opens", msg: btwMsg{question: "why"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &liveCatalog{updates: make(chan SessionUpdate, 1)}
+			opts := chatOnly(t)
+			opts.API = api
+			base, _ := newTestModel(t, opts)
+			m, wait := runResume(base.(model), "")
+			api.updates <- SessionUpdate{}
+			wait()
+
+			v, _ := m.Update(tt.msg)
+
+			require.Nil(t, v.(model).picker)
+			require.ErrorIs(t, api.lookup.Err(), context.Canceled)
+		})
+	}
+}
+
+func TestResumeWaitsForTheChatThatOpens(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*model)
+		want  string
+	}{
+		{name: "a new chat starts", setup: func(m *model) { m.startingChat = true }, want: reopeningHint},
+		{name: "a chat opens", setup: func(m *model) { m.reopening = true }, want: reopeningHint},
+		{name: "a message is on its way", setup: func(m *model) { m.hookPending = true }, want: "Wait for this reply to finish, or press esc to stop it."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.API = &pagedChatAPI{}
+			base, _ := newTestModel(t, opts)
+			blocked := base.(model)
+			tt.setup(&blocked)
+
+			v, load := blocked.Update(tea.KeyPressMsg{Code: tea.KeyF4})
+			require.Nil(t, v.(model).picker)
+			require.Nil(t, load)
+			require.Equal(t, tt.want, v.(model).hint)
+
+			m, load := runResume(base.(model), "")
+			v, _ = m.Update(load())
+			m = v.(model)
+			tt.setup(&m)
+			v, open := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			require.Nil(t, open)
+			require.Contains(t, v.View().Content, tt.want)
+		})
+	}
+}
+
 func TestResumeSaysWhyTheListIsEmpty(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -149,7 +217,7 @@ func TestResumeSaysWhyTheListIsEmpty(t *testing.T) {
 		want   string
 	}{
 		{name: "no chats", want: "No earlier chats."},
-		{name: "no source answers", update: SessionUpdate{Err: errors.New("office server 2: timed out")}, want: "Office server 2: timed out"},
+		{name: "no source answers", update: SessionUpdate{Err: errors.New("build server: timed out")}, want: "Build server: timed out"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -798,9 +798,12 @@ func (m model) pickerView() string {
 		}
 		body = append(body, line)
 	}
-	detail := ""
+	detail := p.sources
 	if len(p.sessions) > 0 {
-		detail = "ID  " + transcript.TailCells(chat.SafeLine(p.sessions[p.selected].ID), width-8)
+		if detail != "" {
+			detail += " · "
+		}
+		detail += "ID  " + transcript.TailCells(chat.SafeLine(p.sessions[p.selected].ID), width-8)
 	}
 	help := "Enter open · F3 Home · Esc close"
 	if width < 65 {
@@ -814,9 +817,6 @@ func (m model) pickerView() string {
 	}
 	if len(p.tokens) > 1 {
 		help = "← newer · " + help
-	}
-	if p.sources != "" {
-		detail = p.sources + " · " + detail
 	}
 	if p.notice != "" {
 		help = p.notice

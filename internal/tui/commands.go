@@ -293,13 +293,20 @@ func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 	return m.reopen(msg.chatID, false, true)
 }
 
-func runResume(m model, query string) (model, tea.Cmd) {
-	if m.state.Turn != nil || m.hookPending {
-		m.setHint("Wait for this reply to finish, or press esc to stop it.")
-		return m, nil
+// resumeBlocked returns why another chat cannot open now, or an empty text.
+func (m model) resumeBlocked() string {
+	switch {
+	case m.state.Turn != nil || m.hookPending:
+		return "Wait for this reply to finish, or press esc to stop it."
+	case m.reopening || m.startingChat:
+		return reopeningHint
 	}
-	if m.reopening {
-		m.setHint(reopeningHint)
+	return ""
+}
+
+func runResume(m model, query string) (model, tea.Cmd) {
+	if hint := m.resumeBlocked(); hint != "" {
+		m.setHint(hint)
 		return m, nil
 	}
 	_, catalog := m.opts.API.(SessionCatalog)
@@ -370,6 +377,7 @@ type sessionPicker struct {
 	page      []chat.SessionSummary
 	first     int
 	query     string
+	touched   bool
 	sessions  []chat.SessionSummary
 	here      map[string]bool
 	selected  int
@@ -392,8 +400,8 @@ func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// show puts the chats of msg in the list. The filter stays. So does a highlighted chat below the first row, because
-// the chats of a slower source can move it.
+// show puts the chats of msg in the list. The filter stays. After the user touches the list, the highlighted chat stays
+// too, because the chats of a slower source can move it. Before that, the first row is highlighted.
 func (p *sessionPicker) show(msg sessionsMsg) {
 	p.sources = chat.SafeLine(msg.Notice)
 	if msg.Err != nil {
@@ -407,14 +415,14 @@ func (p *sessionPicker) show(msg sessionsMsg) {
 	}
 
 	highlighted, first := "", 0
-	if slices.Equal(p.tokens, msg.tokens) && p.selected > 0 {
+	if p.touched && len(p.sessions) > 0 && slices.Equal(p.tokens, msg.tokens) {
 		highlighted, first = p.sessions[p.selected].ID, p.first
 	}
 	p.page = slices.Clone(msg.Sessions)
 	sort.SliceStable(p.page, func(i, j int) bool { return msg.here[p.page[i].ID] && !msg.here[p.page[j].ID] })
-	p.here, p.tokens, p.nextToken = msg.here, msg.tokens, msg.nextToken
+	p.here, p.tokens, p.nextToken, p.failure = msg.here, msg.tokens, msg.nextToken, ""
 	p.filter(p.query)
-	if i := slices.IndexFunc(p.sessions, func(s chat.SessionSummary) bool { return s.ID == highlighted }); i > 0 {
+	if i := slices.IndexFunc(p.sessions, func(s chat.SessionSummary) bool { return s.ID == highlighted }); i >= 0 {
 		p.selected, p.first = i, first
 	}
 }
@@ -458,7 +466,7 @@ func (p *sessionPicker) filter(query string) {
 
 func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	p := m.picker
-	p.first = m.sessionRows().first
+	p.first, p.touched = m.sessionRows().first, true
 	switch key {
 	case "f3":
 		m = m.closePicker()
@@ -490,6 +498,10 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 		p.selected = max(0, min(p.selected+1, len(p.sessions)-1))
 	case "enter":
 		if len(p.sessions) == 0 || p.loading && !p.catalog {
+			return m, nil
+		}
+		if hint := m.resumeBlocked(); hint != "" {
+			p.notice = hint
 			return m, nil
 		}
 		chatID := p.sessions[p.selected].ID

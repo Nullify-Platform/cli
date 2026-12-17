@@ -403,6 +403,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case m.overlay == overlayHelp:
 			return m, nil
 		case m.overlay == overlayPicker:
+			m.picker.touched = true
 			m.picker.filter(m.picker.query + chat.SafeLine(msg.Content))
 			return m, nil
 		case m.search != nil:

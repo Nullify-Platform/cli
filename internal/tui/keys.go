@@ -58,6 +58,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.searchKey(k)
 	case m.overlay == overlayPicker:
 		if k.Text != "" {
+			m.picker.touched = true
 			m.picker.filter(m.picker.query + k.Text)
 			return m, nil
 		}
