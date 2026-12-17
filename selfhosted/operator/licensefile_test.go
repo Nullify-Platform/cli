@@ -173,7 +173,7 @@ func TestPrepareInstallLicense(t *testing.T) {
 }
 
 func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
-	doc := licenseDocument(t, LicenseClaims{ID: "lic-1"})
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"})
 	bundle, err := LicenseBundle{License: doc, Credential: "token"}.encode()
 	require.NoError(t, err)
 	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: bundle})})
@@ -196,8 +196,28 @@ func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
 		Deployment: Deployment{BillingMode: "offline", AIMode: "byo", Products: []string{"sast"}}}}, authority.requests)
 }
 
+func TestCheckLicenseRefusesADownloadLicence(t *testing.T) {
+	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: licenseDocument(t, LicenseClaims{ID: "lic-1"})})})
+	require.NoError(t, err)
+	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a")})})
+	require.NoError(t, err)
+	fakeTools(t, []response{
+		{match: "kubectl * get secret nullify-license *", out: string(secret)},
+		{match: "kubectl * get secret nullify-generated *", out: string(generated)},
+	})
+	k := &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+
+	checkLicense(t.Context(), k, &chartValues{}, r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusFail, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "lic-1 is a download licence")
+	require.Contains(t, r.results[0].fix, "license request --kube-context prod")
+}
+
 func TestCheckLicenseWaitsForTheRelease(t *testing.T) {
-	doc := licenseDocument(t, LicenseClaims{ID: "lic-1"})
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"})
 	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: doc})})
 	require.NoError(t, err)
 	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a")})})

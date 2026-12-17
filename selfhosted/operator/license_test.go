@@ -334,15 +334,18 @@ func TestLicenseInstallPreviewRefusesWhatTheInstallRefuses(t *testing.T) {
 			want:      ErrLicenseWrongInstall,
 			message:   "this cluster is install install-b"},
 		{name: "a licence older than the installed one",
-			claims: LicenseClaims{ID: "lic-1", Serial: 1, IssuedAt: now.Add(-48 * time.Hour)},
-			responses: []response{{match: "kubectl*get secret nullify-license*",
-				out: licensedSecretJSON(t, LicenseClaims{ID: "lic-2", Serial: 2, IssuedAt: now.Add(-time.Hour)})}},
+			claims: LicenseClaims{ID: "lic-1", InstallID: "install-a", Serial: 1, IssuedAt: now.Add(-48 * time.Hour)},
+			responses: []response{
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
+				{match: "kubectl*get secret nullify-license*",
+					out: licensedSecretJSON(t, LicenseClaims{ID: "lic-2", Serial: 2, IssuedAt: now.Add(-time.Hour)})}},
 			want:    ErrLicenseInvalid,
 			message: "is older than the installed licence lic-2"},
 		{name: "a licence whose grace period ended",
-			claims:  LicenseClaims{ID: "lic-1", ExpiresAt: now.Add(-48 * time.Hour)},
-			want:    ErrLicenseInvalid,
-			message: "its grace period ended"},
+			claims:    LicenseClaims{ID: "lic-1", InstallID: "install-a", ExpiresAt: now.Add(-48 * time.Hour)},
+			responses: []response{{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")}},
+			want:      ErrLicenseInvalid,
+			message:   "its grace period ended"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -364,30 +367,29 @@ func TestLicenseInstallPreviewRefusesWhatTheInstallRefuses(t *testing.T) {
 	}
 }
 
-func TestUnverifiedLicenseSummaryTakesALicenceForAnyInstall(t *testing.T) {
-	bundle := LicenseBundle{License: licenseDocument(t, LicenseClaims{ID: "lic-download", Customer: "acme"})}
-
-	summary, err := unverifiedLicenseSummary(bundle, "install-a")
-
-	require.NoError(t, err)
-	require.Equal(t, "lic-download", summary.ID)
-}
-
-func TestLicenseInstallOfADownloadLicenceBeforeTheRelease(t *testing.T) {
-	calls := fakeTools(t, []response{{match: "kubectl*get secret nullify-generated -o json", exit: 1, stderr: `secrets "nullify-generated" not found`}})
+func TestLicenseInstallRefusesADownloadLicence(t *testing.T) {
 	file, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-download", Customer: "acme"}, "credential")
-	k := &kube{context: "fixture", namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer),
-		opts: Options{License: &fakeAuthority{err: ErrReleaseMissing}}}
 	bundle, err := readLicenseBundle(file)
 	require.NoError(t, err)
+	k := &kube{context: "fixture", namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer),
+		opts: Options{License: &fakeAuthority{err: ErrReleaseMissing}}}
 
-	require.NoError(t, installLicense(t.Context(), k, licenseInstallOptions{}, bundle))
+	for name, install := range map[string]func() error{
+		"preview": func() error { return checkLicenseInstall(t.Context(), k, licenseInstallOptions{}, bundle, time.Now()) },
+		"apply":   func() error { return installLicense(t.Context(), k, licenseInstallOptions{}, bundle) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := fakeTools(t, nil)
 
-	out := k.stdout.(*bytes.Buffer).String()
-	require.Contains(t, out, "licence lic-download names no install")
-	require.Contains(t, out, "Next: nullify selfhosted setup --license <licence file> --kube-context fixture")
-	require.NotContains(t, out, `install ""`)
-	require.NotEmpty(t, loggedCalls(t, calls))
+			err := install()
+
+			require.ErrorIs(t, err, ErrLicenseWrongInstall)
+			require.ErrorContains(t, err, "lic-download is a download licence")
+			require.ErrorContains(t, err, "nullify selfhosted license request --kube-context fixture --namespace nullify --release nullify")
+			require.ErrorContains(t, err, "--apply")
+			require.Empty(t, loggedCalls(t, calls))
+		})
+	}
 }
 
 func TestPullSecretBootstrapsReleaseNamespace(t *testing.T) {

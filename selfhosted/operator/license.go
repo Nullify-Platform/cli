@@ -93,8 +93,10 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			"has ended. When the new licence decides other settings (billing mode, AI mode, region), it upgrades the\n" +
 			"release on its installed chart with them, which restarts the Pods that read them.\n" +
 			"To request an install licence or a renewal, send Nullify the token that nullify selfhosted license request\n" +
-			"prints. It holds the install id and the install public key.\n" +
-			"Without --apply it only reads the licence file and prints the unverified licence and the Secret it would write.",
+			"prints. It holds the install id and the install public key. A download licence, which names no install, only\n" +
+			"gets the release and the registry credentials: no install accepts it.\n" +
+			"Without --apply it checks the licence against the Secrets of the cluster, prints the unverified licence and the\n" +
+			"Secret it would write, and changes nothing.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -180,8 +182,7 @@ func installedLicenseBundle(cmd *cobra.Command, s *settings) (LicenseBundle, err
 }
 
 // previewLicenseInstall prints the licence of bundle and the Secret that
-// license install --apply would write. It reads no cluster state and changes
-// nothing.
+// license install --apply would write. It changes nothing.
 func previewLicenseInstall(cmd *cobra.Command, k *kube, o licenseInstallOptions, bundle LicenseBundle) error {
 	claims, err := bundle.claims()
 	if err != nil {
@@ -206,35 +207,37 @@ func checkLicenseInstall(ctx context.Context, k *kube, o licenseInstallOptions, 
 		return err
 	}
 	generatedSecret := firstNonEmpty(o.generatedSecret, name(k.release, "generated"))
-	request := fmt.Sprintf("nullify selfhosted license request --kube-context %s --namespace %s --release %s", k.context, k.namespace, k.release)
-	if claims.InstallID != "" {
-		_, data, _, err := readSecret(ctx, k, generatedSecret)
+	request := k.licenseRequestCommand()
+	if err := k.refuseDownloadLicense(claims); err != nil {
+		return err
+	}
+	_, data, _, err := readSecret(ctx, k, generatedSecret)
+	if err != nil {
+		return err
+	}
+	switch installID := strings.TrimSpace(string(data["install-id"])); {
+	case installID == "":
+		return fmt.Errorf("%w: licence %s is for install %s, and this cluster has no install id yet (Secret %s). Nothing changed. "+
+			"Run %s, send Nullify the token, and install the licence file that Nullify sends for it",
+			ErrLicenseWrongInstall, claims.ID, claims.InstallID, generatedSecret, request)
+	case installID != claims.InstallID:
+		return fmt.Errorf("%w: licence %s is for install %s, and this cluster is install %s. Nothing changed. "+
+			"Use the cluster that the licence names, or send Nullify the token of %s and install the licence file that Nullify sends for it",
+			ErrLicenseWrongInstall, claims.ID, claims.InstallID, installID, request)
+	}
+	if claims.InstallPublicKey != "" {
+		signingSecret := firstNonEmpty(o.signingSecret, generatedSecret)
+		key, err := readUsageSigningKey(ctx, k, signingSecret, o.signingKeyName)
 		if err != nil {
-			return err
+			return fmt.Errorf("check the licence install key in Secret %s: %w", signingSecret, err)
 		}
-		switch installID := strings.TrimSpace(string(data["install-id"])); {
-		case installID == "":
-			return fmt.Errorf("%w: licence %s is for install %s, and this cluster has no install id yet (Secret %s). Nothing changed. "+
-				"Run %s, send Nullify the token, and install the licence file that Nullify sends for it",
-				ErrLicenseWrongInstall, claims.ID, claims.InstallID, generatedSecret, request)
-		case installID != claims.InstallID:
-			return fmt.Errorf("%w: licence %s is for install %s, and this cluster is install %s. Nothing changed. "+
-				"Use the cluster that the licence names, or send Nullify the token of %s and install the licence file that Nullify sends for it",
-				ErrLicenseWrongInstall, claims.ID, claims.InstallID, installID, request)
-		}
-		if claims.InstallPublicKey != "" {
-			signingSecret := firstNonEmpty(o.signingSecret, generatedSecret)
-			key, err := readUsageSigningKey(ctx, k, signingSecret, o.signingKeyName)
-			if err != nil {
-				return fmt.Errorf("check the licence install key in Secret %s: %w", signingSecret, err)
-			}
-			if public := encodePublicKey(key.Public().(ed25519.PublicKey)); public != claims.InstallPublicKey {
-				return fmt.Errorf("%w: licence %s names install key %s, and the install key of this cluster (Secret %s key %s) is %s. Nothing changed. "+
-					"Check --signing-secret and --signing-key, or send Nullify the token of %s",
-					ErrLicenseInstallKey, claims.ID, claims.InstallPublicKey, signingSecret, o.signingKeyName, public, request)
-			}
+		if public := encodePublicKey(key.Public().(ed25519.PublicKey)); public != claims.InstallPublicKey {
+			return fmt.Errorf("%w: licence %s names install key %s, and the install key of this cluster (Secret %s key %s) is %s. Nothing changed. "+
+				"Check --signing-secret and --signing-key, or send Nullify the token of %s",
+				ErrLicenseInstallKey, claims.ID, claims.InstallPublicKey, signingSecret, o.signingKeyName, public, request)
 		}
 	}
+
 	_, installed, _, err := readSecret(ctx, k, firstNonEmpty(o.secret, name(k.release, "license")))
 	if err != nil {
 		return err
@@ -250,11 +253,14 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	if err != nil {
 		return err
 	}
+	if err := k.refuseDownloadLicense(claims); err != nil {
+		return err
+	}
 	generatedSecret := firstNonEmpty(o.generatedSecret, name(k.release, "generated"))
 	installID, err := secretValue(ctx, k, generatedSecret, "install-id")
-	if err != nil && claims.InstallID != "" {
-		return fmt.Errorf("read the install id of the licence for install %s: %w. Run nullify selfhosted license request --kube-context %s, send Nullify the token, and install the licence file that Nullify sends for it",
-			claims.InstallID, err, k.context)
+	if err != nil {
+		return fmt.Errorf("read the install id of the licence for install %s: %w. Run %s, send Nullify the token, and install the licence file that Nullify sends for it",
+			claims.InstallID, err, k.licenseRequestCommand())
 	}
 	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
 	verified := err == nil
@@ -298,12 +304,7 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
 		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), secretName)
-	switch {
-	case verified:
-	case claims.InstallID == "":
-		_, _ = fmt.Fprintf(k.stdout, "licence %s names no install, so any install of %s can use it. The release is not installed yet: it checks the licence signature when it starts. "+
-			"Next: nullify selfhosted setup --license <licence file> --kube-context %s\n", claims.ID, claims.Customer, k.context)
-	default:
+	if !verified {
 		_, _ = fmt.Fprintf(k.stdout, "the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n")
 	}
 	return nil
@@ -317,15 +318,13 @@ func unverifiedLicenseSummary(bundle LicenseBundle, installID string) (LicenseSu
 	if err != nil {
 		return LicenseSummary{}, err
 	}
-	if claims.InstallID != "" && claims.InstallID != installID {
+	if claims.InstallID != installID {
 		return LicenseSummary{}, fmt.Errorf("%w: licence %s names install %q, this install is %q", ErrLicenseWrongInstall, claims.ID, claims.InstallID, installID)
 	}
 	return LicenseSummary{ID: claims.ID, Customer: claims.Customer, Plan: claims.Plan, InstallID: claims.InstallID,
 		ExpiresAt: claims.ExpiresAt, InstallPublicKey: claims.InstallPublicKey}, nil
 }
 
-// credentialOf returns the credential of the licence bundle in the data of
-// a licence Secret, or an empty string.
 // renewedLicenseData returns the licence Secret data that replaces
 // installed with bundle. It refuses a licence that the install would refuse
 // as older than the installed one, and a licence whose grace period has
@@ -371,6 +370,8 @@ func olderLicense(next, installed LicenseClaims) bool {
 	return next.IssuedAt.Before(installed.IssuedAt)
 }
 
+// credentialOf returns the credential of the licence bundle in the data of
+// a licence Secret, or an empty string.
 func credentialOf(installed map[string][]byte) string {
 	bundle, err := parseLicenseBundle(installed[licenseSecretKey])
 	if err != nil {

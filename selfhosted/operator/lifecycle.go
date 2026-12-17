@@ -98,6 +98,12 @@ func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		return nil, fmt.Errorf("%w: --create-secrets works only with the wizard (no -f); with your own values files, create the Secrets they name first (README, Secrets)", ErrInvalidOption)
 	}
 
+	if o.license != nil {
+		if err := k.refuseDownloadLicense(o.license.claims); err != nil {
+			return nil, err
+		}
+	}
+
 	run := &installRun{k: k, o: o, a: a, cleanup: func() {}}
 	if len(o.values) == 0 {
 		if err := run.wizard(ctx, p, apply); err != nil {

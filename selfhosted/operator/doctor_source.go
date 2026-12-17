@@ -321,6 +321,10 @@ func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) 
 		r.add(licenseResult(LicenseSummary{}, err, installID, time.Now()))
 		return
 	}
+	if claims, err := (LicenseBundle{License: signed}).claims(); err == nil && claims.InstallID == "" {
+		r.add(checkResult{check: "license", status: statusFail, detail: downloadLicense(claims), fix: k.installLicenseFix()})
+		return
+	}
 	if k.opts.License == nil {
 		if installed, err := k.releaseInstalled(ctx); err != nil || !installed {
 			r.skip("license", "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then")
