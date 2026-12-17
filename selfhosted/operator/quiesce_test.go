@@ -133,7 +133,7 @@ func TestCheckTemporalStopped(t *testing.T) {
 	toolboxCalls := []string{
 		kctl + "get deployment nullify-api -o json",
 		kctl + "apply -f -",
-		kctl + "wait --for=condition=Ready pod/nullify-toolbox --timeout=300s",
+		kctl + "wait --for=condition=Ready pod/nullify-toolbox --timeout=15s",
 		kctl + "exec -i nullify-toolbox -c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v database=temporal --dbname=temporal",
 		kctl + "delete pod nullify-toolbox --ignore-not-found --wait=false",
 	}
