@@ -10,4 +10,8 @@ var (
 	ErrBadBundle = errors.New("not an offline bundle")
 	// ErrChanged is returned when a bundle changed on disk between the check and the import.
 	ErrChanged = errors.New("the bundle changed during the import")
+	// ErrBadInfra is returned when the Terraform module archive of a release does not unpack.
+	ErrBadInfra = errors.New("not a Terraform module archive")
+	// ErrInfraExists is returned when both directories for the Terraform modules have other content.
+	ErrInfraExists = errors.New("the Terraform modules were not unpacked")
 )

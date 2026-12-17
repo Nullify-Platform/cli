@@ -143,6 +143,21 @@ func TestMirrorBundle(t *testing.T) {
 	require.Equal(t, digestOf(t, f.sigImage), got)
 }
 
+// TestMirrorBundleSkipsOverriddenImages checks that a mirror with values
+// that override an image leaves its layout out instead of refusing the
+// bundle.
+func TestMirrorBundleSkipsOverriddenImages(t *testing.T) {
+	f := newFixture(t, time.Now())
+	cache := release.NewCache(t.TempDir())
+	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+	require.NoError(t, err)
+
+	mirrored, err := MirrorBundleSkipping(context.Background(), imported.Dir, imported.Manifest, map[string]bool{"nullify/api": true}, Target{Registry: newRegistry(t)})
+
+	require.NoError(t, err)
+	require.Empty(t, mirrored)
+}
+
 func TestMirrorBundleRefusesUnpinnedDigest(t *testing.T) {
 	f := newFixture(t, time.Now())
 	cache := release.NewCache(t.TempDir())

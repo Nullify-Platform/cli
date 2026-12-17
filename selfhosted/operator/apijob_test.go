@@ -91,9 +91,9 @@ func TestClusterLicenseAuthority(t *testing.T) {
 		{name: "candidate licence of another install", req: LicenseRequest{License: []byte(`{"format":"f"}`), InstallID: "install-a"},
 			job: `{"status":{"conditions":[{"type":"Failed","status":"True"}]}}`, logs: `nullify-result: {"code":"wrong_install","message":"licence lic-1 names install b"}` + "\n",
 			wantErr: ErrLicenseWrongInstall,
-			wantCalls: []string{kctl + "get secret nullify-license-candidate --ignore-not-found -o name", kctl + "create -f -",
+			wantCalls: []string{kctl + "get secret nullify-license-candidate-* --ignore-not-found -o name", kctl + "create -f -",
 				kctl + "get deployment nullify-api -o json", kctl + "create -f -", kctl + "get job * -o json", kctl + "logs job/* -c job --tail=1000",
-				kctl + "delete job * --ignore-not-found --wait=false --cascade=background", kctl + "delete secret nullify-license-candidate --ignore-not-found"}},
+				kctl + "delete job * --ignore-not-found --wait=false --cascade=background", kctl + "delete secret nullify-license-candidate-* --ignore-not-found"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{
@@ -125,6 +125,9 @@ func TestClusterUsageExporter(t *testing.T) {
 		Summary: UsageSummary{LicenseID: "lic-1", AILines: 3, ScanLines: 2, PlatformMicrocredits: &charge}})
 	require.NoError(t, err)
 	fakeTools(t, []response{
+		{match: "helm*list*", out: "[]"},
+		{match: kctl + "get secret nullify-license -o json", out: `{"data":{"license.json":"e30="}}`},
+		{match: kctl + "get secret nullify-generated -o json", out: `{"data":{"usage-signing-key.pem":"cGVt"}}`},
 		{match: kctl + "get deployment nullify-api -o json", out: apiDeployment},
 		{match: kctl + "get job * -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
 		{match: kctl + "logs job/*", out: "nullify-result: " + string(result) + "\n"},

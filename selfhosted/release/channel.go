@@ -128,6 +128,27 @@ func (c *Channel) FetchChart(ctx context.Context, m *Manifest) (string, error) {
 	return c.Cache.WriteFile(m.Version, ChartArchiveName(m.Version), archive)
 }
 
+// FetchInfra downloads the Terraform module archive that m pins, checks its SHA-256 and caches it. It returns
+// nil when the release has no archive.
+func (c *Channel) FetchInfra(ctx context.Context, m *Manifest) ([]byte, error) {
+	if m.Infra == nil {
+		return nil, nil
+	}
+	files, err := c.fetch(ctx, m.Version, []Artifact{ArtifactInfra}, m.Infra.File)
+	if err != nil {
+		return nil, err
+	}
+
+	archive := files[m.Infra.File]
+	if got := sha256Hex(archive); got != m.Infra.SHA256 {
+		return nil, fmt.Errorf("%w: %s sha256 %s, release.json pins %s", ErrDigestMismatch, m.Infra.File, got, m.Infra.SHA256)
+	}
+	if _, err := c.Cache.WriteFile(m.Version, m.Infra.File, archive); err != nil {
+		return nil, err
+	}
+	return archive, nil
+}
+
 // DownloadBundle streams the offline bundle of version, its SHA-256 file and its signature into dir. It
 // checks the SHA-256 and the signature before it returns the bundle path. Use the bundle package to import it.
 func (c *Channel) DownloadBundle(ctx context.Context, version, dir string) (string, error) {

@@ -86,7 +86,7 @@ type LocalTools struct {
 type Options struct {
 	// Backend is empty for hosted chat, or the active external provider.
 	Backend string
-	// Connect opens the chat while the terminal displays the folder trust question.
+	// Connect opens the chat in the background while the user can review folder trust or type a prompt.
 	Connect func(context.Context) (Options, error)
 	History []chat.HistoryMessage
 	Session ChatSession

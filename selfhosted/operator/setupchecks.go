@@ -480,6 +480,9 @@ func (c *setupCheck) checkIngressController(ctx context.Context, r *report) {
 	const check = "ingress controller"
 	namespace := c.a.ingressPeerNamespace
 	fix := "name the namespace of the ingress controller or Gateway Pods with --ingress-peer-namespace (kubectl get pods --all-namespaces lists them)"
+	if c.a.ingressMode == "gateway" {
+		fix += ". A Gateway whose load balancer runs outside the cluster, such as a GKE Gateway, has no Pods: give its address ranges with --ingress-peer-cidrs"
+	}
 
 	out, err := c.k.kubectl(ctx, "get", "pods", "--namespace", namespace, "--field-selector", "status.phase=Running", "--output", "name")
 	switch {

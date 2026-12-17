@@ -78,7 +78,8 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 	}
 
 	if err := errors.Join(collectErr, archive.Close(), gz.Close(), file.Close()); err != nil {
-		return fmt.Errorf("write support bundle %s: %w", output, err)
+		_ = os.Remove(output)
+		return fmt.Errorf("write support bundle %s: %w. The incomplete file was removed: free space or choose another --output, then run the command again", output, err)
 	}
 	if summaryOnly {
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s (pod health counts only)\n", output)
@@ -219,6 +220,8 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 					Type   string `json:"type"`
 					Status string `json:"status"`
 				} `json:"conditions"`
+				InitContainers []summaryContainer `json:"initContainerStatuses"`
+				Containers     []summaryContainer `json:"containerStatuses"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -238,7 +241,22 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		}
 		b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since,
 			fmt.Sprintf("--limit-bytes=%d", bundlePodLogBytes))
+		if restarted(pod.Status.InitContainers) || restarted(pod.Status.Containers) {
+			b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".previous.log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix",
+				"--previous", fmt.Sprintf("--limit-bytes=%d", bundlePodLogBytes))
+		}
 	}
+}
+
+// restarted reports whether a container restarted, so that the log of its
+// previous run holds the cause of a crash.
+func restarted(containers []summaryContainer) bool {
+	for _, c := range containers {
+		if c.Restarts > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // bundlePodLogBytes bounds the log of each pod in a support bundle, so a
@@ -401,14 +419,21 @@ func redactValue(value any, key string) any {
 		}
 		return typed
 	case string:
-		if typed != "" && secretKey.MatchString(key) && !secretRefKey.MatchString(key) {
+		if typed != "" && credentialKey(key) {
 			return redacted
 		}
 		return redact.Text(typed)
 	case float64:
-		if secretKey.MatchString(key) && !secretRefKey.MatchString(key) {
+		if credentialKey(key) {
 			return redacted
 		}
 	}
 	return value
+}
+
+// credentialKey reports whether a values key holds a credential. It also
+// matches environment variable names such as OPENAI_API_KEY or SIGNING_KEY in
+// the env maps of the values.
+func credentialKey(key string) bool {
+	return (secretKey.MatchString(key) || redact.SensitiveKey(key)) && !secretRefKey.MatchString(key)
 }

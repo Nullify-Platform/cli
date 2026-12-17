@@ -70,17 +70,24 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			generated := firstNonEmpty(secret, name(k.release, "generated"))
-			if !apply && keyName == usageSigningKeyName {
-				missing, err := missingInstallIdentity(cmd.Context(), k, generated)
+			refs, err := readReleaseSecrets(cmd.Context(), k)
+			if err != nil {
+				return err
+			}
+			if secret != "" {
+				refs.Generated = secret
+			}
+			refs.Signing, refs.SigningKey = refs.signingRef(secret, keyName)
+			if !apply && refs.Signing == refs.Generated && refs.SigningKey == usageSigningKeyName {
+				missing, err := missingInstallIdentity(cmd.Context(), k, refs.Generated)
 				if err != nil {
 					return err
 				}
 				if len(missing) > 0 {
-					return previewLicenseRequest(cmd, k, generated, missing)
+					return previewLicenseRequest(cmd, k, refs.Generated, missing)
 				}
 			}
-			identity, err := requestIdentity(cmd.Context(), k, generated, keyName)
+			identity, err := requestIdentity(cmd.Context(), k, refs)
 			if err != nil {
 				return err
 			}
@@ -97,8 +104,8 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "make the install id and install key when the cluster has none (default: preview only)")
 	f.StringVar(&customer, "customer", "", "your customer name, as on the order")
-	f.StringVar(&secret, "signing-secret", "", "Secret with install-id and the install usage signing key (default <release>-generated)")
-	f.StringVar(&keyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
+	f.StringVar(&secret, "signing-secret", "", "Secret with install-id and the install usage signing key (default: the Secrets of the release)")
+	f.StringVar(&keyName, "signing-key", "", "key of the usage signing key in --signing-secret (default "+usageSigningKeyName+")")
 	return cmd
 }
 
@@ -165,25 +172,25 @@ func (k *kube) refuseDownloadLicense(claims LicenseClaims) error {
 }
 
 // requestIdentity returns the install id and install key that a licence
-// request names. With the default key name it makes the ones that the
-// generated Secret lacks, so a new cluster needs only this command.
-func requestIdentity(ctx context.Context, k *kube, generated, keyName string) (installIdentity, error) {
-	if keyName == usageSigningKeyName {
-		identity, made, err := ensureInstallIdentity(ctx, k, generated)
+// request names. When the generated Secret holds both, it makes the ones
+// that the Secret lacks, so a new cluster needs only this command.
+func requestIdentity(ctx context.Context, k *kube, refs releaseSecrets) (installIdentity, error) {
+	if refs.Signing == refs.Generated && refs.SigningKey == usageSigningKeyName {
+		identity, made, err := ensureInstallIdentity(ctx, k, refs.Generated)
 		if err != nil {
 			return installIdentity{}, err
 		}
 		if made {
-			_, _ = fmt.Fprintf(k.stderr, "made install %s and its install key in Secret %s/%s; secrets init and setup keep them\n", identity.ID, k.namespace, generated)
+			_, _ = fmt.Fprintf(k.stderr, "made install %s and its install key in Secret %s/%s; secrets init and setup keep them\n", identity.ID, k.namespace, refs.Generated)
 		}
 		return identity, nil
 	}
 
-	installID, err := secretValue(ctx, k, generated, "install-id")
+	installID, err := secretValue(ctx, k, refs.Generated, "install-id")
 	if err != nil {
 		return installIdentity{}, fmt.Errorf("read the install id (run nullify selfhosted secrets init --apply first): %w", err)
 	}
-	key, err := readUsageSigningKey(ctx, k, generated, keyName)
+	key, err := readUsageSigningKey(ctx, k, refs.Signing, refs.SigningKey)
 	if err != nil {
 		return installIdentity{}, err
 	}
@@ -255,8 +262,8 @@ func licenseUsageExportCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.from, "from", "", "first UTC day, YYYY-MM-DD (default the first day of the previous month)")
 	f.StringVar(&o.to, "to", "", "UTC day after the last day, YYYY-MM-DD (default the first day of this month)")
 	f.StringVar(&o.output, "file", "nullify-usage.json", "bundle file to write")
-	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file under "+licenseSecretKey+" (default <release>-license)")
-	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default <release>-generated)")
-	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
+	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file under "+licenseSecretKey+" (default: the licence Secret of the release)")
+	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default: the Secret of the release)")
+	f.StringVar(&o.signingKeyName, "signing-key", "", "key of the usage signing key in --signing-secret (default "+usageSigningKeyName+")")
 	return cmd
 }

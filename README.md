@@ -73,11 +73,12 @@ The installer always checks the archive against the release's SHA-256 checksums.
 ### Go
 
 ```sh
-go install github.com/nullify-platform/cli/cmd/cli@latest
-mv "$(go env GOPATH)/bin/cli" "$(go env GOPATH)/bin/nullify"
+git clone --branch <release tag> --depth 1 https://github.com/Nullify-Platform/cli.git
+cd cli
+go build -o nullify ./cmd/cli
 ```
 
-`go install` names the binary `cli`, after its directory, and puts it in `$(go env GOPATH)/bin` (or `$GOBIN` when set). Rename it to `nullify`, as above, so the commands in this README work.
+Then move `nullify` to a directory on your `PATH`. `go install` with a version does not work for this module, because its `go.mod` has a `replace` directive.
 
 ### Windows
 
@@ -235,7 +236,7 @@ git diff | nullify -p -                         # read the prompt from standard 
 
 When you use `--continue`, the CLI follows symbolic links to find the folder. If an older CLI recorded a chat only under a link, use `--resume <chat-id>` once and send a message to associate it with the resolved folder.
 
-The full-screen chat connects in the background. Check the folder before you trust it, or choose **No, chat without local tools**. Use **Page Up** and **Page Down** to scroll and **End** to follow new replies. Type `/exit` to restore the terminal. If a posture check times out, run `/posture` for a fresh report. A workspace AI budget limit applies across sessions. The chat shows the retry time in your local time zone when the server supplies one.
+You can type and edit a prompt while the full-screen chat connects in the background. Press Enter to queue it. The chat sends it after the session opens and you answer any folder trust question. Check the folder before you trust it, or choose **No, chat without local tools**. Use **Page Up** and **Page Down** to scroll and **End** to follow new replies. Type `/exit` to restore the terminal. If a posture check times out, run `/posture` for a fresh report. A workspace AI budget limit applies across sessions. The chat shows the retry time in your local time zone when the server supplies one.
 
 **Work on this repository.** The first time you chat in a folder, Nullify asks whether you trust it. In a trusted folder, Nullify can read and search files, edit files and run commands such as your tests. It asks before it changes a file or runs a command. Each question shows the change or the command, and you can allow it once, allow it for the session or the folder, refuse it, or press Tab to say what to do instead. Reading files that often hold secrets, such as `.env`, asks first.
 
@@ -644,7 +645,7 @@ nullify selfhosted update notes --from 1.2.0
 
 `info` prints the configured products, API address and AI and billing modes as JSON. `doctor --in-cluster` probes dependencies from a temporary Pod. `health` checks migrations and services. `test` runs the Helm smoke test. The licence check and the usage export (`license usage export`) run as Jobs with the api image of the release. By default a support bundle contains aggregate Pod health counts only; `--full` adds release state and recent logs, with Secret values removed. Review the local archive before you share it.
 
-To upgrade a release, read the release notes. Back up object storage and your own Secrets. Migrations are forward only. `upgrade` without `--to` picks the next release that the upgrade rules allow; `upgrade --check` exits 10 when one is available. `upgrade --to` finds the release in the signed release index, verifies its `release.json` and chart, and prints the notes and required actions of each release in between. With `--apply` it holds a maintenance lock, records each step in a journal, stops the workloads, backs up the release, upgrades it, checks it and starts the workloads again. It verifies the backup before helm runs. When `helm upgrade` or the checks fail, it rolls back by itself: it restores the backup and the earlier helm revision, or, without a backup of the databases, rolls helm back only when no migration ran. Otherwise the release stays in maintenance mode: run `upgrade --resume --apply`, or `rollback --backup <dir> --apply` to go back to the backup.
+To upgrade a release, read the release notes. Back up object storage and your own Secrets. Migrations are forward only. `upgrade` without `--to` picks the next release that the upgrade rules allow; `upgrade --check` exits 10 when one is available, and 11 when its chart refuses the values of the install. `upgrade --to` finds the release in the signed release index, verifies its `release.json` and chart, and prints the notes and required actions of each release in between. With `--apply` it holds a maintenance lock, records each step in a journal, stops the workloads, backs up the release, upgrades it, checks it and starts the workloads again. It verifies the backup before helm runs. When `helm upgrade` or the checks fail, it rolls back by itself: it restores the backup and the earlier helm revision, or, without a backup of the databases, rolls helm back only when no migration ran. Otherwise the release stays in maintenance mode: run `upgrade --resume --apply`, or `rollback --backup <dir> --apply` to go back to the backup.
 
 ```sh
 nullify selfhosted upgrade --to 1.4.0

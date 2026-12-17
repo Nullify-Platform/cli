@@ -1240,10 +1240,10 @@ nullify selfhosted			chart,dist-url,host,install,kube-context,kubeconfig,license
 nullify selfhosted backup			apply,dir,in-cluster,recipient,skip-databases	active
 nullify selfhosted backup create			apply,dir,in-cluster,recipient,skip-databases	active
 nullify selfhosted backup list	<dir>			active
-nullify selfhosted backup verify	<dir>		offline	active
+nullify selfhosted backup verify	<dir>		offline,secrets-key	active
 nullify selfhosted bootstrap			wait	active
 nullify selfhosted bundle				active
-nullify selfhosted bundle import	<nullify-<version>-offline.tar>		sha256,signature	active
+nullify selfhosted bundle import	<nullify-<version>-offline.tar>		dir,no-infra,sha256,signature	active
 nullify selfhosted certs				active
 nullify selfhosted certs status				active
 nullify selfhosted config				active
@@ -1268,7 +1268,7 @@ nullify selfhosted install list				active
 nullify selfhosted install remove	<name>			active
 nullify selfhosted install use	<name>			active
 nullify selfhosted license				active
-nullify selfhosted license install	<nullify-license.json>		apply,generated-secret,revocations,secret,signing-key,signing-secret	active
+nullify selfhosted license install	<nullify-license.json>		apply,generated-secret,pending,revocations,secret,signing-key,signing-secret	active
 nullify selfhosted license public-key			signing-key,signing-secret	active
 nullify selfhosted license pull-secret			apply,jobs-namespace,license-file,license-secret,registry,secret,token-service-url	active
 nullify selfhosted license request			apply,customer,signing-key,signing-secret	active
@@ -1291,7 +1291,7 @@ nullify selfhosted registry pull-secret				active
 nullify selfhosted registry pull-secret refresh			apply,jobs-namespace,secret	active
 nullify selfhosted registry status				active
 nullify selfhosted release				active
-nullify selfhosted release download	<version>		bundle,dir,no-chart	active
+nullify selfhosted release download	<version>		bundle,dir,no-chart,no-infra	active
 nullify selfhosted release verify	[<version>]		chart,file,signature	active
 nullify selfhosted restore			apply,confirm-release,force,from,secrets-key,secrets-only,stamp	active
 nullify selfhosted rollback			apply,backup,confirm-release	active
@@ -1310,6 +1310,7 @@ nullify selfhosted update notes			from,offline,to	active
 nullify selfhosted upgrade			allow-downgrade,apply,backup-dir,backup-include-vuln-database,backup-recipient,backup-recipient-new,backup-skip-databases,check,confirm-release,no-backup,no-maintenance,no-rollback,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
+nullify selfhosted vulndata download			dir	active
 nullify selfhosted vulndata import	<bundle>		apply,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
 nullify session			server	active

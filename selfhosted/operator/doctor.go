@@ -737,7 +737,7 @@ func checkReferences(ctx context.Context, k *kube, values *chartValues, r *repor
 			}
 		}
 	}
-	for _, ref := range sourceSecretKeys(values) {
+	for _, ref := range append(sourceSecretKeys(values), values.mountedSecretKeys()...) {
 		checkSecretKey(ctx, k, r, ref.option, ref.secretRef)
 	}
 	configMaps := values.referencedConfigMaps()
@@ -886,6 +886,8 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkCronJobs(ctx, k, time.Now(), r)
 	checkPullCredentials(ctx, k, values, time.Now(), r)
 	checkExpectedWorkloads(ctx, k, values, r)
+	checkObjectStoreUsers(ctx, k, values, r)
+	checkLicenseSync(ctx, k, values, r)
 	checkMigrations(ctx, k, values.facts.MigrationKey, r)
 	checkPostgresCluster(ctx, k, values, r)
 	if exists(ctx, k, r, "wrapping key", "secret", values.facts.KeySecret, true) {

@@ -1,0 +1,74 @@
+package operator
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/stretchr/testify/require"
+)
+
+// TestDownloadVulnData checks that vulndata download writes the files of a
+// bundle under its id only after they verify, and writes nothing when the
+// bundle does not match its signed descriptor.
+func TestDownloadVulnData(t *testing.T) {
+	f := newReleaseFixture(t)
+	source := t.TempDir()
+	bundlePath := vulnDataTar(t, source, "vdb.tar", map[string]string{"vdb/feeds/osv.db": "osv"})
+	content, err := os.ReadFile(bundlePath)
+	require.NoError(t, err)
+	descriptor := mustJSON(t, VulnDataDescriptor{Format: VulnDataFormat, ID: "vdb-0123456789abcdef", BuiltAt: "2026-12-14T00:00:00Z", SHA256: sha256Text(content)})
+
+	tests := []struct {
+		name      string
+		bundle    []byte
+		wantErr   error
+		wantFiles []string
+	}{
+		{name: "a verified bundle is written under its id", bundle: content,
+			wantFiles: []string{"vdb-0123456789abcdef.json", "vdb-0123456789abcdef.json.sig", "vdb-0123456789abcdef.tar", "vdb-0123456789abcdef.tar.sig"}},
+		{name: "a bundle that does not match its descriptor writes nothing", bundle: append(append([]byte{}, content...), 'x'),
+			wantErr: release.ErrDigestMismatch, wantFiles: []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string][]byte{"latest.tar": tt.bundle, "latest.tar.sig": f.signer.sign(t, content), "latest.json": descriptor, "latest.json.sig": f.signer.sign(t, descriptor)}
+			var server *httptest.Server
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+				var downloads []release.Download
+				for name := range files {
+					downloads = append(downloads, release.Download{Name: name, URL: server.URL + "/files/" + name})
+				}
+				writeTestJSON(w, map[string]any{"downloads": downloads})
+			})
+			mux.HandleFunc("GET /files/{name}", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(files[r.PathValue("name")])
+			})
+			server = httptest.NewTLSServer(mux)
+			t.Cleanup(server.Close)
+			client, err := release.NewClient(server.URL, release.Credentials{License: json.RawMessage(`{}`), Credential: testCredential}, server.Client())
+			require.NoError(t, err)
+			dir := t.TempDir()
+			s := &settings{opts: f.options()}
+
+			_, err = s.downloadVulnData(t.Context(), client, "", dir)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			got := []string{}
+			for _, entry := range entries {
+				got = append(got, entry.Name())
+				info, err := os.Stat(filepath.Join(dir, entry.Name()))
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
+			require.Equal(t, tt.wantFiles, got)
+		})
+	}
+}

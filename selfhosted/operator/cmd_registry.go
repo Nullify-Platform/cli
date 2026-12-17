@@ -192,6 +192,18 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
+// refreshPullSecrets writes a fresh registry login to the image pull Secret
+// of the values in the release namespace and the Job namespace.
+func (s *settings) refreshPullSecrets(ctx context.Context, k *kube, values *chartValues) error {
+	namespaces := []string{k.namespace}
+	if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
+		namespaces = append(namespaces, jobs)
+	}
+	secretName := firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
+	_, err := s.writePullSecrets(ctx, k, values, secretName, namespaces)
+	return err
+}
+
 // writePullSecrets gets a registry login with the licence credential, checks
 // it and writes it to the image pull Secret secretName of each namespace that
 // exists. The release namespace must exist.
@@ -267,9 +279,13 @@ func (s *settings) registryToken(ctx context.Context, k *kube) (release.Registry
 	return client.RegistryToken(ctx)
 }
 
-// licenseSecretBundle reads the licence bundle of the Secret <release>-license.
+// licenseSecretBundle reads the licence bundle of the licence Secret of the release.
 func licenseSecretBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
-	raw, err := licenseSecretFile(ctx, k, name(k.release, "license"))
+	refs, err := readReleaseSecrets(ctx, k)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	raw, err := licenseSecretFile(ctx, k, refs.License)
 	if err != nil {
 		return LicenseBundle{}, err
 	}

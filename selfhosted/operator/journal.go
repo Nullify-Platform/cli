@@ -171,11 +171,26 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 	case j.State == journalHeld:
 		next = "end the maintenance window with nullify selfhosted maintenance off --apply first"
 	case j.Operation == operationUpgrade:
-		next = "continue it with nullify selfhosted upgrade --resume --apply, revert it with nullify selfhosted rollback --backup <dir> --apply, or end it with nullify selfhosted maintenance off --apply --force"
+		next = "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
 	default:
 		next = fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
 	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, next)
+}
+
+// revertHint tells how to take a failed upgrade back to the release before
+// it. rollback needs a backup with the databases. Without one, the operator
+// restores the provider snapshot, rolls helm back to the revision before the
+// upgrade and ends the journal.
+func (j *journal) revertHint(k *kube) string {
+	if j.BackupDir != "" && !j.SkipDatabases && !j.NoBackup {
+		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
+	}
+	if j.FromRevision > 0 {
+		return fmt.Sprintf(", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback %s %d --namespace %s, "+
+			"then nullify selfhosted maintenance off --apply --force", k.release, j.FromRevision, k.namespace)
+	}
+	return ""
 }
 
 // save checks that the run of the journal still holds the maintenance Lease,
@@ -224,6 +239,11 @@ func (j *journal) record(step, state, detail string, now time.Time) {
 }
 
 // failedStep returns the name of the step that failed, or "".
+// stepDone reports whether the journal records the step as done.
+func (j *journal) stepDone(name string) bool {
+	return slices.ContainsFunc(j.Steps, func(s journalStep) bool { return s.Name == name && s.State == stepDone })
+}
+
 func (j *journal) failedStep() string {
 	for _, s := range j.Steps {
 		if s.State == stepFailed {
