@@ -50,7 +50,10 @@ type jobList struct {
 
 type job struct {
 	Metadata objectMeta `json:"metadata"`
-	Status   struct {
+	Spec     struct {
+		Suspend bool `json:"suspend"`
+	} `json:"spec"`
+	Status struct {
 		Active     int `json:"active"`
 		Succeeded  int `json:"succeeded"`
 		Failed     int `json:"failed"`
@@ -117,6 +120,9 @@ func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restor
 	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+o.timeout); err != nil {
 		return fmt.Errorf("delete the migration Job, so the migrations run on the restored databases: %w", err)
 	}
+	if err := deleteBackfills(ctx, k, o.timeout); err != nil {
+		return err
+	}
 	if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
 		return err
 	}
@@ -169,10 +175,13 @@ func resumeWorkloads(ctx context.Context, k *kube, timeout string) error {
 	if err := startDeployments(ctx, k, timeout, nil); err != nil {
 		return err
 	}
+	if err := setBackfillsSuspended(ctx, k, false); err != nil {
+		return err
+	}
 	return resumeCronJobs(ctx, k)
 }
 
-// stopWorkloads suspends the CronJobs, stops the Deployments and the
+// stopWorkloads suspends the CronJobs and the data backfill, stops the Deployments and the
 // Deployments of temporal, deletes the running Jobs and waits until their Pods
 // are gone.
 func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout string, temporal []string) error {
@@ -182,6 +191,9 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	}
 	cronJobs, err := suspendCronJobs(ctx, k)
 	if err != nil {
+		return err
+	}
+	if err := setBackfillsSuspended(ctx, k, true); err != nil {
 		return err
 	}
 	grace, err := stopDeployments(ctx, k, temporal)
@@ -201,7 +213,7 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	}
 
 	jobs := k.in(values.jobsNamespace(k.namespace))
-	owned := func(j job) bool { return releaseJob(k.release, cronJobs, j) }
+	owned := func(j job) bool { return releaseJob(k.release, cronJobs, j) && !j.backfill() }
 	tasks := func(j job) bool { return j.Metadata.Labels[jobOwnerLabel] == k.release }
 	if err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
 		return err

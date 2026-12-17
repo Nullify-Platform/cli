@@ -70,6 +70,7 @@ func TestMaintenanceOffActsOnlyOnARunThatEnded(t *testing.T) {
 				{match: "kubectl*get lease*", out: leaseJSON(t, other, time.Now()), next: leaseJSON(t, me, time.Now())},
 				{match: "kubectl*get deployments*", out: `{"items":[]}`},
 				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
 
 			err := maintenanceOff(t.Context(), testKube(), "45m", tt.force)

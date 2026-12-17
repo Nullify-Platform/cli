@@ -224,6 +224,12 @@ either, but the upgrade names it and ends with exit code 12. `rollback
 --apply` also ends with exit code 12 when the rollback is complete and the
 licence settings still need an action.
 
+The data backfill of a release runs in the background after the upgrade, for
+minutes or hours. No command waits for it. `health` has a `data backfill` row.
+The next upgrade to another release refuses to start until the backfill is
+complete. A maintenance window stops it and continues it, and a restore or
+rollback of the databases starts it again.
+
 Before an upgrade changes anything, its preflight also runs these checks:
 
 | Row | What it proves |

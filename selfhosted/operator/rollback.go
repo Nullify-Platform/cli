@@ -222,6 +222,9 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			if err := joinLicenseSecretFor(ctx, k, revision); err != nil {
 				return err
 			}
+			if err := deleteBackfills(ctx, k, o.timeout); err != nil {
+				return err
+			}
 			return k.helmWait(ctx, o.timeout, "rollback", k.release, strconv.Itoa(revision))
 		}},
 		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},

@@ -242,7 +242,7 @@ func decodeManifestObject(encoded string) (labeledObject, error) {
 }
 
 // releaseJobs returns the Jobs of a manifest, without the vulnerability data
-// imports.
+// imports and the data backfill.
 func releaseJobs(manifest []byte) ([]waitTarget, error) {
 	objects, err := manifestObjects(manifest)
 	if err != nil {
@@ -254,7 +254,8 @@ func releaseJobs(manifest []byte) ([]waitTarget, error) {
 		if err != nil {
 			return nil, err
 		}
-		if object.Kind == "Job" && object.Metadata.Labels["app.kubernetes.io/component"] != vulnDataImportComponent {
+		component := object.Metadata.Labels["app.kubernetes.io/component"]
+		if object.Kind == "Job" && component != vulnDataImportComponent && component != backfillComponent {
 			jobs = append(jobs, object.waitTarget())
 		}
 	}

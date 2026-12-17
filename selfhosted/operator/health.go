@@ -84,6 +84,7 @@ func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context,
 			}
 		}
 	}
+	checkBackfill(ctx, k, r)
 	checkPostgresCluster(ctx, k, values, r)
 	checkToolboxHealth(ctx, k, values, r)
 	checkTemporalNamespace(ctx, k, values, r)

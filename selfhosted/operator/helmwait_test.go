@@ -19,6 +19,12 @@ metadata:
 apiVersion: batch/v1
 kind: Job
 metadata:
+  name: nullify-backfill-1a2b
+  labels: {app.kubernetes.io/component: backfill}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
   name: nullify-blob-init
   labels: {app.kubernetes.io/component: blob}
 ---
@@ -28,7 +34,7 @@ metadata:
   name: nullify-api
 `
 
-func TestReleaseJobsSkipsTheVulnDataImport(t *testing.T) {
+func TestReleaseJobsSkipsBackgroundJobs(t *testing.T) {
 	jobs, err := releaseJobs([]byte(jobsManifest))
 	require.NoError(t, err)
 	require.Equal(t, []waitTarget{{ref: "job/nullify-blob-init"}}, jobs)
