@@ -17,7 +17,6 @@
 
 ### Added
 
-- `nullify selfhosted doctor` and `preflight` warn when the nodes that accept the task Jobs have no room for the Jobs that `advanced.jobs.maxConcurrent` allows in its three pools together, and name the value that fits.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
@@ -25,7 +24,7 @@
 - `nullify selfhosted setup --admin-group` gives the admin role to a group of the OIDC issuer. Setup refuses Microsoft Entra ID without it: Entra does not say that an email is verified, so `--admin-email` alone makes no administrator.
 - `nullify selfhosted setup --private-cidrs` and `--private-ca-file` connect an identity provider or an AI gateway on a private network. Setup finds a private address that the NetworkPolicies block, and a certificate that the install does not trust. `--scm-cidrs` and `--scm-ca-file` also work with GitLab Self-Managed.
 - `nullify selfhosted setup` says when the folder has a `values-infra.yaml` that the command does not use, and names the host of the database and the object store in its plan.
-- `nullify selfhosted setup` sets `advanced.jobs.maxConcurrent` to a third of the Jobs that fit the nodes that `advanced.jobs.nodeSelector` picks, after the other Pods, when that is lower than the limit of the chart. A third, because each of the three pools gets the limit. It shows the limit in its plan. It sets none when a node autoscaler adds nodes or your values files have one. Before, it set 4 on a cluster with 16 CPUs or fewer, whatever nodes the Jobs use.
+- `nullify selfhosted setup` sets `advanced.jobs.maxConcurrent: 4` on a cluster with 16 CPUs or fewer, which limits the Jobs that run at the same time in each pool, and shows it in its plan.
 - `nullify selfhosted setup` warns when this machine does not trust the certificate of `--tls-cert`: a missing intermediate certificate, or a private CA that the clients must trust.
 - `nullify selfhosted setup` prints the outbound addresses that a firewall must allow, with the port, the machine that opens the connection and the reason.
 - `nullify selfhosted setup` and `config init` ask for the IAM role of the ServiceAccounts on Amazon EKS (`--aws-role-arn`), and setup lists the Amazon S3 buckets to make before the install.
@@ -36,6 +35,9 @@
 
 ### Fixed
 
+- `nullify selfhosted uninstall` without `--purge` warns before it starts, also in the preview, when the installed chart version deletes the CloudNativePG database, and says that a database is kept only when helm keeps it.
+- `nullify selfhosted setup`, `preflight` and `doctor` no longer fail on an empty `postgresql.external.existingSecret` when the release signs in to PostgreSQL with IAM. Before, setup could not install on Amazon RDS or Aurora with IAM sign-in, unless a values file named a Secret there.
+- `nullify pentest --local` says at once that it is reserved for Nullify staff. Before, it pulled the scanner image and then failed with 403. The README no longer offers it.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
 - `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.
 - `nullify selfhosted setup` waits for the NetworkPolicies that the namespace already has before it tests a connection, and names them when the connection fails. Before, a blocked connection could pass.

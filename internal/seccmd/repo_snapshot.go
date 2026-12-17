@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"time"
 
@@ -24,9 +25,20 @@ type repoSnapshot struct {
 	} `json:"metadata"`
 }
 
-func readSnapshot(ctx context.Context, raw string, transport http.RoundTripper) (*repoSnapshot, error) {
+// validSnapshotURL reports whether the CLI downloads a snapshot from u. Nullify Cloud gives signed Amazon S3 links
+// only. A self-hosted install has its own object store, so any https host is valid there.
+func validSnapshotURL(u *url.URL, selfHosted bool) bool {
+	if u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return false
+	}
+	return selfHosted || snapshotHost.MatchString(u.Host) && u.Query().Get("X-Amz-Signature") != ""
+}
+
+// readSnapshot downloads the snapshot at raw without the Nullify token and without following a redirect. A nil
+// transport is http.DefaultTransport, which trusts the configured CA bundle.
+func readSnapshot(ctx context.Context, raw string, selfHosted bool, transport http.RoundTripper) (*repoSnapshot, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
-	if err != nil || req.URL.Scheme != "https" || req.URL.User != nil || !snapshotHost.MatchString(req.URL.Host) || req.URL.Query().Get("X-Amz-Signature") == "" {
+	if err != nil || !validSnapshotURL(req.URL, selfHosted) {
 		return nil, fmt.Errorf("%w: invalid repository snapshot URL", ErrUnreadableResponse)
 	}
 	client := http.Client{

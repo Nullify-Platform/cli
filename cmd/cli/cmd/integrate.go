@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -277,7 +278,14 @@ func integrateEnv() (integrate.Env, error) {
 	if err != nil {
 		return integrate.Env{}, fmt.Errorf("find the working directory: %w", err)
 	}
+	bundle := configuredCABundle()
+	if bundle != "" {
+		if bundle, err = filepath.Abs(bundle); err != nil {
+			return integrate.Env{}, fmt.Errorf("CA bundle %s: %w", configuredCABundle(), err)
+		}
+	}
 	return integrate.Env{
+		CABundle: bundle,
 		Home:     home,
 		Dir:      dir,
 		Getenv:   os.Getenv,
