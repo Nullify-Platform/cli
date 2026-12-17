@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // toolbox is a short-lived Pod in the release namespace that runs the
@@ -309,6 +311,41 @@ func (t *toolbox) psql(ctx context.Context, stdin io.Reader, stdout io.Writer, a
 // after execLimit.
 func (t *toolbox) output(ctx context.Context, command ...string) ([]byte, error) {
 	return t.k.execOutput(ctx, t.pod, toolboxContainer, command...)
+}
+
+// dialAttempts is how often dial tries one address: a NetworkPolicy can apply
+// a few seconds after the Pod starts, and the Kubernetes API can drop a call.
+const dialAttempts = 2
+
+// dialRetryWait is the time between two attempts of dial.
+var dialRetryWait = 3 * time.Second
+
+// remoteExit is the text of kubectl exec when the command ran in the Pod and
+// failed there.
+const remoteExit = "command terminated with exit code"
+
+// dial opens a TCP connection from the toolbox Pod to an address. It returns
+// ErrConnectionLost when kubectl could not run the test in the Pod: that says
+// nothing about the address.
+func (t *toolbox) dial(ctx context.Context, host, port string) ([]byte, error) {
+	for attempt := 1; ; attempt++ {
+		out, err := t.output(ctx, "nc", "-z", "-w", "10", host, port)
+		if err == nil {
+			return out, nil
+		}
+		if attempt == dialAttempts || sleep(ctx, dialRetryWait) != nil {
+			if !strings.Contains(err.Error(), remoteExit) && !errors.Is(err, ErrConnectionLost) {
+				err = fmt.Errorf("%w: %w", ErrConnectionLost, err)
+			}
+			return out, err
+		}
+	}
+}
+
+// dialNotTested is the row of an address that dial could not test.
+func dialNotTested(check, address string, err error) checkResult {
+	return checkResult{check: check, status: statusWarn, detail: address + " is not tested: " + err.Error(),
+		fix: "make kubectl exec work in the release namespace (the Kubernetes API must answer, and your account needs create on pods/exec), then run the same command again"}
 }
 
 // execOutput runs a command in a container and returns its stdout. It stops

@@ -71,6 +71,7 @@ func TestCheckIssuerSendsTheSignInRequest(t *testing.T) {
 		{name: "a correct client", client: "nullify", app: "https://nullify.acme.example", scopes: standard, secret: "right"},
 		{name: "a scope that the issuer does not know", client: "nullify", app: "https://nullify.acme.example", scopes: append(slices.Clone(standard), "groups"), secret: "right",
 			failed: "oidc sign-in /api/auth/oidc/callback", fix: "identity.scopes: [openid, email, profile]"},
+		{name: "no scopes, which the release chooses itself", client: "nullify", app: "https://nullify.acme.example", secret: "right"},
 		{name: "another client id", client: "other", app: "https://nullify.acme.example", scopes: standard, secret: "right",
 			failed: "oidc sign-in /api/auth/oidc/callback", fix: "--oidc-client-id"},
 		{name: "a redirect URI that is not registered", client: "nullify", app: "https://nullify.other.example", scopes: standard, secret: "right",
@@ -110,4 +111,109 @@ func TestSupportedScopes(t *testing.T) {
 	require.Equal(t, []string{"openid", "email", "profile"}, supportedScopes(oidcDocument{}), "an issuer that advertises no scopes")
 	require.Equal(t, []string{"openid", "email", "profile"}, supportedScopes(oidcDocument{ScopesSupported: []string{"openid", "email", "offline_access"}}))
 	require.Equal(t, []string{"openid", "email", "profile", "groups"}, supportedScopes(oidcDocument{ScopesSupported: []string{"openid", "groups"}}))
+}
+
+func TestEntraRefusesTheGroupsScope(t *testing.T) {
+	const entra = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+	for _, tt := range []struct {
+		name, issuer string
+		scopes       []string
+		want         bool
+	}{
+		{name: "entra with groups", issuer: entra, scopes: []string{"openid", "email", "profile", "groups"}, want: true},
+		{name: "entra with the standard scopes", issuer: entra, scopes: []string{"openid", "email", "profile"}},
+		{name: "another issuer with groups", issuer: "https://sso.acme.example", scopes: []string{"openid", "groups"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.Identity.Mode, values.Identity.IssuerURL, values.Identity.Scopes = "oidc", tt.issuer, tt.scopes
+			r := &report{table: true}
+
+			(&setupCheck{values: values}).checkEntraScopes(r)
+
+			require.Equal(t, tt.want, len(r.results) == 1)
+			if tt.want {
+				require.Equal(t, statusFail, r.results[0].status)
+				require.Contains(t, r.results[0].fix, "identity.scopes: [openid, email, profile]")
+			}
+		})
+	}
+}
+
+func TestSetupWritesScopesOnlyForAnOlderChart(t *testing.T) {
+	standard := []string{"openid", "email", "profile"}
+	withGroups := []string{"openid", "email", "profile", "groups"}
+	for _, tt := range []struct {
+		name              string
+		planned, supports []string
+		file              string
+		want              bool
+	}{
+		{name: "an older chart and an issuer without groups", planned: withGroups, supports: standard, want: true},
+		{name: "an older chart and an issuer with groups", planned: withGroups, supports: withGroups},
+		{name: "a chart that finds the scopes itself", supports: standard},
+		{name: "a list in the values file", planned: withGroups, supports: standard, file: "identity: {scopes: [openid, email, profile, groups]}\n"},
+		{name: "an issuer that cannot be read", planned: withGroups},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &settings{}
+			if tt.file != "" {
+				s.values = []string{writeOverlay(t, tt.file)}
+			}
+			values := &chartValues{}
+			values.Identity.Scopes = tt.planned
+			r := &setupRun{s: s, values: values, oidcScopes: tt.supports}
+
+			path, err := r.olderChartScopes()
+
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				for _, clean := range r.cleanup {
+					clean()
+				}
+			})
+			if !tt.want {
+				require.Empty(t, path)
+				return
+			}
+			written, err := readValuesFiles([]string{path})
+			require.NoError(t, err)
+			scopes, _ := valuesAt(written, "identity.scopes")
+			require.Equal(t, []any{"openid", "email", "profile"}, scopes)
+		})
+	}
+}
+
+func TestSessionScopes(t *testing.T) {
+	const entra = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+	standard := []string{"openid", "email", "profile"}
+	offline := []string{"openid", "email", "profile", "offline_access"}
+	for _, tt := range []struct {
+		name, issuer, ttl string
+		scopes, supports  []string
+		want              bool
+	}{
+		{name: "entra", issuer: entra, ttl: "1h", scopes: standard, supports: offline, want: true},
+		{name: "okta", issuer: "https://acme.okta.com", ttl: "1h", scopes: standard, supports: offline, want: true},
+		{name: "keycloak gives a refresh token without the scope", issuer: "https://sso.acme.example/realms/acme", ttl: "1h", scopes: standard, supports: offline},
+		{name: "a host that only ends like okta", issuer: "https://notokta.com", ttl: "1h", scopes: standard, supports: offline},
+		{name: "a list with the scope", issuer: entra, ttl: "1h", scopes: offline, supports: offline},
+		{name: "an issuer that does not list it", issuer: entra, ttl: "1h", scopes: standard, supports: standard},
+		{name: "no list", issuer: entra, ttl: "1h", supports: offline},
+		{name: "an older chart", issuer: entra, scopes: standard, supports: offline},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.Identity.IssuerURL, values.Identity.Scopes = tt.issuer, tt.scopes
+			values.Advanced.Identity.Session.UncheckedTTL = tt.ttl
+
+			got, found := sessionScopes(values, oidcDocument{ScopesSupported: tt.supports})
+
+			require.Equal(t, tt.want, found)
+			if tt.want {
+				require.Equal(t, statusWarn, got.status)
+				require.Contains(t, got.fix, "identity.scopes=[openid, email, profile, offline_access]")
+			}
+		})
+	}
 }

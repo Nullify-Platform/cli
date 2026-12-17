@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -432,7 +433,9 @@ func TestBackupAdviceNamesASourceThatExists(t *testing.T) {
 
 func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 	fakeTools(t, []response{
-		{match: "kubectl * get ingress *", out: `{"items":[{"status":{"loadBalancer":{"ingress":[{"ip":"10.0.4.10"}]}}}]}`},
+		{match: "kubectl * get ingress *", out: `{"items":[
+			{"spec":{"rules":[{"host":"nullify.example.com"}]},"status":{"loadBalancer":{"ingress":[{"ip":"10.0.4.10"}]}}},
+			{"spec":{"rules":[{"host":"blob.nullify.example.com"}]},"status":{"loadBalancer":{"ingress":[{"hostname":"lb-2.example.com"}]}}}]}`},
 	})
 	values := &chartValues{}
 	values.facts.PublicURL = map[string]string{"api": "https://nullify.example.com/api", "blob": "https://blob.nullify.example.com", "ui": "https://nullify.example.com"}
@@ -446,7 +449,8 @@ func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 
 	steps := strings.Join(r.nextSteps(), "\n")
 
-	require.Contains(t, steps, "Point the DNS names blob.nullify.example.com, nullify.example.com at 10.0.4.10", "each name one time")
+	require.Contains(t, steps, "Point the DNS names nullify.example.com at 10.0.4.10 ", "each name one time")
+	require.Contains(t, steps, "Point the DNS names blob.nullify.example.com at lb-2.example.com ", "each Ingress can have its own load balancer")
 	require.Contains(t, steps, "Open https://nullify.example.com and sign in as admin@example.com.")
 	require.Contains(t, steps, "Finish the onboarding in the web app")
 	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")
@@ -512,9 +516,13 @@ func TestCheckAdministratorNeedsAGroupWithEntra(t *testing.T) {
 		name   string
 		issuer string
 		role   string
+		person string
+		claim  string
 		want   string
 	}{
 		{name: "email alone", issuer: entra, want: statusFail},
+		{name: "a person by object id", issuer: entra, person: "00000000-0000-0000-0000-000000000001", claim: "oid", want: statusPass},
+		{name: "a person with the default subject claim", issuer: entra, person: "00000000-0000-0000-0000-000000000001", claim: "sub", want: statusFail},
 		{name: "a group with another role", issuer: entra, role: "member", want: statusFail},
 		{name: "an admin group", issuer: entra, role: "admin", want: statusPass},
 		{name: "another issuer", issuer: "https://sso.acme.example"},
@@ -523,6 +531,7 @@ func TestCheckAdministratorNeedsAGroupWithEntra(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{}
 			values.Identity.Mode, values.Identity.IssuerURL = "oidc", tt.issuer
+			values.Admin.Subject, values.Identity.Claims.Subject = tt.person, tt.claim
 			if tt.role != "" {
 				values.Identity.RoleMapping = append(values.Identity.RoleMapping, struct {
 					Role string `json:"role"`
@@ -635,4 +644,25 @@ func TestSetupStateInstallAgain(t *testing.T) {
 	require.Equal(t, map[string]string{setupStepSecrets: stepDone}, state.Steps)
 	require.False(t, state.Complete)
 	require.Equal(t, "nullify.example.com", state.Answers["host"])
+}
+
+func TestRepositoriesTextFollowsTheChart(t *testing.T) {
+	values := &chartValues{}
+	require.Contains(t, repositoriesText(values), "before anybody signs in")
+
+	values.Advanced.Identity.Session.UncheckedTTL = "1h"
+
+	require.Contains(t, repositoriesText(values), "before an administrator submits the onboarding")
+}
+
+func TestAdminSubjectAnswersTheAdministratorQuestions(t *testing.T) {
+	values := map[string]any{"admin": map[string]any{"subject": "00000000-0000-0000-0000-000000000001"}}
+
+	for _, flag := range []string{"admin-group", "admin-email"} {
+		answered := slices.ContainsFunc(valuesAnswers, func(answer valuesAnswer) bool {
+			_, found := answer.read(values)
+			return answer.flag == flag && found
+		})
+		require.True(t, answered, flag)
+	}
 }
