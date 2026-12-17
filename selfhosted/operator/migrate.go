@@ -58,6 +58,12 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 	if err != nil {
 		return nil, err
 	}
+	if command == migrateStatus {
+		plan, err = planForInstalledServer(ctx, k, plan, args)
+		if err != nil {
+			return nil, err
+		}
+	}
 	object, err := migrationJobObject(plan.Manifest, rendered)
 	if err != nil {
 		return nil, err
@@ -101,6 +107,29 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 		return nil, fmt.Errorf("encode migration Job: %w", err)
 	}
 	return &migrationJob{name: jobName, key: key, manifest: manifest}, nil
+}
+
+// planForInstalledServer renders the plan again without TLS for the bundled
+// PostgreSQL when the upgrade turns TLS on. The status Job runs before the
+// upgrade: until then, the server has no TLS and its certificate Secret can
+// be missing.
+func planForInstalledServer(ctx context.Context, k *kube, plan *helmPlan, args []string) (*helmPlan, error) {
+	target, err := decodeValues(plan.merged())
+	if err != nil {
+		return nil, err
+	}
+	if !target.bundledPostgresTLS() {
+		return plan, nil
+	}
+
+	installed, _, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if installed.PostgreSQL.Mode != "internal" || installed.bundledPostgresTLS() {
+		return plan, nil
+	}
+	return dryRun(ctx, k, append(slices.Clone(args), "--set", "postgresql.internal.tls.enabled=false")...)
 }
 
 // migrationJobObject returns the rendered Job that runs the schema-runner

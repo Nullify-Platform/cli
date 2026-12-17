@@ -419,7 +419,8 @@ func ensureNamespace(ctx context.Context, k *kube) error {
 // that the caller already did), the changes of secrets init and the
 // preflight verdict. It fails when secrets init or the preflight would stop
 // the upgrade. The preflight reads the Secrets as they are now, before
-// secrets init.
+// secrets init: a Secret that secrets init would make is a warning, as in the
+// upgrade itself.
 func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartValues) error {
 	ctx, stop := interruptible(ctx)
 	defer stop()
@@ -440,7 +441,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 		return secretsErr
 	}
 
-	r := &report{out: k.stdout}
+	r := &report{out: k.stdout, revise: madeBySecretsInit}
 	preflight(ctx, k, values, r)
 	checkPlannedPreflight(ctx, k, values, true, r)
 	if err := interruption(ctx); err != nil {

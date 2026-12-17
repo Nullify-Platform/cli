@@ -997,6 +997,58 @@ func TestRenderMigrationStatusJob(t *testing.T) {
 	}
 }
 
+// The status Job runs before the upgrade, so it connects as the installed
+// server allows.
+func TestMigrationStatusConnectsAsTheInstalledServerAllows(t *testing.T) {
+	planned := func(tls bool) string {
+		return strings.Replace(strings.Replace(migrationManifest, "COMMAND", "status", 1), `"values":{}`,
+			fmt.Sprintf(`"values":{"postgresql":{"mode":"internal","internal":{"tls":{"enabled":%t}}}}`, tls), 1)
+	}
+	const withoutTLS = "--set postgresql.internal.tls.enabled=false"
+	for _, tt := range []struct {
+		name, installed string
+		target          bool
+		want            string
+	}{
+		{name: "the upgrade turns TLS on", target: true, installed: `{"postgresql":{"mode":"internal"}}`, want: "without-tls"},
+		{name: "the server has TLS", target: true, installed: `{"postgresql":{"mode":"internal","internal":{"tls":{"enabled":true}}}}`, want: "schema-runner"},
+		{name: "the chart has no TLS", installed: `{"postgresql":{"mode":"internal"}}`, want: "schema-runner"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*" + withoutTLS + " --dry-run=client*", out: strings.ReplaceAll(planned(false), "image: schema-runner", "image: without-tls")},
+				{match: "helm*--dry-run=client*", out: planned(tt.target)},
+				{match: "helm*get values*", out: tt.installed},
+			})
+
+			j, err := renderMigrationJob(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: "/chart"}}, migrateStatus)
+
+			require.NoError(t, err)
+			var job map[string]any
+			require.NoError(t, json.Unmarshal(j.manifest, &job))
+			require.Equal(t, tt.want, jobPodSpec(job)["containers"].([]any)[0].(map[string]any)["image"])
+			require.Equal(t, tt.want == "without-tls", strings.Contains(strings.Join(loggedCalls(t, calls), "\n"), withoutTLS))
+		})
+	}
+}
+
+func TestUpgradePreviewWarnsAboutASecretThatSecretsInitMakes(t *testing.T) {
+	fakeToolsWithInput(t, []response{
+		{match: "helm*get metadata*", out: `{"version":"1.2.0"}`},
+		{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
+	})
+	values := &chartValues{}
+	values.PostgreSQL.Mode, values.PostgreSQL.Internal.TLS.Enabled = "internal", true
+	k := testKube()
+
+	// The other checks of the empty test cluster fail.
+	require.ErrorIs(t, upgradePlan(t.Context(), k, releaseOptions{chart: chartSource{ref: "/chart"}}, values), ErrChecksFailed)
+
+	out := k.stdout.(*bytes.Buffer).String()
+	require.Contains(t, out, "WARN  Secret nullify-postgresql-tls: Secret nullify-postgresql-tls does not exist (secrets init adds it after the backup)")
+	require.NotContains(t, out, "FAIL  Secret nullify-postgresql-tls")
+}
+
 // chartMigrationPlan is the helm dry run of the chart with
 // advanced.migrations.command=status. testdata/chart-migrate-status-jobs.yaml
 // holds three Jobs of helm template of the chart with values-test.yaml: the

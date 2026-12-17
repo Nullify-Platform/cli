@@ -568,6 +568,11 @@ func (o manifestObject) facts() (chartFacts, error) {
 	return facts, nil
 }
 
+// bundledPostgresTLS reports whether the bundled PostgreSQL serves TLS.
+func (v *chartValues) bundledPostgresTLS() bool {
+	return v.PostgreSQL.Mode == "internal" && v.PostgreSQL.Internal.TLS.Enabled
+}
+
 // installedRelease reads the computed values and the facts of the installed
 // release.
 func installedRelease(ctx context.Context, k *kube) (*chartValues, error) {
@@ -613,11 +618,18 @@ func dryRun(ctx context.Context, k *kube, args ...string) (*helmPlan, error) {
 	return &plan, nil
 }
 
-// values returns the computed values and the facts of the plan.
-func (p *helmPlan) values(release string) (*chartValues, error) {
+// merged returns the computed values of the plan: those of the chart with the
+// values of the release over them.
+func (p *helmPlan) merged() map[string]any {
 	merged := map[string]any{}
 	mergeValues(merged, p.Chart.Values)
 	mergeValues(merged, p.Config)
+	return merged
+}
+
+// values returns the computed values and the facts of the plan.
+func (p *helmPlan) values(release string) (*chartValues, error) {
+	merged := p.merged()
 	values, err := decodeValues(merged)
 	if err != nil {
 		return nil, err

@@ -39,8 +39,11 @@ type report struct {
 	// report shows that the checks run. The table holds the status. Nil
 	// prints no progress.
 	progress io.Writer
-	failed   int
-	results  []checkResult
+	// revise changes a result before the report counts and prints it. Nil
+	// keeps every result.
+	revise  func(checkResult) checkResult
+	failed  int
+	results []checkResult
 }
 
 // progressTo returns the writer of the progress lines of a report that
@@ -95,6 +98,9 @@ func (r *report) printNotChecked(operation string) int {
 }
 
 func (r *report) add(result checkResult) {
+	if r.revise != nil {
+		result = r.revise(result)
+	}
 	if result.status == statusFail {
 		r.failed++
 	}

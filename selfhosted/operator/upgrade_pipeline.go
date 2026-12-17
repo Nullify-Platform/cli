@@ -926,12 +926,8 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	preflight(ctx, u.k, u.values, r)
 	checkPlannedPreflight(ctx, u.k, u.values, true, r)
 	checkCloudIdentities(ctx, u.k, u.values, r)
-	checked := &report{out: u.k.stdout, table: true}
+	checked := &report{out: u.k.stdout, table: true, revise: madeBySecretsInit}
 	for _, result := range r.results {
-		if result.status == statusFail && result.fix == secretsInitFix {
-			result.status = statusWarn
-			result.detail += " (secrets init adds it after the backup)"
-		}
 		checked.add(result)
 	}
 	if installed, err := installedRelease(ctx, u.k); err != nil {
