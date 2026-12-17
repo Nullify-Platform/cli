@@ -69,6 +69,11 @@ func TestDownloadVulnData(t *testing.T) {
 				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 			}
 			require.Equal(t, tt.wantFiles, got)
+			if tt.wantErr == nil {
+				files["latest.tar"] = []byte("not read")
+				_, err = s.downloadVulnData(t.Context(), client, "", dir)
+				require.ErrorIs(t, err, ErrOutputExists)
+			}
 		})
 	}
 }
