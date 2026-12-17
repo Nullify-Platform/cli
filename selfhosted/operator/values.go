@@ -519,6 +519,8 @@ type chartFacts struct {
 	MigrationKey     string               `json:"migrationKey"`
 	// LicenseCredentialKey is the key of the licence Secret under which the chart reads the install credential.
 	LicenseCredentialKey string `json:"licenseCredentialKey"`
+	// AlertsTable is true when the bundled Grafana sends the state of its alerts to the API.
+	AlertsTable bool `json:"alertsTable"`
 }
 
 // manifestObject is the part of a rendered object or ConfigMap that the

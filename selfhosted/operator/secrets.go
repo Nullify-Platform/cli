@@ -40,6 +40,9 @@ const (
 type keyGroup struct {
 	keys []string
 	make func(existing map[string][]byte) (map[string][]byte, error)
+	// optional is true for keys that the release works without: their absence
+	// is no problem, and secrets init adds them to an owned Secret.
+	optional bool
 }
 
 // secretPlan is a Secret that the chart reads and that the release must have.
@@ -94,9 +97,11 @@ func (p secretPlan) missing(existing map[string][]byte) (map[string][]byte, erro
 // names keys only, never their values.
 func (p secretPlan) problems(data map[string][]byte) []string {
 	var problems []string
-	for _, key := range p.keys() {
-		if len(data[key]) == 0 {
-			problems = append(problems, "no key "+key)
+	for _, group := range p.groups {
+		for _, key := range group.keys {
+			if len(data[key]) == 0 && !group.optional {
+				problems = append(problems, "no key "+key)
+			}
 		}
 	}
 	for _, pair := range p.equal {
@@ -197,6 +202,7 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 				return map[string][]byte{"admin-user": []byte("admin")}, nil
 			}},
 			randomKey("admin-password", 32, alphanumeric),
+			alertStatusToken(),
 		}}
 		if custom := values.Advanced.Observability.Bundled.Grafana.AdminSecret; custom != "" {
 			grafana.name, grafana.option, grafana.owned = custom, "advanced.observability.bundled.grafana.adminSecret", false
@@ -204,6 +210,14 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 		plans = append(plans, grafana)
 	}
 	return plans
+}
+
+// alertStatusToken is the token that the bundled Grafana sends to the API with
+// the state of its alerts. Without it, the checks cannot show the alerts.
+func alertStatusToken() keyGroup {
+	group := randomKey(alertStatusKey, 48, alphanumeric)
+	group.optional = true
+	return group
 }
 
 // wrappingKey is a key of the fileports layout: 32 random bytes in base64.
@@ -875,7 +889,7 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 			}
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix})
 		default:
-			r.pass(check, fmt.Sprintf("Secret %s has its %d keys", plan.name, len(plan.keys())))
+			r.pass(check, fmt.Sprintf("Secret %s has the keys that the release needs", plan.name))
 		}
 	}
 }

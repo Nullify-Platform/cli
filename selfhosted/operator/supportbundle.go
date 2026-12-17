@@ -199,6 +199,7 @@ func (b *bundle) collect(ctx context.Context, since string) {
 		b.podDetails(ctx, namespace, dir, since)
 	}
 	b.kubectl(ctx, "namespaces/"+k.namespace+"/config.yaml", "get", "configmap", name(k.release, "config"), "--namespace", k.namespace, "--output=yaml")
+	b.alerts(ctx)
 }
 
 // podDetails adds the description of every pod that is not ready and the
