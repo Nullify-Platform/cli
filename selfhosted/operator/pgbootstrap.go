@@ -65,7 +65,7 @@ func (b *postgresBootstrap) create(ctx context.Context, k *kube) ([]string, erro
 func (b *postgresBootstrap) remove(ctx context.Context, k *kube) error {
 	secret := postgresBootstrapSecret(k.release)
 	if _, err := k.kubectlIn(ctx, "delete", "secret", secret, "--ignore-not-found"); err != nil {
-		return fmt.Errorf("delete Secret %s with the PostgreSQL master password: %w. Delete it by hand: kubectl --namespace %s delete secret %s", secret, err, k.namespace, secret)
+		return fmt.Errorf("delete Secret %s with the PostgreSQL master password: %w. Delete it by hand: %s", secret, err, k.kubectlHint("delete secret "+secret))
 	}
 	return nil
 }

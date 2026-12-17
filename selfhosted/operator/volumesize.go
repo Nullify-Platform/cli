@@ -139,11 +139,6 @@ func growVolumes(ctx context.Context, k *kube, changes []volumeSizeChange) error
 		return fmt.Errorf("read the volume claims: %w", err)
 	}
 
-	kubectl := "kubectl --namespace " + k.namespace
-	if k.context != "" {
-		kubectl = "kubectl --context " + k.context + " --namespace " + k.namespace
-	}
-
 	var grow, sets, fixed, larger []string
 	for _, change := range changes {
 		for _, claim := range claims.Items {
@@ -168,8 +163,8 @@ func growVolumes(ctx context.Context, k *kube, changes []volumeSizeChange) error
 				fixed = append(fixed, fmt.Sprintf("%s (StorageClass %s)", claim.Metadata.Name, firstNonEmpty(claim.Spec.StorageClassName, "none")))
 				continue
 			}
-			grow = append(grow, fmt.Sprintf(`%s patch pvc %s --type merge --patch '{"spec":{"resources":{"requests":{"storage":"%s"}}}}'`,
-				kubectl, claim.Metadata.Name, change.planned))
+			grow = append(grow, k.kubectlHint(fmt.Sprintf(`patch pvc %s --type merge --patch '{"spec":{"resources":{"requests":{"storage":"%s"}}}}'`,
+				claim.Metadata.Name, change.planned)))
 		}
 		if !slices.Contains(sets, change.statefulSet) {
 			sets = append(sets, change.statefulSet)

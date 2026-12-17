@@ -204,7 +204,7 @@ func (j *journal) revertHint(k *kube) string {
 // snapshotRevert names the commands that take a failed upgrade back when the
 // databases hold the provider snapshot again.
 func (j *journal) snapshotRevert(k *kube) string {
-	return fmt.Sprintf("helm rollback %s %d --namespace %s, then nullify selfhosted maintenance off --apply --force", k.release, j.FromRevision, k.namespace)
+	return k.helmHint(fmt.Sprintf("rollback %s %d", k.release, j.FromRevision)) + ", then nullify selfhosted maintenance off --apply --force"
 }
 
 // save checks that the run of the journal still holds the maintenance Lease,
