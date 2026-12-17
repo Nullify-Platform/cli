@@ -41,17 +41,17 @@ jobs:
           fi
       - name: Mint a token that reads only the monorepo
         id: read-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: 359904
           private-key: ${{ secrets.SPEC_SYNC_GITHUB_APP_KEY }}
           owner: Nullify-Platform
           repositories: nullify
           permission-contents: read
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Compare the pin with the newest bundle commit
@@ -94,7 +94,7 @@ jobs:
       - name: Mint a token that writes only to this repository
         if: steps.drift.outputs.drifted == 'true'
         id: write-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: 359904
           private-key: ${{ secrets.SPEC_SYNC_GITHUB_APP_KEY }}

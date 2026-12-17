@@ -1,6 +1,6 @@
 module github.com/nullify-platform/cli/selfhosted
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/robfig/cron v1.2.0
