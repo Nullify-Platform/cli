@@ -115,7 +115,7 @@ func TestSelfhostedTool(t *testing.T) {
 			input:       `{"action":"doctor"}`,
 			answer:      Answer{Allow: false},
 			want:        Result{Output: "The user declined this action.", Outcome: OutcomeDenied, Summary: "Declined"},
-			wantPrompts: []Preview{{Kind: PreviewShell, Title: "Create temporary objects in the self-hosted cluster", Subject: "doctor", Body: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, and a toolbox Pod.", Label: "Selfhosted(doctor)"}},
+			wantPrompts: []Preview{{Kind: PreviewShell, Title: "Create temporary objects in the self-hosted cluster", Subject: "doctor", Body: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, a toolbox Pod, and a Pod that tests the isolation of the sandboxes.", Label: "Selfhosted(doctor)"}},
 		},
 		{
 			name:  "plan mode denies a probe",
