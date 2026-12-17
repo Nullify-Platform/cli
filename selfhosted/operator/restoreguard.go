@@ -213,7 +213,8 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 
 func otherSessionsError(host, sessions, state string) error {
 	return fmt.Errorf("%w: these sessions are open on %s: %s. A restore would delete the data of a running installation. "+
-		"Stop that installation, or close the sessions, then run the same command again. No flag skips this. %s",
+		"Stop that installation, then run the same command again. A workload that was killed can leave a session until its query ends: when you know that no installation is connected, "+
+		"end the session as an administrator of the server with SELECT pg_terminate_backend(<pid>). No flag skips this. %s",
 		ErrOtherInstallation, host, strings.ReplaceAll(sessions, "\n", ", "), state)
 }
 

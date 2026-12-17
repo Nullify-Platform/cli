@@ -1096,10 +1096,13 @@ func TestBackupVerifyReadsEachDump(t *testing.T) {
 	tests := []struct {
 		name    string
 		toc     string
+		target  string
 		wantErr error
 		want    string
 	}{
-		{name: "a dump with a table of contents", toc: ";\n; Archive created\n;\n215; 1259 16385 TABLE public findings\n", want: "PASS  dump nullify: pg_restore lists 1 entries"},
+		{name: "a dump that the database cannot take back", toc: "215; 1259 16385 TABLE public findings app\n", target: "17\nrole app owns objects of the dump, and owner cannot act as it\n",
+			wantErr: ErrChecksFailed, want: "FAIL  dump nullify: a restore into this database would fail: role app owns"},
+		{name: "a dump with a table of contents", toc: ";\n; Archive created\n;\n215; 1259 16385 TABLE public findings owner\n", target: "17\n", want: "PASS  dump nullify: pg_restore lists 1 entries"},
 		{name: "a dump with no entries", toc: ";\n", wantErr: ErrChecksFailed, want: "FAIL  dump nullify: pg_restore lists no entries"},
 	}
 	for _, tt := range tests {
@@ -1110,6 +1113,7 @@ func TestBackupVerifyReadsEachDump(t *testing.T) {
 				{match: "kubectl*get configmap nullify-operator*", out: operator},
 				{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
 				{match: "kubectl*pg_restore --list*", out: tocAnswer(tt.toc, 0)},
+				{match: "kubectl*exec*-v owners=*", out: tt.target},
 			})
 			var out bytes.Buffer
 

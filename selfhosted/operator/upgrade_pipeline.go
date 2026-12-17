@@ -798,7 +798,8 @@ func verifyUpgradeBackup(ctx context.Context, k *kube, o backupOptions) error {
 			"a rollback then needs that snapshot", ErrBackupUnverified, o.output, err)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w. The upgrade did not start. Check the storage of the backup directory, move it away and run the upgrade again", ErrBackupUnverified, o.output, err)
+		return fmt.Errorf("%w: %s: %w. The upgrade did not start, because this backup could not take it back. Correct what the failed check names (a role, an extension or the storage of the backup directory), move the directory away and run the upgrade again. "+
+			"Or take a snapshot of the databases with your provider and run the upgrade with --backup-skip-databases", ErrBackupUnverified, o.output, err)
 	}
 	return nil
 }

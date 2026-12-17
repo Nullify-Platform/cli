@@ -30,6 +30,10 @@ func setForTest[T any](t *testing.T, target *T, value T) {
 // execKubectl answers each kubectl exec with the script in $EXEC_SCRIPT, with the number of the call in $n, and
 // passes other calls to the fake kubectl.
 const execKubectl = `#!/usr/bin/env bash
+if [[ "$*" == *" owners="* ]]; then
+  echo 17
+  exit 0
+fi
 if [[ "$*" == *" exec "* ]]; then
   n=$(( $(cat "$FAKE_DIR/execs" 2>/dev/null || echo 0) + 1 ))
   echo "$n" >"$FAKE_DIR/execs"
