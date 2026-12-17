@@ -175,10 +175,11 @@ func configDiffCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			chart, err := resolveInstalledChart(cmd.Context(), k, s.chart, s.version)
+			chart, cleanup, err := s.installedChart(cmd, k)
 			if err != nil {
 				return err
 			}
+			defer cleanup()
 			o := releaseOptions{chart: chart, values: s.values, set: set}
 			removeLicenseValues, err := addLicenseValues(cmd.Context(), k, s.g.license, &o, o.values)
 			if err != nil {

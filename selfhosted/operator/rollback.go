@@ -97,7 +97,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if values.facts.ReadonlyPostgres.TokenAuth {
-		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, then run %s", ErrInvalidOption, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, revision.Revision)))
+		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, run nullify selfhosted migrate reset-runtime --apply, then %s", ErrInvalidOption, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, revision.Revision)))
 	}
 	if err := checkDatabaseLayout(values); err != nil {
 		return err
@@ -214,8 +214,16 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		run  func() error
 	}{
 		{stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }},
-		{stepRestore, func() error { return restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases) }},
+		{stepRestore, func() error {
+			if err := restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
+				return err
+			}
+			return resetRuntimeState(ctx, k, values)
+		}},
 		{stepRollback, func() error {
+			if err := reopenBackfill(ctx, k); err != nil {
+				return err
+			}
 			if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
 				return err
 			}

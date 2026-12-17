@@ -21,6 +21,8 @@ type checkResult struct {
 	status string
 	detail string
 	fix    string
+	// needsAction marks a warning that does not end without the operator.
+	needsAction bool
 }
 
 // report prints one PASS, WARN, FAIL or SKIP line per check and counts

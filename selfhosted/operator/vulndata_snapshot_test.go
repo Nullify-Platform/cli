@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -62,4 +63,32 @@ func TestVerifyDBSnapshot(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
+}
+
+// Before the install there is no release, so the command takes the bucket from
+// --bucket-prefix and calls no cluster tool.
+func TestVulnDataImportBeforeTheInstall(t *testing.T) {
+	f := newReleaseFixture(t)
+	dir := t.TempDir()
+	sign := func(name string, content []byte) string {
+		path := writeFile(t, dir, name, string(content))
+		writeFile(t, dir, name+".sig", string(f.signer.sign(t, content)))
+		return path
+	}
+	bundle := vulnDataTar(t, dir, "vdb.tar", map[string]string{"manifest.json": "{}"})
+	content, err := os.ReadFile(bundle)
+	require.NoError(t, err)
+	sign("vdb.tar", content)
+	descriptor := sign("vdb.json", mustJSON(t, VulnDataDescriptor{Format: VulnDataFormat, ID: "vdb-0123456789abcdef", BuiltAt: "2026-12-14T00:00:00Z", SHA256: sha256Text(content)}))
+	writeFile(t, dir, "vdbs-0123456789abcdef.dump", "dump")
+	snapshot := sign("vdbs-0123456789abcdef.json", mustJSON(t, DBSnapshotDescriptor{Format: DBSnapshotFormat, ID: "vdbs-0123456789abcdef", BuiltAt: "2026-12-14T00:00:00Z",
+		SHA256: sha256Text([]byte("dump")), SizeBytes: 4, SchemaVersion: 1}))
+	log := fakeTools(t, nil)
+
+	out, _, err := runSelfhosted(t, f.options(), "vulndata", "import", bundle, "--descriptor", descriptor, "--db-snapshot", snapshot, "--bucket-prefix", "acme")
+
+	require.NoError(t, err)
+	require.Contains(t, out, snapshot+" -> s3://acme-vulndb-tooldata/vulndb/snapshot/current.json\n")
+	require.Contains(t, out, "extract the bundle to s3://acme-vulndb-tooldata/vulndb/current/ with your object store tools, then install the release with setup")
+	require.Empty(t, loggedCalls(t, log))
 }

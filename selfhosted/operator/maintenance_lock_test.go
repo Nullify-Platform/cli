@@ -152,7 +152,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := maintenanceOn(t.Context(), testKube(), "45m")
+		err := maintenanceOn(t.Context(), testKube(), "45m", false)
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		require.ErrorContains(t, err, "maintenance off --apply")
@@ -570,4 +570,83 @@ func TestInstallAndSecretsInitPreviewWriteNothing(t *testing.T) {
 			requireNoWrites(t, calls)
 		})
 	}
+}
+
+func TestMaintenanceCheckNamesTheNextStep(t *testing.T) {
+	const me = "me@host/run-1"
+	lease := func(holder string) *maintenanceLease {
+		l := &maintenanceLease{}
+		l.Spec.HolderIdentity = holder
+		return l
+	}
+	tests := []struct {
+		name  string
+		state maintenanceState
+		want  string
+		fix   string
+	}{
+		{name: "nothing is open", state: maintenanceState{Lock: "free"}, want: statusPass},
+		{name: "a finished upgrade", state: maintenanceState{Lock: "free", Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalDone}}, want: statusPass},
+		{name: "a run in progress", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusWarn, fix: "wait until it ends"},
+		{name: "an open window", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationMaintenance, Holder: me, State: journalHeld}}, want: statusWarn, fix: "maintenance off --apply"},
+		{name: "a failed rollback that keeps the lock", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationRollback, Holder: me, State: journalFailed}}, want: statusFail, fix: "run nullify selfhosted rollback again"},
+		{name: "a failed upgrade whose lock expired", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalFailed}}, want: statusFail, fix: "upgrade --resume --apply"},
+		{name: "a run that died", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusFail, fix: "maintenance unlock --force --apply --confirm-release nullify, then continue it with nullify selfhosted upgrade --resume --apply"},
+		{name: "a lock without a run", state: maintenanceState{Lock: "expired", Lease: lease(me)}, want: statusWarn, fix: "maintenance off --apply --force"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.state.result(testKube())
+
+			require.Equal(t, tt.want, got.status, got.detail)
+			require.Contains(t, got.fix, tt.fix)
+		})
+	}
+}
+
+func TestGetReleaseReadsTheJobNamespace(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "kubectl*--namespace nullify get deployment*", out: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api"}}]}`},
+		{match: "kubectl*--namespace nullify-jobs get deployment*", out: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-sandbox-dns"}}]}`},
+	})
+	k := testKube()
+	k.jobsNamespace = "nullify-jobs"
+
+	var list rolloutList
+	require.NoError(t, k.getRelease(t.Context(), &list, "deployment"))
+
+	require.Len(t, list.Items, 2)
+	require.Equal(t, "nullify-sandbox-dns", list.Items[1].Metadata.Name)
+}
+
+// TestMaintenanceOnStopsAFailedUpgrade checks the step before the provider
+// snapshot goes back: nothing may write to the restored databases, and the
+// upgrade stays open for its revert.
+func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
+	holder := runHolder(t, "me@host/run-2")
+	prior := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalFailed, NoBackup: true, FromRevision: 3,
+		Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*get values*", out: "{}"},
+		{match: "kubectl*get configmap nullify-operator*", out: operator},
+		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, prior)},
+		{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
+		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+		{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
+		{match: "kubectl*get jobs*", out: `{"items":[]}`},
+	})
+	k := testKube()
+	var out strings.Builder
+	k.stdout = &out
+
+	require.NoError(t, maintenanceOn(t.Context(), k, "45m", false))
+
+	require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), replicasAnnotation)
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, operationUpgrade, j.Operation)
+	require.Equal(t, journalFailed, j.State)
+	require.Equal(t, holder, j.Holder)
+	require.Contains(t, out.String(), "restore the provider snapshot")
+	require.Contains(t, out.String(), "then helm rollback nullify 3")
 }

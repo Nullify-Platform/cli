@@ -1635,7 +1635,7 @@ func (a *answers) values() map[string]any {
 		networkPolicy["allowExternalEgress"] = false
 		advanced["jobs"].(map[string]any)["allowExternalEgress"] = false
 		advanced["vulnDatabase"] = map[string]any{"toolData": map[string]any{
-			"source": "bundle", "bundleBucket": a.bucketPrefix + "-vulndb-tooldata", "bundleVersion": a.vulndbBundleVersion,
+			"source": "bundle", "bundleBucket": a.bucketPrefix + toolDataBucketSuffix, "bundleVersion": a.vulndbBundleVersion,
 		}}
 		if a.sbomImageMirror != "" {
 			advanced["sbom"] = map[string]any{"imageMirror": map[string]any{"host": a.sbomImageMirror}}

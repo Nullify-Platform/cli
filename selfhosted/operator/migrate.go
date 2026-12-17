@@ -47,17 +47,23 @@ type migrationJob struct {
 // migration key of the chart, so it records the key like the Job that helm
 // runs.
 func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command string) (*migrationJob, error) {
-	args := append(o.upgradeArgs(k.release), "--set", migrationCommandValue+"="+command)
+	// The chart has no reset-runtime command: its status Job has the same
+	// databases and credentials.
+	rendered := command
+	if command == migrateResetRuntime {
+		rendered = migrateStatus
+	}
+	args := append(o.upgradeArgs(k.release), "--set", migrationCommandValue+"="+rendered)
 	plan, err := dryRun(ctx, k, args...)
 	if err != nil {
 		return nil, err
 	}
-	object, err := migrationJobObject(plan.Manifest, command)
+	object, err := migrationJobObject(plan.Manifest, rendered)
 	if err != nil {
 		return nil, err
 	}
-	if !runsCommand(object, command) {
-		return nil, fmt.Errorf("%w: chart %s renders no schema-runner %s step; upgrade the chart first", ErrMigrationUnsupported, firstNonEmpty(plan.Chart.Metadata.Version, o.chart.ref), command)
+	if !runsCommand(object, rendered) {
+		return nil, fmt.Errorf("%w: chart %s renders no schema-runner %s step; upgrade the chart first", ErrMigrationUnsupported, firstNonEmpty(plan.Chart.Metadata.Version, o.chart.ref), rendered)
 	}
 
 	metadata, _ := object["metadata"].(map[string]any)
@@ -84,6 +90,9 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 		metadata["name"] = name(k.release, "migrate-"+command+"-"+hex.EncodeToString(suffix))
 		delete(labels, migrationKeyLabel)
 		readOnlySteps(object)
+		if command == migrateResetRuntime {
+			resetRuntimeSteps(object)
+		}
 	}
 
 	jobName, _ := metadata["name"].(string)
