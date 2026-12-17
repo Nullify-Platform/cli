@@ -305,14 +305,15 @@ func statusError(path string, code int, answer []byte) error {
 const registryTokenPath = "/v1/registry/token"
 
 // quotaStep says what the daily limit of path counts, when it resets and what
-// it means for the running install, which uses the same limits.
+// it means for the running install. An older release uses the same limits for
+// its own requests.
 func quotaStep(path string) string {
-	counts, waits := "requests for release files", "the next update of its vulnerability data can fail until then"
+	counts, waits := "requests for release files", "the next update of the vulnerability data"
 	if path == registryTokenPath {
-		counts, waits = "registry logins", "the refresh of its image pull login can fail until then"
+		counts, waits = "registry logins", "the refresh of the image pull login"
 	}
-	return ". The limit counts the " + counts + " of this install in one day, and it resets at 00:00 UTC. The install keeps running and scanning; only " +
-		waits + ". Run the command again after the reset, or ask Nullify support to raise the limit"
+	return ". The limit counts the " + counts + " of the licence in one day, and it resets at 00:00 UTC. The install keeps running and scanning; only in an older release, " +
+		waits + " can fail until then. Run the command again after the reset, or ask Nullify support to raise the limit"
 }
 
 // renewLicenseStep is the next step after the distribution service refuses

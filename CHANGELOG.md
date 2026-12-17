@@ -36,6 +36,7 @@
 ### Fixed
 
 - `nullify selfhosted setup` tests the OIDC issuer from each node that can run an api Pod (at most 20), and `doctor --in-cluster` from the node of each api Pod. When one node cannot reach it, some sign-ins fail.
+- `nullify selfhosted setup`, `doctor` and `health` say that an address is not tested when `kubectl exec` gets no answer from the cluster. They said that the network blocks the address, and told the operator to change the firewall.
 - `nullify selfhosted setup`, `doctor` and `config set --ai-providers` warn when the licence has pentests and the AI providers have only Claude models. The attack steps of a pentest never run on a Claude model.
 - `nullify selfhosted setup`, `install` and `config init` give a new database in the release (`postgresql.mode: internal`) a volume of 50Gi, unless a values file sets `postgresql.internal.storage`. The chart default of 20Gi is too small for the vulnerability data. An installed database keeps its size.
 - With IAM sign-in to Amazon RDS, the checks of `nullify selfhosted setup` name the permission `rds-db:connect` and the module setting `database_resource_id`, which setup cannot test before the install.
