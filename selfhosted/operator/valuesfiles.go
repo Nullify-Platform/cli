@@ -415,6 +415,12 @@ func valuesAt(values map[string]any, path string) (any, bool) {
 	return current, true
 }
 
+// escapeKey makes a key one segment of a dotted path, so that splitPath
+// gives it back: a key such as nullify.io/pool keeps its dots.
+func escapeKey(key string) string {
+	return strings.NewReplacer(`\`, `\\`, ".", `\.`).Replace(key)
+}
+
 func splitPath(path string) []string {
 	var keys []string
 	var key strings.Builder

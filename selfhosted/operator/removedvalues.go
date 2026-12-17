@@ -37,7 +37,7 @@ func refuseRemovedValues(ctx context.Context, k *kube, planned *chartValues) err
 func removedValues(prefix string, installed map[string]any, planned *chartValues) []string {
 	var removed []string
 	for _, key := range sortedKeys(installed) {
-		path := strings.TrimPrefix(prefix+"."+key, ".")
+		path := strings.TrimPrefix(prefix+"."+escapeKey(key), ".")
 		if nested, ok := installed[key].(map[string]any); ok {
 			removed = append(removed, removedValues(path, nested, planned)...)
 			continue
