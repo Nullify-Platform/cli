@@ -387,24 +387,32 @@ func (s *settings) checkOperable(m *release.Manifest) error {
 
 // pullChart downloads release.json of version (default the newest release
 // that lic allows), checks it, checks that this CLI can operate the
-// release, and pulls its chart by digest. It returns the chart archive, the
+// release, and pulls its chart by digest. A release that the licence still
+// allows and that the cache of this machine holds is not downloaded again:
+// the licence has a daily download limit. It returns the chart archive, the
 // version and the archive sha256 that release.json pins.
 func (s *settings) pullChart(ctx context.Context, lic *installLicenseFile, version string) (string, string, string, error) {
 	ch, err := s.channelFor(ctx, lic.bundle, lic.claims)
 	if err != nil {
 		return "", "", "", err
 	}
+	releases, err := ch.Check(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
 	if version == "" {
-		releases, err := ch.Check(ctx)
-		if err != nil {
-			return "", "", "", err
-		}
 		latest, ok := releases.Index.Latest()
 		if !ok {
 			return "", "", "", fmt.Errorf("%w: the licence allows no release", release.ErrNotEntitled)
 		}
 		version = latest.Version
 	}
+	if _, ok := releases.Index.Entry(version); ok {
+		if path, cached, sum, err := s.cachedChart(version); err == nil {
+			return path, cached, sum, nil
+		}
+	}
+
 	downloaded, err := ch.Download(ctx, version)
 	if err != nil {
 		return "", "", "", err
