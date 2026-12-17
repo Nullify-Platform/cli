@@ -35,6 +35,12 @@ func TestOutboundAddressesNameTheHostThePortAndTheOpener(t *testing.T) {
 	}, c.outboundAddresses("downloads.example.com"))
 }
 
+func TestECRRegistryGivesTheRegionAndThePartition(t *testing.T) {
+	require.Equal(t, []string{"cn-north-1", "amazonaws.com.cn"}, ecrRegistry.FindStringSubmatch("111122223333.dkr.ecr.cn-north-1.amazonaws.com.cn")[1:])
+	require.Equal(t, []string{"eu-west-1", "amazonaws.com"}, ecrRegistry.FindStringSubmatch("111122223333.dkr.ecr-fips.eu-west-1.amazonaws.com")[1:])
+	require.Nil(t, ecrRegistry.FindStringSubmatch("registry.example.com"))
+}
+
 func TestSetupNamesTheBucketsAndTheRoleOfAmazonS3(t *testing.T) {
 	values := &chartValues{}
 	values.facts.Blob.Buckets = map[string]string{"BUCKET_NAME": "acme-admin", "DAST_BUCKET_NAME": "acme-dast", "DAST_S3_BUCKET": "acme-dast"}

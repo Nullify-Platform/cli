@@ -36,6 +36,8 @@ var (
 	ErrQuotaExceeded = errors.New("the daily request limit of the licence is reached")
 	// ErrDownloadInUse is returned when another process writes the same download.
 	ErrDownloadInUse = errors.New("another download of this file runs")
+	// ErrForeignFile is returned when the name of a partial download is a link or a file of another user.
+	ErrForeignFile = errors.New("not a file that this user owns; remove it, or use another directory")
 	// ErrNoSpace is returned when a download does not fit on the disk.
 	ErrNoSpace = errors.New("not enough disk space")
 	// ErrNotCached is returned when the local cache has no copy of an item.

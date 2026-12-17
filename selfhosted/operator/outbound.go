@@ -35,8 +35,8 @@ const outboundDocs = "https://docs.nullify.ai/self-hosted/network-and-data-flow"
 const outboundDownloads = "the release files, and the snapshot of the first vulnerability data import"
 
 // ecrRegistry matches the host of an Amazon ECR registry and gives its
-// AWS region.
-var ecrRegistry = regexp.MustCompile(`^\d+\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com$`)
+// AWS region and the DNS suffix of its partition.
+var ecrRegistry = regexp.MustCompile(`^\d+\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.(amazonaws\.com(?:\.cn)?)$`)
 
 // outboundUse says what the release does with each kind of cluster target.
 var outboundUse = map[string]string{
@@ -93,7 +93,7 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 		}
 		add("https://"+host, from, "the images of the release")
 		if match := ecrRegistry.FindStringSubmatch(host); match != nil {
-			add(fmt.Sprintf("https://prod-%s-starport-layer-bucket.s3.%s.amazonaws.com", match[1], match[1]), from, "the image layers, which Amazon ECR serves from Amazon S3")
+			add(fmt.Sprintf("https://prod-%s-starport-layer-bucket.s3.%s.%s", match[1], match[1], match[2]), from, "the image layers, which Amazon ECR serves from Amazon S3")
 		}
 	}
 	if c.values.AI.Enabled {
