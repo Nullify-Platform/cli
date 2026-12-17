@@ -1,0 +1,427 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// sessionDrainLimit is how long the sessions of stopped workloads may stay on
+// an external server before they count as sessions of another installation.
+const sessionDrainLimit = time.Minute
+
+// targetSessionsSQL names the sessions of the roles of a release on
+// databases. Two installations on one server use the same databases and
+// roles, so after the workloads of this release stopped, or before it exists,
+// each of these sessions belongs to another installation.
+const targetSessionsSQL = `SELECT format('%s on database %s (pid %s, user %s)', coalesce(nullif(application_name, ''), 'unnamed client'), datname, pid, usename)
+FROM pg_stat_activity
+WHERE datname = ANY (string_to_array(:'databases', ',')) AND pid <> pg_backend_pid()
+  AND (usename = current_user OR usename = ANY (string_to_array(:'roles', ',')))
+ORDER BY datname, pid;
+`
+
+// presentDatabasesSQL names the databases of a list that the server has.
+const presentDatabasesSQL = `SELECT datname FROM pg_database WHERE datname = ANY (string_to_array(:'databases', ',')) ORDER BY datname;
+`
+
+// databaseContentSQL prints the number of tables that no extension owns, and
+// then the install ids whose licence state the database holds, newest first.
+const databaseContentSQL = `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+  AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
+SELECT to_regclass('billing_license_state') IS NOT NULL AS licensed \gset
+\if :licensed
+SELECT install_id FROM billing_license_state ORDER BY updated_at DESC;
+\endif
+`
+
+// databaseServer is one PostgreSQL server of the release. An empty host is
+// the server of the app database, which the Pod environment names.
+type databaseServer struct {
+	host      string
+	databases []string
+}
+
+// databaseServers groups the databases of the release by their server.
+func databaseServers(values *chartValues) []databaseServer {
+	var servers []databaseServer
+	add := func(host, database string) {
+		i := slices.IndexFunc(servers, func(s databaseServer) bool { return s.host == host })
+		if i < 0 {
+			servers = append(servers, databaseServer{host: host})
+			i = len(servers) - 1
+		}
+		servers[i].databases = append(servers[i].databases, database)
+	}
+
+	for _, database := range values.facts.Databases {
+		host := databaseHost(values, database)
+		if sameHost(host, values.facts.PostgresHost) {
+			host = ""
+		}
+		add(host, database)
+	}
+	if runtime := values.runtimeServer(); runtime != "" {
+		add(runtime, values.Advanced.PostgreSQL.Databases.App)
+	}
+	return servers
+}
+
+func sameHost(a, b string) bool {
+	normal := func(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
+	return normal(a) == normal(b)
+}
+
+// databaseTarget names the cluster and the database servers that a restore, a
+// rollback or a reset acts on.
+func databaseTarget(k *kube, values *chartValues) string {
+	var servers []string
+	for _, server := range databaseServers(values) {
+		servers = append(servers, fmt.Sprintf("%s on %s", strings.Join(server.databases, ", "), firstNonEmpty(server.host, values.facts.PostgresHost, "the PostgreSQL of the release")))
+	}
+	return fmt.Sprintf("Target: cluster context %s, namespace %s, databases %s", firstNonEmpty(k.context, "(current)"), k.namespace, strings.Join(servers, "; "))
+}
+
+// databaseContent is what a target database holds before a restore.
+type databaseContent struct {
+	host, database string
+	tables         int
+	installIDs     []string
+}
+
+// parseDatabaseContent reads the output of databaseContentSQL.
+func parseDatabaseContent(out string) (int, []string, error) {
+	lines := strings.Fields(out)
+	if len(lines) == 0 {
+		return 0, nil, fmt.Errorf("%w: the database did not answer how many tables it holds", ErrCommand)
+	}
+	tables, err := strconv.Atoi(lines[0])
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: read the number of tables: %w", ErrCommand, err)
+	}
+	return tables, lines[1:], nil
+}
+
+// restoreTargetState is the release that a restore writes to.
+type restoreTargetState struct {
+	installed bool
+	// installID is the install id of the release in the cluster.
+	installID string
+	// rehearsal demands empty databases. Only a release that does not exist has none of its own.
+	rehearsal bool
+	// replaceInstallation is the installation that the operator typed.
+	replaceInstallation string
+}
+
+// checkContent refuses to replace the data of another installation. A release
+// that does not exist owns no data: the install id of its backup is the one
+// of production, so an equal install id proves nothing then.
+func (s restoreTargetState) checkContent(contents []databaseContent) error {
+	var used []string
+	var owner, firstHost string
+	for _, c := range contents {
+		foreign := c.installIDs
+		if s.installed && slices.Contains(foreign, s.installID) {
+			foreign = nil
+		}
+		if len(foreign) == 0 && (s.installed || c.tables == 0) {
+			continue
+		}
+
+		used = append(used, fmt.Sprintf("%s on %s (%d tables)", c.database, c.host, c.tables))
+		firstHost = firstNonEmpty(firstHost, c.host)
+		if len(foreign) > 0 {
+			owner = firstNonEmpty(owner, foreign[0])
+		}
+	}
+	owner = firstNonEmpty(owner, firstHost)
+	if len(used) == 0 || !s.rehearsal && s.replaceInstallation == owner {
+		return nil
+	}
+
+	what := fmt.Sprintf("installation %s has data in database %s", owner, strings.Join(used, ", "))
+	if s.rehearsal {
+		return fmt.Errorf("%w: %s. A rehearsal needs empty databases on another server: change postgresql.external in the values file of -f. Nothing changed", ErrOtherInstallation, what)
+	}
+	return fmt.Errorf("%w: %s. A restore deletes that data for good. To keep it, restore into other databases. "+
+		"To replace it, stop that installation and add --replace-installation %s. Nothing changed", ErrOtherInstallation, what, owner)
+}
+
+// checkRestoreDatabases asks the external database servers of a restore,
+// before anything changes, whether another installation uses them. The
+// databases in the cluster belong to the release.
+func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o restoreOptions, installed bool, installArgs []string, secrets []savedSecret) error {
+	if values.PostgreSQL.Mode != "external" {
+		return nil
+	}
+
+	state := restoreTargetState{installed: installed, rehearsal: o.rehearsal && !installed, replaceInstallation: o.replaceInstallation}
+	box, remove, err := restoreCheckPod(ctx, k, values, installed, installArgs, secrets)
+	if err != nil {
+		return fmt.Errorf("%w. The restore asks the databases first whether another installation uses them. Nothing changed", err)
+	}
+	defer remove()
+	if installed {
+		id, err := secretValue(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, values.facts.GeneratedSecret, name(k.release, "generated")), "install-id")
+		if err != nil && !errors.Is(err, ErrReleaseMissing) {
+			return err
+		}
+		state.installID = strings.TrimSpace(string(id))
+	}
+
+	var contents []databaseContent
+	for _, server := range databaseServers(values) {
+		host := firstNonEmpty(server.host, values.facts.PostgresHost)
+		if !installed {
+			sessions, err := box.serverQuery(ctx, values, server, "postgres", targetSessionsSQL)
+			if err != nil {
+				return fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
+			}
+			if sessions != "" {
+				return otherSessionsError(host, sessions, "Nothing changed")
+			}
+		}
+
+		present := server.databases
+		if !installed {
+			out, err := box.serverQuery(ctx, values, server, "postgres", presentDatabasesSQL)
+			if err != nil {
+				return fmt.Errorf("list the databases on %s: %w", host, err)
+			}
+			present = strings.Fields(out)
+		}
+		for _, database := range present {
+			out, err := box.serverQuery(ctx, values, server, database, databaseContentSQL)
+			if err != nil {
+				return fmt.Errorf("read what database %s on %s holds: %w", database, host, err)
+			}
+			content := databaseContent{host: host, database: database}
+			if content.tables, content.installIDs, err = parseDatabaseContent(out); err != nil {
+				return fmt.Errorf("database %s on %s: %w", database, host, err)
+			}
+			contents = append(contents, content)
+		}
+	}
+	return state.checkContent(contents)
+}
+
+func otherSessionsError(host, sessions, state string) error {
+	return fmt.Errorf("%w: these sessions are open on %s: %s. A restore would delete the data of a running installation. "+
+		"Stop that installation, or close the sessions, then run the same command again. No flag skips this. %s",
+		ErrOtherInstallation, host, strings.ReplaceAll(sessions, "\n", ", "), state)
+}
+
+// checkNoForeignSessions waits until the sessions of the stopped workloads
+// are gone from the external databases, and refuses when a session stays.
+// checkTemporalStopped checks the Temporal databases.
+func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) error {
+	if values.PostgreSQL.Mode != "external" || len(values.facts.Databases) == 0 {
+		return nil
+	}
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	defer box.stop(ctx)
+
+	temporal := temporalDatabases(values)
+	for _, server := range databaseServers(values) {
+		server.databases = slices.DeleteFunc(server.databases, func(database string) bool { return slices.Contains(temporal, database) })
+		if len(server.databases) == 0 {
+			continue
+		}
+		host := firstNonEmpty(server.host, values.facts.PostgresHost)
+		for deadline := time.Now().Add(sessionDrainLimit); ; {
+			sessions, err := box.serverQuery(ctx, values, server, server.databases[0], targetSessionsSQL)
+			if err != nil {
+				return fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
+			}
+			if sessions == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				return otherSessionsError(host, sessions, "The databases are unchanged")
+			}
+			if err := sleep(ctx, pollInterval); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// serverQuery runs a query of the guard on one server and returns its rows.
+func (t *toolbox) serverQuery(ctx context.Context, values *chartValues, server databaseServer, database, query string) (string, error) {
+	command := []string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "databases=" + strings.Join(server.databases, ","),
+		"-v", "roles=" + strings.Join(writingRoles(values), ","), "--dbname=" + database}
+	if server.host != "" {
+		command = append(command, "--host="+server.host)
+	}
+
+	var out strings.Builder
+	limited, cancel := context.WithTimeout(ctx, execLimit)
+	defer cancel()
+	err := t.exec(limited, strings.NewReader(query), &out, command...)
+	return strings.TrimSpace(out.String()), execTimeout(ctx, limited, t.pod, err)
+}
+
+// writingRoles are the roles of the workloads that write to the databases.
+func writingRoles(values *chartValues) []string {
+	roles := values.Advanced.PostgreSQL.Roles
+	names := []string{roles.App, roles.VulnDatabaseApp, roles.Temporal, roles.PkgfirewallGateway}
+	names = append(names, slices.Collect(maps.Values(roles.Workloads))...)
+	names = slices.DeleteFunc(names, func(role string) bool { return role == "" })
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// restoreCheckPod starts the Pod that asks the databases. A release that does
+// not exist has no api Deployment, so the Pod then is the preflight Pod of the
+// chart, with copies of the saved Secrets that the function it returns removes.
+func restoreCheckPod(ctx context.Context, k *kube, values *chartValues, installed bool, installArgs []string, secrets []savedSecret) (*toolbox, func(), error) {
+	if installed {
+		box, err := startToolbox(ctx, k, values)
+		if err != nil {
+			return nil, nil, err
+		}
+		return box, func() { box.stop(ctx) }, nil
+	}
+
+	plan, err := dryRun(ctx, k, append(slices.Clone(installArgs), "--set", "advanced.preflight.enabled=true")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	planned, err := plan.values(k.release)
+	if err != nil {
+		return nil, nil, err
+	}
+	pod, objects, err := plannedPreflight(planned.hooks, k.release)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pod == nil {
+		return nil, nil, fmt.Errorf("%w: the chart has no preflight Job", ErrCommand)
+	}
+	if err := addOwnerEnv(pod, values.facts.PostgresEnv); err != nil {
+		return nil, nil, err
+	}
+	addSavedSecrets(pod, objects, secrets)
+
+	if err := ensureNamespace(ctx, k); err != nil {
+		return nil, nil, err
+	}
+	if err := checkPodReferences(ctx, k, pod, objects); err != nil {
+		return nil, nil, err
+	}
+	remove, err := createHookObjects(ctx, k, objects)
+	if err != nil {
+		remove()
+		return nil, nil, err
+	}
+	box, err := startPod(ctx, k, pod)
+	if err != nil {
+		remove()
+		return nil, nil, err
+	}
+	return box, func() { box.stop(ctx); remove() }, nil
+}
+
+// addOwnerEnv gives the preflight Pod the psql environment of the owner role.
+func addOwnerEnv(pod map[string]any, env []any) error {
+	spec, _ := pod["spec"].(map[string]any)
+	container := namedContainer(spec, "containers", toolboxContainer)
+	if container == nil || len(env) == 0 {
+		return fmt.Errorf("%w: the chart does not say how the owner role signs in to the database", ErrCommand)
+	}
+	names := map[any]bool{}
+	for _, variable := range env {
+		v, _ := variable.(map[string]any)
+		names[v["name"]] = true
+	}
+	kept := slices.DeleteFunc(slices.Clone(anyList(container["env"])), func(variable any) bool {
+		v, _ := variable.(map[string]any)
+		return names[v["name"]]
+	})
+	container["env"] = append(kept, env...)
+	return nil
+}
+
+// addSavedSecrets adds the Secrets of the backup that the Pod needs to the
+// objects to create. createHookObjects keeps a Secret that exists.
+func addSavedSecrets(pod map[string]any, objects map[string]map[string]any, secrets []savedSecret) {
+	spec, _ := pod["spec"].(map[string]any)
+	needed := podReferences(spec)
+	for _, secret := range secrets {
+		ref := "secret/" + secret.Metadata.Name
+		if !slices.Contains(needed, ref) || objects[ref] != nil {
+			continue
+		}
+		objects[ref] = map[string]any{"apiVersion": "v1", "kind": "Secret", "type": secret.Type,
+			"metadata": map[string]any{"name": secret.Metadata.Name}, "data": secret.Data}
+	}
+}
+
+// checkPodReferences refuses when neither the cluster nor objects hold
+// something that the Pod needs to start.
+func checkPodReferences(ctx context.Context, k *kube, pod map[string]any, objects map[string]map[string]any) error {
+	spec, _ := pod["spec"].(map[string]any)
+	missing, err := missingReferences(ctx, k, spec, objects)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: the Pod that asks the databases needs %s, which is neither in the backup nor in namespace %s. Create it as for the first install, then run the same command again",
+		ErrReleaseMissing, strings.Join(missing, ", "), k.namespace)
+}
+
+// checkRehearsal refuses a rehearsal that would use a database server or a
+// bucket of the backup's installation. Another database on the same server is
+// not enough: the migrations set the passwords of roles, which databases share.
+func checkRehearsal(target, backup *chartValues) error {
+	if target.PostgreSQL.Mode == "external" && backup.PostgreSQL.Mode == "external" {
+		for _, server := range databaseServers(target) {
+			host := firstNonEmpty(server.host, target.facts.PostgresHost)
+			for _, production := range databaseServers(backup) {
+				if sameHost(host, firstNonEmpty(production.host, backup.facts.PostgresHost)) {
+					return fmt.Errorf("%w: the rehearsal would use the database server %s of the backup. Set postgresql.external to another server in the values file of -f. Nothing changed", ErrOtherInstallation, host)
+				}
+			}
+		}
+	}
+
+	if !target.objectStoreInternal() && !backup.objectStoreInternal() && sameHost(target.facts.Blob.Endpoint, backup.facts.Blob.Endpoint) {
+		production := slices.Collect(maps.Values(backup.facts.Blob.Buckets))
+		for _, bucket := range slices.Sorted(maps.Values(target.facts.Blob.Buckets)) {
+			if slices.Contains(production, bucket) {
+				return fmt.Errorf("%w: the rehearsal would write to bucket %s of the backup. Set objectStore.bucketPrefix or objectStore.external to other buckets in the values file of -f. Nothing changed", ErrOtherInstallation, bucket)
+			}
+		}
+	}
+
+	if store := target.Advanced.Backup; store.Enabled && store.Bucket != "" && store.Bucket == backup.Advanced.Backup.Bucket {
+		return fmt.Errorf("%w: the rehearsal would write its scheduled backups to bucket %s of the backup. Set advanced.backup.enabled to false in the values file of -f. Nothing changed", ErrOtherInstallation, store.Bucket)
+	}
+	return nil
+}
+
+// planRehearsal checks the target of a rehearsal against the installation of
+// the backup, whose values the chart renders.
+func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chartValues) error {
+	plan, err := dryRun(ctx, k, restoreInstallArgs(k, o, nil)...)
+	if err != nil {
+		return fmt.Errorf("read the addresses of the installation of the backup: %w", err)
+	}
+	backup, err := plan.values(k.release)
+	if err != nil {
+		return err
+	}
+	return checkRehearsal(target, backup)
+}

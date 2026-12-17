@@ -883,6 +883,7 @@ func TestRestoreAgainKeepsTheDatabasesThatAnEarlierRunRestored(t *testing.T) {
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"databases\":[\"nullify\"]}"}}`},
 		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, prior)},
 		{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
+		{match: "kubectl*exec*-v databases=nullify*", out: "0\n", next: "\n"},
 		{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`},
 		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
 		{match: "kubectl*get deployments*", out: `{"items":[]}`},

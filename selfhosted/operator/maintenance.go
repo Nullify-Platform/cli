@@ -81,6 +81,10 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 		}
 	}
 
+	if err := j.checkKeysFitData(); err != nil {
+		return err
+	}
+
 	holder := newHolder()
 	ended := j.endedHolder()
 	if force {
@@ -104,7 +108,12 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	sig := catchSignals(ctx, k.stderr)
 	defer sig.stop()
 	cleanup := sig.cleanup
-	err = runHeld(sig, k, holder, j.Operation, func(ctx context.Context) error { return resumeWorkloads(ctx, k, timeout) })
+	err = runHeld(sig, k, holder, j.Operation, func(ctx context.Context) error {
+		if err := putBackSecrets(ctx, k, j); err != nil {
+			return err
+		}
+		return resumeWorkloads(ctx, k, timeout)
+	})
 	if errors.Is(err, ErrLeaseLost) {
 		return err
 	}

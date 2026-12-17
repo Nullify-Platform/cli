@@ -181,7 +181,7 @@ workload.
 | `maintenance unlock --force [--confirm-release <release>] [--apply]` | Removes the lock of an operation that no longer runs. |
 | `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the scheduled backups of the release once: the backup CronJob, and the base backup of `postgresql.mode: cloudnativepg`. `doctor`, `health` and the preflight of `upgrade` warn when the last of these backups failed or is missing. With `--backup-skip-databases`, the preflight refuses the upgrade of a CloudNativePG install without a good base backup and WAL archive. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. |
-| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--restore-again] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
+| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--restore-again] [--rehearsal -f <file>] [--replace-installation <id>] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
 
 Each run takes the lock with its own holder id (`user@host/<run id>`) and
 records it in the journal. Another run, also of the same person on the same
@@ -266,6 +266,34 @@ A restore or rollback replaces each database of the backup: in one
 transaction it drops the schemas, tables, views, sequences, types and routines
 that the backup does not hold (not those of extensions), then loads the dump.
 A failed restore changes nothing.
+
+With an external PostgreSQL, a restore asks the databases before it changes
+anything:
+
+- Another installation is connected: the restore refuses, and no flag skips it.
+- The databases hold the data of another installation, or the release does not
+  exist and they are not empty: the restore names that installation and needs
+  `--replace-installation <id>`. `--apply`, `--yes` and `--confirm-release` do
+  not confirm it.
+
+When the workloads are stopped, `restore` and `rollback` check the connections
+again. Both, and `migrate reset-runtime`, print the cluster context and the
+database servers that they act on.
+
+A backup holds the addresses of the installation that it is from. To rehearse a
+restore on another cluster, give other addresses in a values file:
+
+```bash
+nullify selfhosted restore --from ./backup --secrets-key ./key.pem --rehearsal -f copy.yaml --kube-context test --confirm-release nullify --apply
+```
+
+`--rehearsal` refuses a database server or a bucket of the backup, and a
+database that is not empty. The copy has the real credentials: block its access
+to your source control, mail and chat first.
+
+A restore keeps each Secret that it replaces as `<name>-before-restore`, and
+never overwrites such a copy. When it stops before it loads the databases, it
+puts the Secrets back.
 
 The backup leaves out a separate runtime server
 (`postgresql.external.hosts.runtime`), so a restore does not replay its
@@ -468,7 +496,7 @@ The `data` of each command:
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
-| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "secretsKeyChecked"}` |
 | `license show` | `{"verified": false, "hasCredential", "license"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
 | `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"fail"\|"skipped"}` |

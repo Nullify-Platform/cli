@@ -126,6 +126,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, %s, roll helm back to revision %d (chart %s), start the workloads\n",
 		k.release, data, revision.Revision, revision.Chart)
+	_, _ = fmt.Fprintln(k.stdout, databaseTarget(k, values))
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
 	}
@@ -213,7 +214,12 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		name string
 		run  func() error
 	}{
-		{stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }},
+		{stepQuiesce, func() error {
+			if err := stopWriters(ctx, k, values, o.timeout); err != nil {
+				return err
+			}
+			return checkNoForeignSessions(ctx, k, values)
+		}},
 		{stepRestore, func() error {
 			if err := restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
 				return err

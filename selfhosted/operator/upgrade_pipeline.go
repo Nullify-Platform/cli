@@ -1023,6 +1023,11 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 	if json.Unmarshal(out, &state) != nil || !strings.HasPrefix(state.Info.Status, "pending-") {
 		return nil
 	}
+	if state.Info.Status == "pending-install" {
+		return fmt.Errorf("%w: the first install of release %s was interrupted, so there is no earlier revision to go back to. Make sure that no other helm command runs on the release, "+
+			"run %s, then run the same nullify selfhosted command again. The generated Secrets and the volumes stay",
+			ErrHelmPending, k.release, k.helmHint("uninstall "+k.release))
+	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
 		"find the last deployed revision with %s, run %s, then run the same nullify selfhosted command again",
 		ErrHelmPending, state.Version, k.release, state.Info.Status, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))

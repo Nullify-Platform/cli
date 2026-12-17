@@ -53,20 +53,10 @@ func checkPlannedDatabase(ctx context.Context, k *kube, values *chartValues, r *
 	}
 
 	spec, _ := pod["spec"].(map[string]any)
-	var missing []string
-	for _, ref := range podReferences(spec) {
-		kind, object, _ := strings.Cut(ref, "/")
-		if objects[ref] != nil {
-			continue
-		}
-		out, err := k.kubectlIn(ctx, "get", kind, object, "--ignore-not-found", "--output=name")
-		if err != nil {
-			notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it")
-			return
-		}
-		if strings.TrimSpace(string(out)) == "" {
-			missing = append(missing, ref)
-		}
+	missing, err := missingReferences(ctx, k, spec, objects)
+	if err != nil {
+		notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it")
+		return
 	}
 	if len(missing) > 0 {
 		notChecked("the Pod of the check needs "+strings.Join(missing, ", ")+", which does not exist yet",
@@ -165,6 +155,26 @@ func plannedPreflight(hooks, release string) (map[string]any, map[string]map[str
 		}
 	}
 	return pod, objects, nil
+}
+
+// missingReferences lists the objects that a Pod needs and that neither the
+// cluster nor objects hold.
+func missingReferences(ctx context.Context, k *kube, spec map[string]any, objects map[string]map[string]any) ([]string, error) {
+	var missing []string
+	for _, ref := range podReferences(spec) {
+		if objects[ref] != nil {
+			continue
+		}
+		kind, object, _ := strings.Cut(ref, "/")
+		out, err := k.kubectlIn(ctx, "get", kind, object, "--ignore-not-found", "--output=name")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(string(out)) == "" {
+			missing = append(missing, ref)
+		}
+	}
+	return missing, nil
 }
 
 // podReferences lists the Secrets, ConfigMaps and the ServiceAccount that a

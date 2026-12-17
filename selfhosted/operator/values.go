@@ -312,6 +312,10 @@ type advancedValues struct {
 			TemporalVisibility string `json:"temporalVisibility"`
 		} `json:"databases"`
 		Roles struct {
+			App                string            `json:"app"`
+			VulnDatabaseApp    string            `json:"vulnDatabaseApp"`
+			Temporal           string            `json:"temporal"`
+			PkgfirewallGateway string            `json:"pkgfirewallGateway"`
 			Workloads          map[string]string `json:"workloads"`
 			RuntimeParamWriter string            `json:"runtimeParamWriter"`
 		} `json:"roles"`
