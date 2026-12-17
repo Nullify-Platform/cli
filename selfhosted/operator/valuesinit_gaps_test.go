@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -52,6 +53,9 @@ func TestDirectWebhooksNeedThePeersOfTheWebhookIngress(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := profileAnswers["minimal"]
 			a.platform, a.webhookClass, a.webhookAllowFrom, a.webhooks = tt.platform, tt.class, tt.from, "direct"
+			if tt.platform == "openshift" {
+				a.ingressClass = "openshift-nullify-internal"
+			}
 			if tt.platform != "onprem" {
 				a.ingressPeerCIDRs = "10.0.0.0/19"
 			}
@@ -114,6 +118,7 @@ func TestBedrockProvider(t *testing.T) {
 
 	t.Run("bedrock needs no key Secret", func(t *testing.T) {
 		a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
+		a.features = "autofix=false"
 		require.NoError(t, a.collect(nil))
 		for _, spec := range a.secrets() {
 			require.NotEqual(t, aiSecret, spec.name)
@@ -127,12 +132,14 @@ func TestBedrockProvider(t *testing.T) {
 	}{
 		{name: "not on eks", answers: func() answers {
 			a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
+			a.features = "autofix=false"
 			a.platform = "aks"
 			return a
 		}(), want: "workload identity of eks"},
 		{name: "no models", answers: eks("bedrock", ""), want: "--bedrock-models"},
 		{name: "no region", answers: func() answers {
 			a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
+			a.features = "autofix=false"
 			a.bedrockRegion = ""
 			return a
 		}(), want: "--bedrock-region"},
@@ -332,4 +339,97 @@ func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTemporalDatabasePassword checks who makes the password of the bundled
+// Temporal for each way to sign in to an external PostgreSQL.
+func TestTemporalDatabasePassword(t *testing.T) {
+	const module = "advanced: {temporal: {postgresql: {user: module_temporal, existingSecret: module-temporal}}}\n"
+	for _, tt := range []struct {
+		name, auth, overlay string
+		change              func(*answers)
+		wantSecret          string
+		wantKey             secretItem
+		wantSteps           []string
+	}{
+		{name: "password sign-in", auth: "password", wantSecret: postgresSecretName, wantKey: secretItem{generate: true}},
+		{name: "password sign-in and own roles", auth: "password", change: func(a *answers) { a.postgresProvision = "false" }, wantSecret: postgresSecretName},
+		{name: "password sign-in and external Temporal", auth: "password", change: func(a *answers) { a.temporalAddress = "temporal:7233" }},
+		{name: "IAM with the master user", auth: "rdsIam", change: func(a *answers) { a.postgresMaster = true },
+			wantSecret: "nullify-temporal-postgres", wantKey: secretItem{generate: true}},
+		{name: "IAM alone", auth: "rdsIam", wantSecret: "nullify-temporal-postgres",
+			wantSteps: []string{"CREATE ROLE nullify_temporal LOGIN PASSWORD", "CREATE DATABASE temporal_visibility OWNER nullify_temporal", "--postgres-temporal-password"}},
+		{name: "IAM with the Terraform values", auth: "rdsIam", overlay: module,
+			wantSteps: []string{"CREATE ROLE module_temporal LOGIN PASSWORD", "create secret generic module-temporal --from-file=temporal-password=", "temporal_password_secret_arn"}},
+		{name: "IAM with the Terraform values and the master user", auth: "rdsIam", overlay: module, change: func(a *answers) { a.postgresMaster = true },
+			wantSecret: "module-temporal", wantKey: secretItem{generate: true}},
+		{name: "IAM with external Temporal", auth: "rdsIam", change: func(a *answers) { a.temporalAddress = "temporal:7233" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers["production"]
+			a.platform, a.postgresAuth, a.postgresMode, a.postgresProvider = "eks", tt.auth, "external", "aurora"
+			if tt.overlay != "" {
+				values, err := readValuesFiles([]string{writeOverlay(t, tt.overlay)})
+				require.NoError(t, err)
+				a.prefillFromValues(values)
+			}
+			if tt.change != nil {
+				tt.change(&a)
+			}
+
+			var secret string
+			var found secretItem
+			for _, spec := range a.secrets() {
+				for _, key := range spec.keys {
+					if key.key == temporalPasswordKey {
+						secret, found = spec.name, key
+					}
+				}
+			}
+			steps := temporalDatabaseSteps(&kube{context: "c", namespace: "nullify"}, &a, &chartValues{})
+
+			require.Equal(t, tt.wantSecret, secret)
+			require.Equal(t, tt.wantKey.generate, found.generate)
+			if tt.wantSteps == nil {
+				require.Empty(t, steps)
+			}
+			for _, want := range tt.wantSteps {
+				require.Contains(t, strings.Join(steps, "\n"), want)
+			}
+		})
+	}
+}
+
+func TestSetupRefusesWhatTheChartRefuses(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*answers)
+		want   string
+	}{
+		"a public OpenShift class": {func(a *answers) { a.platform, a.ingressClass, a.webhookClass = "openshift", "openshift-default", "" }, "scope Internal"},
+		"Bedrock alone with autofix": {func(a *answers) {
+			a.platform, a.ingressPeerCIDRs, a.tlsMode, a.tlsIssuer, a.webhookClass = "eks", "10.0.0.0/19", "upstream", "", ""
+			a.aiProviders, a.bedrockRegion, a.bedrockModelSpec = "bedrock", "us-east-1", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15"
+		}, "--features autofix=false"},
+		"RDS without verify-full": {func(a *answers) {
+			a.postgresMode, a.postgresProvider, a.postgresHost, a.postgresSSLMode = "external", "rds", "db.acme.example", "require"
+		}, "use verify-full"},
+		"a generic server without its CA": {func(a *answers) { a.postgresMode, a.postgresHost = "external", "db.acme.example" }, "--postgres-ca-file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := profileAnswers["minimal"]
+			tt.change(&a)
+
+			_, err := initValues(t, a)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestOpenShiftAsksForAPrivateClass(t *testing.T) {
+	a := &answers{platform: "openshift"}
+	require.Empty(t, a.ingressClassDefault())
+	a.allowPublicApp = true
+	require.Equal(t, "openshift-default", a.ingressClassDefault())
 }

@@ -462,6 +462,14 @@ func (a *answers) prefillFromValues(values map[string]any) {
 	if list, _ := aiProviders(values); list == "" {
 		a.valuesAIProviders = knownAIProviders(values)
 	}
+	allowPublicApp, _ := valuesAt(values, "exposure.allowPublicApp")
+	a.allowPublicApp = allowPublicApp == true
+	autofix, _ := valuesAt(values, "features.autofix")
+	a.autofixOff = autofix == false
+	temporalUser, _ := valuesAt(values, "advanced.temporal.postgresql.user")
+	a.temporalUser, _ = temporalUser.(string)
+	temporalSecret, _ := valuesAt(values, "advanced.temporal.postgresql.existingSecret")
+	a.temporalSecret, _ = temporalSecret.(string)
 	fields := a.answerFields()
 	for _, entry := range valuesAnswers {
 		value, ok := entry.read(values)

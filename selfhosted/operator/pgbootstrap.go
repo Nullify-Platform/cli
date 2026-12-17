@@ -69,3 +69,32 @@ func (b *postgresBootstrap) remove(ctx context.Context, k *kube) error {
 	}
 	return nil
 }
+
+// temporalDatabaseSteps returns the SQL and the Secret step that the operator
+// runs before the install when the release signs in to PostgreSQL with an IAM
+// token and setup has no master user: nothing in the install then creates the
+// password role of the bundled Temporal.
+func temporalDatabaseSteps(k *kube, a *answers, values *chartValues) []string {
+	if !a.temporalPasswordRole() || a.postgresMaster {
+		return nil
+	}
+
+	databases := values.Advanced.PostgreSQL.Databases
+	role := a.temporalRole()
+	steps := []string{
+		"1. As the master user of " + a.postgresHost + ":",
+		"     CREATE ROLE " + role + " LOGIN PASSWORD '<password>';",
+		"     GRANT " + role + " TO CURRENT_USER;",
+		"     CREATE DATABASE " + firstNonEmpty(databases.Temporal, "temporal") + " OWNER " + role + ";",
+		"     CREATE DATABASE " + firstNonEmpty(databases.TemporalVisibility, "temporal_visibility") + " OWNER " + role + ";",
+		"     REVOKE " + role + " FROM CURRENT_USER;",
+	}
+	if a.createsTemporalSecret() {
+		return append(steps, "2. Give setup the same password: --postgres-temporal-password file:<path>. Setup writes it to Secret "+a.temporalSecretName()+".")
+	}
+	return append(steps,
+		"2. Put the same password in the Secret that your values files name:",
+		fmt.Sprintf("     kubectl --context %s --namespace %s create secret generic %s --from-file=%s=<file with the password>", k.context, k.namespace, a.temporalSecretName(), temporalPasswordKey),
+		"   With the Terraform module for EKS, the password is in the AWS secret of output temporal_password_secret_arn.",
+		"Or pass --postgres-master-password: then setup makes the role and the Secret.")
+}

@@ -51,6 +51,9 @@ const albIngressClass = "alb"
 // sign-in of a role, and the bootstrap Job signs in as the master user.
 const postgresIAMOwner = "nullify_owner"
 
+// temporalPasswordKey is the key of the password of the Temporal role.
+const temporalPasswordKey = "temporal-password"
+
 // scmCAMountPath is the file of the advanced.trust.caConfigMap CA in the Dex
 // Pod.
 const scmCAMountPath = "/etc/nullify/ca/ca.crt"
@@ -245,6 +248,15 @@ type answers struct {
 	// valuesAIProviders are the AI providers of a values file that also names
 	// providers which no --ai-providers answer gives. Setup makes their keys.
 	valuesAIProviders []string
+	// allowPublicApp and autofixOff are exposure.allowPublicApp true and
+	// features.autofix false in a values file.
+	allowPublicApp, autofixOff bool
+	// postgresMaster is true when setup has the master user of the database
+	// server, so that the bootstrap Job of the chart creates the roles.
+	postgresMaster bool
+	// temporalUser and temporalSecret are the role of the bundled Temporal
+	// with IAM sign-in, and the Secret of its password, from a values file.
+	temporalUser, temporalSecret string
 	// referenced holds the names that the merged values of setup use. When
 	// it is set, setup makes only the Secrets that the values name.
 	referenced map[string]bool
@@ -356,7 +368,8 @@ func (a *answers) questions() []question {
 			question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
 	} else if a.ingressMode != "none" {
-		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass", fallback: presetIngressClass(a.platform)})
+		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass of your private ingress controller", fallback: a.ingressClassDefault(),
+			usage: "IngressClass of your private ingress controller, for the web app and the API. On openshift, openshift-<name> of an IngressController with scope Internal: the default one has a public load balancer on most clouds"})
 		if a.usesALB() {
 			tlsDefault = "upstream"
 			if a.tlsMode == "" {
@@ -406,7 +419,7 @@ func (a *answers) questions() []question {
 	case scmBitbucketDataCenter:
 		qs = append(qs,
 			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "Workspace id of the tenant: a stable id that you choose (letters, digits and dashes; the tenant is Bitbucket-<id>)"},
-			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Display name of the tenant (empty: the workspace id)", optional: true},
+			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Display name of the tenant", fallback: a.bitbucketWorkspaceID},
 			question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "Private CIDRs of the Bitbucket Data Center server, comma-separated (RFC 1918, /16 or narrower)",
 				usage: "CIDRs of the GitHub Enterprise Server or Bitbucket Data Center server, comma-separated (Bitbucket Data Center: RFC 1918, /16 or narrower)"},
 			question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true,
@@ -462,9 +475,9 @@ func (a *answers) questions() []question {
 		qs = append(qs,
 			question{field: &a.postgresHost, flag: "postgres-host", prompt: "PostgreSQL host"},
 			question{field: &a.postgresPort, flag: "postgres-port", prompt: "PostgreSQL port", fallback: "5432"},
-			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: postgresSSLModes, fallback: "verify-full"},
-			question{field: &a.postgresCAFile, flag: "postgres-ca-file", prompt: "PEM file of the PostgreSQL server CA (cloudsql, alloydb, oci, ibm and alibaba: the CA of the server; empty uses the bundled CA of rds, aurora and azure)",
-				optional: !slices.Contains([]string{"cloudsql", "alloydb", "oci", "ibm", "alibaba"}, a.postgresProvider)},
+			question{field: &a.postgresSSLMode, flag: "postgres-ssl-mode", prompt: "PostgreSQL sslmode", choices: a.sslModeChoices(), fallback: "verify-full"},
+			question{field: &a.postgresCAFile, flag: "postgres-ca-file", prompt: "PEM file of the PostgreSQL server CA (empty uses the bundled CA of rds, aurora and azure; with a generic server, sslmode require needs none)",
+				optional: !a.needsPostgresCA()},
 			question{field: &a.postgresOwnerUser, flag: "postgres-owner-user", prompt: "PostgreSQL owner role", fallback: ownerDefault},
 		)
 		if !a.postgresTokenAuth() {
@@ -559,6 +572,47 @@ func (a *answers) questions() []question {
 		qs = append(qs, a.secretQuestions()...)
 	}
 	return qs
+}
+
+// publicIngressClasses are the classes whose load balancer faces the
+// internet. The chart refuses them for the web app and the API.
+var publicIngressClasses = []string{"gce", "webapprouting.kubernetes.azure.com", "public-iks-k8s-nginx", "openshift-default"}
+
+// refusedPublicClass reports a public class that no values file allows.
+func (a *answers) refusedPublicClass(class string) bool {
+	return !a.allowPublicApp && slices.Contains(publicIngressClasses, class)
+}
+
+// ingressClassDefault is the class of the platform, or empty when that class
+// is public: the operator then names a private one.
+func (a *answers) ingressClassDefault() string {
+	preset := presetIngressClass(a.platform)
+	if a.refusedPublicClass(preset) {
+		return ""
+	}
+	return preset
+}
+
+// bundledPostgresCA reports a provider whose CA the chart carries. The chart
+// then takes sslmode verify-full only.
+func (a *answers) bundledPostgresCA() bool {
+	return slices.Contains([]string{"rds", "aurora", "azure"}, a.postgresProvider)
+}
+
+// needsPostgresCA reports that the chart refuses the database without the CA
+// of the server.
+func (a *answers) needsPostgresCA() bool {
+	if a.postgresProvider == "generic" {
+		return a.postgresSSLMode == "verify-full" || a.postgresSSLMode == "verify-ca"
+	}
+	return !a.bundledPostgresCA()
+}
+
+func (a *answers) sslModeChoices() []string {
+	if a.bundledPostgresCA() && a.postgresSSLMode == "" {
+		return []string{"verify-full"}
+	}
+	return postgresSSLModes
 }
 
 // usesALB reports an ALB for the private ingress or for the public webhook
@@ -674,6 +728,7 @@ var secretFlags = []struct{ flag, usage string }{
 	{"postgres-readonly-password", "password of the readonly role (postgres-provision false)"},
 	{"postgres-vulndb-app-password", "password of the vulnerability database app role (postgres-provision false)"},
 	{"postgres-vulndb-readonly-password", "password of the vulnerability database readonly role (postgres-provision false)"},
+	{"postgres-temporal-password", "password of the role of the bundled Temporal (with IAM sign-in and no --postgres-master-password, or postgres-provision false)"},
 	{"object-store-access-key-id", "object store access key id"},
 	{"object-store-secret-access-key", "object store secret access key"},
 }
@@ -741,12 +796,23 @@ func (a *answers) secrets() []secretSpec {
 		role := func(key, flag, prompt string) secretItem {
 			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned}
 		}
-		specs = append(specs, secretSpec{name: postgresSecretName, keys: []secretItem{
+		keys := []secretItem{
 			{key: "owner-password", flag: "postgres-owner-password", prompt: "password of the PostgreSQL owner role"},
 			role("app-password", "postgres-app-password", "password of the app role"),
 			role("readonly-password", "postgres-readonly-password", "password of the readonly role"),
 			role("vulndb-app-password", "postgres-vulndb-app-password", "password of the vulnerability database app role"),
 			role("vulndb-readonly-password", "postgres-vulndb-readonly-password", "password of the vulnerability database readonly role"),
+		}
+		if a.bundledTemporal() {
+			keys = append(keys, role(temporalPasswordKey, "postgres-temporal-password", "password of the role of the bundled Temporal"))
+		}
+		specs = append(specs, secretSpec{name: postgresSecretName, keys: keys})
+	}
+	if a.createsTemporalSecret() {
+		given := *a.secretInput("postgres-temporal-password") != ""
+		specs = append(specs, secretSpec{name: a.temporalSecretName(), keys: []secretItem{
+			{key: temporalPasswordKey, flag: "postgres-temporal-password", prompt: "password of the role " + a.temporalRole() + " of the bundled Temporal, as you set it in PostgreSQL",
+				generate: a.postgresMaster && !given},
 		}})
 	}
 	if a.external(a.postgresMode) && a.postgresCAFile != "" {
@@ -918,6 +984,10 @@ func (a *answers) collect(p *prompter) error {
 			hint = ". The questions write a GitHub.com install by default. For GitLab, pass --scm gitlab; for GitHub Enterprise Server, --scm github-enterprise; " +
 				"for Bitbucket Data Center, --scm bitbucket-datacenter. For Bitbucket Cloud or Azure DevOps, write the values by hand " +
 				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f <values> --apply"
+		}
+		if slices.Contains(missing, "--postgres-temporal-password") {
+			hint += ". With IAM sign-in the bundled Temporal needs a role with a password: pass --postgres-master-password so that setup makes it, " +
+				"or make the role " + a.temporalRole() + " with a password and give the password with --postgres-temporal-password"
 		}
 		return fmt.Errorf("%w: set %s%s", ErrInvalidOption, strings.Join(missing, ", "), hint)
 	}
@@ -1164,6 +1234,14 @@ func (a *answers) validate() error {
 			return invalid("--tls-mode certManager works with --ingress-mode ingress only: the Gateway listener holds the certificate, so use upstream")
 		}
 	}
+	if a.ingressMode == "ingress" && a.refusedPublicClass(a.ingressClass) {
+		return invalid("--ingress-class %s has a load balancer on the internet, and the web app and the API stay in your network. "+
+			"Name the class of a private controller (on openshift, openshift-<name> of an IngressController with scope Internal), "+
+			"or set exposure.allowPublicApp: true in a -f values file to accept a public web app", a.ingressClass)
+	}
+	if a.external(a.postgresMode) && a.bundledPostgresCA() && a.postgresSSLMode != "verify-full" {
+		return invalid("--postgres-ssl-mode %s does not work with provider %s: the chart checks the server with the bundled CA of the provider, so use verify-full", a.postgresSSLMode, a.postgresProvider)
+	}
 	if a.ingressMode == "ingress" && a.tlsMode != "upstream" && a.usesALB() {
 		return invalid("--tls-mode %s does not work with the ingress class alb: an ALB takes its certificate from ACM and ignores Kubernetes TLS Secrets. "+
 			"Use --tls-mode upstream, with an ACM certificate for each host", a.tlsMode)
@@ -1214,8 +1292,13 @@ func (a *answers) validate() error {
 	if err := a.validateAI(); err != nil {
 		return err
 	}
-	if _, err := a.featureValues(); err != nil {
+	features, err := a.featureValues()
+	if err != nil {
 		return err
+	}
+	if slices.Equal(a.aiProviderList(), []string{"bedrock"}) && !a.autofixOff && features["autofix"] != false {
+		return invalid("--ai-providers bedrock alone cannot run autofix: its sandboxes reach the model through a gateway that needs a provider with an API key. " +
+			"Add one (--ai-providers bedrock,fireworks or bedrock,anthropic), or turn autofix off with --features autofix=false")
 	}
 	return nil
 }
@@ -1367,10 +1450,18 @@ func (a *answers) values() map[string]any {
 	case a.certManager:
 		advanced["temporal"] = map[string]any{"bundled": map[string]any{"tls": map[string]any{"certificates": "certManager"}}}
 	}
+	if a.temporalPasswordRole() {
+		temporal, _ := advanced["temporal"].(map[string]any)
+		if temporal == nil {
+			temporal = map[string]any{}
+		}
+		temporal["postgresql"] = map[string]any{"user": a.temporalRole(), "existingSecret": a.temporalSecretName()}
+		advanced["temporal"] = temporal
+	}
 	if a.scm == scmGitLab {
 		a.gitlabAdvanced(advanced)
 	}
-	if a.profile != "minimal" && !a.postgresTokenAuth() {
+	if a.profile != "minimal" && a.chartBackup() {
 		advanced["backup"] = map[string]any{"enabled": true}
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
@@ -2015,6 +2106,37 @@ func (a *answers) awsDatabase() bool {
 // is off: the chart backs up only with password sign-in.
 func (a *answers) postgresTokenAuth() bool {
 	return (a.awsDatabase() && a.postgresAuth == "rdsIam") || a.postgresValuesAuth()
+}
+
+// chartBackup reports that the backup Job of the chart can run: it signs in
+// to PostgreSQL with a password and to the object store with access keys.
+func (a *answers) chartBackup() bool {
+	return !a.postgresTokenAuth() && (!a.externalStore() || !a.storeWorkloadIdentity())
+}
+
+// bundledTemporal reports the Temporal of the release.
+func (a *answers) bundledTemporal() bool { return a.temporalAddress == "" }
+
+// temporalPasswordRole reports that the bundled Temporal needs a password
+// role of its own: the release signs in with an IAM token, and Temporal
+// Server signs in only with a password.
+func (a *answers) temporalPasswordRole() bool {
+	return a.bundledTemporal() && a.postgresTokenAuth()
+}
+
+// createsTemporalSecret reports that setup makes the Secret of that role. A
+// Secret that a values file names is the customer's (the Terraform module
+// for EKS keeps its password), unless setup creates the role too or has the
+// password.
+func (a *answers) createsTemporalSecret() bool {
+	return a.temporalPasswordRole() &&
+		(a.temporalSecret == "" || a.postgresMaster || *a.secretInput("postgres-temporal-password") != "")
+}
+
+func (a *answers) temporalRole() string { return firstNonEmpty(a.temporalUser, "nullify_temporal") }
+
+func (a *answers) temporalSecretName() string {
+	return firstNonEmpty(a.temporalSecret, "nullify-temporal-postgres")
 }
 
 // postgresValuesAuth reports token sign-in that only the -f values files of

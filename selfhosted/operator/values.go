@@ -290,9 +290,13 @@ type advancedValues struct {
 		Bucket  string `json:"bucket"`
 	} `json:"backup"`
 	Temporal struct {
-		Mode      string `json:"mode"`
-		Namespace string `json:"namespace"`
-		Bundled   struct {
+		Mode       string `json:"mode"`
+		Namespace  string `json:"namespace"`
+		PostgreSQL struct {
+			User           string `json:"user"`
+			ExistingSecret string `json:"existingSecret"`
+		} `json:"postgresql"`
+		Bundled struct {
 			TLS struct {
 				Enabled      bool   `json:"enabled"`
 				Certificates string `json:"certificates"`
@@ -673,13 +677,14 @@ func (v *chartValues) appURL() string {
 func (v *chartValues) referencedSecrets() map[string]string {
 	a := v.Advanced
 	refs := map[string]string{
-		"advanced.keys.existingSecret":            a.Keys.ExistingSecret,
-		"advanced.secrets.generatedSecret":        a.Secrets.GeneratedSecret,
-		"advanced.temporal.external.tlsSecret":    a.Temporal.External.TLSSecret,
-		"advanced.temporal.external.apiKeySecret": a.Temporal.External.APIKeySecret,
-		"advanced.email.smtp.passwordSecret":      a.Email.SMTP.PasswordSecret,
-		"identity.clientSecretSecret":             v.Identity.ClientSecretSecret,
-		"identity.dex.connectorSecret":            v.Identity.Dex.ConnectorSecret,
+		"advanced.keys.existingSecret":                a.Keys.ExistingSecret,
+		"advanced.secrets.generatedSecret":            a.Secrets.GeneratedSecret,
+		"advanced.temporal.external.tlsSecret":        a.Temporal.External.TLSSecret,
+		"advanced.temporal.external.apiKeySecret":     a.Temporal.External.APIKeySecret,
+		"advanced.temporal.postgresql.existingSecret": a.Temporal.PostgreSQL.ExistingSecret,
+		"advanced.email.smtp.passwordSecret":          a.Email.SMTP.PasswordSecret,
+		"identity.clientSecretSecret":                 v.Identity.ClientSecretSecret,
+		"identity.dex.connectorSecret":                v.Identity.Dex.ConnectorSecret,
 	}
 	if v.AI.Enabled {
 		refs["advanced.aiGateway.signingKeySecret"] = a.AIGateway.SigningKeySecret

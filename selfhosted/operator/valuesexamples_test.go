@@ -18,6 +18,7 @@ func exampleSecretFlags() map[string][]string {
 	aiKeys := []string{"--anthropic-api-key", "--fireworks-api-key"}
 	postgres := []string{"--postgres-owner-password", "--postgres-app-password", "--postgres-readonly-password",
 		"--postgres-vulndb-app-password", "--postgres-vulndb-readonly-password"}
+	temporal := []string{"--postgres-temporal-password"}
 	store := []string{"--object-store-access-key-id", "--object-store-secret-access-key"}
 	join := func(lists ...[]string) []string {
 		var all []string
@@ -33,14 +34,14 @@ func exampleSecretFlags() map[string][]string {
 		"values-github-enterprise.example.yaml":    join(github, aiKeys),
 		"values-gitlab.example.yaml":               join([]string{"--gitlab-signin-client-secret"}, aiKeys),
 		"values-minimal.yaml":                      join(github, aiKeys),
-		"values-production-ack.example.yaml":       join(github, oidc, aiKeys, postgres, store),
+		"values-production-ack.example.yaml":       join(github, oidc, aiKeys, postgres, temporal, store),
 		"values-production-aks.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}, postgres),
 		"values-production-eks.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}),
 		"values-production-gke.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}, postgres),
-		"values-production-iks.example.yaml":       join(github, oidc, aiKeys, postgres, store),
-		"values-production-oke.example.yaml":       join(github, oidc, aiKeys, postgres, store),
+		"values-production-iks.example.yaml":       join(github, oidc, aiKeys, postgres, temporal, store),
+		"values-production-oke.example.yaml":       join(github, oidc, aiKeys, postgres, temporal, store),
 		"values-production-onprem.example.yaml":    join(github, oidc, aiKeys),
-		"values-production-openshift.example.yaml": join(github, oidc, aiKeys, postgres, store),
+		"values-production-openshift.example.yaml": join(github, oidc, aiKeys, postgres, temporal, store),
 	}
 }
 
@@ -123,7 +124,7 @@ func TestSetupTakesEachChoiceOfTheChart(t *testing.T) {
 			flags: answered("--github", "--dex"), unset: []string{"github.appId", "advanced.tenant"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := setupWithFlags(t, nil, append(tt.flags, "--webhook-allow-from", "10.0.9.0/24")...)
+			r := setupWithFlags(t, nil, append(tt.flags, "--postgres-temporal-password", "temporal", "--webhook-allow-from", "10.0.9.0/24")...)
 
 			files, err := r.answerValues(t.Context(), []string{writeOverlay(t, tt.values)})
 

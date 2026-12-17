@@ -365,6 +365,7 @@ func TestSecretsOfAnswers(t *testing.T) {
 			{"nullify-postgres", "readonly-password", "postgres-readonly-password", true},
 			{"nullify-postgres", "vulndb-app-password", "postgres-vulndb-app-password", true},
 			{"nullify-postgres", "vulndb-readonly-password", "postgres-vulndb-readonly-password", true},
+			{"nullify-postgres", "temporal-password", "postgres-temporal-password", true},
 			{"nullify-postgres-ca", "ca.crt", "", false},
 			{"nullify-object-store", "access-key-id", "object-store-access-key-id", false},
 			{"nullify-object-store", "secret-access-key", "object-store-secret-access-key", false},

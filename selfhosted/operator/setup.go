@@ -23,26 +23,28 @@ import (
 // only when the release exists and setup finished: a setup that stopped can
 // run again.
 type SetupResult struct {
-	Apply        bool              `json:"apply"`
-	Installed    bool              `json:"installed"`
-	Release      string            `json:"release"`
-	Namespace    string            `json:"namespace"`
-	Context      string            `json:"context"`
-	ClusterID    string            `json:"clusterId"`
-	Platform     string            `json:"platform"`
-	Cloud        string            `json:"cloud,omitempty"`
-	LicenseID    string            `json:"licenseId"`
-	Connectivity string            `json:"connectivity"`
-	Region       string            `json:"region,omitempty"`
-	ChartVersion string            `json:"chartVersion,omitempty"`
-	Endpoints    []SetupEndpoint   `json:"endpoints,omitempty"`
-	Creates      []string          `json:"creates,omitempty"`
-	Steps        map[string]string `json:"steps,omitempty"`
-	Resumed      bool              `json:"resumed,omitempty"`
-	URL          string            `json:"url,omitempty"`
-	BackupKey    string            `json:"backupKey,omitempty"`
-	Profile      string            `json:"profile,omitempty"`
-	NextSteps    []string          `json:"nextSteps,omitempty"`
+	Apply        bool            `json:"apply"`
+	Installed    bool            `json:"installed"`
+	Release      string          `json:"release"`
+	Namespace    string          `json:"namespace"`
+	Context      string          `json:"context"`
+	ClusterID    string          `json:"clusterId"`
+	Platform     string          `json:"platform"`
+	Cloud        string          `json:"cloud,omitempty"`
+	LicenseID    string          `json:"licenseId"`
+	Connectivity string          `json:"connectivity"`
+	Region       string          `json:"region,omitempty"`
+	ChartVersion string          `json:"chartVersion,omitempty"`
+	Endpoints    []SetupEndpoint `json:"endpoints,omitempty"`
+	Creates      []string        `json:"creates,omitempty"`
+	// Before are the steps that the operator does before setup --apply.
+	Before    []string          `json:"before,omitempty"`
+	Steps     map[string]string `json:"steps,omitempty"`
+	Resumed   bool              `json:"resumed,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	BackupKey string            `json:"backupKey,omitempty"`
+	Profile   string            `json:"profile,omitempty"`
+	NextSteps []string          `json:"nextSteps,omitempty"`
 	// ConnectionSettings are the webhook and callback URLs to register at
 	// the source control system and the identity provider.
 	ConnectionSettings []string `json:"connectionSettings,omitempty"`
@@ -121,6 +123,7 @@ func setupCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			a.postgresMaster = masterPassword != ""
 			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword}
 			defer run.close()
 			err := run.run(cmd.Context())
@@ -617,10 +620,19 @@ func (r *setupRun) summary() {
 	}
 	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
 	r.result.Creates = creates
+	if r.a.createSecrets {
+		r.result.Before = temporalDatabaseSteps(k, r.a, values)
+	}
 
 	r.say("\nSetup will create in context %s:", k.context)
 	for _, item := range creates {
 		r.say("  - %s", item)
+	}
+	if len(r.result.Before) > 0 {
+		r.say("\nBefore setup --apply, make the database role of the bundled Temporal, which signs in only with a password:")
+		for _, line := range r.result.Before {
+			r.say("  %s", line)
+		}
 	}
 	r.say("\nAddresses:")
 	public := false
@@ -639,6 +651,9 @@ func (r *setupRun) summary() {
 		}
 	}
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
+	if !values.Advanced.Backup.Enabled {
+		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). Use the snapshots of your database service.")
+	}
 }
 
 func dataPlace(mode string) string {
