@@ -337,7 +337,7 @@ revision, a stale maintenance lock) for you to run after you check them.
 | `events [--since] [--warnings]` | The events of the release and jobs namespaces. |
 | `rollout status [--timeout]` | Waits for the workloads of the release. |
 | `certs status` | Checks the certificates of the release. |
-| `support-bundle [--full] [--file]` | Writes Pod health counts only. `--full` adds release state and recent logs, with Secret values removed. Review the archive before you share it. |
+| `support-bundle [--full] [--file]` | Writes Pod health counts only. `--full` adds release state and recent logs, with Secret values removed. With bundled monitoring, it also adds the rule, severity and times of the alerts of the last 30 days; a short-lived Pod reads them. Review the archive before you share it. |
 
 ### Vulnerability data
 

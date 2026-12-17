@@ -528,6 +528,7 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 	for _, result := range preflightResults(out, err) {
 		r.add(result)
 	}
+	checkAlerts(ctx, box, values, r)
 
 	if values.AI.Enabled {
 		out, err := box.output(ctx, "/usr/local/bin/llm-preflight")

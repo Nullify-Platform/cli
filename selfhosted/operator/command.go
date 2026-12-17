@@ -749,7 +749,8 @@ func supportBundleCommand(s *settings) *cobra.Command {
 		Short: "Write a tar.gz for Nullify support: pod health counts, or with --full the release state and redacted logs",
 		Long: "support-bundle writes the aggregate pod health counts of the release namespace (the default). --full also\n" +
 			"writes the release state, the objects of the release and the last --since of the logs of each pod, with\n" +
-			"credentials redacted and no Secret data. Read the bundle before you send it.",
+			"credentials redacted and no Secret data. With bundled monitoring it starts a short-lived Pod to add the rule,\n" +
+			"severity and times of the alerts. Read the bundle before you send it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !full && cmd.Flags().Changed("since") {

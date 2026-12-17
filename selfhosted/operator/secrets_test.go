@@ -46,7 +46,7 @@ func TestSecretPlans(t *testing.T) {
 					"vulndb-readonly-password", "temporal-password", "nullify_api-password", "nullify_pkgfirewall-password"}},
 				{Name: "acme-minio", Type: "Opaque", Owned: true, Keys: []string{"access-key-id", "secret-access-key"}},
 				{Name: "acme-minio-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt"}},
-				{Name: "acme-grafana", Type: "Opaque", Owned: true, Keys: []string{"admin-user", "admin-password"}},
+				{Name: "acme-grafana", Type: "Opaque", Owned: true, Keys: []string{"admin-user", "admin-password", "alert-status-token"}},
 			}},
 		{name: "the git mirror runtime parameter writer role gets a password",
 			values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
@@ -73,7 +73,7 @@ func TestSecretPlans(t *testing.T) {
 				{Name: "corp-pg", Option: "postgresql.cloudnativepg.existingSecret", Type: "Opaque", Keys: []string{"owner-password", "username", "password", "app-password", "readonly-password", "vulndb-app-password",
 					"vulndb-readonly-password", "temporal-password"}},
 				{Name: "corp-minio", Option: "objectStore.internal.existingSecret", Type: "Opaque", Keys: []string{"access-key-id", "secret-access-key"}},
-				{Name: "corp-grafana", Option: "advanced.observability.bundled.grafana.adminSecret", Type: "Opaque", Keys: []string{"admin-user", "admin-password"}},
+				{Name: "corp-grafana", Option: "advanced.observability.bundled.grafana.adminSecret", Type: "Opaque", Keys: []string{"admin-user", "admin-password", "alert-status-token"}},
 			}},
 	}
 	for _, tt := range tests {
