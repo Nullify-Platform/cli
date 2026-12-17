@@ -54,10 +54,12 @@ type upgradeOptions struct {
 	// allowDataStoreChange lets the values move a data store into or out of
 	// the cluster.
 	allowDataStoreChange bool
-	yes                  bool
-	confirmRelease       string
-	testTimeout          string
-	cliVersion           string
+	// noteless is true for config set, which prints the change itself.
+	noteless       bool
+	yes            bool
+	confirmRelease string
+	testTimeout    string
+	cliVersion     string
 	// license is the --license file. Without it, the licence comes from the
 	// licence Secret of the release.
 	license string
@@ -339,7 +341,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return err
 	}
 	if !installed {
-		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted install", ErrReleaseMissing, k.release, k.namespace)
+		return missingRelease(ctx, k, "; use nullify selfhosted install")
+	}
+	if o.apply {
+		if err := refuseGitOps(ctx, k); err != nil {
+			return err
+		}
 	}
 	holder := newHolder()
 
@@ -426,6 +433,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if err := refuseDataStoreChange(ctx, k, values, o.allowDataStoreChange); err != nil {
 		return err
 	}
+	if !o.noteless {
+		if err := noteDroppedValues(ctx, k, o.release); err != nil {
+			return err
+		}
+	}
+	noteUnscheduledPods(ctx, k, values)
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
 		return err
 	}
