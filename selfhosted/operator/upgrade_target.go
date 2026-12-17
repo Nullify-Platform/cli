@@ -21,6 +21,11 @@ const ExitUpdateAvailable = 10
 // is available and its chart refuses the values of the install.
 const ExitValuesRefused = 11
 
+// ExitNeedsAction is the exit code of upgrade --apply when the upgrade
+// completed and the release serves, but a check needs an action that a
+// rollback does not replace.
+const ExitNeedsAction = 12
+
 // The results of the render of the next chart with the values of the install.
 const (
 	valuesAccepted = "accepted"

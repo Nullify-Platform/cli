@@ -167,6 +167,9 @@ func TestCrashLoopResult(t *testing.T) {
 			pods: `{"items":[{"metadata":{"name":"nullify-worker-1","labels":{"app.kubernetes.io/component":"pipelineworker"}},"status":{"initContainerStatuses":[{"name":"wait-for-schema","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
 			want: checkResult{check: "crash loops", status: statusFail, detail: "nullify-worker-1/wait-for-schema in CrashLoopBackOff",
 				fix: "nullify selfhosted logs pipelineworker -- --previous -c wait-for-schema shows the last crash"}},
+		{name: "a crash loop of a background Job only warns",
+			pods: `{"items":[{"metadata":{"name":"nullify-retention-1","labels":{"app.kubernetes.io/component":"retention"},"ownerReferences":[{"kind":"Job"}]},"status":{"containerStatuses":[{"name":"r","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
+			want: checkResult{check: "crash loops", status: statusWarn, detail: "nullify-retention-1/r in CrashLoopBackOff", fix: "nullify selfhosted logs retention -- --previous -c r shows the last crash"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -564,4 +567,22 @@ func TestDoctorReportsExpiredPullSecret(t *testing.T) {
 
 	require.Contains(t, r.results, checkResult{check: "image pull credentials (nullify)", status: statusFail,
 		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix})
+}
+
+func TestOnlyAReleaseThatCannotServeRollsBack(t *testing.T) {
+	fail := func(check string) *report {
+		return &report{failed: 1, results: []checkResult{{check: check, status: statusFail}}}
+	}
+	for _, check := range []string{"rollout", "expected workloads", "crash loops", "pod startup", "migrations"} {
+		u := &upgradeRun{}
+		require.ErrorIs(t, u.recordHealth(fail(check)), ErrChecksFailed, check)
+	}
+	for _, check := range []string{"certificate nullify-tls tls.crt", "ingress certificate", "volume data-nullify-postgresql-0", "image pull credentials (nullify)", "ai providers", "vulnerability data", "pending jobs", "postgres.connections"} {
+		u := &upgradeRun{}
+		require.NoError(t, u.recordHealth(fail(check)), check)
+		require.Equal(t, []string{check}, u.open)
+	}
+	u := &upgradeRun{}
+	require.NoError(t, u.recordHealth(&report{results: []checkResult{{check: "pod startup", status: statusWarn}}}))
+	require.Empty(t, u.open)
 }

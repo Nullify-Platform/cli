@@ -34,6 +34,9 @@ var ErrReleaseMissing = errors.New("release is not installed")
 // check. The checks themselves are printed.
 var ErrChecksFailed = errors.New("checks failed")
 
+// errHelmTest marks a failure of the helm tests of the chart.
+var errHelmTest = errors.New("helm test")
+
 // ErrNotConfirmed is returned when the operator does not confirm a
 // destructive command.
 var ErrNotConfirmed = errors.New("not confirmed")
