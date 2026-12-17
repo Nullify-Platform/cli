@@ -211,7 +211,7 @@ func issuerReachResult(reach issuerReach, dest string, values *chartValues, inst
 	result.fix = "allow HTTPS (" + portOf(dest) + ") from these nodes to " + host + " in your firewall or security groups"
 	if installed && values.Advanced.NetworkPolicy.Enabled {
 		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs. If an ingress controller of this cluster serves " + host +
-			", list the addresses of the controller Pods too: on their node, the connection can go to the Pod and not to the load balancer. Else " + result.fix
+			", list the address range of the controller Pods too: on their node, the connection goes to the Pod and not to the load balancer. Else " + result.fix
 	}
 	return result
 }
