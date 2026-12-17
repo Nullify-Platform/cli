@@ -89,6 +89,39 @@ func (k *kube) helmArgs(args []string) []string {
 	return append(append(global, "--namespace", k.namespace), args...)
 }
 
+// helmHint is a helm command for the operator to run. It names the cluster
+// and the namespace of the release, because the current context of the
+// operator can be another cluster.
+func (k *kube) helmHint(command string) string {
+	return "helm " + command + " --namespace " + k.namespace + k.clusterFlags("--kube-context")
+}
+
+// kubectlHint is a kubectl command for the operator to run, as helmHint.
+func (k *kube) kubectlHint(command string) string {
+	return "kubectl" + k.clusterFlags("--context") + " --namespace " + k.namespace + " " + command
+}
+
+func (k *kube) clusterFlags(contextFlag string) string {
+	var flags string
+	if k.context != "" {
+		flags += " " + contextFlag + " " + shellWord(k.context)
+	}
+	if k.kubeconfig != "" {
+		flags += " --kubeconfig " + shellWord(k.kubeconfig)
+	}
+	return flags
+}
+
+var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellWord quotes word for a POSIX shell when it needs quotes.
+func shellWord(word string) string {
+	if plainShellWord.MatchString(word) {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+}
+
 // kubectl runs kubectl and returns its stdout.
 func (k *kube) kubectl(ctx context.Context, args ...string) ([]byte, error) {
 	return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(args)...)

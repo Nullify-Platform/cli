@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -258,8 +259,8 @@ func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r
 // cronJobProblems lists suspended CronJobs and runs that failed, missed
 // their scheduled time or exceeded their deadline. It does not check the
 // key rotation CronJob: the chart suspends it, and the operator starts each
-// step with kubectl create job --from. The data backfill has a check of its
-// own, because it suspends itself when it is complete.
+// step with kubectl create job --from. A CronJob that suspended itself when
+// its work was complete is healthy.
 func cronJobProblems(list cronJobList, now time.Time) []string {
 	var problems []string
 	for _, item := range list.Items {
@@ -304,10 +305,15 @@ func cronJobProblems(list cronJobList, now time.Time) []string {
 	return problems
 }
 
+// firstImportCronJob matches the name of the first import CronJob, which newer
+// charts end with the key of the import.
+var firstImportCronJob = regexp.MustCompile(`-vulndb-first-import(-[0-9a-f]{8,})?$`)
+
 // suspendsItself reports a CronJob that suspends itself when its work is
-// complete. The first import of an older chart has no annotation.
+// complete: the first vulnerability data import and the data backfill.
 func suspendsItself(metadata objectMeta) bool {
-	return metadata.Annotations["nullify.io/suspends-itself"] == "true" || strings.HasSuffix(metadata.Name, "-vulndb-first-import")
+	return metadata.Annotations["nullify.io/suspends-itself"] == "true" ||
+		metadata.Labels["app.kubernetes.io/component"] == "backfill" || firstImportCronJob.MatchString(metadata.Name)
 }
 
 func cronJobNext(schedule, zone string, after time.Time) (time.Time, error) {
@@ -341,7 +347,7 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 	}
 	if problems := cronJobProblems(list, now); len(problems) > 0 {
 		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
-			fix: "nullify selfhosted logs <component>; nullify selfhosted maintenance status shows the operation that suspended a CronJob, and nullify selfhosted maintenance off --apply resumes it"})
+			fix: "nullify selfhosted logs <component> shows why a run failed; nullify selfhosted maintenance status shows the operation that suspended a CronJob and how to end it"})
 		return
 	}
 	var running, waiting, succeeded int

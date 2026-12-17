@@ -83,7 +83,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return restorePolicies(ctx, k) })
 	}
 	if err := checkHelmNotPending(ctx, k); err != nil {
-		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: "helm history " + k.release + " --namespace " + k.namespace}, nil)
+		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: k.helmHint("history " + k.release)}, nil)
 	}
 	if state, err := readMaintenanceState(ctx, k); err == nil && !state.running() {
 		if result := state.result(k); result.status != statusPass {
