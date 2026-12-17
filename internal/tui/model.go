@@ -563,10 +563,11 @@ func (m model) start() (tea.Model, tea.Cmd) {
 	m.welcomed = true
 	m.loadHistory(m.opts.History)
 	m.opts.History = nil
-	var cmds []tea.Cmd
+	var home tea.Cmd
 	if !m.opts.Resumed && len(m.scrollback.lines) == 0 && m.opts.Prompt == "" {
-		cmds = append(cmds, m.refreshHome())
+		home = m.refreshHome()
 	}
+	var cmds []tea.Cmd
 	for _, info := range m.opts.Info {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.width)))
 	}
@@ -574,7 +575,6 @@ func (m model) start() (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: notice}, m.width)))
 	}
 	m.prefs.notices = nil
-	cmds = append(cmds, m.refreshStatus())
 	if m.opts.Resumed {
 		cmds = append(cmds, m.loadApprovals(true))
 	}
@@ -583,6 +583,8 @@ func (m model) start() (tea.Model, tea.Cmd) {
 		m, connect = runIDE(m, "")
 		cmds = append(cmds, connect)
 	}
+	refresh := tea.Batch(home, m.refreshStatus())
+	startup := tea.Batch(cmds...)
 	pending := m.queue
 	m.queue = nil
 	if strings.TrimSpace(m.opts.Prompt) != "" {
@@ -593,17 +595,17 @@ func (m model) start() (tea.Model, tea.Cmd) {
 			m.queue = pending
 			m = m.restoreQueue()
 			m.setHint("The agent is waiting for an answer. Review your draft before sending.")
-			return m, tea.Batch(cmds...)
+			return m, tea.Batch(refresh, startup)
 		}
-		steps := []tea.Cmd{tea.Batch(cmds...)}
+		steps := []tea.Cmd{startup}
 		for _, prompt := range pending {
 			var cmd tea.Cmd
 			m, cmd = m.submit(prompt.text)
 			steps = append(steps, cmd)
 		}
-		return m, tea.Sequence(steps...)
+		return m, tea.Batch(refresh, tea.Sequence(steps...))
 	}
-	return m, tea.Batch(cmds...)
+	return m, tea.Batch(refresh, startup)
 }
 
 func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {

@@ -161,6 +161,52 @@ func TestComposeBeforeConnection(t *testing.T) {
 	require.Equal(t, "abxc", m.(model).input.Value())
 }
 
+func TestOpeningPromptDoesNotWaitForHomeOrPosture(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	session := newStubSession("connected")
+	ready := chatOnly(t)
+	ready.Now = time.Now
+	ready.Session = session
+	started := make(chan struct{}, 2)
+	ready.StatusLine = func(ctx context.Context) (string, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	ready.Commands = []ExternalCommand{{
+		Name: "tickets", HomeLabel: "Tickets",
+		Run: func(ctx context.Context, _ string) (CommandResult, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return CommandResult{}, ctx.Err()
+		},
+	}}
+
+	opening := newModel(ctx, Options{Connect: func(context.Context) (Options, error) { return ready, nil }}, &backgroundWork{})
+	m, _ := update(opening, typeLine("first")...)
+	program := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(nil), tea.WithoutRenderer())
+	done := make(chan error, 1)
+	go func() {
+		_, err := program.Run()
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		err := <-done
+		close(session.events)
+		require.ErrorIs(t, err, tea.ErrProgramKilled)
+	}()
+
+	require.Eventually(t, func() bool {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return len(started) == 2 && len(session.sent) > 0
+	}, 2*time.Second, 10*time.Millisecond)
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	require.Equal(t, []string{"first"}, sentTexts(session))
+}
+
 func TestOpeningQueueWaitsForTrust(t *testing.T) {
 	ready := untrustedRepository(t)
 	session := quietSession("trusted")
