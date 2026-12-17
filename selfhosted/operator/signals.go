@@ -43,7 +43,8 @@ func catchSignals(ctx context.Context, stderr io.Writer) *heldSignals {
 		select {
 		case sig := <-signals:
 			_, _ = fmt.Fprintf(stderr, "nullify selfhosted: a second %s: stopping now. The release may be partly stopped and keep the maintenance lock: "+
-				"run nullify selfhosted maintenance status, then nullify selfhosted maintenance off --apply --force\n", sig)
+				"nullify selfhosted maintenance status names the command that continues. When that run no longer runs, remove its lock first with nullify selfhosted maintenance unlock --force --apply. "+
+				"Do not use maintenance off --force: it starts the workloads, also on a database that is half migrated\n", sig)
 			cancelCleanup(fmt.Errorf("%w: a second %s stopped the cleanup", ErrInterrupted, sig))
 		case <-quit:
 		}

@@ -87,6 +87,12 @@ type journal struct {
 	// no migration and a helm rollback is safe.
 	MigrationKey       string `json:"migrationKey,omitempty"`
 	TargetMigrationKey string `json:"targetMigrationKey,omitempty"`
+	// SavedSecrets maps each Secret that a restore replaced to the Secret
+	// with its data from before the restore.
+	SavedSecrets map[string]string `json:"savedSecrets,omitempty"`
+	// LoadStarted is true when a restore that replaced Secrets started to
+	// load the databases, so they can need the keys of the backup.
+	LoadStarted bool `json:"loadStarted,omitempty"`
 	// RolledBack tells how a failed upgrade was undone: backup (databases
 	// and chart) or helm (chart only).
 	RolledBack string        `json:"rolledBack,omitempty"`

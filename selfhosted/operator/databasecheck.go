@@ -340,6 +340,26 @@ func inlineConfigMaps(rendered map[string]map[string]any, spec, metadata map[str
 	return nil
 }
 
+// missingReferences lists the objects that a Pod needs and that neither the
+// cluster nor objects hold.
+func missingReferences(ctx context.Context, k *kube, spec map[string]any, objects map[string]map[string]any) ([]string, error) {
+	var missing []string
+	for _, ref := range podReferences(spec) {
+		if objects[ref] != nil {
+			continue
+		}
+		kind, object, _ := strings.Cut(ref, "/")
+		out, err := k.kubectlIn(ctx, "get", kind, object, "--ignore-not-found", "--output=name")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(string(out)) == "" {
+			missing = append(missing, ref)
+		}
+	}
+	return missing, nil
+}
+
 // podReferences lists the Secrets, ConfigMaps and the ServiceAccount that a
 // Pod needs to start, as kind/name.
 func podReferences(spec map[string]any) []string {

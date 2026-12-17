@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -208,10 +209,15 @@ func TestBackupVerifyOfflineSecretsKey(t *testing.T) {
 	require.Empty(t, loggedCalls(t, calls))
 }
 
+// preflightPod is the name of the Pod that asks the databases of a release
+// that does not exist.
+var preflightPod = regexp.MustCompile(`nullify-preflight-[0-9a-f]{6}`)
+
 // plannedRestore is the dry run of the release that a restore of
 // backupFixture installs: an external PostgreSQL and object store, no
 // observability, and the database of the backup.
-const plannedRestore = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{\"databases\":[\"nullify\"]}'}\n",` +
+const plannedRestore = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{\"databases\":[\"nullify\"],\"postgresHost\":\"db.test\",\"postgresEnv\":[{\"name\":\"PGHOST\",\"value\":\"db.test\"}]}'}\n",` +
+	`"hooks":[{"manifest":"kind: Job\nmetadata: {name: nullify-preflight}\nspec: {template: {spec: {containers: [{name: preflight, image: schema-runner}]}}}\n"}],` +
 	`"chart":{"values":{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"off"}}}}`
 
 // plannedReadonly is plannedExternal with the read-only database role of an
@@ -671,6 +677,13 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify show chart /chart",
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --dry-run=client --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found --output=json",
+				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --set advanced.preflight.enabled=true --dry-run=client --output json",
+				"kubectl --context prod --namespace nullify apply -f -",
+				"kubectl --context prod --namespace nullify apply -f -",
+				"kubectl --context prod --namespace nullify wait --for=condition=Ready pod/{pod} --timeout=300s",
+				"kubectl --context prod --namespace nullify exec -i {pod} -c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres",
+				"kubectl --context prod --namespace nullify exec -i {pod} -c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres",
+				"kubectl --context prod --namespace nullify delete pod {pod} --ignore-not-found --wait=false",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify apply -f -",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
@@ -804,7 +817,11 @@ func TestCommand(t *testing.T) {
 				require.Equal(t, tt.want, out.String())
 			}
 			if tt.wantCalls != nil || tt.wantOutput == nil {
-				require.Equal(t, wantCalls, loggedCalls(t, calls))
+				got := loggedCalls(t, calls)
+				for i, call := range got {
+					got[i] = preflightPod.ReplaceAllString(call, "{pod}")
+				}
+				require.Equal(t, wantCalls, got)
 			}
 			if slices.Contains(tt.args, "--dry-run") {
 				for _, call := range loggedCalls(t, calls) {

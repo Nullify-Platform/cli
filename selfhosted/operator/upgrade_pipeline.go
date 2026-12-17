@@ -809,7 +809,8 @@ func verifyUpgradeBackup(ctx context.Context, k *kube, o backupOptions) error {
 			"a rollback then needs that snapshot", ErrBackupUnverified, o.output, err)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w. The upgrade did not start. Check the storage of the backup directory, move it away and run the upgrade again", ErrBackupUnverified, o.output, err)
+		return fmt.Errorf("%w: %s: %w. The upgrade did not start, because this backup could not take it back. Correct what the failed check names (a role, an extension or the storage of the backup directory), move the directory away and run the upgrade again. "+
+			"Or take a snapshot of the databases with your provider and run the upgrade with --backup-skip-databases", ErrBackupUnverified, o.output, err)
 	}
 	return nil
 }
@@ -1033,6 +1034,11 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 	}
 	if json.Unmarshal(out, &state) != nil || !strings.HasPrefix(state.Info.Status, "pending-") {
 		return nil
+	}
+	if state.Info.Status == "pending-install" {
+		return fmt.Errorf("%w: the first install of release %s was interrupted, so there is no earlier revision to go back to. Make sure that no other helm command runs on the release, "+
+			"run %s, then run the same nullify selfhosted command again. The generated Secrets and the volumes stay",
+			ErrHelmPending, k.release, k.helmHint("uninstall "+k.release))
 	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
 		"find the last deployed revision with %s, run %s, then run the same nullify selfhosted command again",

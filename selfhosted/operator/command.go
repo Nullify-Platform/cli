@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -613,7 +614,10 @@ func restoreCommand(s *settings) *cobra.Command {
 			"it already restored, unless you add --restore-again.\n" +
 			"Without --apply, restore only reads the backup and prints what it would restore. A restore of the databases\n" +
 			"and --secrets-only --force replace data: they need --confirm-release with the release name, or the name\n" +
-			"typed on a terminal; --yes does not confirm them.",
+			"typed on a terminal; --yes does not confirm them.\n" +
+			"With an external PostgreSQL, restore first asks the databases whether another installation uses them. It always\n" +
+			"refuses while that installation is connected. Data that is not of this release needs --replace-installation.\n" +
+			"For a test on another cluster, use --rehearsal with -f and the address of another database server.",
 		Example: "  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem\n" +
 			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify --apply",
 		Args: cobra.NoArgs,
@@ -628,6 +632,13 @@ func restoreCommand(s *settings) *cobra.Command {
 			if confirmRelease != "" && confirmRelease != k.release {
 				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
 			}
+			if o.rehearsal && (o.from == "" || o.secretsOnly || o.replaceInstallation != "") {
+				return fmt.Errorf("%w: --rehearsal restores the data of --from into other databases, so it goes with no --stamp, --secrets-only or --replace-installation", ErrInvalidOption)
+			}
+			if len(s.values) > 0 && !o.rehearsal {
+				return fmt.Errorf("%w: restore uses the values of the backup, or those of the installed release. Values files (-f) go only with --rehearsal", ErrInvalidOption)
+			}
+			o.values = s.values
 			if o.secretsOnly {
 				if o.from == "" {
 					return fmt.Errorf("%w: --secrets-only requires --from", ErrInvalidOption)
@@ -661,6 +672,8 @@ func restoreCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
 	f.BoolVar(&o.restoreAgain, "restore-again", false, "restore the databases although an earlier run of this restore did: the data written since then is lost")
 	f.BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
+	f.BoolVar(&o.rehearsal, "rehearsal", false, "with --from, restore a copy for a test: -f adds values files over the saved values, and the restore refuses a database server or a bucket of the backup's installation")
+	f.StringVar(&o.replaceInstallation, "replace-installation", "", "replace the data that another installation has in the target databases: the install id or the server that the refusal names")
 	confirmReleaseFlag(f, &confirmRelease)
 	return cmd
 }
@@ -677,6 +690,10 @@ type restorePreview struct {
 	// KeepsDatabases is true when an earlier run of this restore already
 	// restored the databases.
 	KeepsDatabases bool `json:"keepsDatabases,omitempty"`
+	// Target names the cluster and the database servers.
+	Target string `json:"target,omitempty"`
+	// SecretsKeyChecked is true when --secrets-key decrypted the Secrets.
+	SecretsKeyChecked bool `json:"secretsKeyChecked,omitempty"`
 }
 
 // previewRestore reads the backup of a restore and prints what restore
@@ -685,11 +702,17 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 	preview := restorePreview{Release: k.release, Namespace: k.namespace, From: o.from, Stamp: o.stamp, SecretsOnly: o.secretsOnly}
 	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s. Add --apply\n", k.release, k.namespace, o.stamp)
 	if o.from != "" {
-		manifest, err := readBackup(o.from, o.secretsOnly)
+		manifest, err := checkBackupFiles(k, o)
 		if err != nil {
 			return err
 		}
 		preview.Backup = &manifest
+		if o.secretsKey == "" {
+			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: the private key is not checked: add --secrets-key")
+		} else if _, err := decryptSecrets(cmd.Context(), filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
+			return err
+		}
+		preview.SecretsKeyChecked = o.secretsKey != ""
 		what := "the key Secrets and the databases " + strings.Join(manifest.Databases, ", ")
 		if o.secretsOnly {
 			what = "the key Secrets"
@@ -706,10 +729,52 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		text = fmt.Sprintf("dry run: would keep the databases of release %s in namespace %s, because an earlier run of this restore restored them at %s, and finish the other steps. Add --apply\n",
 			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
+	if !o.secretsOnly {
+		if preview.Target, err = previewRestoreTarget(cmd.Context(), k, o, preview.Backup); err != nil {
+			return err
+		}
+		text += preview.Target + "\n"
+	}
 	return emit(cmd, preview, func(w io.Writer) error {
 		_, err := io.WriteString(w, text)
 		return err
 	})
+}
+
+// previewRestoreTarget names the databases that a restore would replace, and
+// checks the values of a rehearsal. It asks no database, because that needs a
+// Pod.
+func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, backup *backupManifest) (string, error) {
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return "", err
+	}
+	if installed && len(o.values) > 0 {
+		return "", errRehearsalInstalled(k)
+	}
+	if !installed && o.stamp != "" {
+		return "", fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	if backup != nil {
+		if o.chart, err = restoreChart(ctx, k, o.chart, backup.ChartVersion, installed); err != nil {
+			return "", err
+		}
+	}
+	values, err := restoreTarget(ctx, k, installed, restoreInstallArgs(k, o, o.values))
+	if err != nil {
+		return "", err
+	}
+	if o.rehearsal {
+		if err := planRehearsal(ctx, k, o, values); err != nil {
+			return "", err
+		}
+	}
+
+	target := databaseTarget(k, values)
+	if values.PostgreSQL.Mode == "external" {
+		target += ". With --apply, the restore first asks these databases whether another installation uses them"
+	}
+	return target, nil
 }
 
 func uninstallCommand(s *settings) *cobra.Command {
