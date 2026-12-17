@@ -65,6 +65,9 @@ func TestCheckAIKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var got *http.Request
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if refusedWithoutKey(w, r) {
+					return
+				}
 				got = r
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
@@ -120,6 +123,9 @@ func TestCheckAIKeysRequestOfEachType(t *testing.T) {
 		t.Run(tt.provider.Type, func(t *testing.T) {
 			var got *http.Request
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if refusedWithoutKey(w, r) {
+					return
+				}
 				got = r
 				_, _ = w.Write([]byte(`{"data":[]}`))
 			}))
@@ -197,7 +203,10 @@ func TestCheckAIKeysNullifyGateway(t *testing.T) {
 }
 
 func TestCheckAIKeysTrustsTheCAOfTheValues(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refusedWithoutKey(w, r) {
+			return
+		}
 		_, _ = w.Write([]byte(`{"data":[]}`))
 	}))
 	defer server.Close()
@@ -216,4 +225,29 @@ func TestCheckAIKeysTrustsTheCAOfTheValues(t *testing.T) {
 
 	require.Len(t, r.results, 1)
 	require.Equal(t, statusPass, r.results[0].status, r.results[0].detail)
+}
+
+// refusedWithoutKey answers a request that has no key as a provider does.
+func refusedWithoutKey(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Authorization")+r.Header.Get("x-api-key")+r.Header.Get("api-key") != "" {
+		return false
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+	return true
+}
+
+func TestCheckAIKeysGatewayThatListsModelsWithoutAKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer server.Close()
+	fakeTools(t, []response{aiSecretResponse("team-ai", map[string]string{"token": testAIKey})})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+
+	checkAIKeys(t.Context(), k, aiKeyValues(keyProvider("openai-compatible", server.URL, "team-ai", "token")), r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusNotChecked, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "also without a key")
 }

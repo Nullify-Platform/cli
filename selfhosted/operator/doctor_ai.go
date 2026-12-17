@@ -99,6 +99,8 @@ func checkAIKey(ctx context.Context, k *kube, client *http.Client, values *chart
 			result.detail += "; with proxy.httpsProxy set, the release may reach it only through the proxy"
 		}
 		r.add(result)
+	case status == http.StatusOK && request.worksWithoutKey(ctx, client):
+		r.notChecked(check, where+": "+listsWithoutKey, "run nullify selfhosted health, which asks the provider from the cluster")
 	case status == http.StatusOK:
 		r.pass(check, where+": HTTP 200, the key is accepted")
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -178,6 +180,20 @@ func (q *aiKeyRequest) send(ctx context.Context, client *http.Client) (int, []by
 		return 0, nil, fmt.Errorf("read the reply: %w", err)
 	}
 	return response.StatusCode, body, nil
+}
+
+// listsWithoutKey is why an accepted request can say nothing about the key.
+const listsWithoutKey = "the provider lists its models also without a key, so the answer does not test the key"
+
+// worksWithoutKey reports whether the provider answers the same request with
+// no key, as some gateways do. Then a wrong key would pass too.
+func (q *aiKeyRequest) worksWithoutKey(ctx context.Context, client *http.Client) bool {
+	open := aiKeyRequest{url: q.url, header: q.header.Clone()}
+	for _, header := range []string{"Authorization", "X-Api-Key", "Api-Key"} {
+		open.header.Del(header)
+	}
+	status, _, err := open.send(ctx, client)
+	return err == nil && status == http.StatusOK
 }
 
 // aiKeyClient is the HTTP client of the key checks. It uses the proxy of this
