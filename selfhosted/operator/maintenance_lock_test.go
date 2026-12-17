@@ -152,7 +152,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := maintenanceOn(t.Context(), testKube(), "45m")
+		err := maintenanceOn(t.Context(), testKube(), "45m", false)
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		require.ErrorContains(t, err, "maintenance off --apply")
@@ -617,4 +617,36 @@ func TestGetReleaseReadsTheJobNamespace(t *testing.T) {
 
 	require.Len(t, list.Items, 2)
 	require.Equal(t, "nullify-sandbox-dns", list.Items[1].Metadata.Name)
+}
+
+// TestMaintenanceOnStopsAFailedUpgrade checks the step before the provider
+// snapshot goes back: nothing may write to the restored databases, and the
+// upgrade stays open for its revert.
+func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
+	holder := runHolder(t, "me@host/run-2")
+	prior := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalFailed, NoBackup: true, FromRevision: 3,
+		Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*get values*", out: "{}"},
+		{match: "kubectl*get configmap nullify-operator*", out: operator},
+		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, prior)},
+		{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
+		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+		{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2}}]}`},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
+		{match: "kubectl*get jobs*", out: `{"items":[]}`},
+	})
+	k := testKube()
+	var out strings.Builder
+	k.stdout = &out
+
+	require.NoError(t, maintenanceOn(t.Context(), k, "45m", false))
+
+	require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), replicasAnnotation)
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, operationUpgrade, j.Operation)
+	require.Equal(t, journalFailed, j.State)
+	require.Equal(t, holder, j.Holder)
+	require.Contains(t, out.String(), "restore the provider snapshot")
+	require.Contains(t, out.String(), "then helm rollback nullify 3")
 }
