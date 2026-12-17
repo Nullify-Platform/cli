@@ -81,14 +81,27 @@ func startToolboxMode(ctx context.Context, k *kube, values *chartValues, mode to
 // toolboxContainer is the container in which the commands of a toolbox run.
 const toolboxContainer = "toolbox"
 
-// startPod creates the Pod of manifest and waits until it is ready.
+// noPriorityClass is the refusal of a Pod whose priority class does not exist.
+const noPriorityClass = "no PriorityClass with name"
+
+// startPod creates the Pod of manifest and waits until it is ready. Before the
+// first install, and before an upgrade to a chart with a new class, the chart
+// has not made the priority class yet: the Pod then starts without it.
 func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, error) {
 	pod := manifest["metadata"].(map[string]any)["name"].(string)
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("encode toolbox Pod: %w", err)
 	}
-	if err := k.apply(ctx, data); err != nil {
+	err = k.apply(ctx, data)
+	if spec, ok := manifest["spec"].(map[string]any); ok && err != nil && strings.Contains(err.Error(), noPriorityClass) {
+		delete(spec, "priorityClassName")
+		if data, err = json.Marshal(manifest); err != nil {
+			return nil, fmt.Errorf("encode toolbox Pod: %w", err)
+		}
+		err = k.apply(ctx, data)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("create toolbox Pod: %w", err)
 	}
 	t := &toolbox{k: k, pod: pod}
