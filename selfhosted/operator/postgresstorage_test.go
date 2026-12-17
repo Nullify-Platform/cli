@@ -72,7 +72,8 @@ func TestConfigInitSizesTheDatabase(t *testing.T) {
 			written, err := os.ReadFile(output)
 			require.NoError(t, err)
 			require.Contains(t, string(written), tt.want)
-			require.Equal(t, tt.wantNote, bytes.Contains(stderr.Bytes(), []byte("must keep the size")), stderr.String())
+			require.Equal(t, tt.wantNote, bytes.Contains(stderr.Bytes(), []byte(postgresSizeNote)), stderr.String())
+			require.Equal(t, tt.wantNote, bytes.Contains(written, []byte("# "+postgresSizeNote)), "the file can be used later on another install")
 		})
 	}
 }

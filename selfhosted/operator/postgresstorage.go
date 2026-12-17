@@ -47,22 +47,19 @@ func (k *kube) postgresStorage(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// sizePostgres sets the size of the database volume for a values file. It
-// reports false when k is nil or the cluster does not answer, so that nobody
-// knows whether a database exists.
-func (a *answers) sizePostgres(ctx context.Context, k *kube) bool {
-	a.postgresStorage = newPostgresStorage
+// sizePostgres sets the size of the database volume for a values file. The
+// size is a guess when k is nil or the cluster does not answer, because a
+// database can exist.
+func (a *answers) sizePostgres(ctx context.Context, k *kube) {
+	a.postgresStorage, a.postgresStorageGuess = newPostgresStorage, true
 	if k == nil {
-		return false
+		return
 	}
-	size, err := k.postgresStorage(ctx)
-	if err != nil {
-		return false
+	if size, err := k.postgresStorage(ctx); err == nil {
+		a.postgresStorage, a.postgresStorageGuess = size, false
 	}
-	a.postgresStorage = size
-	return true
 }
 
 // postgresSizeNote is the line for a values file whose database size was not
 // checked against a cluster.
-const postgresSizeNote = "NOTE: postgresql.internal.storage is " + newPostgresStorage + ", the size for a new install. An existing install must keep the size that it has: set that size in the file, or run the command again with --kube-context\n"
+const postgresSizeNote = "postgresql.internal.storage is " + newPostgresStorage + ", the size for a new install. On an existing install, set the size that its database volume has: Kubernetes refuses a change."

@@ -236,6 +236,8 @@ type answers struct {
 	// postgresStorage is the volume size of a database in the release, or
 	// empty for the default of the chart.
 	postgresStorage string
+	// postgresStorageGuess is set when no cluster confirmed postgresStorage.
+	postgresStorageGuess bool
 	// licensePentests is set when the licence has the pentest product.
 	licensePentests bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
@@ -1921,6 +1923,9 @@ func (a *answers) writeValues() error {
 	}
 	header := fmt.Sprintf("# Nullify values (%s profile), written by nullify selfhosted.\n"+
 		"# Every option: the chart README and values.yaml. Check with nullify selfhosted doctor -f %s.\n", a.profile, a.output)
+	if a.postgresMode == "internal" && a.postgresStorageGuess {
+		header += "# " + postgresSizeNote + "\n"
+	}
 	if err := os.WriteFile(a.output, append([]byte(header), data...), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", a.output, err)
 	}

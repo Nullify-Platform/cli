@@ -66,12 +66,12 @@ func configInitCommand(s *settings) *cobra.Command {
 					cluster = k
 				}
 			}
-			sized := a.sizePostgres(cmd.Context(), cluster)
+			a.sizePostgres(cmd.Context(), cluster)
 			if err := valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
 				return err
 			}
-			if a.postgresMode == "internal" && !sized {
-				_, _ = fmt.Fprint(cmd.ErrOrStderr(), postgresSizeNote)
+			if a.postgresMode == "internal" && a.postgresStorageGuess {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "NOTE: "+postgresSizeNote)
 			}
 			return nil
 		},
