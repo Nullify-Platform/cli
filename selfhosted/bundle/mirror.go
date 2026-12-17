@@ -68,6 +68,13 @@ func MirrorRelease(ctx context.Context, m *release.Manifest, from release.Regist
 // pin or whose digest differs, and fails when a first-party or third-party image of m has no layout. The
 // chart layout is optional, because the bundle also carries the chart archive.
 func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Target) ([]Mirrored, error) {
+	return MirrorBundleSkipping(ctx, dir, m, nil, to)
+}
+
+// MirrorBundleSkipping is MirrorBundle that leaves out the images of m whose
+// repository paths skip names, such as the images that the values override.
+// The bundle still holds their layouts, which m pins.
+func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
 	pins := map[string]release.ImageRef{}
 	for _, ref := range m.ImageList() {
 		pins[ref.Path] = ref
@@ -99,6 +106,10 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Targe
 		if !ok {
 			return fmt.Errorf("%w: the image layout %s is not in release.json", ErrBadBundle, repoPath)
 		}
+		if skip[repoPath] {
+			mirroredPaths[repoPath] = true
+			return filepath.SkipDir
+		}
 		mirrored, err := mirrorLayout(ctx, p, repoPath, pin, m.Version, to)
 		if err != nil {
 			return fmt.Errorf("mirror %s: %w", repoPath, err)
@@ -110,7 +121,7 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Targe
 	if err != nil {
 		return out, err
 	}
-	if len(out) == 0 {
+	if len(mirroredPaths) == 0 {
 		return nil, fmt.Errorf("%w: no OCI layout under %s", ErrBadBundle, images)
 	}
 

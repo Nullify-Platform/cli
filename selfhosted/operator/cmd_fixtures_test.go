@@ -153,7 +153,7 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		var downloads []release.Download
-		for _, file := range []string{release.ManifestFile, release.ManifestSignatureFile, "RELEASE-NOTES.md"} {
+		for _, file := range []string{release.ManifestFile, release.ManifestSignatureFile, "RELEASE-NOTES.md", infraArchiveName(req.Version)} {
 			if _, ok := f.files[req.Version+"/"+file]; ok {
 				downloads = append(downloads, release.Download{Name: file, URL: f.server.URL + "/files/" + req.Version + "/" + file})
 			}
@@ -230,6 +230,32 @@ func (f *releaseFixture) cacheRelease(t *testing.T, version string) {
 	}
 	_, err := cache.WriteFile(version, release.ChartArchiveName(version), f.archive)
 	require.NoError(t, err)
+}
+
+func infraArchiveName(version string) string {
+	return "nullify-infra-" + version + ".tar.gz"
+}
+
+// publishInfra signs release.json of version again with the Terraform module archive, and serves the archive.
+func (f *releaseFixture) publishInfra(t *testing.T, version string, archive []byte) {
+	t.Helper()
+	var m release.Manifest
+	require.NoError(t, json.Unmarshal(f.files[version+"/"+release.ManifestFile], &m))
+	m.Infra = &release.File{File: infraArchiveName(version), SHA256: sha256Text(archive)}
+	raw := mustJSON(t, m)
+	f.files[version+"/"+release.ManifestFile] = raw
+	f.files[version+"/"+release.ManifestSignatureFile] = f.signer.sign(t, raw)
+	f.files[version+"/"+infraArchiveName(version)] = archive
+
+	var index release.Index
+	require.NoError(t, json.Unmarshal(f.index, &index))
+	for i := range index.Releases {
+		if index.Releases[i].Version == version {
+			index.Releases[i].ReleaseJSONSHA256 = sha256Text(raw)
+		}
+	}
+	f.index = mustJSON(t, index)
+	f.indexSig = f.signer.sign(t, f.index)
 }
 
 // pushTestChart pushes a Helm chart artifact to the in-memory registry and

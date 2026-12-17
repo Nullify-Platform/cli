@@ -389,7 +389,7 @@ func (m model) footerView() string {
 		left = "↑ ↓ select · Enter confirm · esc exit"
 	case m.runningAgents() > 0 && !m.localOn:
 		left = fmt.Sprintf("/agents · %d running", m.runningAgents())
-	case !m.localOn && !isAgent(m.session):
+	case m.opts.Connect == nil && !m.localOn && !isAgent(m.session):
 		left = "Chat only · local tools off" + m.theme.Muted.Render(" · /help commands")
 		if m.width < 59 {
 			left = "Chat only · local tools off"
@@ -448,7 +448,7 @@ func (m model) footerView() string {
 	}
 
 	if m.opts.Connect != nil {
-		return ansi.Truncate("  "+m.theme.Accent.Render("◌ Connecting…")+"   esc to cancel", m.width, "…")
+		return ansi.Truncate("  "+left, m.width, "…")
 	}
 	right := m.theme.Success.Render("● ") + m.theme.Muted.Render("connected")
 	switch m.conn {

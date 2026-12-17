@@ -404,8 +404,7 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 	if err != nil {
 		return err
 	}
-	data := []string{"the generated Secrets (wrapping and encryption keys) of " + k.release, "the PersistentVolumeClaims (database, object store, vulnerability data)",
-		"the pipeline worker Deployments of earlier builds (worker versioning), which keep running"}
+	data := []string{"the generated Secrets (wrapping and encryption keys) of " + k.release, "the PersistentVolumeClaims (database, object store, vulnerability data)"}
 	for _, ns := range []string{jobsNamespaceOf(cmd.Context(), k), k.namespace + "-recipe-sandbox"} {
 		switch owned, err := k.releaseNamespace(cmd.Context(), ns); {
 		case err != nil:
@@ -420,6 +419,7 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 	if installed {
 		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
 	}
+	plan.Deletes = append(plan.Deletes, "the pipeline worker Deployments of every build (worker versioning keeps them on helm uninstall)")
 	if purge {
 		plan.Deletes = append(plan.Deletes, data...)
 		if deleteNamespace {
@@ -427,6 +427,7 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 		}
 	} else {
 		plan.Keeps = append(plan.Keeps, data...)
+		plan.Keeps = append(plan.Keeps, "task Jobs that still run in the Job namespace", "the PersistentVolumes of the kept claims and their cloud disks, which still cost money")
 	}
 	return emit(cmd, plan, func(w io.Writer) error {
 		if !installed && !purge {

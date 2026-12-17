@@ -534,7 +534,8 @@ func configLicenseSettings(ctx context.Context, s *settings, k *kube) ([]license
 
 // installedChart returns the chart of the installed release: --chart, else
 // the signed chart of the installed version from the licence, else the
-// recorded chart source. cleanup removes a private chart copy.
+// recorded chart source. A --license file without a credential uses the
+// credential of the licence Secret. cleanup removes a private chart copy.
 func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
 	ctx := cmd.Context()
 	if s.chart != "" {
@@ -552,6 +553,13 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 	claims, err := bundle.claims()
 	if err != nil {
 		return chartSource{}, nil, err
+	}
+	if bundle.Credential == "" && s.g.license != "" {
+		if raw, err := licenseFile(ctx, "", k); err == nil {
+			if installed, err := parseLicenseBundle(raw); err == nil {
+				bundle.Credential = installed.Credential
+			}
+		}
 	}
 	metadata, err := readReleaseMetadata(ctx, k)
 	if err != nil {

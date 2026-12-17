@@ -433,3 +433,32 @@ func TestOpenShiftAsksForAPrivateClass(t *testing.T) {
 	a.allowPublicApp = true
 	require.Equal(t, "openshift-default", a.ingressClassDefault())
 }
+
+func TestGatewayWithoutANamespaceIsInTheReleaseNamespace(t *testing.T) {
+	files := map[string]any{"ingress": map[string]any{"mode": "gateway", "gateway": map[string]any{"parentRefs": []any{map[string]any{"name": "private"}}}}}
+	a := &answers{}
+
+	a.prefillFromValues(withGatewayNamespaces(files, "nullify"))
+
+	require.Equal(t, "nullify/private", a.gatewayParent)
+	for _, q := range a.questions() {
+		if q.flag == "ingress-peer-namespace" {
+			require.Equal(t, "nullify", q.fallback)
+		}
+	}
+	require.NotContains(t, files["ingress"].(map[string]any)["gateway"].(map[string]any)["parentRefs"].([]any)[0], "namespace", "the files stay as the operator wrote them")
+}
+
+func TestManagedGatewayGivesItsAddressRanges(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.ingressMode, a.gatewayParent, a.webhookGateway, a.tlsMode, a.tlsIssuer, a.webhookClass = "gateway", "gateways/private", "gateways/public", "upstream", "", ""
+	a.ingressPeerNamespace, a.ingressPeerCIDRs = "", "10.9.0.0/23, 35.191.0.0/16"
+
+	values, err := initValues(t, a)
+
+	require.NoError(t, err)
+	require.Equal(t, []any{
+		map[string]any{"ipBlock": map[string]any{"cidr": "10.9.0.0/23"}},
+		map[string]any{"ipBlock": map[string]any{"cidr": "35.191.0.0/16"}},
+	}, valueAt(t, values, "ingress.allowFrom"), "a Gateway with no Pods in the cluster admits no namespace")
+}

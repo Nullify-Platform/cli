@@ -365,8 +365,12 @@ func (a *answers) questions() []question {
 		tlsDefault = "upstream"
 		qs = append(qs,
 			question{field: &a.gatewayParent, flag: "gateway-parent", prompt: "Gateway as namespace/name[/section]"},
-			question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
+			question{field: &a.ingressPeerCIDRs, flag: "ingress-peer-cidrs", optional: true,
+				prompt: "Address ranges of the Gateway load balancer, comma-separated, only when it runs outside the cluster, such as a GKE Gateway (empty: the Gateway has proxy Pods)"})
+		if a.ingressPeerCIDRs == "" {
+			qs = append(qs, question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
+		}
 	} else if a.ingressMode != "none" {
 		qs = append(qs, question{field: &a.ingressClass, flag: "ingress-class", prompt: "IngressClass of your private ingress controller", fallback: a.ingressClassDefault(),
 			usage: "IngressClass of your private ingress controller, for the web app and the API. On openshift, openshift-<name> of an IngressController with scope Internal: the default one has a public load balancer on most clouds"})
@@ -1562,18 +1566,21 @@ func (a *answers) tlsValues() map[string]any {
 
 func (a *answers) ingressValues() map[string]any {
 	ingress := map[string]any{"mode": a.ingressMode}
+	var peers []any
 	if a.ingressPeerNamespace != "" {
-		ingress["allowFrom"] = []any{map[string]any{"namespaceSelector": map[string]any{
+		peers = append(peers, map[string]any{"namespaceSelector": map[string]any{
 			"matchLabels": map[string]any{"kubernetes.io/metadata.name": a.ingressPeerNamespace},
-		}}}
+		}})
 	}
 	if a.ingressPeerCIDRs != "" {
-		var peers []any
 		for _, cidr := range strings.Split(a.ingressPeerCIDRs, ",") {
 			peers = append(peers, map[string]any{"ipBlock": map[string]any{"cidr": strings.TrimSpace(cidr)}})
 		}
+	}
+	if len(peers) > 0 {
 		ingress["allowFrom"] = peers
 	}
+
 	if a.ingressMode == "gateway" {
 		ingress["gateway"] = map[string]any{"parentRefs": []any{gatewayParentRef(a.gatewayParent)}}
 		return ingress

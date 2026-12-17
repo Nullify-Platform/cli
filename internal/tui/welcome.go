@@ -15,7 +15,7 @@ type welcomeLink struct {
 }
 
 func (m model) showWelcome() bool {
-	return m.canPoint() && (m.home.open || len(m.scrollback.lines) == 0) && m.state.Turn == nil &&
+	return (m.canPoint() || m.opts.Connect != nil) && (m.home.open || len(m.scrollback.lines) == 0) && m.state.Turn == nil &&
 		m.running == nil && m.userRun == nil && m.external == 0
 }
 
@@ -57,7 +57,7 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	switch {
 	case m.opts.Welcome != "":
 		note = m.opts.Welcome
-	case !m.localOn:
+	case !m.localOn && m.opts.Connect == nil:
 		note = "Local tools are off: " + m.offText() + "."
 	}
 	if note != "" && height > len(lines)+1 {
@@ -72,7 +72,7 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	}
 
 	var links []welcomeLink
-	if m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
+	if m.opts.Connect == nil && m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
 		security := []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
 		if len(m.home.rows) > 0 && height >= len(lines)+len(m.home.rows)+2 {
 			for _, row := range m.home.rows {

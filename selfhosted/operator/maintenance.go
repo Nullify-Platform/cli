@@ -72,8 +72,12 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 			return fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends, or add --force when that run no longer runs",
 				ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
 		case j.unfinished() && j.Operation != operationMaintenance:
-			return fmt.Errorf("%w: maintenance off would end the %s of release %s, which is %s. Continue it (nullify selfhosted %s --resume --apply, or the %s again), revert it with nullify selfhosted rollback --backup <dir> --apply, or add --force to start the workloads on the current revision",
-				ErrUnfinishedJournal, j.Operation, k.release, j.State, j.Operation, j.Operation)
+			next, revert := "nullify selfhosted "+j.Operation+" again", ""
+			if j.Operation == operationUpgrade {
+				next, revert = "nullify selfhosted upgrade --resume --apply", j.revertHint(k)
+			}
+			return fmt.Errorf("%w: maintenance off would end the %s of release %s, which is %s. Continue it (%s)%s, or add --force to start the workloads on the current revision",
+				ErrUnfinishedJournal, j.Operation, k.release, j.State, next, revert)
 		}
 	}
 
@@ -192,27 +196,34 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 	if err != nil {
 		return err
 	}
-	if lease == nil {
-		_, _ = fmt.Fprintf(k.stdout, "release %s has no maintenance lock\n", k.release)
-		return nil
-	}
-	if !apply {
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would remove the maintenance lock of release %s: %s. Add --apply\n", k.release, lease.describe())
-		return nil
-	}
-	if err := confirmDestructive(k, in, yes, confirmRelease, fmt.Sprintf("Remove the maintenance lock of release %s: %s. Do this only when that operation no longer runs",
-		k.release, lease.describe())); err != nil {
-		return err
-	}
-	if err := deleteLease(ctx, k); err != nil {
-		return err
-	}
-
 	j, err := readJournal(ctx, k)
 	if err != nil {
 		return err
 	}
-	if j != nil && j.State == journalRunning {
+	running := j != nil && j.State == journalRunning
+	if lease == nil && !running {
+		_, _ = fmt.Fprintf(k.stdout, "release %s has no maintenance lock\n", k.release)
+		return nil
+	}
+	held := "a journal that says running, with no lock"
+	if lease != nil {
+		held = lease.describe()
+	}
+	if !apply {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would remove the maintenance lock of release %s: %s. Add --apply\n", k.release, held)
+		return nil
+	}
+	if err := confirmDestructive(k, in, yes, confirmRelease, fmt.Sprintf("Remove the maintenance lock of release %s: %s. Do this only when that operation no longer runs",
+		k.release, held)); err != nil {
+		return err
+	}
+	if lease != nil {
+		if err := deleteLease(ctx, k); err != nil {
+			return err
+		}
+	}
+
+	if running {
 		j.State, j.Error = journalFailed, "unlocked by "+operatorName()+" with nullify selfhosted maintenance unlock --force"
 		if err := j.write(ctx, k, time.Now()); err != nil {
 			return err

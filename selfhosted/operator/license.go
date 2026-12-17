@@ -25,7 +25,10 @@ const (
 	// licence Secret. The release reads it next to license.json.
 	revocationsSecretKey = "revocations.json"
 	revocationsFormat    = "nullify-revocations/v1"
-	usageSigningKeyName  = "usage-signing-key.pem"
+	// pendingSecretKey is the key of the licence Secret with a newer licence that the licence sync did not
+	// install, because it changes settings of the release.
+	pendingSecretKey    = "pending-license.json"
+	usageSigningKeyName = "usage-signing-key.pem"
 )
 
 type usageExportOptions struct {
@@ -55,6 +58,11 @@ func licensePublicKeyCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			refs, err := readReleaseSecrets(cmd.Context(), k)
+			if err != nil {
+				return err
+			}
+			secret, keyName := refs.signingRef(secret, keyName)
 			key, err := readUsageSigningKey(cmd.Context(), k, secret, keyName)
 			if err != nil {
 				return err
@@ -65,8 +73,8 @@ func licensePublicKeyCommand(s *settings) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&secret, "signing-secret", "", "Secret with the install usage signing key (default <release>-generated)")
-	cmd.Flags().StringVar(&keyName, "signing-key", usageSigningKeyName, "key of the usage signing key in --signing-secret")
+	cmd.Flags().StringVar(&secret, "signing-secret", "", "Secret with the install usage signing key (default: the Secret of the release)")
+	cmd.Flags().StringVar(&keyName, "signing-key", "", "key of the usage signing key in --signing-secret (default "+usageSigningKeyName+")")
 	return cmd
 }
 
@@ -76,6 +84,8 @@ type licenseInstallOptions struct {
 	signingSecret   string
 	signingKeyName  string
 	revocations     string
+	// pending installs the licence that the licence sync put in the licence Secret under pendingSecretKey.
+	pending bool
 }
 
 func licenseInstallCommand(s *settings) *cobra.Command {
@@ -85,26 +95,41 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 		Use:   "install <" + LicenseFileName + ">",
 		Short: "Check the licence file of the install and put it in the licence Secret of the release",
 		Long: "install reads the licence bundle (" + LicenseFileName + ") or a signed licence file, and a Job of the release\n" +
-			"checks the licence signature, the install id in --generated-secret and, when the licence names an install public\n" +
-			"key, its match to the usage signing key. Use --signing-secret and --signing-key to match custom\n" +
-			"billing.cloud.installKeySecret values. The command then writes the licence bundle to --secret under\n" +
-			licenseSecretKey + ". A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
-			"It refuses a licence that is older than the installed one (serial, then issue time) or whose grace period\n" +
-			"has ended. When the new licence decides other settings (billing mode, AI mode, region), it upgrades the\n" +
+			"checks the licence signature, the install id and, when the licence names an install public key, its match to\n" +
+			"the usage signing key. It also checks that the install will accept the licence: the revocation list, the dates\n" +
+			"and the newest licence that the install accepted. The command then writes the licence bundle to the licence\n" +
+			"Secret of the release under " + licenseSecretKey + ". The Secret names come from the values of the installed release.\n" +
+			"A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
+			"--pending installs the newer licence that the licence sync of a connected install received but did not\n" +
+			"install, because it changes settings of the release. It takes no licence file.\n" +
+			"When the new licence decides other settings (billing mode, AI mode, region), it upgrades the\n" +
 			"release on its installed chart with them, which restarts the Pods that read them.\n" +
 			"To request an install licence or a renewal, send Nullify the token that nullify selfhosted license request\n" +
 			"prints. It holds the install id and the install public key. A download licence, which names no install, only\n" +
 			"gets the release and the registry credentials: no install accepts it.\n" +
 			"Without --apply it checks the licence against the Secrets of the cluster, prints the unverified licence and the\n" +
 			"Secret it would write, and changes nothing.",
-		Args:         cobra.ExactArgs(1),
+		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if (len(args) == 1) == o.pending {
+				return fmt.Errorf("%w: give the licence file or --pending", ErrInvalidOption)
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
 			}
-			bundle, err := readLicenseBundle(args[0])
+			refs, err := readReleaseSecrets(cmd.Context(), k)
+			if err != nil {
+				return err
+			}
+			o = o.withDefaults(refs)
+			var bundle LicenseBundle
+			if o.pending {
+				bundle, err = pendingLicense(cmd.Context(), k, o.secret)
+			} else {
+				bundle, err = readLicenseBundle(args[0])
+			}
 			if err != nil {
 				return err
 			}
@@ -117,20 +142,58 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
 				return err
 			}
-			if installed, err := k.releaseInstalled(cmd.Context()); err != nil || !installed {
-				return err
+			if !refs.Installed {
+				return nil
 			}
-			return s.reapplyLicenseValues(cmd, k)
+			if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the licence is installed; its settings are not applied to the release now: %v. "+
+					"The operation that holds the release applies them when it continues or ends\n", err)
+				return nil
+			}
+			if err := s.reapplyLicenseValues(cmd, k); err != nil {
+				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
+					"To try again, run the same license install command again", o.secret, err)
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "verify the licence and write it to the Secret (default: preview only)")
-	f.StringVar(&o.secret, "secret", "", "Secret to write, the license.existingSecret value (default <release>-license)")
-	f.StringVar(&o.generatedSecret, "generated-secret", "", "Secret with install-id, the advanced.secrets.generatedSecret value (default <release>-generated)")
-	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key, billing.cloud.installKeySecret.name (default --generated-secret)")
-	f.StringVar(&o.signingKeyName, "signing-key", usageSigningKeyName, "Key in the signing Secret, billing.cloud.installKeySecret.key")
+	f.StringVar(&o.secret, "secret", "", "Secret to write (default: the licence Secret of the release)")
+	f.StringVar(&o.generatedSecret, "generated-secret", "", "Secret with install-id (default: the generated Secret of the release)")
+	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default: billing.cloud.installKeySecret of the release, else --generated-secret)")
+	f.StringVar(&o.signingKeyName, "signing-key", "", "key in the signing Secret (default "+usageSigningKeyName+")")
+	f.BoolVar(&o.pending, "pending", false, "install the newer licence that the licence sync received and did not install")
 	f.StringVar(&o.revocations, "revocations", "", "signed revocation list ("+revocationsSecretKey+") from Nullify to write next to the licence (default: keep the installed list)")
 	return cmd
+}
+
+// withDefaults fills the Secret names that the flags leave empty from the release.
+func (o licenseInstallOptions) withDefaults(refs releaseSecrets) licenseInstallOptions {
+	if o.generatedSecret != "" {
+		refs.Generated = o.generatedSecret
+		if o.signingSecret == "" {
+			o.signingSecret = o.generatedSecret
+		}
+	}
+	o.secret = firstNonEmpty(o.secret, refs.License)
+	o.generatedSecret = refs.Generated
+	o.signingSecret, o.signingKeyName = refs.signingRef(o.signingSecret, o.signingKeyName)
+	return o
+}
+
+// pendingLicense reads the licence that the licence sync put in the licence Secret for the operator.
+func pendingLicense(ctx context.Context, k *kube, secret string) (LicenseBundle, error) {
+	_, data, _, err := readSecret(ctx, k, secret)
+	if err != nil {
+		return LicenseBundle{}, err
+	}
+	raw := data[pendingSecretKey]
+	if len(raw) == 0 {
+		return LicenseBundle{}, fmt.Errorf("%w: Secret %s has no pending licence. nullify selfhosted license show prints the installed one; to renew, install the licence file that Nullify sent",
+			ErrInvalidOption, secret)
+	}
+	return parseLicenseBundle(raw)
 }
 
 func licenseShowCommand(s *settings) *cobra.Command {
@@ -251,7 +314,7 @@ func checkLicenseInstall(ctx context.Context, k *kube, o licenseInstallOptions, 
 }
 
 // installLicense verifies the licence of bundle for the install and writes
-// the bundle to the licence Secret of the release.
+// the bundle to the licence Secret of the release. o has the Secret names (withDefaults).
 func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundle LicenseBundle) error {
 	claims, err := bundle.claims()
 	if err != nil {
@@ -260,14 +323,12 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	if err := k.refuseDownloadLicense(claims); err != nil {
 		return err
 	}
-	generatedSecret := firstNonEmpty(o.generatedSecret, name(k.release, "generated"))
-	installID, err := secretValue(ctx, k, generatedSecret, "install-id")
+	installID, err := secretValue(ctx, k, o.generatedSecret, "install-id")
 	if err != nil {
 		return fmt.Errorf("read the install id of the licence for install %s: %w. Run %s, send Nullify the token, and install the licence file that Nullify sends for it",
 			claims.InstallID, err, k.licenseRequestCommand())
 	}
-	secretName := firstNonEmpty(o.secret, name(k.release, "license"))
-	_, installed, _, err := readSecret(ctx, k, secretName)
+	_, installed, _, err := readSecret(ctx, k, o.secret)
 	if err != nil {
 		return err
 	}
@@ -276,44 +337,45 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 		return err
 	}
 	bundle = withInstalledLicense(bundle, installed)
+	data, err := renewedLicenseData(bundle, installed, split, time.Now())
+	if err != nil {
+		return err
+	}
+	if o.revocations != "" {
+		if data[revocationsSecretKey], err = readRevocations(o.revocations); err != nil {
+			return err
+		}
+	}
 
-	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID)})
+	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, Revocations: data[revocationsSecretKey], InstallID: string(installID), Admit: true})
 	verified := err == nil
 	if errors.Is(err, ErrReleaseMissing) {
 		summary, err = unverifiedLicenseSummary(bundle, string(installID))
 	}
 	if err != nil {
-		return fmt.Errorf("verify the licence file: %w", err)
+		return fmt.Errorf("verify the licence file (Secret %s is not changed): %w", o.secret, err)
+	}
+	if claims, err = bundle.claims(); err != nil || claims.ID != summary.ID {
+		return fmt.Errorf("%w: the check answered for licence %q, not for this file; Secret %s is not changed. Run the command again", ErrLicenseInvalid, summary.ID, o.secret)
 	}
 	if summary.InstallPublicKey != "" {
-		signingSecret := firstNonEmpty(o.signingSecret, generatedSecret)
-		key, err := readUsageSigningKey(ctx, k, signingSecret, o.signingKeyName)
+		key, err := readUsageSigningKey(ctx, k, o.signingSecret, o.signingKeyName)
 		if err != nil {
-			return fmt.Errorf("check the licence install key in Secret %s: %w", signingSecret, err)
+			return fmt.Errorf("check the licence install key in Secret %s: %w", o.signingSecret, err)
 		}
 		if summary.InstallPublicKey != encodePublicKey(key.Public().(ed25519.PublicKey)) {
-			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license request", ErrLicenseInstallKey, summary.ID, signingSecret, o.signingKeyName)
+			return fmt.Errorf("%w: licence %s, Secret %s key %s; check the signing flags or request a licence with nullify selfhosted license request", ErrLicenseInstallKey, summary.ID, o.signingSecret, o.signingKeyName)
 		}
 	}
 
-	var revocations []byte
-	if o.revocations != "" {
-		if revocations, err = readRevocations(o.revocations); err != nil {
-			return err
-		}
-	}
-	data, err := renewedLicenseData(bundle, installed, split, time.Now())
-	if err != nil {
-		return err
-	}
-	if revocations != nil {
-		data[revocationsSecretKey] = revocations
-	}
-	if err := writeSecret(ctx, k, k.namespace, secretName, "Opaque", data, nil); err != nil {
+	if err := writeSecret(ctx, k, k.namespace, o.secret, "Opaque", data, nil); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
-		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), secretName)
+		summary.ID, summary.Customer, summary.Plan, summary.ExpiresAt.Format(time.DateOnly), o.secret)
+	if summary.IntegrityNote != "" {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: %s\n", summary.IntegrityNote)
+	}
 	if !verified {
 		_, _ = fmt.Fprintf(k.stdout, "the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n")
 	}
@@ -451,7 +513,7 @@ func pullSecretCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.tokenServiceURL, "token-service-url", "", "https URL of the Nullify token service (advanced.images.pullCredentials.tokenServiceURL)")
 	f.StringVar(&o.registry, "registry", "", "Expected registry host, including its port if used, without any repository path")
 	f.StringVar(&o.licenseFile, "license-file", "", "licence file (default license.json of --license-secret)")
-	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file (default <release>-license)")
+	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file (default: the licence Secret of the release)")
 	f.StringVar(&o.secret, "secret", "", "image pull secret (default <release>-registry, advanced.images.pullCredentials.secretName)")
 	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "Job namespace of the release (default <namespace>-jobs, advanced.jobs.namespace)")
 	return cmd
@@ -481,7 +543,15 @@ func writePullSecret(ctx context.Context, k *kube, o pullSecretOptions, client r
 	if o.licenseFile != "" {
 		raw, err = os.ReadFile(o.licenseFile)
 	} else {
-		raw, err = licenseSecretFile(ctx, k, firstNonEmpty(o.licenseSecret, name(k.release, "license")))
+		secret := o.licenseSecret
+		if secret == "" {
+			refs, err := readReleaseSecrets(ctx, k)
+			if err != nil {
+				return err
+			}
+			secret = refs.License
+		}
+		raw, err = licenseSecretFile(ctx, k, secret)
 	}
 	if err != nil {
 		return fmt.Errorf("read the licence: %w", err)
@@ -633,12 +703,24 @@ func usageExport(ctx context.Context, k *kube, o usageExportOptions, now time.Ti
 		return err
 	}
 
+	refs, err := readReleaseSecrets(ctx, k)
+	if err != nil {
+		return err
+	}
+	signingSecret, signingKey := refs.signingRef(o.signingSecret, o.signingKeyName)
+	licenseSecret := firstNonEmpty(o.licenseSecret, refs.License)
+	for _, input := range []jobInput{{secret: licenseSecret, key: licenseSecretKey}, {secret: signingSecret, key: signingKey}} {
+		if _, err := secretValue(ctx, k, input.secret, input.key); err != nil {
+			return fmt.Errorf("the usage export needs this Secret: %w", err)
+		}
+	}
+
 	report, summary, err := k.usageExporter().Export(ctx, UsageRequest{
 		From:           from,
 		To:             to,
-		LicenseSecret:  firstNonEmpty(o.licenseSecret, name(k.release, "license")),
-		SigningSecret:  firstNonEmpty(o.signingSecret, name(k.release, "generated")),
-		SigningKeyName: o.signingKeyName,
+		LicenseSecret:  licenseSecret,
+		SigningSecret:  signingSecret,
+		SigningKeyName: signingKey,
 	})
 	if err != nil {
 		return fmt.Errorf("export the usage of release %s: %w", k.release, err)
@@ -678,7 +760,7 @@ func usagePeriod(fromFlag, toFlag string, now time.Time) (time.Time, time.Time, 
 }
 
 func readUsageSigningKey(ctx context.Context, k *kube, secret, keyName string) (ed25519.PrivateKey, error) {
-	raw, err := secretValue(ctx, k, firstNonEmpty(secret, name(k.release, "generated")), keyName)
+	raw, err := secretValue(ctx, k, secret, keyName)
 	if err != nil {
 		return nil, err
 	}

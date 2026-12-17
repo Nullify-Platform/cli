@@ -177,6 +177,23 @@ func peerNamespace(values map[string]any) (string, bool) {
 	return "", true
 }
 
+// withGatewayNamespaces returns a copy of values in which each Gateway
+// reference names its namespace. Gateway API reads a reference without one as
+// the namespace of the HTTPRoute, which is the namespace of the release.
+func withGatewayNamespaces(values map[string]any, namespace string) map[string]any {
+	values = deepCopyValues(values)
+	for _, path := range []string{"ingress.gateway.parentRefs", "exposure.webhooks.gateway.parentRefs"} {
+		value, _ := valuesAt(values, path)
+		refs, _ := value.([]any)
+		for _, item := range refs {
+			if ref, ok := item.(map[string]any); ok && (ref["namespace"] == nil || ref["namespace"] == "") {
+				ref["namespace"] = namespace
+			}
+		}
+	}
+	return values
+}
+
 // parentRef reads the first Gateway of a parentRefs list as
 // namespace/name[/section].
 func parentRef(path string) func(map[string]any) (string, bool) {

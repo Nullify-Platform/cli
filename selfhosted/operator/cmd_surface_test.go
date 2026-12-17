@@ -190,6 +190,7 @@ func TestStatusClusterFacts(t *testing.T) {
 	k := &kube{namespace: "team", release: "acme", stdout: new(strings.Builder), stderr: new(strings.Builder)}
 	fakeTools(t, []response{
 		{match: "helm * get metadata acme --output json", out: `{"version":"1.2.0","revision":4}`},
+		{match: "helm*list*", out: "[]"},
 		{match: "kubectl * get configmap acme-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"v1.2.0\",\"migrationKey\":\"m-0042\"}"}}`},
 		{match: "kubectl * get secret acme-license -o json", out: string(secret)},
 		{match: "kubectl * get lease acme-maintenance *", out: "", next: leaseJSON(t, "other@laptop", time.Now())},
@@ -459,8 +460,8 @@ func TestLicensedChartPullsTheSignedChart(t *testing.T) {
 	s.removeChart()
 	require.NoFileExists(t, s.chart)
 
-	s = &settings{opts: f.options(), version: "1.1.0", g: globalOptions{distURL: f.server.URL, license: licence}}
-	require.NoError(t, s.licensedChart(cmd, lic))
+	s = &settings{opts: f.options(), version: "1.1.0", g: globalOptions{distURL: f.server.URL}}
+	require.NoError(t, s.licensedChart(cmd, lic), "the licence of the cluster is enough, without --license")
 	require.Contains(t, s.chart, "nullify-1.1.0.tgz")
 
 	old := f.options()
@@ -601,7 +602,7 @@ func TestLicenseRequestCommand(t *testing.T) {
 		"install-id":        base64.StdEncoding.EncodeToString([]byte("install-a\n")),
 		usageSigningKeyName: base64.StdEncoding.EncodeToString(pemKey),
 	}})
-	fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json", out: string(secret)}})
+	fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl * get secret nullify-generated *-o json", out: string(secret)}})
 
 	out, _, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
 	require.NoError(t, err)
@@ -614,7 +615,7 @@ func TestLicenseRequestCommand(t *testing.T) {
 
 func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json"}})
+	calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl * get secret nullify-generated *-o json"}})
 
 	out, stderr, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--apply", "--output", "json")
 
@@ -628,7 +629,7 @@ func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T)
 
 func TestLicenseRequestWithoutApplyMakesNothing(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json"}})
+	calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl * get secret nullify-generated *-o json"}})
 
 	out, _, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
 
@@ -638,7 +639,7 @@ func TestLicenseRequestWithoutApplyMakesNothing(t *testing.T) {
 	require.Equal(t, LicenseRequestPreview{Namespace: "nullify", SecretName: "nullify-generated", WouldMake: []string{"install-id", usageSigningKeyName}}, preview)
 	require.NotContains(t, out, licenseRequestPrefix)
 	for _, call := range loggedCalls(t, calls) {
-		require.Contains(t, call, " get ")
+		require.Regexp(t, " get |^helm .* list ", call)
 	}
 
 	out, _, err = runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c")

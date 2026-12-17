@@ -68,6 +68,7 @@ async def start_fixture(runner, home):
 
 class Fixture:
     def __init__(self):
+        self.open_socket = asyncio.Event()
         self.chats = 0
         self.sent = []
         self.history = []
@@ -497,6 +498,7 @@ class Fixture:
             return web.json_response({"total": 1 if filtered else 2})
         if not req.path.endswith("/broadcast"):
             raise web.HTTPNotFound()
+        await self.open_socket.wait()
         ws = web.WebSocketResponse()
         await ws.prepare(req)
         topic = ""
@@ -542,6 +544,8 @@ class Fixture:
 
 async def run(browser, exe, output, before=False):
     fixture = Fixture()
+    if before:
+        fixture.open_socket.set()
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", fixture.handle)
     runner = web.AppRunner(app)
@@ -585,15 +589,27 @@ echo '{"total_count":2,"items":[{"title":"Autofix dependency","html_url":"https:
                 print(await t.screen())
             raise
         finally:
+            fixture.open_socket.set()
             await t.close()
             await runner.cleanup()
 
 
 async def exercise(t, fixture, project, before):
     await t.expect("No, chat without local tools")
-    await t.expect("● connected")
+    if before:
+        await t.expect("● connected")
     await asyncio.sleep(0.55)
     await t.key("2")
+    if not before:
+        await t.expect("❯")
+        await t.keys.type("early draft")
+        screen = await t.expect("early draft")
+        assert "Connecting" not in screen and "● connected" not in screen
+        await t.shot("before-socket")
+        fixture.open_socket.set()
+        await t.expect("● connected")
+        await t.expect("early draft")
+        await t.key("Control+u")
     await t.expect("posture unavailable")
     fixture.fail_posture = False
 
@@ -783,7 +799,18 @@ async def exercise(t, fixture, project, before):
     assert len(fixture.sent) == 1
     await t.resize(110, 30)
 
+    await t.submit("/tickets")
+    await t.expect("Restore CI")
+    await t.expect("High ticket")
+    await t.shot("assigned-tickets")
+    await t.key("Escape")
+    await t.submit("/reviews --help")
+    await t.expect("/reviews [--page")
+    await t.shot("filtered-help")
+    await t.key("Escape")
     await t.keys.type("/")
+    await t.expect("❯ /home")
+    await t.key("ArrowDown")
     await t.expect("❯ /help")
     await t.key("ArrowDown")
     await t.expect("❯ /clear")

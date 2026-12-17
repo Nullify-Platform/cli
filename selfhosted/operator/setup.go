@@ -447,7 +447,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		if err != nil {
 			return nil, err
 		}
-		a.prefillFromValues(merged)
+		a.prefillFromValues(withGatewayNamespaces(merged, r.k.namespace))
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 		if err := a.collect(r.p); err != nil {
 			return nil, fmt.Errorf("%w. %s", err, hint)
@@ -690,7 +690,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 	state.LicenseID, state.Connectivity, state.Region = r.lic.claims.ID, r.result.Connectivity, r.result.Region
 	state.ChartVersion, state.OwnValues = r.values.chartVersion, len(r.s.values) > 0
 	state.saveAnswers(r.a)
-	if err := checkLeaseFree(ctx, k, time.Now()); err != nil {
+	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
 		return err
 	}
 

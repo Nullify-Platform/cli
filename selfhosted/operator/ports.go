@@ -68,10 +68,15 @@ type LicenseAuthority interface {
 // Secret of the release namespace that holds the licence file under
 // license.json, when the licence is in the cluster.
 type LicenseRequest struct {
-	License    []byte
-	Secret     string
-	InstallID  string
-	Deployment Deployment
+	License []byte
+	// Revocations is the revocation list that the install will hold with License, or nil.
+	Revocations []byte
+	Secret      string
+	InstallID   string
+	Deployment  Deployment
+	// Admit also checks that the install accepts the licence now: the revocation list, the dates, and the
+	// newest licence that the install accepted.
+	Admit bool
 }
 
 // Deployment is the configuration of the release that the licence must allow.
@@ -104,6 +109,10 @@ type LicenseSummary struct {
 	// Problems are the settings of the Deployment that the licence does not
 	// allow.
 	Problems []LicenseProblem `json:"problems,omitempty"`
+	// IntegrityChecked is true when the check read the licence state that the install stored.
+	// IntegrityNote says why it did not, or why the install can still refuse new work.
+	IntegrityChecked bool   `json:"integrityChecked,omitempty"`
+	IntegrityNote    string `json:"integrityNote,omitempty"`
 }
 
 // LicenseProfile is the deployment profile that the licence sets. The install
@@ -195,4 +204,7 @@ var (
 	// ErrLicenseInstallKey is returned when the licence names another install
 	// public key than the usage signing key of the release.
 	ErrLicenseInstallKey = errors.New("the licence names another install public key")
+	// ErrLicenseRefused is returned for a valid licence of this install that
+	// the install does not accept now.
+	ErrLicenseRefused = errors.New("the install does not accept the licence")
 )

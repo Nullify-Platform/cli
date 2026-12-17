@@ -362,7 +362,7 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 		m.input.SetValue(strings.TrimSuffix(value, `\`) + "\n")
 		return m, nil
 	}
-	if strings.HasPrefix(value, "/") && !strings.Contains(value, "\n") && !m.isCommand(value) {
+	if m.opts.Connect == nil && strings.HasPrefix(value, "/") && !strings.Contains(value, "\n") && !m.isCommand(value) {
 		m.setHint("Unknown command " + strings.Fields(value)[0] + ". Type /help for the list.")
 		return m, nil
 	}
@@ -376,6 +376,12 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 	m.input.Reset()
 	m.completions = nil
 	m.overlay = overlayNone
+	if m.opts.Connect != nil {
+		if strings.TrimSpace(value) != "" {
+			m.queue = append(m.queue, queuedPrompt{display: value, text: value})
+		}
+		return m, nil
+	}
 	next, cmd := m.submit(value)
 	return next, cmd
 }

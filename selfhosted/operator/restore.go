@@ -29,6 +29,9 @@ type restoreOptions struct {
 	secretsOnly bool
 	// confirmed is true when --confirm-release names the release.
 	confirmed bool
+	// refreshPullSecrets writes a fresh registry login to the image pull
+	// Secrets of the release, whose saved copy has expired.
+	refreshPullSecrets func(context.Context, *kube, *chartValues) error
 }
 
 type savedSecret struct {
@@ -59,7 +62,16 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if manifest, err = readBackup(o.from, o.secretsOnly); err != nil {
 			return err
 		}
+		switch err := verifyChecksums(o.from); {
+		case errors.Is(err, ErrNoChecksums):
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: backup %s has no %s, so its files cannot be checked; a CLI before checksums wrote it\n", o.from, checksumsFile)
+		case err != nil:
+			return fmt.Errorf("%w. The backup is damaged: restore from another backup. Nothing changed", err)
+		}
 		if secrets, err = decryptSecrets(ctx, filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
+			return err
+		}
+		if secrets, err = keepNewerSecrets(ctx, k, secrets); err != nil {
 			return err
 		}
 		if manifest.Release != "" && manifest.Release != k.release {
@@ -170,7 +182,9 @@ func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err 
 			j.State = journalInterrupted
 		}
 		j.record(stepRestore, stepFailed, err.Error(), time.Now())
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock until nullify selfhosted restore succeeds", err), j.save(ctx, k, time.Now()))
+		return errors.Join(fmt.Errorf("%w; the workloads stay stopped and the release keeps the maintenance lock. Fix the cause and run the same restore "+
+			"command again; or, to give up the restore and start the workloads on the data they now hold, run nullify selfhosted maintenance off --apply --force", err),
+			j.save(ctx, k, time.Now()))
 	}
 	j.State = journalDone
 	j.record(stepRestore, stepDone, "", time.Now())
@@ -184,9 +198,23 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool,
 		if err := restoreSecrets(ctx, k, secrets, present); err != nil {
 			return err
 		}
+		if values.Advanced.Images.PullCredentials.Enabled && o.refreshPullSecrets != nil {
+			if err := o.refreshPullSecrets(ctx, k, values); err != nil {
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: refresh the image pull Secrets: %v. If Pods show ImagePullBackOff, run nullify selfhosted registry pull-secret refresh --apply\n", err)
+			}
+		}
 	}
 	if installed {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s is installed; it keeps its current values, not those of the backup\n", k.release)
+		if o.stamp == "" {
+			loadData := load
+			load = func(ctx context.Context) error {
+				if err := loadData(ctx); err != nil {
+					return err
+				}
+				return restoreObjectStoreUsers(ctx, k, values, o.force && present[values.facts.Blob.Secret], o.timeout)
+			}
+		}
 	} else {
 		if err := initSecrets(ctx, k, values); err != nil {
 			return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
@@ -231,14 +259,14 @@ func restoreKeySecrets(ctx context.Context, k *kube, secrets []savedSecret, forc
 }
 
 // warnMissingLicense tells the operator that a restored release has no
-// licence Secret: a backup holds the install id but never the licence file.
+// licence Secret.
 func warnMissingLicense(ctx context.Context, k *kube, values *chartValues) {
 	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
 	out, err := k.kubectlIn(ctx, "get", "secret", secret, "--ignore-not-found", "--output=name")
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		return
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s (the licence) does not exist: no agent run starts until you run nullify selfhosted license install <license.json>; the backup holds the install id, not the licence file\n", secret)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s (the licence) does not exist: no agent run starts until you run nullify selfhosted license install %s --apply; the backup did not hold the licence Secret\n", secret, LicenseFileName)
 }
 
 // restoreTarget returns the values and facts of the release that the restore
@@ -412,9 +440,40 @@ func decryptSecrets(ctx context.Context, path, key string) ([]savedSecret, error
 		if secret.Kind != "Secret" || secret.APIVersion != "v1" || secret.Metadata.Name == "" || secret.Data == nil {
 			return nil, fmt.Errorf("%w: item %d in %s is not a v1 Secret with a name and data", ErrInvalidBackup, i+1, path)
 		}
+		if !slices.Contains(restorableSecretTypes, secret.Type) {
+			return nil, fmt.Errorf("%w: Secret %s in %s has type %s, which a backup never holds. Nothing changed", ErrInvalidBackup, secret.Metadata.Name, path, secret.Type)
+		}
 		delete(secret.Metadata.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
 	}
 	return list.Items, nil
+}
+
+// restorableSecretTypes are the Secret types that export-secrets.sh saves.
+// A restore refuses others, such as a service account token.
+var restorableSecretTypes = []string{"", "Opaque", "kubernetes.io/tls", "kubernetes.io/dockerconfigjson"}
+
+// keepNewerSecrets leaves out the saved licence and image pull Secrets that
+// the cluster has. The licence sync, licence install and the pull-credentials
+// CronJob rewrite them after the backup, so the cluster holds the newer
+// copy: an older licence is refused and an old registry login has expired.
+func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]savedSecret, error) {
+	var restored []savedSecret
+	for _, secret := range secrets {
+		if secret.Type != "kubernetes.io/dockerconfigjson" && secret.Data[licenseSecretKey] == "" {
+			restored = append(restored, secret)
+			continue
+		}
+		out, err := k.kubectlIn(ctx, "get", "secret", secret.Metadata.Name, "--ignore-not-found", "--output=name")
+		if err != nil {
+			return nil, fmt.Errorf("read Secret %s: %w", secret.Metadata.Name, err)
+		}
+		if strings.TrimSpace(string(out)) == "" {
+			restored = append(restored, secret)
+			continue
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: keeping the current Secret %s; the copy in the backup is older\n", secret.Metadata.Name)
+	}
+	return restored, nil
 }
 
 // presentSecrets returns the saved Secrets that the cluster has. One with
@@ -458,6 +517,9 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 		verb := "create"
 		if present[secret.Metadata.Name] {
 			verb = "replace"
+			if err := saveReplacedSecret(ctx, k, secret.Metadata.Name); err != nil {
+				return err
+			}
 		}
 		manifest, err := json.Marshal(secret)
 		if err != nil {
@@ -467,6 +529,29 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 			return fmt.Errorf("restore Secret %s: %w", secret.Metadata.Name, err)
 		}
 	}
+	return nil
+}
+
+// saveReplacedSecret copies the current data of a Secret that a restore
+// replaces to <name>-before-restore, without the labels of the release, so a
+// restore that fails after it replaced keys does not lose the keys of the
+// current data.
+func saveReplacedSecret(ctx context.Context, k *kube, secretName string) error {
+	var current savedSecret
+	if err := k.getJSON(ctx, &current, "secret", secretName); err != nil {
+		return fmt.Errorf("read Secret %s: %w", secretName, err)
+	}
+	copied := savedSecret{APIVersion: "v1", Kind: "Secret", Type: current.Type, Data: current.Data}
+	copied.Metadata.Name = secretName + "-before-restore"
+	manifest, err := json.Marshal(copied)
+	if err != nil {
+		return fmt.Errorf("encode Secret %s: %w", copied.Metadata.Name, err)
+	}
+	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", k.kubectlArgs([]string{"--namespace", k.namespace, "apply", "--filename", "-"})...); err != nil {
+		return fmt.Errorf("save the current Secret %s before the restore replaces it: %w. Nothing was replaced", secretName, err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: saved the current data of Secret %s as Secret %s; delete it when the restored release works\n",
+		secretName, copied.Metadata.Name)
 	return nil
 }
 
@@ -483,21 +568,34 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 	}
 	defer box.stop(ctx)
 
-	for _, database := range databases {
-		path := filepath.Join(dir, "databases", database+".dump")
-		schemas, err := dumpSchemas(ctx, box, path)
-		if err != nil {
-			return fmt.Errorf("read the table of contents of the dump of %s: %w", database, err)
+	for i, database := range databases {
+		if err := restoreDatabase(ctx, k, box, values, dir, database); err != nil {
+			if i == 0 {
+				return fmt.Errorf("%w. No database was changed", err)
+			}
+			return fmt.Errorf("%w. Databases %s hold the backup data and %s keep their current data", err,
+				strings.Join(databases[:i], ", "), strings.Join(databases[i:], ", "))
 		}
-		file, err := os.Open(path)
-		if err != nil {
-			return fmt.Errorf("open dump of %s: %w", database, err)
-		}
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-		restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), restoreDumpCommand(schemas, databaseArgs(values, database))...)
-		if err := errors.Join(restoreErr, file.Close()); err != nil {
-			return fmt.Errorf("restore database %s: %w", database, err)
-		}
+	}
+	return nil
+}
+
+// restoreDatabase restores one dump in one transaction, which a failure does
+// not commit.
+func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartValues, dir, database string) error {
+	path := filepath.Join(dir, "databases", database+".dump")
+	schemas, err := dumpSchemas(ctx, box, path)
+	if err != nil {
+		return fmt.Errorf("read the table of contents of the dump of %s: %w", database, err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open dump of %s: %w", database, err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
+	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), restoreDumpCommand(schemas, databaseArgs(values, database))...)
+	if err := errors.Join(restoreErr, file.Close()); err != nil {
+		return fmt.Errorf("restore database %s: %w", database, err)
 	}
 	return nil
 }

@@ -583,9 +583,19 @@ func (m model) start() (tea.Model, tea.Cmd) {
 		m, connect = runIDE(m, "")
 		cmds = append(cmds, connect)
 	}
+	pending := m.queue
+	m.queue = nil
 	if strings.TrimSpace(m.opts.Prompt) != "" {
-		next, cmd := m.submit(m.opts.Prompt)
-		return next, tea.Sequence(tea.Batch(cmds...), cmd)
+		pending = append([]queuedPrompt{{text: m.opts.Prompt}}, pending...)
+	}
+	if len(pending) > 0 {
+		steps := []tea.Cmd{tea.Batch(cmds...)}
+		for _, prompt := range pending {
+			var cmd tea.Cmd
+			m, cmd = m.submit(prompt.text)
+			steps = append(steps, cmd)
+		}
+		return m, tea.Sequence(steps...)
 	}
 	return m, tea.Batch(cmds...)
 }

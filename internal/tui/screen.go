@@ -151,8 +151,6 @@ func (m model) screen() string {
 			body = "Enlarge the terminal to review folder trust."
 		}
 		rows = m.centered(body, m.height-1)
-	case m.opts.Connect != nil:
-		rows = m.centered(m.theme.Accent.Render("▚ Nullify")+"\n"+chat.SafeLine(homeRelative(m.opts.Cwd)), m.height-1)
 	default:
 		bottom := strings.Split(m.controls(), "\n")
 		if len(bottom) > m.height-1 {

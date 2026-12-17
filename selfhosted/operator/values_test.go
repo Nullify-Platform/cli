@@ -457,3 +457,40 @@ func TestCheckKubeAPIEgress(t *testing.T) {
 		})
 	}
 }
+
+// TestMountedSecretKeys checks that doctor checks the key of each OTLP and
+// alert receiver Secret that the chart mounts, so a misnamed key does not
+// stop every Pod with FailedMount.
+func TestMountedSecretKeys(t *testing.T) {
+	tests := []struct {
+		name   string
+		values string
+		want   []sourceSecretKey
+	}{
+		{name: "otlp headers, signal headers and client certificate",
+			values: `{"observability":{"mode":"otlp","otlp":{"headersSecret":"h","signals":{"logs":{"headersSecret":"l"}},"tls":{"clientSecret":"c"}}}}`,
+			want: []sourceSecretKey{
+				{"observability.otlp.headersSecret", secretRef{Name: "h", Key: "headers"}},
+				{"observability.otlp.signals.logs.headersSecret", secretRef{Name: "l", Key: "headers"}},
+				{"observability.otlp.tls.clientSecret", secretRef{Name: "c", Key: "tls.crt"}},
+				{"observability.otlp.tls.clientSecret", secretRef{Name: "c", Key: "tls.key"}},
+			}},
+		{name: "otlp Secrets are not mounted in another mode",
+			values: `{"observability":{"mode":"bundled","otlp":{"headersSecret":"h"}}}`},
+		{name: "alert receivers",
+			values: `{"observability":{"alerting":{"enabled":true,"receivers":{"critical":{"pagerdutySecret":"pd"},"warning":{"slackWebhookSecret":"s","webhookSecret":"w"}}}}}`,
+			want: []sourceSecretKey{
+				{"observability.alerting.receivers.critical.pagerdutySecret", secretRef{Name: "pd", Key: "integration-key"}},
+				{"observability.alerting.receivers.warning.slackWebhookSecret", secretRef{Name: "s", Key: "url"}},
+				{"observability.alerting.receivers.warning.webhookSecret", secretRef{Name: "w", Key: "url"}},
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+
+			require.Equal(t, tt.want, values.mountedSecretKeys())
+		})
+	}
+}
