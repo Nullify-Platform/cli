@@ -23,8 +23,8 @@ const oidcIssuerCheck = "oidc issuer"
 type oidcDocument struct {
 	Issuer                string   `json:"issuer"`
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
-	TokenEndpoint         string   `json:"token_endpoint"`
 	ScopesSupported       []string `json:"scopes_supported"`
+	tokenEndpoint
 }
 
 // checkAdministrator refuses a Microsoft Entra ID install whose only
@@ -166,13 +166,11 @@ func (c *setupCheck) refusedSignIn(check, code, description string, document oid
 	return result
 }
 
-// checkClientSecret asks the token endpoint of the issuer for a token with a
-// code that does not exist. An issuer that accepts the client refuses the
-// code (invalid_grant), and one that does not refuses the client.
+// checkClientSecret tests the client secret of the answers at the issuer.
 func (c *setupCheck) checkClientSecret(ctx context.Context, client *http.Client, document oidcDocument, r *report) {
 	const check = "oidc client secret"
 	input := *c.a.secretInput("oidc-client-secret")
-	if input == "" || document.TokenEndpoint == "" {
+	if input == "" || document.URL == "" {
 		r.skip(check, "setup has no client secret to test")
 		return
 	}
@@ -183,48 +181,16 @@ func (c *setupCheck) checkClientSecret(ctx context.Context, client *http.Client,
 	}
 
 	clientID := c.values.Identity.ClientID
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {"nullify-setup-check"}, "redirect_uri": {strings.TrimSuffix(c.values.appURL(), "/") + "/api/auth/oidc/callback"}, "code_verifier": {rand.Text() + rand.Text()}}
-	inBody := url.Values{"client_id": {clientID}, "client_secret": {secret}}
-	for key, value := range form {
-		inBody[key] = value
-	}
-	code := ""
-	for _, attempt := range []struct {
-		form  url.Values
-		basic bool
-	}{{form, true}, {inBody, false}} {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, document.TokenEndpoint, strings.NewReader(attempt.form.Encode()))
-		if err != nil {
-			r.warn(check, "not tested: "+err.Error())
-			return
-		}
-		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		if attempt.basic {
-			request.SetBasicAuth(url.QueryEscape(clientID), url.QueryEscape(secret))
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			r.warn(check, "not tested: "+withoutSecrets(err.Error(), []string{secret}))
-			return
-		}
-		var answer struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&answer)
-		_ = response.Body.Close()
-
-		code = answer.Error
-		if code == "invalid_grant" {
-			r.pass(check, "the issuer accepts the secret of client "+clientID)
-			return
-		}
-	}
-	if code == "invalid_client" || code == "unauthorized_client" {
-		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("the issuer refuses client %q with this secret: %s", clientID, code),
+	err = testClientSecret(ctx, client, document.tokenEndpoint, clientID, secret, strings.TrimSuffix(c.values.appURL(), "/")+"/api/auth/oidc/callback")
+	switch {
+	case errors.Is(err, errClientRefused):
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("client %q: %s", clientID, withoutSecrets(err.Error(), []string{secret})),
 			fix: "give --oidc-client-secret the current secret of the client, and make the client confidential (client authentication on) at the issuer"})
-		return
+	case err != nil:
+		r.warn(check, "not tested: "+withoutSecrets(err.Error(), []string{secret}))
+	default:
+		r.pass(check, "the issuer accepts the secret of client "+clientID)
 	}
-	r.warn(check, fmt.Sprintf("not tested: the token endpoint answers %q to a test code", code))
 }
 
 // supportedScopes returns the scopes that the release asks the issuer for:
