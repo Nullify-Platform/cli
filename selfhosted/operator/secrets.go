@@ -169,6 +169,15 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 			postgres.name, postgres.option, postgres.owned = custom, option, false
 		}
 		plans = append(plans, postgres)
+
+		if mode == "internal" && values.PostgreSQL.Internal.TLS.Enabled {
+			tls := secretPlan{name: name(release, "postgresql-tls"), owned: true, secretType: "kubernetes.io/tls",
+				groups: []keyGroup{serverCertificate("postgresql", serviceNames(values, name(release, "postgresql"), namespace))}}
+			if custom := values.PostgreSQL.Internal.TLS.ExistingSecret; custom != "" {
+				tls.name, tls.option, tls.owned = custom, "postgresql.internal.tls.existingSecret", false
+			}
+			plans = append(plans, tls)
+		}
 	}
 
 	if values.objectStoreInternal() {
@@ -183,7 +192,7 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 
 		if values.ObjectStore.Internal.TLS.Enabled {
 			tls := secretPlan{name: name(release, "minio-tls"), owned: true, secretType: "kubernetes.io/tls",
-				groups: []keyGroup{minioCertificate(minioNames(values, release, namespace))}}
+				groups: []keyGroup{serverCertificate("minio", minioNames(values, release, namespace))}}
 			if custom := values.ObjectStore.Internal.TLS.ExistingSecret; custom != "" {
 				tls.name, tls.option, tls.owned = custom, "objectStore.internal.tls.existingSecret", false
 			}
@@ -329,12 +338,16 @@ func ownerCredentials() keyGroup {
 	}}
 }
 
+// serviceNames are the DNS names of a Service in the cluster.
+func serviceNames(values *chartValues, service, namespace string) []string {
+	return []string{service, service + "." + namespace, service + "." + namespace + ".svc",
+		service + "." + namespace + ".svc." + firstNonEmpty(values.Advanced.Jobs.ClusterDomain, "cluster.local")}
+}
+
 // minioNames are the DNS names of the MinIO certificate: its Service names
 // and the public blob host.
 func minioNames(values *chartValues, release, namespace string) []string {
-	minio := name(release, "minio")
-	names := []string{minio, minio + "." + namespace, minio + "." + namespace + ".svc",
-		minio + "." + namespace + ".svc." + firstNonEmpty(values.Advanced.Jobs.ClusterDomain, "cluster.local")}
+	names := serviceNames(values, name(release, "minio"), namespace)
 	if blob := firstNonEmpty(values.Ingress.Hosts["blob"], prefixed("blob.", values.Domain)); blob != "" {
 		names = append(names, blob)
 	}
@@ -470,9 +483,9 @@ func ed25519Pair(privateKey, publicKey string) keyGroup {
 	}}
 }
 
-// minioCertificate is a self-signed CA and a server certificate for names,
+// serverCertificate is a self-signed CA and a certificate of server for names,
 // both ECDSA P-256. A partial set cannot be completed without a rotation.
-func minioCertificate(names []string) keyGroup {
+func serverCertificate(server string, names []string) keyGroup {
 	keys := []string{"tls.crt", "tls.key", "ca.crt"}
 	return keyGroup{keys: keys, make: func(existing map[string][]byte) (map[string][]byte, error) {
 		for _, key := range keys {
@@ -488,11 +501,11 @@ func minioCertificate(names []string) keyGroup {
 		}
 		caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
-			return nil, fmt.Errorf("generate the MinIO CA key: %w", err)
+			return nil, fmt.Errorf("generate the %s CA key: %w", server, err)
 		}
 		ca := &x509.Certificate{
 			SerialNumber:          caSerial,
-			Subject:               pkix.Name{CommonName: "nullify-minio-ca"},
+			Subject:               pkix.Name{CommonName: "nullify-" + server + "-ca"},
 			NotBefore:             now.Add(-time.Hour),
 			NotAfter:              now.Add(certificateLife),
 			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -501,12 +514,12 @@ func minioCertificate(names []string) keyGroup {
 		}
 		caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
 		if err != nil {
-			return nil, fmt.Errorf("sign the MinIO CA: %w", err)
+			return nil, fmt.Errorf("sign the %s CA: %w", server, err)
 		}
 
 		leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
-			return nil, fmt.Errorf("generate the MinIO key: %w", err)
+			return nil, fmt.Errorf("generate the %s key: %w", server, err)
 		}
 		leaf := &x509.Certificate{
 			SerialNumber: leafSerial,
@@ -519,11 +532,11 @@ func minioCertificate(names []string) keyGroup {
 		}
 		leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, leafKey.Public(), caKey)
 		if err != nil {
-			return nil, fmt.Errorf("sign the MinIO certificate: %w", err)
+			return nil, fmt.Errorf("sign the %s certificate: %w", server, err)
 		}
 		keyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
 		if err != nil {
-			return nil, fmt.Errorf("encode the MinIO key: %w", err)
+			return nil, fmt.Errorf("encode the %s key: %w", server, err)
 		}
 		return map[string][]byte{
 			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
@@ -921,7 +934,7 @@ func secretsCommand(s *settings) *cobra.Command {
 		Short: "Make the install keys and the bundled service credentials once; never change a key that exists",
 		Long: "secrets init makes <release>-generated (the service token, encryption, wrapping and signing keys, the\n" +
 			"install id and the usage signing key) and, for the bundled services, <release>-postgresql,\n" +
-			"<release>-minio, <release>-minio-tls, <release>-temporal-tls and <release>-grafana. It adds only the keys a Secret lacks, never\n" +
+			"<release>-postgresql-tls, <release>-minio, <release>-minio-tls, <release>-temporal-tls and <release>-grafana. It adds only the keys a Secret lacks, never\n" +
 			"changes a key that exists, and marks each Secret helm.sh/resource-policy keep. A Secret that the values\n" +
 			"name is yours: secrets init only checks its keys. It then writes <release>-postgres-readonly (key url),\n" +
 			"the NULLIFY_POSTGRES_READONLY_URL of the read-only role for nullify context on an operator machine.\n" +
