@@ -92,16 +92,28 @@ type deploymentList struct {
 	} `json:"items"`
 }
 
+// stepRunner runs a named step and records its result.
+type stepRunner func(name string, run func() error) error
+
 // replaceData stops everything that writes to the databases, loads the data,
 // runs the migrations again with an upgrade and starts everything again. When
-// a step before the upgrade is done fails, the writers stay stopped.
-func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOptions, load func(context.Context) error) error {
-	if err := stopWriters(ctx, k, values, o.timeout); err != nil {
-		return fmt.Errorf("%w; run nullify selfhosted restore again when the cause is fixed: what it stopped stays stopped until then", err)
+// a step before the upgrade fails, the writers stay stopped.
+func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOptions, load func(context.Context) error, step stepRunner) error {
+	if err := step(stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }); err != nil {
+		return err
 	}
-	if err := load(ctx); err != nil {
-		return fmt.Errorf("%w; the workloads stay stopped and the CronJobs suspended until nullify selfhosted restore succeeds", err)
+	if err := step(stepRestore, func() error { return load(ctx) }); err != nil {
+		return err
 	}
+	if err := step(stepUpgrade, func() error { return migrateRestored(ctx, k, values, o) }); err != nil {
+		return err
+	}
+	return step(stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) })
+}
+
+// migrateRestored upgrades the release, so that its migrations run on the
+// restored databases.
+func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restoreOptions) error {
 	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+o.timeout); err != nil {
 		return fmt.Errorf("delete the migration Job, so the migrations run on the restored databases: %w", err)
 	}
@@ -113,9 +125,9 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	args = append(args, "--reset-then-reuse-values")
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s so the migrations run on the restored databases\n", k.release)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
-		return fmt.Errorf("upgrade release %s after restore: %w; run nullify selfhosted restore again when the cause is fixed", k.release, err)
+		return fmt.Errorf("upgrade release %s after restore: %w", k.release, err)
 	}
-	return resumeWorkloads(ctx, k, o.timeout)
+	return nil
 }
 
 // temporalDatabases are the databases of the backup that Temporal writes:
@@ -293,7 +305,7 @@ func waitTemporalStarted(ctx context.Context, k *kube, values *chartValues, time
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: no TCP connection to Temporal at %s: %w. The databases are restored and the workloads are stopped: stop Temporal and run nullify selfhosted restore again", ErrTimeout, address, err)
+			return fmt.Errorf("%w: no TCP connection to Temporal at %s: %w. Stop Temporal and run the same command again: the workloads are stopped, and a repeat keeps the restored databases", ErrTimeout, address, err)
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err

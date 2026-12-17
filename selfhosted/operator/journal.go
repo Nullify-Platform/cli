@@ -69,7 +69,7 @@ type journal struct {
 	Set           []string `json:"set,omitempty"`
 	BackupDir     string   `json:"backupDir,omitempty"`
 	// BackupSHA256 is the checksum of the checksums file of the backup that a
-	// rollback restores. It names the backup wherever its folder is.
+	// rollback or a restore reads. It names the backup wherever its folder is.
 	BackupSHA256 string `json:"backupSHA256,omitempty"`
 	// TargetRevision is the helm revision that a rollback goes back to.
 	TargetRevision int    `json:"targetRevision,omitempty"`
@@ -189,7 +189,7 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 // upgrade and ends the journal.
 func (j *journal) revertHint(k *kube) string {
 	if j.BackupDir != "" && !j.SkipDatabases && !j.NoBackup {
-		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
+		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --confirm-release %s --apply", j.BackupDir, k.release)
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback %s %d --namespace %s, "+

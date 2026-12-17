@@ -587,7 +587,8 @@ func restoreCommand(s *settings) *cobra.Command {
 			"Use --from with --secrets-only to apply only the key Secrets before a provider snapshot recovery.\n" +
 			"Both suspend the CronJobs, stop the Deployments, Jobs and an in-cluster Temporal that keeps its data in\n" +
 			"PostgreSQL, restore, upgrade the release so the migrations bring the schema forward, and put the\n" +
-			"CronJobs and replicas back. After a failed restore the workloads stay stopped: run restore again.\n" +
+			"CronJobs and replicas back. A restore that failed continues when you run it again: it keeps databases that\n" +
+			"it already restored, unless you add --restore-again.\n" +
 			"Without --apply, restore only reads the backup and prints what it would restore. A restore of the databases\n" +
 			"and --secrets-only --force replace data: they need --confirm-release with the release name, or the name\n" +
 			"typed on a terminal; --yes does not confirm them.",
@@ -631,6 +632,7 @@ func restoreCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
 	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
+	f.BoolVar(&o.restoreAgain, "restore-again", false, "restore the databases although an earlier run of this restore did: the data written since then is lost")
 	f.BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
 	confirmReleaseFlag(f, &confirmRelease)
 	return cmd
@@ -645,6 +647,9 @@ type restorePreview struct {
 	Stamp       string          `json:"stamp,omitempty"`
 	SecretsOnly bool            `json:"secretsOnly,omitempty"`
 	Backup      *backupManifest `json:"backup,omitempty"`
+	// KeepsDatabases is true when an earlier run of this restore already
+	// restored the databases.
+	KeepsDatabases bool `json:"keepsDatabases,omitempty"`
 }
 
 // previewRestore reads the backup of a restore and prints what restore
@@ -664,6 +669,15 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		}
 		text = fmt.Sprintf("dry run: would restore %s of release %s in namespace %s from %s (revision %d, chart %s). Add --apply\n",
 			what, k.release, k.namespace, o.from, manifest.Revision, manifest.ChartVersion)
+	}
+	keepData, prior, err := planRepeat(cmd.Context(), k, o)
+	if err != nil {
+		return err
+	}
+	if keepData {
+		preview.KeepsDatabases = true
+		text = fmt.Sprintf("dry run: would keep the databases of release %s in namespace %s, because an earlier run of this restore restored them at %s, and finish the other steps. Add --apply\n",
+			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
 	return emit(cmd, preview, func(w io.Writer) error {
 		_, err := io.WriteString(w, text)

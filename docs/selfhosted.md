@@ -179,7 +179,7 @@ workload.
 | `maintenance unlock --force [--confirm-release <release>] [--apply]` | Removes the lock of an operation that no longer runs. |
 | `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the backup CronJob once. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. |
-| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--apply]` | Restores the key Secrets and the databases of a backup. `--stamp` restores an in-cluster backup. |
+| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--restore-again] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
 
 Each run takes the lock with its own holder id (`user@host/<run id>`) and
 records it in the journal. Another run, also of the same person on the same
@@ -421,7 +421,7 @@ The `data` of each command:
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
-| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases"}` |
 | `license show` | `{"verified": false, "hasCredential", "license"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
 | `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"fail"\|"skipped"}` |

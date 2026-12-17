@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -116,7 +115,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return err
 	}
-	keepData, err := keepsRestoredData(prior, sum, manifest, o)
+	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum}, o.restoreAgain)
 	if err != nil {
 		return err
 	}
@@ -190,11 +189,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		again := "fix the cause and run the rollback again"
-		if j.stepDone(stepRestore) {
-			again += fmt.Sprintf(" with the same --backup. The databases were restored at %s. To repeat the rollback is safe: it does not restore them again, so the data written since then stays",
-				j.step(stepRestore).At.Format(time.RFC3339))
-		}
+		again := "fix the cause and run the rollback again" + j.repeatNote()
 		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", err, again), j.save(cleanup, k, time.Now()))
 	}
 	j.State = journalDone
@@ -206,34 +201,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
 	return nil
-}
-
-// keepsRestoredData reports whether an unfinished rollback already restored
-// this backup, so this run must only finish the other steps. It fails when the
-// last operation of the release is a rollback that restored the databases and
-// this run would restore them again: the application served users since.
-func keepsRestoredData(prior *journal, sum string, manifest backupManifest, o rollbackOptions) (bool, error) {
-	if o.restoreAgain || prior == nil || prior.Operation != operationRollback || !prior.stepDone(stepRestore) {
-		return false, nil
-	}
-	same := prior.BackupSHA256 == sum
-	if prior.BackupSHA256 == "" {
-		same = sameFolder(prior.BackupDir, o.backupDir)
-	}
-	if same && prior.unfinished() {
-		return true, nil
-	}
-	return false, fmt.Errorf("%w: a rollback already restored the databases at %s, from the backup %s. To restore the backup of %s now loses all the data written since. "+
-		"If you want that, add --restore-again. nullify selfhosted maintenance status shows the last rollback",
-		ErrInvalidOption, prior.step(stepRestore).At.Format(time.RFC3339), prior.BackupDir, manifest.CreatedAt.Format(time.RFC3339))
-}
-
-// sameFolder reports whether two paths name one folder. An older journal can
-// hold a relative path.
-func sameFolder(a, b string) bool {
-	infoA, errA := os.Stat(a)
-	infoB, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // rollbackSteps runs the steps of a rollback on ctx and writes the journal
@@ -260,17 +227,7 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
 	}
 	for _, step := range steps {
-		if j.stepDone(step.name) {
-			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s finished in an earlier run of this rollback; skipped, so the data written since then stays\n", step.name)
-			continue
-		}
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s\n", step.name)
-		if err := step.run(); err != nil {
-			j.record(step.name, stepFailed, err.Error(), time.Now())
-			return fmt.Errorf("step %s: %w", step.name, err)
-		}
-		j.record(step.name, stepDone, "", time.Now())
-		if err := j.save(cleanup, k, time.Now()); err != nil {
+		if err := runStep(cleanup, k, j, step.name, step.run); err != nil {
 			return err
 		}
 	}
