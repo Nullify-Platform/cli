@@ -109,7 +109,7 @@ type clusterNodes struct {
 // probe that did not run to its end proves nothing, so its row is NOT CHECKED.
 func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r *report) {
 	notChecked := func(err error) {
-		r.notChecked(sandboxIsolationCheck, err.Error(), "correct the cause and run nullify selfhosted doctor --in-cluster again")
+		r.notChecked(sandboxIsolationCheck, err.Error(), "correct the cause and run nullify selfhosted doctor again")
 	}
 	if !values.Advanced.NetworkPolicy.Enabled {
 		r.notChecked(sandboxIsolationCheck, "advanced.networkPolicy.enabled is false, so the release has no rules for the sandboxes", "set advanced.networkPolicy.enabled to true")
@@ -154,6 +154,15 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 	r.add(sandboxIsolationResult(output, control, len(targets)))
 }
 
+// testInstalledSandboxes runs the isolation test once after an install, so that
+// the install reports a cluster that does not isolate the sandboxes before the
+// first scan.
+func testInstalledSandboxes(ctx context.Context, k *kube, values *chartValues) error {
+	r := &report{out: k.stdout}
+	probeSandboxIsolation(ctx, k, values, r)
+	return r.result()
+}
+
 // sandboxIsolationResult judges the log of the probe Pod. A target that the
 // probe reached counts also when the probe did not run to its end.
 func sandboxIsolationResult(output, control string, targets int) checkResult {
@@ -170,11 +179,11 @@ func sandboxIsolationResult(output, control string, targets int) checkResult {
 	case strings.Contains(output, sandboxProbeNoNetwork):
 		result.status = statusNotChecked
 		result.detail = "the probe Pod does not reach the resolver of the sandboxes (" + control + "), so its blocked connections prove nothing"
-		result.fix = "nullify selfhosted status shows whether the sandbox-dns Pods run; then run nullify selfhosted doctor --in-cluster again"
+		result.fix = "nullify selfhosted status shows whether the sandbox-dns Pods run; then run nullify selfhosted doctor again"
 	default:
 		result.status = statusNotChecked
 		result.detail = "the probe Pod did not run to its end: " + cell(output)
-		result.fix = "run nullify selfhosted doctor --in-cluster again"
+		result.fix = "run nullify selfhosted doctor again"
 	}
 	return result
 }

@@ -1181,6 +1181,13 @@ func (r *setupRun) verify(ctx context.Context) error {
 	if err := healthCheck(ctx, k); err != nil {
 		return fmt.Errorf("health: %w", err)
 	}
+	return r.doctorInstalled(ctx)
+}
+
+// doctorInstalled runs the doctor checks of the installed release, the
+// isolation test of the sandboxes included.
+func (r *setupRun) doctorInstalled(ctx context.Context) error {
+	k := r.k
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
@@ -1188,6 +1195,7 @@ func (r *setupRun) verify(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
 	health(ctx, k, values, rep)
+	probeSandboxIsolation(ctx, k, values, rep)
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
 	addNameWarnings(ctx, c, rep)
 	planned := *c

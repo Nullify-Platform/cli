@@ -396,8 +396,11 @@ type advancedValues struct {
 		NoProxy    string `json:"noProxy"`
 	} `json:"proxy"`
 	NetworkPolicy struct {
-		Enabled             bool     `json:"enabled"`
-		AllowExternalEgress *bool    `json:"allowExternalEgress"`
+		Enabled             bool  `json:"enabled"`
+		AllowExternalEgress *bool `json:"allowExternalEgress"`
+		// CoversNodeAddresses says that another network rule keeps the
+		// sandboxes from the addresses of the nodes and the control plane.
+		CoversNodeAddresses bool     `json:"coversNodeAddresses"`
 		KubeAPICIDRs        []string `json:"kubeAPICIDRs"`
 		AllowedEgressCIDRs  []string `json:"allowedEgressCIDRs"`
 	} `json:"networkPolicy"`
@@ -448,6 +451,7 @@ type advancedValues struct {
 			RuntimeClassKind string            `json:"runtimeClassKind"`
 			NodeSelector     map[string]string `json:"nodeSelector"`
 			Tolerations      []toleration      `json:"tolerations"`
+			SecurityGroupIDs []string          `json:"securityGroupIds"`
 		} `json:"sandbox"`
 	} `json:"jobs"`
 	StorageClassName string `json:"storageClassName"`

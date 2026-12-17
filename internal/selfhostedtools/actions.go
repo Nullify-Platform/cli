@@ -102,7 +102,7 @@ var actions = []Action{
 		Params: []Param{{Name: "offline", Flag: "--offline", Kind: KindBool, Description: "Use the cached release index only."}}},
 	{Name: "update_notes", Command: []string{"update", "notes"}, Description: "Release notes between the installed version and a target version.",
 		Params: []Param{versionParam}},
-	{Name: "doctor", Command: []string{"doctor"}, CreatesObjects: true, Description: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, and a toolbox Pod."},
+	{Name: "doctor", Command: []string{"doctor"}, CreatesObjects: true, Description: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, a toolbox Pod, and a Pod that tests the isolation of the sandboxes."},
 	{Name: "health", Command: []string{"health"}, CreatesObjects: true, Description: "Health of each component and dependency. Creates a temporary toolbox Pod that probes the database, the buckets and Temporal."},
 	{Name: "diagnose", Command: []string{"diagnose"}, CreatesObjects: true, Description: "Probable causes of a failing installation. Runs the health checks, which create a temporary toolbox Pod."},
 	{Name: "license_show", Command: []string{"license", "show"}, Description: "Licence of the installation, or of a licence file: products, limits, expiry and grace. The signature is not checked.",

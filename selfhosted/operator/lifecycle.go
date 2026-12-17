@@ -235,6 +235,9 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 			return fmt.Errorf("release %s is installed, but %w (nullify selfhosted doctor shows the licence check)", k.release, err)
 		}
 	}
+	if err := testInstalledSandboxes(ctx, k, values); err != nil {
+		return fmt.Errorf("release %s is installed, but its sandboxes do not start: %w", k.release, err)
+	}
 	return nil
 }
 
