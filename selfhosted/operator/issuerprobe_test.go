@@ -44,6 +44,7 @@ func TestPlannedIssuerProbeRunsOnEachNodeThatAcceptsTheAPI(t *testing.T) {
 		{match: "kubectl *apply *"},
 		{match: "kubectl *exec *"},
 		{match: "kubectl *delete pod *"},
+		{match: "kubectl *get networkpolicies *", out: `{"items":[]}`},
 	})
 	r := &report{out: new(bytes.Buffer)}
 	k := &kube{release: "nullify", namespace: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
@@ -135,4 +136,44 @@ func TestRefuseOwnerAsMasterReadsThePlannedOwner(t *testing.T) {
 
 	require.NoError(t, refuseOwnerAsMaster("postgres", values))
 	require.ErrorIs(t, refuseOwnerAsMaster("nullify_owner", values), ErrInvalidOption)
+}
+
+func TestIssuerProbeSaysWhyAPodDoesNotStart(t *testing.T) {
+	const ready = `"status":{"conditions":[{"type":"Ready","status":"True"}]}`
+	fakeTools(t, []response{
+		{match: "kubectl *get nodes *", out: `{"items":[{"metadata":{"name":"a","labels":{"pool":"nullify"}},` + ready + `}]}`},
+		{match: "kubectl *apply *", exit: 1, stderr: "pods is forbidden: exceeded quota: no-pods"},
+		{match: "kubectl *delete pod *"},
+	})
+	r := &report{out: new(bytes.Buffer)}
+	k := &kube{release: "nullify", namespace: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+
+	(&setupCheck{k: k, values: issuerValues()}).probePlannedIssuer(t.Context(), r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusWarn, r.results[0].status)
+	require.Contains(t, r.results[0].detail, "exceeded quota: no-pods")
+}
+
+func TestIssuerReachResultWarnsWhenAProbePodDidNotStart(t *testing.T) {
+	got := issuerReachResult(issuerReach{reached: []string{"a"}, untested: []string{"b"}, notStarted: "exceeded quota"}, "sso.corp.example:443", issuerValues(), false)
+
+	require.Equal(t, statusWarn, got.status)
+	require.Contains(t, got.detail, "from 1 node; not tested on b: exceeded quota")
+}
+
+func TestProbeBeforeTheInstallNamesThePoliciesOfTheNamespace(t *testing.T) {
+	wait := policyWait
+	policyWait = 0
+	t.Cleanup(func() { policyWait = wait })
+	fakeTools(t, []response{{match: "kubectl *get networkpolicies *", out: `{"items":[{"metadata":{"name":"default-deny"}}]}`}})
+	k := &kube{release: "nullify", namespace: "nullify"}
+
+	policies := waitPolicies(t.Context(), k, issuerValues(), false)
+	failed := withNamespacePolicies(checkResult{status: statusFail, fix: "open the firewall"}, k.namespace, policies)
+	passed := withNamespacePolicies(checkResult{status: statusPass}, k.namespace, policies)
+
+	require.Contains(t, failed.fix, "the NetworkPolicy default-deny")
+	require.Contains(t, failed.fix, "Else open the firewall")
+	require.Empty(t, passed.fix)
 }

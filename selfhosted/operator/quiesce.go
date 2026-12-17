@@ -102,7 +102,12 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	if err := step(stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }); err != nil {
 		return err
 	}
-	if err := step(stepRestore, func() error { return load(ctx) }); err != nil {
+	if err := step(stepRestore, func() error {
+		if err := load(ctx); err != nil {
+			return err
+		}
+		return resetRuntimeState(ctx, k, values)
+	}); err != nil {
 		return err
 	}
 	if err := step(stepUpgrade, func() error { return migrateRestored(ctx, k, values, o) }); err != nil {
@@ -116,6 +121,9 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restoreOptions) error {
 	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+o.timeout); err != nil {
 		return fmt.Errorf("delete the migration Job, so the migrations run on the restored databases: %w", err)
+	}
+	if err := reopenBackfill(ctx, k); err != nil {
+		return err
 	}
 	if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
 		return err

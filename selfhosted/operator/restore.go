@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 )
@@ -371,6 +373,41 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	return present, func(ctx context.Context) error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
 }
 
+// chartOfRestore returns the chart of the upgrade that follows a restore: the
+// chart of the installed release, or the chart of the backup when the release
+// is absent or older than the backup. cleanup removes a private chart copy.
+func (s *settings) chartOfRestore(cmd *cobra.Command, k *kube, o restoreOptions) (chartSource, func(), error) {
+	if s.chart != "" || s.opts.DefaultChart != "" {
+		chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+		return chart, func() {}, err
+	}
+	backupVersion := ""
+	if o.from != "" {
+		backup, err := readBackup(o.from, o.secretsOnly)
+		if err != nil {
+			return chartSource{}, nil, err
+		}
+		backupVersion = backup.ChartVersion
+	}
+	installed, err := k.releaseInstalled(cmd.Context())
+	if err != nil {
+		return chartSource{}, nil, err
+	}
+	if !installed && o.from == "" {
+		return chartSource{}, nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	if installed {
+		metadata, err := readReleaseMetadata(cmd.Context(), k)
+		if err != nil {
+			return chartSource{}, nil, err
+		}
+		if backupVersion == "" || semver.Compare("v"+metadata.Version, "v"+backupVersion) >= 0 {
+			return s.installedChart(cmd, k)
+		}
+	}
+	return s.chartWithoutRelease(cmd, k, backupVersion)
+}
+
 // restoreChart pins the chart of the upgrade that follows the restore. It
 // never goes below the installed chart or the chart of the backup, whose
 // images know the restored schema.
@@ -515,10 +552,14 @@ var restorableSecretTypes = []string{"", "Opaque", "kubernetes.io/tls", "kuberne
 // the cluster has. The licence sync, licence install and the pull-credentials
 // CronJob rewrite them after the backup, so the cluster holds the newer
 // copy: an older licence is refused and an old registry login has expired.
+// It leaves out the saved setup record too when the cluster has one, and gives
+// the record the cluster of the restore otherwise: setup refuses the record of
+// another cluster.
 func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]savedSecret, error) {
 	var restored []savedSecret
 	for _, secret := range secrets {
-		if secret.Type != "kubernetes.io/dockerconfigjson" && secret.Data[licenseSecretKey] == "" {
+		record := secret.Metadata.Name == setupSecretName(k.release)
+		if !record && secret.Type != "kubernetes.io/dockerconfigjson" && secret.Data[licenseSecretKey] == "" {
 			restored = append(restored, secret)
 			continue
 		}
@@ -527,12 +568,46 @@ func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]sa
 			return nil, fmt.Errorf("read Secret %s: %w", secret.Metadata.Name, err)
 		}
 		if strings.TrimSpace(string(out)) == "" {
+			if record {
+				if secret, err = moveSetupRecord(ctx, k, secret); err != nil {
+					return nil, err
+				}
+			}
 			restored = append(restored, secret)
 			continue
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: keeping the current Secret %s; the copy in the backup is older\n", secret.Metadata.Name)
 	}
 	return restored, nil
+}
+
+// moveSetupRecord returns the saved setup Secret with the cluster of k in its
+// record. It keeps the fields that this CLI does not know.
+func moveSetupRecord(ctx context.Context, k *kube, secret savedSecret) (savedSecret, error) {
+	raw, err := base64.StdEncoding.DecodeString(secret.Data[setupStateKey])
+	if err != nil {
+		return savedSecret{}, fmt.Errorf("%w: decode %s of Secret %s: %w", ErrInvalidBackup, setupStateKey, secret.Metadata.Name, err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return savedSecret{}, fmt.Errorf("%w: decode %s of Secret %s: %w", ErrInvalidBackup, setupStateKey, secret.Metadata.Name, err)
+	}
+
+	id, err := clusterID(ctx, k)
+	if err != nil {
+		return savedSecret{}, err
+	}
+	if record["clusterId"] == id {
+		return secret, nil
+	}
+	record["clusterId"], record["context"] = id, k.context
+	if raw, err = json.Marshal(record); err != nil {
+		return savedSecret{}, fmt.Errorf("encode %s of Secret %s: %w", setupStateKey, secret.Metadata.Name, err)
+	}
+
+	secret.Data = maps.Clone(secret.Data)
+	secret.Data[setupStateKey] = base64.StdEncoding.EncodeToString(raw)
+	return secret, nil
 }
 
 // presentSecrets returns the saved Secrets that the cluster has. One with
@@ -576,7 +651,7 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 		verb := "create"
 		if present[secret.Metadata.Name] {
 			verb = "replace"
-			if err := saveReplacedSecret(ctx, k, secret.Metadata.Name); err != nil {
+			if _, err := saveReplacedSecret(ctx, k, secret); err != nil {
 				return err
 			}
 		}
@@ -591,27 +666,50 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 	return nil
 }
 
+const savedSecretSuffix = "-before-restore"
+
 // saveReplacedSecret copies the current data of a Secret that a restore
-// replaces to <name>-before-restore, without the labels of the release, so a
-// restore that fails after it replaced keys does not lose the keys of the
-// current data.
-func saveReplacedSecret(ctx context.Context, k *kube, secretName string) error {
+// replaces with other data, without the labels of the release, so a purge
+// keeps it, and returns the name of the copy. It never overwrites a copy: the
+// keys in it can be the only ones that read the current data.
+func saveReplacedSecret(ctx context.Context, k *kube, replacement savedSecret) (string, error) {
+	secretName := replacement.Metadata.Name
 	var current savedSecret
 	if err := k.getJSON(ctx, &current, "secret", secretName); err != nil {
-		return fmt.Errorf("read Secret %s: %w", secretName, err)
+		return "", fmt.Errorf("read Secret %s: %w", secretName, err)
 	}
+	if maps.Equal(current.Data, replacement.Data) {
+		return "", nil
+	}
+
+	copyName := secretName + savedSecretSuffix
+	earlier, err := k.kubectlIn(ctx, "get", "secret", copyName, "--ignore-not-found", "--output=json")
+	if err != nil {
+		return "", fmt.Errorf("read Secret %s: %w. Nothing was replaced", copyName, err)
+	}
+	if len(strings.TrimSpace(string(earlier))) > 0 {
+		var saved savedSecret
+		if err := json.Unmarshal(earlier, &saved); err != nil {
+			return "", fmt.Errorf("decode Secret %s: %w. Nothing was replaced", copyName, err)
+		}
+		if maps.Equal(saved.Data, current.Data) {
+			return copyName, nil
+		}
+		copyName = secretName + "-" + time.Now().UTC().Format("20060102150405") + savedSecretSuffix
+	}
+
 	copied := savedSecret{APIVersion: "v1", Kind: "Secret", Type: current.Type, Data: current.Data}
-	copied.Metadata.Name = secretName + "-before-restore"
+	copied.Metadata.Name = copyName
 	manifest, err := json.Marshal(copied)
 	if err != nil {
-		return fmt.Errorf("encode Secret %s: %w", copied.Metadata.Name, err)
+		return "", fmt.Errorf("encode Secret %s: %w", copyName, err)
 	}
-	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", k.kubectlArgs([]string{"--namespace", k.namespace, "apply", "--filename", "-"})...); err != nil {
-		return fmt.Errorf("save the current Secret %s before the restore replaces it: %w. Nothing was replaced", secretName, err)
+	if err := k.create(ctx, manifest); err != nil {
+		return "", fmt.Errorf("save the current Secret %s before the restore replaces it: %w. It was not replaced", secretName, err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: saved the current data of Secret %s as Secret %s; delete it when the restored release works\n",
-		secretName, copied.Metadata.Name)
-	return nil
+		secretName, copyName)
+	return copyName, nil
 }
 
 // restoreDatabases restores each dump in one transaction from a toolbox Pod.
@@ -652,7 +750,7 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 		return fmt.Errorf("open dump of %s: %w", database, err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), restoreDumpCommand(schemas, databaseArgs(values, database))...)
+	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, clearSchemasSQL(schemas))...)
 	if err := errors.Join(restoreErr, file.Close()); err != nil {
 		return fmt.Errorf("restore database %s: %w", database, err)
 	}
@@ -670,12 +768,17 @@ const (
 )
 
 // restoreScript streams the dump as SQL into one psql transaction after the
-// SQL that clears the schemas ($1). When pg_restore fails, it ends a COPY
-// that may be open and gives psql an unknown command, so psql stops and the
-// transaction does not commit.
-const restoreScript = `set -o pipefail; clear=$1; shift; ` +
-	`{ printf '%s\n' "$clear"; pg_restore --clean --if-exists --file=- || printf '\n\\.\n\\restore_failed\n'; } | ` +
-	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- "$@"`
+// SQL that clears the schemas ($2) of the database $1. pg-tool writes SQL that
+// the version of the server accepts. An image without it has only one client,
+// whose script sets transaction_timeout, which a version 16 server refuses, and
+// changes extensions, which only their owner can do. Both come before the data.
+// When the dump cannot be read, it ends a COPY that may be open and gives psql
+// an unknown command, so psql stops and the transaction does not commit.
+const restoreScript = `set -o pipefail; ` +
+	`script() { if command -v pg-tool >/dev/null; then pg-tool sql "$1" - --clean --if-exists; ` +
+	`else pg_restore --clean --if-exists --file=- | sed -E '1,/^COPY .* FROM stdin;$/{/^SET transaction_timeout = 0;$/d;/^(DROP|COMMENT ON) EXTENSION /d;}'; fi; }; ` +
+	`{ printf '%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; } | ` +
+	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"`
 
 // dumpSchemas returns the schemas of the dump at path, from its table of
 // contents.
@@ -756,9 +859,3 @@ const clearSchemasBlock = "DO $restore$ DECLARE schemas text[] := string_to_arra
 	"WHERE n.nspname = ANY (schemas) AND t.typtype IN ('c', 'd', 'e', 'r') AND (t.typrelid = 0 OR c.relkind = 'c') " +
 	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')" +
 	") c; FOREACH command IN ARRAY commands LOOP EXECUTE command; END LOOP; END $restore$;"
-
-// restoreDumpCommand is the toolbox command that restores a dump from stdin into
-// the database of args.
-func restoreDumpCommand(schemas, args []string) []string {
-	return append([]string{"sh", "-c", restoreScript, "sh", clearSchemasSQL(schemas)}, args...)
-}

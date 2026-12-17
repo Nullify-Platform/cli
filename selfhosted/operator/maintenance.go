@@ -11,11 +11,21 @@ import (
 // maintenanceOn takes the maintenance Lease and stops everything of the
 // release that writes to the databases, for work that needs the release
 // stopped. The journal then stays in the state held, with the Lease, until
-// maintenanceOff. A stop that fails partway puts the workloads back.
-func maintenanceOn(ctx context.Context, k *kube, timeout string) error {
+// maintenanceOff. A stop that fails partway puts the workloads back. With
+// temporal, it stops the bundled Temporal too, for work that replaces the
+// databases. After a failed upgrade, it stops everything and keeps the journal
+// of the upgrade.
+func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) error {
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
+	}
+	failed, err := readJournal(ctx, k)
+	if err != nil {
+		return err
+	}
+	if failed.continues(operationUpgrade) {
+		return stopFailedUpgrade(ctx, k, values, failed, timeout)
 	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
@@ -32,7 +42,12 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string) error {
 	sig := catchSignals(ctx, k.stderr)
 	defer sig.stop()
 	cleanup := sig.cleanup
-	err = runHeld(sig, k, holder, operationMaintenance, func(ctx context.Context) error { return quiesce(ctx, k, values, timeout) })
+	err = runHeld(sig, k, holder, operationMaintenance, func(ctx context.Context) error {
+		if temporal {
+			return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release))
+		}
+		return quiesce(ctx, k, values, timeout)
+	})
 	if errors.Is(err, ErrLeaseLost) {
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
 	}
@@ -53,6 +68,37 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s is in maintenance mode: the workloads are stopped and the CronJobs suspended. nullify selfhosted maintenance off --apply starts them\n", k.release)
+	return nil
+}
+
+// stopFailedUpgrade stops the workloads and the bundled Temporal of a release
+// whose upgrade failed, before the provider snapshot of its databases goes
+// back: they would write to the restored databases. The journal stays the one
+// of the upgrade, so a resume, a rollback and maintenance off --force work as
+// before.
+func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *journal, timeout string) error {
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
+		return err
+	}
+	j.Holder = holder
+	if err := j.save(ctx, k, time.Now()); err != nil {
+		return err
+	}
+
+	sig := catchSignals(ctx, k.stderr)
+	defer sig.stop()
+	err := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error {
+		return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release))
+	})
+	if err != nil {
+		return fmt.Errorf("stop the workloads of the failed upgrade: %w. Some can still run: run nullify selfhosted maintenance on --apply again before you restore a snapshot", err)
+	}
+
+	_, _ = fmt.Fprintf(k.stdout, "the workloads of the failed upgrade of release %s are stopped. Now continue the upgrade with nullify selfhosted upgrade --resume --apply%s\n", k.release, j.revertHint(k))
+	if !values.temporalBundled() {
+		_, _ = fmt.Fprintln(k.stdout, "Your own Temporal server still runs: stop it before you restore a snapshot that holds its databases")
+	}
 	return nil
 }
 
@@ -186,6 +232,67 @@ func (s maintenanceState) print(out io.Writer) {
 	}
 	_, _ = fmt.Fprint(out, "journal: ")
 	s.Journal.print(out)
+}
+
+// checkMaintenance reports an operation that stopped partway, an open
+// maintenance window and a lock that no run holds.
+func checkMaintenance(ctx context.Context, k *kube, r *report) {
+	state, err := readMaintenanceState(ctx, k)
+	if err != nil {
+		r.fail(maintenanceCheck, err.Error())
+		return
+	}
+	r.add(state.result(k))
+}
+
+const maintenanceCheck = "maintenance"
+
+// running reports a run that renews its Lease.
+func (s maintenanceState) running() bool {
+	return s.Lock == "held" && (!s.Journal.ended() || s.Journal.Holder != s.Lease.Spec.HolderIdentity)
+}
+
+// endCommand returns the command that ends an operation whose run ended: it
+// starts the workloads, or marks a run that stopped without a record failed.
+func (s maintenanceState) endCommand(k *kube) string {
+	if s.Journal != nil && s.Journal.State == journalRunning {
+		return "nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release
+	}
+	return "nullify selfhosted maintenance off --apply --force"
+}
+
+// result judges the Lease and the journal. A run that renews its Lease is
+// only a warning, because the release is as that run needs it.
+func (s maintenanceState) result(k *kube) checkResult {
+	j := s.Journal
+	warn := checkResult{check: maintenanceCheck, status: statusWarn}
+	switch {
+	case s.running():
+		warn.detail = "a run is in progress: " + s.Lease.describe()
+		warn.fix = "wait until it ends; nullify selfhosted maintenance status shows its steps"
+		return warn
+	case j != nil && j.State == journalHeld:
+		warn.detail = "the maintenance window of " + j.Holder + " is open: the workloads are stopped and the CronJobs are suspended"
+		warn.fix = "nullify selfhosted maintenance off --apply"
+		return warn
+	case j.unfinished():
+		detail := fmt.Sprintf("the %s of %s did not finish (%s)", j.Operation, j.Holder, j.State)
+		if step := j.failedStep(); step != "" {
+			detail += " and stopped at step " + step
+		}
+		fix := j.nextStep(k)
+		if j.State == journalRunning {
+			stopped := *j
+			stopped.State = journalFailed
+			fix = "that run ended without a word: mark it failed with nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release + ", then " + stopped.nextStep(k)
+		}
+		return checkResult{check: maintenanceCheck, status: statusFail, detail: detail, fix: fix}
+	case s.Lease != nil:
+		warn.detail = "the maintenance lock belongs to a run that ended: " + s.Lease.describe()
+		warn.fix = "nullify selfhosted maintenance off --apply --force"
+		return warn
+	}
+	return checkResult{check: maintenanceCheck, status: statusPass, detail: "no maintenance operation is open"}
 }
 
 // maintenanceUnlock deletes the Lease of the release whoever holds it, and

@@ -627,8 +627,27 @@ func TestOwnRegistryHoldsTheThirdPartyImages(t *testing.T) {
 	images, _ := valuesAt(a.values(), "advanced.images")
 
 	require.Equal(t, map[string]any{
-		"registry": "registry.corp.example", "mirror": "registry.corp.example/nullify/third-party", "pullSecrets": []string{"corp-registry"},
+		"registry": "registry.corp.example", "mirror": "registry.corp.example/nullify/third-party", "pullSecrets": []any{map[string]any{"name": "corp-registry"}},
 	}, images)
+
+	decoded, err := decodeValues(a.values())
+	require.NoError(t, err)
+	require.Equal(t, "corp-registry", decoded.Advanced.Images.PullSecrets[0].Name)
+}
+
+// TestSetupStateInstallAgain checks that setup repeats the steps of a
+// release that uninstall removed, except the Secrets that the operator gave.
+func TestSetupStateInstallAgain(t *testing.T) {
+	state := setupState{Complete: true, Answers: map[string]string{"host": "nullify.example.com"}, Steps: map[string]string{}}
+	for _, step := range setupSteps {
+		state.Steps[step] = stepDone
+	}
+
+	state.installAgain()
+
+	require.Equal(t, map[string]string{setupStepSecrets: stepDone}, state.Steps)
+	require.False(t, state.Complete)
+	require.Equal(t, "nullify.example.com", state.Answers["host"])
 }
 
 func TestRepositoriesTextFollowsTheChart(t *testing.T) {

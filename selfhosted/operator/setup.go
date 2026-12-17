@@ -203,6 +203,10 @@ func (r *setupRun) run(ctx context.Context) error {
 	if r.releaseExists, err = r.k.releaseInstalled(ctx); err != nil {
 		return err
 	}
+	if !r.releaseExists && r.state != nil && r.state.done(setupStepInstall) {
+		r.say("Release %s is not in the cluster any more; setup installs it again with the answers and Secrets that are left", r.k.release)
+		r.state.installAgain()
+	}
 	switch {
 	case r.releaseExists && r.state == nil:
 		return r.adopt(ctx)
@@ -992,6 +996,12 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	preflight(ctx, r.k, r.values, rep)
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
 	c.probeClusterEgress(ctx, rep)
+	if r.bootstrap != nil {
+		rep.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked before the install: the bootstrap Job creates the databases and the extensions with --postgres-master-password"})
+	} else {
+		checkPlannedDatabase(ctx, r.k, r.values, rep)
+	}
+	checkCloudIdentities(ctx, r.k, r.values, rep)
 	c.probePlannedIssuer(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
@@ -1065,8 +1075,8 @@ func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Tim
 	out, err := k.helm(ctx, "status", k.release, "--output", "json")
 	if err == nil && json.Unmarshal(out, &state) == nil && !state.Info.LastDeployed.IsZero() && now.Sub(state.Info.LastDeployed) > wait+5*time.Minute {
 		return fmt.Errorf("%w: revision %d of release %s is %s since %s, longer than the helm wait (%s), so no helm command can still end it: the command that started it stopped "+
-			"(a lost connection to the cluster or a killed process). Find the last revision before %d with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run setup again",
-			ErrHelmPending, state.Version, k.release, state.Info.Status, state.Info.LastDeployed.UTC().Format(time.RFC3339), wait, state.Version, k.release, k.namespace, k.release, k.namespace)
+			"(a lost connection to the cluster or a killed process). Find the last revision before %d with %s, run %s, then run setup again",
+			ErrHelmPending, state.Version, k.release, state.Info.Status, state.Info.LastDeployed.UTC().Format(time.RFC3339), wait, state.Version, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
 	}
 	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, wait)
 }
@@ -1179,9 +1189,9 @@ func (r *setupRun) finish(ctx context.Context) error {
 	r.result.NextSteps = r.nextSteps()
 
 	r.say("\nNullify is installed%s.", urlText(r.result.URL))
-	if progress, ok := releaseVulnDataImporting(ctx, r.k); ok {
+	if progress, ok := releaseVulnDataHold(ctx, r.k); ok {
 		r.result.VulnDataImport = progress
-		r.say("The first vulnerability data import runs (%s): %s.", progress, vulnDataWaitNote)
+		r.say("The first vulnerability data import has not ended (%s): %s.", progress, vulnDataWaitNote)
 	}
 	if r.result.Profile != "" {
 		r.say("Install profile %s selects this cluster for the next commands.", r.result.Profile)

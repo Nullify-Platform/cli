@@ -185,7 +185,7 @@ func vulnDatabaseNote(database string) string {
 
 func checkBackupMode(values *chartValues, options backupOptions, skipFlag string) error {
 	if values.facts.ReadonlyPostgres.TokenAuth && (options.inCluster || !options.skipDatabases) {
-		return fmt.Errorf("%w: PostgreSQL cloud token authentication requires provider database snapshots; use a local backup with %s to save only the release values and key Secrets", ErrInvalidOption, skipFlag)
+		return fmt.Errorf("%w: the CLI cannot dump a database that signs in with cloud tokens. %s. Then use a local backup with %s to save only the release values and key Secrets", ErrInvalidOption, snapshotStep(values.facts.PostgresHost), skipFlag)
 	}
 	if !options.inCluster && !options.skipDatabases {
 		return checkDatabaseLayout(values)
@@ -223,25 +223,46 @@ func runtimeServerNote(server string) string {
 
 func databaseArgs(values *chartValues, database string) []string {
 	args := []string{"--dbname=" + database}
+	if host := databaseHost(values, database); host != "" {
+		args = append(args, "--host="+host)
+	}
+	return args
+}
+
+// databaseHost is the server of a database that does not use the default
+// server of the release.
+func databaseHost(values *chartValues, database string) string {
 	if values.PostgreSQL.Mode != "external" {
-		return args
+		return ""
 	}
 
 	hosts := values.PostgreSQL.External.Hosts
 	db := values.Advanced.PostgreSQL.Databases
-	var host string
 	switch database {
 	case db.App:
-		return args
+		return ""
 	case db.VulnDatabase:
-		host = hosts.VulnDatabase
+		return hosts.VulnDatabase
 	case db.Temporal, db.TemporalVisibility:
-		host = hosts.Temporal
+		return hosts.Temporal
 	}
-	if host != "" {
-		args = append(args, "--host="+host)
+	return ""
+}
+
+// dumpScript dumps the database $1. pg-tool takes the PostgreSQL client of the
+// server version. The schema-runner image of an earlier release does not have
+// it, only one client, which refuses a newer server.
+const dumpScript = `if command -v pg-tool >/dev/null; then exec pg-tool dump "$1" --format=custom; fi; ` +
+	`exec pg_dump --format=custom --dbname="$1"`
+
+// databaseScript is the toolbox command that runs script for database on its
+// server, with the name of the database as $1 and args after it.
+func databaseScript(script string, values *chartValues, database string, args ...string) []string {
+	command := append([]string{"sh", "-c", script, "sh", database}, args...)
+	if host := databaseHost(values, database); host != "" {
+		return append([]string{"env", "PGHOST=" + host}, command...)
 	}
-	return args
+	return command
 }
 
 // checkBackupTarget refuses a backup directory or recipient that cannot take
@@ -404,7 +425,7 @@ func dumpDatabases(ctx context.Context, k *kube, values *chartValues, databases 
 // dumpDatabase writes pg_dump of one database to path. It tries again when
 // the dump stops, up to dumpAttempts times.
 func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, database, path string) error {
-	command := append([]string{"pg_dump", "--format=custom"}, databaseArgs(values, database)...)
+	command := databaseScript(dumpScript, values, database)
 	flag := os.O_CREATE | os.O_EXCL | os.O_WRONLY
 	var err error
 	for attempt := 1; attempt <= dumpAttempts; attempt++ {

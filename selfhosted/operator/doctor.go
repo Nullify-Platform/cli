@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -66,6 +67,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkSecretPlans(ctx, k, values, r)
 	checkIdentity(values, r)
 	checkPlatformIdentity(values, r)
+	checkTerraformModule(values, r)
 	checkLoadBalancers(ctx, k, values, r)
 	checkSourceControl(ctx, values, r)
 	checkLicense(ctx, k, values, r)
@@ -907,6 +909,8 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	if !checkRelease(ctx, k, r) {
 		return
 	}
+	k = k.withJobs(values)
+	checkMaintenance(ctx, k, r)
 	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
 	checkCronJobs(ctx, k, time.Now(), r)
 	checkPullCredentials(ctx, k, values, time.Now(), r)
@@ -914,6 +918,9 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkObjectStoreUsers(ctx, k, values, r)
 	checkLicenseSync(ctx, k, values, r)
 	checkMigrations(ctx, k, values.facts.MigrationKey, r)
+	checkBackfill(ctx, k, r)
+	checkClientSecret(ctx, k, http.DefaultClient, values, r)
+	checkAdmissionPolicies(ctx, k, r)
 	checkPostgresCluster(ctx, k, values, r)
 	if exists(ctx, k, r, "wrapping key", "secret", values.facts.KeySecret, true) {
 		r.pass("wrapping key", "Secret "+values.facts.KeySecret+" exists")
@@ -1003,7 +1010,7 @@ type workloadList struct {
 
 func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r *report) {
 	var workloads workloadList
-	if err := k.getJSON(ctx, &workloads, "deployment,statefulset", "--selector", releaseSelector(k.release)); err != nil {
+	if err := k.getRelease(ctx, &workloads, "deployment,statefulset"); err != nil {
 		r.fail("workloads", err.Error())
 		return
 	}
@@ -1025,7 +1032,7 @@ func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r 
 	}
 	importing := ""
 	if vulnDatabase != "" {
-		progress, ok := releaseVulnDataImporting(ctx, k)
+		progress, ok := releaseVulnDataHold(ctx, k)
 		if ok {
 			importing = progress
 		} else {
@@ -1082,6 +1089,7 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 	box, err := startOperatorToolbox(ctx, k, values)
 	if err != nil {
 		r.fail("toolbox Pod", err.Error())
+		probeInstalledIssuer(ctx, k, values, r)
 		return
 	}
 	defer box.stop(ctx)
@@ -1093,6 +1101,7 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 		r.fail("postgresql", "the owner role cannot connect: "+err.Error())
 	} else {
 		r.pass("postgresql", values.facts.PostgresHost+" accepts the owner role")
+		checkTokenExpiry(ctx, box, values.tenantID(), r)
 	}
 
 	probeInstalledIssuer(ctx, k, values, r)

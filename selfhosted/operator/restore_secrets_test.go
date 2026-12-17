@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,6 +37,39 @@ func TestKeepNewerSecrets(t *testing.T) {
 			fakeTools(t, tt.responses)
 
 			got, err := keepNewerSecrets(t.Context(), testKube(), []savedSecret{keys, pull, lic})
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestKeepNewerSecretsOfTheSetupRecord checks that setup works after a
+// restore: the record names the cluster of the restore, and the record of the
+// cluster wins over the older one of the backup.
+func TestKeepNewerSecretsOfTheSetupRecord(t *testing.T) {
+	encode := func(record string) string { return base64.StdEncoding.EncodeToString([]byte(record)) }
+	saved := savedSecretOf("nullify-setup", "Opaque", map[string]string{
+		setupStateKey: encode(`{"clusterId":"old","context":"old","complete":true,"later":1}`), setupValuesKey: "eA=="})
+	tests := []struct {
+		name    string
+		present string
+		cluster string
+		want    []savedSecret
+	}{
+		{name: "the cluster has a record", present: "secret/nullify-setup", cluster: "new"},
+		{name: "the same cluster", cluster: "old", want: []savedSecret{saved}},
+		{name: "another cluster", cluster: "new", want: []savedSecret{savedSecretOf("nullify-setup", "Opaque", map[string]string{
+			setupStateKey: encode(`{"clusterId":"new","complete":true,"context":"prod","later":1}`), setupValuesKey: "eA=="})}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get secret nullify-setup*", out: tt.present},
+				{match: "kubectl*get namespace kube-system*", out: tt.cluster},
+			})
+
+			got, err := keepNewerSecrets(t.Context(), testKube(), []savedSecret{saved})
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)

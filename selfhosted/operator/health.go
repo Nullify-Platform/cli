@@ -35,7 +35,8 @@ const (
 // healthCheck runs every health check of an installed release and prints
 // them as one table.
 func healthCheck(ctx context.Context, k *kube) error {
-	return runHealthChecks(ctx, k).result()
+	r := runHealthChecks(ctx, k, checkMaintenance)
+	return r.result()
 }
 
 // servingChecks are the health checks whose failure means that the release
@@ -45,10 +46,14 @@ func healthCheck(ctx context.Context, k *kube) error {
 // and lose the data written since the backup.
 var servingChecks = []string{"release", "values", "expected workloads", "rollout", "pods", "crash loops", "pod startup", "migrations"}
 
-// runHealthChecks runs the health checks and prints their table.
-func runHealthChecks(ctx context.Context, k *kube) *report {
+// runHealthChecks runs the health checks and the more checks, and prints
+// their table.
+func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) *report {
 	r := &report{out: k.stdout, table: true}
 	defer r.flush()
+	for _, check := range more {
+		check(ctx, k, r)
+	}
 
 	if !checkRelease(ctx, k, r) {
 		return r
@@ -58,6 +63,7 @@ func runHealthChecks(ctx context.Context, k *kube) *report {
 		r.fail("values", err.Error())
 		return r
 	}
+	k = k.withJobs(values)
 	now := time.Now()
 
 	pods, podsErr := releasePods(ctx, k)
@@ -72,9 +78,16 @@ func runHealthChecks(ctx context.Context, k *kube) *report {
 		r.add(crashLoopResult(pods))
 		r.add(podStartupResult(pods, now, values.managedPullRegistry()))
 		if values.Advanced.VulnDatabase.Enabled {
-			r.add(vulnDataResult(pods, now))
+			if state, err := readFirstImport(ctx, k, pods, now); err != nil {
+				r.fail(vulnDataImportCheck, err.Error())
+			} else {
+				r.add(state.result(now))
+			}
 		}
 	}
+	checkBackfill(ctx, k, r)
+	checkClientSecret(ctx, k, http.DefaultClient, values, r)
+	checkAdmissionPolicies(ctx, k, r)
 	checkPostgresCluster(ctx, k, values, r)
 	checkToolboxHealth(ctx, k, values, r)
 	checkTemporalNamespace(ctx, k, values, r)
@@ -149,13 +162,13 @@ func rolloutProblems(list rolloutList) []string {
 
 func checkRollout(ctx context.Context, k *kube, r *report) {
 	var list rolloutList
-	if err := k.getJSON(ctx, &list, "deployment,statefulset,daemonset", "--selector", releaseSelector(k.release)); err != nil {
+	if err := k.getRelease(ctx, &list, "deployment,statefulset,daemonset"); err != nil {
 		r.fail("rollout", err.Error())
 		return
 	}
 	importing := ""
 	if problems := rolloutProblems(list); len(problems) > 0 {
-		if progress, ok := releaseVulnDataImporting(ctx, k); ok {
+		if progress, ok := releaseVulnDataHold(ctx, k); ok {
 			importing = progress
 			vulnDatabase := name(k.release, vulnDatabaseComponent)
 			list.Items = slices.DeleteFunc(list.Items, func(item rolloutItem) bool {
@@ -251,7 +264,7 @@ func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r
 func cronJobProblems(list cronJobList, now time.Time) []string {
 	var problems []string
 	for _, item := range list.Items {
-		if item.Metadata.Labels["app.kubernetes.io/component"] == "keys" {
+		if component := item.Metadata.Labels["app.kubernetes.io/component"]; component == "keys" || component == backfillComponent {
 			continue
 		}
 		s := item.Status
@@ -470,7 +483,8 @@ type containerStatus struct {
 			StartedAt time.Time `json:"startedAt"`
 		} `json:"running"`
 		Terminated *struct {
-			ExitCode int `json:"exitCode"`
+			ExitCode int    `json:"exitCode"`
+			Message  string `json:"message"`
 		} `json:"terminated"`
 	} `json:"state"`
 	LastState struct {
@@ -483,7 +497,7 @@ type containerStatus struct {
 
 func releasePods(ctx context.Context, k *kube) (podList, error) {
 	var pods podList
-	err := k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(k.release))
+	err := k.getRelease(ctx, &pods, "pods")
 	return pods, err
 }
 
@@ -525,7 +539,7 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 
 	probeKubeAPI(ctx, k, box, values, r)
 	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "postgres,objectstore")
-	for _, result := range preflightResults(out, err) {
+	for _, result := range databaseResults(preflightResults(out, err)) {
 		r.add(result)
 	}
 
@@ -722,6 +736,18 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 			if progress := firstImportProgress(pods, k.release); progress != "" {
 				result.detail += "; first import: " + progress
 			}
+			now := time.Now()
+			if state, err := readFirstImport(ctx, k, pods, now); err == nil && state.failures > 0 {
+				if len(state.sources) == 0 {
+					result.detail = "no import runs: " + strings.TrimPrefix(result.detail, "importing: ")
+				}
+				failed := state.result(now)
+				result.detail += "; first import: " + state.unfinished(now)
+				result.fix = failed.fix
+				if failed.status == statusFail {
+					result.status = statusFail
+				}
+			}
 		}
 	}
 	r.add(result)
@@ -736,8 +762,7 @@ func firstImportProgress(pods podList, release string) string {
 	var newest *pod
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		job := firstNonEmpty(p.Metadata.Labels["batch.kubernetes.io/job-name"], p.Metadata.Labels["job-name"])
-		if !isFirstImportJob(job, release) || p.Status.Phase == "Succeeded" {
+		if !isFirstImportJob(p.jobName(), release) || p.Status.Phase != "Pending" && p.Status.Phase != "Running" {
 			continue
 		}
 		if newest == nil || p.Metadata.CreationTimestamp.After(newest.Metadata.CreationTimestamp) {
@@ -774,19 +799,22 @@ func firstImportProgress(pods podList, release string) string {
 }
 
 // isFirstImportJob reports whether job is the first import Job of release.
-// The chart names it <release>-vulndb-refresh, cut to 52 characters, then a
-// dash and 10 hex characters of a digest of its Pod. The Jobs of the refresh
-// CronJobs end in the digits of their schedule time.
+// The CronJob <release>-vulndb-first-import, or with the 8 hex digits of its key
+// at the end, names its Jobs with the digits of their schedule time. An older chart has one Job, <release>-vulndb-refresh, cut
+// to 52 characters, then a dash and 10 hex characters of a digest of its Pod.
 func isFirstImportJob(job, release string) bool {
+	if run, found := strings.CutPrefix(job, name(release, "vulndb-first-import")+"-"); found {
+		if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) == 8 && strings.Trim(key, "0123456789abcdef") == "" {
+			run = rest
+		}
+		return run != "" && strings.Trim(run, "0123456789") == ""
+	}
 	base := name(release, "vulndb-refresh")
 	if len(base) > 52 {
 		base = strings.TrimSuffix(base[:52], "-")
 	}
 	digest, found := strings.CutPrefix(job, base+"-")
-	if !found || len(digest) != 10 {
-		return false
-	}
-	return strings.Trim(digest, "0123456789abcdef") == ""
+	return found && len(digest) == 10 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
 func checkAIGateway(ctx context.Context, k *kube, r *report) {

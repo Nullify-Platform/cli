@@ -1573,7 +1573,7 @@ func (a *answers) values() map[string]any {
 	if registry := strings.TrimRight(a.imageRegistry, "/"); registry != "" {
 		images := map[string]any{"registry": registry, "mirror": registry + "/nullify/third-party"}
 		if a.imagePullSecret != "" {
-			images["pullSecrets"] = []string{a.imagePullSecret}
+			images["pullSecrets"] = []any{map[string]any{"name": a.imagePullSecret}}
 		}
 		advanced["images"] = images
 	}
@@ -1635,7 +1635,7 @@ func (a *answers) values() map[string]any {
 		networkPolicy["allowExternalEgress"] = false
 		advanced["jobs"].(map[string]any)["allowExternalEgress"] = false
 		advanced["vulnDatabase"] = map[string]any{"toolData": map[string]any{
-			"source": "bundle", "bundleBucket": a.bucketPrefix + "-vulndb-tooldata", "bundleVersion": a.vulndbBundleVersion,
+			"source": "bundle", "bundleBucket": a.bucketPrefix + toolDataBucketSuffix, "bundleVersion": a.vulndbBundleVersion,
 		}}
 		if a.sbomImageMirror != "" {
 			advanced["sbom"] = map[string]any{"imageMirror": map[string]any{"host": a.sbomImageMirror}}

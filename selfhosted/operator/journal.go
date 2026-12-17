@@ -169,21 +169,24 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 	if err != nil || !j.unfinished() {
 		return err
 	}
-	var next string
+	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, j.nextStep(k))
+}
+
+// nextStep tells how to end an unfinished journal.
+func (j *journal) nextStep(k *kube) string {
 	switch {
 	case j.State == journalRunning:
-		next = "wait until it ends (nullify selfhosted maintenance status shows it)"
+		return "wait until it ends (nullify selfhosted maintenance status shows it)"
 	case j.State == journalHeld:
-		next = "end the maintenance window with nullify selfhosted maintenance off --apply first"
+		return "end the maintenance window with nullify selfhosted maintenance off --apply first"
 	case j.Operation == operationUpgrade:
-		next = "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
+		return "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
 	case j.Operation == operationRestore || j.Operation == operationRollback:
-		next = fmt.Sprintf("run nullify selfhosted %s again (databases that it did not restore yet: it %s), "+
+		return fmt.Sprintf("run nullify selfhosted %s again (databases that it did not restore yet: it %s), "+
 			"or keep the data as it is and end it with nullify selfhosted maintenance off --apply --force", j.Operation, replacesData)
 	default:
-		next = fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
+		return fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
-	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, next)
 }
 
 // replacesData warns about the rollback and restore commands in a message.
@@ -198,10 +201,16 @@ func (j *journal) revertHint(k *kube) string {
 		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --confirm-release %s --apply (it %s)", j.BackupDir, k.release, replacesData)
 	}
 	if j.FromRevision > 0 {
-		return fmt.Sprintf(", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback %s %d --namespace %s, "+
-			"then nullify selfhosted maintenance off --apply --force", k.release, j.FromRevision, k.namespace)
+		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
+			"then %s", j.snapshotRevert(k))
 	}
 	return ""
+}
+
+// snapshotRevert names the commands that take a failed upgrade back when the
+// databases hold the provider snapshot again.
+func (j *journal) snapshotRevert(k *kube) string {
+	return k.helmHint(fmt.Sprintf("rollback %s %d", k.release, j.FromRevision)) + ", then nullify selfhosted maintenance off --apply --force"
 }
 
 // save checks that the run of the journal still holds the maintenance Lease,

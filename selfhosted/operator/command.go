@@ -239,7 +239,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 }
 
 func doctorCommand(s *settings) *cobra.Command {
-	var inCluster, drain, fix, apply bool
+	var inCluster, noPods, drain, fix, apply bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check that the cluster can run the release, and the health of an installed release",
@@ -248,7 +248,10 @@ func doctorCommand(s *settings) *cobra.Command {
 			"or of the installed release; with -f, helm renders the chart, which refuses wrong values. It checks the platform\n" +
 			"value and that every Secret of nullify selfhosted secrets init has its keys. It sends each AI provider with an API key\n" +
 			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also checks\n" +
-			"the release, workloads (with those of the features the values turn on), migrations and wrapping key. --in-cluster also probes the dependencies from a Pod.\n" +
+			"the release, workloads (with those of the features the values turn on), migrations and wrapping key.\n" +
+			"It checks PostgreSQL from a temporary Pod: the version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with\n" +
+			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
+			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity. --no-pods leaves both out. --in-cluster also probes the other dependencies from a Pod.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
@@ -290,6 +293,9 @@ func doctorCommand(s *settings) *cobra.Command {
 					values, err = plannedRelease(ctx, k, options, installed)
 				}
 			}
+			if s.removeChart != nil {
+				defer s.removeChart()
+			}
 			r := &report{out: k.stdout}
 			if err != nil {
 				checkCluster(ctx, k, r)
@@ -301,6 +307,13 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
+			if noPods {
+				r.add(checkResult{check: databaseCheck, status: statusSkip, detail: "not checked: --no-pods", fix: "run doctor without --no-pods"})
+				r.add(checkResult{check: identityCheck, status: statusSkip, detail: "not checked: --no-pods", fix: "run doctor without --no-pods"})
+			} else if !installed || len(s.values) > 0 {
+				checkPlannedDatabase(ctx, k, values, r)
+				checkCloudIdentities(ctx, k, values, r)
+			}
 			checkSessionScopes(ctx, values, r)
 			if installed {
 				if len(s.values) > 0 {
@@ -309,6 +322,12 @@ func doctorCommand(s *settings) *cobra.Command {
 					}
 				}
 				health(ctx, k, values, r)
+				if !noPods {
+					checkInstalledDatabase(ctx, k, values, r)
+					if len(s.values) == 0 {
+						checkInstalledIdentities(ctx, k, values, r)
+					}
+				}
 				if inCluster {
 					probeDependencies(ctx, k, values, r)
 					checkBlobStore(ctx, k, values, r)
@@ -331,6 +350,7 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
 	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
+	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database and the cloud identities are then not checked")
 	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
 }
@@ -388,7 +408,7 @@ func (s *settings) releaseOptions(cmd *cobra.Command, o releaseOptions, existing
 	if existing == nil {
 		chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart)
 	} else {
-		chart, err = resolveInstalledChart(cmd.Context(), existing, s.chart, s.version)
+		chart, s.removeChart, err = s.installedChart(cmd, existing)
 	}
 	if err != nil {
 		return releaseOptions{}, err
@@ -628,8 +648,13 @@ func restoreCommand(s *settings) *cobra.Command {
 				if o.from == "" {
 					return fmt.Errorf("%w: --secrets-only requires --from", ErrInvalidOption)
 				}
-			} else if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-				return err
+			} else {
+				chart, cleanup, err := s.chartOfRestore(cmd, k, o)
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				o.chart = chart
 			}
 			if !apply {
 				return previewRestore(cmd, k, o)
@@ -732,16 +757,23 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if confirmRelease != "" && confirmRelease != k.release {
 				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
 			}
+			if o.purge {
+				chart, cleanup, err := s.chartOfPurge(cmd, k)
+				switch {
+				case err == nil:
+					defer cleanup()
+					o.chart = chart
+				case apply:
+					return err
+				default:
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: with --apply, the purge stops before it changes anything: %v\n", err)
+				}
+			}
 			if !apply {
 				return previewUninstall(cmd, k, o.purge, o.deleteNamespace)
 			}
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
-			}
-			if o.purge {
-				if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-					return err
-				}
 			}
 			o.yes, o.confirmRelease = s.g.yes, confirmRelease
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)

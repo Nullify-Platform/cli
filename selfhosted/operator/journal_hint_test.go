@@ -17,8 +17,8 @@ func TestRevertHint(t *testing.T) {
 		{name: "a backup with databases", j: journal{BackupDir: "/b", FromRevision: 3},
 			want: ", or revert data and chart with nullify selfhosted rollback --backup /b --confirm-release nullify --apply (it replaces the databases with the backup, and the data written since the backup is lost)"},
 		{name: "a backup without databases", j: journal{BackupDir: "/b", SkipDatabases: true, FromRevision: 3},
-			want: ", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback nullify 3 --namespace nullify, " +
-				"then nullify selfhosted maintenance off --apply --force"},
+			want: ", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, " +
+				"then helm rollback nullify 3 --namespace nullify --kube-context prod, then nullify selfhosted maintenance off --apply --force"},
 		{name: "no backup and no revision", j: journal{NoBackup: true}, want: ""},
 	}
 	for _, tt := range tests {
@@ -26,4 +26,15 @@ func TestRevertHint(t *testing.T) {
 			require.Equal(t, tt.want, tt.j.revertHint(testKube()))
 		})
 	}
+}
+
+// TestHintsNameTheCluster checks that a printed command cannot act on the
+// current context of the operator, and that it can be pasted in a shell.
+func TestHintsNameTheCluster(t *testing.T) {
+	k := &kube{context: "arn:aws:eks:eu-west-1:1:cluster/a", kubeconfig: "/home/o'neil/kube config", namespace: "security", release: "scanner"}
+
+	require.Equal(t, `helm rollback scanner 3 --namespace security --kube-context arn:aws:eks:eu-west-1:1:cluster/a --kubeconfig '/home/o'\''neil/kube config'`,
+		k.helmHint("rollback scanner 3"))
+	require.Equal(t, `kubectl --context arn:aws:eks:eu-west-1:1:cluster/a --kubeconfig '/home/o'\''neil/kube config' --namespace security delete secret x`,
+		k.kubectlHint("delete secret x"))
 }
