@@ -265,7 +265,7 @@ release cache that `bundle import` fills is used.
 | `license public-key` | The public key of the install. |
 | `license request [--customer <name>]` | Prints a licence request token: the install id and its public key, signed with the install key. Send the token to Nullify to get a licence for this install. |
 | `license show [<file>]` | The fields of a licence file, or of the installed licence, without a check of the signature. |
-| `license install <file> [--apply]` | Checks a new or renewed licence in the cluster and writes it to the licence Secret. A renewal without a credential keeps the installed credential. |
+| `license install {<file> \| --pending} [--revocations <file>] [--apply]` | Checks a new or renewed licence in the cluster, and that the install accepts it now (revocation list, dates, newest accepted licence), and writes it to the licence Secret of the release. A renewal without a credential keeps the installed credential. `--pending` installs the newer licence that the licence sync received but did not install, because it changes settings of the release. |
 | `license pull-secret [--license-file <file>] --token-service-url <url> [--apply]` | Exchanges the licence for an image pull credential and writes the pull Secret. Without `--apply` it gets no credential and prints the Secrets it would write. |
 | `license usage export [--from] [--to] [--file]` | Runs the usage export Job in the cluster and writes the signed usage report. |
 

@@ -132,10 +132,16 @@ func printInstallState(w io.Writer, state *InstallState) error {
 	if lic.ExpiresAt != nil {
 		licence += ", expires " + lic.ExpiresAt.UTC().Format(time.DateOnly)
 	}
+	if lic.GraceEndsAt != nil && lic.State == "grace" {
+		licence += ", grace until " + lic.GraceEndsAt.UTC().Format(time.DateOnly)
+	}
 	if lic.Reason != "" {
 		licence += ": " + lic.Reason
 	}
 	line("Licence:      %s", licence)
+	if sync := licenseSyncLine(state.LicenseSync); sync != "" {
+		line("Licence sync: %s", sync)
+	}
 	if lic.Region != "" || lic.Connectivity != "" {
 		line("Profile:      region %s, %s, AI %s", firstNonEmpty(lic.Region, "-"), firstNonEmpty(lic.Connectivity, "-"), firstNonEmpty(lic.AISource, "-"))
 	}
@@ -155,7 +161,13 @@ func printInstallState(w io.Writer, state *InstallState) error {
 	if state.UsageReport.LastAcknowledgedAt != nil {
 		report = "last acknowledged " + state.UsageReport.LastAcknowledgedAt.UTC().Format(time.RFC3339) + ", " + report
 	}
+	if due := state.UsageReport.OverdueAt; due != nil {
+		report += ", due " + due.UTC().Format(time.RFC3339)
+	}
 	line("Usage report: %s%s", report, suffix(state.UsageReport.Error))
+	if warning := usageReportWarning(state.UsageReport, time.Now()); warning != "" {
+		line("              WARNING: %s", warning)
+	}
 	update := "up to date"
 	switch {
 	case state.Update.Unsupported:
@@ -181,6 +193,51 @@ func printInstallState(w io.Writer, state *InstallState) error {
 	return err
 }
 
+// usageReportNotice is how long before its deadline a missing usage report acknowledgement is a warning.
+const usageReportNotice = 48 * time.Hour
+
+// usageReportWarning returns the warning of a usage report deadline that is near or past, or an empty string.
+func usageReportWarning(report InstallUsageReport, now time.Time) string {
+	if report.OverdueAt == nil || now.Add(usageReportNotice).Before(*report.OverdueAt) {
+		return ""
+	}
+	deadline := "the licence stops new AI work at " + report.OverdueAt.UTC().Format(time.RFC3339)
+	if !now.Before(*report.OverdueAt) {
+		deadline = "the licence stopped new AI work at " + report.OverdueAt.UTC().Format(time.RFC3339)
+	}
+	return deadline + ", because Nullify acknowledged no newer usage report. Check that the cluster reaches the billing URL, " +
+		"and read the log of the last usage-report Job: nullify selfhosted support-bundle collects it"
+}
+
+// licenseSyncLine describes the last licence sync. It is empty for an install that does not sync its licence,
+// and for a release that does not report the sync.
+func licenseSyncLine(sync InstallLicenseSync) string {
+	if sync.Error != "" {
+		return "unknown" + suffix(sync.Error)
+	}
+	if !sync.Enabled {
+		return ""
+	}
+	if sync.Result == "" {
+		return "no sync has run yet"
+	}
+
+	text := strings.ReplaceAll(sync.Result, "_", " ")
+	if sync.At != nil {
+		text += " at " + sync.At.UTC().Format(time.RFC3339)
+	}
+	if sync.PendingLicenseID != "" {
+		text += ", newer licence " + sync.PendingLicenseID + " is not installed"
+	}
+	if sync.Message != "" {
+		text += ": " + sync.Message
+	}
+	if sync.Next != "" {
+		text += "\n              next: " + sync.Next
+	}
+	return text
+}
+
 func suffix(problem string) string {
 	if problem == "" {
 		return ""
@@ -202,7 +259,11 @@ func clusterFacts(ctx context.Context, k *kube, result *StatusResult) {
 		held := lease != nil
 		result.Maintenance = &held
 	}
-	raw, err := secretValue(ctx, k, name(k.release, "license"), licenseSecretKey)
+	refs, err := readReleaseSecrets(ctx, k)
+	if err != nil {
+		return
+	}
+	raw, err := secretValue(ctx, k, refs.License, licenseSecretKey)
 	if err != nil {
 		return
 	}

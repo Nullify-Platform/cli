@@ -29,6 +29,8 @@ type InstallState struct {
 	VulnData    InstallVulnData    `json:"vulnData"`
 	Migrations  InstallMigrations  `json:"migrations"`
 	Maintenance InstallMaintenance `json:"maintenance"`
+	// LicenseSync is empty for a release that does not report it.
+	LicenseSync InstallLicenseSync `json:"licenseSync"`
 }
 
 // InstallLicense is the verified licence of the install.
@@ -72,7 +74,24 @@ type InstallUsageReport struct {
 	LastAcknowledgedAt *time.Time `json:"lastAcknowledgedAt,omitempty"`
 	PendingDays        int64      `json:"pendingDays"`
 	OldestPendingStart *time.Time `json:"oldestPendingStart,omitempty"`
-	Error              string     `json:"error,omitempty"`
+	// MaxAgeHours is how long the licence allows no acknowledged usage report. Zero is no limit.
+	MaxAgeHours int64 `json:"maxAgeHours,omitempty"`
+	// OverdueAt is when the licence stops new AI work without a further acknowledged usage report.
+	OverdueAt *time.Time `json:"overdueAt,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// InstallLicenseSync is the last sync of the licence of a connected install from Nullify. Next is the step
+// that the operator takes, or empty.
+type InstallLicenseSync struct {
+	Enabled          bool       `json:"enabled"`
+	At               *time.Time `json:"at,omitempty"`
+	Result           string     `json:"result,omitempty"`
+	LicenseID        string     `json:"licenseId,omitempty"`
+	PendingLicenseID string     `json:"pendingLicenseId,omitempty"`
+	Message          string     `json:"message,omitempty"`
+	Next             string     `json:"next,omitempty"`
+	Error            string     `json:"error,omitempty"`
 }
 
 // InstallUpdate is the release channel that Nullify sent with the last usage

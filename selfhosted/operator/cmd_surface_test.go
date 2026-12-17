@@ -190,6 +190,7 @@ func TestStatusClusterFacts(t *testing.T) {
 	k := &kube{namespace: "team", release: "acme", stdout: new(strings.Builder), stderr: new(strings.Builder)}
 	fakeTools(t, []response{
 		{match: "helm * get metadata acme --output json", out: `{"version":"1.2.0","revision":4}`},
+		{match: "helm*list*", out: "[]"},
 		{match: "kubectl * get configmap acme-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"v1.2.0\",\"migrationKey\":\"m-0042\"}"}}`},
 		{match: "kubectl * get secret acme-license -o json", out: string(secret)},
 		{match: "kubectl * get lease acme-maintenance *", out: "", next: leaseJSON(t, "other@laptop", time.Now())},
@@ -601,7 +602,7 @@ func TestLicenseRequestCommand(t *testing.T) {
 		"install-id":        base64.StdEncoding.EncodeToString([]byte("install-a\n")),
 		usageSigningKeyName: base64.StdEncoding.EncodeToString(pemKey),
 	}})
-	fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json", out: string(secret)}})
+	fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl * get secret nullify-generated *-o json", out: string(secret)}})
 
 	out, _, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
 	require.NoError(t, err)
@@ -614,7 +615,7 @@ func TestLicenseRequestCommand(t *testing.T) {
 
 func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "kubectl * get secret nullify-generated *-o json"}})
+	calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl * get secret nullify-generated *-o json"}})
 
 	out, stderr, err := runSelfhosted(t, Options{}, "license", "request", "--kube-context", "c", "--output", "json")
 

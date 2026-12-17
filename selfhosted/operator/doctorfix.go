@@ -108,7 +108,8 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		return nil, nil
 	}
 	lic.secret = name(k.release, "license")
-	if values, _, err := installedValues(ctx, k); err == nil && values.License.ExistingSecret != "" {
+	values, computed, valuesErr := installedValues(ctx, k)
+	if valuesErr == nil && values.License.ExistingSecret != "" {
 		lic.secret = values.License.ExistingSecret
 	}
 	installed, err := secretValue(ctx, k, lic.secret, licenseSecretKey)
@@ -126,8 +127,18 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		detail = "renew: " + detail
 	}
 	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
+	if settings, err := licenseSettings(lic.claims); err == nil && valuesErr == nil {
+		if drift := licenseDrift(settings, computed); len(drift) > 0 {
+			fix.Safe = false
+			fix.Detail += ". The licence changes " + strings.Join(drift, ", ") + ", so the command also upgrades the release on its chart and restarts Pods"
+		}
+	}
 	return fix, func(ctx context.Context) error {
-		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}, lic.bundle)
+		refs, err := readReleaseSecrets(ctx, k)
+		if err != nil {
+			return err
+		}
+		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}.withDefaults(refs), lic.bundle)
 	}
 }
 

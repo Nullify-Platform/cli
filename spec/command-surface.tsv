@@ -1268,7 +1268,7 @@ nullify selfhosted install list				active
 nullify selfhosted install remove	<name>			active
 nullify selfhosted install use	<name>			active
 nullify selfhosted license				active
-nullify selfhosted license install	<nullify-license.json>		apply,generated-secret,revocations,secret,signing-key,signing-secret	active
+nullify selfhosted license install	<nullify-license.json>		apply,generated-secret,pending,revocations,secret,signing-key,signing-secret	active
 nullify selfhosted license public-key			signing-key,signing-secret	active
 nullify selfhosted license pull-secret			apply,jobs-namespace,license-file,license-secret,registry,secret,token-service-url	active
 nullify selfhosted license request			customer,signing-key,signing-secret	active
