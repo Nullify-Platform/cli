@@ -24,7 +24,7 @@ var matrixAnswers = map[string]string{
 	"gitlab-base-url": "https://gitlab.acme.example", "gitlab-signin-client-id": "signin", "bitbucket-workspace-id": "acme-dc", "bitbucket-workspace-name": "Acme",
 	"oidc-issuer": "https://sso.acme.example", "tls-issuer": "letsencrypt", "gateway-parent": "gateways/private", "webhook-gateway-parent": "gateways/public",
 	"ingress-class": "openshift-nullify-internal", "ingress-peer-cidrs": "10.0.0.0/19", "ingress-peer-namespace": "ingress-private", "webhook-ingress-class": "nginx-public", "webhook-allow-from": "10.0.128.0/23",
-	"postgres-host": "db.acme.example", "postgres-aws-region": "us-east-1", "postgres-ca-file": "/etc/acme/db-ca.pem",
+	"postgres-mode": "internal", "object-store-mode": "internal", "postgres-host": "db.acme.example", "postgres-aws-region": "us-east-1", "postgres-ca-file": "/etc/acme/db-ca.pem",
 	"object-store-region": "us-east-1", "object-store-endpoint": "https://s3.acme.example", "bucket-prefix": "acme-nullify",
 	"ai-base-url": "https://llm.acme.example/v1", "ai-model": "sonnet-5.5:3:15", "bedrock-region": "us-east-1",
 	"bedrock-models": "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15", "otlp-endpoint": "https://otlp.acme.example", "vulndb-bundle-version": "2026-11-30",

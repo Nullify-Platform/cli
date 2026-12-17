@@ -53,7 +53,11 @@ type upgradeOptions struct {
 	// allowRemovedValues accepts values files that leave out settings of the
 	// installed release.
 	allowRemovedValues bool
-
+	// allowDataStoreChange lets the values move a data store into or out of
+	// the cluster.
+	allowDataStoreChange bool
+	// noteless is true for config set, which prints the change itself.
+	noteless       bool
 	yes            bool
 	confirmRelease string
 	testTimeout    string
@@ -339,7 +343,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return err
 	}
 	if !installed {
-		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted install", ErrReleaseMissing, k.release, k.namespace)
+		return missingRelease(ctx, k, "; use nullify selfhosted install")
+	}
+	if o.apply {
+		if err := refuseGitOps(ctx, k); err != nil {
+			return err
+		}
 	}
 	holder := newHolder()
 
@@ -426,6 +435,13 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if err := checkVolumeSizes(ctx, k, values); err != nil {
 		return err
 	}
+	if err := refuseDataStoreChange(ctx, k, values, o.allowDataStoreChange); err != nil {
+		return err
+	}
+	if o.allowRemovedValues && !o.noteless {
+		noteDroppedValues(ctx, k, o.release)
+	}
+	noteUnscheduledPods(ctx, k, values)
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
 		return err
 	}
@@ -1186,4 +1202,31 @@ func (o upgradeOptions) confirmsNoBackup(ctx context.Context, k *kube, values *c
 		return false, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
 	}
 	return installed.Version != values.chartVersion, nil
+}
+
+// refuseDataStoreChange refuses an upgrade that changes the mode of the
+// database or the object store: the release would start with an
+// empty store, and the data would stay in the old one.
+func refuseDataStoreChange(ctx context.Context, k *kube, planned *chartValues, allow bool) error {
+	if allow {
+		return nil
+	}
+	current, _, err := installedValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	for _, store := range []struct{ name, key, from, to, move string }{
+		{"database", "postgresql.mode", current.PostgreSQL.Mode, planned.PostgreSQL.Mode,
+			"ask Nullify support first: nobody has tested a move with backup and restore yet, and what the new release stores before the restore is lost. --allow-data-store-change lets the upgrade continue"},
+		{"object store", "objectStore.mode", current.ObjectStore.Mode, planned.ObjectStore.Mode,
+			"stop the workloads, copy each bucket with the tools of the object store (a backup holds no objects), then upgrade with --allow-data-store-change"},
+	} {
+		if store.from == "" || store.to == "" || store.from == store.to {
+			continue
+		}
+		return fmt.Errorf("%w: the values change %s from %q to %q. The upgrade does not move the data: the release would start with an empty %s, and the data would stay in the old one. "+
+			"Nothing changed. To keep the current one, set %s: %s. To move, %s",
+			ErrInvalidOption, store.key, store.from, store.to, store.name, store.key, store.from, store.move)
+	}
+	return nil
 }

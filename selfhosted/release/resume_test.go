@@ -270,7 +270,7 @@ func TestFetchLargeFileErrors(t *testing.T) {
 	t.Run("a second run at the same time is refused", func(t *testing.T) {
 		f := newFakeFiles(t)
 		path := filepath.Join(t.TempDir(), "bundle.tar")
-		part, err := openPart(path, partState{})
+		part, err := openPart(path+".part", partState{})
 		require.NoError(t, err)
 		defer part.file.Close()
 
@@ -278,8 +278,29 @@ func TestFetchLargeFileErrors(t *testing.T) {
 	})
 }
 
+func TestFetchLargeFileDoesNotFollowLinks(t *testing.T) {
+	for _, suffix := range []string{".part", ".part.json"} {
+		for name, link := range map[string]func(string, string) error{"symbolic link": os.Symlink, "hard link": os.Link} {
+			t.Run(name+" at "+suffix, func(t *testing.T) {
+				f := newFakeFiles(t)
+				dir := t.TempDir()
+				other := filepath.Join(dir, "other")
+				require.NoError(t, os.WriteFile(other, []byte("keep me"), 0o600))
+				path := filepath.Join(dir, "bundle.tar")
+				require.NoError(t, link(other, path+suffix))
+
+				require.ErrorIs(t, f.client.FetchLargeFile(t.Context(), path, f.file()), ErrForeignFile)
+
+				got, err := os.ReadFile(other)
+				require.NoError(t, err)
+				require.Equal(t, "keep me", string(got))
+			})
+		}
+	}
+}
+
 func TestPartNeedsDiskSpace(t *testing.T) {
-	part, err := openPart(filepath.Join(t.TempDir(), "bundle.tar"), partState{})
+	part, err := openPart(filepath.Join(t.TempDir(), "bundle.tar.part"), partState{})
 	require.NoError(t, err)
 	defer part.file.Close()
 

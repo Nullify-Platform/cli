@@ -93,12 +93,15 @@ type chartValues struct {
 		AllowFrom []any             `json:"allowFrom"`
 	} `json:"ingress"`
 	Identity struct {
-		Mode               string     `json:"mode"`
-		IssuerURL          string     `json:"issuerURL"`
-		ClientID           string     `json:"clientId"`
-		ClientSecretSecret string     `json:"clientSecretSecret"`
-		RoleMapping        []struct{} `json:"roleMapping"`
-		Dex                struct {
+		Mode               string   `json:"mode"`
+		IssuerURL          string   `json:"issuerURL"`
+		ClientID           string   `json:"clientId"`
+		Scopes             []string `json:"scopes"`
+		ClientSecretSecret string   `json:"clientSecretSecret"`
+		RoleMapping        []struct {
+			Role string `json:"role"`
+		} `json:"roleMapping"`
+		Dex struct {
 			Connectors      []any  `json:"connectors"`
 			ConnectorSecret string `json:"connectorSecret"`
 		} `json:"dex"`
@@ -344,6 +347,7 @@ type advancedValues struct {
 	} `json:"email"`
 	Trust struct {
 		CAConfigMap string `json:"caConfigMap"`
+		CABundle    string `json:"caBundle"`
 	} `json:"trust"`
 	Proxy struct {
 		HTTPSProxy string `json:"httpsProxy"`

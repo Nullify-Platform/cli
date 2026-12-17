@@ -228,8 +228,8 @@ func upgradeCommand(s *settings) *cobra.Command {
 				switch {
 				case errors.Is(err, ErrRolledBack):
 					err = errors.Join(err, s.reapplyLicenseValues(cmd, k))
-				case err == nil && o.apply && (o.resume || len(s.values) > 0 || len(o.release.set) > 0):
-					err = recordReleaseValues(ctx, k)
+				case o.apply && (err == nil || needsAction(err)):
+					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
 				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
 			})
@@ -248,6 +248,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
 	f.BoolVar(&o.allowRemovedValues, "allow-removed-values", false, "with -f, remove the settings of the release that the values files leave out (default: refuse, and list them)")
+	f.BoolVar(&o.allowDataStoreChange, "allow-data-store-change", false, "upgrade although the values change postgresql.mode or objectStore.mode: the upgrade does not move the data")
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
 	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again)")
 	f.StringVar(&o.backup.recipient, "backup-recipient", "", "the certificate (PEM) the key Secrets of the backup are encrypted to (default the certificate that setup made)")

@@ -60,6 +60,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkPostgres(ctx, r)
 	c.checkPostgresDatabases(r)
 	c.checkObjectStore(ctx, r)
+	c.checkAdministrator(r)
 	c.checkIssuer(ctx, r)
 	c.checkIngressController(ctx, r)
 	c.checkSourceControl(ctx, r)
@@ -653,24 +654,6 @@ func (c *setupCheck) addressesIn(ctx context.Context, check, target string, cidr
 	return checkResult{check: check, status: statusPass, detail: fmt.Sprintf("%s answers, and its addresses %s are in %s", target, strings.Join(addresses, ", "), strings.Join(cidrs, ","))}, true
 }
 
-// checkIssuer reads the OIDC discovery document of the issuer.
-func (c *setupCheck) checkIssuer(ctx context.Context, r *report) {
-	if c.a == nil || c.a.identityMode != "oidc" {
-		return
-	}
-	discovery := strings.TrimSuffix(c.a.oidcIssuer, "/") + "/.well-known/openid-configuration"
-	status, err := c.net.Get(ctx, discovery)
-	if err == nil && status != 200 {
-		err = fmt.Errorf("status %d", status)
-	}
-	if err != nil {
-		r.add(checkResult{check: "oidc issuer", status: statusFail, detail: fmt.Sprintf("%s: %v", discovery, err),
-			fix: "check --oidc-issuer: it must serve /.well-known/openid-configuration"})
-		return
-	}
-	r.pass("oidc issuer", c.a.oidcIssuer+" serves its discovery document")
-}
-
 // checkSourceControl calls a source control server in the network, and
 // checks that it resolves into --scm-cidrs.
 func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
@@ -749,9 +732,22 @@ func (c *setupCheck) checkAIGateway(ctx context.Context, r *report) {
 	if c.a == nil || !c.a.gateway() || c.a.aiBaseURL == "" {
 		return
 	}
-	if _, err := c.net.Get(ctx, c.a.aiBaseURL); err != nil {
+	if host := hostOf(c.a.aiBaseURL); isClusterHost(host) {
+		r.add(checkResult{check: "ai gateway", status: statusWarn, detail: host + " is a Service of the cluster: this machine cannot test it, and the NetworkPolicies of the release block private addresses",
+			fix: "pass --private-cidrs with the Pod and Service CIDRs of the gateway"})
+		return
+	}
+	client, err := c.privateClient()
+	if err == nil {
+		_, err = getJSON(ctx, client, c.a.aiBaseURL, nil)
+	}
+	if err != nil {
 		r.add(checkResult{check: "ai gateway", status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", c.a.aiBaseURL, err),
-			fix: "check --ai-base-url and the firewall rules"})
+			fix: privateCAFix(err, "check --ai-base-url and the firewall rules")})
+		return
+	}
+	if result, blocked := c.blockedPrivateAddress(ctx, "ai gateway", c.a.aiBaseURL); blocked {
+		r.add(result)
 		return
 	}
 	r.pass("ai gateway", c.a.aiBaseURL+" answers from this machine")

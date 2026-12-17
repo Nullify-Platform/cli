@@ -124,6 +124,11 @@ func TestSetupTakesEachChoiceOfTheChart(t *testing.T) {
 			flags: answered("--github", "--dex"), unset: []string{"github.appId", "advanced.tenant"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			for key, flag := range map[string]string{"postgresql:": "--postgres-mode", "objectStore:": "--object-store-mode"} {
+				if !strings.Contains(tt.values, key) {
+					tt.flags = append(tt.flags, flag, "internal")
+				}
+			}
 			r := setupWithFlags(t, nil, append(tt.flags, "--postgres-temporal-password", "temporal", "--webhook-allow-from", "10.0.9.0/24")...)
 
 			files, err := r.answerValues(t.Context(), []string{writeOverlay(t, tt.values)})
