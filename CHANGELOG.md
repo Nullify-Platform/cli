@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- `nullify selfhosted health` and the last step of `setup` check an object store in the release at its in-cluster address. They used the public blob host, so a first install failed until that host had a DNS record, and behind a private load balancer also after that.
 - The wait of `nullify selfhosted setup` and `install` no longer reports the Temporal servers as a fault while the Temporal schema Job runs. It told the operator to stop a first install that was healthy.
 - The egress probe of `nullify selfhosted setup` runs before the first install. The cluster refused its Pod, because it named a priority class that only the install makes, so the check gave a warning and tested nothing.
 - The plan of `nullify selfhosted setup` names a backup that works for PostgreSQL in the cluster. It named the snapshots of a database service.
