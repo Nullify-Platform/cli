@@ -13,6 +13,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const terraformUpgradeDocs = "https://docs.nullify.ai/self-hosted/operations#apply-the-terraform-module-of-the-release-first"
+
 const identityCheck = "cloud identity"
 
 // identityAnnotations maps the ServiceAccount annotation of each cloud to the
@@ -54,25 +56,35 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 	}
 }
 
-// checkTerraformModule warns when the cloud resources come from another
-// revision of the Terraform module than the one of the planned release. The
-// modules of older releases wrote no revision: then a cloud identity in the
-// values is the sign that a module can have made them.
+// checkTerraformModule fails when the planned release does not work with the
+// cloud resources of the install until its Terraform module is applied, and
+// warns when they come from another revision of the module. The modules of
+// older releases wrote no revision: then a cloud identity in the values is the
+// sign that a module can have made them.
 func checkTerraformModule(values *chartValues, r *report) {
 	const check = "terraform module"
 	used := values.Advanced.Install.TerraformModule
 	module, _, _ := strings.Cut(used, "-")
+	needed := values.facts.TerraformModuleNeeded
 	if used == "" {
-		module = cloudModule(values)
+		module = firstNonEmpty(needed.Module, cloudModule(values))
 	}
 	released := values.facts.TerraformModules[module]
-	fix := "nullify selfhosted release download gets the modules of this release; run terraform plan in infra/" + module + ", apply its changes before the upgrade, and add its values_overlay output with -f"
+	fix := fmt.Sprintf("nullify selfhosted release download %s unpacks the modules of the release. Copy your variables, backend and state files to its %s module, then run there: "+
+		"terraform init; terraform plan -out=upgrade.tfplan (read the plan); terraform apply upgrade.tfplan; terraform output -raw values_overlay > values-infra.yaml. "+
+		"Then run this command again with -f values-infra.yaml and your other values files. See "+terraformUpgradeDocs, firstNonEmpty(values.facts.Version, "<version>"), module)
+	ownResources := ". If you made them yourself, compare them with the module and set advanced.install.terraformModule to none"
 	switch {
+	case needed.Module != "":
+		if used == "" {
+			fix += ownResources
+		}
+		r.add(checkResult{check: check, status: statusFail, detail: "apply the " + needed.Module + " module first: " + needed.Reason, fix: fix})
 	case released == "":
 	case used == "":
 		r.add(checkResult{check: check, status: statusWarn,
 			detail: fmt.Sprintf("the values name no revision of the %s module, and this release has %s: cloud resources that the release needs can be missing", module, released),
-			fix:    "if the " + module + " module made your cloud resources: " + fix + ". If you made them yourself, compare them with the module"})
+			fix:    "if the " + module + " module made your cloud resources: " + fix + ownResources})
 	case used == released:
 		r.pass(check, "the values come from the "+module+" module of this release")
 	default:

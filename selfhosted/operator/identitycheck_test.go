@@ -97,19 +97,23 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 
 func TestCheckTerraformModule(t *testing.T) {
 	for _, tt := range []struct {
-		name, used, role string
-		want             []string
+		name, used, role, needed string
+		want                     []string
 	}{
 		{name: "no module"},
 		{name: "a cloud identity without a module revision", role: "arn:aws:iam::000000000000:role/nullify", want: []string{statusWarn}},
 		{name: "a module that the release does not have", used: "other-0123456789ab"},
 		{name: "the module of the release", used: "eks-0123456789ab", want: []string{statusPass}},
+		{name: "a module without what the release needs", used: "eks-ba9876543210", needed: "eks", want: []string{statusFail}},
+		{name: "no revision, and the release needs the module", needed: "eks", want: []string{statusFail}},
+		{name: "resources without a module", used: "none", role: "arn:aws:iam::000000000000:role/nullify"},
 		{name: "an older module", used: "eks-ba9876543210", want: []string{statusWarn}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{}
 			values.Advanced.Install.TerraformModule = tt.used
 			values.Advanced.WorkloadIdentity.AWS.RoleArn = tt.role
+			values.facts.TerraformModuleNeeded.Module = tt.needed
 			values.facts.TerraformModules = map[string]string{"eks": "eks-0123456789ab"}
 			r := &report{out: new(strings.Builder)}
 

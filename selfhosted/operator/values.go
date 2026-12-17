@@ -444,8 +444,14 @@ func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any
 // ConfigMap <release>-operator (templates/operator.yaml).
 type chartFacts struct {
 	Products []string `json:"products"`
+	Version  string   `json:"version"`
 	// TerraformModules maps each platform to the revision of its Terraform module in this release.
-	TerraformModules       map[string]string `json:"terraformModules"`
+	TerraformModules map[string]string `json:"terraformModules"`
+	// TerraformModuleNeeded names the module to apply before the release works.
+	TerraformModuleNeeded struct {
+		Module string `json:"module"`
+		Reason string `json:"reason"`
+	} `json:"terraformModuleNeeded"`
 	BillingMode            string            `json:"billingMode"`
 	AIMode                 string            `json:"aiMode"`
 	BillingURL             string            `json:"billingURL"`
