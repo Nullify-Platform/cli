@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- `nullify selfhosted config set` takes the signed chart of the installed release from the cache of this machine. It downloaded the chart for every change, and stopped when the daily request limit of the licence was reached.
 - `nullify selfhosted config set` starts from the values of the installed release. It started from the values that setup stored, so after a command that was stopped, or a `helm upgrade` by hand, it silently took settings of the release away, such as `identity.scopes`.
 - `nullify selfhosted config set` and `upgrade` refuse `--apply` on a release that Argo CD or Flux manages: the change belongs in Git, and the controller would undo it.
 - `nullify selfhosted upgrade` and `config set --apply` name the Pods that no node accepts before they start, and `upgrade -f` names the settings of the release that the files leave out.

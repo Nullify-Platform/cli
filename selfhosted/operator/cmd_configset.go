@@ -548,7 +548,9 @@ func configLicenseSettings(ctx context.Context, s *settings, k *kube) ([]license
 }
 
 // installedChart returns the chart of the installed release: --chart, else
-// the signed chart of the installed version from the licence, else the
+// the signed chart of the installed version, from the cache of this machine
+// (a download counts against the daily limit of the licence) or from the
+// distribution service, else the
 // recorded chart source. A --license file without a credential uses the
 // credential of the licence Secret. cleanup removes a private chart copy.
 func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
@@ -583,7 +585,14 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 	version := metadata.Version
 	saved := s.version
 	s.version = version
-	err = s.licensedChart(cmd, &installLicenseFile{bundle: bundle, claims: claims})
+	if err := s.checkReleaseKeyFileLicense(claims); err != nil {
+		return chartSource{}, nil, err
+	}
+	if path, cached, sum, cacheErr := s.cachedChart(version); cacheErr == nil {
+		err = s.useSignedChart(cmd.ErrOrStderr(), path, cached, sum)
+	} else {
+		err = s.licensedChart(cmd, &installLicenseFile{bundle: bundle, claims: claims})
+	}
 	s.version = saved
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("get the signed chart %s of the installed release: %w", version, err)

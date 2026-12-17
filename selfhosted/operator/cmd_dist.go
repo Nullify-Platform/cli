@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -322,41 +323,56 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 	}
 	var path, version, sum string
 	if s.offline(lic.claims) {
-		m, cache, err := s.cachedRelease(s.version)
-		if err != nil {
+		var err error
+		if path, version, sum, err = s.cachedChart(s.version); err != nil {
 			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
 		}
-		if err := s.checkOperable(m); err != nil {
-			return err
-		}
-		archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
-		if err != nil {
-			return err
-		}
-		if err := release.CheckChartArchive(m, archive); err != nil {
-			return err
-		}
-		dir, err := cache.Dir(m.Version)
-		if err != nil {
-			return err
-		}
-		path, version, sum = filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version, m.Chart.ArchiveSHA256
 	} else {
 		var err error
 		if path, version, sum, err = s.pullChart(cmd.Context(), lic, s.version); err != nil {
 			return err
 		}
 	}
+	return s.useSignedChart(stderr, path, version, sum)
+}
+
+// useSignedChart sets --chart to a private copy of the verified archive at
+// path, which s.removeChart removes.
+func (s *settings) useSignedChart(stderr io.Writer, path, version, sum string) error {
 	private, _, remove, err := privateChart(path, sum)
 	if err != nil {
 		return err
 	}
 	s.removeChart = remove
-	path = private
 
-	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", path, version)
-	s.chart, s.version, s.signedChart = path, "", true
+	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", private, version)
+	s.chart, s.version, s.signedChart = private, "", true
 	return nil
+}
+
+// cachedChart returns the chart archive, the version and the archive sha256
+// of a release in the cache of this machine. It checks the signature of
+// release.json and the archive again.
+func (s *settings) cachedChart(version string) (string, string, string, error) {
+	m, cache, err := s.cachedRelease(version)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := s.checkOperable(m); err != nil {
+		return "", "", "", err
+	}
+	archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := release.CheckChartArchive(m, archive); err != nil {
+		return "", "", "", err
+	}
+	dir, err := cache.Dir(m.Version)
+	if err != nil {
+		return "", "", "", err
+	}
+	return filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version, m.Chart.ArchiveSHA256, nil
 }
 
 // checkOperable returns nil when this CLI can operate the release of m: it
