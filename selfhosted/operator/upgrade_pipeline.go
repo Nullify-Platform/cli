@@ -1173,9 +1173,9 @@ func refuseDataStoreChange(ctx context.Context, k *kube, planned *chartValues, a
 	}
 	for _, store := range []struct{ name, key, from, to, move string }{
 		{"database", "postgresql.mode", current.PostgreSQL.Mode, planned.PostgreSQL.Mode,
-			"upgrade with --allow-data-store-change, which first makes a backup, then load that backup in the new database with nullify selfhosted restore --from <backup directory>"},
+			"ask Nullify support first: nobody has tested a move with backup and restore yet, and what the new release stores before the restore is lost. --allow-data-store-change lets the upgrade continue"},
 		{"object store", "objectStore.mode", current.ObjectStore.Mode, planned.ObjectStore.Mode,
-			"copy each bucket to the new store while the workloads are stopped, then upgrade with --allow-data-store-change"},
+			"stop the workloads, copy each bucket with the tools of the object store (a backup holds no objects), then upgrade with --allow-data-store-change"},
 	} {
 		if store.from == "" || store.to == "" || store.from == store.to {
 			continue
