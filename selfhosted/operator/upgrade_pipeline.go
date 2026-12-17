@@ -926,7 +926,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	preflight(ctx, u.k, u.values, r)
 	checkPlannedPreflight(ctx, u.k, u.values, true, r)
 	checkCloudIdentities(ctx, u.k, u.values, r)
-	checked := &report{out: u.k.stdout, table: true, revise: madeBySecretsInit}
+	checked := &report{out: u.k.stdout, table: true, revise: reviseUpgrade(ctx, u.k)}
 	for _, result := range r.results {
 		checked.add(result)
 	}

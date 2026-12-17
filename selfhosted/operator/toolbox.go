@@ -129,6 +129,8 @@ type podBlock struct {
 	// lasting is true when only a person can end the block. A registry can
 	// answer again, and a node autoscaler can add a node.
 	lasting bool
+	// unschedulable is true when no node accepts the Pod yet.
+	unschedulable bool
 }
 
 // waitReady waits until the Pod is ready. It prints the reason when the Pod
@@ -168,8 +170,9 @@ func (t *toolbox) startBlock(ctx context.Context) podBlock {
 	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
 		first := stuck[0]
 		return podBlock{
-			reason:  fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix),
-			lasting: !slices.Contains([]string{"Unschedulable", "ErrImagePull", "ImagePullBackOff"}, first.reason),
+			reason:        fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix),
+			lasting:       !slices.Contains([]string{"Unschedulable", "ErrImagePull", "ImagePullBackOff"}, first.reason),
+			unschedulable: first.reason == "Unschedulable",
 		}
 	}
 	return t.mountBlock(ctx)
