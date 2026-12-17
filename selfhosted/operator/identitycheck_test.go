@@ -94,3 +94,30 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 		require.Contains(t, result.detail, "not checked")
 	}
 }
+
+func TestCheckTerraformModule(t *testing.T) {
+	for _, tt := range []struct {
+		name, used string
+		want       []string
+	}{
+		{name: "no module"},
+		{name: "a module that the release does not have", used: "other-0123456789ab"},
+		{name: "the module of the release", used: "eks-0123456789ab", want: []string{statusPass}},
+		{name: "an older module", used: "eks-ba9876543210", want: []string{statusWarn}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.Advanced.Install.TerraformModule = tt.used
+			values.facts.TerraformModules = map[string]string{"eks": "eks-0123456789ab"}
+			r := &report{out: new(strings.Builder)}
+
+			checkTerraformModule(values, r)
+
+			var got []string
+			for _, result := range r.results {
+				got = append(got, result.status)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

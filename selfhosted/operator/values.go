@@ -247,8 +247,9 @@ type advancedValues struct {
 		Overrides map[string]any `json:"overrides"`
 	} `json:"images"`
 	Install struct {
-		StackName   string `json:"stackName"`
-		TestInstall bool   `json:"testInstall"`
+		StackName       string `json:"stackName"`
+		TerraformModule string `json:"terraformModule"`
+		TestInstall     bool   `json:"testInstall"`
 	} `json:"install"`
 	Tenant struct {
 		Provider string `json:"provider"`
@@ -441,7 +442,9 @@ func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any
 // chartFacts is what the chart derives from its values: facts.json of the
 // ConfigMap <release>-operator (templates/operator.yaml).
 type chartFacts struct {
-	Products               []string          `json:"products"`
+	Products []string `json:"products"`
+	// TerraformModules maps each platform to the revision of its Terraform module in this release.
+	TerraformModules       map[string]string `json:"terraformModules"`
 	BillingMode            string            `json:"billingMode"`
 	AIMode                 string            `json:"aiMode"`
 	BillingURL             string            `json:"billingURL"`

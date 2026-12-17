@@ -577,7 +577,9 @@ func rollbackCommand(s *settings) *cobra.Command {
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
-					err = s.reapplyLicenseValues(cmd, k)
+					if reapplyErr := s.reapplyLicenseValues(cmd, k); reapplyErr != nil {
+						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
+					}
 				}
 				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}), err
 			})
