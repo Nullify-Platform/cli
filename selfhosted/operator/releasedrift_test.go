@@ -63,3 +63,31 @@ func TestNoteUnscheduledPods(t *testing.T) {
 	require.Contains(t, stderr.String(), "scan-1 (0/3 nodes are available: 3 Insufficient cpu.)")
 	require.NotContains(t, stderr.String(), "api-1")
 }
+
+func TestCheckGitOpsRecovery(t *testing.T) {
+	const flux = `{"items":[{"metadata":{"labels":{"helm.toolkit.fluxcd.io/name":"nullify","helm.toolkit.fluxcd.io/namespace":"flux-system"}}}]}`
+	for _, tt := range []struct {
+		name, deployments, helmRelease, want string
+	}{
+		{name: "helm alone", deployments: `{"items":[{"metadata":{}}]}`},
+		{name: "Flux suspended", deployments: flux, helmRelease: `{"spec":{"suspend":true}}`},
+		{name: "Flux active", deployments: flux, helmRelease: `{"spec":{}}`, want: "flux suspend helmrelease nullify --namespace flux-system"},
+		{name: "Argo CD", deployments: `{"items":[{"metadata":{"labels":{"argocd.argoproj.io/instance":"security"}}}]}`, want: "Turn off the automatic sync"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl * get deployment *", out: tt.deployments},
+				{match: "kubectl * get helmreleases.helm.toolkit.fluxcd.io nullify --namespace flux-system -o json", out: tt.helmRelease},
+			})
+
+			err := checkGitOpsRecovery(t.Context(), testKube())
+
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}

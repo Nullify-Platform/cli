@@ -677,6 +677,11 @@ func restoreCommand(s *settings) *cobra.Command {
 			if (!o.secretsOnly || o.force) && !o.confirmed && o.yes {
 				return fmt.Errorf("%w. A restore replaces data: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
 			}
+			if !o.secretsOnly {
+				if err := checkGitOpsRecovery(cmd.Context(), k); err != nil {
+					return err
+				}
+			}
 			return restore(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}

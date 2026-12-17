@@ -634,6 +634,7 @@ func TestCommand(t *testing.T) {
 			args:      []string{"restore", "--apply", "--stamp", "20261130T023000Z", "--yes", "--confirm-release", "nullify", "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.1.9\n"}},
 			wantCalls: []string{
+				"kubectl --context prod --namespace nullify get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
@@ -651,6 +652,7 @@ func TestCommand(t *testing.T) {
 				{match: "kubectl*apply*", exit: 1},
 			},
 			wantCalls: []string{
+				"kubectl --context prod --namespace nullify get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
@@ -672,6 +674,7 @@ func TestCommand(t *testing.T) {
 				{match: "kubectl*get lease*", out: "", next: leaseJSON(t, "me@host/run-1", time.Now())},
 			},
 			wantCalls: []string{
+				"kubectl --context prod --namespace nullify get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify show chart /chart",

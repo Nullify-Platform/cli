@@ -84,6 +84,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return err
 	}
+	if o.apply {
+		if err := checkGitOpsRecovery(ctx, k); err != nil {
+			return err
+		}
+	}
 	if !installed {
 		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted restore --from", ErrReleaseMissing, k.release, k.namespace)
 	}
