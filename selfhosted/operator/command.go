@@ -254,7 +254,8 @@ func doctorCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted doctor --fix --apply --license " + LicenseFileName,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
 			if apply && !fix {
 				return fmt.Errorf("%w: --apply needs --fix", ErrInvalidOption)
 			}
@@ -341,10 +342,12 @@ func healthCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
 			if watch > 0 {
-				return s.watchHealth(cmd, k, watch)
+				return s.watchHealth(ctx, cmd, k, watch)
 			}
-			return healthCheck(cmd.Context(), k)
+			return healthCheck(ctx, k)
 		},
 	}
 	cmd.Flags().DurationVar(&watch, "watch", 0, "run the checks again at this interval, for example 1m")
@@ -521,7 +524,9 @@ func bootstrapCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return bootstrap(cmd.Context(), k, values, wait)
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			return bootstrap(ctx, k, values, wait)
 		},
 	}
 	cmd.Flags().DurationVar(&wait, "wait", 0, "wait this long for the GitHub App installation to register the tenant owner")

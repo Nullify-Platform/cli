@@ -768,7 +768,9 @@ func backupCommand(s *settings) *cobra.Command {
 				if offline {
 					cluster = nil
 				}
-				err := verifyBackup(cmd.Context(), cluster, args[0], &out)
+				ctx, stop := interruptible(cmd.Context())
+				defer stop()
+				err := verifyBackup(ctx, cluster, args[0], &out)
 				if !jsonMode(cmd) {
 					_, _ = fmt.Fprint(k.stdout, out.String())
 				}

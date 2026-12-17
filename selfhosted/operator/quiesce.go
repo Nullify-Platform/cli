@@ -244,7 +244,11 @@ func checkTemporalStopped(ctx context.Context, k *kube, values *chartValues) err
 	for _, database := range databases {
 		var out strings.Builder
 		command := append([]string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "database=" + database}, databaseArgs(values, database)...)
-		if err := box.exec(ctx, strings.NewReader(otherSessions), &out, command...); err != nil {
+		limited, cancel := context.WithTimeout(ctx, execLimit)
+		err := box.exec(limited, strings.NewReader(otherSessions), &out, command...)
+		err = execTimeout(ctx, limited, box.pod, err)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("read the sessions of database %s: %w", database, err)
 		}
 		if sessions := strings.TrimSpace(out.String()); sessions != "" {
