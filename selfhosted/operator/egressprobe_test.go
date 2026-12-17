@@ -52,7 +52,7 @@ func TestEgressProbeManifestTakesTheLabelsAndPullSecretsOfTheAPIPods(t *testing.
 	labels := manifest["metadata"].(map[string]any)["labels"].(map[string]string)
 	require.Equal(t, "true", labels["nullify.io/workload"], "the workload-egress NetworkPolicy selects the Pod")
 	require.Equal(t, "nullify", labels["app.kubernetes.io/instance"])
-	require.Equal(t, "egress-probe", labels["app.kubernetes.io/component"])
+	require.Equal(t, "toolbox", labels["app.kubernetes.io/component"], "the kube-api NetworkPolicy selects the Pod as it selects the api Pods")
 	spec := manifest["spec"].(map[string]any)
 	require.Equal(t, []any{map[string]any{"name": "nullify-registry"}}, spec["imagePullSecrets"])
 	require.Equal(t, map[string]any{"pool": "nullify"}, spec["nodeSelector"])
@@ -95,7 +95,7 @@ func TestProbeDestination(t *testing.T) {
 }
 
 func TestEgressProbeResultNamesTheValueToFix(t *testing.T) {
-	billing := clusterEgressTarget{"billing", "https://billing.example.test", "the licence region"}
+	billing := clusterEgressTarget{name: "billing", url: "https://billing.example.test", source: "the licence region"}
 	refused := errors.New("command terminated with exit code 1")
 	unresolved := errors.New("command terminated with exit code 1: nc: bad address 'billing.example.test'")
 	no := false
@@ -163,7 +163,7 @@ func TestSourceControlTargetsUseTheGitHubAPIHost(t *testing.T) {
 
 	targets := sourceControlTargets(values)
 
-	require.Equal(t, []clusterEgressTarget{{"source control", "https://api.github.com", "github.baseURL"}}, targets)
+	require.Equal(t, []clusterEgressTarget{{name: "source control", url: "https://api.github.com", source: "github.baseURL"}}, targets)
 }
 
 func TestEgressProbeWaitsForAPullThatRecovers(t *testing.T) {
@@ -187,4 +187,14 @@ func TestEgressProbeReportsAPullThatKeepsFailing(t *testing.T) {
 
 	require.Nil(t, box)
 	require.Equal(t, statusFail, result.status)
+}
+
+func TestClusterEgressTargetsHoldTheDatabase(t *testing.T) {
+	values := &chartValues{}
+	values.PostgreSQL.Mode, values.PostgreSQL.External.Host = "external", "db.corp.example"
+	c := &setupCheck{s: &settings{}, values: values, lic: &installLicenseFile{claims: LicenseClaims{Connectivity: "airgapped"}}}
+
+	targets := c.clusterEgressTargets()
+
+	require.Contains(t, targets, clusterEgressTarget{name: "postgresql", url: "postgresql://db.corp.example:5432", source: "postgresql.external.host", direct: true})
 }

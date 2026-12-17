@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // postgresBootstrapValue is the chart value that names the Secret with the
@@ -35,15 +36,49 @@ func newPostgresBootstrap(user, passwordInput string, values *chartValues) (*pos
 			ErrInvalidOption)
 	}
 	user = firstNonEmpty(user, "postgres")
-	if owner := firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres"); user == owner {
-		return nil, fmt.Errorf("%w: the master user %s is also the owner role (postgresql.external.ownerUser). The bootstrap Job grants rds_iam to the owner role, which would stop the password sign-in of the master user. Set postgresql.external.ownerUser to another role, for example nullify_owner, or give the master user with --postgres-master-user",
-			ErrInvalidOption, user)
+	if err := refuseOwnerAsMaster(user, values); err != nil {
+		return nil, err
 	}
 	password, err := resolveSecret(passwordInput, false)
 	if err != nil {
 		return nil, fmt.Errorf("--postgres-master-password: %w", err)
 	}
 	return &postgresBootstrap{user: user, password: password}, nil
+}
+
+// refuseOwnerAsMaster refuses a master user that is also the owner role of the
+// planned release.
+func refuseOwnerAsMaster(user string, values *chartValues) error {
+	if user != firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres") {
+		return nil
+	}
+	return fmt.Errorf("%w: the master user %s is also the owner role (postgresql.external.ownerUser). The bootstrap Job grants rds_iam to the owner role, which would stop the password sign-in of the master user. Set postgresql.external.ownerUser to another role, for example nullify_owner, or give the master user with --postgres-master-user",
+		ErrInvalidOption, user)
+}
+
+// masterFromAWS reads the master user that the values of the Terraform module
+// name, with the AWS identity of the person who runs setup. The password is
+// in AWS Secrets Manager; it goes into no file and no argument.
+func masterFromAWS(ctx context.Context, values *chartValues) (*postgresBootstrap, error) {
+	arn := values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN
+	parts := strings.Split(arn, ":")
+	if len(parts) != 7 || parts[0] != "arn" || parts[2] != "secretsmanager" {
+		return nil, fmt.Errorf("%w: postgresql.external.bootstrap.masterPasswordSecretArn %q is not the ARN of an AWS Secrets Manager secret", ErrInvalidOption, arn)
+	}
+
+	out, err := capture(ctx, nil, "aws secretsmanager get-secret-value", "aws", "secretsmanager", "get-secret-value",
+		"--region", parts[3], "--secret-id", arn, "--query", "SecretString", "--output", "text")
+	if err != nil {
+		return nil, err
+	}
+	var secret struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(out, &secret); err != nil || secret.Password == "" {
+		return nil, fmt.Errorf("%w: the AWS secret %s has no key password", ErrInvalidOption, arn)
+	}
+	return &postgresBootstrap{user: firstNonEmpty(values.PostgreSQL.External.Bootstrap.MasterUser, secret.Username, "postgres"), password: secret.Password}, nil
 }
 
 // create writes the Secret of the master user and returns the helm
@@ -65,7 +100,7 @@ func (b *postgresBootstrap) create(ctx context.Context, k *kube) ([]string, erro
 func (b *postgresBootstrap) remove(ctx context.Context, k *kube) error {
 	secret := postgresBootstrapSecret(k.release)
 	if _, err := k.kubectlIn(ctx, "delete", "secret", secret, "--ignore-not-found"); err != nil {
-		return fmt.Errorf("delete Secret %s with the PostgreSQL master password: %w. Delete it by hand: kubectl --namespace %s delete secret %s", secret, err, k.namespace, secret)
+		return fmt.Errorf("delete Secret %s with the PostgreSQL master password: %w. Delete it by hand: %s", secret, err, k.kubectlHint("delete secret "+secret))
 	}
 	return nil
 }

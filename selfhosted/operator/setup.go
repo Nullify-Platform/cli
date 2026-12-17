@@ -87,10 +87,17 @@ type setupRun struct {
 	// releaseExists is true when helm has a revision of the release, for
 	// example from a setup that stopped during the install.
 	releaseExists bool
-	testTimeout   string
-	cleanup       []func()
+	// oidcScopes are the scopes that the OIDC issuer supports, or nil when
+	// setup cannot read its discovery document.
+	oidcScopes  []string
+	testTimeout string
+	cleanup     []func()
 
 	masterUser, masterPassword string
+	// databasesExist is --postgres-databases-exist.
+	databasesExist bool
+	// awsMaster is the master user that masterFromAWS read, or nil.
+	awsMaster *postgresBootstrap
 	// bootstrap is the PostgreSQL master user that the bootstrap Job of the
 	// chart uses during the install; nil without --postgres-master-password.
 	bootstrap *postgresBootstrap
@@ -98,7 +105,7 @@ type setupRun struct {
 
 func setupCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
-	var apply bool
+	var apply, databasesExist bool
 	var masterUser, masterPassword string
 	testTimeout := "10m"
 	cmd := &cobra.Command{
@@ -126,7 +133,7 @@ func setupCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a.postgresMaster = masterPassword != ""
-			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword}
+			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword, databasesExist: databasesExist}
 			defer run.close()
 			err := run.run(cmd.Context())
 			setData(cmd.OutOrStdout(), run.result)
@@ -138,6 +145,7 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
+	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "with IAM sign-in (rdsIam): you created the databases, roles, IAM grants and extensions yourself, so setup needs no master user")
 	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
 	f.StringVar(&masterPassword, "postgres-master-password", "",
 		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
@@ -194,6 +202,10 @@ func (r *setupRun) run(ctx context.Context) error {
 	}
 	if r.releaseExists, err = r.k.releaseInstalled(ctx); err != nil {
 		return err
+	}
+	if !r.releaseExists && r.state != nil && r.state.done(setupStepInstall) {
+		r.say("Release %s is not in the cluster any more; setup installs it again with the answers and Secrets that are left", r.k.release)
+		r.state.installAgain()
 	}
 	switch {
 	case r.releaseExists && r.state == nil:
@@ -327,6 +339,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	s, a := r.s, r.a
 	a.licenseAirgapped = s.airgapped() || s.offline(r.lic.claims)
 	a.licenseAIMode = licenseAIMode(r.lic.claims)
+	a.licensePentests = slices.Contains(r.lic.claims.Products, productPentest)
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
@@ -384,9 +397,23 @@ func (r *setupRun) prepare(ctx context.Context) error {
 			return r.refusedValues(ctx, options, err)
 		}
 	}
+	if scopes, err := r.olderChartScopes(); err != nil {
+		return err
+	} else if scopes != "" {
+		options.values = append(options.values, scopes)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
+		}
+	}
 	r.options = options
 	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
 		return err
+	}
+	if r.bootstrap == nil && r.awsMaster != nil {
+		if err := refuseOwnerAsMaster(r.awsMaster.user, r.values); err != nil {
+			return err
+		}
+		r.bootstrap = r.awsMaster
 	}
 	if r.bootstrap != nil {
 		withJob := options
@@ -398,6 +425,32 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	r.result.ChartVersion = r.values.chartVersion
 	r.result.Endpoints = endpoints(r.values, a)
 	r.result.URL = r.values.appURL()
+	return nil
+}
+
+// readAWSMaster reads the master user that the values files name, unless a
+// flag answers the question. A secret that this AWS identity cannot read stops
+// nothing here: the PostgreSQL row of the checks then asks for the flag.
+func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) error {
+	values, err := decodeValues(merged)
+	if err != nil {
+		return err
+	}
+	arn := values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN
+	if arn == "" || values.PostgreSQL.Mode != "external" || values.PostgreSQL.External.Auth != "rdsIam" ||
+		r.masterPassword != "" || r.databasesExist {
+		return nil
+	}
+
+	master, err := masterFromAWS(ctx, values)
+	if errors.Is(err, ErrInvalidOption) {
+		return err
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "NOTE: cannot read the PostgreSQL master password from %s: %v. Sign in to AWS with an identity that has secretsmanager:GetSecretValue on it (and kms:Decrypt on its key), or pass --postgres-master-password.\n", arn, err)
+		return nil
+	}
+	r.awsMaster, r.a.postgresMaster = master, true
 	return nil
 }
 
@@ -421,21 +474,50 @@ func (r *setupRun) managedPull() (string, error) {
 	if err != nil || values == nil {
 		return "", err
 	}
-	data, err := yaml.Marshal(values)
+	path, err := r.extraValues("pull-credentials.yaml", values)
 	if err != nil {
-		return "", fmt.Errorf("encode the pull credential values: %w", err)
-	}
-	dir, err := os.MkdirTemp("", "nullify-setup-pull-")
-	if err != nil {
-		return "", fmt.Errorf("create the pull credential values: %w", err)
-	}
-	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
-	path := filepath.Join(dir, "pull-credentials.yaml")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
+		return "", err
 	}
 	r.say("Images: the release pulls from the Nullify registry, so setup turns on the pull credentials of the licence (%s). "+
 		"To pull another way, set %s in a values file", pullCredentialsEnabledPath, pullCredentialsEnabledPath+": false")
+	return path, nil
+}
+
+// olderChartScopes writes the values file with the scopes of the sign-in for
+// a chart whose default asks for groups from an issuer that does not know
+// this scope, and returns its path. It returns "" for a newer chart, which
+// has no default scopes because the release finds them itself, and for a
+// values file that sets the scopes.
+func (r *setupRun) olderChartScopes() (string, error) {
+	if r.oidcScopes == nil || !slices.Contains(r.values.Identity.Scopes, "groups") || slices.Contains(r.oidcScopes, "groups") {
+		return "", nil
+	}
+	files, err := readValuesFiles(r.s.values)
+	if err != nil {
+		return "", err
+	}
+	if _, given := valuesAt(files, "identity.scopes"); given {
+		return "", nil
+	}
+	return r.extraValues("scopes.yaml", map[string]any{"identity": map[string]any{"scopes": r.oidcScopes}})
+}
+
+// extraValues writes values to a private file that setup removes at its end,
+// and returns its path.
+func (r *setupRun) extraValues(file string, values map[string]any) (string, error) {
+	data, err := yaml.Marshal(values)
+	if err != nil {
+		return "", fmt.Errorf("encode %s: %w", file, err)
+	}
+	dir, err := os.MkdirTemp("", "nullify-setup-extra-")
+	if err != nil {
+		return "", fmt.Errorf("create %s: %w", file, err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, file)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
 	return path, nil
 }
 
@@ -460,11 +542,18 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		}
 		a.prefillFromValues(withGatewayNamespaces(merged, r.k.namespace))
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		kubeAPI := a.completeKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		if err := r.readAWSMaster(ctx, merged); err != nil {
+			return nil, err
+		}
 		if err := a.collect(r.p); err != nil {
 			return nil, fmt.Errorf("%w. %s", err, hint)
 		}
 		wizard := a.values()
 		overrides = a.flagOverrides(r.cmd.Flags(), merged, wizard)
+		if kubeAPI != nil && !r.cmd.Flags().Changed("kube-api-cidrs") {
+			setPath(overrides, "advanced.networkPolicy.kubeAPICIDRs", kubeAPI)
+		}
 		final := map[string]any{}
 		for _, layer := range []map[string]any{wizard, merged, overrides} {
 			mergeValues(final, deepCopyValues(layer))
@@ -482,7 +571,18 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	}
 	if a.identityMode == "oidc" && a.oidcIssuer != "" {
 		if document, err := (&setupCheck{a: a, values: planned}).discoverIssuer(ctx); err == nil {
-			a.oidcScopes = supportedScopes(document)
+			r.oidcScopes = supportedScopes(document)
+		}
+	}
+
+	if a.postgresMode == "internal" {
+		size, err := r.k.postgresStorage(ctx)
+		if err != nil && r.releaseExists {
+			return nil, err
+		}
+		a.postgresStorage = size
+		if err != nil {
+			a.postgresStorage = newPostgresStorage
 		}
 	}
 
@@ -556,6 +656,9 @@ func (r *setupRun) check(ctx context.Context) error {
 	progress := rep.progress
 	rep.progress = nil
 	for _, result := range all.results {
+		if result.check == checkPentests {
+			continue
+		}
 		if result.check == "license" {
 			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
 		}
@@ -565,7 +668,7 @@ func (r *setupRun) check(ctx context.Context) error {
 		rep.add(result)
 	}
 	rep.progress = progress
-	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
 	c.run(ctx, rep)
 	if len(c.clusterEgressTargets()) > 0 {
 		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
@@ -590,6 +693,17 @@ func namesPending(result checkResult, pending map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// repositoriesText says when the release starts to clone repositories. A chart
+// with advanced.identity.session.uncheckedTTL is of a release that waits for
+// the onboarding.
+func repositoriesText(values *chartValues) string {
+	const limit = "To limit them, give the App access to fewer repositories on GitHub first."
+	if values.Advanced.Identity.Session.UncheckedTTL != "" {
+		return "the release clones no repository before an administrator submits the onboarding. It can use each repository that the GitHub App can read. " + limit
+	}
+	return "as soon as the release runs, and before anybody signs in, it clones the repositories that the GitHub App can read. " + limit
 }
 
 // endpoints lists the addresses of the release and who can reach them.
@@ -684,7 +798,7 @@ func (r *setupRun) summary() {
 		}
 	}
 	if r.a.githubApp() {
-		r.say("\nRepositories: as soon as the release runs, and before anybody signs in, it clones the repositories that the GitHub App can read. To limit them, give the App access to fewer repositories on GitHub first.")
+		r.say("\nRepositories: %s", repositoriesText(values))
 	}
 	r.sayOutbound()
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode, values.PostgreSQL.External.Host),
@@ -886,7 +1000,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
-	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
 	c.probeClusterEgress(ctx, rep)
 	if r.bootstrap != nil {
 		rep.notChecked(databaseCheck, "the bootstrap Job of the install creates the databases and the extensions with --postgres-master-password, and no check can run before it", "nullify selfhosted health checks the database after the install")
@@ -894,6 +1008,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 		checkPlannedPreflight(ctx, r.k, r.values, r.releaseExists, rep)
 	}
 	checkCloudIdentities(ctx, r.k, r.values, rep)
+	c.probePlannedIssuer(ctx, rep)
 	if err := interruption(ctx); err != nil {
 		return err
 	}
@@ -969,8 +1084,8 @@ func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Tim
 	out, err := k.helm(ctx, "status", k.release, "--output", "json")
 	if err == nil && json.Unmarshal(out, &state) == nil && !state.Info.LastDeployed.IsZero() && now.Sub(state.Info.LastDeployed) > wait+5*time.Minute {
 		return fmt.Errorf("%w: revision %d of release %s is %s since %s, longer than the helm wait (%s), so no helm command can still end it: the command that started it stopped "+
-			"(a lost connection to the cluster or a killed process). Find the last revision before %d with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run setup again",
-			ErrHelmPending, state.Version, k.release, state.Info.Status, state.Info.LastDeployed.UTC().Format(time.RFC3339), wait, state.Version, k.release, k.namespace, k.release, k.namespace)
+			"(a lost connection to the cluster or a killed process). Find the last revision before %d with %s, run %s, then run setup again",
+			ErrHelmPending, state.Version, k.release, state.Info.Status, state.Info.LastDeployed.UTC().Format(time.RFC3339), wait, state.Version, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
 	}
 	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, wait)
 }
@@ -1042,6 +1157,7 @@ func (r *setupRun) verify(ctx context.Context) error {
 	planned := *c
 	planned.values = r.values
 	planned.probeClusterEgress(ctx, rep)
+	planned.probePlannedIssuer(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("doctor: %w", err)
@@ -1098,13 +1214,17 @@ func (r *setupRun) finish(ctx context.Context) error {
 
 func (r *setupRun) nextSteps() []string {
 	var steps []string
-	if address := ingressAddress(r.cmd.Context(), r.k); address != "" {
-		var hosts []string
-		for _, e := range r.result.Endpoints {
-			hosts = append(hosts, hostOf(e.URL))
+	addresses := ingressAddresses(r.cmd.Context(), r.k)
+	hostsAt := map[string][]string{}
+	for _, e := range r.result.Endpoints {
+		host := hostOf(e.URL)
+		if address := addresses.of(host); address != "" && !slices.Contains(hostsAt[address], host) {
+			hostsAt[address] = append(hostsAt[address], host)
 		}
-		slices.Sort(hosts)
-		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(slices.Compact(hosts), ", "), address))
+	}
+	for _, address := range sortedKeys(hostsAt) {
+		slices.Sort(hostsAt[address])
+		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(hostsAt[address], ", "), address))
 	}
 	if r.a.adminEmail != "" {
 		steps = append(steps, fmt.Sprintf("Open %s and sign in as %s.", firstNonEmpty(r.result.URL, "the app"), r.a.adminEmail))
@@ -1130,11 +1250,28 @@ func (r *setupRun) nextSteps() []string {
 		"Change a setting: nullify selfhosted config set <key>=<value>. Upgrade: nullify selfhosted upgrade --check, then nullify selfhosted upgrade --apply.")
 }
 
-// ingressAddress returns the load balancer address of the Ingress objects of
-// the release, or empty.
-func ingressAddress(ctx context.Context, k *kube) string {
+// hostAddresses is the load balancer address of each host name of the
+// Ingress objects of a release. A rule without a host is under "".
+type hostAddresses map[string]string
+
+// of returns the address that the DNS name host must point at, or empty when
+// the cluster does not show one.
+func (h hostAddresses) of(host string) string {
+	_, parent, _ := strings.Cut(host, ".")
+	return firstNonEmpty(h[host], h["*."+parent], h[""])
+}
+
+// ingressAddresses reads the load balancer addresses of the Ingress objects
+// of the release. Two Ingresses can have two load balancers, such as a
+// public one for webhooks and an internal one for the web app.
+func ingressAddresses(ctx context.Context, k *kube) hostAddresses {
 	var list struct {
 		Items []struct {
+			Spec struct {
+				Rules []struct {
+					Host string `json:"host"`
+				} `json:"rules"`
+			} `json:"spec"`
 			Status struct {
 				LoadBalancer struct {
 					Ingress []struct {
@@ -1146,16 +1283,24 @@ func ingressAddress(ctx context.Context, k *kube) string {
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &list, "ingress", "--selector", releaseSelector(k.release)); err != nil {
-		return ""
+		return nil
 	}
+
+	addresses := hostAddresses{}
 	for _, item := range list.Items {
-		for _, address := range item.Status.LoadBalancer.Ingress {
-			if value := firstNonEmpty(address.IP, address.Hostname); value != "" {
-				return value
-			}
+		if len(item.Status.LoadBalancer.Ingress) == 0 {
+			continue
+		}
+		first := item.Status.LoadBalancer.Ingress[0]
+		address := firstNonEmpty(first.IP, first.Hostname)
+		if len(item.Spec.Rules) == 0 {
+			addresses[""] = address
+		}
+		for _, rule := range item.Spec.Rules {
+			addresses[rule.Host] = firstNonEmpty(addresses[rule.Host], address)
 		}
 	}
-	return ""
+	return addresses
 }
 
 // userValues returns the values that the operator set on the release, as

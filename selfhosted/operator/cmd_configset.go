@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -397,6 +398,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
+	if slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") }) {
+		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
+	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
 	if len(o.ai.keys) > 0 && !jsonMode(cmd) {
 		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
@@ -448,7 +452,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return runErr
 		}
 		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run helm rollback %s %d --namespace %s, then nullify selfhosted health", before0, err, k.release, before0, k.namespace))
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))))
 		}
 		if result.RolledBack {
 			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change. Fix the cause and run the same command again",

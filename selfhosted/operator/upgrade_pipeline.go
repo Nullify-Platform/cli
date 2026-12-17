@@ -618,7 +618,7 @@ func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cl
 		}
 		path, _, remove, err := privateChart(target.chart, j.ChartSHA256)
 		if err != nil {
-			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and revert with nullify selfhosted rollback --backup <dir> --apply when the release cache no longer has the chart of the operation", err)
+			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and when the release cache no longer has the chart of the operation, revert with nullify selfhosted rollback --backup <dir> --apply (it %s)", err, replacesData)
 		}
 		return &resumedChart{ref: path, downgrade: release.Compare(j.To, target.from) < 0, remove: remove}, nil
 	}
@@ -1034,8 +1034,8 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 		return nil
 	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
-		"find the last deployed revision with helm history %s --namespace %s, run helm rollback %s <revision> --namespace %s, then run the same nullify selfhosted command again",
-		ErrHelmPending, state.Version, k.release, state.Info.Status, k.release, k.namespace, k.release, k.namespace)
+		"find the last deployed revision with %s, run %s, then run the same nullify selfhosted command again",
+		ErrHelmPending, state.Version, k.release, state.Info.Status, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
 }
 
 // finish records the result of an upgrade that holds the Lease. Before helm
@@ -1163,7 +1163,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
 			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
 		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmRelease: k.release}); err != nil {
-			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s --confirm-release %s --apply again when the cause is fixed", err, j.BackupDir, k.release))
+			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s --confirm-release %s --apply again when the cause is fixed; it %s", err, j.BackupDir, k.release, replacesData))
 		}
 		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
 			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))

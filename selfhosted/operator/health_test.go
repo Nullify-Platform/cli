@@ -470,6 +470,13 @@ func TestCronJobProblems(t *testing.T) {
 		{name: "suspended",
 			jobs: `{"items":[{"metadata":{"name":"renew"},"spec":{"suspend":true}}]}`,
 			want: []string{"renew is suspended"}},
+		{name: "first import that is complete",
+			jobs: `{"items":[{"metadata":{"name":"nullify-vulndb-first-import"},"spec":{"suspend":true}},{"metadata":{"name":"nullify-vulndb-first-import-0a1b2c3d4e"},"spec":{"suspend":true}}]}`},
+		{name: "data backfill that is complete",
+			jobs: `{"items":[{"metadata":{"name":"nullify-backfill-1","labels":{"app.kubernetes.io/component":"backfill"}},"spec":{"suspend":true}}]}`},
+		{name: "first import that a maintenance run suspended",
+			jobs: `{"items":[{"metadata":{"name":"nullify-vulndb-first-import","annotations":{"` + suspendAnnotation + `":"false"}},"spec":{"suspend":true}}]}`,
+			want: []string{"nullify-vulndb-first-import is suspended"}},
 		{name: "overdue active run",
 			jobs: `{"items":[{"metadata":{"name":"renew"},"spec":{"jobTemplate":{"spec":{"activeDeadlineSeconds":300}}},"status":{"lastScheduleTime":"2026-12-07T11:40:00Z","active":[{}]}}]}`,
 			want: []string{"renew has an active run past its 5m0s deadline"}},
@@ -626,4 +633,18 @@ func TestNeedsAction(t *testing.T) {
 	require.False(t, needsAction(ErrChecksFailed))
 	require.False(t, needsAction(&outcomeError{code: ExitUpdateAvailable, err: ErrChecksFailed}))
 	require.False(t, needsAction(nil))
+}
+
+// TestHealthProposesNoRestoreForACronJob checks that the fix of a suspended
+// CronJob is never a command that replaces data.
+func TestHealthProposesNoRestoreForACronJob(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl * get cronjob *", out: `{"items":[{"metadata":{"name":"renew"},"spec":{"suspend":true}}]}`}})
+	r := &report{table: true}
+
+	checkCronJobs(t.Context(), &kube{namespace: "nullify", release: "nullify"}, time.Now(), r)
+
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusWarn, r.results[0].status)
+	require.NotContains(t, r.results[0].fix, "restore")
+	require.NotContains(t, r.results[0].fix, "rollback")
 }

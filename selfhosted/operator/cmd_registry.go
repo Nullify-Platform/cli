@@ -303,7 +303,7 @@ func distributionFix(err error) string {
 	case errors.Is(err, release.ErrForbidden), errors.Is(err, release.ErrNotEntitled):
 		return "run nullify selfhosted license show <licence file> to see its dates, its install and its products; the service refuses a licence that is not valid yet, past its grace days, revoked, or for an install that Nullify did not register: ask Nullify support for a licence file that is valid for this install"
 	case errors.Is(err, release.ErrQuotaExceeded):
-		return "try again in a minute; when the daily request limit of the licence is used, try again after 00:00 UTC, or ask Nullify support to raise the limit"
+		return "the daily limit of the licence is used: run the command again after 00:00 UTC, when it resets, or ask Nullify support to raise the limit. The install keeps running"
 	case errors.Is(err, registrycred.ErrRefused):
 		return "the distribution service refused the licence for the reason above: ask Nullify support for a licence file that is valid for this install"
 	case errors.As(err, &network):

@@ -17,6 +17,9 @@
 
 ### Added
 
+- `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
+- `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
+- `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
 - `nullify selfhosted setup` tests the OIDC client before it changes the cluster: the issuer name, the client id, both redirect URIs, the scopes and the client secret. It asks only for the scopes that the issuer advertises, because Keycloak refuses a sign-in with an unknown scope.
 - `nullify selfhosted setup --admin-group` gives the admin role to a group of the OIDC issuer. Setup refuses Microsoft Entra ID without it: Entra does not say that an email is verified, so `--admin-email` alone makes no administrator.
 - `nullify selfhosted setup --private-cidrs` and `--private-ca-file` connect an identity provider or an AI gateway on a private network. Setup finds a private address that the NetworkPolicies block, and a certificate that the install does not trust. `--scm-cidrs` and `--scm-ca-file` also work with GitLab Self-Managed.
@@ -32,6 +35,20 @@
 
 ### Fixed
 
+- `nullify selfhosted setup` tests the OIDC issuer from each node that can run an api Pod (at most 20), and `doctor --in-cluster` from the node of each api Pod. When one node cannot reach it, some sign-ins fail.
+- `nullify selfhosted setup` accepts `admin.subject` with `identity.claims.subject: oid` as the administrator of a Microsoft Entra ID install, and then does not ask for `--admin-group`.
+- `nullify selfhosted setup` says that the release clones repositories after the onboarding, for a chart that does so.
+- The egress probe of `nullify selfhosted setup` tests an external object store without `advanced.proxy.httpsProxy`, as the release reaches it. It tested the proxy and reported a store that the release could not reach as reachable.
+- `nullify selfhosted setup`, `doctor` and `health` say that an address is not tested when `kubectl exec` gets no answer from the cluster. They said that the network blocks the address, and told the operator to change the firewall.
+- `nullify selfhosted setup`, `doctor` and `config set --ai-providers` warn when the licence has pentests and the AI providers have only Claude models. The attack steps of a pentest never run on a Claude model.
+- `nullify selfhosted setup`, the questions of `install` and `config init` give a new database in the release (`postgresql.mode: internal`) a volume of 50Gi, unless a values file sets `postgresql.internal.storage`. `install -f` uses your files as they are. The chart default of 20Gi is too small for the vulnerability data. An installed database keeps its size.
+- With IAM sign-in to Amazon RDS, the checks of `nullify selfhosted setup` name the permission `rds-db:connect` and the module setting `database_resource_id`, which setup cannot test before the install.
+- `nullify selfhosted setup` refuses the scope `groups` with Microsoft Entra ID, which a values file can set. Entra shows that error only after a person signs in.
+- `nullify selfhosted setup` writes `identity.scopes` only for a chart whose default asks an issuer for a scope that it does not know. A newer chart finds the scopes itself. A list in a values file is used as it is.
+- `nullify selfhosted doctor` warns when `identity.scopes` leaves out `offline_access` with Microsoft Entra ID or Okta, because people then sign in again after `advanced.identity.session.uncheckedTTL`.
+- At the daily limit of the licence, the CLI says what the limit counts, when it resets and what it means for the running install.
+- `nullify selfhosted setup` prints the load balancer address of each host name. It printed one address for all of them.
+- `nullify selfhosted setup` no longer stops when this machine cannot reach a private database or object store: it warns, and tests the connection from a Pod in the cluster before the install.
 - `nullify selfhosted config set` and `setup` use the signed chart in the cache of this machine. Every run and preview downloaded it again, and they stopped when the daily request limit of the licence was reached.
 - `nullify selfhosted config set` starts from the values of the installed release. It started from the values that setup stored, so after a command that was stopped, or a `helm upgrade` by hand, it silently took settings of the release away, such as `identity.scopes`.
 - `nullify selfhosted config set` and `upgrade` refuse `--apply` on a release that Argo CD or Flux manages: the change belongs in Git, and the controller would undo it.

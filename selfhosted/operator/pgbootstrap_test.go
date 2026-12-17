@@ -2,6 +2,8 @@ package operator
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,4 +70,30 @@ func TestPostgresBootstrapSecretKeepsThePasswordOutOfArguments(t *testing.T) {
 	for _, call := range logged {
 		require.False(t, strings.Contains(call, "s3cret-value"), "the password is never in an argument: %s", call)
 	}
+}
+
+func TestMasterFromAWS(t *testing.T) {
+	const arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rds-cluster-a1b2c3"
+	aws := func(t *testing.T, script string) {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "aws"), []byte("#!/bin/sh\n"+script), 0o700))
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	values := tokenAuthValues("rdsIam")
+	values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN = arn
+
+	aws(t, `echo "$@" | grep -q -- "--region eu-west-1 --secret-id `+arn+`" && echo '{"username":"root","password":"env:literal"}'`)
+	master, err := masterFromAWS(t.Context(), values)
+	require.NoError(t, err)
+	require.Equal(t, &postgresBootstrap{user: "root", password: "env:literal"}, master)
+
+	aws(t, "echo AccessDeniedException >&2; exit 254")
+	_, err = masterFromAWS(t.Context(), values)
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorContains(t, err, "AccessDeniedException")
+
+	values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN = "rds-cluster"
+	_, err = masterFromAWS(t.Context(), values)
+	require.ErrorIs(t, err, ErrInvalidOption)
 }

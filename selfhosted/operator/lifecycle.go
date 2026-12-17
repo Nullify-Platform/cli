@@ -146,6 +146,9 @@ func (r *installRun) wizard(ctx context.Context, p *prompter, apply bool) error 
 	if err := r.a.collect(p); err != nil {
 		return err
 	}
+	if r.a.postgresMode == "internal" {
+		r.a.sizePostgres(ctx, r.k)
+	}
 	if apply {
 		r.retryHint = wizardRetryHint(r.a.output)
 		if err := r.a.writeValues(); err != nil {
