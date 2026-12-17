@@ -102,6 +102,9 @@ nullify selfhosted setup --license nullify-license.json          # check and pre
 nullify selfhosted setup --license nullify-license.json --apply  # install
 ```
 
+Each install needs its own licence, a test install too. Do not copy the generated Secret of one install to another: the
+two then share one licence, with its limits and its usage.
+
 `setup` does these steps in this order:
 
 1. It reads the current kubeconfig context and asks you to type its name. Without a terminal, or with `--yes`, give the context with `--kube-context`.
