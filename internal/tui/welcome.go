@@ -16,7 +16,7 @@ type welcomeLink struct {
 
 func (m model) showWelcome() bool {
 	return (m.canPoint() || m.opts.Connect != nil) && (m.home.open || len(m.scrollback.lines) == 0) && m.state.Turn == nil &&
-		m.running == nil && m.userRun == nil && m.external == 0
+		m.running == nil && m.userRun == nil && len(m.external) == 0
 }
 
 func (m *model) fillWelcome(x, y, height int) {

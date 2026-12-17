@@ -480,6 +480,109 @@ func TestCommandTable(t *testing.T) {
 	}
 }
 
+func TestAgentChatOffersOnlyCommandsThatWork(t *testing.T) {
+	tests := []struct {
+		name    string
+		session ChatSession
+		want    bool
+	}{
+		{name: "a coding agent", session: agentStub{quietSession("c1")}, want: false},
+		{name: "Nullify", session: quietSession("c1"), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.Session = tt.session
+			opts.Commands = []ExternalCommand{{Name: "skills"}}
+			m := newModel(context.Background(), opts, &backgroundWork{})
+
+			for _, name := range agentUnavailable {
+				_, ok := m.findCommand(name)
+				require.Equal(t, tt.want, ok, name)
+			}
+			_, ok := m.findCommand("model")
+			require.True(t, ok)
+			require.Equal(t, tt.want, strings.Contains(strings.Join(m.helpLines(), "\n"), "/rewind"))
+			m, _ = m.runSlash("/compact")
+			require.Equal(t, !tt.want, strings.Contains(m.hint, "/skills for the agent's own commands"))
+		})
+	}
+}
+
+func TestEnterOnTheCommandList(t *testing.T) {
+	down, enter := tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter}
+	tests := []struct {
+		name      string
+		input     string
+		keys      []tea.Msg
+		wantRun   []string
+		wantInput string
+		wantHint  string
+	}{
+		{name: "the start of one name runs the command", input: "/acco", keys: []tea.Msg{enter}, wantRun: []string{"accounts "}},
+		{name: "the start of two names fills the first", input: "/acc", keys: []tea.Msg{enter}, wantInput: "/accounts "},
+		{name: "the command that the user selects is filled", input: "/acc", keys: []tea.Msg{down, enter}, wantInput: "/access "},
+		{name: "a command that needs an argument is filled", input: "/ste", keys: []tea.Msg{enter}, wantInput: "/steer "},
+		{name: "text after the name is kept", input: "/acc work", keys: []tea.Msg{enter}, wantInput: "/acc work", wantHint: "Unknown command /acc. Type /help for the list."},
+		{name: "a match in the description does not run", input: "/spend", keys: []tea.Msg{enter}, wantInput: "/spend",
+			wantHint: "Unknown command /spend. Did you mean /accounts?"},
+		{name: "a match in the description that the user selects is filled", input: "/shared", keys: []tea.Msg{down, enter}, wantInput: "/access "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ran []string
+			command := func(name, usage, description string) ExternalCommand {
+				return ExternalCommand{Name: name, Usage: usage, Description: description, Run: func(_ context.Context, args string) (CommandResult, error) {
+					ran = append(ran, name+" "+args)
+					return CommandResult{}, nil
+				}}
+			}
+			opts := chatOnly(t)
+			opts.Commands = []ExternalCommand{command("accounts", "/accounts [name]", "List shared spend"),
+				command("access", "", "List shared folders"), command("steer", "/steer <message>", "Add a message")}
+			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
+			m, _ = update(m, tea.WindowSizeMsg{Width: 90, Height: 30})
+			for _, key := range typed(tt.input) {
+				m, _ = update(m, key)
+			}
+
+			m, _ = update(m, tt.keys...)
+
+			require.Equal(t, tt.wantRun, ran)
+			require.Equal(t, tt.wantInput, m.(model).input.Value())
+			require.Equal(t, tt.wantHint, m.(model).hint)
+		})
+	}
+}
+
+func TestLiveCommandShowsItsResultAsItArrives(t *testing.T) {
+	var posted []tea.Msg
+	opts := chatOnly(t)
+	opts.Commands = []ExternalCommand{{Name: "accounts", Live: func(_ context.Context, _ string, update func(string)) (CommandResult, error) {
+		update("server 1 · checking")
+		update("server 1 · 40% left")
+		return CommandResult{Text: "the complete list"}, nil
+	}}}
+	m := newModel(context.Background(), opts, &backgroundWork{send: func(msg tea.Msg) { posted = append(posted, msg) }})
+	m.width, m.height = 90, 30
+	m, run := m.runSlash("/accounts")
+	require.Contains(t, m.screen(), "Running /accounts…")
+	done := run()
+	require.Len(t, posted, 2)
+
+	v, _ := m.Update(posted[0])
+	require.Contains(t, v.(model).screen(), "server 1 · checking")
+	v, _ = v.Update(posted[1])
+	require.Contains(t, v.(model).screen(), "server 1 · 40% left")
+	require.NotContains(t, v.(model).screen(), "checking")
+
+	v, printed := update(v, done)
+	require.Contains(t, printed, "the complete list")
+	v, _ = v.Update(posted[0])
+	require.NotContains(t, v.(model).screen(), "checking")
+	require.Empty(t, v.(model).external)
+}
+
 func TestCustomCommands(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -686,12 +789,6 @@ func TestInformationCommands(t *testing.T) {
 			return o
 		}, input: "/usage", want: "Usage is not available: forbidden"},
 		{name: "/btw needs new chats", opts: chatOnly, input: "/btw what is SSRF?", want: "Side questions are not supported by this Nullify server"},
-		{name: "/btw is not for an agent", opts: func(t *testing.T) Options {
-			o := chatOnly(t)
-			o.Session, o.NewChats, o.API = agentStub{newStubSession("c1")}, true, &stubAPI{newChat: "c2"}
-			o.Reopen = func(context.Context, string) (ChatSession, error) { return nil, errors.New("no reopen") }
-			return o
-		}, input: "/btw what is SSRF?", want: "Side questions are not supported in an agent chat."},
 		{name: "/ide without a bridge", opts: chatOnly, input: "/ide", want: "No editor bridge."},
 		{name: "/ide with a bridge", opts: func(t *testing.T) Options {
 			o := chatOnly(t)

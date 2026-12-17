@@ -151,7 +151,8 @@ type model struct {
 	// waitingInfo are result panels that wait until the open question or list closes.
 	waitingInfo []*infoPanel
 	cmds        []slashCommand
-	external    int
+	external    []externalRun
+	externalID  int
 	submission  int
 
 	prefs  preferences
@@ -530,6 +531,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.customStatusLoaded(msg)
 	case workDoneMsg:
 		return m.workDone(msg)
+	case externalUpdateMsg:
+		return m.externalUpdated(msg), nil
 	case externalDoneMsg:
 		return m.externalDone(msg)
 	case textDoneMsg:

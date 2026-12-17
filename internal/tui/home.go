@@ -22,7 +22,7 @@ type homeLoadedMsg struct {
 }
 
 func runHome(m model, _ string) (model, tea.Cmd) {
-	if m.state.Turn != nil || m.hookPending || m.reopening || m.startingChat || m.running != nil || m.userRun != nil || m.external != 0 {
+	if m.state.Turn != nil || m.hookPending || m.reopening || m.startingChat || m.running != nil || m.userRun != nil || len(m.external) > 0 {
 		m.setHint("Wait for the current operation to finish")
 		return m, nil
 	}

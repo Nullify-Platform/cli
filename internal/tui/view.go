@@ -221,7 +221,7 @@ func (m model) approvalView() string {
 // spinner.
 func (m model) liveView(withStream bool) string {
 	t := m.state.Turn
-	if t == nil && m.running == nil && m.userRun == nil && m.external == 0 {
+	if t == nil && m.running == nil && m.userRun == nil && len(m.external) == 0 {
 		return ""
 	}
 
@@ -247,8 +247,11 @@ func (m model) liveView(withStream bool) string {
 		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-40, "…")+
 			m.theme.Muted.Render("(esc to stop · ctrl+b to background)"))
 	}
-	if m.external > 0 {
-		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("Running the slash command…"))
+	for _, run := range m.external {
+		if run.text != "" {
+			lines = append(lines, m.streamTail(run.text)...)
+		}
+		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("Running /"+run.name+"…"))
 	}
 	if t != nil && t.Stream != "" && withStream {
 		lines = append(lines, m.streamTail(t.Stream)...)
@@ -430,6 +433,9 @@ func (m model) footerView() string {
 		action := "fill"
 		if file {
 			action = "insert path"
+		}
+		if m.enterRuns() {
+			action += " · Enter run"
 		}
 		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab %s · Esc close", m.choice+1, len(m.completions), action)
 		if m.width < 64 {
@@ -694,6 +700,9 @@ func (m model) helpLines() []string {
 	switch m.helpTab {
 	case 0:
 		lines := helpGeneral
+		if isAgent(m.session) {
+			lines = helpAgent
+		}
 		if m.opts.Backend != "" {
 			lines = []string{"External backend: " + m.opts.Backend,
 				"Ask about existing findings, status, security posture and reports.",

@@ -145,8 +145,17 @@ func (m model) runSlash(text string) (model, tea.Cmd) {
 		}
 		return c.run(m, strings.TrimSpace(args))
 	}
-	m.setHint("Unknown command /" + name + ". Type /help for the list.")
+	m.setHint(m.unknownCommand("/" + name))
 	return m, nil
+}
+
+// unknownCommand says that name is no command of the chat. In a chat with a coding agent, it points to the agent's own
+// commands.
+func (m model) unknownCommand(name string) string {
+	if _, ok := m.findCommand("skills"); ok && isAgent(m.session) {
+		return "Unknown command " + name + ". Type /help for the list, or /skills for the agent's own commands."
+	}
+	return "Unknown command " + name + ". Type /help for the list."
 }
 
 func contains(list []string, s string) bool {
@@ -862,6 +871,29 @@ var helpGeneral = []string{
 	"",
 	"Docs: " + DocsURL,
 }
+
+// helpAgent explains a chat with a coding agent, which runs its own tools.
+var helpAgent = []string{
+	"Ask the coding agent to read and change the code, run commands and answer questions.",
+	"",
+	"Work with the agent",
+	"  Approvals open here when the agent asks for them.",
+	"  While the agent works, press enter to queue your next message, or esc to stop the reply.",
+	"  The agent keeps working when you leave this chat. Type /resume to continue it.",
+	"  Type @ to point at a file, and ! to run a command yourself and share its output.",
+	"",
+	"Change the chat",
+	"  Type /model to choose the model and where it runs, and /clear to start a new chat.",
+	"  Type /agent or /workflow to start agents in the background.",
+	"",
+	"What leaves your computer",
+	"  Your messages go to the agent and its provider. The agent manages its own tools and permissions.",
+}
+
+// agentUnavailable are the commands that need the local tools, checkpoints or context of a Nullify chat. A coding
+// agent has its own.
+var agentUnavailable = []string{"review", "security-review", "init", "memory", "permissions", "add-dir", "diff", "rewind",
+	"btw", "compact", "context", "doctor", "ide"}
 
 var shortcutRows = [][2]string{
 	{"F3 / F4", "Home / saved sessions"},

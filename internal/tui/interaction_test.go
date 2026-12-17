@@ -17,7 +17,7 @@ import (
 )
 
 func TestCompletionOwnsArrowsAndDoesNotExecute(t *testing.T) {
-	for _, prefix := range []string{"/", "/i", "/c", "/e", "/he"} {
+	for _, prefix := range []string{"/", "/i", "/c", "/e", "/h"} {
 		t.Run(prefix, func(t *testing.T) {
 			opts := chatOnly(t)
 			opts.Folder = t.TempDir()
