@@ -721,6 +721,7 @@ func (u *upgradeRun) run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: stopping the workloads: the application is not available until the upgrade ends. Before helm upgrade starts, Ctrl-C stops the upgrade and starts them again")
 			return quiesce(ctx, u.k, current, o.release.timeout)
 		}},
 		{stepBackup, o.noBackup, u.backup},

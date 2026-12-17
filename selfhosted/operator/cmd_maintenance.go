@@ -103,7 +103,7 @@ func licenseFile(ctx context.Context, path string, k *kube) ([]byte, error) {
 	if !found || len(data[licenseSecretKey]) == 0 {
 		return nil, fmt.Errorf("%w: Secret %s has no %s; pass --license %s", ErrInvalidOption, secret, licenseSecretKey, LicenseFileName)
 	}
-	return data[licenseSecretKey], nil
+	return joinedLicense(data), nil
 }
 
 // jsonMode reports a command that runs with --output json.
@@ -153,9 +153,10 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"needs a newer CLI, an unknown facts schema, an upgrade from a release older than its minUpgradeFrom or a\n" +
 			"downgrade below the rollbackSafeTo of the installed release, and prints the release notes and required\n" +
 			"actions of every release in between. Without --apply it then prints the changes of secrets init and the\n" +
-			"preflight verdict; it changes nothing. --check only compares the installed release with the index, for\n" +
-			"CI and cron: exit code 0 when it is up to date, " + fmt.Sprint(ExitUpdateAvailable) + " when an upgrade is available, and 1 when no\n" +
-			"release of the licence upgrades from the installed release.\n" +
+			"preflight verdict; it changes nothing. --check compares the installed release with the index and renders\n" +
+			"the verified chart of the next release with the values of the install, for CI and cron. It changes nothing.\n" +
+			"Exit code 0: up to date; " + fmt.Sprint(ExitUpdateAvailable) + ": an upgrade is available; " + fmt.Sprint(ExitValuesRefused) + ": an upgrade is available, but its chart refuses the\n" +
+			"values; 1: no release of the licence upgrades from the installed release, or the check failed.\n" +
 			"With --apply it takes the maintenance lock (Lease <release>-maintenance), records each step in the journal\n" +
 			"(ConfigMap <release>-maintenance) and runs: preflight (secrets init plan, doctor, migrate plan), maintenance\n" +
 			"mode (stop the workloads, suspend the CronJobs), backup, backup verification, secrets init, helm upgrade of\n" +
@@ -177,7 +178,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if check {
-				return s.upgradeCheck(cmd, &source)
+				return s.upgradeCheck(cmd, &source, o)
 			}
 			if err := o.validate(s); err != nil {
 				return err
@@ -237,7 +238,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	releaseFlags(cmd, &o.release)
 	f := cmd.Flags()
 	f.StringVar(&o.to, "to", "", "release version to upgrade to (default the newest release that the upgrade rules allow)")
-	f.BoolVar(&check, "check", false, "only report whether an upgrade is available (exit code "+fmt.Sprint(ExitUpdateAvailable)+" when one is)")
+	f.BoolVar(&check, "check", false, "only report whether an upgrade is available (exit code "+fmt.Sprint(ExitUpdateAvailable)+") and whether its chart accepts the values of the install (exit code "+fmt.Sprint(ExitValuesRefused)+" when it refuses them)")
 	f.BoolVar(&o.apply, "apply", false, "upgrade the release (default: preview only)")
 	f.BoolVar(&o.resume, "resume", false, "with --apply, continue the unfinished upgrade of the maintenance journal (it verifies the release again; an upgrade from --chart needs the same --chart again)")
 	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first; needs --confirm-release with --yes)")
@@ -257,8 +258,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 }
 
 // upgradeCheck reports whether a newer release of the licence is available.
-// It returns an outcome error with exit code ExitUpdateAvailable when one is.
-func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
+// It returns an outcome error with exit code ExitUpdateAvailable when one is,
+// or ExitValuesRefused when its chart refuses the values of the install.
+func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags, o upgradeOptions) error {
 	k, err := s.kube(cmd)
 	if err != nil {
 		return err
@@ -271,6 +273,13 @@ func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
 	if err != nil {
 		return err
 	}
+	if check.Next != "" {
+		o.release.values = s.values
+		o.release.timeout = s.timeoutValue()
+		o.cliVersion = cmd.Root().Version
+		o.license = s.g.license
+		check.renderNext(cmd.Context(), k, src, o)
+	}
 	if err := emit(cmd, check, func(w io.Writer) error { check.print(w); return nil }); err != nil {
 		return err
 	}
@@ -281,7 +290,7 @@ func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags) error {
 		return nil
 	}
 	cmd.SilenceErrors = true
-	return &outcomeError{code: ExitUpdateAvailable, err: fmt.Errorf("release %s is available (installed %s)", check.Next, check.Installed)}
+	return check.outcome()
 }
 
 // validate refuses flag combinations that upgrade does not accept.
