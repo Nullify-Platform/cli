@@ -160,3 +160,55 @@ func (a resources) countIn(free resources) int64 {
 	}
 	return max(count, 0)
 }
+
+// checkJobRoom warns when the Jobs that advanced.jobs.maxConcurrent allows in
+// all pools together have no room on the nodes that accept them: the others
+// stay Pending. Without a rendered manifest it reads the one of the installed
+// release. It adds no row when a node autoscaler adds nodes, or when the
+// cluster does not show what it needs.
+func checkJobRoom(ctx context.Context, k *kube, values *chartValues, r *report) {
+	const check = "task job capacity"
+	limit := values.Advanced.Jobs.MaxConcurrent
+	if limit == 0 {
+		return
+	}
+	planned := *values
+	if planned.manifest == "" {
+		manifest, err := k.helm(ctx, "get", "manifest", k.release)
+		if err != nil {
+			return
+		}
+		planned.manifest = string(manifest)
+	}
+
+	var nodes nodeList
+	if err := k.getAny(ctx, &nodes, "nodes"); err != nil {
+		return
+	}
+	var pods requestedPods
+	if err := k.getAny(ctx, &pods, "pods", "--all-namespaces"); err != nil {
+		return
+	}
+	if nodeAutoscaler(ctx, k, nodes) != "" {
+		return
+	}
+	room, jobNodes, err := jobRoom(&planned, nodes, pods, k.release)
+	if err != nil {
+		r.warn(check, err.Error())
+		return
+	}
+
+	all := jobPools * limit
+	detail := fmt.Sprintf("%s: %d allows %d Jobs in its %d pools together, and the %d %s them %s room for %d after the other Pods",
+		maxConcurrentPath, limit, all, jobPools, jobNodes, plural(jobNodes, "node that accepts", "nodes that accept"), plural(jobNodes, "has", "have"), room)
+	switch {
+	case jobNodes == 0:
+		r.add(checkResult{check: check, status: statusWarn, detail: "no Ready node accepts the task Jobs, so no scan runs",
+			fix: "add a node, or correct advanced.jobs.nodeSelector and advanced.jobs.tolerations"})
+	case all > room:
+		r.add(checkResult{check: check, status: statusWarn, detail: detail + ": the others wait for a node and can run out of time",
+			fix: fmt.Sprintf("set %s: %d in a values file, or add nodes that accept the Jobs", maxConcurrentPath, jobLimit(values, room))})
+	default:
+		r.pass(check, detail)
+	}
+}

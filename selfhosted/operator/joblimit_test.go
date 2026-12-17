@@ -131,3 +131,49 @@ func TestASandboxTakesANodeOfItsOwnFirst(t *testing.T) {
 	require.Equal(t, 1, sandboxNode([]schedulableNode{jobs, other}, free, job, sandbox))
 	require.Equal(t, 0, sandboxNode([]schedulableNode{jobs}, free[:1], job, sandbox))
 }
+
+func TestDoctorComparesAllJobPoolsWithTheRoom(t *testing.T) {
+	tests := []struct {
+		name       string
+		limit      int
+		cpu        string
+		selector   map[string]string
+		autoscaler bool
+		status     string
+		text       string
+	}{
+		{name: "one pool fits and three do not", limit: 4, cpu: "12", status: statusWarn, text: "set advanced.jobs.maxConcurrent: 2"},
+		{name: "all pools fit", limit: 2, cpu: "12", status: statusPass, text: "allows 6 Jobs"},
+		{name: "no node accepts a Job", limit: 2, cpu: "12", selector: map[string]string{"pool": "jobs"}, status: statusWarn, text: "advanced.jobs.nodeSelector"},
+		{name: "a node autoscaler", limit: 4, cpu: "12", autoscaler: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "helm *get manifest *", out: jobLimitManifest},
+				{match: "kubectl *get nodes *", out: `{"items":[` + readyNode("a", "", tt.cpu) + `]}`},
+				{match: "kubectl *get pods *", out: `{"items":[]}`},
+				{match: "kubectl *get deployments *", out: `{"items":[]}`},
+				{match: "kubectl *get crd *"},
+				{match: "kubectl *get configmap *"},
+			})
+			k := testKube()
+			k.nodeAutoscaler = tt.autoscaler
+			values := &chartValues{}
+			values.Advanced.Jobs.MaxConcurrent = tt.limit
+			values.Advanced.Jobs.NodeSelector = tt.selector
+			values.Advanced.Jobs.Resources.Requests = map[string]string{"cpu": "1"}
+			r := &report{table: true}
+
+			checkJobRoom(t.Context(), k, values, r)
+
+			if tt.status == "" {
+				require.Empty(t, r.results)
+				return
+			}
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.status, r.results[0].status)
+			require.Contains(t, r.results[0].detail+" "+r.results[0].fix, tt.text)
+		})
+	}
+}

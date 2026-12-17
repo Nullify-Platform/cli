@@ -17,6 +17,7 @@
 
 ### Added
 
+- `nullify selfhosted doctor` and `preflight` warn when the nodes that accept the task Jobs have no room for the Jobs that `advanced.jobs.maxConcurrent` allows in its three pools together, and name the value that fits.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.

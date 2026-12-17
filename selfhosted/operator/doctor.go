@@ -72,6 +72,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkSourceControl(ctx, values, r)
 	checkLicense(ctx, k, values, r)
 	checkCapacity(ctx, k, values, r)
+	checkJobRoom(ctx, k, values, r)
 	checkAI(values, r)
 	checkInstalledPentestModel(ctx, k, values, r)
 }
