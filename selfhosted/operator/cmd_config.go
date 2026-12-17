@@ -63,7 +63,7 @@ func configInitCommand(s *settings) *cobra.Command {
 			if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
 				if k, err := s.kube(cmd); err == nil {
 					a.detectKubeAPI(cmd.Context(), k, cmd.ErrOrStderr())
-					a.detectSandboxNetwork(cmd.Context(), k, cmd.ErrOrStderr())
+					a.detectNewInstallSandboxNetwork(cmd.Context(), k, cmd.ErrOrStderr())
 					cluster = k
 				}
 			}

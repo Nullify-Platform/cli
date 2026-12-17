@@ -172,6 +172,14 @@ var vpcCNIAlone = []response{
 	{match: "kubectl*get configmap amazon-vpc-cni*", out: vpcCNIConfigMap("true")},
 }
 
+// withPlugin are the answers of a cluster that runs the pods and containers
+// of names next to the Amazon VPC CNI.
+func withPlugin(names string) []response {
+	cluster := slices.Clone(vpcCNIAlone)
+	cluster[0].out += names
+	return cluster
+}
+
 // TestSetupNeedsTheSandboxNetworkOnEKS proves that setup without a terminal
 // stops with the refusal of the chart, unless a flag or a values file says
 // what keeps the sandbox Pods from the nodes, and that it refuses
@@ -202,6 +210,8 @@ func TestSetupNeedsTheSandboxNetworkOnEKS(t *testing.T) {
 		{name: "the Cilium policies of the chart", values: eks + "advanced: {networkPolicy: {fqdnPolicies: cilium}}\n", want: map[string]any{groups: nil, covered: nil}},
 		{name: "the VPC CNI alone, the network covers the nodes in a flag", cluster: vpcCNIAlone, values: eks, flags: []string{"--network-policy-covers-nodes", "true"}, wantErr: ErrInvalidOption, message: vpcCNIAloneRefusal},
 		{name: "the VPC CNI alone, the network covers the nodes in a file", cluster: vpcCNIAlone, values: eks + "advanced: {networkPolicy: {coversNodeAddresses: true}}\n", wantErr: ErrInvalidOption, message: vpcCNIAloneRefusal},
+		{name: "Calico next to the VPC CNI", cluster: withPlugin("calico-node-4k2xv\ncalico-node\n"), values: eks, flags: []string{"--network-policy-covers-nodes", "true"}, want: map[string]any{groups: nil, covered: true}},
+		{name: "Cilium next to the VPC CNI", cluster: withPlugin("cilium-7q9wd\ncilium-agent\n"), values: eks, flags: []string{"--network-policy-covers-nodes", "true"}, want: map[string]any{groups: nil, covered: true}},
 		{name: "the VPC CNI alone, the Cilium policies of the chart", cluster: vpcCNIAlone, values: eks + "advanced: {networkPolicy: {fqdnPolicies: cilium}}\n", wantErr: ErrInvalidOption, message: vpcCNIAloneRefusal},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

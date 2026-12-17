@@ -703,6 +703,23 @@ func (a *answers) detectSandboxNetwork(ctx context.Context, k *kube, out io.Writ
 	a.vpcCNIAlone = network.vpcCNIAlone()
 }
 
+// detectNewInstallSandboxNetwork reads the network plugins only when the
+// release does not exist yet: the chart only warns about the sandbox network
+// of an upgrade.
+func (a *answers) detectNewInstallSandboxNetwork(ctx context.Context, k *kube, out io.Writer) {
+	if a.platform != "" && a.platform != "eks" {
+		return
+	}
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "Release: not read (%v); the preflight checks the sandbox network\n", err)
+		return
+	}
+	if !installed {
+		a.detectSandboxNetwork(ctx, k, out)
+	}
+}
+
 // completeKubeAPI adds the Kubernetes API addresses of the cluster that the
 // CIDRs of the values files do not cover, such as the Service address, which
 // a Terraform module does not know. It returns the complete list, or nil when

@@ -861,3 +861,38 @@ func TestLicenceAIModeDecidesTheDefaultProviders(t *testing.T) {
 		require.Equal(t, tt.want, fallback, "licence ai.mode %q", tt.mode)
 	}
 }
+
+// TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall proves that config
+// init with a kube context refuses coversNodeAddresses where the Amazon VPC
+// CNI runs alone, unless the release exists: the chart only warns about an
+// upgrade.
+func TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		releases string
+		wantErr  error
+	}{
+		{name: "a new install", releases: "[]", wantErr: ErrInvalidOption},
+		{name: "an existing release", releases: `[{"name":"nullify"}]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "")
+			fakeTools(t, append([]response{{match: "helm*list*", out: tt.releases}}, vpcCNIAlone...))
+			output := filepath.Join(t.TempDir(), "values.yaml")
+			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+			root.AddCommand(New(Options{}))
+			root.SetOut(new(bytes.Buffer))
+			root.SetErr(new(bytes.Buffer))
+			root.SetArgs([]string{"selfhosted", "config", "init", "--values-output", output, "--kube-context", "prod", "--platform", "eks",
+				"--postgres-mode", "internal", "--object-store-mode", "internal", "--network-policy-covers-nodes", "true", "--kube-api-cidrs", "10.0.0.1/32",
+				"--domain", "acme.example", "--tls-mode", "upstream", "--admin-email", "admin@acme.example", "--dex-github-org", "acme",
+				"--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "3",
+				"--ingress-peer-cidrs", "10.0.1.0/24", "--webhook-allow-from", "10.0.3.0/24"})
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
