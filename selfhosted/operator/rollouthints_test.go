@@ -61,14 +61,25 @@ func TestWatchRolloutShowsCrashAndImport(t *testing.T) {
 		{match: "kubectl * logs nullify-api-1 -c api --previous *", out: `{"level":"fatal","msg":"start api","error":"licence is for a different install"}`},
 	})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	var out bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	var out lockedBuffer
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	done := make(chan struct{})
 
-	watchRollout(ctx, k, &out, 50*time.Millisecond)
+	go func() {
+		defer close(done)
+		watchRollout(ctx, k, &out, 10*time.Millisecond)
+	}()
+
+	// The third poll starts after the second one printed what it found.
+	require.Eventually(t, func() bool {
+		return strings.Count(strings.Join(loggedCalls(t, calls), "\n"), " get deployment,statefulset ") >= 3
+	}, time.Minute, 10*time.Millisecond)
+	cancel()
+	<-done
 
 	text := out.String()
-	require.Equal(t, 1, bytes.Count(out.Bytes(), []byte("container api crashed")), text)
+	require.Equal(t, 1, strings.Count(text, "container api crashed"), text)
 	require.Contains(t, text, "pod nullify-api-1: container api crashed 4 times: start api: licence is for a different install")
 	require.Contains(t, text, "press Ctrl-C, fix the cause and run setup again")
 	require.Contains(t, text, "0 of 2 workloads ready: waiting for deployment/nullify-api 0/1 ready, 1 updated; deployment/nullify-vuln-database 0/1 ready, 1 updated (vuln-database is ready after the first vulnerability data import: osv-advisories, running for ")
