@@ -149,8 +149,9 @@ func (c *Channel) FetchInfra(ctx context.Context, m *Manifest) ([]byte, error) {
 	return archive, nil
 }
 
-// DownloadBundle streams the offline bundle of version, its SHA-256 file and its signature into dir. It
-// checks the SHA-256 and the signature before it returns the bundle path. Use the bundle package to import it.
+// DownloadBundle writes the offline bundle of version, its SHA-256 file and its signature to dir. It checks the
+// signature of the SHA-256 before the download and the SHA-256 of the whole file after it. A download that
+// stopped continues in the next call (FetchLargeFile). Use the bundle package to import the bundle.
 func (c *Channel) DownloadBundle(ctx context.Context, version, dir string) (string, error) {
 	if !ValidVersion(version) {
 		return "", fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, version)
@@ -180,35 +181,31 @@ func (c *Channel) DownloadBundle(ctx context.Context, version, dir string) (stri
 		return "", err
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create %s: %w", dir, err)
-	}
-	path := filepath.Join(dir, name)
-	part, err := os.CreateTemp(dir, "."+name+".*")
-	if err != nil {
-		return "", fmt.Errorf("create %s: %w", path, err)
-	}
-	defer os.Remove(part.Name())
-	sum, err := c.Client.FetchTo(ctx, links[name], part)
-	if closeErr := part.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return "", err
-	}
-
-	if sum != want {
-		return "", fmt.Errorf("%w: %s sha256 %x, the .sha256 file says %x", ErrDigestMismatch, name, sum, want)
-	}
-	key, err := VerifyDigestUntimed(c.Keys, sum, sig)
+	key, err := VerifyDigestUntimed(c.Keys, want, sig)
 	if err != nil {
 		return "", fmt.Errorf("verify %s: %w", name, err)
 	}
 	if err := CheckKeyTime(key, c.publishedAt(version)); err != nil {
 		return "", fmt.Errorf("verify %s: %w", name, err)
 	}
-	if err := os.Rename(part.Name(), path); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create %s: %w", dir, err)
+	}
+	path := filepath.Join(dir, name)
+	link := func(ctx context.Context) (Download, error) {
+		downloads, err := c.Client.Downloads(ctx, version, ArtifactBundle)
+		if err != nil {
+			return Download{}, err
+		}
+		fresh, ok := byName(downloads)[name]
+		if !ok {
+			return Download{}, fmt.Errorf("%w: %s", ErrNotPublished, name)
+		}
+		return fresh, nil
+	}
+	if err := c.Client.FetchLargeFile(ctx, path, LargeFile{Version: version, SHA256: want, Link: link}); err != nil {
+		return "", err
 	}
 	if err := os.WriteFile(path+".sha256", sumFile, 0o600); err != nil {
 		return "", err

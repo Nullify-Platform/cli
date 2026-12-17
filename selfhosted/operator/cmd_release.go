@@ -1,14 +1,17 @@
 package operator
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -54,7 +57,8 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 			"into <dir>/infra. It never changes an infra directory that has other content, for example your edits or the\n" +
 			"modules of an earlier release: then the modules go to <dir>/infra-<version>, for you to compare.\n" +
 			"--bundle also downloads the offline bundle (air-gapped licences) into --dir, for nullify selfhosted bundle\n" +
-			"import on the air-gapped side.",
+			"import on the air-gapped side. A bundle download that stops keeps its data in <dir>/<name>.part, and the same\n" +
+			"command continues it.",
 		Example: "  nullify selfhosted release download 1.4.0 --license nullify-license.json\n" +
 			"  cd infra/eks",
 		Args: cobra.ExactArgs(1),
@@ -92,7 +96,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 				}
 			}
 			if withBundle {
-				if result.Bundle, err = ch.DownloadBundle(cmd.Context(), version, dir); err != nil {
+				if result.Bundle, err = downloadBundle(cmd.Context(), ch, version, dir); err != nil {
 					return err
 				}
 			}
@@ -104,6 +108,13 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&noChart, "no-chart", false, "do not pull the chart")
 	cmd.Flags().BoolVar(&noInfra, "no-infra", false, "do not download and unpack the Terraform modules")
 	return cmd
+}
+
+// downloadBundle ends the download on Ctrl-C with the state of the partial file.
+func downloadBundle(ctx context.Context, ch *release.Channel, version, dir string) (string, error) {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return ch.DownloadBundle(ctx, version, dir)
 }
 
 func releaseVerifyCommand(s *settings) *cobra.Command {
