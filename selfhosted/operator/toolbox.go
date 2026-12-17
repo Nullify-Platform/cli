@@ -108,11 +108,99 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 		}
 		return nil, fmt.Errorf("create toolbox Pod: %w", err)
 	}
-	if _, err := k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+pod, "--timeout=300s"); err != nil {
+	if err := t.waitReady(ctx, time.Now().Add(toolboxStartLimit)); err != nil {
 		t.stop(ctx)
 		return nil, fmt.Errorf("toolbox Pod %s did not become ready: %w", pod, err)
 	}
 	return t, nil
+}
+
+// toolboxStartLimit is how long a toolbox Pod may take to start, for example
+// while a node autoscaler adds a node.
+var toolboxStartLimit = 5 * time.Minute
+
+// errPodBlocked is the reason that Kubernetes gives for a Pod that does not
+// start.
+var errPodBlocked = errors.New("the Pod cannot start")
+
+// podBlock is why a Pod does not start yet.
+type podBlock struct {
+	reason string
+	// lasting is true when only a person can end the block. A registry can
+	// answer again, and a node autoscaler can add a node.
+	lasting bool
+}
+
+// waitReady waits until the Pod is ready. It prints the reason when the Pod
+// does not start, and stops early when two reads, 15 seconds apart, find a
+// lasting one.
+func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
+	var previous podBlock
+	told := false
+	for {
+		_, err := t.k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+t.pod, "--timeout=15s")
+		if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "timed out waiting for the condition") {
+			return err
+		}
+
+		block := t.startBlock(ctx)
+		late := time.Now().After(deadline)
+		switch {
+		case block.reason != "" && (late || block.lasting && previous.lasting):
+			return fmt.Errorf("%w: %s", errPodBlocked, block.reason)
+		case late:
+			return err
+		case block.reason != "" && !told:
+			told = true
+			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: toolbox Pod %s does not start yet: %s\n", t.pod, block.reason)
+		}
+		previous = block
+	}
+}
+
+// startBlock returns why the Pod does not start. The reason is empty when
+// Kubernetes gives none.
+func (t *toolbox) startBlock(ctx context.Context) podBlock {
+	var pods podList
+	if err := t.k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+t.pod); err != nil {
+		return podBlock{}
+	}
+	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
+		first := stuck[0]
+		return podBlock{
+			reason:  fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix),
+			lasting: !slices.Contains([]string{"Unschedulable", "ErrImagePull", "ImagePullBackOff"}, first.reason),
+		}
+	}
+	return t.mountBlock(ctx)
+}
+
+// mountBlock returns the Secret or ConfigMap that the Pod cannot mount because
+// it does not exist. The event stays after a later mount worked, so an event
+// of the image pull, which follows the mounts, cancels it.
+func (t *toolbox) mountBlock(ctx context.Context) podBlock {
+	var events struct {
+		Items []struct {
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+		} `json:"items"`
+	}
+	if err := t.k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.name="+t.pod); err != nil {
+		return podBlock{}
+	}
+
+	var block podBlock
+	for _, event := range events.Items {
+		switch event.Reason {
+		case "Pulling", "Pulled", "Created", "Started":
+			return podBlock{}
+		case "FailedMount":
+			if strings.Contains(event.Message, "not found") || strings.Contains(event.Message, "references non-existent") {
+				block = podBlock{reason: truncate(cell(event.Message), 240) + " (nullify selfhosted doctor lists every Secret and ConfigMap that the values name)", lasting: true}
+			}
+		}
+	}
+	return block
 }
 
 func toolboxManifest(release string, template podTemplate, values *chartValues, mode toolboxMode) (map[string]any, error) {

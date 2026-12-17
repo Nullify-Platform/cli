@@ -687,7 +687,7 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --set advanced.preflight.enabled=true --dry-run=client --output json",
 				"kubectl --context prod --namespace nullify apply -f -",
 				"kubectl --context prod --namespace nullify apply -f -",
-				"kubectl --context prod --namespace nullify wait --for=condition=Ready pod/{pod} --timeout=300s",
+				"kubectl --context prod --namespace nullify wait --for=condition=Ready pod/{pod} --timeout=15s",
 				"kubectl --context prod --namespace nullify exec -i {pod} -c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres",
 				"kubectl --context prod --namespace nullify exec -i {pod} -c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres",
 				"kubectl --context prod --namespace nullify delete pod {pod} --ignore-not-found --wait=false",
