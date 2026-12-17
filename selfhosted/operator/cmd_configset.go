@@ -240,27 +240,37 @@ func unsetPath(values map[string]any, key string) {
 	delete(current, parts[len(parts)-1])
 }
 
-// currentValues returns the values that the operator set on the release:
-// those of the setup state, else those of the release.
+// currentValues returns the values that the operator set on the release, and
+// where they are from: "setup" when the setup state holds the same values,
+// else "release". The release decides: a config set that stopped before it
+// stored its values, or a helm upgrade by hand, leaves older ones in the
+// state, and a change on top of those takes settings of the release away.
 func currentValues(ctx context.Context, k *kube) (map[string]any, string, error) {
 	state, err := readSetupState(ctx, k)
 	if err != nil {
 		return nil, "", err
 	}
-	raw, source := []byte(nil), "setup"
-	if state != nil && len(state.values) > 0 {
-		raw = state.values
-	} else {
-		source = "release"
-		if raw, err = userValues(ctx, k); err != nil {
-			return nil, "", err
-		}
+	raw, err := userValues(ctx, k)
+	if err != nil {
+		return nil, "", err
 	}
 	values := map[string]any{}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		return nil, "", fmt.Errorf("decode the values of release %s: %w", k.release, err)
 	}
-	return values, source, nil
+
+	if state == nil || len(state.values) == 0 {
+		return values, "release", nil
+	}
+	stored := map[string]any{}
+	if err := yaml.Unmarshal(state.values, &stored); err != nil {
+		return nil, "", fmt.Errorf("decode the stored values of release %s: %w", k.release, err)
+	}
+	if drift := diffValues("", stored, values); len(drift) > 0 {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: NOTE: release %s has other values than setup stored, for example after a command that was stopped or a helm upgrade by hand: %s. The values of the release count\n", k.release, strings.Join(drift, ", "))
+		return values, "release", nil
+	}
+	return values, "setup", nil
 }
 
 // copyValues returns a deep copy of values.
@@ -288,7 +298,7 @@ func (s *settings) installedRelease(cmd *cobra.Command) (*kube, error) {
 		return nil, err
 	}
 	if !installed {
-		return nil, fmt.Errorf("%w: %s in namespace %s. Set up the release first: nullify selfhosted setup --license %s", ErrReleaseMissing, k.release, k.namespace, LicenseFileName)
+		return nil, missingRelease(cmd.Context(), k, ". Set up the release first: nullify selfhosted setup --license "+LicenseFileName)
 	}
 	return k, nil
 }
@@ -308,7 +318,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 
-	current, source, err := currentValues(ctx, k)
+	current, _, err := currentValues(ctx, k)
 	if err != nil {
 		return err
 	}
@@ -393,6 +403,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
 	}
 	if !valuesChange && len(o.ai.keys) == 0 {
+		if o.apply {
+			if err := recordReleaseValues(ctx, k); err != nil {
+				return err
+			}
+		}
 		setData(out, result)
 		_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
 		return nil
@@ -421,7 +436,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return err
 	}
-	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
+	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
@@ -453,7 +468,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	if source == "setup" {
+	if len(state.values) > 0 {
 		state.previous = state.values
 	}
 	state.values = raw
@@ -533,7 +548,9 @@ func configLicenseSettings(ctx context.Context, s *settings, k *kube) ([]license
 }
 
 // installedChart returns the chart of the installed release: --chart, else
-// the signed chart of the installed version from the licence, else the
+// the signed chart of the installed version, from the cache of this machine
+// (a download counts against the daily limit of the licence) or from the
+// distribution service, else the
 // recorded chart source. A --license file without a credential uses the
 // credential of the licence Secret. cleanup removes a private chart copy.
 func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
@@ -568,7 +585,14 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 	version := metadata.Version
 	saved := s.version
 	s.version = version
-	err = s.licensedChart(cmd, &installLicenseFile{bundle: bundle, claims: claims})
+	if err := s.checkReleaseKeyFileLicense(claims); err != nil {
+		return chartSource{}, nil, err
+	}
+	if path, cached, sum, cacheErr := s.cachedChart(version); cacheErr == nil {
+		err = s.useSignedChart(cmd.ErrOrStderr(), path, cached, sum)
+	} else {
+		err = s.licensedChart(cmd, &installLicenseFile{bundle: bundle, claims: claims})
+	}
 	s.version = saved
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("get the signed chart %s of the installed release: %w", version, err)

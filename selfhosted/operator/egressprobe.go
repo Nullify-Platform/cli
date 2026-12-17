@@ -33,8 +33,9 @@ var egressProbePullGrace = 30 * time.Second
 
 // clusterEgressTargets lists the addresses outside the cluster that the
 // workloads of the release call: billing and the image distribution service
-// of the licence, the AI gateway of Nullify when it is the AI provider, and
-// the API of the source control system.
+// of the licence, the AI gateway of Nullify when it is the AI provider, the
+// OIDC issuer, the API of the source control system, and an external database
+// and object store.
 func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 	var targets []clusterEgressTarget
 	if !c.s.offline(c.lic.claims) {
@@ -47,6 +48,9 @@ func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 		if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
 			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
 		}
+	}
+	if identity := c.values.Identity; identity.Mode == "oidc" && identity.IssuerURL != "" {
+		targets = append(targets, clusterEgressTarget{name: "oidc issuer", url: identity.IssuerURL, source: "identity.issuerURL"})
 	}
 	targets = append(targets, sourceControlTargets(c.values)...)
 	return append(targets, c.dataStoreTargets()...)

@@ -228,8 +228,8 @@ func upgradeCommand(s *settings) *cobra.Command {
 				switch {
 				case errors.Is(err, ErrRolledBack):
 					err = errors.Join(err, s.reapplyLicenseValues(cmd, k))
-				case err == nil && o.apply && (o.resume || len(s.values) > 0 || len(o.release.set) > 0):
-					err = recordReleaseValues(ctx, k)
+				case o.apply && (err == nil || needsAction(err)):
+					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
 				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
 			})

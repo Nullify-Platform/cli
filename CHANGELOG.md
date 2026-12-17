@@ -35,8 +35,13 @@
 
 ### Fixed
 
+- `nullify selfhosted setup` tests the connection from a Pod in the cluster to the OIDC issuer too. When some Pods cannot reach it, some sign-ins fail.
 - `nullify selfhosted setup` prints the load balancer address of each host name. It printed one address for all of them.
 - `nullify selfhosted setup` no longer stops when this machine cannot reach a private database or object store: it warns, and tests the connection from a Pod in the cluster before the install.
+- `nullify selfhosted config set` and `setup` use the signed chart in the cache of this machine. Every run and preview downloaded it again, and they stopped when the daily request limit of the licence was reached.
+- `nullify selfhosted config set` starts from the values of the installed release. It started from the values that setup stored, so after a command that was stopped, or a `helm upgrade` by hand, it silently took settings of the release away, such as `identity.scopes`.
+- `nullify selfhosted config set` and `upgrade` refuse `--apply` on a release that Argo CD or Flux manages: the change belongs in Git, and the controller would undo it.
+- `nullify selfhosted upgrade` and `config set --apply` name the Pods that no node accepts before they start, and `upgrade -f` names the settings of the release that the files leave out.
 - `nullify selfhosted config set --apply` keeps a change when the release serves and a check needs your action, and ends with exit code 12, as `upgrade` does. It rolled back a correct change when scan Jobs waited for CPU.
 - `nullify selfhosted health` warns about Jobs that wait for capacity, and fails only for Jobs that cannot start. It ignores Pods that are being deleted.
 - `nullify selfhosted setup --image-registry` also takes the third-party images, such as Temporal and Dex, from that registry. They still came from the Nullify registry, which an air-gapped cluster cannot reach. `--image-pull-secret` names the pull Secret of the registry.
