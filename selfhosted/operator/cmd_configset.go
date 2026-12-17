@@ -100,9 +100,12 @@ func configSetCommand(s *settings) *cobra.Command {
 			"the settings and the Kubernetes objects that change. With --apply it runs the upgrade pipeline on the\n" +
 			"installed chart (preflight, secrets init, helm upgrade, health and smoke checks) and keeps the new values in\n" +
 			"the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change: the\n" +
-			"chart version stays the same, so no migration runs and the rollback is safe.",
+			"chart version stays the same, so no migration runs and the rollback is safe.\n" +
+			"A key with a dot in it, such as a node selector or an annotation, takes a backslash before that dot; quote\n" +
+			"it with single quotes so that the shell keeps the backslash.",
 		Example: "  nullify selfhosted config set observability.mode=otlp observability.otlp.endpoint=https://otlp.example.com\n" +
 			"  nullify selfhosted config set features.dast=true --apply\n" +
+			"  nullify selfhosted config set 'advanced.jobs.nodeSelector.nullify\\.io/pool=jobs'\n" +
 			"  nullify selfhosted config set --ai-providers fireworks --fireworks-api-key env:FIREWORKS_API_KEY --apply\n" +
 			"  nullify selfhosted config set --fireworks-api-key file:new-key.txt --apply",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -185,7 +188,7 @@ func (o *configChangeOptions) flags(cmd *cobra.Command) {
 }
 
 func validKey(key string) bool {
-	if key == "" {
+	if key == "" || strings.Contains(strings.NewReplacer(`\\`, "", `\.`, "").Replace(key), `\`) {
 		return false
 	}
 	for _, part := range splitPath(key) {

@@ -57,7 +57,8 @@ func TestNoteDroppedValuesWithDottedKeys(t *testing.T) {
 		want  string
 	}{
 		{name: "dotted key with a changed value", files: "advanced:\n  jobs:\n    nodeSelector:\n      nullify.io/pool: tasks\n"},
-		{name: "dotted key left out", files: "advanced:\n  jobs:\n    nodeSelector:\n      zone: a\n", want: `defaults of the chart: advanced.jobs.nodeSelector.nullify\.io/pool`},
+		{name: "dotted key left out", files: "advanced:\n  jobs:\n    nodeSelector:\n      zone: a\n",
+			want: "nullify selfhosted: NOTE: your values files leave out settings that release nullify has now, so they go back to the defaults of the chart: advanced.jobs.nodeSelector.nullify\\.io/pool\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "helm *get values*", out: `{"advanced":{"jobs":{"nodeSelector":{"nullify.io/pool":"jobs"}}}}`}})
@@ -69,11 +70,7 @@ func TestNoteDroppedValuesWithDottedKeys(t *testing.T) {
 
 			noteDroppedValues(t.Context(), k, releaseOptions{values: []string{files}})
 
-			if tt.want == "" {
-				require.Empty(t, stderr.String())
-				return
-			}
-			require.Contains(t, stderr.String(), tt.want)
+			require.Equal(t, tt.want, stderr.String())
 		})
 	}
 }
