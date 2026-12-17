@@ -226,6 +226,28 @@ func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Write
 	return nil
 }
 
+// deleteFailedMigrations deletes the migration Jobs of the release that
+// failed. With a database in the cluster, the Job is part of the release and
+// its name has the migration key: helm would keep the failed Job and not run the
+// migrations again, so the same install or upgrade would fail until the
+// operator deletes it.
+func deleteFailedMigrations(ctx context.Context, k *kube) error {
+	var jobs jobList
+	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel); err != nil {
+		return fmt.Errorf("read the migration Jobs of an earlier run: %w", err)
+	}
+	for _, j := range jobs.Items {
+		if !j.condition("Failed") {
+			continue
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deleting the failed migration Job %s of an earlier run, so that the migrations run again\n", j.Metadata.Name)
+		if _, err := k.kubectlIn(ctx, "delete", "job", j.Metadata.Name, "--ignore-not-found", "--cascade=foreground", "--timeout=5m"); err != nil {
+			return fmt.Errorf("delete the failed migration Job %s: %w", j.Metadata.Name, err)
+		}
+	}
+	return nil
+}
+
 // migratePlan runs the schema-runner status of the chart and values of o and
 // prints it: the migrations the chart applies that the databases do not have.
 // It changes no schema.
