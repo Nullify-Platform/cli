@@ -2,15 +2,20 @@ package operator
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -474,4 +479,145 @@ func TestSetupLimitsTheJobsOfASmallCluster(t *testing.T) {
 			require.Contains(t, smallClusterText(tt.want, cluster), "raise it in a values file")
 		})
 	}
+}
+
+func TestSetupAsksWhereTheDataOfAManagedCloudGoes(t *testing.T) {
+	for _, platform := range []string{"eks", "gke", "aks"} {
+		a := &answers{platform: platform, profile: "minimal"}
+
+		err := a.collect(nil)
+
+		require.ErrorContains(t, err, "--postgres-mode")
+		require.ErrorContains(t, err, "--object-store-mode")
+		require.ErrorContains(t, err, "-f values-infra.yaml")
+	}
+
+	onPrem := &answers{platform: "onprem", profile: "minimal"}
+	require.NotContains(t, onPrem.collect(nil).Error(), "--postgres-mode")
+}
+
+func TestUnusedInfraValues(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.False(t, unusedInfraValues(nil))
+
+	require.NoError(t, os.WriteFile(infraValuesFile, []byte("platform: eks\n"), 0o600))
+
+	require.True(t, unusedInfraValues([]string{"values.yaml"}))
+	require.False(t, unusedInfraValues([]string{"./" + infraValuesFile}))
+}
+
+func TestCheckAdministratorNeedsAGroupWithEntra(t *testing.T) {
+	const entra = "https://login.microsoftonline.com/tenant/v2.0"
+	tests := []struct {
+		name   string
+		issuer string
+		role   string
+		want   string
+	}{
+		{name: "email alone", issuer: entra, want: statusFail},
+		{name: "a group with another role", issuer: entra, role: "member", want: statusFail},
+		{name: "an admin group", issuer: entra, role: "admin", want: statusPass},
+		{name: "another issuer", issuer: "https://sso.acme.example"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.Identity.Mode, values.Identity.IssuerURL = "oidc", tt.issuer
+			if tt.role != "" {
+				values.Identity.RoleMapping = append(values.Identity.RoleMapping, struct {
+					Role string `json:"role"`
+				}{Role: tt.role})
+			}
+			r := &report{table: true}
+
+			(&setupCheck{values: values}).checkAdministrator(r)
+
+			if tt.want == "" {
+				require.Empty(t, r.results)
+				return
+			}
+			require.Equal(t, tt.want, r.results[0].status)
+		})
+	}
+}
+
+func TestCheckIssuer(t *testing.T) {
+	var issuer string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"issuer":%q}`, issuer)
+	}))
+	t.Cleanup(server.Close)
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+	tests := []struct {
+		name    string
+		issuer  string
+		caFile  string
+		address string
+		cidrs   []string
+		want    string
+		fix     string
+	}{
+		{name: "a private CA that the install does not trust", issuer: server.URL, want: statusFail, fix: "--private-ca-file"},
+		{name: "another issuer name", issuer: server.URL + "/", caFile: caFile, want: statusFail, fix: "--oidc-issuer " + server.URL + "/"},
+		{name: "a blocked private address", issuer: server.URL, caFile: caFile, address: "10.1.2.3", want: statusFail, fix: "10.1.2.3/32"},
+		{name: "a listed private address", issuer: server.URL, caFile: caFile, address: "10.1.2.3", cidrs: []string{"10.1.0.0/16"}, want: statusPass},
+		{name: "a public address", issuer: server.URL, caFile: caFile, address: "203.0.113.9", want: statusPass},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			issuer = tt.issuer
+			values := &chartValues{}
+			values.Advanced.NetworkPolicy.Enabled, values.Advanced.NetworkPolicy.AllowedEgressCIDRs = true, tt.cidrs
+			c := &setupCheck{a: &answers{identityMode: "oidc", oidcIssuer: server.URL, privateCAFile: tt.caFile}, values: values, net: fixedAddress(tt.address)}
+			r := &report{table: true}
+
+			c.checkIssuer(t.Context(), r)
+
+			require.Equal(t, tt.want, r.results[0].status, r.results[0].detail)
+			require.Contains(t, r.results[0].fix, tt.fix)
+		})
+	}
+}
+
+// fixedAddress resolves each name to one address.
+type fixedAddress string
+
+func (a fixedAddress) LookupHost(context.Context, string) ([]string, error) {
+	return []string{string(a)}, nil
+}
+func (fixedAddress) TLS(context.Context, string, *tls.Config) error         { return nil }
+func (fixedAddress) PostgresTLS(context.Context, string, *tls.Config) error { return nil }
+func (fixedAddress) Get(context.Context, string) (int, error)               { return 200, nil }
+
+func TestPrivateNetworkAnswers(t *testing.T) {
+	a := &answers{platform: "onprem", postgresPort: "5432", identityMode: "oidc", oidcIssuer: "https://sso.corp.example", adminGroup: "platform-admins",
+		scm: scmGitHubEnterprise, githubBaseURL: "https://github.corp.example", scmCIDRs: "10.1.0.0/16", scmCAFile: "scm.pem", privateCIDRs: "10.2.0.0/16", privateCAFile: "corp.pem"}
+
+	values := a.values()
+
+	egress, _ := valuesAt(values, "advanced.networkPolicy.allowedEgressCIDRs")
+	require.Equal(t, []string{"10.1.0.0/16", "10.2.0.0/16"}, egress)
+	sandbox, _ := valuesAt(values, "advanced.jobs.sandboxAllowedEgressCIDRs")
+	require.Equal(t, []string{"10.1.0.0/16"}, sandbox, "a sandbox must not reach the identity provider")
+	trust, _ := valuesAt(values, "advanced.trust.caConfigMap")
+	require.Equal(t, "ghes-ca", trust)
+	require.Equal(t, []secretSpec{{name: "ghes-ca", configMap: true, keys: []secretItem{
+		{key: "ca.crt", file: true, path: "scm.pem"}, {key: "private-ca.crt", file: true, path: "corp.pem"}}}}, a.caSecrets())
+	role, _ := valuesAt(values, "identity.roleMapping")
+	require.Equal(t, []any{map[string]any{"group": "platform-admins", "role": "admin"}}, role)
+
+	a.scm, a.githubBaseURL, a.scmCAFile, a.scmCIDRs = scmGitHub, githubCom, "", ""
+	require.Equal(t, []secretSpec{{name: "private-ca", configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: "corp.pem"}}}}, a.caSecrets())
+}
+
+func TestOwnRegistryHoldsTheThirdPartyImages(t *testing.T) {
+	a := &answers{platform: "onprem", postgresPort: "5432", imageRegistry: "registry.corp.example/", imagePullSecret: "corp-registry"}
+
+	images, _ := valuesAt(a.values(), "advanced.images")
+
+	require.Equal(t, map[string]any{
+		"registry": "registry.corp.example", "mirror": "registry.corp.example/nullify/third-party", "pullSecrets": []string{"corp-registry"},
+	}, images)
 }

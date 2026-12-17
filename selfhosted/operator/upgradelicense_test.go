@@ -203,3 +203,31 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 	require.ErrorContains(t, err, "helm upgrade nullify: exit 1")
 	require.ErrorContains(t, err, "run the same license install command again")
 }
+
+// TestCurrentValuesTakesTheValuesOfTheRelease checks that a config change
+// keeps a setting of the release that the setup state does not hold, such as
+// after a config set that was stopped while it waited.
+func TestCurrentValuesTakesTheValuesOfTheRelease(t *testing.T) {
+	const release = `{"domain":"a.example","identity":{"mode":"oidc","scopes":["openid"]}}`
+	for _, tt := range []struct {
+		name, stored, source, note string
+	}{
+		{name: "the same values", stored: "domain: a.example\nidentity: {mode: oidc, scopes: [openid]}\n", source: "setup"},
+		{name: "older values", stored: "domain: a.example\nidentity: {mode: oidc}\n", source: "release", note: "identity.scopes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get secret nullify-setup*", out: setupSecretJSON(t, tt.stored)},
+				{match: "helm*get values*", out: release},
+			})
+			var stderr bytes.Buffer
+
+			values, source, err := currentValues(t.Context(), &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr})
+
+			require.NoError(t, err)
+			require.Equal(t, tt.source, source)
+			require.Equal(t, map[string]any{"mode": "oidc", "scopes": []any{"openid"}}, values["identity"])
+			require.Contains(t, stderr.String(), tt.note)
+		})
+	}
+}

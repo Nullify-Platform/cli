@@ -185,8 +185,7 @@ func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
 }
 
 // recordReleaseValues stores the values of the release in the setup Secret
-// after an upgrade with values files or --set, so config set starts from
-// them. A release without a setup Secret keeps its values in helm only.
+// when the Secret holds other ones, so that the two agree. A release without a setup Secret keeps its values in helm only.
 func recordReleaseValues(ctx context.Context, k *kube) error {
 	state, err := readSetupState(ctx, k)
 	if err != nil || state == nil {
@@ -196,9 +195,13 @@ func recordReleaseValues(ctx context.Context, k *kube) error {
 	if err != nil {
 		return err
 	}
+	var stored, current map[string]any
+	if yaml.Unmarshal(state.values, &stored) == nil && yaml.Unmarshal(raw, &current) == nil && len(diffValues("", stored, current)) == 0 {
+		return nil
+	}
 	state.previous, state.values = state.values, raw
 	if err := state.save(ctx, k); err != nil {
-		return fmt.Errorf("release %s has the new values, but %w. nullify selfhosted config show reads the values of the setup Secret until a config set records them", k.release, err)
+		return fmt.Errorf("release %s has the new values, but %w. The next config set --apply records them", k.release, err)
 	}
 	return nil
 }

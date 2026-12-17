@@ -2,7 +2,6 @@ package operator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,9 +66,10 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 }
 
 // downloadVulnData streams the small files of a vulnerability data bundle
-// into a staging directory under dir and the bundle to a partial file that a
-// second run continues. It verifies them as vulndata import does,
-// and only then moves them to dir with the names of the bundle id.
+// into a staging directory under dir, and checks the signed descriptor and the
+// target names before it downloads the bundle. It verifies all files as
+// vulndata import does, and only then moves them to dir with the names of the
+// bundle id.
 func (s *settings) downloadVulnData(ctx context.Context, client *release.Client, version, dir string) (VulnDataDownload, error) {
 	downloads, err := client.Downloads(ctx, version, release.ArtifactVulnData)
 	if err != nil {
@@ -103,52 +103,52 @@ func (s *settings) downloadVulnData(ctx context.Context, client *release.Client,
 	}
 
 	src := vulnDataSources{
-		bundle:              filepath.Join(dir, ".vuln-data.tar"),
+		bundle:              filepath.Join(staging, "bundle.tar"),
 		signature:           filepath.Join(staging, "bundle.tar.sig"),
 		descriptor:          filepath.Join(staging, "bundle.json"),
 		descriptorSignature: filepath.Join(staging, "bundle.json.sig"),
 	}
-	if err := fetchVulnDataBundle(ctx, client, version, links[".tar"].Name, src); err != nil {
+	keys, err := s.releaseKeys()
+	if err != nil {
 		return VulnDataDownload{}, err
 	}
-	defer os.Remove(src.bundle)
+	described, _, err := vulnDataOfDescriptor(keys, s.now(), src.descriptor, src.descriptorSignature)
+	if err != nil {
+		return VulnDataDownload{}, err
+	}
+	if !vulnDataID.MatchString(described.ID) {
+		return VulnDataDownload{}, fmt.Errorf("%w: vulnerability data id %q", ErrInvalidOption, described.ID)
+	}
+	result := VulnDataDownload{ID: described.ID, BuiltAt: described.BuiltAt}
+	targets := map[*string]string{&result.Bundle: ".tar", &result.Signature: ".tar.sig", &result.Descriptor: ".json", &result.DescriptorSignature: ".json.sig"}
+	for field, suffix := range targets {
+		*field = filepath.Join(dir, described.ID+suffix)
+		if _, err := os.Lstat(*field); err == nil {
+			return VulnDataDownload{}, fmt.Errorf("%w: %s exists; it is the bundle %s: import it, or move it away and run the command again", ErrOutputExists, *field, described.ID)
+		}
+	}
+
+	partial := filepath.Join(dir, ".vuln-data.tar.part")
+	if err := fetchVulnDataBundle(ctx, client, version, links[".tar"].Name, partial, src.bundle, described); err != nil {
+		return VulnDataDownload{}, err
+	}
 	verified, err := s.verifyVulnData(src)
 	if err != nil {
 		return VulnDataDownload{}, fmt.Errorf("%w. Nothing was written to %s: run the command again, and ask Nullify support if it fails again", err, dir)
 	}
-
-	result := VulnDataDownload{ID: verified.ID, BuiltAt: verified.BuiltAt, Key: verified.Key}
-	targets := map[*string]string{&result.Bundle: ".tar", &result.Signature: ".tar.sig", &result.Descriptor: ".json", &result.DescriptorSignature: ".json.sig"}
+	result.Key = verified.Key
 	for field, suffix := range targets {
-		*field = filepath.Join(dir, verified.ID+suffix)
-		if _, err := os.Lstat(*field); err == nil {
-			return VulnDataDownload{}, fmt.Errorf("%w: %s exists; it is the bundle %s: import it, or move it away and run the command again", ErrOutputExists, *field, verified.ID)
-		}
-	}
-	for field, suffix := range targets {
-		source := filepath.Join(staging, "bundle"+suffix)
-		if suffix == ".tar" {
-			source = src.bundle
-		}
-		if err := os.Rename(source, *field); err != nil {
+		if err := os.Rename(filepath.Join(staging, "bundle"+suffix), *field); err != nil {
 			return VulnDataDownload{}, fmt.Errorf("write %s: %w", *field, err)
 		}
 	}
 	return result, nil
 }
 
-// fetchVulnDataBundle downloads the bundle name to src.bundle, and continues a download that stopped. The
-// SHA-256 comes from the descriptor, whose signature verifyVulnData checks later.
-func fetchVulnDataBundle(ctx context.Context, client *release.Client, version, name string, src vulnDataSources) error {
-	raw, err := os.ReadFile(src.descriptor)
-	if err != nil {
-		return fmt.Errorf("read the descriptor: %w", err)
-	}
-	var descriptor VulnDataDescriptor
-	if err := json.Unmarshal(raw, &descriptor); err != nil {
-		return fmt.Errorf("read the descriptor: %w", err)
-	}
-	sum, err := release.ParseSHA256File([]byte(descriptor.SHA256))
+// fetchVulnDataBundle downloads the bundle name, which the verified descriptor describes, to path. It keeps
+// the received data in partial, so a second run continues a download that stopped.
+func fetchVulnDataBundle(ctx context.Context, client *release.Client, version, name, partial, path string, described VulnDataImport) error {
+	sum, err := release.ParseSHA256File([]byte(described.SHA256))
 	if err != nil {
 		return fmt.Errorf("read the descriptor: %w", err)
 	}
@@ -165,7 +165,7 @@ func fetchVulnDataBundle(ctx context.Context, client *release.Client, version, n
 		}
 		return release.Download{}, fmt.Errorf("%w: %s; a newer bundle can have replaced it", release.ErrNotPublished, name)
 	}
-	return client.FetchLargeFile(ctx, src.bundle, release.LargeFile{Version: descriptor.ID, SHA256: sum, Link: link})
+	return client.FetchLargeFile(ctx, path, release.LargeFile{Version: described.ID, Partial: partial, SHA256: sum, Link: link})
 }
 
 // fetchFile streams one download link to a new file with mode 0600.

@@ -4,6 +4,8 @@
 
 ### Breaking
 
+- `nullify selfhosted setup`, `install` and `config init` on a managed cloud no longer put the database and the object store in the cluster by default: pass `-f values-infra.yaml`, or choose with `--postgres-mode` and `--object-store-mode`.
+- `nullify selfhosted upgrade` refuses values that change `postgresql.mode` or `objectStore.mode`, because it does not move the data. `--allow-data-store-change` allows it.
 - `nullify selfhosted license request` previews without `--apply` when the cluster has no install id and install key yet, as every other command that writes to the cluster. Add `--apply` to make them and print the token. On a cluster that has them, it prints the token without `--apply`.
 - `nullify selfhosted setup`, `install` and `license install` refuse a download licence (a licence that names no install) before they change the cluster. No release accepts one: before, `setup` installed the whole release and then failed in its last step. The message gives the `license request` command that gets the licence of the cluster.
 - `nullify selfhosted` asks for the release name before more changes that cannot be undone: every `uninstall` (not only `--purge`), `restore` of the databases, `rollback`, `maintenance unlock` and `upgrade --no-backup`. Type it on the terminal or pass `--confirm-release <release>`; `--yes` alone no longer confirms them. The `restore` and `rollback` tools pass `--confirm-release` with the release of the approved plan.
@@ -15,7 +17,11 @@
 
 ### Added
 
-- `nullify selfhosted setup` limits a cluster with 16 CPUs or fewer to 4 Jobs at the same time (`advanced.jobs.maxConcurrent`), and shows the limit in its plan.
+- `nullify selfhosted setup` tests the OIDC client before it changes the cluster: the issuer name, the client id, both redirect URIs, the scopes and the client secret. It asks only for the scopes that the issuer advertises, because Keycloak refuses a sign-in with an unknown scope.
+- `nullify selfhosted setup --admin-group` gives the admin role to a group of the OIDC issuer. Setup refuses Microsoft Entra ID without it: Entra does not say that an email is verified, so `--admin-email` alone makes no administrator.
+- `nullify selfhosted setup --private-cidrs` and `--private-ca-file` connect an identity provider or an AI gateway on a private network. Setup finds a private address that the NetworkPolicies block, and a certificate that the install does not trust. `--scm-cidrs` and `--scm-ca-file` also work with GitLab Self-Managed.
+- `nullify selfhosted setup` says when the folder has a `values-infra.yaml` that the command does not use, and names the host of the database and the object store in its plan.
+- `nullify selfhosted setup` sets `advanced.jobs.maxConcurrent: 4` on a cluster with 16 CPUs or fewer, which limits the Jobs that run at the same time in each pool, and shows it in its plan.
 - `nullify selfhosted setup` warns when this machine does not trust the certificate of `--tls-cert`: a missing intermediate certificate, or a private CA that the clients must trust.
 - `nullify selfhosted setup` prints the outbound addresses that a firewall must allow, with the port, the machine that opens the connection and the reason.
 - `nullify selfhosted setup` and `config init` ask for the IAM role of the ServiceAccounts on Amazon EKS (`--aws-role-arn`), and setup lists the Amazon S3 buckets to make before the install.
@@ -26,6 +32,13 @@
 
 ### Fixed
 
+- `nullify selfhosted config set` and `setup` use the signed chart in the cache of this machine. Every run and preview downloaded it again, and they stopped when the daily request limit of the licence was reached.
+- `nullify selfhosted config set` starts from the values of the installed release. It started from the values that setup stored, so after a command that was stopped, or a `helm upgrade` by hand, it silently took settings of the release away, such as `identity.scopes`.
+- `nullify selfhosted config set` and `upgrade` refuse `--apply` on a release that Argo CD or Flux manages: the change belongs in Git, and the controller would undo it.
+- `nullify selfhosted upgrade` and `config set --apply` name the Pods that no node accepts before they start, and `upgrade -f` names the settings of the release that the files leave out.
+- `nullify selfhosted config set --apply` keeps a change when the release serves and a check needs your action, and ends with exit code 12, as `upgrade` does. It rolled back a correct change when scan Jobs waited for CPU.
+- `nullify selfhosted health` warns about Jobs that wait for capacity, and fails only for Jobs that cannot start. It ignores Pods that are being deleted.
+- `nullify selfhosted setup --image-registry` also takes the third-party images, such as Temporal and Dex, from that registry. They still came from the Nullify registry, which an air-gapped cluster cannot reach. `--image-pull-secret` names the pull Secret of the registry.
 - `nullify selfhosted setup` uses the backup key of an earlier setup of the same cluster again. It stopped at the first step when the key was there, also after a setup that could not make the namespace.
 - `nullify selfhosted uninstall --purge` says that the licence stops working with the deleted install id.
 - A CLI with no release signing key no longer suggests `--chart` as a way around the signature check. `--release-key-file` is refused for a licence that is not a Nullify test licence also when the command reads the licence from the cluster.

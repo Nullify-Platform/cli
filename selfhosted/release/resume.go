@@ -29,6 +29,8 @@ const (
 type LargeFile struct {
 	// Version identifies the release of the file.
 	Version string
+	// Partial is the path of the partial download. Empty means the path of the file with the suffix .part.
+	Partial string
 	// SHA256 is the expected digest of the whole file.
 	SHA256 [sha256.Size]byte
 	// Link returns a download link. FetchLargeFile calls it again when the link expires.
@@ -67,7 +69,11 @@ func (e localError) Unwrap() error { return e.err }
 // byte after a fault, after the link expires and in a second run. It renames the file to path only after the
 // SHA-256 of the whole file matches; a file with another SHA-256 is removed.
 func (c *Client) FetchLargeFile(ctx context.Context, path string, f LargeFile) error {
-	part, err := openPart(path, partState{Version: f.Version, SHA256: fmt.Sprintf("%x", f.SHA256)})
+	partial := f.Partial
+	if partial == "" {
+		partial = path + ".part"
+	}
+	part, err := openPart(partial, partState{Version: f.Version, SHA256: fmt.Sprintf("%x", f.SHA256)})
 	if err != nil {
 		return err
 	}
@@ -225,13 +231,12 @@ func withoutURL(err error) error {
 	return err
 }
 
-// openPart opens and locks the partial download of path. It keeps the data of an earlier run only when that
+// openPart opens and locks the partial download name. It keeps the data of an earlier run only when that
 // run was for the same file.
-func openPart(path string, want partState) (*partFile, error) {
-	name := path + ".part"
-	file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600)
+func openPart(name string, want partState) (*partFile, error) {
+	file, err := openOwnFile(name, os.O_RDWR|os.O_CREATE)
 	if err != nil {
-		return nil, fmt.Errorf("create %s: %w", name, err)
+		return nil, err
 	}
 	part := &partFile{file: file, path: name, state: want}
 	if err := part.claim(); err != nil {
@@ -242,7 +247,7 @@ func openPart(path string, want partState) (*partFile, error) {
 
 func (p *partFile) claim() error {
 	if err := lockFile(p.file); err != nil {
-		return fmt.Errorf("%w: %s", ErrDownloadInUse, p.path)
+		return fmt.Errorf("lock %s: %w", p.path, err)
 	}
 	opened, err := p.file.Stat()
 	if err != nil {
@@ -254,8 +259,11 @@ func (p *partFile) claim() error {
 	}
 
 	var saved partState
-	raw, err := os.ReadFile(p.statePath())
-	if err == nil && json.Unmarshal(raw, &saved) == nil && saved.ETag != "" &&
+	raw, err := p.readState()
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(raw, &saved) == nil && saved.ETag != "" &&
 		saved.Version == p.state.Version && saved.SHA256 == p.state.SHA256 {
 		p.state, p.size = saved, opened.Size()
 		return nil
@@ -275,10 +283,60 @@ func (p *partFile) restart(etag string, size int64) error {
 	if err != nil {
 		return localError{err}
 	}
-	if err := os.WriteFile(p.statePath(), raw, 0o600); err != nil {
+	if err := p.writeState(raw); err != nil {
 		return localError{err}
 	}
 	return nil
+}
+
+// readState returns the content of the side file, or nothing when there is none.
+func (p *partFile) readState() ([]byte, error) {
+	file, err := openOwnFile(p.statePath(), os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, maxAnswerBytes))
+}
+
+func (p *partFile) writeState(raw []byte) error {
+	file, err := openOwnFile(p.statePath(), os.O_WRONLY|os.O_CREATE)
+	if err != nil {
+		return err
+	}
+	err = file.Truncate(0)
+	if err == nil {
+		_, err = file.Write(raw)
+	}
+	return errors.Join(err, file.Close())
+}
+
+// openOwnFile opens a regular file of this user. The names of a partial download are predictable, so another
+// user of the directory can put a link or their own file there: both are refused.
+func openOwnFile(name string, flag int) (*os.File, error) {
+	info, err := os.Lstat(name)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s", ErrForeignFile, name)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(name, flag|openNoFollow, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+	info, err = file.Stat()
+	if err == nil && (!info.Mode().IsRegular() || !ownFile(filepath.Dir(name), info)) {
+		err = fmt.Errorf("%w: %s", ErrForeignFile, name)
+	}
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
 }
 
 // accept checks that the answer continues the part, or starts the part again. It reports true when the part

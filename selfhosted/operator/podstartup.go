@@ -72,10 +72,8 @@ func findStuckPods(pods podList, now time.Time, managedRegistry string) []stuckP
 			continue
 		}
 		first := len(stuck)
-		for _, condition := range p.Status.Conditions {
-			if condition.Type == "PodScheduled" && condition.Status == "False" && condition.Reason == "Unschedulable" {
-				stuck = append(stuck, stuckPod{pod: p.Metadata.Name, what: "Pod", reason: "Unschedulable", message: condition.Message, fix: unschedulableFix(condition.Message)})
-			}
+		if message := unschedulable(p); message != "" {
+			stuck = append(stuck, stuckPod{pod: p.Metadata.Name, what: "Pod", reason: "Unschedulable", message: message, fix: unschedulableFix(message)})
 		}
 		for _, group := range []struct {
 			kind     string
