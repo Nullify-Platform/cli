@@ -62,6 +62,30 @@ func (h *heldSignals) interrupted() bool {
 	return errors.Is(context.Cause(h.run), ErrInterrupted)
 }
 
+// interruptible returns a context that the first SIGINT or SIGTERM cancels, for
+// a command that holds no maintenance Lease but can have a toolbox Pod to
+// delete. A second signal ends the process at once. stop releases the signals.
+func interruptible(ctx context.Context) (context.Context, func()) {
+	signals, stopNotify := notifySignals()
+	run, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case sig := <-signals:
+			stopNotify()
+			cancel(fmt.Errorf("%w: %s", ErrInterrupted, sig))
+		case <-run.Done():
+		}
+	}()
+
+	return run, func() {
+		cancel(nil)
+		<-done
+		stopNotify()
+	}
+}
+
 // notifySignals returns the channel that receives SIGINT and SIGTERM, and the
 // function that stops it. Tests replace it.
 var notifySignals = func() (<-chan os.Signal, func()) {

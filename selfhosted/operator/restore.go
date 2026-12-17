@@ -108,7 +108,10 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return err
 	}
 	if installed && !values.temporalBundled() {
-		if err := checkTemporalStopped(ctx, k, values); err != nil {
+		checkCtx, stop := interruptible(ctx)
+		err := checkTemporalStopped(checkCtx, k, values)
+		stop()
+		if err != nil {
 			return err
 		}
 	}

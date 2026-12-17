@@ -604,6 +604,10 @@ func verifyBackup(ctx context.Context, k *kube, dir string, out io.Writer) error
 		check := "dump " + database
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: checking the dump of database %s (%d of %d)\n", database, i+1, len(manifest.Databases))
 		toc, err := box.dumpTOC(ctx, filepath.Join(dir, "databases", database+".dump"))
+		if err != nil && ctx.Err() != nil {
+			r.fail(check, "not checked: the check was stopped")
+			return errors.Join(r.result(), context.Cause(ctx))
+		}
 		if errors.Is(err, ErrConnectionLost) {
 			r.fail(check, "not checked: "+err.Error()+". This does not mean that the dump is bad: check the connection to the cluster and run nullify selfhosted backup verify again")
 			return errors.Join(r.result(), ErrConnectionLost)

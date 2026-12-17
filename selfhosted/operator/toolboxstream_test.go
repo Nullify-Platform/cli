@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,34 @@ func TestBackupVerifyEndsOnAFailedConnection(t *testing.T) {
 			require.Equal(t, tt.wantCalls, execCalls(t, fake))
 		})
 	}
+}
+
+func TestASignalStopsBackupVerifyAndDeletesItsToolboxPod(t *testing.T) {
+	signals := make(chan os.Signal, 1)
+	replaceSignals(t, signals)
+	fake := fakeExec(t, `exec sleep 60`,
+		response{match: "helm*get values*", out: "{}"},
+		response{match: "kubectl*get configmap nullify-operator*", out: operator},
+		response{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`})
+	ctx, stop := interruptible(t.Context())
+	defer stop()
+	go func() {
+		for {
+			if _, err := os.Stat(filepath.Join(fake, "execs")); err == nil {
+				signals <- os.Interrupt
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	var out bytes.Buffer
+
+	err := verifyBackup(ctx, testKube(), rollbackBackup(t), &out)
+
+	require.ErrorIs(t, err, ErrInterrupted)
+	require.Contains(t, out.String(), "not checked: the check was stopped")
+	require.Equal(t, 1, execCalls(t, fake))
+	require.Contains(t, strings.Join(loggedCalls(t, filepath.Join(fake, "calls.log")), "\n"), "delete pod nullify-toolbox-")
 }
 
 func TestAnUpgradeBackupThatCannotBeCheckedStopsTheUpgrade(t *testing.T) {
