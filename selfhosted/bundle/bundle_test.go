@@ -376,3 +376,19 @@ func TestImportChecksTheKeyAtThePublicationTime(t *testing.T) {
 		})
 	}
 }
+
+func TestImportRefusesAWithdrawnRelease(t *testing.T) {
+	f := newFixture(t, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
+	keys := release.Keys{f.signer.key}
+	cache := release.NewCache(t.TempDir())
+	newer := mustJSON(t, release.Index{SchemaVersion: release.IndexSchemaV1, GeneratedAt: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
+		Releases: []release.IndexEntry{{Version: "1.3.0", ReleaseJSONSHA256: sha256Hex([]byte("x")), Withdrawn: "it loses scans"}}})
+	_, err := cache.StoreIndex(keys, time.Now(), newer, f.signer.sign(t, newer))
+	require.NoError(t, err)
+
+	_, err = Import(context.Background(), f.write(t, t.TempDir(), f.entries), keys, cache, Options{})
+
+	require.ErrorIs(t, err, release.ErrWithdrawn)
+	require.ErrorContains(t, err, "it loses scans")
+	require.NoDirExists(t, filepath.Join(cache.Root(), "1.3.0"))
+}

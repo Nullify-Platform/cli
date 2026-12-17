@@ -24,8 +24,10 @@ type UpdateCheck struct {
 	// SecurityFix is true when a release of Available fixes a security issue.
 	SecurityFix bool `json:"securityFix"`
 	// Unsupported is true when the support window of Installed has ended.
-	Unsupported bool   `json:"unsupported"`
-	Registry    string `json:"registry,omitempty"`
+	Unsupported bool `json:"unsupported"`
+	// Withdrawn is why Nullify withdrew Installed.
+	Withdrawn string `json:"withdrawn,omitempty"`
+	Registry  string `json:"registry,omitempty"`
 }
 
 func updateCommand(s *settings) *cobra.Command {
@@ -97,11 +99,17 @@ func updateCheckCommand(s *settings) *cobra.Command {
 // fillUpdateCheck fills the releases newer than the installed release.
 func fillUpdateCheck(result *UpdateCheck, index *release.Index, today string) {
 	result.Available = []release.IndexEntry{}
+	if entry, ok := index.Entry(result.Installed); ok {
+		result.Withdrawn = entry.Withdrawn
+	}
 	for _, entry := range index.Releases {
 		if result.Installed != "" && release.ValidVersion(result.Installed) && release.Compare(entry.Version, result.Installed) <= 0 {
 			if entry.Version == result.Installed && entry.SupportedUntil != "" && entry.SupportedUntil < today {
 				result.Unsupported = true
 			}
+			continue
+		}
+		if entry.Withdrawn != "" {
 			continue
 		}
 		result.Available = append(result.Available, entry)
@@ -114,6 +122,13 @@ func fillUpdateCheck(result *UpdateCheck, index *release.Index, today string) {
 
 func printUpdateCheck(w io.Writer, result UpdateCheck) error {
 	installed := firstNonEmpty(result.Installed, "unknown")
+	if result.Withdrawn != "" {
+		next := ""
+		if len(result.Available) > 0 {
+			next = result.Latest
+		}
+		_, _ = fmt.Fprintln(w, withdrawnWarning(installed, result.Withdrawn, next))
+	}
 	if len(result.Available) == 0 {
 		_, err := fmt.Fprintf(w, "Installed %s is the newest release the licence allows (index from the %s).\n", installed, result.Source)
 		return err

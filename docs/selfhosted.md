@@ -251,7 +251,7 @@ release cache that `bundle import` fills is used.
 
 | Command | What it does |
 | --- | --- |
-| `update check [--offline] [--installed <version>]` | Lists the licensed releases newer than the installed release from the signed release index. |
+| `update check [--offline] [--installed <version>]` | Lists the licensed releases newer than the installed release from the signed release index. Nullify can withdraw a release: `install`, `setup`, `upgrade` and `bundle import` then refuse it and print the reason. An install that runs it continues to work: `update check` and `doctor` show a warning, and you can upgrade away from it, roll back and import vulnerability data. |
 | `update notes [--from <v>] [--to <v>] [--offline]` | The release notes, required actions and value changes of each release in the range. |
 | `release download <version> [--bundle] [--dir <dir>] [--no-chart] [--no-infra]` | Downloads and verifies `release.json`, its signature, the notes and the chart. Unpacks the Terraform modules of the release into `<dir>/infra`. An `infra` directory with other content is never changed: then the modules go to `<dir>/infra-<version>`. `--bundle` downloads the offline bundle. A bundle download that stops keeps its data in `<dir>/nullify-<version>-offline.tar.part`; run the same command again to continue at the same byte. |
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
@@ -407,7 +407,7 @@ The `data` of each command:
 | `install list` | `{"current", "installs": [{"name", "host", "kubeContext", "kubeconfig", "namespace", "release", "license", "region", "distUrl", "connectivity"}]}` |
 | `status` | `{"release", "namespace", "revision", "version", "chartVersion", "licenseId", "migrationVersion", "maintenance", "plane": "api"\|"cluster", "install": <GET /admin/install>, "apiError", "cluster"}`. The fields from `release` to `maintenance` hold no time and change only when the release changes; a field is absent when that plane does not know it (the API gives no revision or chart version). On the cluster plane, `migrationVersion` is the `migrationKey` of the facts ConfigMap and `maintenance` is `true` while the maintenance Lease exists. |
 | `version` | `{"cli", "installed", "source", "factsSchema", "releaseManifestSHA256", "latest", "releaseKeys", "verdict", "problems"}` |
-| `update check` | `{"source": "distribution"\|"cache", "installed", "latest", "available": [<index entry>], "securityFix", "unsupported", "registry"}` |
+| `update check` | `{"source": "distribution"\|"cache", "installed", "latest", "available": [<index entry>], "securityFix", "unsupported", "withdrawn", "registry"}`. `withdrawn` is the reason why Nullify withdrew the installed release. |
 | `update notes` | `{"from", "to", "releases": [{"version", "securityFix", "minUpgradeFrom", "requiredActions", "newValues", "removedValues", "notes"}]}` |
 | `release download`, `release verify` | `{"version", "dir", "chart", "bundle", "infra", "infraNote", "keyFingerprint"}` |
 | `bundle import` | `{"version", "dir", "indexStored", "indexNote", "infra", "infraNote"}` |

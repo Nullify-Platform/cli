@@ -296,6 +296,9 @@ func doctorCommand(s *settings) *cobra.Command {
 				r.fail("chart values", err.Error())
 				return r.result()
 			}
+			if installed {
+				s.checkWithdrawn(ctx, k, r)
+			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
 			checkSessionScopes(ctx, values, r)
@@ -330,6 +333,19 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
 	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
+}
+
+// checkWithdrawn warns when the cached release index withdraws the installed
+// release.
+func (s *settings) checkWithdrawn(ctx context.Context, k *kube, r *report) {
+	version, err := installedVersion(ctx, k)
+	if err != nil {
+		return
+	}
+	if err := s.cachedWithdrawal(version); err != nil {
+		r.add(checkResult{check: "release", status: statusWarn, detail: err.Error(),
+			fix: "nullify selfhosted upgrade shows the upgrade to another release; the install continues to work until then"})
+	}
 }
 
 func healthCommand(s *settings) *cobra.Command {
@@ -417,7 +433,7 @@ func installCommand(s *settings) *cobra.Command {
 				if lic, err = readInstallLicense(s.g.license); err != nil {
 					return err
 				}
-				if err := s.licensedChart(cmd, lic); err != nil {
+				if err := s.newInstallChart(cmd, lic); err != nil {
 					return err
 				}
 				if s.removeChart != nil {

@@ -28,6 +28,9 @@ type IndexEntry struct {
 	RollbackSafeTo    string `json:"rollbackSafeTo,omitempty"`
 	SecurityFix       bool   `json:"securityFix"`
 	ReleaseJSONSHA256 string `json:"releaseJSONSHA256"`
+	// Withdrawn is why Nullify withdrew the release, or empty. Nothing installs or upgrades to a withdrawn
+	// release; an install that runs it continues to work.
+	Withdrawn string `json:"withdrawn,omitempty"`
 }
 
 // ParseIndex decodes and validates index.json. It does not check the signature: use VerifyIndex.
@@ -87,12 +90,23 @@ func (e IndexEntry) publishedAt(fallback time.Time) time.Time {
 	return e.PublishedAt
 }
 
-// Latest returns the newest release of the index.
+// Latest returns the newest release of the index that is not withdrawn.
 func (i *Index) Latest() (IndexEntry, bool) {
-	if len(i.Releases) == 0 {
-		return IndexEntry{}, false
+	for _, entry := range slices.Backward(i.Releases) {
+		if entry.Withdrawn == "" {
+			return entry, true
+		}
 	}
-	return i.Releases[len(i.Releases)-1], true
+	return IndexEntry{}, false
+}
+
+// CheckNotWithdrawn returns ErrWithdrawn with the reason when the index withdraws version.
+func (i *Index) CheckNotWithdrawn(version string) error {
+	entry, ok := i.Entry(version)
+	if !ok || entry.Withdrawn == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %s: %s. nullify selfhosted update check lists the releases that you can use", ErrWithdrawn, version, entry.Withdrawn)
 }
 
 // Entry returns the release version of the index.
@@ -105,21 +119,26 @@ func (i *Index) Entry(version string) (IndexEntry, bool) {
 	return IndexEntry{}, false
 }
 
-// Filter returns a copy of the index with only the versions in entitled. It never adds a version.
+// Filter returns a copy of the index with only the versions in entitled and the withdrawn versions, which keep
+// their reason. It never adds a version.
 func (i *Index) Filter(entitled []string) *Index {
 	out := &Index{SchemaVersion: i.SchemaVersion, GeneratedAt: i.GeneratedAt}
 	for _, entry := range i.Releases {
-		if slices.Contains(entitled, entry.Version) {
+		if entry.Withdrawn != "" || slices.Contains(entitled, entry.Version) {
 			out.Releases = append(out.Releases, entry)
 		}
 	}
 	return out
 }
 
-// Between returns the releases after from, up to and including to, in version order.
+// Between returns the releases after from, up to and including to, in version order. It leaves out the
+// withdrawn releases between them.
 func (i *Index) Between(from, to string) []IndexEntry {
 	var out []IndexEntry
 	for _, entry := range i.Releases {
+		if entry.Withdrawn != "" && entry.Version != to {
+			continue
+		}
 		if Compare(entry.Version, from) > 0 && Compare(entry.Version, to) <= 0 {
 			out = append(out, entry)
 		}
@@ -127,8 +146,8 @@ func (i *Index) Between(from, to string) []IndexEntry {
 	return out
 }
 
-// CheckNotOlder refuses fresh when it is older than cached: generated earlier, or with an older latest
-// release. A nil cached index passes.
+// CheckNotOlder refuses fresh when it is older than cached: generated earlier, or with an older newest
+// release, withdrawn or not. A nil cached index passes.
 func CheckNotOlder(cached, fresh *Index) error {
 	if cached == nil {
 		return nil
@@ -138,13 +157,12 @@ func CheckNotOlder(cached, fresh *Index) error {
 			fresh.GeneratedAt.UTC().Format(time.RFC3339), cached.GeneratedAt.UTC().Format(time.RFC3339))
 	}
 
-	cachedLatest, ok := cached.Latest()
-	if !ok {
+	if len(cached.Releases) == 0 {
 		return nil
 	}
-	freshLatest, ok := fresh.Latest()
-	if !ok || Compare(freshLatest.Version, cachedLatest.Version) < 0 {
-		return fmt.Errorf("%w: its latest release is older than %s", ErrIndexReplayed, cachedLatest.Version)
+	newest := cached.Releases[len(cached.Releases)-1].Version
+	if len(fresh.Releases) == 0 || Compare(fresh.Releases[len(fresh.Releases)-1].Version, newest) < 0 {
+		return fmt.Errorf("%w: its latest release is older than %s", ErrIndexReplayed, newest)
 	}
 	return nil
 }
