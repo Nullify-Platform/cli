@@ -260,9 +260,46 @@ const dumpScript = `if command -v pg-tool >/dev/null; then exec pg-tool dump "$1
 func databaseScript(script string, values *chartValues, database string, args ...string) []string {
 	command := append([]string{"sh", "-c", script, "sh", database}, args...)
 	if host := databaseHost(values, database); host != "" {
-		return append([]string{"env", "PGHOST=" + host}, command...)
+		command = append([]string{"env", "PGHOST=" + host}, command...)
 	}
-	return command
+	return asDatabaseOwner(values, database, command)
+}
+
+// The environment of the toolbox that holds the login of the Temporal role.
+const (
+	temporalUserEnv     = "NULLIFY_TEMPORAL_PGUSER"
+	temporalPasswordEnv = "NULLIFY_TEMPORAL_PGPASSWORD"
+)
+
+// temporalLoginScript runs its arguments with the login of the Temporal role.
+// A Secret without its password leaves the login of the owner role.
+const temporalLoginScript = `if [ -n "$` + temporalPasswordEnv + `" ]; then export PGUSER="$` + temporalUserEnv + `" PGPASSWORD="$` + temporalPasswordEnv + `"; fi; exec "$@"`
+
+// asDatabaseOwner is the toolbox command that runs command with the login of
+// the role that owns the tables of database. On an external server the owner
+// role of the release cannot read or replace the Temporal tables, unless it is
+// a superuser: it is not a member of the Temporal role.
+func asDatabaseOwner(values *chartValues, database string, command []string) []string {
+	if user, _ := values.temporalLogin(); user == "" || !slices.Contains(temporalDatabases(values), database) {
+		return command
+	}
+	return append([]string{"sh", "-c", temporalLoginScript, "sh"}, command...)
+}
+
+// temporalLogin returns the role of the Temporal databases on an external
+// server and the Secret with its password. It is empty for a server in the
+// cluster, whose owner role is a superuser.
+func (v *chartValues) temporalLogin() (user, secret string) {
+	if v.PostgreSQL.Mode != "external" {
+		return "", ""
+	}
+	login := v.Advanced.Temporal.PostgreSQL
+	user = firstNonEmpty(login.User, v.Advanced.PostgreSQL.Roles.Temporal)
+	secret = firstNonEmpty(login.ExistingSecret, v.PostgreSQL.External.ExistingSecret)
+	if user == "" || secret == "" {
+		return "", ""
+	}
+	return user, secret
 }
 
 // checkBackupTarget refuses a backup directory or recipient that cannot take

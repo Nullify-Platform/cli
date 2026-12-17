@@ -124,6 +124,11 @@ func toolboxManifest(release string, template podTemplate, values *chartValues, 
 	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
 	source := schemaWait
 	env := slices.Clone(values.facts.PostgresEnv)
+	if user, secret := values.temporalLogin(); mode == toolboxDatabase && user != "" && len(temporalDatabases(values)) > 0 {
+		env = append(env, map[string]any{"name": temporalUserEnv, "value": user},
+			map[string]any{"name": temporalPasswordEnv, "valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": secret, "key": temporalPasswordKey, "optional": true}}})
+	}
 	if mode != toolboxDatabase {
 		source = namedContainer(template.Spec, "containers", "api")
 		if source == nil {
