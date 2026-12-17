@@ -84,14 +84,13 @@ signs:
   # Keyless Sigstore signature of checksums.txt, with the GitHub Actions OIDC
   # identity of the release workflow. It needs no secret.
   - id: cosign
-    cmd: cosign
+    cmd: sh
     artifacts: checksum
     signature: "${artifact}.sigstore.json"
     args:
-      - sign-blob
-      - --bundle=${signature}
-      - --yes
-      - ${artifact}
+      - .github/sign-blob.sh
+      - "${artifact}"
+      - "${signature}"
 
   - id: updater
     cmd: sh

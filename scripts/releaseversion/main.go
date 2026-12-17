@@ -58,6 +58,8 @@ type source interface {
 	// commitsSince returns the commits of HEAD that tag does not contain.
 	commitsSince(tag string) ([]string, error)
 	pullRequests(commit string) ([]pullRequest, error)
+	// tagOnAnotherCommit reports whether tag exists and does not name HEAD.
+	tagOnAnotherCommit(tag string) (bool, error)
 }
 
 func main() {
@@ -70,8 +72,9 @@ func main() {
 }
 
 // nextVersion returns the version after the latest release, from the highest
-// label of the pull requests since its tag. It reports each pull request to
-// log.
+// label of the pull requests since its tag. A release that failed can leave a
+// tag on another commit: that version is never used again. It reports each pull
+// request to log.
 func nextVersion(src source, log func(string)) (string, error) {
 	tag, err := src.latestTag()
 	if err != nil {
@@ -115,7 +118,18 @@ func nextVersion(src source, log func(string)) (string, error) {
 	}
 	numbers[highest]++
 	clear(numbers[highest+1:])
-	return fmt.Sprintf("%d.%d.%d", numbers[0], numbers[1], numbers[2]), nil
+	for {
+		version := fmt.Sprintf("%d.%d.%d", numbers[0], numbers[1], numbers[2])
+		taken, err := src.tagOnAnotherCommit("v" + version)
+		if err != nil {
+			return "", err
+		}
+		if !taken {
+			return version, nil
+		}
+		log(fmt.Sprintf("v%s is a tag on another commit: using the next patch version", version))
+		numbers[2]++
+	}
 }
 
 func releaseLabel(src source, commit string) (string, pullRequest, error) {
@@ -171,6 +185,19 @@ func (r repository) pullRequests(commit string) ([]pullRequest, error) {
 		return nil, fmt.Errorf("decode the pull requests of %s: %w", commit, err)
 	}
 	return pulls, nil
+}
+
+func (r repository) tagOnAnotherCommit(tag string) (bool, error) {
+	out, err := run("git", "tag", "--list", tag)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return false, err
+	}
+	tagged, err := run("git", "rev-parse", "refs/tags/"+tag+"^{commit}")
+	if err != nil {
+		return false, err
+	}
+	head, err := run("git", "rev-parse", "HEAD")
+	return tagged != head, err
 }
 
 func run(name string, args ...string) (string, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,10 +16,15 @@ type fakeRepository struct {
 	tag     string
 	commits []string
 	pulls   map[string]string
+	taken   []string
 }
 
 func (f fakeRepository) latestTag() (string, error)            { return f.tag, nil }
 func (f fakeRepository) commitsSince(string) ([]string, error) { return f.commits, nil }
+
+func (f fakeRepository) tagOnAnotherCommit(tag string) (bool, error) {
+	return slices.Contains(f.taken, tag), nil
+}
 
 func (f fakeRepository) pullRequests(commit string) ([]pullRequest, error) {
 	var pulls []pullRequest
@@ -38,11 +44,14 @@ func TestNextVersion(t *testing.T) {
 		name    string
 		tag     string
 		pulls   []string
+		taken   []string
 		want    string
 		wantErr error
 	}{
 		{name: "a pull request merged while the latest release was built", pulls: []string{merged("241", "patch,type:bug")}, want: "1.4.2"},
 		{name: "the highest label wins", pulls: []string{merged("1", "patch"), merged("2", "minor"), merged("3", "no-release")}, want: "1.5.0"},
+		{name: "a failed release left its tag", pulls: []string{merged("1", "patch")}, taken: []string{"v1.4.2", "v1.4.3"}, want: "1.4.4"},
+		{name: "a failed minor release left its tag", pulls: []string{merged("1", "minor")}, taken: []string{"v1.5.0"}, want: "1.5.1"},
 		{name: "major", pulls: []string{merged("1", "major")}, want: "2.0.0"},
 		{name: "only no-release", pulls: []string{merged("1", "no-release")}, want: undefined},
 		{name: "nothing since the release", want: undefined},
@@ -54,7 +63,7 @@ func TestNextVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := fakeRepository{tag: "v1.4.1", pulls: map[string]string{}}
+			src := fakeRepository{tag: "v1.4.1", pulls: map[string]string{}, taken: tt.taken}
 			if tt.tag != "" {
 				src.tag = tt.tag
 			}
@@ -95,6 +104,11 @@ func TestCommitsSince(t *testing.T) {
 	require.Equal(t, []string{head}, commits)
 
 	git("tag", "v1.0.1")
+	for tag, want := range map[string]bool{"v1.0.0": true, "v1.0.1": false, "v1.0.2": false} {
+		taken, err := repository{}.tagOnAnotherCommit(tag)
+		require.NoError(t, err)
+		require.Equal(t, want, taken, tag)
+	}
 	git("checkout", "-q", "v1.0.0")
 	commits, err = repository{}.commitsSince("v1.0.1")
 	require.NoError(t, err)

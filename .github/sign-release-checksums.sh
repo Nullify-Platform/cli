@@ -9,4 +9,4 @@ payload=$(mktemp)
 trap 'rm -f "$payload"' EXIT
 printf '%s\n' "$tag" > "$payload"
 cat "$1" >> "$payload"
-cosign sign-blob --bundle="$2" --yes "$payload"
+sh "$(dirname "$0")/sign-blob.sh" "$payload" "$2"
