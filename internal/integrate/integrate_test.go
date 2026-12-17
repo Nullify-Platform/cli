@@ -252,3 +252,49 @@ func TestApplyRunsCommands(t *testing.T) {
 	require.Equal(t, [][]string{{"claude", "mcp", "add", "--scope", "user", "nullify", "--", "nullify", "mcp", "serve"}}, m.ran)
 	require.Equal(t, []string{"Ran: claude mcp add --scope user nullify -- nullify mcp serve"}, done)
 }
+
+func TestBuildPassesTheCABundle(t *testing.T) {
+	const bundle = "/etc/ssl/corp ca.pem"
+	build := func(t *testing.T, m *machine, target, scope, mcpURL string) Plan {
+		t.Helper()
+		env := m.Env(true)
+		env.CABundle, env.MCPURL = bundle, mcpURL
+		plan, err := Build(env, target, scope)
+		require.NoError(t, err)
+		return plan
+	}
+
+	t.Run("user configurations name it", func(t *testing.T) {
+		m := newMachine(t, nil)
+		require.Equal(t, [][]string{{"claude", "mcp", "add", "--scope", "user", "nullify", "--", "nullify", "mcp", "serve", "--ca-bundle", bundle}},
+			build(t, m, "claude-code", ScopeUser, "").Commands)
+		require.Contains(t, string(build(t, m, "codex", "", "").Files[0].After), `args = ["mcp", "serve", "--ca-bundle", "/etc/ssl/corp ca.pem"]`)
+		require.Contains(t, string(build(t, m, "cursor", ScopeUser, "").Files[0].After), bundle)
+		for _, target := range []string{"windsurf", "jetbrains"} {
+			require.Contains(t, strings.Join(build(t, m, target, "", "").Notes, "\n"), `"`+bundle+`"`, target)
+		}
+	})
+
+	t.Run("shared project configurations leave it to the environment", func(t *testing.T) {
+		for _, target := range []string{"claude-code", "cursor", "vscode"} {
+			plan := build(t, newMachine(t, nil), target, ScopeProject, "")
+			for _, file := range plan.Files {
+				require.NotContains(t, string(file.After), bundle, target)
+			}
+			require.Contains(t, strings.Join(plan.Notes, "\n"), "NULLIFY_CA_BUNDLE="+bundle, target)
+		}
+	})
+
+	t.Run("the hosted server needs none", func(t *testing.T) {
+		for _, target := range []string{"claude-code", "codex", "cursor", "vscode", "jetbrains"} {
+			require.NotContains(t, build(t, newMachine(t, nil), target, "", "https://api.nullify.ai/mcp").Render(), bundle, target)
+		}
+	})
+
+	t.Run("the same claude code server is unchanged", func(t *testing.T) {
+		m := newMachine(t, map[string]string{"home/.claude.json": `{"mcpServers": {"nullify": {"command": "nullify", "args": ["mcp", "serve", "--ca-bundle", "/etc/ssl/corp ca.pem"]}}}`})
+		plan := build(t, m, "claude-code", ScopeUser, "")
+		require.True(t, plan.Empty())
+		require.Len(t, plan.Unchanged, 1)
+	})
+}

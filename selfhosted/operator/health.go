@@ -719,6 +719,11 @@ func (f failedFeed) result() checkResult {
 		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-" + f.Name + " tries again on its schedule"}
 }
 
+// staleVulnDataFix is the fix of old vulnerability data for both values of
+// advanced.vulnDatabase.toolData.source.
+const staleVulnDataFix = "with offline bundles, get the newest one with nullify selfhosted vulndata download and import it with nullify selfhosted vulndata import; " +
+	"else check the refresh CronJobs (vulndb-*) in nullify selfhosted status. Dependency and container scans report a gap while the data is older than 48 hours"
+
 // vulnDatabaseResult judges the matcher's /readyz report: unhealthy fails,
 // degraded (stale enrichment feeds) warns.
 func vulnDatabaseResult(report vulnReadyz) checkResult {
@@ -745,12 +750,15 @@ func vulnDatabaseResult(report vulnReadyz) checkResult {
 	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
 	switch report.Status {
 	case "ok":
+		if len(fresh) == 0 {
+			return checkResult{check: "vulnerability data", status: statusWarn, detail: "the matcher reports no source, so the age of the data is unknown", fix: fix}
+		}
 		return checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: " + strings.Join(fresh, ", ")}
 	case "importing":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: " + strings.Join(stale, "; "),
 			fix: "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}
 	case "degraded":
-		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: fix}
+		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: staleVulnDataFix}
 	}
 	return checkResult{check: "vulnerability data", status: statusFail, detail: report.Status + ": " + strings.Join(stale, "; "), fix: fix}
 }
