@@ -187,7 +187,7 @@ func (c *setupCheck) checkClientSecret(ctx context.Context, client *http.Client,
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("client %q: %s", clientID, withoutSecrets(err.Error(), []string{secret})),
 			fix: "give --oidc-client-secret the current secret of the client, and make the client confidential (client authentication on) at the issuer"})
 	case err != nil:
-		r.warn(check, "not tested: "+withoutSecrets(err.Error(), []string{secret}))
+		r.notChecked(check, "the issuer gave no clear answer: "+withoutSecrets(err.Error(), []string{secret}), "sign in once after the install to test the secret")
 	default:
 		r.pass(check, "the issuer accepts the secret of client "+clientID)
 	}
