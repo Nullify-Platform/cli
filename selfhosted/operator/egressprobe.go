@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -20,6 +21,8 @@ type clusterEgressTarget struct {
 	name   string
 	url    string
 	source string
+	// direct is true for a server that the release reaches without the proxy.
+	direct bool
 }
 
 // egressProbePodWait is how long the egress probe Pod may take to start.
@@ -29,24 +32,51 @@ var egressProbePodWait = 3 * time.Minute
 // reports it: the kubelet tries again, and one failed pull is often short.
 var egressProbePullGrace = 30 * time.Second
 
+// policyWait is the time that the network plugin gets to apply the
+// NetworkPolicies to a new Pod. Before that, the Pod can reach addresses that
+// the policies block.
+var policyWait = 10 * time.Second
+
+// waitPolicies waits for the NetworkPolicies of an installed release.
+func waitPolicies(ctx context.Context, values *chartValues, installed bool) {
+	if installed && values.Advanced.NetworkPolicy.Enabled {
+		_ = sleep(ctx, policyWait)
+	}
+}
+
 // clusterEgressTargets lists the addresses outside the cluster that the
 // workloads of the release call: billing and the image distribution service
-// of the licence, the AI gateway of Nullify when it is the AI provider, and
-// the API of the source control system.
+// of the licence, the AI gateway of Nullify when it is the AI provider, the
+// API of the source control system, and an external database and object store.
+// probePlannedIssuer tests the OIDC issuer.
 func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 	var targets []clusterEgressTarget
 	if !c.s.offline(c.lic.claims) {
 		if endpoints, err := c.lic.claims.Endpoints(); err == nil {
-			targets = append(targets, clusterEgressTarget{"billing", endpoints.BillingURL, "the licence region"})
+			targets = append(targets, clusterEgressTarget{name: "billing", url: endpoints.BillingURL, source: "the licence region"})
 			if c.lic.claims.AISourceValue() == "nullify-gateway" && endpoints.GatewayURL != "" {
-				targets = append(targets, clusterEgressTarget{"ai gateway", endpoints.GatewayURL, "the licence (AI from the Nullify gateway)"})
+				targets = append(targets, clusterEgressTarget{name: "ai gateway", url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)"})
 			}
 		}
 		if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
-			targets = append(targets, clusterEgressTarget{"distribution", dist, "the licence (the pull credential refresh)"})
+			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
 		}
 	}
-	return append(targets, sourceControlTargets(c.values)...)
+	targets = append(targets, sourceControlTargets(c.values)...)
+	return append(targets, c.dataStoreTargets()...)
+}
+
+// dataStoreTargets are the external database and object store.
+func (c *setupCheck) dataStoreTargets() []clusterEgressTarget {
+	var targets []clusterEgressTarget
+	if external := c.values.PostgreSQL.External; c.values.PostgreSQL.Mode == "external" && external.Host != "" {
+		address := net.JoinHostPort(external.Host, firstNonEmpty(string(external.Port), "5432"))
+		targets = append(targets, clusterEgressTarget{name: "postgresql", url: "postgresql://" + address, source: "postgresql.external.host", direct: true})
+	}
+	if c.a != nil && c.a.external(c.a.storeMode) && c.a.externalStore() {
+		targets = append(targets, clusterEgressTarget{name: "object store", url: c.a.objectStoreEndpoint(), source: "objectStore.external", direct: true})
+	}
+	return targets
 }
 
 // sourceControlTargets are the API addresses of the source control systems
@@ -58,10 +88,10 @@ func sourceControlTargets(values *chartValues) []clusterEgressTarget {
 		if endpoint.option == "github.baseURL" && strings.TrimSuffix(target, "/") == githubCom {
 			target = "https://api.github.com"
 		}
-		targets = append(targets, clusterEgressTarget{"source control", target, endpoint.option})
+		targets = append(targets, clusterEgressTarget{name: "source control", url: target, source: endpoint.option})
 	}
 	if bitbucket := values.Advanced.SCM.Bitbucket; bitbucket.Enabled {
-		targets = append(targets, clusterEgressTarget{"source control", firstNonEmpty(bitbucket.BaseURL, "https://api.bitbucket.org"), "advanced.scm.bitbucket.baseURL"})
+		targets = append(targets, clusterEgressTarget{name: "source control", url: firstNonEmpty(bitbucket.BaseURL, "https://api.bitbucket.org"), source: "advanced.scm.bitbucket.baseURL"})
 	}
 	return targets
 }
@@ -95,15 +125,24 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 		return
 	}
 	defer box.stop(ctx)
+	waitPolicies(ctx, c.values, c.installed)
 
 	for _, target := range targets {
-		dest, proxy, err := probeDestination(target.url, c.values)
+		through := c.values
+		if target.direct {
+			through = &chartValues{}
+		}
+		dest, proxy, err := probeDestination(target.url, through)
 		if err != nil {
 			r.fail(check+" "+target.name, err.Error())
 			continue
 		}
 		host, port, _ := net.SplitHostPort(dest)
-		out, err := box.output(ctx, "nc", "-z", "-w", "10", host, port)
+		out, err := box.dial(ctx, host, port)
+		if errors.Is(err, ErrConnectionLost) {
+			r.add(dialNotTested(check+" "+hostOf(target.url), dest, err))
+			continue
+		}
 		r.add(egressProbeResult(target, dest, proxy, out, err, c.values, c.installed))
 	}
 }
@@ -138,11 +177,12 @@ func plannedPodTemplate(values *chartValues, deployment string) (podTemplate, er
 }
 
 // egressProbeManifest is the Pod of the egress probe: the labels of the api
-// Pods with component egress-probe, so that the NetworkPolicies of the
-// release select it as they select the workloads, the image pull Secrets and
-// scheduling of the api Pods, and the schema-runner image, which has nc. It
-// mounts nothing and has no service account token. It takes no priority class:
-// the chart makes the class, so before the install the cluster does not have it.
+// Pods with component toolbox, the image pull Secrets and scheduling of the
+// api Pods, and the schema-runner image, which has nc. The NetworkPolicies of
+// the release give the toolbox the egress of the api, also to the addresses of
+// the Kubernetes API, which can serve the issuer too. The Pod mounts nothing
+// and has no service account token. It takes no priority class: the chart
+// makes the class, so before the install the cluster does not have it.
 func egressProbeManifest(release string, template podTemplate, values *chartValues) (map[string]any, error) {
 	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
 	image, pullPolicy, securityContext := schemaWait["image"], schemaWait["imagePullPolicy"], schemaWait["securityContext"]
@@ -160,7 +200,7 @@ func egressProbeManifest(release string, template podTemplate, values *chartValu
 	for key, value := range template.Metadata.Labels {
 		labels[key] = value
 	}
-	labels["app.kubernetes.io/component"] = "egress-probe"
+	labels["app.kubernetes.io/component"] = "toolbox"
 
 	suffix := make([]byte, 3)
 	if _, err := rand.Read(suffix); err != nil {
@@ -227,21 +267,41 @@ type egressProbePod struct {
 // run: a FAIL when the nodes cannot pull its image, a WARN otherwise, so
 // that a probe that cannot start never stops setup.
 func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, checkResult) {
+	box, result := createEgressProbe(ctx, k, manifest)
+	if box == nil {
+		return nil, result
+	}
+	if result := box.waitEgressProbe(ctx, time.Now().Add(egressProbePodWait)); result.status != "" {
+		box.stop(ctx)
+		return nil, result
+	}
+	return box, checkResult{}
+}
+
+// createEgressProbe creates the probe Pod. It returns nil and a WARN row when
+// the cluster refuses the Pod.
+func createEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, checkResult) {
 	pod := manifest["metadata"].(map[string]any)["name"].(string)
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return nil, checkResult{check: "cluster egress", status: statusWarn, detail: "encode the probe Pod: " + err.Error()}
 	}
+	box := &toolbox{k: k, pod: pod}
 	if err := k.apply(ctx, data); err != nil {
+		box.stop(ctx)
 		return nil, checkResult{check: "cluster egress", status: statusWarn, detail: "create the probe Pod: " + err.Error(),
 			fix: "nullify selfhosted doctor --in-cluster checks the egress after the install"}
 	}
-	box := &toolbox{k: k, pod: pod}
-	deadline := time.Now().Add(egressProbePodWait)
+	return box, checkResult{}
+}
+
+// waitEgressProbe waits until the probe Pod runs. It returns an empty result,
+// or the row that says why the Pod does not run.
+func (t *toolbox) waitEgressProbe(ctx context.Context, deadline time.Time) checkResult {
 	var pullFailed time.Time
 	for {
 		var status egressProbePod
-		if err := k.getJSON(ctx, &status, "pod", pod); err == nil {
+		if err := t.k.getJSON(ctx, &status, "pod", t.pod); err == nil {
 			result, done := probePodState(status)
 			if done && result.status == statusFail {
 				if pullFailed.IsZero() {
@@ -252,17 +312,12 @@ func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*t
 				pullFailed = time.Time{}
 			}
 			if done {
-				if result.status == "" {
-					return box, checkResult{}
-				}
-				box.stop(ctx)
-				return nil, result
+				return result
 			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			box.stop(ctx)
-			return nil, checkResult{check: "cluster egress", status: statusWarn, detail: fmt.Sprintf("the probe Pod %s did not start within %s", pod, egressProbePodWait),
-				fix: "kubectl --namespace " + k.namespace + " get events shows why; nullify selfhosted doctor --in-cluster checks the egress after the install"}
+			return checkResult{check: "cluster egress", status: statusWarn, detail: fmt.Sprintf("the probe Pod %s did not start within %s", t.pod, egressProbePodWait),
+				fix: "kubectl --namespace " + t.k.namespace + " get events shows why; nullify selfhosted doctor --in-cluster checks the egress after the install"}
 		}
 		select {
 		case <-ctx.Done():
@@ -366,9 +421,15 @@ func egressProbeResult(target clusterEgressTarget, dest, proxy string, out []byt
 		result.detail = fmt.Sprintf("a Pod of the release cannot open a connection to the proxy %s, which advanced.proxy.httpsProxy names for %s", dest, host)
 		result.fix = "check advanced.proxy.httpsProxy. If the proxy is in your network, list its address in advanced.networkPolicy.allowedEgressCIDRs. " +
 			"If " + host + " needs no proxy, add it to advanced.proxy.noProxy"
+	case unresolved && target.direct:
+		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
+		result.fix = "check the host, and make the DNS of the cluster resolve it (a private zone of your cloud, or a CoreDNS forwarder to your resolvers). The release reaches it without advanced.proxy.httpsProxy"
 	case unresolved:
 		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
 		result.fix = "make the DNS of the cluster resolve " + host + " (a CoreDNS forwarder to your resolvers), or set advanced.proxy.httpsProxy: <proxy URL> so that the proxy resolves it"
+	case target.direct:
+		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names%s", dest, target.source, when)
+		result.fix = "allow port " + portOf(dest) + " from the cluster nodes (and from the Pods, when they have their own security groups) to " + host + " in your firewall or security groups, and check the host and the port"
 	case installed && privateEgressOnly(values, host):
 		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names", dest, target.source)
 		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs (the release NetworkPolicies admit no other address), or set advanced.proxy.httpsProxy"

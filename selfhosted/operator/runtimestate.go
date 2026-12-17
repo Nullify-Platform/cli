@@ -71,7 +71,7 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 		return "", err
 	}
 	if !apply {
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would empty the runtime locks, the response cache and the pending sign-ins of the databases of release %s. Add --apply in a maintenance window (nullify selfhosted maintenance on --apply)\n", k.release)
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would empty the runtime locks, the response cache and the pending sign-ins of the databases of release %s. Add --apply in a maintenance window (nullify selfhosted maintenance on --stop-temporal --apply)\n", k.release)
 		return job.name, nil
 	}
 
@@ -84,7 +84,7 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 	}
 	allowed, failedUpgrade := allowsRuntimeReset(j)
 	if !allowed {
-		return "", fmt.Errorf("%w: the workloads must be stopped, because this removes the locks of running scans. Run nullify selfhosted maintenance on --apply, then this command again, then nullify selfhosted maintenance off --apply", ErrWritersRunning)
+		return "", fmt.Errorf("%w: the workloads must be stopped, because this removes the locks of running scans. Run nullify selfhosted maintenance on --stop-temporal --apply, then this command again, then nullify selfhosted maintenance off --apply", ErrWritersRunning)
 	}
 	if failedUpgrade {
 		values, err := installedRelease(ctx, k)

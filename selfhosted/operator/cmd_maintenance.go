@@ -647,7 +647,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		Use:   "maintenance",
 		Short: "Stop and start the workloads of the release, and show or remove its maintenance lock",
 		Long: "maintenance on --apply takes the maintenance lock (Lease <release>-maintenance), stops the Deployments, suspends\n" +
-			"the CronJobs and deletes the unfinished Jobs; off --apply starts them again and frees the lock. status shows the\n" +
+			"the CronJobs and deletes the unfinished Jobs; off --apply starts them again and frees the lock. Before you restore\n" +
+			"a snapshot of the databases with the tools of your provider, use on --stop-temporal --apply. After a failed\n" +
+			"upgrade, on --apply stops everything, Temporal included, and the upgrade stays open. status shows the\n" +
 			"lock and the journal of the last upgrade, rollback or maintenance window. unlock --force removes the lock of an\n" +
 			"operation that no longer runs.",
 	}
@@ -676,8 +678,13 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		c.Flags().BoolVar(&apply, "apply", false, "make the change (default: preview only)")
 		return c
 	}
+	var stopTemporal bool
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
-		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs", maintenanceOn)
+		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs",
+		func(ctx context.Context, k *kube, timeout string) error {
+			return maintenanceOn(ctx, k, timeout, stopTemporal)
+		})
+	on.Flags().BoolVar(&stopTemporal, "stop-temporal", false, "also stop the Temporal server of the release: needed before you restore a snapshot of its databases")
 	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
 		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
