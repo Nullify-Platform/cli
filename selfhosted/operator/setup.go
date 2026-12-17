@@ -89,9 +89,11 @@ type setupRun struct {
 	releaseExists bool
 	// oidcScopes are the scopes that the OIDC issuer supports, or nil when
 	// setup cannot read its discovery document.
-	oidcScopes  []string
-	testTimeout string
-	cleanup     []func()
+	oidcScopes []string
+	// jobLimitReason says why setup limits the concurrent Jobs, or is "".
+	jobLimitReason string
+	testTimeout    string
+	cleanup        []func()
 
 	masterUser, masterPassword string
 	// databasesExist is --postgres-databases-exist.
@@ -343,7 +345,6 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
-	a.concurrentJobs = r.cluster.concurrentJobs()
 	if a.profile == "" && a.licenseAirgapped {
 		a.profile = "airgapped"
 	}
@@ -409,6 +410,14 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	} else if scopes != "" {
 		options.values = append(options.values, scopes)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
+		}
+	}
+	if limit, err := r.limitJobs(ctx); err != nil {
+		return err
+	} else if limit != "" {
+		options.values = append(options.values, limit)
 		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
 			return r.refusedValues(ctx, options, err)
 		}
@@ -841,7 +850,7 @@ func (r *setupRun) summary() {
 		r.say("  For a trial only: data in the cluster is lost with its volumes, and a later move to your cloud database or buckets is a manual copy.")
 	}
 	if jobs := values.Advanced.Jobs.MaxConcurrent; jobs > 0 {
-		r.say("Jobs: at most %d at the same time in each of the three pools: tasks, functions, and calls of a running Job (advanced.jobs.maxConcurrent)%s.", jobs, smallClusterText(jobs, r.cluster))
+		r.say("Jobs: at most %d at the same time in each of the three pools: tasks, functions, and calls of a running Job (advanced.jobs.maxConcurrent)%s.", jobs, r.jobLimitReason)
 	}
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
@@ -867,15 +876,6 @@ func (r *setupRun) sayOutbound() {
 	if r.a.saasWebhooks() && r.a.githubApp() {
 		r.say("  Inbound: GitHub.com sends the webhooks from the addresses in the hooks list of https://api.github.com/meta")
 	}
-}
-
-// smallClusterText explains the limit of concurrent Jobs that setup chose for
-// a small cluster.
-func smallClusterText(jobs int, cluster detectedCluster) string {
-	if jobs != cluster.concurrentJobs() {
-		return ""
-	}
-	return fmt.Sprintf(", because the nodes have %d CPUs together; raise it in a values file when you add nodes", cluster.MilliCPU/1000)
 }
 
 // backupAdvice says how to back up the databases of a release that makes no

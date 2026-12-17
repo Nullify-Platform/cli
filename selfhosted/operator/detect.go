@@ -26,23 +26,6 @@ type detectedCluster struct {
 	MilliCPU int64 `json:"milliCPU,omitempty"`
 }
 
-// smallClusterMilliCPU is the allocatable CPU at which a cluster counts as
-// small, and smallClusterJobs is the limit of its concurrent Jobs. With more
-// Jobs the scheduler keeps some of them Pending while their deadline runs.
-const (
-	smallClusterMilliCPU = 16000
-	smallClusterJobs     = 4
-)
-
-// concurrentJobs is the limit of concurrent Jobs that setup writes for the
-// cluster, or 0 for the default of the chart.
-func (d detectedCluster) concurrentJobs() int {
-	if d.MilliCPU > 0 && d.MilliCPU <= smallClusterMilliCPU {
-		return smallClusterJobs
-	}
-	return 0
-}
-
 // cloudOfProvider maps the scheme of a node providerID to its cloud.
 var cloudOfProvider = map[string]string{
 	"aws": "aws", "gce": "gcp", "azure": "azure", "oci": "oci", "ibm": "ibm", "alicloud": "alibaba",

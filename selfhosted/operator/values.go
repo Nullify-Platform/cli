@@ -418,14 +418,23 @@ type advancedValues struct {
 		Enabled bool `json:"enabled"`
 	} `json:"gitmirror"`
 	Jobs struct {
-		Namespace                 string   `json:"namespace"`
-		ClusterDomain             string   `json:"clusterDomain"`
-		MaxConcurrent             int      `json:"maxConcurrent"`
+		Namespace     string            `json:"namespace"`
+		ClusterDomain string            `json:"clusterDomain"`
+		MaxConcurrent int               `json:"maxConcurrent"`
+		NodeSelector  map[string]string `json:"nodeSelector"`
+		Tolerations   []toleration      `json:"tolerations"`
+		Resources     jobResources      `json:"resources"`
+		TaskClasses   map[string]struct {
+			MaxConcurrent int          `json:"maxConcurrent"`
+			Resources     jobResources `json:"resources"`
+		} `json:"taskClasses"`
 		RuntimeClassName          string   `json:"runtimeClassName"`
 		SandboxAllowedEgressCIDRs []string `json:"sandboxAllowedEgressCIDRs"`
 		Sandbox                   struct {
-			RuntimeClassName string `json:"runtimeClassName"`
-			RuntimeClassKind string `json:"runtimeClassKind"`
+			RuntimeClassName string            `json:"runtimeClassName"`
+			RuntimeClassKind string            `json:"runtimeClassKind"`
+			NodeSelector     map[string]string `json:"nodeSelector"`
+			Tolerations      []toleration      `json:"tolerations"`
 		} `json:"sandbox"`
 	} `json:"jobs"`
 	StorageClassName string `json:"storageClassName"`
