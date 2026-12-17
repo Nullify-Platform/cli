@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- `nullify selfhosted setup`, `preflight` and `doctor` no longer fail on an empty `postgresql.external.existingSecret` when the release signs in to PostgreSQL with IAM. Before, setup could not install on Amazon RDS or Aurora with IAM sign-in, unless a values file named a Secret there.
 - `nullify pentest --local` says at once that it is reserved for Nullify staff. Before, it pulled the scanner image and then failed with 403. The README no longer offers it.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
 - `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.
