@@ -177,9 +177,6 @@ type answers struct {
 	gitlabSigninClientID string
 	oidcIssuer           string
 	adminGroup           string
-	// oidcScopes are the scopes that the OIDC issuer supports; nil keeps the
-	// default of the chart.
-	oidcScopes           []string
 	oidcClientID         string
 	dexGitHubOrg         string
 	githubBaseURL        string
@@ -1778,9 +1775,6 @@ func gatewayParentRef(spec string) map[string]any {
 func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
 		identity := map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
-		if a.oidcScopes != nil {
-			identity["scopes"] = a.oidcScopes
-		}
 		if a.adminGroup != "" {
 			identity["roleMapping"] = []any{map[string]any{"group": a.adminGroup, "role": "admin"}}
 		}

@@ -66,6 +66,7 @@ func TestCheckIssuerSendsTheSignInRequest(t *testing.T) {
 		{name: "a correct client", client: "nullify", app: "https://nullify.acme.example", scopes: standard, secret: "right"},
 		{name: "a scope that the issuer does not know", client: "nullify", app: "https://nullify.acme.example", scopes: append(slices.Clone(standard), "groups"), secret: "right",
 			failed: "oidc sign-in /api/auth/oidc/callback", fix: "identity.scopes: [openid, email, profile]"},
+		{name: "no scopes, which the release chooses itself", client: "nullify", app: "https://nullify.acme.example", secret: "right"},
 		{name: "another client id", client: "other", app: "https://nullify.acme.example", scopes: standard, secret: "right",
 			failed: "oidc sign-in /api/auth/oidc/callback", fix: "--oidc-client-id"},
 		{name: "a redirect URI that is not registered", client: "nullify", app: "https://nullify.other.example", scopes: standard, secret: "right",
@@ -128,6 +129,50 @@ func TestEntraRefusesTheGroupsScope(t *testing.T) {
 				require.Equal(t, statusFail, r.results[0].status)
 				require.Contains(t, r.results[0].fix, "identity.scopes: [openid, email, profile]")
 			}
+		})
+	}
+}
+
+func TestSetupWritesScopesOnlyForAnOlderChart(t *testing.T) {
+	standard := []string{"openid", "email", "profile"}
+	withGroups := []string{"openid", "email", "profile", "groups"}
+	for _, tt := range []struct {
+		name              string
+		planned, supports []string
+		file              string
+		want              bool
+	}{
+		{name: "an older chart and an issuer without groups", planned: withGroups, supports: standard, want: true},
+		{name: "an older chart and an issuer with groups", planned: withGroups, supports: withGroups},
+		{name: "a chart that finds the scopes itself", supports: standard},
+		{name: "a list in the values file", planned: withGroups, supports: standard, file: "identity: {scopes: [openid, email, profile, groups]}\n"},
+		{name: "an issuer that cannot be read", planned: withGroups},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &settings{}
+			if tt.file != "" {
+				s.values = []string{writeOverlay(t, tt.file)}
+			}
+			values := &chartValues{}
+			values.Identity.Scopes = tt.planned
+			r := &setupRun{s: s, values: values, oidcScopes: tt.supports}
+
+			path, err := r.olderChartScopes()
+
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				for _, clean := range r.cleanup {
+					clean()
+				}
+			})
+			if !tt.want {
+				require.Empty(t, path)
+				return
+			}
+			written, err := readValuesFiles([]string{path})
+			require.NoError(t, err)
+			scopes, _ := valuesAt(written, "identity.scopes")
+			require.Equal(t, []any{"openid", "email", "profile"}, scopes)
 		})
 	}
 }

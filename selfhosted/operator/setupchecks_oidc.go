@@ -127,9 +127,13 @@ func (c *setupCheck) signInRequest(ctx context.Context, client *http.Client, doc
 	if err != nil || target.Host == "" {
 		return checkResult{check: check, status: statusWarn, detail: "the discovery document names no authorization endpoint, so the sign-in request is not tested"}
 	}
+	scopes := c.values.Identity.Scopes
+	if len(scopes) == 0 {
+		scopes = supportedScopes(document)
+	}
 	query := target.Query()
 	for key, value := range map[string]string{
-		"client_id": c.values.Identity.ClientID, "redirect_uri": redirectURI, "response_type": "code", "scope": strings.Join(c.values.Identity.Scopes, " "),
+		"client_id": c.values.Identity.ClientID, "redirect_uri": redirectURI, "response_type": "code", "scope": strings.Join(scopes, " "),
 		"state": rand.Text(), "nonce": rand.Text(), "code_challenge": rand.Text() + rand.Text()[:17], "code_challenge_method": "S256",
 	} {
 		query.Set(key, value)

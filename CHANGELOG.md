@@ -40,6 +40,7 @@
 - `nullify selfhosted setup`, `install` and `config init` give a new database in the release (`postgresql.mode: internal`) a volume of 50Gi, unless a values file sets `postgresql.internal.storage`. The chart default of 20Gi is too small for the vulnerability data. An installed database keeps its size.
 - With IAM sign-in to Amazon RDS, the checks of `nullify selfhosted setup` name the permission `rds-db:connect` and the module setting `database_resource_id`, which setup cannot test before the install.
 - `nullify selfhosted setup` refuses the scope `groups` with Microsoft Entra ID, which a values file can set. Entra shows that error only after a person signs in.
+- `nullify selfhosted setup` writes `identity.scopes` only for a chart whose default asks an issuer for a scope that it does not know. A newer chart finds the scopes itself. A list in a values file is used as it is.
 - At the daily limit of the licence, the CLI says what the limit counts, when it resets and what it means for the running install.
 - `nullify selfhosted setup` prints the load balancer address of each host name. It printed one address for all of them.
 - `nullify selfhosted setup` no longer stops when this machine cannot reach a private database or object store: it warns, and tests the connection from a Pod in the cluster before the install.

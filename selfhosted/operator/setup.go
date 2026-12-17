@@ -87,8 +87,11 @@ type setupRun struct {
 	// releaseExists is true when helm has a revision of the release, for
 	// example from a setup that stopped during the install.
 	releaseExists bool
-	testTimeout   string
-	cleanup       []func()
+	// oidcScopes are the scopes that the OIDC issuer supports, or nil when
+	// setup cannot read its discovery document.
+	oidcScopes  []string
+	testTimeout string
+	cleanup     []func()
 
 	masterUser, masterPassword string
 	// databasesExist is --postgres-databases-exist.
@@ -390,6 +393,14 @@ func (r *setupRun) prepare(ctx context.Context) error {
 			return r.refusedValues(ctx, options, err)
 		}
 	}
+	if scopes, err := r.olderChartScopes(); err != nil {
+		return err
+	} else if scopes != "" {
+		options.values = append(options.values, scopes)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
+		}
+	}
 	r.options = options
 	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
 		return err
@@ -459,21 +470,50 @@ func (r *setupRun) managedPull() (string, error) {
 	if err != nil || values == nil {
 		return "", err
 	}
-	data, err := yaml.Marshal(values)
+	path, err := r.extraValues("pull-credentials.yaml", values)
 	if err != nil {
-		return "", fmt.Errorf("encode the pull credential values: %w", err)
-	}
-	dir, err := os.MkdirTemp("", "nullify-setup-pull-")
-	if err != nil {
-		return "", fmt.Errorf("create the pull credential values: %w", err)
-	}
-	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
-	path := filepath.Join(dir, "pull-credentials.yaml")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
+		return "", err
 	}
 	r.say("Images: the release pulls from the Nullify registry, so setup turns on the pull credentials of the licence (%s). "+
 		"To pull another way, set %s in a values file", pullCredentialsEnabledPath, pullCredentialsEnabledPath+": false")
+	return path, nil
+}
+
+// olderChartScopes writes the values file with the scopes of the sign-in for
+// a chart whose default asks for groups from an issuer that does not know
+// this scope, and returns its path. It returns "" for a newer chart, which
+// has no default scopes because the release finds them itself, and for a
+// values file that sets the scopes.
+func (r *setupRun) olderChartScopes() (string, error) {
+	if r.oidcScopes == nil || !slices.Contains(r.values.Identity.Scopes, "groups") || slices.Contains(r.oidcScopes, "groups") {
+		return "", nil
+	}
+	files, err := readValuesFiles(r.s.values)
+	if err != nil {
+		return "", err
+	}
+	if _, given := valuesAt(files, "identity.scopes"); given {
+		return "", nil
+	}
+	return r.extraValues("scopes.yaml", map[string]any{"identity": map[string]any{"scopes": r.oidcScopes}})
+}
+
+// extraValues writes values to a private file that setup removes at its end,
+// and returns its path.
+func (r *setupRun) extraValues(file string, values map[string]any) (string, error) {
+	data, err := yaml.Marshal(values)
+	if err != nil {
+		return "", fmt.Errorf("encode %s: %w", file, err)
+	}
+	dir, err := os.MkdirTemp("", "nullify-setup-extra-")
+	if err != nil {
+		return "", fmt.Errorf("create %s: %w", file, err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, file)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
 	return path, nil
 }
 
@@ -527,7 +567,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	}
 	if a.identityMode == "oidc" && a.oidcIssuer != "" {
 		if document, err := (&setupCheck{a: a, values: planned}).discoverIssuer(ctx); err == nil {
-			a.oidcScopes = supportedScopes(document)
+			r.oidcScopes = supportedScopes(document)
 		}
 	}
 
