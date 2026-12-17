@@ -78,7 +78,7 @@ func checkDumpTarget(ctx context.Context, box *toolbox, values *chartValues, dat
 	command := append([]string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "creators=" + strings.Join(needs.creators, ","), "-v", "owners=" + strings.Join(needs.owners, ","), "-v", "extensions=" + strings.Join(needs.extensions, ",")},
 		databaseArgs(values, database)...)
 
-	answer, err := askDumpTarget(ctx, box, command)
+	answer, err := askDumpTarget(ctx, box, asDatabaseOwner(values, database, command))
 	if err != nil {
 		return nil, fmt.Errorf("ask database %s whether the dump fits: %w", database, err)
 	}

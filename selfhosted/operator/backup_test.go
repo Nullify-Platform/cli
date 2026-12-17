@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"os/exec"
@@ -286,6 +287,60 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		strings.Join(tocScriptCommand(), " "),
 		"env PGHOST=workflow.test sh -c " + restoreScript + " sh visibility ",
 	}, commands)
+}
+
+// externalTemporal is a release with the Temporal databases on an external
+// server.
+func externalTemporal() *chartValues {
+	values := splitDatabases()
+	values.facts.Databases = []string{"nullify", "temporal"}
+	values.PostgreSQL.External.ExistingSecret = "postgres"
+	values.Advanced.PostgreSQL.Roles.Temporal = "nullify_temporal"
+	return values
+}
+
+func TestTemporalDatabasesUseTheLoginOfTheirOwner(t *testing.T) {
+	values := externalTemporal()
+	wrapped := []string{"sh", "-c", temporalLoginScript, "sh", "env", "PGHOST=APP.test.", "sh", "-c", "script", "sh", "temporal", "arg"}
+	require.Equal(t, wrapped, databaseScript("script", values, "temporal", "arg"))
+	require.Equal(t, []string{"sh", "-c", "script", "sh", "nullify"}, databaseScript("script", values, "nullify"))
+
+	user, secret := values.temporalLogin()
+	require.Equal(t, []string{"nullify_temporal", "postgres"}, []string{user, secret})
+	values.Advanced.Temporal.PostgreSQL.User, values.Advanced.Temporal.PostgreSQL.ExistingSecret = "workflow", "temporal-login"
+	user, secret = values.temporalLogin()
+	require.Equal(t, []string{"workflow", "temporal-login"}, []string{user, secret})
+
+	values.PostgreSQL.Mode = "internal"
+	require.Equal(t, []string{"psql"}, asDatabaseOwner(values, "temporal", []string{"psql"}))
+}
+
+func TestTemporalLoginScript(t *testing.T) {
+	run := func(password string) string {
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", temporalLoginScript, "sh", "sh", "-c", `echo "$PGUSER $PGPASSWORD $1"`, "sh", "two words")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PGUSER=owner", "PGPASSWORD=owner-password", temporalUserEnv + "=nullify_temporal", temporalPasswordEnv + "=" + password}
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	require.Equal(t, "nullify_temporal temporal-password two words", run("temporal-password"))
+	require.Equal(t, "owner owner-password two words", run(""))
+}
+
+func TestToolboxHoldsTheTemporalLogin(t *testing.T) {
+	template := podTemplate{Spec: map[string]any{"initContainers": []any{map[string]any{"name": "wait-for-schema", "image": "schema-runner"}}}}
+	environment := func(values *chartValues) string {
+		manifest, err := toolboxManifest("nullify", template, values, toolboxDatabase)
+		require.NoError(t, err)
+		data, err := json.Marshal(manifest)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	values := externalTemporal()
+	require.Contains(t, environment(values), `"secretKeyRef":{"key":"temporal-password","name":"postgres","optional":true}`)
+	values.PostgreSQL.Mode = "internal"
+	require.NotContains(t, environment(values), temporalPasswordEnv)
 }
 
 func TestTocSchemasNamesTheSchemasOfTheDump(t *testing.T) {
