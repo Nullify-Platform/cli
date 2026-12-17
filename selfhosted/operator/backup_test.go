@@ -498,7 +498,7 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 	const (
 		pgTool    = "#!/bin/sh\n[ \"$1\" = sql ] && echo 'CREATE TABLE from_pg_tool ();' || echo \"pg-tool $*\"\n"
 		pgDump    = "#!/bin/sh\necho \"pg_dump $*\"\n"
-		pgRestore = "#!/bin/sh\nprintf 'SET lock_timeout = 0;\\nSET transaction_timeout = 0;\\nCREATE TABLE t ();\\n'\nexit ${RESTORE_EXIT:-0}\n"
+		pgRestore = "#!/bin/sh\nprintf 'SET lock_timeout = 0;\\nSET transaction_timeout = 0;\\nDROP EXTENSION IF EXISTS vector;\\nCREATE EXTENSION IF NOT EXISTS vector;\\nCOMMENT ON EXTENSION vector IS 1;\\nCREATE TABLE t ();\\nCOPY t FROM stdin;\\nDROP EXTENSION row;\\n'\nexit ${RESTORE_EXIT:-0}\n"
 		psql      = "#!/bin/sh\ncat\n"
 	)
 	for _, tt := range []struct {
@@ -511,9 +511,9 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 		{name: "pg-tool", tools: map[string]string{"pg-tool": pgTool},
 			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "CLEAR\nCREATE TABLE from_pg_tool ();\n"},
 		{name: "image of an earlier release",
-			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE TABLE t ();\n"},
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n"},
 		{name: "unreadable dump", restoreExit: "1",
-			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE TABLE t ();\n\n\\.\n\\restore_failed\n"},
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			bin := t.TempDir()

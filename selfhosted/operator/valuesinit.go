@@ -177,9 +177,6 @@ type answers struct {
 	gitlabSigninClientID string
 	oidcIssuer           string
 	adminGroup           string
-	// oidcScopes are the scopes that the OIDC issuer supports; nil keeps the
-	// default of the chart.
-	oidcScopes           []string
 	oidcClientID         string
 	dexGitHubOrg         string
 	githubBaseURL        string
@@ -233,6 +230,13 @@ type answers struct {
 	licenseAirgapped bool
 	// licenseAIMode is the ai.mode that the licence decides, or empty.
 	licenseAIMode string
+	// postgresStorage is the volume size of a database in the release, or
+	// empty for the default of the chart.
+	postgresStorage string
+	// postgresStorageGuess is set when no cluster confirmed postgresStorage.
+	postgresStorageGuess bool
+	// licensePentests is set when the licence has the pentest product.
+	licensePentests bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
 	objectStoreCIDRs []string
@@ -1414,8 +1418,13 @@ func (a *answers) validate() error {
 		return err
 	}
 	if slices.Equal(a.aiProviderList(), []string{"bedrock"}) && !a.autofixOff && features["autofix"] != false {
+		add := "Add one (--ai-providers bedrock,fireworks or bedrock,anthropic)"
+		if a.licensePentests && features[productPentest] != false {
+			add = "Add Fireworks (--ai-providers bedrock,fireworks), which then receives the pentest prompts. " +
+				"bedrock,anthropic is enough for autofix but not for pentests: their attack steps never run on a Claude model"
+		}
 		return invalid("--ai-providers bedrock alone cannot run autofix: its sandboxes reach the model through a gateway that needs a provider with an API key. " +
-			"Add one (--ai-providers bedrock,fireworks or bedrock,anthropic), or turn autofix off with --features autofix=false")
+			add + ". Or turn autofix off with --features autofix=false")
 	}
 	return nil
 }
@@ -1525,6 +1534,9 @@ func (a *answers) values() map[string]any {
 		"ai":            a.aiValues(),
 		"observability": map[string]any{"mode": a.observabilityMode},
 		"advanced":      advanced,
+	}
+	if a.postgresMode == "internal" && a.postgresStorage != "" {
+		setPath(values, "postgresql.internal.storage", a.postgresStorage)
 	}
 	if a.external(a.postgresMode) {
 		external := map[string]any{
@@ -1763,9 +1775,6 @@ func gatewayParentRef(spec string) map[string]any {
 func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
 		identity := map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
-		if a.oidcScopes != nil {
-			identity["scopes"] = a.oidcScopes
-		}
 		if a.adminGroup != "" {
 			identity["roleMapping"] = []any{map[string]any{"group": a.adminGroup, "role": "admin"}}
 		}
@@ -1908,6 +1917,9 @@ func (a *answers) writeValues() error {
 	}
 	header := fmt.Sprintf("# Nullify values (%s profile), written by nullify selfhosted.\n"+
 		"# Every option: the chart README and values.yaml. Check with nullify selfhosted doctor -f %s.\n", a.profile, a.output)
+	if a.postgresMode == "internal" && a.postgresStorageGuess {
+		header += "# " + postgresSizeNote + "\n"
+	}
 	if err := os.WriteFile(a.output, append([]byte(header), data...), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", a.output, err)
 	}

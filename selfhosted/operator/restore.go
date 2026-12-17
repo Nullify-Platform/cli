@@ -711,12 +711,13 @@ const (
 // restoreScript streams the dump as SQL into one psql transaction after the
 // SQL that clears the schemas ($2) of the database $1. pg-tool writes SQL that
 // the version of the server accepts. An image without it has only one client,
-// whose script sets transaction_timeout, which a version 16 server refuses.
+// whose script sets transaction_timeout, which a version 16 server refuses, and
+// changes extensions, which only their owner can do. Both come before the data.
 // When the dump cannot be read, it ends a COPY that may be open and gives psql
 // an unknown command, so psql stops and the transaction does not commit.
 const restoreScript = `set -o pipefail; ` +
 	`script() { if command -v pg-tool >/dev/null; then pg-tool sql "$1" - --clean --if-exists; ` +
-	`else pg_restore --clean --if-exists --file=- | sed '1,40{/^SET transaction_timeout = 0;$/d;}'; fi; }; ` +
+	`else pg_restore --clean --if-exists --file=- | sed -E '1,/^COPY .* FROM stdin;$/{/^SET transaction_timeout = 0;$/d;/^(DROP|COMMENT ON) EXTENSION /d;}'; fi; }; ` +
 	`{ printf '%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; } | ` +
 	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"`
 

@@ -52,9 +52,10 @@ type namedRef struct {
 
 // aiProvider is one entry of ai.providers.
 type aiProvider struct {
-	Type    string `json:"type"`
-	BaseURL string `json:"baseURL"`
-	Region  string `json:"region"`
+	Type    string    `json:"type"`
+	BaseURL string    `json:"baseURL"`
+	Region  string    `json:"region"`
+	Models  []aiModel `json:"models"`
 	Auth    struct {
 		APIKeySecret      secretRef `json:"apiKeySecret"`
 		CredentialsSecret secretRef `json:"credentialsSecret"`
@@ -101,6 +102,9 @@ type chartValues struct {
 		RoleMapping        []struct {
 			Role string `json:"role"`
 		} `json:"roleMapping"`
+		Claims struct {
+			Subject string `json:"subject"`
+		} `json:"claims"`
 		Dex struct {
 			Connectors      []any  `json:"connectors"`
 			ConnectorSecret string `json:"connectorSecret"`
@@ -118,7 +122,8 @@ type chartValues struct {
 		InstallationID scalar `json:"installationId"`
 	} `json:"github"`
 	Admin struct {
-		Email string `json:"email"`
+		Email   string `json:"email"`
+		Subject string `json:"subject"`
 	} `json:"admin"`
 	PostgreSQL struct {
 		Mode     string `json:"mode"`
@@ -130,6 +135,7 @@ type chartValues struct {
 		} `json:"cloudnativepg"`
 		External struct {
 			Host  string `json:"host"`
+			Port  scalar `json:"port"`
 			Hosts struct {
 				VulnDatabase string `json:"vulnDatabase"`
 				Temporal     string `json:"temporal"`
@@ -141,7 +147,9 @@ type chartValues struct {
 			ExistingSecret   string `json:"existingSecret"`
 			OwnerUser        string `json:"ownerUser"`
 			Bootstrap        struct {
-				MasterSecret string `json:"masterSecret"`
+				MasterSecret            string `json:"masterSecret"`
+				MasterUser              string `json:"masterUser"`
+				MasterPasswordSecretARN string `json:"masterPasswordSecretArn"`
 			} `json:"bootstrap"`
 		} `json:"external"`
 	} `json:"postgresql"`
@@ -162,8 +170,9 @@ type chartValues struct {
 		} `json:"external"`
 	} `json:"objectStore"`
 	AI struct {
-		Enabled   bool         `json:"enabled"`
-		Providers []aiProvider `json:"providers"`
+		Enabled   bool              `json:"enabled"`
+		Providers []aiProvider      `json:"providers"`
+		Roles     map[string]aiRole `json:"roles"`
 	} `json:"ai"`
 	Observability struct {
 		Mode string `json:"mode"`
@@ -235,6 +244,16 @@ func (t tenantEntry) idOption() (string, string) {
 }
 
 type advancedValues struct {
+	Identity struct {
+		Session struct {
+			// UncheckedTTL is empty for a chart that does not ask the OIDC
+			// issuer about a person again.
+			UncheckedTTL string `json:"uncheckedTTL"`
+		} `json:"session"`
+	} `json:"identity"`
+	AI struct {
+		FallbackModel string `json:"fallbackModel"`
+	} `json:"ai"`
 	Images struct {
 		Registry    string `json:"registry"`
 		PullSecrets []struct {
@@ -244,6 +263,9 @@ type advancedValues struct {
 			Enabled    bool   `json:"enabled"`
 			SecretName string `json:"secretName"`
 		} `json:"pullCredentials"`
+		VerifySignatures struct {
+			Mode string `json:"mode"`
+		} `json:"verifySignatures"`
 		Overrides map[string]any `json:"overrides"`
 	} `json:"images"`
 	Install struct {

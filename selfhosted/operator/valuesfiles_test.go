@@ -181,3 +181,18 @@ func TestDetectKubeAPIFailureLeavesTheQuestion(t *testing.T) {
 	require.Empty(t, a.kubeAPICIDRs)
 	require.Contains(t, out.String(), "not detected")
 }
+
+func TestSetupAddsTheServiceAddressToTheCIDRsOfTheFiles(t *testing.T) {
+	overlay := writeOverlay(t, eksOverlay+"\n")
+	subnets := writeOverlay(t, "advanced: {networkPolicy: {kubeAPICIDRs: [10.0.32.0/20]}}\n")
+	flags := slices.DeleteFunc(slices.Clone(eksAnswerFlags), func(arg string) bool { return arg == "--kube-api-cidrs" || arg == "10.0.0.1/32" })
+	r := setupWithFlags(t, kubeAPIResponses, flags...)
+
+	files, err := r.answerValues(t.Context(), []string{overlay, subnets})
+
+	require.NoError(t, err)
+	merged, err := readValuesFiles(files)
+	require.NoError(t, err)
+	cidrs, _ := valuesAt(merged, "advanced.networkPolicy.kubeAPICIDRs")
+	require.Equal(t, []any{"10.0.32.0/20", "172.20.0.1/32", "fd00::1/128"}, cidrs)
+}

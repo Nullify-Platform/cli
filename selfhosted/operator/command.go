@@ -298,6 +298,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
+			checkSessionScopes(ctx, values, r)
 			if installed {
 				if len(s.values) > 0 {
 					if values, err = installedRelease(ctx, k); err != nil {
@@ -431,6 +432,7 @@ func installCommand(s *settings) *cobra.Command {
 			a.licenseAirgapped = s.airgapped() || (lic != nil && s.offline(lic.claims))
 			if lic != nil {
 				a.licenseAIMode = licenseAIMode(lic.claims)
+				a.licensePentests = slices.Contains(lic.claims.Products, productPentest)
 			}
 			p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if !apply {

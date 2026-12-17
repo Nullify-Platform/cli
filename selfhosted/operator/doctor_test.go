@@ -256,13 +256,17 @@ func TestUncoveredKubeAPICIDRs(t *testing.T) {
 }
 
 func TestProbeKubeAPICoversNewAndOldPolicies(t *testing.T) {
+	noDialWait(t)
 	tests := []struct {
 		name, subjects string
 		probeExit      int
+		probeError     string
 		want           string
 	}{
 		{name: "new chart reaches the Kubernetes API", subjects: `["api","toolbox"]`, want: statusPass},
-		{name: "new chart reports unreachable Kubernetes API", subjects: `["api","toolbox"]`, probeExit: 1, want: statusFail},
+		{name: "new chart reports unreachable Kubernetes API", subjects: `["api","toolbox"]`, probeExit: 1, probeError: "command terminated with exit code 1", want: statusFail},
+		{name: "a lost kubectl exec says nothing about the Kubernetes API", subjects: `["api","toolbox"]`, probeExit: 1,
+			probeError: "Unable to connect to the server: net/http: TLS handshake timeout", want: statusWarn},
 		{name: "legacy chart lacks toolbox egress", subjects: `["api"]`, want: statusWarn},
 	}
 	for _, tt := range tests {
@@ -271,7 +275,7 @@ func TestProbeKubeAPICoversNewAndOldPolicies(t *testing.T) {
 				{match: "kubectl --namespace nullify get networkpolicy nullify-kube-api -o json",
 					out: `{"spec":{"podSelector":{"matchExpressions":[{"key":"app.kubernetes.io/component","operator":"In","values":` + tt.subjects + `}]}}}`},
 				{match: "kubectl --namespace default get service kubernetes -o json", out: `{"spec":{"clusterIP":"10.0.0.10"}}`},
-				{match: "kubectl --namespace nullify exec toolbox -c toolbox -- nc -z -w 10 10.0.0.10 443", exit: tt.probeExit},
+				{match: "kubectl --namespace nullify exec toolbox -c toolbox -- nc -z -w 10 10.0.0.10 443", exit: tt.probeExit, stderr: tt.probeError},
 			})
 			k := &kube{release: "nullify", namespace: "nullify"}
 			box := &toolbox{k: k, pod: "toolbox"}
