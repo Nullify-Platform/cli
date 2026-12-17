@@ -28,6 +28,11 @@ func (m model) updateOpening(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg:
 		switch msg.String() {
+		case "ctrl+r":
+			if m.openErr != nil {
+				m.openErr = nil
+				return m, m.Init()
+			}
 		case "ctrl+c":
 			if m.input.Value() != "" {
 				return m.clearOrRewind()
@@ -64,7 +69,11 @@ func (m model) updateOpening(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case connectedMsg:
 		if msg.err != nil {
-			m.openErr, m.quitting = msg.err, true
+			m.openErr = msg.err
+			if len(m.queue) > 0 || m.input.Value() != "" {
+				return m, nil
+			}
+			m.quitting = true
 			return m, tea.Quit
 		}
 		if m.quitting || (msg.release != nil && !msg.release()) {
