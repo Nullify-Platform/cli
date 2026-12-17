@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
+- `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.
+- `nullify selfhosted setup` waits for the NetworkPolicies that the namespace already has before it tests a connection, and names them when the connection fails. Before, a blocked connection could pass.
 - `nullify selfhosted setup` tests the OIDC issuer from each node that can run an api Pod (at most 20), and `doctor --in-cluster` from the node of each api Pod. When one node cannot reach it, some sign-ins fail.
 - `nullify selfhosted setup` accepts `admin.subject` with `identity.claims.subject: oid` as the administrator of a Microsoft Entra ID install, and then does not ask for `--admin-group`.
 - `nullify selfhosted setup` says that the release clones repositories after the onboarding, for a chart that does so.
