@@ -210,6 +210,12 @@ by itself:
 | No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. |
 | No backup of the databases, and the migrations changed | It does not roll back: migrations are forward only, and only a backup or your provider snapshot returns the data. The release stays in maintenance mode with the lock. |
 
+A failed check that a rollback cannot repair does not roll back: a
+certificate, a volume that is almost full, a pull credential, an AI provider,
+the vulnerability data, or a Pod of a background Job such as the first
+vulnerability import. The upgrade completes and names the checks that need
+your action.
+
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the

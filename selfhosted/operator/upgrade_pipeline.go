@@ -917,8 +917,19 @@ func (u *upgradeRun) check(ctx context.Context) error {
 	if err := checkVersion(ctx, u.k, u.want); err != nil {
 		return err
 	}
-	if err := healthCheck(ctx, u.k); err != nil {
-		return fmt.Errorf("release upgraded but health checks failed: %w", err)
+	health := runHealthChecks(ctx, u.k)
+	var open []string
+	for _, result := range health.results {
+		if result.status != statusFail {
+			continue
+		}
+		if repairedByRollback(result.check) {
+			return fmt.Errorf("release upgraded but health checks failed: %w", health.result())
+		}
+		open = append(open, result.check)
+	}
+	if len(open) > 0 {
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: these checks need your action: %s. The upgrade continues, because a rollback does not repair them; the table above shows the fix\n", strings.Join(open, ", "))
 	}
 	if err := smokeTest(ctx, u.k, firstNonEmpty(u.o.testTimeout, "10m")); err != nil {
 		return fmt.Errorf("release upgraded but the smoke test failed: %w", err)

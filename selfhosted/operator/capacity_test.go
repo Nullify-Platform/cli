@@ -70,6 +70,25 @@ func TestManifestDemand(t *testing.T) {
 	require.Equal(t, resources{milliCPU: 1000, memory: 2 << 30}, got.workloads[1].perPod)
 	require.Equal(t, "nullify-vulndb-refresh-1a2b3c", got.workloads[2].name)
 	require.Equal(t, int64(1), got.workloads[2].pods)
+	require.Len(t, got.cronJobs, 1)
+	require.Equal(t, "nullify-retention", got.cronJobs[0].name)
+	require.Equal(t, resources{milliCPU: 8000}, got.cronJobs[0].perPod)
+}
+
+func TestCronJobRoomResultComparesWithEachNode(t *testing.T) {
+	three := nodeCapacity{nodes: 3, schedulable: []schedulableNode{{}, {}, {}}}
+	plan := placement{free: []resources{{2200, 8 << 30}, {1900, 8 << 30}, {1000, 8 << 30}}}
+	small := workload{name: "nullify-retention", perPod: resources{100, 1 << 30}}
+	first := workload{name: "nullify-vulndb-first-import", perPod: resources{2750, 1 << 30}}
+
+	_, blocked := cronJobRoomResult([]workload{small}, three, plan)
+	require.False(t, blocked)
+
+	got, blocked := cronJobRoomResult([]workload{small, first}, three, plan)
+	require.True(t, blocked, "5.1 CPU are free on three nodes, but no node has 2.75")
+	require.Equal(t, statusWarn, got.status)
+	require.Equal(t, "no node has room for a Pod of CronJob nullify-vulndb-first-import next to the release: it requests 2.8 CPU, 1.0 GiB memory, "+
+		"and the node with the most free CPU that accepts it has 2.2 CPU, 8.0 GiB memory", got.detail)
 }
 
 func TestCapacityResult(t *testing.T) {

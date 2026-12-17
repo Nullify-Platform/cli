@@ -167,11 +167,24 @@ func TestCrashLoopResult(t *testing.T) {
 			pods: `{"items":[{"metadata":{"name":"nullify-worker-1","labels":{"app.kubernetes.io/component":"pipelineworker"}},"status":{"initContainerStatuses":[{"name":"wait-for-schema","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
 			want: checkResult{check: "crash loops", status: statusFail, detail: "nullify-worker-1/wait-for-schema in CrashLoopBackOff",
 				fix: "nullify selfhosted logs pipelineworker -- --previous -c wait-for-schema shows the last crash"}},
+		{name: "a crash loop of a background Job only warns",
+			pods: `{"items":[{"metadata":{"name":"nullify-retention-1","labels":{"app.kubernetes.io/component":"retention"},"ownerReferences":[{"kind":"Job"}]},"status":{"containerStatuses":[{"name":"r","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
+			want: checkResult{check: "crash loops", status: statusWarn, detail: "nullify-retention-1/r in CrashLoopBackOff", fix: "nullify selfhosted logs retention -- --previous -c r shows the last crash"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, crashLoopResult(decodeJSON[podList](t, tt.pods)))
 		})
+	}
+}
+
+func TestRepairedByRollback(t *testing.T) {
+	for check, want := range map[string]bool{
+		"rollout": true, "expected workloads": true, "crash loops": true, "pod startup": true, "temporal": true, "ai gateway": true, "gitmirror": true,
+		"certificate nullify-tls tls.crt": false, "ingress certificate": false, "volume data-nullify-postgresql-0": false, "gitmirror volume nullify-gitmirror-0": false,
+		"image pull credentials (nullify)": false, "ai providers": false, "vulnerability data": false, "pending jobs": false,
+	} {
+		require.Equal(t, want, repairedByRollback(check), check)
 	}
 }
 

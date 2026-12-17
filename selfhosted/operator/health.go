@@ -34,16 +34,34 @@ const (
 // healthCheck runs every health check of an installed release and prints
 // them as one table.
 func healthCheck(ctx context.Context, k *kube) error {
+	return runHealthChecks(ctx, k).result()
+}
+
+// repairedByRollback reports whether the release before the upgrade can end
+// the failure of a health check. A certificate, a volume, a pull credential,
+// an AI provider, a vulnerability source or a task Job has the same problem
+// after a rollback, which would only stop the service again and lose data.
+func repairedByRollback(check string) bool {
+	for _, prefix := range []string{"certificate ", "ingress certificate", "volume ", "gitmirror volume ", "image pull credentials", "ai providers", "vulnerability data", "pending jobs", "cron jobs"} {
+		if strings.HasPrefix(check, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// runHealthChecks runs the health checks and prints their table.
+func runHealthChecks(ctx context.Context, k *kube) *report {
 	r := &report{out: k.stdout, table: true}
 	defer r.flush()
 
 	if !checkRelease(ctx, k, r) {
-		return r.result()
+		return r
 	}
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		r.fail("values", err.Error())
-		return r.result()
+		return r
 	}
 	now := time.Now()
 
@@ -77,7 +95,7 @@ func healthCheck(ctx context.Context, k *kube) error {
 		checkVolumes(ctx, k, pods, r)
 	}
 	checkGitMirror(ctx, k, r)
-	return r.result()
+	return r
 }
 
 type rolloutList struct {
@@ -391,6 +409,9 @@ type pod struct {
 		Namespace         string            `json:"namespace"`
 		Labels            map[string]string `json:"labels"`
 		CreationTimestamp time.Time         `json:"creationTimestamp"`
+		OwnerReferences   []struct {
+			Kind string `json:"kind"`
+		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
 		NodeName string `json:"nodeName"`
@@ -406,6 +427,17 @@ type pod struct {
 		InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
 		ContainerStatuses     []containerStatus `json:"containerStatuses"`
 	} `json:"status"`
+}
+
+// background reports a Pod of a Job that no workload waits for. The
+// workloads wait for the migrations.
+func (p pod) background() bool {
+	for _, owner := range p.Metadata.OwnerReferences {
+		if owner.Kind == "Job" {
+			return !strings.HasPrefix(p.Metadata.Labels["app.kubernetes.io/component"], "migrate")
+		}
+	}
+	return false
 }
 
 type podCondition struct {
@@ -450,9 +482,13 @@ func releasePods(ctx context.Context, k *kube) (podList, error) {
 // CrashLoopBackOff.
 func crashLoopResult(pods podList) checkResult {
 	var looping, fixes []string
+	status := statusWarn
 	for _, p := range pods.Items {
 		for _, container := range append(append([]containerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
 			if container.State.Waiting != nil && container.State.Waiting.Reason == "CrashLoopBackOff" {
+				if !p.background() {
+					status = statusFail
+				}
 				looping = append(looping, p.Metadata.Name+"/"+container.Name)
 				fixes = append(fixes, fmt.Sprintf("nullify selfhosted logs %s -- --previous -c %s",
 					cmp.Or(p.Metadata.Labels["app.kubernetes.io/component"], p.Metadata.Name), container.Name))
@@ -460,7 +496,7 @@ func crashLoopResult(pods podList) checkResult {
 		}
 	}
 	if len(looping) > 0 {
-		return checkResult{check: "crash loops", status: statusFail, detail: strings.Join(looping, ", ") + " in CrashLoopBackOff",
+		return checkResult{check: "crash loops", status: status, detail: strings.Join(looping, ", ") + " in CrashLoopBackOff",
 			fix: strings.Join(slices.Compact(fixes), "; ") + " shows the last crash"}
 	}
 	return checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}
