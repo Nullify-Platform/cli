@@ -239,13 +239,10 @@ type answers struct {
 	licensePentests bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
-	objectStoreCIDRs []string
-	imageRegistry    string
-	imagePullSecret  string
-	awsRoleARN       string
-	// concurrentJobs is the limit of concurrent Jobs on a small cluster, or 0
-	// for the default of the chart.
-	concurrentJobs      int
+	objectStoreCIDRs    []string
+	imageRegistry       string
+	imagePullSecret     string
+	awsRoleARN          string
 	sbomImageMirror     string
 	vulndbBundleVersion string
 
@@ -1511,9 +1508,6 @@ func (a *answers) values() map[string]any {
 	advanced := map[string]any{"jobs": map[string]any{}}
 	if a.sandboxRuntimeClass != "" {
 		advanced["jobs"] = map[string]any{"sandbox": map[string]any{"runtimeClassName": a.sandboxRuntimeClass}}
-	}
-	if a.concurrentJobs > 0 {
-		advanced["jobs"].(map[string]any)["maxConcurrent"] = a.concurrentJobs
 	}
 	if a.sandboxDNSIP != "" {
 		advanced["sandbox"] = map[string]any{"dns": map[string]any{"clusterIP": a.sandboxDNSIP}}

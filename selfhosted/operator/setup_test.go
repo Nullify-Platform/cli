@@ -456,35 +456,6 @@ func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")
 }
 
-func TestSetupLimitsTheJobsOfASmallCluster(t *testing.T) {
-	tests := []struct {
-		name  string
-		milli int64
-		want  int
-	}{
-		{name: "the minimum cluster", milli: 11700, want: 4},
-		{name: "16 CPUs", milli: 16000, want: 4},
-		{name: "a larger cluster", milli: 16001},
-		{name: "unknown CPUs"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cluster := detectedCluster{MilliCPU: tt.milli}
-			a := &answers{platform: "onprem", postgresPort: "5432", concurrentJobs: cluster.concurrentJobs(), sandboxRuntimeClass: "gvisor"}
-
-			jobs := asMap(asMap(a.values()["advanced"])["jobs"])
-
-			require.Equal(t, "gvisor", asMap(jobs["sandbox"])["runtimeClassName"])
-			if tt.want == 0 {
-				require.NotContains(t, jobs, "maxConcurrent")
-				return
-			}
-			require.Equal(t, tt.want, jobs["maxConcurrent"])
-			require.Contains(t, smallClusterText(tt.want, cluster), "raise it in a values file")
-		})
-	}
-}
-
 func TestSetupAsksWhereTheDataOfAManagedCloudGoes(t *testing.T) {
 	for _, platform := range []string{"eks", "gke", "aks"} {
 		a := &answers{platform: platform, profile: "minimal"}
