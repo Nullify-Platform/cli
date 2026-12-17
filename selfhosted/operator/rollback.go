@@ -8,7 +8,6 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -236,7 +235,7 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			if err := joinLicenseSecretFor(ctx, k, revision); err != nil {
 				return err
 			}
-			return k.helmWait(ctx, o.timeout, "rollback", k.release, strconv.Itoa(revision))
+			return helmRollback(ctx, k, o.timeout, revision)
 		}},
 		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
 	}

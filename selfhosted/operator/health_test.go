@@ -201,7 +201,7 @@ func TestPreflightResults(t *testing.T) {
 				{check: "postgres.version", status: statusPass, detail: "17.4"},
 				{check: "postgres.extensions", status: statusFail, detail: "vector is not installed in nullify", fix: "CREATE EXTENSION vector"},
 				{check: "postgres.connections", status: statusWarn, detail: "380 of 400 in use"},
-				{check: "objectstore.acme-sast", status: statusSkip, detail: "not checked"},
+				{check: "objectstore.acme-sast", status: statusNotChecked, detail: "not checked"},
 			}},
 		{name: "an unknown status fails",
 			out:  `{"check":"migrations","status":"maybe","detail":"x"}`,
@@ -245,7 +245,7 @@ func TestLLMPreflightResult(t *testing.T) {
 			want: checkResult{check: "ai providers", status: statusPass, detail: "model sonnet-5.5 (large tier): ok"}},
 		{name: "a skip stays visible before model output",
 			out:  skipped + "\nmodel sonnet-5.5 (role standard): not checked: no model lookup\n",
-			want: checkResult{check: "ai providers", status: statusSkip, detail: skipped}},
+			want: checkResult{check: "ai providers", status: statusNotChecked, detail: skipped}},
 		{name: "a real failure takes precedence over skips",
 			out:    skipped + "\nprovider openai-compatible: failed: credential rejected\n",
 			runErr: errors.New("exit status 1"),
@@ -311,7 +311,7 @@ func TestPendingJobs(t *testing.T) {
 
 func TestVolumeResult(t *testing.T) {
 	const gi = 1 << 30
-	fix := "expand the PVC (a StorageClass with allowVolumeExpansion) or free space"
+	fix := "set a larger size for this volume in the values and run nullify selfhosted upgrade: it changes nothing and prints the steps that grow the volume"
 	tests := []struct {
 		name           string
 		used, capacity uint64
@@ -342,15 +342,35 @@ func TestVulnDatabaseResult(t *testing.T) {
 			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: kev: stale ingestion or upstream data", fix: fix}},
 		{name: "stale matcher data", body: `{"status":"unhealthy","syncers":[{"name":"grype","healthy":false,"error":"stale data"}]}`,
 			want: checkResult{check: "vulnerability data", status: statusFail, detail: "unhealthy: grype: stale data", fix: fix}},
+		{name: "fresh native publication", body: `{"status":"ok","sources":[{"name":"osv","healthy":true,"data_as_of":"2026-12-17T01:00:00Z"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: osv of 2026-12-17T01:00:00Z"}},
+		{name: "the first import failed", body: `{"status":"import_failed","sources":[{"name":"osv","healthy":false,"error":"the first import failed 3 times; last error: timeout"}]}`,
+			want: checkResult{check: "vulnerability data", status: statusFail, detail: "import_failed: osv: the first import failed 3 times; last error: timeout", fix: fix}},
 		{name: "first import", body: `{"status":"importing","syncers":[{"name":"osv","healthy":false,"importing":true,"error":"no successful sync recorded yet"},{"name":"grype","healthy":true,"data_age":"1h0m0s"}]}`,
 			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: osv: no successful sync recorded yet",
 				fix: "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, vulnDatabaseResult([]byte(tt.body)))
+			var report vulnReadyz
+			require.NoError(t, json.Unmarshal([]byte(tt.body), &report))
+			require.Equal(t, tt.want, vulnDatabaseResult(report))
 		})
 	}
+}
+
+func TestFailedFeedResult(t *testing.T) {
+	var report vulnReadyz
+	require.NoError(t, json.Unmarshal([]byte(`{"failed_sources":[
+{"name":"photon","failing_since":"2026-12-17T03:36:00Z","error":"GET index: 403\nForbidden"},
+{"name":"nvd","failing_since":"2026-12-17T04:00:00Z","last_success_at":"2026-12-16T04:00:00Z","error":"timeout"}]}`), &report))
+
+	never, stale := report.FailedSources[0].result(), report.FailedSources[1].result()
+
+	require.Equal(t, checkResult{check: "vulnerability feed photon", status: statusWarn,
+		detail: "failing since 2026-12-17T03:36:00Z, never imported, so its findings are missing. Cause: GET index: 403 Forbidden",
+		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-photon tries again on its schedule"}, never)
+	require.Contains(t, stale.detail, "last imported 2026-12-16T04:00:00Z, so newer findings of it are missing. Cause: timeout")
 }
 
 func TestReportTable(t *testing.T) {
@@ -535,6 +555,7 @@ func TestIsFirstImportJobMatchesTheJobNameOfTheChart(t *testing.T) {
 		{name: "first import Job of a long release name", job: long + "-vulndb-0a1b2c3d4e", release: long, want: true},
 		{name: "Job of the first import CronJob", job: "nullify-vulndb-first-import-29956100", release: "nullify", want: true},
 		{name: "Job of a first import CronJob with a key", job: "nullify-vulndb-first-import-0a1b2c3d-29956100", release: "nullify", want: true},
+		{name: "Job of a first import CronJob with a key and a long release name", job: "a-long-release-name-of-vulndb-first-import-0a1b2c3d-29956100", release: "a-long-release-name-of-the-team", want: true},
 		{name: "first import CronJob of another release", job: "other-vulndb-first-import-29956100", release: "nullify"},
 		{name: "Job of a refresh CronJob", job: "nullify-vulndb-nvd-29000000", release: "nullify"},
 		{name: "Job of another release", job: "other-vulndb-refresh-0a1b2c3d4e", release: "nullify"},

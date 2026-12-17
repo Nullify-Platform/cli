@@ -251,14 +251,19 @@ func migrateApply(ctx context.Context, k *kube, o releaseOptions, out io.Writer)
 	return nil
 }
 
-// printMigrationLogs prints the last logs of the migration Jobs of the
-// release, for an upgrade whose migration hook failed.
-func printMigrationLogs(ctx context.Context, k *kube) {
-	selector := releaseSelector(k.release) + ",app.kubernetes.io/component=migrate"
+// printHookLogs prints the last logs of the preflight and the migration Jobs
+// of the release, for an install or upgrade whose hook failed.
+func printHookLogs(ctx context.Context, k *kube) {
+	printJobLogs(ctx, k, "preflight", "preflight Job logs")
+	printJobLogs(ctx, k, "migrate", "migration Job logs")
+}
+
+func printJobLogs(ctx context.Context, k *kube, component, title string) {
+	selector := releaseSelector(k.release) + ",app.kubernetes.io/component=" + component
 	out, err := k.kubectlIn(ctx, "logs", "--selector", selector, "--all-containers", "--prefix", "--tail=50", "--ignore-errors")
 	if err != nil || len(out) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: migration Job logs")
+	_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: "+title)
 	_, _ = k.stderr.Write(redactBundleOutput(out))
 }

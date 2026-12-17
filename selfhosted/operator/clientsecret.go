@@ -33,7 +33,7 @@ func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values
 		return
 	}
 	notChecked := func(err error) {
-		r.add(checkResult{check: clientSecretCheck, status: statusSkip, detail: "not checked from this machine: " + err.Error(),
+		r.add(checkResult{check: clientSecretCheck, status: statusNotChecked, detail: "no clear answer to this machine: " + err.Error(),
 			fix: "run doctor on a machine that reaches " + identity.IssuerURL + ", or sign in once to test the secret"})
 	}
 

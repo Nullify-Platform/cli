@@ -323,7 +323,7 @@ func restoreCheckPod(ctx context.Context, k *kube, values *chartValues, installe
 	if err != nil {
 		return nil, nil, err
 	}
-	pod, objects, err := plannedPreflight(planned.hooks, k.release)
+	pod, _, objects, err := plannedPreflight(planned.hooks, k.release)
 	if err != nil {
 		return nil, nil, err
 	}

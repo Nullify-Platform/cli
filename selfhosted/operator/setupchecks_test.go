@@ -98,7 +98,7 @@ func TestSetupChecksOfExternalDependenciesFromValuesFiles(t *testing.T) {
 
 	require.Len(t, r.results, 2)
 	for _, result := range r.results {
-		require.Equal(t, statusSkip, result.status)
+		require.Equal(t, statusNotChecked, result.status)
 		require.Equal(t, notTestedFromValues, result.detail)
 	}
 }

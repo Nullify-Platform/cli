@@ -40,7 +40,7 @@ func checkAdmissionPolicies(ctx context.Context, k *kube, r *report) {
 	wanted, live, err := admissionPolicies(ctx, k)
 	switch {
 	case err != nil && strings.Contains(err.Error(), "Forbidden"):
-		r.add(checkResult{check: admissionCheck, status: statusSkip, detail: "not checked: you may not read validatingadmissionpolicies and validatingadmissionpolicybindings, which are objects of the cluster",
+		r.add(checkResult{check: admissionCheck, status: statusNotChecked, detail: "you may not read validatingadmissionpolicies and validatingadmissionpolicybindings, which are objects of the cluster",
 			fix: "run doctor with an account that can list them"})
 		return
 	case err != nil:

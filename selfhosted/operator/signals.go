@@ -87,6 +87,14 @@ func interruptible(ctx context.Context) (context.Context, func()) {
 	}
 }
 
+// interruption returns the error of the signal that cancelled ctx, or nil.
+func interruption(ctx context.Context) error {
+	if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) {
+		return cause
+	}
+	return nil
+}
+
 // notifySignals returns the channel that receives SIGINT and SIGTERM, and the
 // function that stops it. Tests replace it.
 var notifySignals = func() (<-chan os.Signal, func()) {

@@ -169,7 +169,7 @@ workload.
 
 | Command | What it does |
 | --- | --- |
-| `upgrade [--to <version>] [--apply]` | Without `--to`, picks the newest release that the licence and the upgrade rules (`minUpgradeFrom`) allow from the installed one, and prints the path when the newest release needs more than one upgrade. Finds the release in the signed release index, verifies `release.json`, the chart digest and the chart archive SHA-256, and refuses a release that needs a newer CLI, an unknown facts schema, a skipped `minUpgradeFrom` or a downgrade below `rollbackSafeTo`. Prints the notes and required actions of each release in between. Without `--apply` it also prints the changes of `secrets init` and the preflight verdict. The preflight renders the chart with the values of the upgrade and asks the registry of each image that the release pulls for its manifest, with the image pull Secrets of the release. It refuses the upgrade with the list of missing images before anything stops, and warns about an image that it cannot check from this machine. With `--apply` it takes the maintenance lock (Lease `<release>-maintenance`), records each step in ConfigMap `<release>-maintenance`, and runs the preflight, maintenance mode, the backup, the backup verification, `secrets init`, `helm upgrade` of the verified chart, the checks and resume. The backup goes to `--backup-dir`, else to a new folder under `~/.nullify/selfhosted/installs/`, encrypted to `--backup-recipient`, else to the certificate that `setup` made. The upgrade does not start when the backup cannot be verified. `--no-backup` needs the release name. `--chart` instead of `--to` upgrades to a chart that the CLI does not verify. Without `-f`, the release keeps its values; with `-f`, the values files replace them. In both cases the upgrade applies the settings that the licence decides (billing mode, region or billing URL, AI mode, `license.existingSecret`) after the values files, and refuses a values file or `--set` that sets one of them to another value. `config set`, `config diff`, `migrate` and the automatic rollback do the same; after a helm rollback to a revision without these settings, the CLI upgrades the release on the same chart to apply them. After an upgrade with `-f` or `--set`, the Secret `<release>-setup` keeps the new values. When the new chart would change the StorageClass of the volumes of a StatefulSet (for example the eks preset moved from gp2 to gp3) and the values do not set `advanced.storageClassName`, it keeps the installed class with `--set advanced.storageClassName=<class>` and says why: Kubernetes does not change the volume claim templates of a StatefulSet. |
+| `upgrade [--to <version>] [--apply]` | Without `--to`, picks the newest release that the licence and the upgrade rules (`minUpgradeFrom`) allow from the installed one, and prints the path when the newest release needs more than one upgrade. Finds the release in the signed release index, verifies `release.json`, the chart digest and the chart archive SHA-256, and refuses a release that needs a newer CLI, an unknown facts schema, a skipped `minUpgradeFrom` or a downgrade below `rollbackSafeTo`. Prints the notes and required actions of each release in between. Without `--apply` it also prints the changes of `secrets init` and the preflight verdict. The preflight runs each check of the preflight hook of the target chart, with the values of the upgrade, before the workloads stop. For this, also the preview starts a short-lived Pod in the release namespace and removes it; `--skip-preflight` leaves it out. When an upgrade fails, the CLI prints the logs of the preflight and migration Jobs. The preflight renders the chart with the values of the upgrade and asks the registry of each image that the release pulls for its manifest, with the image pull Secrets of the release. It refuses the upgrade with the list of missing images before anything stops, and warns about an image that it cannot check from this machine. With `--apply` it takes the maintenance lock (Lease `<release>-maintenance`), records each step in ConfigMap `<release>-maintenance`, and runs the preflight, maintenance mode, the backup, the backup verification, `secrets init`, `helm upgrade` of the verified chart, the checks and resume. The backup goes to `--backup-dir`, else to a new folder under `~/.nullify/selfhosted/installs/`, encrypted to `--backup-recipient`, else to the certificate that `setup` made. The upgrade does not start when the backup cannot be verified. `--no-backup` needs the release name. `--chart` instead of `--to` upgrades to a chart that the CLI does not verify. Without `-f`, the release keeps its values; with `-f`, the values files replace them. It refuses values files that leave out a setting of the release, and lists the settings; `--allow-removed-values` removes them. To change some settings from a file, run `config show > nullify-values.yaml` and give `-f nullify-values.yaml -f <your file>`. In both cases the upgrade applies the settings that the licence decides (billing mode, region or billing URL, AI mode, `license.existingSecret`) after the values files, and refuses a values file or `--set` that sets one of them to another value. `config set`, `config diff`, `migrate` and the automatic rollback do the same; after a helm rollback to a revision without these settings, the CLI upgrades the release on the same chart to apply them. After an upgrade with `-f` or `--set`, the Secret `<release>-setup` keeps the new values. When the new chart would change the StorageClass of the volumes of a StatefulSet (for example the eks preset moved from gp2 to gp3) and the values do not set `advanced.storageClassName`, it keeps the installed class with `--set advanced.storageClassName=<class>` and says why: Kubernetes does not change the volume claim templates of a StatefulSet. |
 | `upgrade --check` | Compares the installed release with the release index of the licence and renders the verified chart of the next release with the values of the install, for CI and cron. It changes nothing. Exit code 0: up to date; 10: an upgrade is available; 11: an upgrade is available, but its chart refuses the values of the install. For 10 and 11 the JSON envelope has `ok: true` and `data.next`, `data.latest`, `data.securityFix`, `data.path`, `data.values` (`accepted`, `refused` or `notRendered`) and `data.valuesDetail` (why). With `notRendered` the exit code is 10: run `upgrade` without `--apply` before the maintenance window. |
 | `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. |
 | `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
@@ -201,6 +201,16 @@ waits at most 10 minutes (or `--timeout`, when it is shorter) for all of them
 together. A second Ctrl-C stops the cleanup at once: the release can then be
 partly stopped and keep the lock, and `maintenance status`, then
 `maintenance off --apply --force`, end it.
+
+`upgrade` and `config set` compare the size of each volume of PostgreSQL,
+MinIO, the git mirror, Loki, Prometheus and Tempo with the installed one,
+because Kubernetes does not change it on an installed StatefulSet. A smaller
+size is refused. For a larger size, the command changes nothing and prints the
+steps: grow each volume claim, delete the StatefulSet with `--cascade=orphan`
+(its Pods and volumes stay), then run the command again. The StorageClass must
+set `allowVolumeExpansion`. A rollback to a revision with another size deletes
+the StatefulSet in the same way and makes it again; the volumes keep their
+larger size.
 
 When `helm upgrade` or the checks after it fail, `upgrade --apply` rolls back
 by itself:
@@ -249,7 +259,17 @@ Nullify. When the release is not installed, `restore` takes `--chart`, or
 
 `setup` and `doctor` run the same checks, also before an install with an
 external database. They use short-lived Pods of the schema-runner image.
-`doctor --no-pods` leaves them out and says "not checked".
+`doctor --no-pods` leaves them out and shows `NOT CHECKED`.
+
+The preview of `upgrade` (without `--apply`) also starts such a Pod: it runs
+the preflight of the new chart with the planned values. The command deletes the
+Pod after the checks and when you interrupt it. Kubernetes stops the Pod after
+15 minutes when the command could not delete it. An account that may not create
+Pods still gets the rest of the preview.
+
+`NOT CHECKED` is not a pass: the check applies to your install and did not run.
+The preview lists these checks apart, each with the reason and what you can
+do.
 
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
@@ -459,7 +479,7 @@ added; the CLI does not remove or rename fields while the schema stays
 | `command` | The command path, from `selfhosted`. |
 | `ok` | `false` when the command failed. |
 | `error` | The error message when `ok` is `false`. |
-| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL` or `SKIP`. |
+| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL`, `SKIP` (the check does not apply) or `NOT CHECKED` (the check applies and did not run; `detail` says why and `fix` what you can do). |
 | `data` | The result of the command (see below). |
 | `output` | The text lines of a command that has no structured result. |
 | `truncated` | `true` when the CLI cut `output` at 1 MiB. |
@@ -499,7 +519,7 @@ The `data` of each command:
 | `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "secretsKeyChecked"}` |
 | `license show` | `{"verified": false, "hasCredential", "license"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
-| `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"fail"\|"skipped"}` |
+| `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"not complete"\|"fail"\|"skipped"}` |
 | `secrets init` (preview) | `{"apply", "namespace", "createNamespace", "secrets"}` |
 | `license pull-secret` (preview) | `{"apply", "licenseId", "createNamespace", "secrets", "skipped"}` |
 

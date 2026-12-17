@@ -125,7 +125,7 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	check := identityCheck + " " + account.name
 	role := firstNonEmpty(account.role, "its EKS Pod Identity association")
 	notChecked := func(why, fix string) checkResult {
-		return checkResult{check: check, status: statusSkip, detail: fmt.Sprintf("%s: not checked: %s", role, why), fix: fix}
+		return checkResult{check: check, status: statusNotChecked, detail: role + ": " + why, fix: fix}
 	}
 
 	var live struct {

@@ -216,6 +216,10 @@ type chartValues struct {
 
 	// chartVersion is the version of the chart of a planned release.
 	chartVersion string
+
+	// config is what the operator set on a planned release, and merged adds
+	// the defaults of its chart.
+	config, merged map[string]any
 }
 
 // tenantEntry is one entry of advanced.tenants.
@@ -601,6 +605,7 @@ func (p *helmPlan) values(release string) (*chartValues, error) {
 		values.hooks += "---\n" + hook.Manifest + "\n"
 	}
 	values.chartVersion = p.Chart.Metadata.Version
+	values.config, values.merged = p.Config, merged
 	return values, err
 }
 
