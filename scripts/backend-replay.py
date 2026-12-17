@@ -176,6 +176,7 @@ async def codex_agents(t, home):
 class BackendFixture(Fixture):
     def __init__(self):
         super().__init__()
+        self.open_socket.set()
         self.fail_posture = False
         self.reads = 0
 
