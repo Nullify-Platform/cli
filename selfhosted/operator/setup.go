@@ -420,7 +420,7 @@ func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) err
 	}
 	arn := values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN
 	if arn == "" || values.PostgreSQL.Mode != "external" || values.PostgreSQL.External.Auth != "rdsIam" ||
-		r.masterPassword != "" || r.databasesExist || r.releaseExists {
+		r.masterPassword != "" || r.databasesExist {
 		return nil
 	}
 

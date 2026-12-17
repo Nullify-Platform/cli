@@ -225,11 +225,11 @@ func TestSavedAnswersLeaveOutTheValuesFiles(t *testing.T) {
 	require.NotContains(t, state.Answers, "object-store-provider", "a changed file must win in the next run")
 }
 
-func TestUnreachable(t *testing.T) {
-	require.True(t, unreachable(&net.OpError{Op: "dial", Err: errors.New("i/o timeout")}))
-	require.True(t, unreachable(fmt.Errorf("get: %w", &net.DNSError{Err: "no such host"})))
-	require.False(t, unreachable(errors.New("the server does not accept TLS")), "a server that answers wrongly is a mistake")
-	require.False(t, unreachable(nil))
+func TestNotReached(t *testing.T) {
+	require.True(t, notReached(&net.OpError{Op: "dial", Err: errors.New("i/o timeout")}))
+	require.True(t, notReached(fmt.Errorf("get: %w", &net.DNSError{Err: "no such host"})))
+	require.False(t, notReached(errors.New("the server does not accept TLS")), "a server that answers wrongly is a mistake")
+	require.False(t, notReached(nil))
 }
 
 func TestCheckImageSignatures(t *testing.T) {

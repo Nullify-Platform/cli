@@ -569,7 +569,7 @@ func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 		config.InsecureSkipVerify = true
 		config.VerifyConnection = verifyChain(config.RootCAs)
 	}
-	if err := c.net.PostgresTLS(ctx, address, config); unreachable(err) {
+	if err := c.net.PostgresTLS(ctx, address, config); notReached(err) {
 		r.add(notReachedFromHere(check, address, err))
 		return
 	} else if err != nil {
@@ -580,9 +580,9 @@ func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 	r.pass(check, fmt.Sprintf("%s accepts TLS (sslmode %s) from this machine%s", address, firstNonEmpty(c.a.postgresSSLMode, "verify-full"), note))
 }
 
-// unreachable reports an error before the server answered: the name does not
+// notReached reports an error before the server answered: the name does not
 // resolve, or no connection opens.
-func unreachable(err error) bool {
+func notReached(err error) bool {
 	var dns *net.DNSError
 	var op *net.OpError
 	return errors.As(err, &dns) || errors.As(err, &op) && op.Op == "dial"
@@ -643,7 +643,7 @@ func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 		return
 	}
 	endpoint := c.a.objectStoreEndpoint()
-	if _, err := c.net.Get(ctx, endpoint); unreachable(err) {
+	if _, err := c.net.Get(ctx, endpoint); notReached(err) {
 		r.add(notReachedFromHere(check, endpoint, err))
 		return
 	} else if err != nil {
