@@ -56,6 +56,7 @@ func configInitCommand(s *settings) *cobra.Command {
 					return err
 				}
 				a.licenseAirgapped = s.offline(claims)
+				a.licenseAIMode = licenseAIMode(claims)
 			}
 			if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
 				if k, err := s.kube(cmd); err == nil {

@@ -40,6 +40,9 @@ type setupCheck struct {
 	// installed is true when the release exists: the names must then point
 	// at its load balancer.
 	installed bool
+	// bootstrap is true when setup creates the databases with the master
+	// user of --postgres-master-password.
+	bootstrap bool
 }
 
 // run runs every setup check that applies.
@@ -52,10 +55,14 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkCertificate(ctx, r)
 	c.checkLoadBalancer(ctx, r)
 	c.checkPostgres(ctx, r)
+	c.checkPostgresDatabases(r)
 	c.checkObjectStore(ctx, r)
 	c.checkIssuer(ctx, r)
+	c.checkIngressController(ctx, r)
 	c.checkSourceControl(ctx, r)
+	c.checkGitHubAppCredentials(ctx, r)
 	c.checkAIGateway(ctx, r)
+	c.checkAIKeyInputs(ctx, r)
 }
 
 func (c *setupCheck) checkLicense(r *report) {
@@ -91,10 +98,11 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 	const check = "licence install"
 	claims := c.lic.claims
 	if claims.InstallID == "" {
+		r.add(checkResult{check: check, status: statusFail, detail: downloadLicense(claims), fix: c.k.installLicenseFix()})
 		return
 	}
 	secret := firstNonEmpty(c.values.Advanced.Secrets.GeneratedSecret, name(c.k.release, "generated"))
-	request := fmt.Sprintf("nullify selfhosted license request --kube-context %s --namespace %s --release %s", c.k.context, c.k.namespace, c.k.release)
+	request := c.k.licenseRequestCommand()
 	_, data, found, err := readSecret(ctx, c.k, secret)
 	if err != nil {
 		r.fail(check, err.Error())
@@ -154,7 +162,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 	token, err := c.s.registryToken(ctx, nil)
 	if err != nil {
 		r.add(checkResult{check: "registry pull", status: statusFail, detail: "get a registry login with the licence credential: " + err.Error(),
-			fix: "check the HTTPS egress of this machine to the distribution service; if the credential was rotated, ask Nullify for a new licence file"})
+			fix: distributionFix(err)})
 		return
 	}
 	registry := release.RegistryFromToken(token)
@@ -192,8 +200,10 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 		return
 	}
 	targets := []string{endpoints.BillingURL}
+	machine := map[string]bool{}
 	if dist, err := c.s.distributionURL(c.lic.claims); err == nil {
 		targets = append(targets, dist)
+		machine[dist] = true
 	}
 	if c.lic.claims.AISourceValue() == "nullify-gateway" && endpoints.GatewayURL != "" {
 		targets = append(targets, endpoints.GatewayURL)
@@ -210,12 +220,34 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 						"ask Nullify for a licence that names the service URLs to use"})
 				continue
 			}
-			r.add(checkResult{check: "egress " + hostOf(target), status: statusFail, detail: fmt.Sprintf("this machine cannot reach %s: %v", target, err),
-				fix: "allow HTTPS (443) from the cluster nodes and from this machine to " + hostOf(target) + ", or set the proxy of the install"})
+			r.add(egressFailure(target, err, c.values, !machine[target]))
 			continue
 		}
 		r.pass("egress "+hostOf(target), target+" answers from this machine; the cluster must reach it too")
 	}
+}
+
+// egressFailure is the row of an address of Nullify that this machine cannot
+// reach. The probe goes through $HTTPS_PROXY of this shell. An address that
+// only the cluster calls (billing, the AI gateway) is a warning: the probe
+// Pod of step preflight of setup --apply tests it from the cluster. An
+// address that this machine calls itself (the distribution service) is a
+// FAIL.
+func egressFailure(target string, err error, values *chartValues, clusterOnly bool) checkResult {
+	host := hostOf(target)
+	clusterProxy := "If the cluster needs a proxy, set advanced.proxy.httpsProxy: <proxy URL> in a values file and pass it with -f"
+	if !clusterOnly {
+		return checkResult{check: "egress " + host, status: statusFail, detail: fmt.Sprintf("this machine cannot reach %s: %v", target, err),
+			fix: "allow HTTPS (443) to " + host + " from this machine and from the cluster nodes. If this machine needs a proxy, set HTTPS_PROXY=<proxy URL> in this shell and run setup again. " + clusterProxy}
+	}
+	result := checkResult{check: "egress " + host, status: statusWarn,
+		detail: fmt.Sprintf("this machine cannot reach %s: %v; only the cluster calls it, and step preflight of setup --apply tests it from a Pod in the release namespace", target, err),
+		fix:    "allow HTTPS (443) from the cluster nodes to " + host + ". " + clusterProxy}
+	if values != nil && values.Advanced.Proxy.HTTPSProxy != "" {
+		result.detail += fmt.Sprintf("; the release reaches it through the proxy %s", values.Advanced.Proxy.HTTPSProxy)
+		result.fix = "allow the proxy " + values.Advanced.Proxy.HTTPSProxy + " to reach " + host + " on HTTPS (443)"
+	}
+	return result
 }
 
 // publicHosts are the host names of the release, by role.
@@ -276,7 +308,7 @@ func exposedRole(role string, a *answers) bool {
 // saasWebhooks reports whether a source control service on the internet
 // sends webhooks to the install.
 func (a *answers) saasWebhooks() bool {
-	if a.webhooks == "relay" || a.profile == "airgapped" || a.licenseAirgapped {
+	if a.webhooks == "relay" || a.ingressMode == "none" || a.profile == "airgapped" || a.licenseAirgapped {
 		return false
 	}
 	switch a.scm {
@@ -423,7 +455,7 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 	switch {
 	case len(internal) > 0:
 		r.pass(check, "private: "+strings.Join(internal, ", "))
-	case slices.Contains(cloudIngressClasses, c.values.Ingress.ClassName) || (c.values.Ingress.ClassName == "" && slices.Contains([]string{"eks", "gke"}, c.values.Platform)):
+	case slices.Contains(cloudIngressClasses, c.values.Ingress.ClassName) || (c.values.Ingress.ClassName == "" && slices.Contains([]string{"eks", "gke", "oke"}, c.values.Platform)):
 		r.pass(check, "the cloud ingress class makes the load balancer at the install")
 	case len(public) > 0:
 		r.add(checkResult{check: check, status: statusWarn, detail: "only public load balancers: " + strings.Join(public, ", "),
@@ -437,6 +469,45 @@ func (c *setupCheck) checkLoadBalancer(ctx context.Context, r *report) {
 // notTestedFromValues is the detail of an external dependency that setup
 // cannot test from its answers.
 const notTestedFromValues = "external, from your values files: setup does not test this connection; make sure that the cluster nodes reach it"
+
+// checkIngressController checks that the namespace of the ingress controller
+// has Pods: the NetworkPolicy admits that namespace only, so with a wrong
+// one nobody reaches the web app after the install.
+func (c *setupCheck) checkIngressController(ctx context.Context, r *report) {
+	if c.a == nil || c.a.ingressPeerNamespace == "" || c.a.ingressMode == "none" {
+		return
+	}
+	const check = "ingress controller"
+	namespace := c.a.ingressPeerNamespace
+	fix := "name the namespace of the ingress controller or Gateway Pods with --ingress-peer-namespace (kubectl get pods --all-namespaces lists them)"
+
+	out, err := c.k.kubectl(ctx, "get", "pods", "--namespace", namespace, "--field-selector", "status.phase=Running", "--output", "name")
+	switch {
+	case err != nil:
+		r.add(checkResult{check: check, status: statusWarn, detail: "list the Pods of namespace " + namespace + ": " + err.Error(), fix: fix})
+	case strings.TrimSpace(string(out)) == "":
+		r.add(checkResult{check: check, status: statusFail, fix: fix,
+			detail: "namespace " + namespace + " has no running Pods, and the NetworkPolicy of the release admits only the ingress controller there"})
+	default:
+		r.pass(check, "the NetworkPolicy admits the Pods of namespace "+namespace)
+	}
+}
+
+// checkPostgresDatabases warns when nothing in the install creates the
+// databases: the migration Job signs in with an IAM token and runs only the
+// schema migrations. Setup cannot sign in to look for them.
+func (c *setupCheck) checkPostgresDatabases(r *report) {
+	if c.values == nil || c.installed || c.bootstrap {
+		return
+	}
+	external := c.values.PostgreSQL.External
+	if c.values.PostgreSQL.Mode != "external" || external.Auth != "rdsIam" || external.Bootstrap.MasterSecret != "" {
+		return
+	}
+	r.add(checkResult{check: "postgresql databases", status: statusWarn,
+		detail: "with IAM sign-in (postgresql.external.auth rdsIam) the install does not create the databases, the extensions and the IAM roles, and stops at the migrations when they do not exist",
+		fix:    "pass --postgres-master-password (and --postgres-master-user) so that setup creates them; ignore this row when you created them"})
+}
 
 // checkPostgres connects to an external PostgreSQL server and checks its
 // TLS certificate as the sslmode of the answers does.
@@ -521,6 +592,10 @@ func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 	}
 	if c.a == nil || !c.a.external(c.a.storeMode) {
 		r.skip(check, "in the cluster")
+		return
+	}
+	if !c.a.externalStore() {
+		r.skip(check, notTestedFromValues)
 		return
 	}
 	endpoint := c.a.objectStoreEndpoint()

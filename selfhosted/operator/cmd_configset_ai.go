@@ -30,7 +30,9 @@ type aiChange struct {
 
 func (c *aiChange) flags(cmd *cobra.Command) {
 	f := cmd.Flags()
-	f.StringVar(&c.answers.aiProviders, "ai-providers", "", "turn AI on with these providers, as setup does: anthropic, fireworks or both comma-separated, openaiCompatible, or off")
+	f.StringVar(&c.answers.aiProviders, "ai-providers", "", "turn AI on with these providers, as setup does: anthropic, bedrock and fireworks, comma-separated with the primary first; openaiCompatible alone; nullify alone (a licence with the Nullify AI gateway); or off")
+	f.StringVar(&c.answers.bedrockRegion, "bedrock-region", "", "AWS region of Amazon Bedrock (with --ai-providers bedrock, on eks only)")
+	f.StringVar(&c.answers.bedrockModelSpec, "bedrock-models", "", "Bedrock models as id=wire:inputUSD:outputUSD per million tokens, comma-separated (with --ai-providers bedrock)")
 	f.StringVar(&c.answers.aiBaseURL, "ai-base-url", "", "OpenAI-compatible gateway base URL (with --ai-providers openaiCompatible)")
 	f.StringVar(&c.answers.aiModelSpec, "ai-model", "", "gateway model as id:inputUSD:outputUSD per million tokens (with --ai-providers openaiCompatible)")
 	c.inputs = map[string]*string{}
@@ -51,6 +53,28 @@ func (c *aiChange) given() bool {
 	return false
 }
 
+// readRelease takes the platform, the air gap and the AI mode of the
+// installed release, which decide the providers that it can use. changes are
+// the key=value arguments: one that sets ai.mode decides the AI mode.
+func (c *aiChange) readRelease(ctx context.Context, k *kube, changes []string) error {
+	if c.answers.aiProviders == "" {
+		return nil
+	}
+	values, computed, err := installedValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	c.answers.platform = values.Platform
+	if airGapped, _ := valuesAt(computed, "advanced.airGapped"); airGapped == true {
+		c.answers.profile = "airgapped"
+	}
+	setsMode := slices.ContainsFunc(changes, func(change string) bool { return strings.HasPrefix(change, "ai.mode=") })
+	if mode, _ := valuesAt(computed, "ai.mode"); mode == aiModeGateway && !setsMode {
+		c.answers.licenseAIMode = aiModeGateway
+	}
+	return nil
+}
+
 // resolve reads the provider keys and returns the keys of the values that
 // change, which change applies.
 func (c *aiChange) resolve() ([]string, error) {
@@ -69,6 +93,9 @@ func (c *aiChange) resolve() ([]string, error) {
 	}
 	if err := c.answers.validateAI(); err != nil {
 		return nil, err
+	}
+	if slices.Contains(c.answers.aiProviderList(), "bedrock") && c.answers.bedrockRegion == "" {
+		return nil, fmt.Errorf("%w: --ai-providers bedrock needs --bedrock-region", ErrInvalidOption)
 	}
 	if c.answers.aiProviderList() == nil {
 		return []string{"ai.enabled"}, nil
