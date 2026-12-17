@@ -209,6 +209,9 @@ func TestValuesInitRender(t *testing.T) {
 		{name: "otlp observability", profile: "production", change: func(a *answers) {
 			a.observabilityMode, a.otlpEndpoint = "otlp", "https://otlp.acme.example"
 		}},
+		{name: "alerts to slack", profile: "production", change: func(a *answers) { a.alertReceiver = "slack:alerts" }},
+		{name: "alerts to pagerduty", profile: "production", change: func(a *answers) { a.alertReceiver = "pagerduty:alerts" }},
+		{name: "alerts to a webhook", profile: "production", change: func(a *answers) { a.alertReceiver = "webhook:alerts" }},
 		{name: "observability off", profile: "minimal", change: func(a *answers) { a.observabilityMode = "off" }},
 		{name: "relay webhooks", profile: "production", change: func(a *answers) { a.webhooks = "relay" }},
 		{name: "own registry with a pull secret", profile: "production", change: func(a *answers) {

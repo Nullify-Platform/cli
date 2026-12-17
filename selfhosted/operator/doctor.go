@@ -54,6 +54,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkPlatform(values, r)
 	checkWebhooks(values, r)
 	checkAlertCoverage(values, r)
+	checkAlertReceivers(values, r)
 	checkSandboxDNS(ctx, k, values, r)
 	checkSCMPrivateRanges(ctx, k, values, r)
 	if values.Advanced.NetworkPolicy.Enabled {
@@ -264,6 +265,30 @@ func checkAlertCoverage(values *chartValues, r *report) {
 		r.add(checkResult{check: "alert coverage", status: statusWarn, detail: "omitted " + strings.Join(omissions, ", "),
 			fix: "configure sources that your observability backend receives and enable their matching alert settings"})
 	}
+}
+
+// checkAlertReceivers warns when the Grafana of the release has nobody to send
+// an alert to. A chart without receivers has no such option.
+func checkAlertReceivers(values *chartValues, r *report) {
+	const check = "alert receivers"
+	alerting := values.Observability.Alerting
+	if values.Observability.Mode != "bundled" || !alerting.Enabled || alerting.Receivers == nil {
+		return
+	}
+
+	if alerting.Receivers["critical"].empty() && alerting.Receivers["warning"].empty() {
+		r.add(checkResult{check: check, status: statusWarn, detail: "none: alerts show in Grafana only, and nobody is told when the install has a fault",
+			fix: "make a Secret with the key url (Slack or a webhook) or integration-key (PagerDuty) and name it in observability.alerting.receivers.critical, for example with slackWebhookSecret"})
+		return
+	}
+
+	np := values.Advanced.NetworkPolicy
+	if np.Enabled && np.AllowExternalEgress != nil && !*np.AllowExternalEgress && len(np.AllowedEgressCIDRs) == 0 {
+		r.add(checkResult{check: check, status: statusWarn, detail: "the NetworkPolicies close every external address, so Grafana cannot reach the receiver",
+			fix: "use a receiver on your network and add its CIDR to advanced.networkPolicy.allowedEgressCIDRs"})
+		return
+	}
+	r.pass(check, "set; this check does not send a test alert")
 }
 
 func checkTools(ctx context.Context, r *report) {
