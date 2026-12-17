@@ -26,7 +26,7 @@ var chartNamesFile string
 var cliNames = []string{
 	"configmap/maintenance",
 	"secret/generated", "secret/license", "secret/license-candidate", "secret/registry", "secret/setup",
-	"secret/postgres-bootstrap", "secret/postgres-readonly", "secret/minio-tls", "secret/postgresql-tls", "secret/minio-users",
+	"secret/postgres-bootstrap", "secret/postgres-readonly", "secret/minio-tls", "secret/postgresql", "secret/postgresql-tls", "secret/minio-users",
 	"secret/temporal-tls", "secret/temporal-client-tls", "secret/ai", "secret/oidc",
 }
 

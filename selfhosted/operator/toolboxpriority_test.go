@@ -58,7 +58,11 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 			{match: "kubectl *get pods *", out: waiting},
 			{match: "kubectl *get events *", out: `{"items":[{"reason":"FailedMount","message":"configmap \"kube-root-ca.crt\" not found"},{"reason":"Pulling","message":"Pulling image"}]}`},
 		}},
-		{name: "an image pull that fails gets the whole time", limit: 100 * time.Millisecond, waits: -1, want: "ImagePullBackOff: 503", responses: []response{
+		{name: "an image pull that fails does not stop the wait", limit: time.Hour, waits: 3, want: "CreateContainerConfigError: couldn't find key url", responses: []response{
+			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"503"`, 1),
+				next: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"CreateContainerConfigError","message":"couldn't find key url"`, 1)},
+		}},
+		{name: "an image pull that still fails at the end of the time", waits: 1, want: "ImagePullBackOff: 503", responses: []response{
 			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"503"`, 1)},
 		}},
 		{name: "no known reason at the end of the time", waits: 1, want: "timed out waiting for the condition", responses: []response{
@@ -82,12 +86,8 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 
 			require.ErrorContains(t, err, tt.want)
 			log := strings.Join(loggedCalls(t, calls), "\n")
-			if tt.waits >= 0 {
-				require.Equal(t, tt.waits, strings.Count(log, " wait "))
-			} else {
-				require.GreaterOrEqual(t, strings.Count(log, " wait "), 2)
-				require.Equal(t, 1, strings.Count(k.stderr.(*bytes.Buffer).String(), "does not start yet"))
-			}
+			require.Equal(t, tt.waits, strings.Count(log, " wait "))
+			require.Equal(t, min(tt.waits-1, 1), strings.Count(k.stderr.(*bytes.Buffer).String(), "does not start yet"))
 			require.Contains(t, log, "delete pod box")
 		})
 	}

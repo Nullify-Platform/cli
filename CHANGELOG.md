@@ -17,6 +17,10 @@
 
 ### Added
 
+- `nullify selfhosted doctor --in-cluster` tests the isolation of the sandboxes: the row `sandbox isolation` fails when a Pod with the labels of a sandbox reaches the Kubernetes API, a kubelet, SSH of a node or the metadata service. With `--no-pods`, the probes of `--in-cluster` do not run, and `doctor` says so.
+- `nullify selfhosted setup` and `config init` ask where critical alerts go (`--alert-receiver slack:SECRET`, `pagerduty:SECRET` or `webhook:SECRET`). `setup`, `preflight` and `doctor` warn when an install with the bundled Grafana has no alert receiver, or when its NetworkPolicies close every external address.
+- `nullify selfhosted doctor` and `preflight` warn when the nodes that accept the task Jobs have no room for the Jobs that `advanced.jobs.maxConcurrent` allows in its three pools together, and name the value that fits.
+- `nullify selfhosted secrets init`, `install` and `upgrade` make the certificate of the bundled PostgreSQL (`<release>-postgresql-tls`) for a chart that uses it, and `health` checks when it expires.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
@@ -24,7 +28,7 @@
 - `nullify selfhosted setup --admin-group` gives the admin role to a group of the OIDC issuer. Setup refuses Microsoft Entra ID without it: Entra does not say that an email is verified, so `--admin-email` alone makes no administrator.
 - `nullify selfhosted setup --private-cidrs` and `--private-ca-file` connect an identity provider or an AI gateway on a private network. Setup finds a private address that the NetworkPolicies block, and a certificate that the install does not trust. `--scm-cidrs` and `--scm-ca-file` also work with GitLab Self-Managed.
 - `nullify selfhosted setup` says when the folder has a `values-infra.yaml` that the command does not use, and names the host of the database and the object store in its plan.
-- `nullify selfhosted setup` sets `advanced.jobs.maxConcurrent: 4` on a cluster with 16 CPUs or fewer, which limits the Jobs that run at the same time in each pool, and shows it in its plan.
+- `nullify selfhosted setup` sets `advanced.jobs.maxConcurrent` to a third of the Jobs that fit the nodes that `advanced.jobs.nodeSelector` picks, after the other Pods, when that is lower than the limit of the chart. A third, because each of the three pools gets the limit. It shows the limit in its plan. It sets none when a node autoscaler adds nodes or your values files have one. Before, it set 4 on a cluster with 16 CPUs or fewer, whatever nodes the Jobs use.
 - `nullify selfhosted setup` warns when this machine does not trust the certificate of `--tls-cert`: a missing intermediate certificate, or a private CA that the clients must trust.
 - `nullify selfhosted setup` prints the outbound addresses that a firewall must allow, with the port, the machine that opens the connection and the reason.
 - `nullify selfhosted setup` and `config init` ask for the IAM role of the ServiceAccounts on Amazon EKS (`--aws-role-arn`), and setup lists the Amazon S3 buckets to make before the install.
@@ -35,6 +39,14 @@
 
 ### Fixed
 
+- `nullify selfhosted upgrade` lists the migrations over a connection that the installed PostgreSQL accepts when the upgrade turns on its TLS (`postgresql.internal.tls.enabled`). Before, this step waited for a certificate that did not exist yet, and the upgrade stopped. The preview warns about a Secret that the upgrade makes itself, and no longer fails on it.
+- `nullify selfhosted setup`, `install` and `upgrade` run failed migrations again with the same command when the database is in the cluster. Before, they kept the failed Job until you deleted it.
+- `nullify selfhosted rollback` and `restore` stop before any change when Argo CD manages the release, or Flux manages it and its HelmRelease is not suspended. `restore --secrets-only` works as before.
+- After `nullify selfhosted license install`, the release settings (billing mode, AI mode, region) come from the licence in the cluster, not from the older file of the install profile.
+- `nullify selfhosted backup`, `upgrade` with its backup, `restore` and `rollback` read and write the Temporal databases of an external PostgreSQL with the login of the Temporal role. Before, they used the owner role, and the dump stopped with `permission denied for table schema_version` when that role was not a superuser.
+- `nullify selfhosted restore --rehearsal` refuses the PostgreSQL archive of the backup (`postgresql.cloudnativepg.backup.destinationPath`). Before, the copy could write to the archive of production and delete its expired backups.
+- `nullify selfhosted restore` on a cluster without the release names the backup stores that the restored release would share with the installation of the backup, in the preview and before the confirmation.
+- The check before `nullify selfhosted upgrade` uses the network policy that the new chart makes for its hooks, so it reaches a database server that only the new values name.
 - `nullify selfhosted doctor`, `health` and the other commands that start a toolbox Pod say why the Pod cannot start, such as a Secret that does not exist, and stop after about 30 seconds when only a person can fix it. For an image pull that fails they print the reason and keep waiting. Before, they waited 5 minutes and said only that the time ran out.
 - `nullify selfhosted uninstall` without `--purge` warns before it starts, also in the preview, when the installed chart version deletes the CloudNativePG database, and says that a database is kept only when helm keeps it.
 - `nullify selfhosted setup`, `preflight` and `doctor` no longer fail on an empty `postgresql.external.existingSecret` when the release signs in to PostgreSQL with IAM. Before, setup could not install on Amazon RDS or Aurora with IAM sign-in, unless a values file named a Secret there.

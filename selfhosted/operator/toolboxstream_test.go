@@ -176,9 +176,16 @@ func TestDumpTOCSendsMoreOnlyWhenTheHeadIsTooShort(t *testing.T) {
 func TestAStalledDumpStops(t *testing.T) {
 	setForTest(t, &streamStall, 200*time.Millisecond)
 	fakeExec(t, `printf part; exec sleep 60`)
-	var out bytes.Buffer
+	var out lockedBuffer
+	// A slow machine can need longer than streamStall to start the command.
+	stalled := func(ctx context.Context) error {
+		if out.String() == "" {
+			return nil
+		}
+		return dumpStalled(ctx)
+	}
 
-	err := (&toolbox{k: testKube(), pod: "box"}).execStream(t.Context(), nil, &out, "dump", dumpStalled, "pg_dump")
+	err := (&toolbox{k: testKube(), pod: "box"}).execStream(t.Context(), nil, &out, "dump", stalled, "pg_dump")
 
 	require.ErrorIs(t, err, ErrConnectionLost)
 	require.Equal(t, "part", out.String())
@@ -186,7 +193,8 @@ func TestAStalledDumpStops(t *testing.T) {
 
 func TestARestoreWaitsForPsqlAndStopsWhenItIsGone(t *testing.T) {
 	setForTest(t, &streamStall, 100*time.Millisecond)
-	const quiet = `if (( n == 1 )); then cat >/dev/null; `
+	// The restore and the checks can start at the same time, so the script knows a check by its command.
+	const quiet = `if [[ "$*" == *"/proc/"* ]]; then echo x >>"$FAKE_DIR/checks"; else cat >/dev/null; `
 	box := &toolbox{k: testKube(), pod: "box"}
 
 	fakeExec(t, quiet+`sleep 2; exit 0; fi; echo running; exit 0`)
@@ -195,7 +203,7 @@ func TestARestoreWaitsForPsqlAndStopsWhenItIsGone(t *testing.T) {
 	fake := fakeExec(t, quiet+`exec sleep 60; fi; echo ended; exit 0`)
 	err := box.execStream(t.Context(), bytes.NewReader([]byte("dump")), new(bytes.Buffer), "restore", box.restoreStalled(), "psql")
 	require.ErrorIs(t, err, ErrConnectionLost)
-	require.Equal(t, 1+restoreStrikes, execCalls(t, fake))
+	require.Len(t, mustRead(t, filepath.Join(fake, "checks")), restoreStrikes*len("x\n"))
 }
 
 func TestAnExecWithoutAnAnswerStops(t *testing.T) {

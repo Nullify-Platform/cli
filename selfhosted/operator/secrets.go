@@ -803,6 +803,16 @@ const cliManager = "nullify-cli"
 // secretsInitFix is the fix of a check that secrets init --apply resolves.
 const secretsInitFix = "nullify selfhosted secrets init --apply"
 
+// madeBySecretsInit turns a failed Secret check into a warning when secrets
+// init, a later step of the same upgrade, resolves it.
+func madeBySecretsInit(result checkResult) checkResult {
+	if result.status == statusFail && result.fix == secretsInitFix {
+		result.status = statusWarn
+		result.detail += " (secrets init adds it after the backup)"
+	}
+	return result
+}
+
 // needsPatch reports whether an owned Secret of release lacks keys, the keep
 // annotation or a label of secretLabels.
 func needsPatch(secret clusterSecret, added map[string][]byte, release string) bool {
