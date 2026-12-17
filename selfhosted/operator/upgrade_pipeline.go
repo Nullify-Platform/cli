@@ -227,7 +227,7 @@ type upgradeTarget struct {
 }
 
 // resolveTarget finds release to in the signed index, checks its release.json,
-// refuses a target that this CLI, the facts schema or the upgrade rules do not
+// refuses a withdrawn target and a target that this CLI, the facts schema or the upgrade rules do not
 // allow, prints the release notes and required actions of every release from
 // the installed one to the target, and returns the verified chart archive.
 func resolveTarget(ctx context.Context, k *kube, src releaseSource, to, cliVersion string) (*upgradeTarget, error) {
@@ -238,6 +238,29 @@ func resolveTarget(ctx context.Context, k *kube, src releaseSource, to, cliVersi
 	if err != nil {
 		return nil, err
 	}
+	if err := index.CheckNotWithdrawn(to); err != nil {
+		return nil, err
+	}
+	return verifyTarget(ctx, k, src, index, to, cliVersion)
+}
+
+// resumeTarget is resolveTarget for an operation that already started. It
+// only warns about a withdrawn release: the database can have the schema of
+// the release, and an install without a backup has no other way to continue.
+func resumeTarget(ctx context.Context, k *kube, src releaseSource, to, cliVersion string) (*upgradeTarget, error) {
+	index, err := src.Index(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := index.CheckNotWithdrawn(to); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: WARNING: %v. The resume continues, because the operation already started. "+
+			"After it, upgrade to another release; or stop now and revert with nullify selfhosted rollback --backup <dir> --apply (it %s)\n", err, replacesData)
+	}
+	return verifyTarget(ctx, k, src, index, to, cliVersion)
+}
+
+// verifyTarget checks release to of index for resolveTarget and resumeTarget.
+func verifyTarget(ctx context.Context, k *kube, src releaseSource, index *release.Index, to, cliVersion string) (*upgradeTarget, error) {
 	if _, ok := index.Entry(to); !ok {
 		return nil, fmt.Errorf("%w: %s is not in the release index of the licence", release.ErrNotEntitled, to)
 	}
@@ -626,7 +649,7 @@ func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cl
 		if src == nil {
 			return nil, fmt.Errorf("%w: no release source to verify release %s again", ErrUnverifiedChart, j.To)
 		}
-		target, err := resolveTarget(ctx, k, src, j.To, cliVersion)
+		target, err := resumeTarget(ctx, k, src, j.To, cliVersion)
 		if err != nil {
 			return nil, fmt.Errorf("verify release %s again for the resume: %w", j.To, err)
 		}

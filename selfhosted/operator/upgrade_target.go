@@ -73,6 +73,8 @@ type UpgradeCheck struct {
 	NoPath bool `json:"noPath,omitempty"`
 	// MinUpgradeFrom is the minUpgradeFrom of Latest when NoPath is true.
 	MinUpgradeFrom string `json:"minUpgradeFrom,omitempty"`
+	// Withdrawn is why Nullify withdrew the installed release.
+	Withdrawn string `json:"withdrawn,omitempty"`
 	// Values is the result of upgrade --check when it renders the chart of
 	// Next with the values of the install: accepted, refused or notRendered.
 	Values string `json:"values,omitempty"`
@@ -151,13 +153,17 @@ func (c UpgradeCheck) noPathError() error {
 
 // upgradePath returns the releases from installed to the newest release of
 // the index, one upgrade each: each step is the newest release whose
-// minUpgradeFrom allows an upgrade from the step before.
+// minUpgradeFrom allows an upgrade from the step before. No step is a
+// withdrawn release.
 func upgradePath(index *release.Index, installed string) []string {
 	var path []string
 	from := installed
 	for {
 		next := ""
 		for _, entry := range index.Releases {
+			if entry.Withdrawn != "" {
+				continue
+			}
 			if release.Compare(entry.Version, from) <= 0 {
 				continue
 			}
@@ -193,6 +199,9 @@ func checkUpgrade(ctx context.Context, k *kube, src releaseSource) (UpgradeCheck
 // compareIndex compares the installed release with the release index.
 func compareIndex(index *release.Index, installed string) UpgradeCheck {
 	check := UpgradeCheck{Installed: installed, UpToDate: true}
+	if entry, ok := index.Entry(installed); ok {
+		check.Withdrawn = entry.Withdrawn
+	}
 	latest, ok := index.Latest()
 	if ok {
 		check.Latest = latest.Version
@@ -210,7 +219,20 @@ func compareIndex(index *release.Index, installed string) UpgradeCheck {
 	return check
 }
 
+// withdrawnWarning is the warning of an install that runs a withdrawn release.
+// next is a newer release of the licence, or empty.
+func withdrawnWarning(installed, reason, next string) string {
+	fix := "No newer release is available to this licence: ask Nullify which release to use."
+	if next != "" {
+		fix = "Release " + next + " is available: nullify selfhosted upgrade shows the upgrade."
+	}
+	return fmt.Sprintf("WARNING: Nullify withdrew the installed release %s: %s. The install continues to work. %s", installed, reason, fix)
+}
+
 func (c UpgradeCheck) print(w io.Writer) {
+	if c.Withdrawn != "" {
+		_, _ = fmt.Fprintln(w, withdrawnWarning(c.Installed, c.Withdrawn, c.Next))
+	}
 	if c.NoPath {
 		_, _ = fmt.Fprintf(w, "No upgrade path from release %s: release %s, the newest release of the licence, upgrades only from %s or later, and no release of the licence upgrades from %s. Ask Nullify for a release that upgrades from %s.\n",
 			c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed, c.Installed)

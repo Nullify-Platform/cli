@@ -26,6 +26,8 @@ var (
 	ErrUpgradePath = errors.New("unsupported upgrade path")
 	// ErrNotEntitled is returned when the licence gives no access to a release version.
 	ErrNotEntitled = errors.New("the licence gives no access to this release")
+	// ErrWithdrawn is returned when Nullify withdrew the release.
+	ErrWithdrawn = errors.New("the release is withdrawn")
 	// ErrUnauthorized is returned when the distribution service does not accept the licence credential.
 	ErrUnauthorized = errors.New("the distribution service does not accept the licence")
 	// ErrForbidden is returned when the distribution service refuses the licence access.

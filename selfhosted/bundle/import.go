@@ -108,6 +108,9 @@ func Import(ctx context.Context, bundlePath string, keys release.KeySet, cache *
 	default:
 		imported.Index = index
 	}
+	if err := checkNotWithdrawn(index, cache, keys, now(), version); err != nil {
+		return nil, err
+	}
 
 	imported.Dir, err = replaceDir(cache, version, staging)
 	if err != nil {
@@ -415,6 +418,19 @@ func storeIndex(dir string, keys release.KeySet, at time.Time, cache *release.Ca
 		return nil, fmt.Errorf("%w: index.json without index.json.sig: %w", ErrBadBundle, err)
 	}
 	return cache.StoreIndex(keys, at, raw, sig)
+}
+
+// checkNotWithdrawn refuses a release that the index of the bundle, or the newer cached index, withdraws. A
+// cached index that does not verify says nothing here: cache.Manifest refuses every release with it.
+func checkNotWithdrawn(index *release.Index, cache *release.Cache, keys release.KeySet, at time.Time, version string) error {
+	if index == nil {
+		cached, err := cache.Index(keys, at)
+		if err != nil {
+			return nil //nolint:nilerr // see above
+		}
+		index = cached
+	}
+	return index.CheckNotWithdrawn(version)
 }
 
 // replaceDir moves the staging directory to the cache directory of version and removes the old copy.

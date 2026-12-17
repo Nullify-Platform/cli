@@ -306,6 +306,42 @@ func (s *settings) cachedRelease(version string) (*release.Manifest, *release.Ca
 	return m, cache, nil
 }
 
+// newInstallChart is licensedChart for a new install, which refuses a
+// withdrawn release.
+func (s *settings) newInstallChart(cmd *cobra.Command, lic *installLicenseFile) error {
+	version, own := strings.TrimPrefix(s.version, "v"), s.chart != ""
+	err := s.licensedChart(cmd, lic)
+	if own || version == "" {
+		return err
+	}
+	if withdrawn := s.cachedWithdrawal(version); withdrawn != nil {
+		if s.removeChart != nil {
+			s.removeChart()
+			s.removeChart = nil
+		}
+		return withdrawn
+	}
+	return err
+}
+
+// cachedWithdrawal returns release.ErrWithdrawn when the cached release index
+// withdraws version. Without a cached index that verifies, it returns nil.
+func (s *settings) cachedWithdrawal(version string) error {
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return nil //nolint:nilerr // no key, so no index to read
+	}
+	cache, err := s.releaseCache()
+	if err != nil {
+		return nil //nolint:nilerr // no cache, so no index to read
+	}
+	index, err := cache.Index(keys, s.now())
+	if err != nil {
+		return nil //nolint:nilerr // no index that says something about version
+	}
+	return index.CheckNotWithdrawn(version)
+}
+
 // licensedChart sets --chart to the signed chart of the licence: pulled by
 // digest from the registry with the licence credential, or from the release
 // cache of an imported offline bundle on an air-gapped install. helm reads a

@@ -369,7 +369,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.licensedChart(r.cmd, r.lic); err != nil {
+	if err := s.newInstallChart(r.cmd, r.lic); err != nil {
 		return fmt.Errorf("get the signed chart: %w", err)
 	}
 	if s.removeChart != nil {
