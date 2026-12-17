@@ -184,7 +184,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 		}
 	}
 	if o.license != nil {
-		if err := writeInstallLicense(ctx, k, o.license); err != nil {
+		if err := writeInstallLicense(ctx, k, values, o.license); err != nil {
 			return fmt.Errorf("%w%s", err, retryHint)
 		}
 	}

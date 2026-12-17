@@ -88,13 +88,22 @@ func valuesSetting(files []string, path []string) (string, bool) {
 }
 
 // writeInstallLicense writes the licence bundle to the licence Secret of the
-// release.
-func writeInstallLicense(ctx context.Context, k *kube, lic *installLicenseFile) error {
+// release. The credential gets its own key when the chart of values and the
+// chart of a release that runs now both read it there.
+func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic *installLicenseFile) error {
 	_, installed, _, err := readSecret(ctx, k, lic.secret)
 	if err != nil {
 		return err
 	}
-	data, err := renewedLicenseData(lic.bundle, installed, time.Now())
+	split := values != nil && values.facts.splitsCredential()
+	if split {
+		running, found, err := splitCredentialFact(ctx, k)
+		if err != nil {
+			return err
+		}
+		split = running || !found
+	}
+	data, err := renewedLicenseData(lic.bundle, installed, split, time.Now())
 	if err != nil {
 		return err
 	}
