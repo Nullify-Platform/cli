@@ -29,8 +29,8 @@ type InstallState struct {
 	VulnData    InstallVulnData    `json:"vulnData"`
 	Migrations  InstallMigrations  `json:"migrations"`
 	Maintenance InstallMaintenance `json:"maintenance"`
-	// LicenseSync is empty for a release that does not report it.
-	LicenseSync InstallLicenseSync `json:"licenseSync"`
+	// LicenseSync is nil for a release that does not report it.
+	LicenseSync *InstallLicenseSync `json:"licenseSync"`
 }
 
 // InstallLicense is the verified licence of the install.
