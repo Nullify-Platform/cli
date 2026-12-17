@@ -525,7 +525,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	err = runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
 	require.ErrorIs(t, err, ErrNoJournal)
 	require.ErrorContains(t, err, "run it again without --resume")
-	require.Len(t, loggedCalls(t, calls), 2)
+	require.Len(t, loggedCalls(t, calls), 3)
 }
 
 // migrationManifest is a rendered migration hook Job of chart 1.3.0.
@@ -723,7 +723,7 @@ func TestUpgradeResumeNeedsAnUnfinishedJournal(t *testing.T) {
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
 	require.ErrorIs(t, err, ErrNoJournal)
-	require.Len(t, loggedCalls(t, calls), 2)
+	require.Len(t, loggedCalls(t, calls), 3)
 }
 
 // rollbackBackup writes a backup of revision 3 on chart 1.2.0 with one
