@@ -466,7 +466,7 @@ func (p *sessionPicker) filter(query string) {
 
 func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	p := m.picker
-	p.first, p.touched = m.sessionRows().first, true
+	p.first, p.touched, p.notice = m.sessionRows().first, true, ""
 	switch key {
 	case "f3":
 		m = m.closePicker()
@@ -500,8 +500,8 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 		if len(p.sessions) == 0 || p.loading && !p.catalog {
 			return m, nil
 		}
-		if hint := m.resumeBlocked(); hint != "" {
-			p.notice = hint
+		if m.resumeBlocked() != "" {
+			p.notice = "Wait until the current chat is ready."
 			return m, nil
 		}
 		chatID := p.sessions[p.selected].ID

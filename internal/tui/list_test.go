@@ -102,6 +102,7 @@ func TestResumeShowsTheChatsOfEachSourceAsItAnswers(t *testing.T) {
 		{name: "an untouched list highlights the newest chat", wantFirst: "❯ server chat", wantChosen: "server"},
 		{name: "a first row that the user chose stays highlighted", keys: []tea.Msg{home}, wantFirst: "  server chat", wantChosen: "newer"},
 		{name: "a highlighted chat stays highlighted", keys: []tea.Msg{down}, wantFirst: "  server chat", wantChosen: "older"},
+		{name: "a chat that the user clicked stays highlighted", keys: []tea.Msg{tea.MouseClickMsg{X: 5, Y: 24, Button: tea.MouseLeft}}, wantFirst: "  server chat", wantChosen: "newer"},
 		{name: "the filter stays", keys: []tea.Msg{tea.PasteMsg{Content: "older"}}, wantFirst: "❯ older chat", wantChosen: "older"},
 	}
 	for _, tt := range tests {
@@ -205,7 +206,9 @@ func TestResumeWaitsForTheChatThatOpens(t *testing.T) {
 			tt.setup(&m)
 			v, open := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			require.Nil(t, open)
-			require.Contains(t, v.View().Content, tt.want)
+			require.Contains(t, v.View().Content, "Wait until the current chat is ready.")
+			v, _ = v.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			require.Contains(t, v.View().Content, "Enter open")
 		})
 	}
 }
