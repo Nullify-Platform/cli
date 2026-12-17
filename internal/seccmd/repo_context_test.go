@@ -86,21 +86,58 @@ func TestRepositorySnapshot(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Location": {"https://example.invalid"}}}, nil
 	})
 	for _, raw := range []string{host, "https://other.invalid/" + query, "http://bucket.s3.amazonaws.com/" + query, host + ".example.invalid/" + query, "https://user:pass@s3.amazonaws.com/" + query} {
-		_, err := readSnapshot(ctx, raw, transport)
+		_, err := readSnapshot(ctx, raw, false, transport)
 		require.ErrorIs(t, err, ErrUnreadableResponse)
 		require.NotContains(t, err.Error(), "hidden")
 	}
 	require.Zero(t, calls)
-	data, err := readSnapshot(ctx, host+"/object"+query, transport)
+	data, err := readSnapshot(ctx, host+"/object"+query, false, transport)
 	require.NoError(t, err)
 	require.Equal(t, "ok", value(data.Repository.Description))
 	require.Equal(t, "123456a", data.Commit)
 	body = "{}"
-	_, err = readSnapshot(ctx, host+"/object"+query, transport)
+	_, err = readSnapshot(ctx, host+"/object"+query, false, transport)
 	require.ErrorIs(t, err, ErrUnreadableResponse)
 	status = http.StatusFound
-	_, err = readSnapshot(ctx, host+"/object"+query, transport)
+	_, err = readSnapshot(ctx, host+"/object"+query, false, transport)
 	require.ErrorIs(t, err, ErrUnreadableResponse)
 	require.NotContains(t, err.Error(), "hidden")
 	require.Equal(t, 3, calls)
+}
+
+func TestRepositorySnapshotOfSelfHostedInstall(t *testing.T) {
+	ctx := t.Context()
+	calls := 0
+	status := http.StatusOK
+	transport := snapshotTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		require.Empty(t, req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"repoContext":{"description":"ok"}}`)), Header: http.Header{"Location": {"https://example.invalid"}}}, nil
+	})
+
+	for _, raw := range []string{
+		"https://nullify.example.com/storage/object?X-Amz-Signature=hidden",
+		"https://account.blob.core.windows.net/container/object?sig=hidden",
+		"https://storage.googleapis.com/bucket/object?X-Goog-Signature=hidden",
+		"https://minio.example.com:9000/bucket/object?X-Amz-Signature=hidden",
+	} {
+		data, err := readSnapshot(ctx, raw, true, transport)
+		require.NoError(t, err)
+		require.Equal(t, "ok", value(data.Repository.Description))
+		_, err = readSnapshot(ctx, raw, false, transport)
+		require.ErrorIs(t, err, ErrUnreadableResponse)
+	}
+	require.Equal(t, 4, calls)
+
+	for _, raw := range []string{"http://nullify.example.com/object?sig=hidden", "https://user:pass@nullify.example.com/object", "https:///object", "/object"} {
+		_, err := readSnapshot(ctx, raw, true, transport)
+		require.ErrorIs(t, err, ErrUnreadableResponse)
+		require.NotContains(t, err.Error(), "hidden")
+	}
+	require.Equal(t, 4, calls)
+
+	status = http.StatusFound
+	_, err := readSnapshot(ctx, "https://nullify.example.com/object?sig=hidden", true, transport)
+	require.ErrorIs(t, err, ErrUnreadableResponse)
+	require.Equal(t, 5, calls)
 }

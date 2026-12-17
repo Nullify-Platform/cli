@@ -24,8 +24,9 @@ var (
 	ErrCLITooOld = errors.New("the release needs a newer CLI")
 	// ErrUpgradePath is returned when the release cannot upgrade from, or roll back to, the installed version.
 	ErrUpgradePath = errors.New("unsupported upgrade path")
-	// ErrNotEntitled is returned when the licence gives no access to a release version.
-	ErrNotEntitled = errors.New("the licence gives no access to this release")
+	// ErrNotEntitled is returned when the releases that the licence can read do not include a version: it is
+	// not published, or the licence gives no access to it.
+	ErrNotEntitled = errors.New("the release is not published, or the licence does not include it")
 	// ErrWithdrawn is returned when Nullify withdrew the release.
 	ErrWithdrawn = errors.New("the release is withdrawn")
 	// ErrUnauthorized is returned when the distribution service does not accept the licence credential.

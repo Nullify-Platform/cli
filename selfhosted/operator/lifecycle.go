@@ -626,6 +626,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
 			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s with any task Jobs that still run. "+
 			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
+		noteKeptCluster(ctx, k)
 		return nil
 	}
 	if o.deleteNamespace {
@@ -756,6 +757,19 @@ func confirm(in io.Reader, want string) error {
 		return ErrNotConfirmed
 	}
 	return nil
+}
+
+// noteKeptCluster names the CloudNativePG cluster that the chart keeps, because
+// its Pods still run. No cluster, or a server without CloudNativePG, says
+// nothing.
+func noteKeptCluster(ctx context.Context, k *kube) {
+	out, err := k.kubectlIn(ctx, "get", "clusters.postgresql.cnpg.io", "--selector", ownedSelector(k.release), "--output", "name")
+	if err != nil {
+		return
+	}
+	if kept := strings.Fields(string(out)); len(kept) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "The database %s is also kept, and its Pods still run. A new install of release %s uses it again\n", strings.Join(kept, ", "), k.release)
+	}
 }
 
 // noteSavedSecrets names the copies of replaced Secrets that a restore made.
