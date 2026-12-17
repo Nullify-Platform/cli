@@ -2,13 +2,18 @@ package operator
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // matrixAnswers are the answers to the questions that have no default.
@@ -106,6 +111,107 @@ func matrixCases(platform string) map[string]map[string]string {
 	return cases
 }
 
+// profileCases are the cases of matrixCases on each profile that takes them.
+// An air-gapped install has no SaaS source control, and its AI is a gateway.
+func profileCases(platform string) map[string]map[string]string {
+	cases := map[string]map[string]string{}
+	for name, choices := range matrixCases(platform) {
+		if choices["profile"] != "" {
+			cases[name] = choices
+			continue
+		}
+		for _, profile := range scaffoldProfiles {
+			scm := choices["scm"]
+			if profile == "airgapped" && (strings.HasPrefix(name, "ai ") || name == "scm gitlab.com") {
+				continue
+			}
+			onProfile := map[string]string{"profile": profile}
+			if profile == "airgapped" && scm == "" {
+				onProfile["scm"] = scmGitHubEnterprise
+			}
+			for flag, choice := range choices {
+				onProfile[flag] = choice
+			}
+			cases[profile+" "+name] = onProfile
+		}
+	}
+	return cases
+}
+
+// missingSecretKeys returns the kind/name/key of each required key that the
+// manifests read from a Secret or ConfigMap that setup makes, and that setup
+// does not write.
+func missingSecretKeys(t *testing.T, manifests []byte, a *answers) []string {
+	t.Helper()
+	written := map[string]map[string]bool{}
+	for _, spec := range a.secrets() {
+		object := "secret/" + spec.name
+		if spec.configMap {
+			object = "configMap/" + spec.name
+		}
+		written[object] = map[string]bool{}
+		for _, key := range spec.keys {
+			written[object][key.key] = true
+		}
+	}
+
+	var missing []string
+	require.NoError(t, checkSecretReads(manifests, func(object, key string) {
+		keys, made := written[object]
+		if entry := object + "/" + key; made && !keys[key] && !slices.Contains(missing, entry) {
+			missing = append(missing, entry)
+		}
+	}))
+	return missing
+}
+
+// checkSecretReads calls read for each required key that the manifests read
+// from a Secret or ConfigMap, through env or a volume. object is kind/name.
+func checkSecretReads(manifests []byte, read func(object, key string)) error {
+	var walk func(any)
+	walk = func(node any) {
+		switch node := node.(type) {
+		case []any:
+			for _, item := range node {
+				walk(item)
+			}
+		case map[string]any:
+			for _, kind := range []string{"secret", "configMap"} {
+				if ref := asMap(node[kind+"KeyRef"]); ref["optional"] != true && ref["name"] != nil {
+					read(kind+"/"+fmt.Sprint(ref["name"]), fmt.Sprint(ref["key"]))
+				}
+			}
+			for _, kind := range []string{"secret", "configMap"} {
+				ref := asMap(node[kind])
+				name := ref["secretName"]
+				if name == nil {
+					name = ref["name"]
+				}
+				items, _ := ref["items"].([]any)
+				for _, item := range items {
+					if ref["optional"] != true && name != nil {
+						read(kind+"/"+fmt.Sprint(name), fmt.Sprint(asMap(item)["key"]))
+					}
+				}
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(manifests))
+	for {
+		var document any
+		if err := decoder.Decode(&document); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		walk(document)
+	}
+}
+
 // TestSetupAnswersRender renders the values of every choice that setup
 // offers on every platform. The chart must accept each one.
 func TestSetupAnswersRender(t *testing.T) {
@@ -120,7 +226,7 @@ func TestSetupAnswersRender(t *testing.T) {
 	}
 
 	for _, platform := range platforms {
-		for name, choices := range matrixCases(platform) {
+		for name, choices := range profileCases(platform) {
 			t.Run(platform+"/"+strings.ReplaceAll(name, ",", "+"), func(t *testing.T) {
 				t.Parallel()
 				a := &answers{platform: platform, output: filepath.Join(t.TempDir(), "values.yaml")}
@@ -134,7 +240,28 @@ func TestSetupAnswersRender(t *testing.T) {
 					"--values", overlay, "--values", a.output).CombinedOutput()
 
 				require.NoError(t, err, "%s", lastLines(out, 5))
+				require.Empty(t, missingSecretKeys(t, out, a), "the manifests read keys that setup does not write to its Secrets and ConfigMaps")
 			})
 		}
 	}
+}
+
+func TestMissingSecretKeysFindsAKeyThatSetupDoesNotWrite(t *testing.T) {
+	a := &answers{scm: scmGitHub}
+	var app secretSpec
+	for _, spec := range a.secrets() {
+		if !spec.configMap && len(spec.keys) > 0 {
+			app = spec
+			break
+		}
+	}
+	require.NotEmpty(t, app.name)
+	manifest := fmt.Sprintf(`env:
+  - valueFrom: {secretKeyRef: {name: %[1]s, key: %[2]s}}
+  - valueFrom: {secretKeyRef: {name: %[1]s, key: absent}}
+  - valueFrom: {secretKeyRef: {name: %[1]s, key: maybe, optional: true}}
+  - valueFrom: {configMapKeyRef: {name: %[1]s, key: other-kind}}
+`, app.name, app.keys[0].key)
+
+	require.Equal(t, []string{"secret/" + app.name + "/absent"}, missingSecretKeys(t, []byte(manifest), a))
 }
