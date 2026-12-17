@@ -330,13 +330,22 @@ func doctorCommand(s *settings) *cobra.Command {
 						checkInstalledIdentities(ctx, k, values, r)
 					}
 				}
-				if inCluster {
+				if inCluster && !noPods {
 					probeDependencies(ctx, k, values, r)
+					probeSandboxIsolation(ctx, k, values, r)
 					checkBlobStore(ctx, k, values, r)
 				}
 				if drain {
 					drainWorkers(ctx, k, values, r)
 				}
+			}
+			if inCluster && (noPods || !installed) {
+				why, next := "--no-pods", "run doctor --in-cluster without --no-pods"
+				if !installed {
+					why, next = "the release is not installed", "run doctor --in-cluster after the install"
+				}
+				r.notChecked("in-cluster dependencies", why, next)
+				r.notChecked(sandboxIsolationCheck, why, next)
 			}
 			if !fix {
 				return r.result()
@@ -352,8 +361,8 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")
 	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
-	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database and the cloud identities are then not checked")
-	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
+	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database, the cloud identities and the probes of --in-cluster are then not checked")
+	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, check that a Pod with the labels of a sandbox cannot reach the Kubernetes API, the nodes or the metadata service, and check object store conditional writes and presigned URLs from this machine")
 	return cmd
 }
 

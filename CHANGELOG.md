@@ -17,6 +17,7 @@
 
 ### Added
 
+- `nullify selfhosted doctor --in-cluster` tests the isolation of the sandboxes: the row `sandbox isolation` fails when a Pod with the labels of a sandbox reaches the Kubernetes API, a kubelet, SSH of a node or the metadata service. With `--no-pods`, the probes of `--in-cluster` do not run, and `doctor` says so.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
