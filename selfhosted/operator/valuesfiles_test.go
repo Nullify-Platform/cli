@@ -164,9 +164,18 @@ func TestSetupDetectsTheKubernetesAPIAddresses(t *testing.T) {
 	require.Contains(t, r.cmd.ErrOrStderr().(*bytes.Buffer).String(), "detected from the kubernetes Service")
 }
 
+// vpcCNIAlone are the answers of a cluster whose only network plugin is the
+// Amazon VPC CNI with network policy on.
+var vpcCNIAlone = []response{
+	{match: "kubectl*get pods --all-namespaces --output=jsonpath*", out: "aws-node-7xk2p\naws-node\naws-eks-nodeagent\ncoredns-5d78c9869d-abcde\ncoredns\n"},
+	{match: "kubectl*get daemonset aws-node*", out: awsNode("true", "true")},
+	{match: "kubectl*get configmap amazon-vpc-cni*", out: vpcCNIConfigMap("true")},
+}
+
 // TestSetupNeedsTheSandboxNetworkOnEKS proves that setup without a terminal
 // stops with the refusal of the chart, unless a flag or a values file says
-// what keeps the sandbox Pods from the nodes.
+// what keeps the sandbox Pods from the nodes, and that it refuses
+// coversNodeAddresses where the Amazon VPC CNI runs alone.
 func TestSetupNeedsTheSandboxNetworkOnEKS(t *testing.T) {
 	const (
 		eks     = "platform: eks\ningress: {className: alb, allowFrom: [{ipBlock: {cidr: 10.0.1.0/24}}]}\nexposure: {webhooks: {allowFrom: [{ipBlock: {cidr: 10.0.3.0/24}}]}}\npostgresql: {mode: internal}\nobjectStore: {mode: internal}\n"
@@ -175,6 +184,7 @@ func TestSetupNeedsTheSandboxNetworkOnEKS(t *testing.T) {
 	)
 	for _, tt := range []struct {
 		name    string
+		cluster []response
 		values  string
 		flags   []string
 		want    map[string]any
@@ -190,9 +200,12 @@ func TestSetupNeedsTheSandboxNetworkOnEKS(t *testing.T) {
 		{name: "the network covers the nodes, in a flag", values: eks, flags: []string{"--network-policy-covers-nodes", "true"}, want: map[string]any{groups: nil, covered: true}},
 		{name: "the network covers the nodes, in a file", values: eks + "advanced: {networkPolicy: {coversNodeAddresses: true}}\n", want: map[string]any{groups: nil, covered: true}},
 		{name: "the Cilium policies of the chart", values: eks + "advanced: {networkPolicy: {fqdnPolicies: cilium}}\n", want: map[string]any{groups: nil, covered: nil}},
+		{name: "the VPC CNI alone, the network covers the nodes in a flag", cluster: vpcCNIAlone, values: eks, flags: []string{"--network-policy-covers-nodes", "true"}, wantErr: ErrInvalidOption, message: vpcCNIAloneRefusal},
+		{name: "the VPC CNI alone, the network covers the nodes in a file", cluster: vpcCNIAlone, values: eks + "advanced: {networkPolicy: {coversNodeAddresses: true}}\n", wantErr: ErrInvalidOption, message: vpcCNIAloneRefusal},
+		{name: "the VPC CNI alone, the Cilium policies of the chart", cluster: vpcCNIAlone, values: eks + "advanced: {networkPolicy: {fqdnPolicies: cilium}}\n", wantErr: ErrInvalidOption, message: vpcCNIAloneRefusal},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := setupWithFlags(t, nil, append(slices.Clone(eksAnswerFlags), tt.flags...)...)
+			r := setupWithFlags(t, tt.cluster, append(slices.Clone(eksAnswerFlags), tt.flags...)...)
 
 			files, err := r.answerValues(t.Context(), []string{writeOverlay(t, tt.values)})
 

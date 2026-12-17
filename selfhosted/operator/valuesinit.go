@@ -218,10 +218,12 @@ type answers struct {
 	temporalAddress      string
 	kubeAPICIDRs         string
 	// sandboxSecurityGroups are the security groups of the sandbox Pods on
-	// eks. Without one, networkCoversNodes says if another network rule keeps
-	// these Pods from the nodes and the control plane.
+	// eks. Without one, networkCoversNodes says if Calico or Cilium keeps
+	// these Pods from the nodes and the control plane. vpcCNIAlone is true
+	// when the cluster shows the Amazon VPC CNI as its only network plugin.
 	sandboxSecurityGroups string
 	networkCoversNodes    string
+	vpcCNIAlone           bool
 	// scmCIDRs are the CIDRs of a GitHub Enterprise Server or Bitbucket Data
 	// Center server on a private network.
 	scmCIDRs  string
@@ -300,7 +302,14 @@ type question struct {
 
 // sandboxNetworkRefusal is the refusal of the chart for an eks install whose
 // sandbox Pods can reach the nodes and the control plane.
-const sandboxNetworkRefusal = "platform eks needs advanced.jobs.sandbox.securityGroupIds (the sandbox_pod_security_group_id output of infra/eks): the VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so no sandbox starts and no dependency scan finishes. If Calico, Cilium or another rule of your network covers these addresses, set advanced.networkPolicy.coversNodeAddresses=true. See the page Amazon EKS, Security Groups for Pods"
+const sandboxNetworkRefusal = "platform eks needs advanced.jobs.sandbox.securityGroupIds (the sandbox_pod_security_group_id output of infra/eks): the VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so no sandbox starts and no dependency scan finishes. With Calico or Cilium as the network policy engine, set advanced.networkPolicy.coversNodeAddresses=true; with the VPC CNI alone this value is not enough. See the page Amazon EKS, Security Groups for Pods"
+
+// vpcCNIAloneRefusal refuses an eks install without sandbox security groups
+// on a cluster whose only network plugin is the Amazon VPC CNI.
+const vpcCNIAloneRefusal = "the Amazon VPC CNI is the only network plugin of this cluster, and it does not apply NetworkPolicy to the addresses of the nodes and the control plane, " +
+	"so advanced.networkPolicy.coversNodeAddresses is not enough and the release refuses to start every sandbox. " +
+	"Give the sandbox Pods security groups of their own with --sandbox-security-group-ids (the sandbox_pod_security_group_id output of infra/eks), " +
+	"with ENABLE_POD_ENI set to \"true\" in the configuration of the vpc-cni add-on, or install Calico or Cilium as the network policy engine"
 
 var securityGroupID = regexp.MustCompile(`^sg-[0-9a-f]+$`)
 
@@ -626,13 +635,14 @@ func (a *answers) questions() []question {
 
 	if a.platform == "eks" {
 		qs = append(qs, question{field: &a.sandboxSecurityGroups, flag: "sandbox-security-group-ids", optional: true,
-			prompt: "Security group IDs of the sandbox Pods, comma-separated (empty: another network rule, such as Calico or Cilium, keeps them from the nodes and the control plane)",
-			usage:  "security group IDs of the sandbox Pods on eks, comma-separated: the sandbox_pod_security_group_id output of the Terraform module (advanced.jobs.sandbox.securityGroupIds)"})
+			prompt: "Security group IDs of the sandbox Pods, comma-separated; they need ENABLE_POD_ENI set to \"true\" in the vpc-cni add-on (empty: Calico or Cilium is the network policy engine)",
+			usage: "security group IDs of the sandbox Pods on eks, comma-separated: the sandbox_pod_security_group_id output of the Terraform module (advanced.jobs.sandbox.securityGroupIds); " +
+				"they need ENABLE_POD_ENI set to \"true\" in the configuration of the vpc-cni add-on"})
 		if a.sandboxSecurityGroups == "" {
 			qs = append(qs, question{field: &a.networkCoversNodes, flag: "network-policy-covers-nodes", choices: []string{"true", "false"},
-				prompt: "Does Calico, Cilium or another rule of your network keep the sandbox Pods from the addresses of the nodes and the control plane (the VPC CNI does not)",
-				usage: "true says that Calico, Cilium or another rule of your network keeps the sandbox Pods on eks from the addresses of the nodes and the control plane, which the VPC CNI does not " +
-					"(advanced.networkPolicy.coversNodeAddresses); needed without --sandbox-security-group-ids"})
+				prompt: "Is Calico or Cilium the network policy engine, and does it keep the sandbox Pods from the addresses of the nodes and the control plane (with the VPC CNI alone, answer false and give security groups)",
+				usage: "true says that Calico or Cilium is the network policy engine on eks and keeps the sandbox Pods from the addresses of the nodes and the control plane " +
+					"(advanced.networkPolicy.coversNodeAddresses); with the VPC CNI alone it is not enough; needed without --sandbox-security-group-ids"})
 		}
 	}
 
@@ -1111,6 +1121,11 @@ func (a *answers) collect(p *prompter) error {
 		if *q.field != "" && q.choices != nil && !slices.Contains(q.choices, *q.field) && *q.field != a.valuesGiven[q.flag] {
 			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, q.flag, *q.field, strings.Join(q.choices, ", "))
 		}
+		if q.flag == "sandbox-security-group-ids" {
+			if err := a.validateSandboxNetwork(); err != nil {
+				return err
+			}
+		}
 	}
 	if len(missing) == 0 {
 		if err := a.askObjectStoreCIDRs(p); err != nil {
@@ -1151,7 +1166,10 @@ func (a *answers) validateSandboxNetwork() error {
 		return nil
 	}
 	if a.sandboxSecurityGroups == "" {
-		if a.networkCoversNodes == "false" {
+		switch {
+		case a.vpcCNIAlone:
+			return fmt.Errorf("%w: %s", ErrInvalidOption, vpcCNIAloneRefusal)
+		case a.networkCoversNodes == "false":
 			return fmt.Errorf("%w: %s", ErrInvalidOption, sandboxNetworkRefusal)
 		}
 		return nil
