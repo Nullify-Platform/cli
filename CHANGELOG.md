@@ -35,7 +35,7 @@
 
 ### Fixed
 
-- `nullify selfhosted backup`, `upgrade` with its backup, `restore` and `rollback` read and write the Temporal databases of an external PostgreSQL with the login of the Temporal role. Before, they used the owner role, and the dump stopped with `permission denied for table schema_version` when that role was not a superuser.
+- `nullify selfhosted uninstall` without `--purge` warns before it starts, also in the preview, when the installed chart version deletes the CloudNativePG database, and says that a database is kept only when helm keeps it.
 - `nullify selfhosted setup`, `preflight` and `doctor` no longer fail on an empty `postgresql.external.existingSecret` when the release signs in to PostgreSQL with IAM. Before, setup could not install on Amazon RDS or Aurora with IAM sign-in, unless a values file named a Secret there.
 - `nullify pentest --local` says at once that it is reserved for Nullify staff. Before, it pulled the scanner image and then failed with 403. The README no longer offers it.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
