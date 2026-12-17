@@ -352,6 +352,8 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 
 	var j *journal
 	want := ""
+	var targetManifest *release.Manifest
+	var targetDir string
 	removeChart := func() {}
 	defer func() { removeChart() }()
 	switch {
@@ -378,6 +380,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 		removeChart = remove
+		targetManifest, targetDir = target.manifest, filepath.Dir(target.chart)
 		o.release.chart = chartSource{ref: path}
 		o.release.allowDowngrade = release.Compare(o.to, target.from) < 0
 		want = o.to
@@ -422,6 +425,17 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	values, err := plannedRelease(ctx, k, o.release, true)
 	if err != nil {
 		return err
+	}
+	if targetManifest != nil {
+		changed, err := selectBundlePlatform(ctx, k, targetManifest, targetDir, &o.release, values)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if values, err = plannedRelease(ctx, k, o.release, true); err != nil {
+				return err
+			}
+		}
 	}
 	if pinned, err := pinStorageClass(ctx, k, &o.release, values); err != nil {
 		return err

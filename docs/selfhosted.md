@@ -257,7 +257,7 @@ release cache that `bundle import` fills is used.
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
 | `bundle import <tar> [--sha256 <file>] [--signature <sig>] [--dir <dir>] [--no-infra]` | Verifies an offline bundle and puts it in the release cache. Unpacks the Terraform modules as `release download` does. |
 | `images list [--release <v>]` | The images and the chart of a release, by digest. |
-| `images mirror --release <v> --to <registry> [-f <values>] [--apply]` | Copies the images of a release, with their signatures, to your registry. With `-f`, it leaves out the images that `advanced.images.overrides` of those values replaces. |
+| `images mirror --release <v> --to <registry> [-f <values>] [--apply]` | Copies the images of a release, with their signatures, to your registry. With `-f`, it leaves out the images that `advanced.images.overrides` of those values replaces. An offline bundle with the images of one architecture gives a registry with only those images: `setup` and `upgrade` read the architecture from the bundle, compare it with the nodes and set `advanced.images.platform`. They stop when no node has that architecture. |
 
 ### Registry
 

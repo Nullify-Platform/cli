@@ -368,10 +368,13 @@ type ImageRow struct {
 
 // ImageList is the data of images list and images mirror.
 type ImageList struct {
-	Version string     `json:"version"`
-	Target  string     `json:"target,omitempty"`
-	Applied bool       `json:"applied"`
-	Images  []ImageRow `json:"images"`
+	Version string `json:"version"`
+	Target  string `json:"target,omitempty"`
+	// Architecture is the architecture of the copied images, or empty when the
+	// release has every architecture.
+	Architecture string     `json:"architecture,omitempty"`
+	Applied      bool       `json:"applied"`
+	Images       []ImageRow `json:"images"`
 }
 
 func imagesCommand(s *settings) *cobra.Command {
@@ -478,7 +481,16 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return emit(cmd, list, func(w io.Writer) error { return printImages(w, list) })
+			if list.Architecture, err = offline.Architecture(dir); err != nil {
+				return err
+			}
+			return emit(cmd, list, func(w io.Writer) error {
+				if err := printImages(w, list); err != nil || list.Architecture == "" {
+					return err
+				}
+				_, err := fmt.Fprintf(w, "The registry holds only the %s images: setup and upgrade set %s=%s\n", list.Architecture, imagePlatformValue, list.Architecture)
+				return err
+			})
 		},
 	}
 	f := cmd.Flags()
@@ -516,12 +528,14 @@ func imageRows(refs []release.ImageRef) []ImageRow {
 }
 
 func mirroredRows(rows []ImageRow, mirrored []offline.Mirrored) []ImageRow {
-	signatures := map[string]int{}
+	copies := map[string]offline.Mirrored{}
 	for _, m := range mirrored {
-		signatures[m.Digest] = m.Signatures
+		copies[m.Path+":"+m.Tag] = m
 	}
 	for i := range rows {
-		rows[i].Signatures = signatures[rows[i].Digest]
+		if m, ok := copies[rows[i].Path+":"+rows[i].Tag]; ok {
+			rows[i].Digest, rows[i].Signatures = m.Digest, m.Signatures
+		}
 	}
 	return rows
 }

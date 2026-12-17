@@ -255,7 +255,10 @@ type advancedValues struct {
 		FallbackModel string `json:"fallbackModel"`
 	} `json:"ai"`
 	Images struct {
-		Registry    string `json:"registry"`
+		Registry string `json:"registry"`
+		// Platform is the architecture of the images, or empty for every
+		// architecture.
+		Platform    string `json:"platform"`
 		PullSecrets []struct {
 			Name string `json:"name"`
 		} `json:"pullSecrets"`
