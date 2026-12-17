@@ -15,7 +15,7 @@ func TestRevertHint(t *testing.T) {
 		want string
 	}{
 		{name: "a backup with databases", j: journal{BackupDir: "/b", FromRevision: 3},
-			want: ", or revert data and chart with nullify selfhosted rollback --backup /b --confirm-release nullify --apply"},
+			want: ", or revert data and chart with nullify selfhosted rollback --backup /b --confirm-release nullify --apply (it replaces the databases with the backup, and the data written since the backup is lost)"},
 		{name: "a backup without databases", j: journal{BackupDir: "/b", SkipDatabases: true, FromRevision: 3},
 			want: ", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback nullify 3 --namespace nullify, " +
 				"then nullify selfhosted maintenance off --apply --force"},

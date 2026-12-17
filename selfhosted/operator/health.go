@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -245,7 +246,8 @@ func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r
 // cronJobProblems lists suspended CronJobs and runs that failed, missed
 // their scheduled time or exceeded their deadline. It does not check the
 // key rotation CronJob: the chart suspends it, and the operator starts each
-// step with kubectl create job --from.
+// step with kubectl create job --from. A CronJob that suspended itself when
+// its work was complete is healthy.
 func cronJobProblems(list cronJobList, now time.Time) []string {
 	var problems []string
 	for _, item := range list.Items {
@@ -255,6 +257,7 @@ func cronJobProblems(list cronJobList, now time.Time) []string {
 		s := item.Status
 		deadline := time.Duration(item.Spec.JobTemplate.Spec.ActiveDeadlineSeconds) * time.Second
 		switch {
+		case item.Spec.Suspend && suspendsItself(item.Metadata) && item.Metadata.Annotations[suspendAnnotation] == "":
 		case item.Spec.Suspend:
 			problems = append(problems, item.Metadata.Name+" is suspended")
 		case len(s.Active) > 0:
@@ -289,6 +292,17 @@ func cronJobProblems(list cronJobList, now time.Time) []string {
 	return problems
 }
 
+// firstImportCronJob matches the name of the first import CronJob, which newer
+// charts end with the key of the import.
+var firstImportCronJob = regexp.MustCompile(`-vulndb-first-import(-[0-9a-f]{8,})?$`)
+
+// suspendsItself reports a CronJob that suspends itself when its work is
+// complete: the first vulnerability data import and the data backfill.
+func suspendsItself(metadata objectMeta) bool {
+	return metadata.Annotations["nullify.io/suspends-itself"] == "true" ||
+		metadata.Labels["app.kubernetes.io/component"] == "backfill" || firstImportCronJob.MatchString(metadata.Name)
+}
+
 func cronJobNext(schedule, zone string, after time.Time) (time.Time, error) {
 	if zone == "" {
 		return time.Time{}, errors.New("the CronJob has no explicit time zone")
@@ -320,7 +334,7 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 	}
 	if problems := cronJobProblems(list, now); len(problems) > 0 {
 		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
-			fix: "nullify selfhosted logs <component>; a suspended CronJob after a failed restore: run nullify selfhosted restore --apply again"})
+			fix: "nullify selfhosted logs <component> shows why a run failed; nullify selfhosted maintenance status shows the operation that suspended a CronJob and how to end it"})
 		return
 	}
 	var running, waiting, succeeded int
