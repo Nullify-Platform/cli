@@ -173,6 +173,8 @@ workload.
 | `upgrade --check` | Compares the installed release with the release index of the licence and renders the verified chart of the next release with the values of the install, for CI and cron. It changes nothing. Exit code 0: up to date; 10: an upgrade is available; 11: an upgrade is available, but its chart refuses the values of the install. For 10 and 11 the JSON envelope has `ok: true` and `data.next`, `data.latest`, `data.securityFix`, `data.path`, `data.values` (`accepted`, `refused` or `notRendered`) and `data.valuesDetail` (why). With `notRendered` the exit code is 10: run `upgrade` without `--apply` before the maintenance window. |
 | `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. |
 | `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
+| `migrate reset-runtime [--apply]` | After a snapshot or point-in-time restore with the tools of your provider: removes the old locks, cached answers and pending sign-ins from the app and runtime databases. It needs an open maintenance window (`maintenance on --apply`). `restore` and `rollback` do this step themselves. |
+| `migrate backfill [--apply]` | Starts a run of the data backfill of the installed release now, for example after the cause of a failed run is fixed. It does nothing while a run is active. |
 | `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. Without `--resume`, it takes a free lock and frees it after, or runs in an open maintenance window and keeps that lock. |
 | `rollback --backup <dir> [--restore-again] [--confirm-release <release>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. A rollback that failed after the restore continues when you run it again: it keeps the databases and the data written since. To restore them a second time, add `--restore-again`. |
 | `maintenance on\|off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. `off` refuses a run in progress and an unfinished upgrade, rollback or restore unless you add `--force`. |
@@ -225,10 +227,12 @@ either, but the upgrade names it and ends with exit code 12. `rollback
 licence settings still need an action.
 
 The data backfill of a release runs in the background after the upgrade, for
-minutes or hours. No command waits for it. `health` has a `data backfill` row.
-The next upgrade to another release refuses to start until the backfill is
-complete. A maintenance window stops it and continues it, and a restore or
-rollback of the databases starts it again.
+minutes or hours, as a CronJob. No command waits for it. `health`, `doctor`
+and `status` report it. A failed run never rolls an upgrade back: the next run
+starts within minutes and continues. `migrate backfill --apply` starts a run
+now. An upgrade with new migrations refuses to start while the backfill runs.
+After a failed run it starts with a warning, because the new release can hold
+the repair. A maintenance window stops the backfill and continues it.
 
 Before an upgrade changes anything, its preflight also runs these checks:
 
@@ -237,6 +241,11 @@ Before an upgrade changes anything, its preflight also runs these checks:
 | `postgres.*` | The external PostgreSQL has a supported version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with vector that works, the rights of the owner role, free connections and no long or blocked transaction. The fix has the SQL and the role that runs it. |
 | `cloud identity <ServiceAccount>` | The cloud accepts each ServiceAccount of the new chart that has a cloud identity. Only a refusal fails; no answer is a warning. |
 | `terraform module` | The values come from the Terraform module of this release. A difference is a warning. |
+
+`backup`, `restore`, `migrate`, `config set` and `uninstall --purge` take the
+chart from the installed release. They need no `--chart` and no network to
+Nullify. When the release is not installed, `restore` takes `--chart`, or
+`--license` to download the version of the backup.
 
 `setup` and `doctor` run the same checks, also before an install with an
 external database. They use short-lived Pods of the schema-runner image.
@@ -352,7 +361,7 @@ revision, a stale maintenance lock) for you to run after you check them.
 
 | Command | What it does |
 | --- | --- |
-| `doctor [--in-cluster]` | Checks the cluster and dependencies. `doctor`, `health` and `status` also report an upgrade, rollback, restore or maintenance window that did not end, with the command that continues or ends it. The node capacity row places each Pod of the release, with the release Jobs such as the first vulnerability data import, on the free room of the nodes it may use. When a Pod has no room it fails and names the nodes to add, because helm and the vulnerability matcher would wait for that Pod. With a node autoscaler (cluster-autoscaler, Karpenter, EKS Auto Mode, AKS node autoprovisioning or EKS Fargate) it warns. `--node-autoscaler` says that the cluster has an autoscaler that the CLI does not detect. A Bitbucket tenant without `advanced.scm.bitbucket.enabled` is on Bitbucket Data Center, and doctor never probes `bitbucket.org`. |
+| `doctor [--in-cluster]` | Checks the cluster and dependencies. `doctor`, `health` and `status` also report an upgrade, rollback, restore or maintenance window that did not end, with the command that continues or ends it. The node capacity row places each Pod of the release, with the release Jobs such as the first vulnerability data import, on the free room of the nodes it may use. When a Pod has no room it fails and names the nodes to add, because helm and the vulnerability matcher would wait for that Pod. With `--in-cluster` it names the Nullify API tokens that expire within 7 days, also when the application sent an email about them. With `identity.mode: oidc`, `doctor` and `health` ask the token endpoint of the provider about a code that does not exist, and fail when the provider refuses the client secret. They also compare the admission policies and bindings of the cluster with those of the release; `doctor --fix --apply` writes a missing or changed one again. With a node autoscaler (cluster-autoscaler, Karpenter, EKS Auto Mode, AKS node autoprovisioning or EKS Fargate) it warns. `--node-autoscaler` says that the cluster has an autoscaler that the CLI does not detect. A Bitbucket tenant without `advanced.scm.bitbucket.enabled` is on Bitbucket Data Center, and doctor never probes `bitbucket.org`. |
 | `health [--watch <interval>]` | Checks migrations and services. `--watch` runs the checks again at each interval, and prints one JSON line for each run with `--output json`. |
 | `diagnose [--since] [--log-lines]` | Pods with problems, the end of their previous log (with secrets removed) and warning events. |
 | `test --smoke` | Runs the Helm smoke test. |
@@ -447,7 +456,7 @@ The `data` of each command:
 | `vulndata import` | `{"id", "builtAt", "sha256", "contentSHA256", "source", "keyFingerprint", "bucket", "prefix", "applied", "jobLog", "location"}` |
 | `support-bundle` | `{"file", "full"}` |
 | `upgrade`, `rollback` | `{"apply", "to", "steps", "journal"}` |
-| `migrate plan`, `migrate status`, `migrate up` | `{"command", "apply", "chart", "job", "key", "output"}` |
+| `migrate plan`, `migrate status`, `migrate up`, `migrate backfill`, `migrate reset-runtime` | `{"command", "apply", "chart", "job", "key", "output"}` |
 | `maintenance on`, `maintenance off` | `{"apply", "maintenance": <maintenance status>}` |
 | `maintenance status` | `{"lock": "free"\|"held"\|"expired", "lease", "expires", "journal"}` |
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |

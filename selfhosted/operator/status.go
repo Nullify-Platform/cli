@@ -32,6 +32,7 @@ func status(ctx context.Context, k *kube) error {
 	} else if result := state.result(k); result.status != statusPass {
 		r.add(result)
 	}
+	warnBackfill(ctx, k, r)
 	_, _ = fmt.Fprintln(k.stdout)
 	if err := k.kubectlStream(ctx, nil, k.stdout, "get", "deployment,statefulset,daemonset,job,cronjob", "--selector", releaseSelector(k.release), "--output=wide"); err != nil {
 		return err

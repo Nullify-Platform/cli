@@ -214,15 +214,20 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		run  func() error
 	}{
 		{stepQuiesce, func() error { return stopWriters(ctx, k, values, o.timeout) }},
-		{stepRestore, func() error { return restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases) }},
+		{stepRestore, func() error {
+			if err := restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
+				return err
+			}
+			return resetRuntimeState(ctx, k, values)
+		}},
 		{stepRollback, func() error {
+			if err := reopenBackfill(ctx, k); err != nil {
+				return err
+			}
 			if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
 				return err
 			}
 			if err := joinLicenseSecretFor(ctx, k, revision); err != nil {
-				return err
-			}
-			if err := deleteBackfills(ctx, k, o.timeout); err != nil {
 				return err
 			}
 			return k.helmWait(ctx, o.timeout, "rollback", k.release, strconv.Itoa(revision))

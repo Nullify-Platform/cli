@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 )
@@ -371,6 +372,41 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	return present, func(ctx context.Context) error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
 }
 
+// chartOfRestore returns the chart of the upgrade that follows a restore: the
+// chart of the installed release, or the chart of the backup when the release
+// is absent or older than the backup. cleanup removes a private chart copy.
+func (s *settings) chartOfRestore(cmd *cobra.Command, k *kube, o restoreOptions) (chartSource, func(), error) {
+	if s.chart != "" || s.opts.DefaultChart != "" {
+		chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+		return chart, func() {}, err
+	}
+	backupVersion := ""
+	if o.from != "" {
+		backup, err := readBackup(o.from, o.secretsOnly)
+		if err != nil {
+			return chartSource{}, nil, err
+		}
+		backupVersion = backup.ChartVersion
+	}
+	installed, err := k.releaseInstalled(cmd.Context())
+	if err != nil {
+		return chartSource{}, nil, err
+	}
+	if !installed && o.from == "" {
+		return chartSource{}, nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	if installed {
+		metadata, err := readReleaseMetadata(cmd.Context(), k)
+		if err != nil {
+			return chartSource{}, nil, err
+		}
+		if backupVersion == "" || semver.Compare("v"+metadata.Version, "v"+backupVersion) >= 0 {
+			return s.installedChart(cmd, k)
+		}
+	}
+	return s.chartWithoutRelease(cmd, k, backupVersion)
+}
+
 // restoreChart pins the chart of the upgrade that follows the restore. It
 // never goes below the installed chart or the chart of the backup, whose
 // images know the restored schema.
@@ -591,6 +627,8 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 	return nil
 }
 
+const savedSecretSuffix = "-before-restore"
+
 // saveReplacedSecret copies the current data of a Secret that a restore
 // replaces to <name>-before-restore, without the labels of the release, so a
 // restore that fails after it replaced keys does not lose the keys of the
@@ -601,7 +639,7 @@ func saveReplacedSecret(ctx context.Context, k *kube, secretName string) error {
 		return fmt.Errorf("read Secret %s: %w", secretName, err)
 	}
 	copied := savedSecret{APIVersion: "v1", Kind: "Secret", Type: current.Type, Data: current.Data}
-	copied.Metadata.Name = secretName + "-before-restore"
+	copied.Metadata.Name = secretName + savedSecretSuffix
 	manifest, err := json.Marshal(copied)
 	if err != nil {
 		return fmt.Errorf("encode Secret %s: %w", copied.Metadata.Name, err)

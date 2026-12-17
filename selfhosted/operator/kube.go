@@ -128,6 +128,12 @@ func (k *kube) create(ctx context.Context, manifest []byte) error {
 	return err
 }
 
+// replace replaces the existing objects of a manifest.
+func (k *kube) replace(ctx context.Context, manifest []byte) error {
+	_, err := capture(ctx, bytes.NewReader(manifest), "kubectl replace", "kubectl", k.kubectlArgs([]string{"--namespace", k.namespace, "replace", "-f", "-"})...)
+	return err
+}
+
 // getJSON reads one object or list from the release namespace into out.
 func (k *kube) getJSON(ctx context.Context, out any, args ...string) error {
 	data, err := k.kubectlIn(ctx, append(append([]string{"get"}, args...), "-o", "json")...)

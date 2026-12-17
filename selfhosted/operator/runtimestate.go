@@ -1,0 +1,106 @@
+package operator
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// migrateResetRuntime is the schema-runner command that empties the runtime
+// tables of a restored database.
+const migrateResetRuntime = "reset-runtime"
+
+// resetRuntimeSQL empties the runtime tables that belong to the processes of
+// the time of the backup: locks with leases of up to 24 hours, cached
+// responses and pending sign-ins. It runs before the migrations, so a table
+// that the restored schema does not have is not an error.
+const resetRuntimeSQL = `SELECT 'TRUNCATE ' || string_agg(c.oid::regclass::text, ', ')
+FROM pg_class c
+WHERE c.oid IN (to_regclass('runtime_locks'), to_regclass('admin_request_cache'), to_regclass('auth_oidc_login_states'))
+HAVING count(*) > 0 \gexec
+`
+
+// resetRuntimeState empties the runtime tables of the restored app database
+// and of the separate runtime server, which can hold locks of the stopped
+// workloads. The workloads are stopped: without it, a scan whose lock the backup holds
+// waits until the lease of that lock ends.
+func resetRuntimeState(ctx context.Context, k *kube, values *chartValues) error {
+	database := values.Advanced.PostgreSQL.Databases.App
+	if database == "" {
+		return nil
+	}
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	defer box.stop(ctx)
+
+	servers := [][]string{databaseArgs(values, database)}
+	if runtime := values.runtimeServer(); runtime != "" {
+		servers = append(servers, []string{"--dbname=" + database, "--host=" + runtime})
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: removing the old locks and pending sign-ins from database %s\n", database)
+	for _, server := range servers {
+		args := append([]string{"-X", "-q", "-v", "ON_ERROR_STOP=1"}, server...)
+		if err := box.psql(ctx, strings.NewReader(resetRuntimeSQL), k.stderr, args...); err != nil {
+			return fmt.Errorf("remove the old locks (%s): %w", strings.Join(server, " "), err)
+		}
+	}
+	return nil
+}
+
+// resetRuntimeAfterProviderRestore runs the schema-runner command on the app
+// database and the separate runtime database of the release, in an open
+// maintenance window. It is for a database that the tools of the provider
+// restored.
+func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOptions, apply bool) (string, error) {
+	job, err := renderMigrationJob(ctx, k, o, migrateResetRuntime)
+	if err != nil {
+		return "", err
+	}
+	if !apply {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would empty the runtime locks, the response cache and the pending sign-ins of the databases of release %s. Add --apply in a maintenance window (nullify selfhosted maintenance on --apply)\n", k.release)
+		return job.name, nil
+	}
+
+	if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
+		return "", err
+	}
+	j, err := readJournal(ctx, k)
+	if err != nil {
+		return "", err
+	}
+	if j == nil || j.Operation != operationMaintenance || j.State != journalHeld {
+		return "", fmt.Errorf("%w: the workloads must be stopped, because this removes the locks of running scans. Run nullify selfhosted maintenance on --apply, then this command again, then nullify selfhosted maintenance off --apply", ErrWritersRunning)
+	}
+	if err := runMigrationJob(ctx, k, job, k.stdout); err != nil {
+		return job.name, err
+	}
+	if err := reopenBackfill(ctx, k); err != nil {
+		return job.name, err
+	}
+	_, _ = fmt.Fprintln(k.stdout, "the runtime state is reset. Start the workloads with nullify selfhosted maintenance off --apply")
+	return job.name, nil
+}
+
+// resetRuntimeSteps changes the status steps of a rendered Job into steps
+// that reset the runtime state. Only the databases of the tenant migrations
+// have runtime tables.
+func resetRuntimeSteps(object map[string]any) {
+	pod := jobPodSpec(object)
+	var steps []any
+	for _, list := range []string{"initContainers", "containers"} {
+		containers, _ := pod[list].([]any)
+		for _, container := range containers {
+			c, _ := container.(map[string]any)
+			args, _ := c["args"].([]any)
+			if len(args) == 3 && args[0] == "--set" && args[1] == "tenant" && args[2] == migrateStatus {
+				c["args"] = []any{"--set", "tenant", migrateResetRuntime}
+				steps = append(steps, c)
+			}
+		}
+	}
+	delete(pod, "initContainers")
+	pod["containers"] = steps
+}

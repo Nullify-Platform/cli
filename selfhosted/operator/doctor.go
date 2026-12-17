@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -892,6 +893,9 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkObjectStoreUsers(ctx, k, values, r)
 	checkLicenseSync(ctx, k, values, r)
 	checkMigrations(ctx, k, values.facts.MigrationKey, r)
+	checkBackfill(ctx, k, r)
+	checkClientSecret(ctx, k, http.DefaultClient, values, r)
+	checkAdmissionPolicies(ctx, k, r)
 	checkPostgresCluster(ctx, k, values, r)
 	if exists(ctx, k, r, "wrapping key", "secret", values.facts.KeySecret, true) {
 		r.pass("wrapping key", "Secret "+values.facts.KeySecret+" exists")
@@ -1071,6 +1075,7 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 		r.fail("postgresql", "the owner role cannot connect: "+err.Error())
 	} else {
 		r.pass("postgresql", values.facts.PostgresHost+" accepts the owner role")
+		checkTokenExpiry(ctx, box, values.tenantID(), r)
 	}
 
 	for _, target := range dependencyTargets(values, k.catalog()) {

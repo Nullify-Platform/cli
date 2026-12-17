@@ -85,6 +85,8 @@ func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context,
 		}
 	}
 	checkBackfill(ctx, k, r)
+	checkClientSecret(ctx, k, http.DefaultClient, values, r)
+	checkAdmissionPolicies(ctx, k, r)
 	checkPostgresCluster(ctx, k, values, r)
 	checkToolboxHealth(ctx, k, values, r)
 	checkTemporalNamespace(ctx, k, values, r)
@@ -256,16 +258,18 @@ func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r
 // cronJobProblems lists suspended CronJobs and runs that failed, missed
 // their scheduled time or exceeded their deadline. It does not check the
 // key rotation CronJob: the chart suspends it, and the operator starts each
-// step with kubectl create job --from.
+// step with kubectl create job --from. The data backfill has a check of its
+// own, because it suspends itself when it is complete.
 func cronJobProblems(list cronJobList, now time.Time) []string {
 	var problems []string
 	for _, item := range list.Items {
-		if item.Metadata.Labels["app.kubernetes.io/component"] == "keys" {
+		if component := item.Metadata.Labels["app.kubernetes.io/component"]; component == "keys" || component == backfillComponent {
 			continue
 		}
 		s := item.Status
 		deadline := time.Duration(item.Spec.JobTemplate.Spec.ActiveDeadlineSeconds) * time.Second
 		switch {
+		case item.Spec.Suspend && suspendsItself(item.Metadata) && item.Metadata.Annotations[suspendAnnotation] == "":
 		case item.Spec.Suspend:
 			problems = append(problems, item.Metadata.Name+" is suspended")
 		case len(s.Active) > 0:
@@ -298,6 +302,12 @@ func cronJobProblems(list cronJobList, now time.Time) []string {
 		}
 	}
 	return problems
+}
+
+// suspendsItself reports a CronJob that suspends itself when its work is
+// complete. The first import of an older chart has no annotation.
+func suspendsItself(metadata objectMeta) bool {
+	return metadata.Annotations["nullify.io/suspends-itself"] == "true" || strings.HasSuffix(metadata.Name, "-vulndb-first-import")
 }
 
 func cronJobNext(schedule, zone string, after time.Time) (time.Time, error) {
@@ -780,11 +790,14 @@ func firstImportProgress(pods podList, release string) string {
 }
 
 // isFirstImportJob reports whether job is the first import Job of release.
-// The CronJob <release>-vulndb-first-import names its Jobs with the digits of
-// their schedule time. An older chart has one Job, <release>-vulndb-refresh, cut
+// The CronJob <release>-vulndb-first-import, or with the 8 hex digits of its key
+// at the end, names its Jobs with the digits of their schedule time. An older chart has one Job, <release>-vulndb-refresh, cut
 // to 52 characters, then a dash and 10 hex characters of a digest of its Pod.
 func isFirstImportJob(job, release string) bool {
 	if run, found := strings.CutPrefix(job, name(release, "vulndb-first-import")+"-"); found {
+		if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) == 8 && strings.Trim(key, "0123456789abcdef") == "" {
+			run = rest
+		}
 		return run != "" && strings.Trim(run, "0123456789") == ""
 	}
 	base := name(release, "vulndb-refresh")

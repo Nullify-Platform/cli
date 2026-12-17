@@ -1283,7 +1283,9 @@ nullify selfhosted maintenance on			apply	active
 nullify selfhosted maintenance status				active
 nullify selfhosted maintenance unlock			apply,confirm-release,force	active
 nullify selfhosted migrate				active
+nullify selfhosted migrate backfill			apply	active
 nullify selfhosted migrate plan			release-cache,to	active
+nullify selfhosted migrate reset-runtime			apply	active
 nullify selfhosted migrate status				active
 nullify selfhosted migrate up			apply,release-cache,resume,to	active
 nullify selfhosted registry				active

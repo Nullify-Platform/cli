@@ -165,7 +165,7 @@ func configDiffCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			chart, cleanup, err := s.releaseChart(cmd, k)
+			chart, cleanup, err := s.installedChart(cmd, k)
 			if err != nil {
 				return err
 			}

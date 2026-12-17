@@ -28,7 +28,7 @@ const (
 
 	owned           = selector + ",app.kubernetes.io/name=nullify"
 	listCronJobs    = kctl + "get cronjobs " + owned + " -o json"
-	listBackfills   = kctl + "get jobs " + selector + ",app.kubernetes.io/component=backfill -o json"
+	listBackfill    = kctl + "get cronjobs " + selector + ",app.kubernetes.io/component=backfill -o json"
 	listDeployments = kctl + "get deployments " + owned + " -o json"
 	podFilter       = " --field-selector status.phase!=Succeeded,status.phase!=Failed -o json"
 	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name" + podFilter
@@ -41,7 +41,6 @@ var stopCalls = []string{
 	listCronJobs,
 	kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":"true"}},"spec":{"suspend":true}}`,
 	kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":"false"}},"spec":{"suspend":true}}`,
-	listBackfills,
 	listDeployments,
 	kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":"2"}},"spec":{"replicas":0}}`,
 	listDeployPods,
@@ -96,19 +95,17 @@ func TestReplaceData(t *testing.T) {
 				listCronJobs,
 				kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{}},"spec":{"suspend":true}}`,
 				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{}},"spec":{"suspend":true}}`,
-				listBackfills,
 				listDeployments,
 				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{}},"spec":{"replicas":0}}`,
 				listDeployPods,
 			}, jobCalls, []string{
 				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
-				kctl + "delete jobs " + selector + ",app.kubernetes.io/component=backfill --cascade=foreground --timeout=10m",
+				listBackfill,
 				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --timeout 10m",
 				"helm --namespace nullify get manifest nullify",
 				listDeployments,
 				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":null}},"spec":{"replicas":2}}`,
 				kctl + "rollout status deployment/nullify-api --timeout=10m",
-				listBackfills,
 				listCronJobs,
 				kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":true}}`,
 				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":false}}`,
@@ -116,7 +113,7 @@ func TestReplaceData(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			log := fakeTools(t, append([]response{{match: listBackfills, out: noItems}}, tt.responses...))
+			log := fakeTools(t, append([]response{{match: listBackfill, out: noItems}}, tt.responses...))
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 			values := &chartValues{facts: chartFacts{Databases: []string{"nullify"}}}
 			values.Advanced.Jobs.Namespace = "scan-jobs"

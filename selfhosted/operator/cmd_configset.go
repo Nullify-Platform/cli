@@ -532,39 +532,50 @@ func configLicenseSettings(ctx context.Context, s *settings, k *kube) ([]license
 	return settings, claims.ID, nil
 }
 
-// releaseChart returns the chart of the installed release for a command that
-// changes no version: --chart, the recorded chart source or the default chart
-// of the build, else the signed chart of the installed version from the
-// licence. cleanup removes a private chart copy.
-func (s *settings) releaseChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
-	chart, err := resolveInstalledChart(cmd.Context(), k, s.chart, s.version)
-	if !errors.Is(err, ErrNoChart) {
-		return chart, func() {}, err
-	}
-	return s.installedChart(cmd, k)
-}
-
-// installedChart returns the chart of the installed release: --chart, else
-// the signed chart of the installed version from the licence, else the
-// recorded chart source. A --license file without a credential uses the
-// credential of the licence Secret. cleanup removes a private chart copy.
+// installedChart returns the chart of the installed release for a command that
+// changes no version: --chart, else the chart that helm keeps in the cluster,
+// else the signed chart of the installed version from the licence, else the
+// recorded chart source. cleanup removes a private chart copy.
 func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
 	ctx := cmd.Context()
 	if s.chart != "" {
 		return chartSource{ref: s.chart, version: s.version}, func() {}, nil
 	}
-	raw, err := licenseFile(ctx, s.g.license, k)
+	chart, cleanup, storedErr := storedChart(ctx, k)
+	if storedErr == nil {
+		return chart, cleanup, nil
+	}
+
+	bundle, claims, err := s.installedLicense(ctx, k)
 	if err != nil {
 		chart, err := resolveInstalledChart(ctx, k, "", "")
-		return chart, func() {}, err
+		if err != nil {
+			return chart, nil, errors.Join(err, storedErr)
+		}
+		return chart, func() {}, nil
+	}
+	metadata, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
+}
+
+// installedLicense returns the licence of --license, else of the licence
+// Secret. A --license file without a credential uses the credential of the
+// licence Secret.
+func (s *settings) installedLicense(ctx context.Context, k *kube) (LicenseBundle, LicenseClaims, error) {
+	raw, err := licenseFile(ctx, s.g.license, k)
+	if err != nil {
+		return LicenseBundle{}, LicenseClaims{}, err
 	}
 	bundle, err := parseLicenseBundle(raw)
 	if err != nil {
-		return chartSource{}, nil, err
+		return LicenseBundle{}, LicenseClaims{}, err
 	}
 	claims, err := bundle.claims()
 	if err != nil {
-		return chartSource{}, nil, err
+		return LicenseBundle{}, LicenseClaims{}, err
 	}
 	if bundle.Credential == "" && s.g.license != "" {
 		if raw, err := licenseFile(ctx, "", k); err == nil {
@@ -573,17 +584,19 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 			}
 		}
 	}
-	metadata, err := readReleaseMetadata(ctx, k)
-	if err != nil {
-		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
-	}
-	version := metadata.Version
+	return bundle, claims, nil
+}
+
+// chartOfVersion returns the signed chart of version, or of the newest
+// release that the licence allows when version is empty. cleanup removes the
+// private chart copy.
+func (s *settings) chartOfVersion(cmd *cobra.Command, lic *installLicenseFile, version string) (chartSource, func(), error) {
 	saved := s.version
 	s.version = version
-	err = s.licensedChart(cmd, &installLicenseFile{bundle: bundle, claims: claims})
+	err := s.licensedChart(cmd, lic)
 	s.version = saved
 	if err != nil {
-		return chartSource{}, nil, fmt.Errorf("get the signed chart %s of the installed release: %w", version, err)
+		return chartSource{}, nil, fmt.Errorf("get the signed chart %s: %w", firstNonEmpty(version, "of the newest release"), err)
 	}
 	chart := chartSource{ref: s.chart}
 	s.chart = ""
@@ -592,6 +605,23 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 		cleanup, s.removeChart = s.removeChart, nil
 	}
 	return chart, cleanup, nil
+}
+
+// chartWithoutRelease returns the signed chart of version for a release that
+// is not installed: helm keeps no chart of it. It takes the release cache of
+// this machine first, so it needs no network when the chart is there.
+func (s *settings) chartWithoutRelease(cmd *cobra.Command, k *kube, version string) (chartSource, func(), error) {
+	if m, path, err := s.cachedChart(version); err == nil {
+		private, _, cleanup, err := privateChart(path, m.Chart.ArchiveSHA256)
+		return chartSource{ref: private}, cleanup, err
+	}
+
+	bundle, claims, err := s.installedLicense(cmd.Context(), k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("%w: release %s is not installed and this machine has no chart %s. Pass --license with your licence file to download it, or --chart with the chart archive of the release",
+			ErrNoChart, k.release, version)
+	}
+	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, version)
 }
 
 // currentRevision returns the helm revision of the release.

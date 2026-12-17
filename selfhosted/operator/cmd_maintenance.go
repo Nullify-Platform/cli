@@ -402,7 +402,51 @@ func migrateCommand(s *settings) *cobra.Command {
 	upCmd.Flags().BoolVar(&resume, "resume", false, "run the migrations of the unfinished upgrade of the maintenance journal")
 	upSource.add(upCmd.Flags())
 
-	cmd.AddCommand(planCmd, statusCmd, upCmd)
+	var start bool
+	backfillCmd := &cobra.Command{
+		Use:   "backfill",
+		Short: "Start a run of the data backfill of the installed release now",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, err := s.kube(cmd)
+			if err != nil {
+				return err
+			}
+			return withResult(cmd, k, func() (any, error) {
+				job, err := startBackfill(cmd.Context(), k, start)
+				return migrateResult{Command: backfillComponent, Apply: start, Job: job}, err
+			})
+		},
+	}
+	backfillCmd.Flags().BoolVar(&start, "apply", false, "start the run (default: preview only)")
+
+	var reset bool
+	resetCmd := &cobra.Command{
+		Use:   migrateResetRuntime,
+		Short: "Empty the runtime state of databases that the tools of your provider restored",
+		Long: "reset-runtime empties the runtime locks, the response cache and the pending sign-ins that a snapshot or\n" +
+			"point-in-time restore of your provider brought back. Without it, scans can wait up to 25 hours for a lock of\n" +
+			"that time. Run it in a maintenance window, before the workloads start. nullify selfhosted restore and rollback\n" +
+			"do this step themselves.",
+		Example: "  nullify selfhosted maintenance on --apply\n" +
+			"  nullify selfhosted migrate reset-runtime --apply\n" +
+			"  nullify selfhosted maintenance off --apply",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			k, o, remove, err := migrateTarget(cmd, s, "", nil, false)
+			if err != nil {
+				return err
+			}
+			defer remove()
+			return withResult(cmd, k, func() (any, error) {
+				job, err := resetRuntimeAfterProviderRestore(cmd.Context(), k, o, reset)
+				return migrateResult{Command: migrateResetRuntime, Apply: reset, Chart: o.chart.ref, Job: job}, err
+			})
+		},
+	}
+	resetCmd.Flags().BoolVar(&reset, "apply", false, "empty the runtime state (default: preview only)")
+
+	cmd.AddCommand(planCmd, statusCmd, upCmd, backfillCmd, resetCmd)
 	return cmd
 }
 
@@ -471,7 +515,7 @@ func migrateChart(cmd *cobra.Command, s *settings, to string, source *sourceFlag
 		o.chart = chartSource{ref: path}
 		return k, o, remove, nil
 	}
-	chart, cleanup, err := s.releaseChart(cmd, k)
+	chart, cleanup, err := s.installedChart(cmd, k)
 	if err != nil {
 		return nil, o, none, err
 	}
@@ -704,7 +748,7 @@ func backupCommand(s *settings) *cobra.Command {
 		}
 		o.timeout = s.timeoutValue()
 		if !preview && !o.inCluster {
-			chart, cleanup, err := s.releaseChart(cmd, k)
+			chart, cleanup, err := s.installedChart(cmd, k)
 			if err != nil {
 				return err
 			}

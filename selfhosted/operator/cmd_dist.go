@@ -322,25 +322,11 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 	}
 	var path, version, sum string
 	if s.offline(lic.claims) {
-		m, cache, err := s.cachedRelease(s.version)
+		m, cached, err := s.cachedChart(s.version)
 		if err != nil {
 			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
 		}
-		if err := s.checkOperable(m); err != nil {
-			return err
-		}
-		archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
-		if err != nil {
-			return err
-		}
-		if err := release.CheckChartArchive(m, archive); err != nil {
-			return err
-		}
-		dir, err := cache.Dir(m.Version)
-		if err != nil {
-			return err
-		}
-		path, version, sum = filepath.Join(dir, release.ChartArchiveName(m.Version)), m.Version, m.Chart.ArchiveSHA256
+		path, version, sum = cached, m.Version, m.Chart.ArchiveSHA256
 	} else {
 		var err error
 		if path, version, sum, err = s.pullChart(cmd.Context(), lic, s.version); err != nil {
@@ -357,6 +343,30 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", path, version)
 	s.chart, s.version, s.signedChart = path, "", true
 	return nil
+}
+
+// cachedChart returns the verified release.json and the checked chart archive
+// of version in the release cache of this machine.
+func (s *settings) cachedChart(version string) (*release.Manifest, string, error) {
+	m, cache, err := s.cachedRelease(version)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.checkOperable(m); err != nil {
+		return nil, "", err
+	}
+	archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
+	if err != nil {
+		return nil, "", err
+	}
+	if err := release.CheckChartArchive(m, archive); err != nil {
+		return nil, "", err
+	}
+	dir, err := cache.Dir(m.Version)
+	if err != nil {
+		return nil, "", err
+	}
+	return m, filepath.Join(dir, release.ChartArchiveName(m.Version)), nil
 }
 
 // checkOperable returns nil when this CLI can operate the release of m: it

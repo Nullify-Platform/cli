@@ -391,7 +391,7 @@ func (s *settings) releaseOptions(cmd *cobra.Command, o releaseOptions, existing
 	if existing == nil {
 		chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart)
 	} else {
-		chart, s.removeChart, err = s.releaseChart(cmd, existing)
+		chart, s.removeChart, err = s.installedChart(cmd, existing)
 	}
 	if err != nil {
 		return releaseOptions{}, err
@@ -630,8 +630,13 @@ func restoreCommand(s *settings) *cobra.Command {
 				if o.from == "" {
 					return fmt.Errorf("%w: --secrets-only requires --from", ErrInvalidOption)
 				}
-			} else if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-				return err
+			} else {
+				chart, cleanup, err := s.chartOfRestore(cmd, k, o)
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				o.chart = chart
 			}
 			if !apply {
 				return previewRestore(cmd, k, o)
@@ -734,16 +739,23 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if confirmRelease != "" && confirmRelease != k.release {
 				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
 			}
+			if o.purge {
+				chart, cleanup, err := s.chartOfPurge(cmd, k)
+				switch {
+				case err == nil:
+					defer cleanup()
+					o.chart = chart
+				case apply:
+					return err
+				default:
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: with --apply, the purge stops before it changes anything: %v\n", err)
+				}
+			}
 			if !apply {
 				return previewUninstall(cmd, k, o.purge, o.deleteNamespace)
 			}
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
-			}
-			if o.purge {
-				if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-					return err
-				}
 			}
 			o.yes, o.confirmRelease = s.g.yes, confirmRelease
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)

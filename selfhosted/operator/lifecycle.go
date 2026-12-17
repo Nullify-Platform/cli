@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
 )
 
@@ -609,6 +610,24 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	return nil
 }
 
+// chartOfPurge returns the chart whose purge script deletes the data of the
+// release. A purge that stopped halfway has no installed release, and the
+// script of the newest release also removes what is left.
+func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
+	if s.chart != "" || s.opts.DefaultChart != "" {
+		chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+		return chart, func() {}, err
+	}
+	installed, err := k.releaseInstalled(cmd.Context())
+	if err != nil {
+		return chartSource{}, nil, err
+	}
+	if installed {
+		return s.installedChart(cmd, k)
+	}
+	return s.chartWithoutRelease(cmd, k, "")
+}
+
 // removeRelease uninstalls the Helm release and deletes the pipeline worker
 // Deployments, which the chart keeps on uninstall with worker versioning and
 // which hold no data. With purge it then runs the purge script of the chart.
@@ -638,6 +657,7 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions) error {
 	if err := runChartScript(ctx, k, dir, "uninstall-purge.sh", args...); err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
 	}
+	noteSavedSecrets(ctx, k)
 	return nil
 }
 
@@ -709,4 +729,23 @@ func confirm(in io.Reader, want string) error {
 		return ErrNotConfirmed
 	}
 	return nil
+}
+
+// noteSavedSecrets names the copies of replaced Secrets that a restore made.
+// They have no label of the release, so a purge keeps them.
+func noteSavedSecrets(ctx context.Context, k *kube) {
+	out, err := k.kubectlIn(ctx, "get", "secrets", "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}")
+	if err != nil {
+		return
+	}
+	var saved []string
+	for _, secret := range strings.Fields(string(out)) {
+		if strings.HasPrefix(secret, k.release+"-") && strings.HasSuffix(secret, savedSecretSuffix) {
+			saved = append(saved, secret)
+		}
+	}
+	if len(saved) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace %s %s\n", k.namespace, strings.Join(saved, " "))
 }

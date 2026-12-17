@@ -400,7 +400,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		o.backup.skipVulnDatabase = !o.backupVulnDatabase
 		o.backup.skipFlag = "--backup-skip-databases"
 	}
-	if o.release.backupDir != "" && !o.resume {
+	if !o.noBackup && !o.resume {
 		current, err := installedRelease(ctx, k)
 		if err != nil {
 			return err

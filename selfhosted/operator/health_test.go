@@ -519,6 +519,7 @@ func TestIsFirstImportJobMatchesTheJobNameOfTheChart(t *testing.T) {
 		{name: "first import Job", job: "nullify-vulndb-refresh-0a1b2c3d4e", release: "nullify", want: true},
 		{name: "first import Job of a long release name", job: long + "-vulndb-0a1b2c3d4e", release: long, want: true},
 		{name: "Job of the first import CronJob", job: "nullify-vulndb-first-import-29956100", release: "nullify", want: true},
+		{name: "Job of a first import CronJob with a key", job: "nullify-vulndb-first-import-0a1b2c3d-29956100", release: "nullify", want: true},
 		{name: "first import CronJob of another release", job: "other-vulndb-first-import-29956100", release: "nullify"},
 		{name: "Job of a refresh CronJob", job: "nullify-vulndb-nvd-29000000", release: "nullify"},
 		{name: "Job of another release", job: "other-vulndb-refresh-0a1b2c3d4e", release: "nullify"},

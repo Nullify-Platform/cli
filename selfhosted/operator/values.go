@@ -95,6 +95,7 @@ type chartValues struct {
 	Identity struct {
 		Mode               string     `json:"mode"`
 		IssuerURL          string     `json:"issuerURL"`
+		ClientID           string     `json:"clientId"`
 		ClientSecretSecret string     `json:"clientSecretSecret"`
 		RoleMapping        []struct{} `json:"roleMapping"`
 		Dex                struct {
