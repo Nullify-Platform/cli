@@ -83,6 +83,16 @@ func (s *setupState) done(step string) bool {
 	return s.Steps[step] == stepDone
 }
 
+// installAgain forgets the steps of a release that was removed. uninstall
+// keeps the Secrets that the operator gave, so that step stays done.
+func (s *setupState) installAgain() {
+	steps := map[string]string{}
+	if s.done(setupStepSecrets) {
+		steps[setupStepSecrets] = stepDone
+	}
+	s.Steps, s.FailedStep, s.Error, s.Complete = steps, "", "", false
+}
+
 // readSetupState reads the setup Secret of the release. It returns nil when
 // the release has none.
 func readSetupState(ctx context.Context, k *kube) (*setupState, error) {

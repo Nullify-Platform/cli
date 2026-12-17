@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -515,10 +516,14 @@ var restorableSecretTypes = []string{"", "Opaque", "kubernetes.io/tls", "kuberne
 // the cluster has. The licence sync, licence install and the pull-credentials
 // CronJob rewrite them after the backup, so the cluster holds the newer
 // copy: an older licence is refused and an old registry login has expired.
+// It leaves out the saved setup record too when the cluster has one, and gives
+// the record the cluster of the restore otherwise: setup refuses the record of
+// another cluster.
 func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]savedSecret, error) {
 	var restored []savedSecret
 	for _, secret := range secrets {
-		if secret.Type != "kubernetes.io/dockerconfigjson" && secret.Data[licenseSecretKey] == "" {
+		record := secret.Metadata.Name == setupSecretName(k.release)
+		if !record && secret.Type != "kubernetes.io/dockerconfigjson" && secret.Data[licenseSecretKey] == "" {
 			restored = append(restored, secret)
 			continue
 		}
@@ -527,12 +532,46 @@ func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]sa
 			return nil, fmt.Errorf("read Secret %s: %w", secret.Metadata.Name, err)
 		}
 		if strings.TrimSpace(string(out)) == "" {
+			if record {
+				if secret, err = moveSetupRecord(ctx, k, secret); err != nil {
+					return nil, err
+				}
+			}
 			restored = append(restored, secret)
 			continue
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: keeping the current Secret %s; the copy in the backup is older\n", secret.Metadata.Name)
 	}
 	return restored, nil
+}
+
+// moveSetupRecord returns the saved setup Secret with the cluster of k in its
+// record. It keeps the fields that this CLI does not know.
+func moveSetupRecord(ctx context.Context, k *kube, secret savedSecret) (savedSecret, error) {
+	raw, err := base64.StdEncoding.DecodeString(secret.Data[setupStateKey])
+	if err != nil {
+		return savedSecret{}, fmt.Errorf("%w: decode %s of Secret %s: %w", ErrInvalidBackup, setupStateKey, secret.Metadata.Name, err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return savedSecret{}, fmt.Errorf("%w: decode %s of Secret %s: %w", ErrInvalidBackup, setupStateKey, secret.Metadata.Name, err)
+	}
+
+	id, err := clusterID(ctx, k)
+	if err != nil {
+		return savedSecret{}, err
+	}
+	if record["clusterId"] == id {
+		return secret, nil
+	}
+	record["clusterId"], record["context"] = id, k.context
+	if raw, err = json.Marshal(record); err != nil {
+		return savedSecret{}, fmt.Errorf("encode %s of Secret %s: %w", setupStateKey, secret.Metadata.Name, err)
+	}
+
+	secret.Data = maps.Clone(secret.Data)
+	secret.Data[setupStateKey] = base64.StdEncoding.EncodeToString(raw)
+	return secret, nil
 }
 
 // presentSecrets returns the saved Secrets that the cluster has. One with

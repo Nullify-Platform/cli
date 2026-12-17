@@ -76,7 +76,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) })
 	}
 	if err := checkHelmNotPending(ctx, k); err != nil {
-		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: "helm history " + k.release + " --namespace " + k.namespace}, nil)
+		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: k.helmHint("history " + k.release)}, nil)
 	}
 	if lease, err := readLease(ctx, k); err == nil && lease != nil {
 		j, _ := readJournal(ctx, k)
