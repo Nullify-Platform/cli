@@ -376,6 +376,10 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 // while nothing refreshed it stops every new Pod, also the refresh CronJob, so only this command recovers it.
 const pullSecretFix = "nullify selfhosted registry pull-secret refresh --apply"
 
+// pullSecretLate is the time before the end of a registry login when a refresh is overdue. A login lasts one
+// hour, and the chart allows at most 45 minutes between two refreshes.
+const pullSecretLate = 10 * time.Minute
+
 // checkPullCredentials reads the type and expiration of the managed image pull Secrets.
 func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
 	credentials := values.Advanced.Images.PullCredentials
@@ -412,6 +416,9 @@ func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now
 			result.detail = ref + " needs a valid " + registrycred.ExpiresAtAnnotation + " annotation"
 		case !expiresAt.After(now):
 			result.detail = ref + " expired at " + expiresAt.UTC().Format(time.RFC3339)
+		case expiresAt.Sub(now) < pullSecretLate:
+			result.status = statusWarn
+			result.detail = ref + " expires at " + expiresAt.UTC().Format(time.RFC3339) + " and its refresh is overdue: after that, no new Pod can pull an image"
 		default:
 			r.pass(check, ref+" expires at "+expiresAt.UTC().Format(time.RFC3339))
 			continue
