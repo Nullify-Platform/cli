@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -14,15 +16,52 @@ func (m model) updateOpening(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.resizeInput()
+	case tea.PasteMsg:
+		if m.trust == nil {
+			m.lastKey = m.now()
+			m.pushUndo(m.snapshot())
+			m.edit.typing = false
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
 	case tea.KeyPressMsg:
 		switch msg.String() {
-		case "esc", "ctrl+c", "ctrl+d":
+		case "ctrl+c":
+			if m.input.Value() != "" {
+				return m.clearOrRewind()
+			}
+			fallthrough
+		case "esc", "ctrl+d":
 			m.quitting = true
 			return m, tea.Quit
 		}
 		if m.trust != nil {
 			return m.handleKey(msg)
 		}
+		if strings.TrimSpace(m.input.Value()) == "/exit" && msg.String() == "enter" {
+			m.quitting = true
+			return m, tea.Quit
+		}
+		m.keyQuiet(msg)
+		switch msg.String() {
+		case "enter":
+			return m.enter()
+		case "up":
+			if m.input.Value() == "" && len(m.queue) > 0 {
+				return m.editQueued(), nil
+			}
+		case "ctrl+_":
+			return m.undoEdit(), nil
+		case "ctrl+y":
+			return m.yank(), nil
+		}
+		before := m.snapshot()
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		m.edited(before, msg)
+		return m, cmd
 	case connectedMsg:
 		if msg.err != nil {
 			m.openErr, m.quitting = msg.err, true
@@ -33,6 +72,9 @@ func (m model) updateOpening(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		ready := newModel(m.ctx, msg.opts, m.rt)
 		ready.width, ready.height = m.width, m.height
+		m.input.SetStyles(ready.input.Styles())
+		m.input.Placeholder = ready.input.Placeholder
+		ready.input, ready.edit, ready.queue = m.input, m.edit, m.queue
 		ready.resizeInput()
 		events := ready.waitEvent()
 		if ready.trust != nil {

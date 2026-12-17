@@ -32,7 +32,7 @@ func TestTrustDuringConnection(t *testing.T) {
 			m, c := newTestModel(t, opts)
 			require.True(t, m.View().AltScreen)
 			require.Contains(t, m.View().Content, "Do you trust")
-			require.Contains(t, m.View().Content, "Connecting")
+			require.NotContains(t, m.View().Content, "Connecting")
 			require.NotContains(t, m.View().Content, "● connected")
 			c.now = c.now.Add(time.Second)
 			m, _ = m.Update(tea.KeyPressMsg{Code: rune(tt.key[0]), Text: tt.key})
@@ -115,4 +115,61 @@ func TestPostureTimeout(t *testing.T) {
 	m, _ := newTestModel(t, opts)
 	m, _ = m.Update(m.(model).refreshStatus()())
 	require.Contains(t, m.View().Content, "posture timed out · /posture to retry")
+}
+
+func TestComposeBeforeConnection(t *testing.T) {
+	session := quietSession("connected")
+	ready := chatOnly(t)
+	ready.Session = session
+	wait := make(chan struct{})
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts := Options{Cwd: ready.Cwd, Connect: func(ctx context.Context) (Options, error) {
+		close(started)
+		select {
+		case <-wait:
+			return ready, nil
+		case <-ctx.Done():
+			return Options{}, ctx.Err()
+		}
+	}}
+	var m tea.Model = newModel(ctx, opts, &backgroundWork{})
+	require.Contains(t, m.View().Content, "❯")
+	result := make(chan tea.Msg, 1)
+	connect := m.Init()
+	go func() { result <- connect() }()
+	<-started
+	m, _ = update(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	for _, text := range []string{"Connecting", "Loading", "connected", "local tools off"} {
+		require.NotContains(t, m.View().Content, text)
+	}
+	m, _ = update(m, typeLine("first")...)
+	m, _ = update(m, typeLine("second")...)
+	m, _ = update(m, tea.PasteMsg{Content: "ac"}, tea.KeyPressMsg{Code: tea.KeyLeft}, tea.KeyPressMsg{Code: 'b', Text: "b"})
+	require.Contains(t, m.View().Content, "queued: first")
+	require.Equal(t, "abc", m.(model).input.Value())
+	require.Empty(t, sentTexts(session))
+
+	close(wait)
+	m, _ = update(m, <-result)
+	require.Equal(t, []string{"first"}, sentTexts(session))
+	m, _ = update(m, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.Equal(t, "abxc", m.(model).input.Value())
+	m, _ = update(m, finish(m, session))
+	require.Equal(t, []string{"first", "second"}, sentTexts(session))
+	require.Equal(t, "abxc", m.(model).input.Value())
+}
+
+func TestOpeningQueueWaitsForTrust(t *testing.T) {
+	ready := untrustedRepository(t)
+	session := quietSession("trusted")
+	ready.Session = session
+	m, _ := newTestModel(t, Options{Connect: func(context.Context) (Options, error) { return ready, nil }})
+	m, _ = update(m, typeLine("review")...)
+	m, _ = update(m, m.Init()())
+	require.NotNil(t, m.(model).trust)
+	require.Empty(t, sentTexts(session))
+	m, _ = update(m, tea.PasteMsg{Content: "unexpected"})
+	require.Empty(t, m.(model).input.Value())
 }

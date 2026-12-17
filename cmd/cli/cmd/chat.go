@@ -518,7 +518,7 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
 	repo := chat.ReadRepo(cwd)
-	initial := tui.Options{Cwd: cwd, Repo: repo, Color: !noColor}
+	initial := tui.Options{Cwd: cwd, Repo: repo, Color: !noColor, Version: logger.Version}
 	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() && cfg.Backend == "websocket" {
 		if st, err := permissions.CheckTrust(home, cwd); err == nil && !st.Trusted && st.Refused == "" {
 			initial.Local.TrustRoot = st.Root
