@@ -768,6 +768,10 @@ func verifyUpgradeBackup(ctx context.Context, k *kube, o backupOptions) error {
 			_, _ = fmt.Fprint(k.stderr, out.String())
 		}
 	}
+	if errors.Is(err, ErrConnectionLost) {
+		return fmt.Errorf("%w: %s: %w. The upgrade did not start. The backup is complete, but the check did not end: make the connection to the cluster stable "+
+			"(for example, run the CLI closer to it) and run the upgrade again", ErrBackupUnverified, o.output, err)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w. The upgrade did not start. Check the storage of the backup directory, move it away and run the upgrade again", ErrBackupUnverified, o.output, err)
 	}
@@ -995,7 +999,11 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 				"run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again", resumeErr, k.release), j.save(ctx, k, u.now()))
 		}
 		saveErr := j.save(ctx, k, u.now())
-		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before. The journal is closed: run the upgrade again, without --resume", runErr, k.release), saveErr, releaseLease(ctx, k, holder))
+		started := ""
+		if !u.o.noMaintenance && j.finished(stepQuiesce) {
+			started = " (its workloads started again)"
+		}
+		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before%s. The journal is closed: run the upgrade again, without --resume", runErr, k.release, started), saveErr, releaseLease(ctx, k, holder))
 	case stepUpgrade, stepCheck:
 		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
 			if handled, err := u.autoRollback(ctx, holder, runErr); handled {

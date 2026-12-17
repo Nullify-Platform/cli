@@ -242,6 +242,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		{match: kctl + "get configmap *", out: facts},
 		{match: kctl + "get deployment *", out: apiTemplate},
 		{match: kctl + "exec * -- pg_dump *", out: "dump"},
+		{match: kctl + "exec * pg_restore --list *", out: tocAnswer("", 0)},
 	})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
 	values, err := installedRelease(t.Context(), k)
@@ -274,13 +275,13 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		"pg_dump --format=custom --dbname=visibility --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=visibility --dbname=visibility --host=workflow.test",
-		"pg_restore --list",
+		strings.Join(tocScriptCommand(), " "),
 		restoreCall(nil, "--dbname=appdb"),
-		"pg_restore --list",
+		strings.Join(tocScriptCommand(), " "),
 		restoreCall(nil, "--dbname=findings", "--host=recovery.test"),
-		"pg_restore --list",
+		strings.Join(tocScriptCommand(), " "),
 		restoreCall(nil, "--dbname=work", "--host=workflow.test"),
-		"pg_restore --list",
+		strings.Join(tocScriptCommand(), " "),
 		restoreCall(nil, "--dbname=visibility", "--host=workflow.test"),
 	}, commands)
 }
@@ -317,7 +318,7 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 		{match: "helm * get values *", out: `{"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`},
 		{match: kctl + "get configmap *", out: facts},
 		{match: kctl + "get deployment *", out: apiTemplate},
-		{match: kctl + "exec * -- pg_restore --list", out: ";\n215; 1259 16385 TABLE public findings owner\n"},
+		{match: kctl + "exec * pg_restore --list *", out: tocAnswer(";\n215; 1259 16385 TABLE public findings owner\n", 0)},
 	})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
 	values, err := installedRelease(t.Context(), k)
@@ -335,7 +336,7 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 		}
 	}
 	require.Len(t, commands, 2)
-	require.Equal(t, "pg_restore --list", commands[0])
+	require.Equal(t, strings.Join(tocScriptCommand(), " "), commands[0])
 	restore := commands[1]
 	require.True(t, strings.HasPrefix(restore, "sh -c "), restore)
 	require.Contains(t, restore, "pg_restore --clean --if-exists --file=-")

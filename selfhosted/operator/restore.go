@@ -491,7 +491,7 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 			return fmt.Errorf("open dump of %s: %w", database, err)
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-		restoreErr := box.exec(ctx, file, k.stdout, restoreDumpCommand(schemas, databaseArgs(values, database))...)
+		restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), restoreDumpCommand(schemas, databaseArgs(values, database))...)
 		if err := errors.Join(restoreErr, file.Close()); err != nil {
 			return fmt.Errorf("restore database %s: %w", database, err)
 		}
@@ -520,16 +520,11 @@ const restoreScript = `set -o pipefail; clear=$1; shift; ` +
 // dumpSchemas returns the schemas of the dump at path, from its table of
 // contents.
 func dumpSchemas(ctx context.Context, box *toolbox, path string) ([]string, error) {
-	file, err := os.Open(path)
+	toc, err := box.dumpTOC(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	var toc strings.Builder
-	listErr := box.exec(ctx, file, &toc, "pg_restore", "--list")
-	if err := errors.Join(listErr, file.Close()); err != nil {
-		return nil, err
-	}
-	return tocSchemas(toc.String()), nil
+	return tocSchemas(toc), nil
 }
 
 // tocSchemas parses the pg_restore --list lines "id; catalog oid KIND schema

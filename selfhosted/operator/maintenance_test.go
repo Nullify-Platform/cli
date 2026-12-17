@@ -504,7 +504,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
 
 	require.ErrorIs(t, err, ErrCommand)
-	require.ErrorContains(t, err, "was not upgraded and runs as before")
+	require.ErrorContains(t, err, "was not upgraded and runs as before (its workloads started again)")
 	got := loggedCalls(t, calls)
 	require.NotContains(t, strings.Join(got, "\n"), " --timeout 45m")
 	require.Greater(t, indexOf(t, got[indexOf(t, got, "get secret nullify-generated"):], "get cronjobs"), 0)
@@ -788,6 +788,7 @@ func TestRollback(t *testing.T) {
 				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
 				{match: "kubectl*get deployments*", out: `{"items":[]}`},
 				{match: "kubectl*get pods*", out: `{"items":[]}`},
+				{match: "kubectl*pg_restore --list*", out: tocAnswer("", 0)},
 				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
 			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
@@ -967,7 +968,7 @@ func TestBackupVerifyReadsEachDump(t *testing.T) {
 				{match: "helm*get values*", out: "{}"},
 				{match: "kubectl*get configmap nullify-operator*", out: operator},
 				{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
-				{match: "kubectl*-- pg_restore --list", out: tt.toc},
+				{match: "kubectl*pg_restore --list*", out: tocAnswer(tt.toc, 0)},
 			})
 			var out bytes.Buffer
 
