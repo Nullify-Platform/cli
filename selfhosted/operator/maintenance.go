@@ -188,6 +188,67 @@ func (s maintenanceState) print(out io.Writer) {
 	s.Journal.print(out)
 }
 
+// checkMaintenance reports an operation that stopped partway, an open
+// maintenance window and a lock that no run holds.
+func checkMaintenance(ctx context.Context, k *kube, r *report) {
+	state, err := readMaintenanceState(ctx, k)
+	if err != nil {
+		r.fail(maintenanceCheck, err.Error())
+		return
+	}
+	r.add(state.result(k))
+}
+
+const maintenanceCheck = "maintenance"
+
+// running reports a run that renews its Lease.
+func (s maintenanceState) running() bool {
+	return s.Lock == "held" && (!s.Journal.ended() || s.Journal.Holder != s.Lease.Spec.HolderIdentity)
+}
+
+// endCommand returns the command that ends an operation whose run ended: it
+// starts the workloads, or marks a run that stopped without a record failed.
+func (s maintenanceState) endCommand(k *kube) string {
+	if s.Journal != nil && s.Journal.State == journalRunning {
+		return "nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release
+	}
+	return "nullify selfhosted maintenance off --apply --force"
+}
+
+// result judges the Lease and the journal. A run that renews its Lease is
+// only a warning, because the release is as that run needs it.
+func (s maintenanceState) result(k *kube) checkResult {
+	j := s.Journal
+	warn := checkResult{check: maintenanceCheck, status: statusWarn}
+	switch {
+	case s.running():
+		warn.detail = "a run is in progress: " + s.Lease.describe()
+		warn.fix = "wait until it ends; nullify selfhosted maintenance status shows its steps"
+		return warn
+	case j != nil && j.State == journalHeld:
+		warn.detail = "the maintenance window of " + j.Holder + " is open: the workloads are stopped and the CronJobs are suspended"
+		warn.fix = "nullify selfhosted maintenance off --apply"
+		return warn
+	case j.unfinished():
+		detail := fmt.Sprintf("the %s of %s did not finish (%s)", j.Operation, j.Holder, j.State)
+		if step := j.failedStep(); step != "" {
+			detail += " and stopped at step " + step
+		}
+		fix := j.nextStep(k)
+		if j.State == journalRunning {
+			stopped := *j
+			stopped.State = journalFailed
+			fix = "that run ended without a word: mark it failed with nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release + ", then " + stopped.nextStep(k)
+		}
+		return checkResult{check: maintenanceCheck, status: statusFail, detail: detail, fix: fix}
+	case s.Lease != nil:
+		warn.detail = "the maintenance lock belongs to a run that ended: " + s.Lease.describe()
+		warn.fix = "nullify selfhosted maintenance off --apply --force"
+		return warn
+	}
+	return checkResult{check: maintenanceCheck, status: statusPass, detail: "no maintenance operation is open"}
+}
+
 // maintenanceUnlock deletes the Lease of the release whoever holds it, and
 // marks a running journal as failed. The workloads stay as they are.
 // Without apply it only prints the lock that it would remove.

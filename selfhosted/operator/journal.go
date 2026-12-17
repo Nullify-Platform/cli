@@ -169,18 +169,21 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 	if err != nil || !j.unfinished() {
 		return err
 	}
-	var next string
+	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, j.nextStep(k))
+}
+
+// nextStep tells how to end an unfinished journal.
+func (j *journal) nextStep(k *kube) string {
 	switch {
 	case j.State == journalRunning:
-		next = "wait until it ends (nullify selfhosted maintenance status shows it)"
+		return "wait until it ends (nullify selfhosted maintenance status shows it)"
 	case j.State == journalHeld:
-		next = "end the maintenance window with nullify selfhosted maintenance off --apply first"
+		return "end the maintenance window with nullify selfhosted maintenance off --apply first"
 	case j.Operation == operationUpgrade:
-		next = "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
+		return "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
 	default:
-		next = fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
+		return fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
-	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, next)
 }
 
 // revertHint tells how to take a failed upgrade back to the release before

@@ -106,7 +106,10 @@ func checkPostgresCluster(ctx context.Context, k *kube, values *chartValues, r *
 		return
 	}
 	for _, result := range cnpgClusterResults(cluster) {
+		if strings.HasSuffix(result.check, " WAL archive") {
+			result = nameBlockedArchive(result, values)
+		}
 		r.add(result)
 	}
-	r.add(readCNPGBackupResult(ctx, k, clusterName, time.Now()))
+	r.add(nameBlockedArchive(readCNPGBackupResult(ctx, k, clusterName, time.Now()), values))
 }

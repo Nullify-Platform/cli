@@ -26,6 +26,19 @@ type kube struct {
 	// nodeAutoscaler is set when the operator says that the cluster adds
 	// nodes for Pending Pods (--node-autoscaler).
 	nodeAutoscaler bool
+	// jobsNamespace is the Job namespace of the release, which also runs
+	// workloads of the chart. Empty when it is the release namespace or not
+	// known.
+	jobsNamespace string
+}
+
+// withJobs returns k with the Job namespace of the release values.
+func (k *kube) withJobs(values *chartValues) *kube {
+	other := *k
+	if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
+		other.jobsNamespace = jobs
+	}
+	return &other
 }
 
 // licenseAuthority returns the injected LicenseAuthority, else the Job of the
@@ -123,6 +136,36 @@ func (k *kube) getJSON(ctx context.Context, out any, args ...string) error {
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("decode kubectl get %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// getRelease reads the objects that the chart made, in the release namespace
+// and in the Job namespace, into the list out.
+func (k *kube) getRelease(ctx context.Context, out any, resources string) error {
+	selector := []string{resources, "--selector", releaseSelector(k.release)}
+	if k.jobsNamespace == "" {
+		return k.getJSON(ctx, out, selector...)
+	}
+
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, selector...); err != nil {
+		return err
+	}
+	items := list.Items
+	list.Items = nil
+	if err := k.in(k.jobsNamespace).getJSON(ctx, &list, selector...); err != nil {
+		return err
+	}
+	list.Items = append(items, list.Items...)
+	data, err := json.Marshal(list)
+	if err != nil {
+		return fmt.Errorf("encode the %s of release %s: %w", resources, k.release, err)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("decode the %s of release %s: %w", resources, k.release, err)
 	}
 	return nil
 }

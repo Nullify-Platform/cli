@@ -912,6 +912,13 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	return status(ctx, k)
 }
 
+// healthAttempts is how often an upgrade runs the health checks before it
+// judges that the new version cannot serve. One failed read of the cluster or
+// one restart of a container must not start a rollback.
+const healthAttempts = 3
+
+var healthRetryInterval = 20 * time.Second
+
 // check runs the health checks and the smoke test, and checks that the
 // release reports the target version and has completed the migrations of its
 // key.
@@ -919,8 +926,18 @@ func (u *upgradeRun) check(ctx context.Context) error {
 	if err := checkVersion(ctx, u.k, u.want); err != nil {
 		return err
 	}
-	if err := u.recordHealth(runHealthChecks(ctx, u.k)); err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		err := u.recordHealth(runHealthChecks(ctx, u.k))
+		if err == nil {
+			break
+		}
+		if attempt == healthAttempts {
+			return err
+		}
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: %v; checking again in %s\n", err, healthRetryInterval)
+		if err := sleep(ctx, healthRetryInterval); err != nil {
+			return err
+		}
 	}
 	err := smokeTest(ctx, u.k, firstNonEmpty(u.o.testTimeout, "10m"))
 	if err == nil {
@@ -937,6 +954,7 @@ func (u *upgradeRun) check(ctx context.Context) error {
 // recordHealth fails when the release cannot serve, and keeps the names of the
 // other failed checks for the result of the upgrade.
 func (u *upgradeRun) recordHealth(health *report) error {
+	u.open = nil
 	for _, result := range health.results {
 		if result.status != statusFail {
 			continue

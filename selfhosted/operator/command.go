@@ -290,6 +290,9 @@ func doctorCommand(s *settings) *cobra.Command {
 					values, err = plannedRelease(ctx, k, options, installed)
 				}
 			}
+			if s.removeChart != nil {
+				defer s.removeChart()
+			}
 			r := &report{out: k.stdout}
 			if err != nil {
 				checkCluster(ctx, k, r)
@@ -371,7 +374,7 @@ func (s *settings) releaseOptions(cmd *cobra.Command, o releaseOptions, existing
 	if existing == nil {
 		chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart)
 	} else {
-		chart, err = resolveInstalledChart(cmd.Context(), existing, s.chart, s.version)
+		chart, s.removeChart, err = s.releaseChart(cmd, existing)
 	}
 	if err != nil {
 		return releaseOptions{}, err

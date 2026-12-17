@@ -471,10 +471,12 @@ func migrateChart(cmd *cobra.Command, s *settings, to string, source *sourceFlag
 		o.chart = chartSource{ref: path}
 		return k, o, remove, nil
 	}
-	if o.chart, err = resolveInstalledChart(ctx, k, s.chart, s.version); err != nil {
+	chart, cleanup, err := s.releaseChart(cmd, k)
+	if err != nil {
 		return nil, o, none, err
 	}
-	return k, o, none, nil
+	o.chart = chart
+	return k, o, cleanup, nil
 }
 
 // migrateUpApply runs the migrations under the maintenance Lease. Without
@@ -699,8 +701,13 @@ func backupCommand(s *settings) *cobra.Command {
 			return err
 		}
 		o.timeout = s.timeoutValue()
-		if o.chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart); err != nil {
-			return err
+		if !preview && !o.inCluster {
+			chart, cleanup, err := s.releaseChart(cmd, k)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			o.chart = chart
 		}
 		return withResult(cmd, k, func() (any, error) {
 			result := backupResult{Apply: !preview, Dir: o.output}

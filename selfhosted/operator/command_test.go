@@ -232,9 +232,12 @@ func TestCommand(t *testing.T) {
 		return []string{
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get metadata nullify --output json",
+			"kubectl " + global + " --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+			"kubectl " + global + " --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 			"kubectl " + global + " --namespace nullify get deployment,statefulset,daemonset,job,cronjob " + selector + " --output=wide",
 			"kubectl " + global + " --namespace nullify get pods " + selector + " --output=custom-columns=" + podColumns,
 			"helm " + strings.ReplaceAll(global, "--context", "--kube-context") + " --namespace nullify get values nullify --all --output json",
+			"kubectl " + global + " --namespace nullify-jobs get pods " + selector + " --output=custom-columns=" + podColumns + " --no-headers",
 			"kubectl " + global + " --namespace nullify-jobs get pods --selector nullify.io/job-owner=nullify --output=custom-columns=" + podColumns + " --no-headers",
 		}
 	}
