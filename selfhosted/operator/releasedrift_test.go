@@ -43,7 +43,7 @@ func TestNoteDroppedValuesPrintsNoValue(t *testing.T) {
 	k := testKube()
 	k.stderr = &stderr
 
-	require.NoError(t, noteDroppedValues(t.Context(), k, releaseOptions{values: []string{files}, licenseValues: license}))
+	noteDroppedValues(t.Context(), k, releaseOptions{values: []string{files}, licenseValues: license})
 
 	require.Contains(t, stderr.String(), "defaults of the chart: identity")
 	require.NotContains(t, stderr.String(), "domain")

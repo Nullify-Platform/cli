@@ -57,18 +57,19 @@ func missingRelease(ctx context.Context, k *kube, hint string) error {
 
 // noteDroppedValues names the settings of the release that the values files
 // of an upgrade leave out: helm then uses the defaults of the chart. It
-// prints no value, because a value can be a secret.
-func noteDroppedValues(ctx context.Context, k *kube, o releaseOptions) error {
+// prints no value, because a value can be a secret. It stops nothing: helm
+// reports files that it cannot read.
+func noteDroppedValues(ctx context.Context, k *kube, o releaseOptions) {
 	if len(o.values) == 0 {
-		return nil
+		return
 	}
 	raw, err := userValues(ctx, k)
 	if err != nil {
-		return err
+		return
 	}
 	var current map[string]any
 	if err := yaml.Unmarshal(raw, &current); err != nil {
-		return fmt.Errorf("decode the values of release %s: %w", k.release, err)
+		return
 	}
 	files := o.values
 	if o.licenseValues != "" {
@@ -76,7 +77,7 @@ func noteDroppedValues(ctx context.Context, k *kube, o releaseOptions) error {
 	}
 	next, err := readValuesFiles(files)
 	if err != nil {
-		return err
+		return
 	}
 
 	var dropped []string
@@ -88,7 +89,6 @@ func noteDroppedValues(ctx context.Context, k *kube, o releaseOptions) error {
 	if len(dropped) > 0 {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: NOTE: your values files leave out settings that release %s has now, so they go back to the defaults of the chart: %s\n", k.release, strings.Join(dropped, ", "))
 	}
-	return nil
 }
 
 // noteUnscheduledPods names the Pods that no node accepts before a change

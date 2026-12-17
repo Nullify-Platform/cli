@@ -434,9 +434,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return err
 	}
 	if !o.noteless {
-		if err := noteDroppedValues(ctx, k, o.release); err != nil {
-			return err
-		}
+		noteDroppedValues(ctx, k, o.release)
 	}
 	noteUnscheduledPods(ctx, k, values)
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
