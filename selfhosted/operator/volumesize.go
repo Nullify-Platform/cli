@@ -180,10 +180,10 @@ func growVolumes(ctx context.Context, k *kube, changes []volumeSizeChange) error
 
 	var steps []string
 	if len(grow) > 0 {
-		steps = append(grow, kubectl+" get pvc   (wait until CAPACITY shows the new size)")
+		steps = append(grow, k.kubectlHint("get pvc")+"   (wait until CAPACITY shows the new size)")
 	}
 	steps = append(steps,
-		fmt.Sprintf("%s delete statefulset %s --cascade=orphan   (its Pods and volumes stay)", kubectl, strings.Join(sets, " ")),
+		k.kubectlHint("delete statefulset "+strings.Join(sets, " ")+" --cascade=orphan")+"   (its Pods and volumes stay)",
 		"this command again, with --apply: it makes the StatefulSet again with the new size")
 	for i := range steps {
 		steps[i] = fmt.Sprintf("  %d. %s", i+1, steps[i])
