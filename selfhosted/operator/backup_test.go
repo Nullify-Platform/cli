@@ -2,7 +2,9 @@ package operator
 
 import (
 	"bytes"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -241,7 +243,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		{match: "helm * get values *", out: postgres},
 		{match: kctl + "get configmap *", out: facts},
 		{match: kctl + "get deployment *", out: apiTemplate},
-		{match: kctl + "exec * -- pg_dump *", out: "dump"},
+		{match: kctl + "exec * pg-tool dump *", out: "dump"},
 		{match: kctl + "exec * pg_restore --list *", out: tocAnswer("", 0)},
 	})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
@@ -269,26 +271,21 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
-		"pg_dump --format=custom --dbname=appdb",
-		"pg_dump --format=custom --dbname=findings --host=vuln.test",
-		"pg_dump --format=custom --dbname=work --host=workflow.test",
-		"pg_dump --format=custom --dbname=visibility --host=workflow.test",
+		"sh -c " + dumpScript + " sh appdb",
+		"env PGHOST=vuln.test sh -c " + dumpScript + " sh findings",
+		"env PGHOST=workflow.test sh -c " + dumpScript + " sh work",
+		"env PGHOST=workflow.test sh -c " + dumpScript + " sh visibility",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=visibility --dbname=visibility --host=workflow.test",
 		strings.Join(tocScriptCommand(), " "),
-		restoreCall(nil, "--dbname=appdb"),
+		"sh -c " + restoreScript + " sh appdb ",
 		strings.Join(tocScriptCommand(), " "),
-		restoreCall(nil, "--dbname=findings", "--host=recovery.test"),
+		"env PGHOST=recovery.test sh -c " + restoreScript + " sh findings ",
 		strings.Join(tocScriptCommand(), " "),
-		restoreCall(nil, "--dbname=work", "--host=workflow.test"),
+		"env PGHOST=workflow.test sh -c " + restoreScript + " sh work ",
 		strings.Join(tocScriptCommand(), " "),
-		restoreCall(nil, "--dbname=visibility", "--host=workflow.test"),
+		"env PGHOST=workflow.test sh -c " + restoreScript + " sh visibility",
 	}, commands)
-}
-
-// restoreCall is the logged toolbox command that restores a dump.
-func restoreCall(schemas []string, args ...string) string {
-	return strings.Join(restoreDumpCommand(schemas, args), " ")
 }
 
 func TestTocSchemasNamesTheSchemasOfTheDump(t *testing.T) {
@@ -345,7 +342,7 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 	require.Contains(t, restore, "DROP %s IF EXISTS %I.%I CASCADE")
 	require.Contains(t, restore, "DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE")
 	require.Contains(t, restore, "DROP SCHEMA IF EXISTS %I CASCADE")
-	require.True(t, strings.HasSuffix(restore, " --dbname=appdb"), restore)
+	require.Contains(t, restore, " sh appdb SELECT set_config(")
 }
 
 func TestClearSchemasSQLQuotesSchemaNames(t *testing.T) {
@@ -419,7 +416,7 @@ func TestUpgradeBackupLeavesOutTheVulnDatabaseByDefault(t *testing.T) {
 // connection for the first $FAIL_DUMPS calls, and passes other calls to the
 // fake kubectl.
 const dumpResetKubectl = `#!/usr/bin/env bash
-if [[ "$*" == *" -- pg_dump "* ]]; then
+if [[ "$*" == *"pg-tool dump"* ]]; then
   printf 'kubectl %s\n' "$*" >>"$FAKE_DIR/calls.log"
   n=$(( $(cat "$FAKE_DIR/dumps" 2>/dev/null || echo 0) + 1 ))
   echo "$n" >"$FAKE_DIR/dumps"
@@ -470,7 +467,7 @@ func TestDumpDatabasesTriesAnInterruptedDumpAgain(t *testing.T) {
 
 			var calls int
 			for _, call := range loggedCalls(t, log) {
-				if strings.Contains(call, " -- pg_dump ") {
+				if strings.Contains(call, "pg-tool dump") {
 					calls++
 				}
 			}
@@ -491,6 +488,50 @@ func TestDumpDatabasesTriesAnInterruptedDumpAgain(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, "dump", string(data))
 			}
+		})
+	}
+}
+
+// TestDatabaseScriptsTakeTheClientOfTheServer runs the toolbox scripts with
+// fake PostgreSQL clients, with and without pg-tool in the image.
+func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
+	const (
+		pgTool    = "#!/bin/sh\n[ \"$1\" = sql ] && echo 'CREATE TABLE from_pg_tool ();' || echo \"pg-tool $*\"\n"
+		pgDump    = "#!/bin/sh\necho \"pg_dump $*\"\n"
+		pgRestore = "#!/bin/sh\nprintf 'SET lock_timeout = 0;\\nSET transaction_timeout = 0;\\nCREATE TABLE t ();\\n'\nexit ${RESTORE_EXIT:-0}\n"
+		psql      = "#!/bin/sh\ncat\n"
+	)
+	for _, tt := range []struct {
+		name        string
+		tools       map[string]string
+		restoreExit string
+		wantDump    string
+		wantRestore string
+	}{
+		{name: "pg-tool", tools: map[string]string{"pg-tool": pgTool},
+			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "CLEAR\nCREATE TABLE from_pg_tool ();\n"},
+		{name: "image of an earlier release",
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE TABLE t ();\n"},
+		{name: "unreadable dump", restoreExit: "1",
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE TABLE t ();\n\n\\.\n\\restore_failed\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := t.TempDir()
+			tools := map[string]string{"pg_dump": pgDump, "pg_restore": pgRestore, "psql": psql}
+			maps.Copy(tools, tt.tools)
+			for name, script := range tools {
+				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700))
+			}
+			run := func(script string, args ...string) string {
+				command := exec.CommandContext(t.Context(), "bash", append([]string{"-c", script, "sh", "app"}, args...)...)
+				command.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "RESTORE_EXIT=" + tt.restoreExit}
+				out, err := command.Output()
+				require.NoError(t, err)
+				return string(out)
+			}
+
+			require.Equal(t, tt.wantDump, run(dumpScript))
+			require.Equal(t, tt.wantRestore, run(restoreScript, "CLEAR"))
 		})
 	}
 }

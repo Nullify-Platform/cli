@@ -652,7 +652,7 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 		return fmt.Errorf("open dump of %s: %w", database, err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), restoreDumpCommand(schemas, databaseArgs(values, database))...)
+	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, clearSchemasSQL(schemas))...)
 	if err := errors.Join(restoreErr, file.Close()); err != nil {
 		return fmt.Errorf("restore database %s: %w", database, err)
 	}
@@ -670,12 +670,16 @@ const (
 )
 
 // restoreScript streams the dump as SQL into one psql transaction after the
-// SQL that clears the schemas ($1). When pg_restore fails, it ends a COPY
-// that may be open and gives psql an unknown command, so psql stops and the
-// transaction does not commit.
-const restoreScript = `set -o pipefail; clear=$1; shift; ` +
-	`{ printf '%s\n' "$clear"; pg_restore --clean --if-exists --file=- || printf '\n\\.\n\\restore_failed\n'; } | ` +
-	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- "$@"`
+// SQL that clears the schemas ($2) of the database $1. pg-tool writes SQL that
+// the version of the server accepts. An image without it has only one client,
+// whose script sets transaction_timeout, which a version 16 server refuses.
+// When the dump cannot be read, it ends a COPY that may be open and gives psql
+// an unknown command, so psql stops and the transaction does not commit.
+const restoreScript = `set -o pipefail; ` +
+	`script() { if command -v pg-tool >/dev/null; then pg-tool sql "$1" - --clean --if-exists; ` +
+	`else pg_restore --clean --if-exists --file=- | sed '1,40{/^SET transaction_timeout = 0;$/d;}'; fi; }; ` +
+	`{ printf '%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; } | ` +
+	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"`
 
 // dumpSchemas returns the schemas of the dump at path, from its table of
 // contents.
@@ -756,9 +760,3 @@ const clearSchemasBlock = "DO $restore$ DECLARE schemas text[] := string_to_arra
 	"WHERE n.nspname = ANY (schemas) AND t.typtype IN ('c', 'd', 'e', 'r') AND (t.typrelid = 0 OR c.relkind = 'c') " +
 	"AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')" +
 	") c; FOREACH command IN ARRAY commands LOOP EXECUTE command; END LOOP; END $restore$;"
-
-// restoreDumpCommand is the toolbox command that restores a dump from stdin into
-// the database of args.
-func restoreDumpCommand(schemas, args []string) []string {
-	return append([]string{"sh", "-c", restoreScript, "sh", clearSchemasSQL(schemas)}, args...)
-}
