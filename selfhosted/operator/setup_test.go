@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
@@ -246,7 +247,7 @@ func TestWebhookExposure(t *testing.T) {
 
 func TestEndpoints(t *testing.T) {
 	values := &chartValues{}
-	values.facts.PublicURL = map[string]string{"app": "https://nullify.example.com", "dex": "https://dex.nullify.example.com"}
+	values.facts.PublicURL = map[string]string{"ui": "https://nullify.example.com", "dex": "https://dex.nullify.example.com"}
 	list := endpoints(values, &answers{scm: scmGitHub, webhooks: "relay"})
 	require.Len(t, list, 2)
 	for _, e := range list {
@@ -303,6 +304,23 @@ func TestSetupNeedsConfirmedContext(t *testing.T) {
 	_, _, err := runSelfhosted(t, Options{}, "setup", "--license", license)
 	require.ErrorIs(t, err, ErrNoKubeContext)
 	require.ErrorContains(t, err, "--kube-context prod-cluster")
+}
+
+func TestSetupRefusesADownloadLicenceBeforeTheQuestions(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{
+		{match: "kubectl *get namespace kube-system *", out: "uid"},
+		{match: "kubectl *get nodes *", out: `{"items":[{}]}`},
+		{match: "helm *list *", out: "[]"},
+	})
+	license := writeLicenseFile(t, LicenseClaims{ID: "lic-download", Customer: "acme"})
+
+	_, _, err := runSelfhosted(t, Options{}, "setup", "--license", license, "--kube-context", "prod")
+
+	require.ErrorIs(t, err, ErrLicenseWrongInstall)
+	require.ErrorContains(t, err, "lic-download is a download licence")
+	require.ErrorContains(t, err, "license request")
+	require.NotContains(t, err.Error(), "--domain", "the questions come after the licence")
 }
 
 func TestClusterGuard(t *testing.T) {
@@ -375,4 +393,32 @@ func withAdmin(values map[string]any) map[string]any {
 		values["admin"] = map[string]any{"email": "admin@acme.example"}
 	}
 	return values
+}
+
+func TestBackupAdviceNamesASourceThatExists(t *testing.T) {
+	require.Contains(t, backupAdvice("internal"), "nullify selfhosted backup")
+	require.NotContains(t, backupAdvice("internal"), "snapshots", "an in-cluster database has no database service")
+	require.Contains(t, backupAdvice("external"), "snapshots")
+}
+
+func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
+	fakeTools(t, []response{
+		{match: "kubectl * get ingress *", out: `{"items":[{"status":{"loadBalancer":{"ingress":[{"ip":"10.0.4.10"}]}}}]}`},
+	})
+	values := &chartValues{}
+	values.facts.PublicURL = map[string]string{"api": "https://nullify.example.com/api", "blob": "https://blob.nullify.example.com", "ui": "https://nullify.example.com"}
+	a := &answers{scm: scmGitHub, webhooks: "relay", adminEmail: "admin@example.com"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	r := &setupRun{cmd: cmd, s: &settings{}, a: a, values: values,
+		k: &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}
+	r.result.Endpoints = endpoints(values, a)
+	r.result.URL = values.appURL()
+
+	steps := strings.Join(r.nextSteps(), "\n")
+
+	require.Contains(t, steps, "Point the DNS names blob.nullify.example.com, nullify.example.com at 10.0.4.10", "each name one time")
+	require.Contains(t, steps, "Open https://nullify.example.com and sign in as admin@example.com.")
+	require.Contains(t, steps, "Finish the onboarding in the web app")
+	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")
 }

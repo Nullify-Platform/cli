@@ -204,6 +204,9 @@ func (r *setupRun) run(ctx context.Context) error {
 		r.say("Setup of release %s started earlier%s; it continues from there", r.k.release, failedText(r.state))
 	}
 
+	if err := r.k.refuseDownloadLicense(lic.claims); err != nil {
+		return err
+	}
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
@@ -296,7 +299,7 @@ func (r *setupRun) alreadySetUp(ctx context.Context) error {
 	if values, err := installedRelease(ctx, r.k); err == nil {
 		r.values = values
 		r.result.Endpoints = endpoints(values, nil)
-		r.result.URL = values.facts.PublicURL["app"]
+		r.result.URL = values.appURL()
 	}
 	r.result.Profile = r.saveProfileIf(r.apply)
 	r.result.NextSteps = []string{
@@ -387,7 +390,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	}
 	r.result.ChartVersion = r.values.chartVersion
 	r.result.Endpoints = endpoints(r.values, a)
-	r.result.URL = r.values.facts.PublicURL["app"]
+	r.result.URL = r.values.appURL()
 	return nil
 }
 
@@ -643,6 +646,9 @@ func (r *setupRun) summary() {
 	if !public {
 		r.say("  Nothing is public: the install is reachable only from your network.")
 	}
+	if values.Ingress.Mode == "gateway" && public {
+		r.say("  The webhook host accepts every source address, and the webhook secret proves each delivery. To also limit the addresses, do it on your Gateway or its load balancer: the chart cannot do it there.")
+	}
 	r.result.ConnectionSettings = connectionSettings(values)
 	if len(r.result.ConnectionSettings) > 0 {
 		r.say("\nRegister these addresses at your source control system and identity provider:")
@@ -652,8 +658,17 @@ func (r *setupRun) summary() {
 	}
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
 	if !values.Advanced.Backup.Enabled {
-		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). Use the snapshots of your database service.")
+		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
 	}
+}
+
+// backupAdvice says how to back up the databases of a release that makes no
+// backups itself.
+func backupAdvice(postgresMode string) string {
+	if postgresMode != "external" {
+		return "PostgreSQL runs in the cluster, so nothing else backs it up: run nullify selfhosted backup on a schedule, or turn on advanced.backup."
+	}
+	return "Use the snapshots of your database service."
 }
 
 func dataPlace(mode string) string {
@@ -975,7 +990,7 @@ func (r *setupRun) finish(ctx context.Context) error {
 	}
 	r.result.Installed, r.result.Steps = true, state.Steps
 	r.result.Endpoints = endpoints(r.values, r.a)
-	r.result.URL = r.values.facts.PublicURL["app"]
+	r.result.URL = r.values.appURL()
 	r.result.Profile = r.saveProfile()
 	r.result.NextSteps = r.nextSteps()
 
@@ -1001,6 +1016,7 @@ func (r *setupRun) nextSteps() []string {
 		for _, e := range r.result.Endpoints {
 			hosts = append(hosts, hostOf(e.URL))
 		}
+		slices.Sort(hosts)
 		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(slices.Compact(hosts), ", "), address))
 	}
 	if r.a.adminEmail != "" {
@@ -1016,8 +1032,9 @@ func (r *setupRun) nextSteps() []string {
 	case r.a.scm == scmGitLab:
 		steps = append(steps, "Finish the GitLab connection: nullify selfhosted bootstrap prints the webhook URL and the steps.")
 	default:
-		steps = append(steps, "Install the GitHub App on your organization: nullify selfhosted bootstrap prints its webhook URL and callback URLs.")
+		steps = append(steps, "Make sure that the GitHub App has the webhook URL and the callback URLs of this install: nullify selfhosted bootstrap prints them.")
 	}
+	steps = append(steps, "Finish the onboarding in the web app as an administrator.")
 	if r.result.BackupKey != "" {
 		steps = append(steps, "Copy the backup key "+r.result.BackupKey+" to safe storage; restore needs it.")
 	}

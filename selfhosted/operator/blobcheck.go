@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os/exec"
 	"regexp"
 	"time"
@@ -109,12 +108,12 @@ func checkBlobStore(ctx context.Context, k *kube, values *chartValues, r *report
 	r.pass(check, fmt.Sprintf("bucket %s: conditional writes and presigned URLs work", bucket))
 }
 
+// toolboxBlobEnv makes the object store check of a toolbox Pod sign its URLs
+// for the in-cluster address of an in-release object store. The public blob
+// host is for browsers and the CLI: it can have no DNS record yet, and the
+// NetworkPolicies keep the Pods from a private load balancer.
 func toolboxBlobEnv(values *chartValues) []any {
-	if !values.Advanced.Install.TestInstall || values.routed() || !values.objectStoreInternal() {
-		return nil
-	}
-	public, err := url.Parse(values.facts.PublicURL["blob"])
-	if err != nil || !loopbackHost(public.Hostname()) || values.facts.Blob.Endpoint == "" {
+	if !values.objectStoreInternal() || values.facts.Blob.Endpoint == "" {
 		return nil
 	}
 	return []any{map[string]any{"name": envBlobPresignEndpoint, "value": values.facts.Blob.Endpoint}}

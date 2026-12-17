@@ -434,6 +434,26 @@ func TestOpenShiftAsksForAPrivateClass(t *testing.T) {
 	require.Equal(t, "openshift-default", a.ingressClassDefault())
 }
 
+func TestSetupTellsHowToCreateTheGitHubAppBeforeItsIDs(t *testing.T) {
+	a := &answers{platform: "onprem", profile: "minimal", domain: "nullify.acme.example", scm: scmGitHub}
+
+	err := a.collect(nil)
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "webhook URL https://"+webhookHostDefault(a.domain)+githubWebhookPath)
+	require.ErrorContains(t, err, "callback URL https://dex.nullify.acme.example/dex/callback")
+
+	a.webhookHost, a.identityMode = "hooks.acme.example", "oidc"
+	steps := a.githubAppSteps()
+
+	require.Contains(t, steps, "webhook URL https://hooks.acme.example"+githubWebhookPath)
+	require.NotContains(t, steps, "dex")
+
+	a.webhooks = "relay"
+
+	require.Contains(t, a.githubAppSteps(), "no webhook URL")
+}
+
 func TestGatewayWithoutANamespaceIsInTheReleaseNamespace(t *testing.T) {
 	files := map[string]any{"ingress": map[string]any{"mode": "gateway", "gateway": map[string]any{"parentRefs": []any{map[string]any{"name": "private"}}}}}
 	a := &answers{}
@@ -461,4 +481,19 @@ func TestManagedGatewayGivesItsAddressRanges(t *testing.T) {
 		map[string]any{"ipBlock": map[string]any{"cidr": "10.9.0.0/23"}},
 		map[string]any{"ipBlock": map[string]any{"cidr": "35.191.0.0/16"}},
 	}, valueAt(t, values, "ingress.allowFrom"), "a Gateway with no Pods in the cluster admits no namespace")
+}
+
+func TestSetupWritesNoSenderRangesWithAGateway(t *testing.T) {
+	for _, platform := range platforms {
+		t.Run(platform, func(t *testing.T) {
+			a := &answers{platform: platform, domain: "nullify.acme.example", scm: scmGitHub, webhooks: "direct", ingressMode: "gateway",
+				gatewayParent: "gateways/private", webhookGateway: "gateways/public", webhookHost: "hooks.acme.example", webhookAllowFrom: "10.0.128.0/23"}
+
+			webhooks := asMap(a.exposureValues()["webhooks"])
+
+			require.Equal(t, "hooks.acme.example", webhooks["host"])
+			require.NotContains(t, webhooks, "sourceRanges", "the chart refuses them with a Gateway")
+			require.NotContains(t, webhooks, "providerRanges", "the chart refuses them with a Gateway")
+		})
+	}
 }

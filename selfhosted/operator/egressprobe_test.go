@@ -31,6 +31,7 @@ spec:
         - name: nullify-registry
       nodeSelector:
         pool: nullify
+      priorityClassName: nullify-platform
       initContainers:
         - name: wait-for-schema
           image: registry.example.test/nullify/schema-runner@sha256:1
@@ -56,6 +57,7 @@ func TestEgressProbeManifestTakesTheLabelsAndPullSecretsOfTheAPIPods(t *testing.
 	require.Equal(t, []any{map[string]any{"name": "nullify-registry"}}, spec["imagePullSecrets"])
 	require.Equal(t, map[string]any{"pool": "nullify"}, spec["nodeSelector"])
 	require.Equal(t, false, spec["automountServiceAccountToken"])
+	require.NotContains(t, spec, "priorityClassName", "the chart makes the class, and the probe runs before the first install")
 	container := spec["containers"].([]any)[0].(map[string]any)
 	require.Equal(t, "registry.example.test/nullify/schema-runner@sha256:1", container["image"])
 	require.NotContains(t, container, "volumeMounts")

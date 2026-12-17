@@ -15,6 +15,14 @@ import (
 // shows why a container crashes.
 const crashLoopRestarts = 3
 
+// temporalSchemaMissing is in the log of a Temporal server that started
+// before the Temporal schema Job made its tables.
+const temporalSchemaMissing = `relation "schema_version" does not exist`
+
+// temporalSchemaNote is the key of the note on the Temporal schema Job in the
+// hints that the install has shown.
+const temporalSchemaNote = "note/temporal-schema"
+
 // crashingContainer is a container of the release in CrashLoopBackOff.
 type crashingContainer struct {
 	pod       string
@@ -92,7 +100,9 @@ func lastError(log string) string {
 
 // rolloutNotes shows each new crash loop of the release once, with the last
 // error of the container, and returns the note on the first vulnerability
-// data import for the progress line.
+// data import for the progress line. The Temporal servers restart until the
+// Temporal schema Job ends, which is normal in a first install, so they get
+// one note and no error.
 func rolloutNotes(ctx context.Context, k *kube, out io.Writer, shown map[string]bool, now time.Time) string {
 	pods, err := releasePods(ctx, k)
 	if err != nil {
@@ -102,13 +112,20 @@ func rolloutNotes(ctx context.Context, k *kube, out io.Writer, shown map[string]
 		if shown[c.key()] {
 			continue
 		}
-		shown[c.key()] = true
 		cause := "the log is empty"
 		if log, err := k.kubectlIn(ctx, "logs", c.pod, "-c", c.container, "--previous", "--tail=50", "--limit-bytes=65536"); err == nil && strings.TrimSpace(string(log)) != "" {
+			if strings.Contains(string(log), temporalSchemaMissing) {
+				if !shown[temporalSchemaNote] {
+					shown[temporalSchemaNote] = true
+					_, _ = fmt.Fprintf(out, "  the Temporal servers restart until the Job %s-temporal-schema-* makes their tables; this is normal in a first install, and you do not have to do anything. If it does not end, nullify selfhosted diagnose shows the Pod of the Job\n", k.release)
+				}
+				continue
+			}
 			cause = lastError(string(log))
 		}
+		shown[c.key()] = true
 		_, _ = fmt.Fprintf(out, "  pod %s: container %s crashed %d times: %s\n", c.pod, c.container, c.restarts, cause)
-		_, _ = fmt.Fprintf(out, "    helm keeps waiting. To stop, press Ctrl-C, fix the cause and run setup again; nullify selfhosted diagnose shows the log\n")
+		_, _ = fmt.Fprintf(out, "    the wait continues. To stop, press Ctrl-C, fix the cause and run setup again; nullify selfhosted diagnose shows the log\n")
 	}
 	sources, started := vulnDataImport(pods)
 	if len(sources) == 0 {

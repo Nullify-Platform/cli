@@ -141,7 +141,8 @@ func plannedPodTemplate(values *chartValues, deployment string) (podTemplate, er
 // Pods with component egress-probe, so that the NetworkPolicies of the
 // release select it as they select the workloads, the image pull Secrets and
 // scheduling of the api Pods, and the schema-runner image, which has nc. It
-// mounts nothing and has no service account token.
+// mounts nothing and has no service account token. It takes no priority class:
+// the chart makes the class, so before the install the cluster does not have it.
 func egressProbeManifest(release string, template podTemplate, values *chartValues) (map[string]any, error) {
 	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
 	image, pullPolicy, securityContext := schemaWait["image"], schemaWait["imagePullPolicy"], schemaWait["securityContext"]
@@ -183,7 +184,7 @@ func egressProbeManifest(release string, template podTemplate, values *chartValu
 			},
 		}},
 	}
-	for _, key := range []string{"securityContext", "imagePullSecrets", "nodeSelector", "tolerations", "affinity", "priorityClassName"} {
+	for _, key := range []string{"securityContext", "imagePullSecrets", "nodeSelector", "tolerations", "affinity"} {
 		if value, ok := template.Spec[key]; ok {
 			spec[key] = value
 		}

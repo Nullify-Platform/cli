@@ -78,7 +78,7 @@ func TestConnectionSettingsNameTheURLsBeforeTheInstall(t *testing.T) {
 		v.GitHub.Enabled, v.GitHub.ExistingSecret, v.Webhooks = true, "nullify-github-app", "direct"
 		v.Identity.Mode = "dex"
 		v.Exposure.Webhooks.Host = "hooks.acme.example"
-		v.facts.PublicURL = map[string]string{"app": "https://nullify.acme.example", "dex": "https://dex.acme.example"}
+		v.facts.PublicURL = map[string]string{"ui": "https://nullify.acme.example", "dex": "https://dex.acme.example"}
 
 		lines := connectionSettings(&v)
 
@@ -94,7 +94,7 @@ func TestConnectionSettingsNameTheURLsBeforeTheInstall(t *testing.T) {
 		v.Webhooks, v.Identity.Mode = "direct", "oidc"
 		v.Advanced.SCM.GitLab = scmProvider{Enabled: true, ExistingSecret: "nullify-gitlab"}
 		v.Exposure.Webhooks.Host = "hooks.acme.example"
-		v.facts.PublicURL = map[string]string{"app": "https://nullify.acme.example"}
+		v.facts.PublicURL = map[string]string{"ui": "https://nullify.acme.example"}
 
 		lines := connectionSettings(&v)
 
