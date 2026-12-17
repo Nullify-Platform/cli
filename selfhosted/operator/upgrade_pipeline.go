@@ -420,6 +420,9 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	}
+	if err := checkVolumeSizes(ctx, k, values); err != nil {
+		return err
+	}
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
 		return err
 	}

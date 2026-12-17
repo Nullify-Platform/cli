@@ -202,6 +202,14 @@ together. A second Ctrl-C stops the cleanup at once: the release can then be
 partly stopped and keep the lock, and `maintenance status`, then
 `maintenance off --apply --force`, end it.
 
+`upgrade` and `config set` compare the size of each volume of PostgreSQL,
+MinIO, the git mirror, Loki, Prometheus and Tempo with the installed one,
+because Kubernetes does not change it on an installed StatefulSet. A smaller
+size is refused. For a larger size, the command changes nothing and prints the
+steps: grow each volume claim, delete the StatefulSet with `--cascade=orphan`
+(its Pods and volumes stay), then run the command again. The StorageClass must
+set `allowVolumeExpansion`.
+
 When `helm upgrade` or the checks after it fail, `upgrade --apply` rolls back
 by itself:
 

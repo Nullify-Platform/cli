@@ -1,0 +1,50 @@
+package operator
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestCheckVolumeSizes(t *testing.T) {
+	planned := func(size string) *chartValues {
+		return &chartValues{manifest: fmt.Sprintf("kind: StatefulSet\nmetadata: {name: nullify-postgresql}\n"+
+			"spec: {volumeClaimTemplates: [{metadata: {name: data}, spec: {resources: {requests: {storage: %s}}}}]}\n", size)}
+	}
+	const installed = `{"items":[{"metadata":{"name":"nullify-postgresql"},"spec":{"volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"resources":{"requests":{"storage":"20Gi"}}}}]}}]}`
+	const claims = `{"items":[{"metadata":{"name":"data-nullify-postgresql-0"},"spec":{"storageClassName":"gp3"}},
+{"metadata":{"name":"data-nullify-postgresql-backup-0"},"spec":{"storageClassName":"fixed"}}]}`
+	const steps = `  1. kubectl --context prod --namespace nullify patch pvc data-nullify-postgresql-0 --type merge --patch '{"spec":{"resources":{"requests":{"storage":"50Gi"}}}}'
+  2. kubectl --context prod --namespace nullify get pvc   (wait until CAPACITY shows the new size)
+  3. kubectl --context prod --namespace nullify delete statefulset nullify-postgresql --cascade=orphan   (its Pods and volumes stay)
+  4. this command again, with --apply: it makes the StatefulSet again with the new size`
+
+	for _, tt := range []struct {
+		name, size, sets, expands string
+		want                      string
+	}{
+		{name: "the same size in another unit", size: "20480Mi", sets: installed},
+		{name: "a StatefulSet that the operator deleted", size: "50Gi", sets: `{"items":[]}`},
+		{name: "a larger size", size: "50Gi", sets: installed, expands: "true", want: steps},
+		{name: "a larger size on a fixed StorageClass", size: "50Gi", sets: installed, want: "data-nullify-postgresql-0 (StorageClass gp3)"},
+		{name: "a smaller size", size: "10Gi", sets: installed, want: "a volume cannot become smaller (StatefulSet nullify-postgresql volume data: 20Gi, the values make 10Gi)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl * get statefulset *", out: tt.sets},
+				{match: "kubectl * get persistentvolumeclaims *", out: claims},
+				{match: "kubectl * get storageclass gp3 *", out: tt.expands},
+			})
+
+			err := checkVolumeSizes(t.Context(), testKube(), planned(tt.size))
+
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}

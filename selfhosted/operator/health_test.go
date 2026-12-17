@@ -303,7 +303,7 @@ func TestPendingJobs(t *testing.T) {
 
 func TestVolumeResult(t *testing.T) {
 	const gi = 1 << 30
-	fix := "expand the PVC (a StorageClass with allowVolumeExpansion) or free space"
+	fix := "set a larger size for this volume in the values and run nullify selfhosted upgrade: it changes nothing and prints the steps that grow the volume"
 	tests := []struct {
 		name           string
 		used, capacity uint64

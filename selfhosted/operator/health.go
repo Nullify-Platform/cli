@@ -962,7 +962,7 @@ func volumeResult(check string, used, capacity uint64) checkResult {
 	}
 	ratio := float64(used) / float64(capacity)
 	detail := fmt.Sprintf("%.0f%% used (%s of %s)", ratio*100, gib(used), gib(capacity))
-	fix := "expand the PVC (a StorageClass with allowVolumeExpansion) or free space"
+	fix := "set a larger size for this volume in the values and run nullify selfhosted upgrade: it changes nothing and prints the steps that grow the volume"
 	switch {
 	case ratio >= volumeFailRatio:
 		return checkResult{check: check, status: statusFail, detail: detail, fix: fix}
