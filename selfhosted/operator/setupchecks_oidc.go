@@ -70,9 +70,9 @@ func (c *setupCheck) checkIssuer(ctx context.Context, r *report) {
 	}
 	if result, blocked := c.blockedPrivateAddress(ctx, oidcIssuerCheck, c.a.oidcIssuer); blocked {
 		r.add(result)
-		return
+	} else {
+		r.pass(oidcIssuerCheck, c.a.oidcIssuer+" serves its discovery document")
 	}
-	r.pass(oidcIssuerCheck, c.a.oidcIssuer+" serves its discovery document")
 
 	if c.values == nil {
 		return
@@ -161,11 +161,7 @@ func (c *setupCheck) refusedSignIn(check, code, description string, document oid
 		result.detail += " (" + description + ")"
 	}
 	if code == "invalid_scope" {
-		scopes := c.values.Identity.Scopes
-		if supported := supportedScopes(document); supported != nil {
-			scopes = supported
-		}
-		result.fix = "set identity.scopes: [" + strings.Join(scopes, ", ") + "] in a values file and pass it with -f, or define the refused scope at the issuer"
+		result.fix = "set identity.scopes: [" + strings.Join(supportedScopes(document), ", ") + "] in a values file and pass it with -f, or define the refused scope at the issuer"
 	}
 	return result
 }
@@ -231,13 +227,9 @@ func (c *setupCheck) checkClientSecret(ctx context.Context, client *http.Client,
 	r.warn(check, fmt.Sprintf("not tested: the token endpoint answers %q to a test code", code))
 }
 
-// supportedScopes returns the scopes of the release that the issuer
-// advertises, or nil when the issuer advertises none. The openid, email and
-// profile scopes belong to the standard, so they stay.
+// supportedScopes returns the scopes that the release asks the issuer for:
+// the scopes of the standard, and groups only when the issuer advertises it.
 func supportedScopes(document oidcDocument) []string {
-	if len(document.ScopesSupported) == 0 {
-		return nil
-	}
 	scopes := []string{"openid", "email", "profile"}
 	if slices.Contains(document.ScopesSupported, "groups") {
 		scopes = append(scopes, "groups")

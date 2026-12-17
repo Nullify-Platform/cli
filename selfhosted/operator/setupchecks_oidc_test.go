@@ -100,7 +100,7 @@ func TestCheckIssuerSendsTheSignInRequest(t *testing.T) {
 }
 
 func TestSupportedScopes(t *testing.T) {
-	require.Nil(t, supportedScopes(oidcDocument{}), "an issuer that advertises no scopes keeps the default of the chart")
+	require.Equal(t, []string{"openid", "email", "profile"}, supportedScopes(oidcDocument{}), "an issuer that advertises no scopes")
 	require.Equal(t, []string{"openid", "email", "profile"}, supportedScopes(oidcDocument{ScopesSupported: []string{"openid", "email", "offline_access"}}))
 	require.Equal(t, []string{"openid", "email", "profile", "groups"}, supportedScopes(oidcDocument{ScopesSupported: []string{"openid", "groups"}}))
 }

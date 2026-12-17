@@ -423,7 +423,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
-	if runErr != nil {
+	if runErr != nil && !needsAction(runErr) {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
 		var reapplyErr error
 		if result.RolledBack && err == nil {
@@ -468,7 +468,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
-	return nil
+	return runErr
 }
 
 // refuseChartChange refuses a configuration change whose chart has another
@@ -595,6 +595,13 @@ func currentRevision(ctx context.Context, k *kube) (int, error) {
 		return 0, fmt.Errorf("decode helm status: %w", err)
 	}
 	return state.Version, nil
+}
+
+// needsAction reports an upgrade whose release serves, with failed checks
+// that a rollback does not repair.
+func needsAction(err error) bool {
+	var outcome *outcomeError
+	return errors.As(err, &outcome) && outcome.code == ExitNeedsAction
 }
 
 // rollbackConfig rolls helm back to revision when a configuration change

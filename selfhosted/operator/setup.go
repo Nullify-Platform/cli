@@ -451,6 +451,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
 	hint := "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f"
 	var overrides map[string]any
+	planned := &chartValues{}
 	if len(files) > 0 {
 		hint = "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or set them in your -f values files"
 		merged, err := readValuesFiles(files)
@@ -469,6 +470,9 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 			mergeValues(final, deepCopyValues(layer))
 		}
 		a.referenced = referencedNames(final)
+		if planned, err = decodeValues(final); err != nil {
+			return nil, err
+		}
 	} else {
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 	}
@@ -477,7 +481,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		return nil, fmt.Errorf("%w. %s", err, hint)
 	}
 	if a.identityMode == "oidc" && a.oidcIssuer != "" {
-		if document, err := (&setupCheck{a: a}).discoverIssuer(ctx); err == nil {
+		if document, err := (&setupCheck{a: a, values: planned}).discoverIssuer(ctx); err == nil {
 			a.oidcScopes = supportedScopes(document)
 		}
 	}

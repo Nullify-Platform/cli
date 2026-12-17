@@ -32,6 +32,8 @@
 
 ### Fixed
 
+- `nullify selfhosted config set --apply` keeps a change when the release serves and a check needs your action, and ends with exit code 12, as `upgrade` does. It rolled back a correct change when scan Jobs waited for CPU.
+- `nullify selfhosted health` warns about Jobs that wait for capacity, and fails only for Jobs that cannot start. It ignores Pods that are being deleted.
 - `nullify selfhosted setup --image-registry` also takes the third-party images, such as Temporal and Dex, from that registry. They still came from the Nullify registry, which an air-gapped cluster cannot reach. `--image-pull-secret` names the pull Secret of the registry.
 - `nullify selfhosted setup` uses the backup key of an earlier setup of the same cluster again. It stopped at the first step when the key was there, also after a setup that could not make the namespace.
 - `nullify selfhosted uninstall --purge` says that the licence stops working with the deleted install id.
