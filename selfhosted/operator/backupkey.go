@@ -3,6 +3,7 @@ package operator
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -16,6 +17,25 @@ import (
 // backupKeyBits is the size of the RSA key that backups encrypt the key
 // Secrets to.
 const backupKeyBits = 3072
+
+// savedBackupRecipient returns the certificate and the key path of the backup
+// key pair that an earlier setup wrote to dir. It returns no certificate when
+// dir has no complete pair, or a certificate that is not of the key.
+func savedBackupRecipient(dir string) ([]byte, string) {
+	keyPath := filepath.Join(dir, "backup-key.pem")
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, ""
+	}
+	cert, err := os.ReadFile(filepath.Join(dir, "backup-recipient.pem"))
+	if err != nil {
+		return nil, ""
+	}
+	if _, err := tls.X509KeyPair(cert, key); err != nil {
+		return nil, ""
+	}
+	return cert, keyPath
+}
 
 // newBackupRecipient makes the key pair that backups encrypt the key Secrets
 // to: a private key file (0600) in dir, which restore needs, and a

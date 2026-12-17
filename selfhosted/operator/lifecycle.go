@@ -561,7 +561,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	if o.purge {
 		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
 			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
-			"read again", jobsNamespace, k.namespace)
+			"read again, and the licence stops working: it names the install id in these Secrets, so a new install needs a new licence, unless you restore a backup of them", jobsNamespace, k.namespace)
 		if o.deleteNamespace {
 			what += fmt.Sprintf(". It then deletes the release namespace %s with everything in it", k.namespace)
 		}

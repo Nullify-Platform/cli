@@ -295,6 +295,19 @@ func TestBackupRecipient(t *testing.T) {
 
 	_, _, err = newBackupRecipient(dir, "acme", time.Now())
 	require.ErrorIs(t, err, ErrOutputExists, "setup never replaces a backup key")
+
+	saved, savedPath := savedBackupRecipient(dir)
+	require.Equal(t, cert, saved, "a later setup uses the key pair again")
+	require.Equal(t, keyPath, savedPath)
+
+	other, _, err := newBackupRecipient(t.TempDir(), "other", time.Now())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "backup-recipient.pem"), other, 0o600))
+	saved, _ = savedBackupRecipient(dir)
+	require.Nil(t, saved, "the certificate is of another key")
+
+	saved, _ = savedBackupRecipient(t.TempDir())
+	require.Nil(t, saved)
 }
 
 func TestSetupNeedsConfirmedContext(t *testing.T) {

@@ -429,7 +429,7 @@ func TestCommand(t *testing.T) {
 		{name: "purge needs the release name", dir: noCheckout,
 			args: []string{"uninstall", "--purge", "--apply", "--kube-context", "prod", "--chart", "{chart}"}, stdin: "other\n",
 			responses:  []response{{match: "helm*list*", out: "[]"}},
-			wantStderr: "Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and vulnerability data volumes and the namespaces of its Jobs and nullify-recipe-sandbox. Data encrypted under the deleted keys cannot be read again. Type the release name (nullify) to continue: ",
+			wantStderr: "Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and vulnerability data volumes and the namespaces of its Jobs and nullify-recipe-sandbox. Data encrypted under the deleted keys cannot be read again, and the licence stops working: it names the install id in these Secrets, so a new install needs a new licence, unless you restore a backup of them. Type the release name (nullify) to continue: ",
 			wantCalls:  []string{"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json"},
 			wantErr:    ErrNotConfirmed},
 		{name: "delete-namespace needs purge", dir: noCheckout,

@@ -80,6 +80,7 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("object-store-provider", "objectStore.external.provider"),
 	scalarAnswer("object-store-region", "objectStore.external.region"),
 	scalarAnswer("object-store-auth", "objectStore.external.auth"),
+	scalarAnswer("aws-role-arn", "advanced.workloadIdentity.aws.roleArn"),
 	scalarAnswer("object-store-endpoint", "objectStore.external.endpoint"),
 	scalarAnswer("object-store-path-style", "objectStore.external.pathStyle"),
 	scalarAnswer("bucket-prefix", "objectStore.bucketPrefix"),
