@@ -66,6 +66,9 @@ type Client struct {
 	base  *url.URL
 	creds Credentials
 	http  *http.Client
+	// stall and retryWait are the limits of FetchLargeFile.
+	stall     time.Duration
+	retryWait func(idle int) time.Duration
 }
 
 // NewClient returns a client of the distribution service at baseURL. The address comes from the licence
@@ -84,7 +87,7 @@ func NewClient(baseURL string, creds Credentials, httpClient *http.Client) (*Cli
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 5 * time.Minute}
 	}
-	return &Client{base: base, creds: creds, http: httpClient}, nil
+	return &Client{base: base, creds: creds, http: httpClient, stall: stallTimeout, retryWait: retryWait}, nil
 }
 
 // SignedIndex is the answer of POST /v1/releases: the signed index of every release, the versions that the
@@ -186,7 +189,7 @@ func (c *Client) FetchTo(ctx context.Context, d Download, w io.Writer) ([sha256.
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return sum, fmt.Errorf("download %s: %w", d.Name, err)
+		return sum, fmt.Errorf("download %s: %w", d.Name, withoutURL(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

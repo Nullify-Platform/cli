@@ -308,11 +308,13 @@ func TestDownloadBundle(t *testing.T) {
 	tests := []struct {
 		name    string
 		sumFile string
+		served  []byte
 		sig     func(s signer, t *testing.T) []byte
 		wantErr error
 	}{
 		{name: "valid", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }},
-		{name: "sha256 mismatch", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", make([]byte, 32)), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrDigestMismatch},
+		{name: "sha256 mismatch", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), served: []byte("offline bundle bytez"), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrDigestMismatch},
+		{name: "sha256 file without a signature", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", make([]byte, 32)), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrBadSignature},
 		{name: "signature of another key", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(_ signer, t *testing.T) []byte { return newSigner(t).sign(t, bundle) }, wantErr: ErrBadSignature},
 	}
 	for _, tt := range tests {
@@ -321,6 +323,9 @@ func TestDownloadBundle(t *testing.T) {
 			name := "nullify-1.3.0-offline.tar"
 			f.dist.artifacts[ArtifactBundle] = []string{name, name + ".sha256", name + ".sig"}
 			f.dist.files["1.3.0/"+name] = bundle
+			if tt.served != nil {
+				f.dist.files["1.3.0/"+name] = tt.served
+			}
 			f.dist.files["1.3.0/"+name+".sha256"] = []byte(tt.sumFile)
 			f.dist.files["1.3.0/"+name+".sig"] = tt.sig(f.signer, t)
 			dir := t.TempDir()
