@@ -87,7 +87,7 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 					return previewLicenseRequest(cmd, k, refs.Generated, missing)
 				}
 			}
-			identity, err := requestIdentity(cmd.Context(), k, refs)
+			identity, err := requestIdentity(cmd.Context(), k, refs, apply)
 			if err != nil {
 				return err
 			}
@@ -172,10 +172,9 @@ func (k *kube) refuseDownloadLicense(claims LicenseClaims) error {
 }
 
 // requestIdentity returns the install id and install key that a licence
-// request names. When the generated Secret holds both, it makes the ones
-// that the Secret lacks, so a new cluster needs only this command.
-func requestIdentity(ctx context.Context, k *kube, refs releaseSecrets) (installIdentity, error) {
-	if refs.Signing == refs.Generated && refs.SigningKey == usageSigningKeyName {
+// request names. With --apply it can create missing keys in the generated Secret.
+func requestIdentity(ctx context.Context, k *kube, refs releaseSecrets, apply bool) (installIdentity, error) {
+	if apply && refs.Signing == refs.Generated && refs.SigningKey == usageSigningKeyName {
 		identity, made, err := ensureInstallIdentity(ctx, k, refs.Generated)
 		if err != nil {
 			return installIdentity{}, err

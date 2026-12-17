@@ -571,10 +571,10 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 	for i, database := range databases {
 		if err := restoreDatabase(ctx, k, box, values, dir, database); err != nil {
 			if i == 0 {
-				return fmt.Errorf("%w. No database was changed", err)
+				return fmt.Errorf("%w. Check database %s before you retry. No other database was touched", err, database)
 			}
-			return fmt.Errorf("%w. Databases %s hold the backup data and %s keep their current data", err,
-				strings.Join(databases[:i], ", "), strings.Join(databases[i:], ", "))
+			return fmt.Errorf("%w. Restored databases %s. Check database %s before you retry. No later database was touched", err,
+				strings.Join(databases[:i], ", "), database)
 		}
 	}
 	return nil
