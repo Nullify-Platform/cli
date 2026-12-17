@@ -222,3 +222,31 @@ func TestPreflightCommand(t *testing.T) {
 	require.Empty(t, preflightCommand(hook("datastore"), false))
 	require.Equal(t, []string{"k8s-preflight", "-format", "json"}, preflightCommand([]string{"k8s-preflight"}, false))
 }
+
+func TestCheckPlannedPreflightWithAMissingPostgresCertificate(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, secret, want string
+	}{
+		{name: "secrets init makes it later", mode: "auto", want: statusPass},
+		{name: "the Secret exists without its CA", mode: "auto", secret: `{"metadata":{"name":"nullify-postgresql-tls"},"data":{}}`, want: statusFail},
+		{name: "migrations as a hook", mode: "hook", want: statusFail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				{match: "kubectl*get secret nullify-postgresql-tls*", out: tt.secret},
+				{match: "kubectl*get secret*", out: "secret/found"},
+				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+				{match: "kubectl*exec*k8s-preflight*", out: `{"check":"datastore.postgresTLS","status":"fail","detail":"the Secret does not exist","fix":"run nullify selfhosted secrets init"}`, exit: 1},
+			})
+			values := externalDatabase()
+			values.PostgreSQL.Mode, values.PostgreSQL.Internal.TLS.Enabled = "internal", true
+			values.Advanced.Migrations.Mode = tt.mode
+			r := &report{out: new(strings.Builder)}
+
+			checkPlannedPreflight(t.Context(), testKube(), values, true, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+		})
+	}
+}

@@ -129,6 +129,10 @@ type chartValues struct {
 		Mode     string `json:"mode"`
 		Internal struct {
 			ExistingSecret string `json:"existingSecret"`
+			TLS            struct {
+				Enabled        bool   `json:"enabled"`
+				ExistingSecret string `json:"existingSecret"`
+			} `json:"tls"`
 		} `json:"internal"`
 		CloudNativePG struct {
 			ExistingSecret string `json:"existingSecret"`
@@ -252,6 +256,9 @@ func (t tenantEntry) idOption() (string, string) {
 }
 
 type advancedValues struct {
+	Migrations struct {
+		Mode string `json:"mode"`
+	} `json:"migrations"`
 	Identity struct {
 		Session struct {
 			// UncheckedTTL is empty for a chart that does not ask the OIDC
@@ -512,6 +519,10 @@ type chartFacts struct {
 		// UsersSecret holds the keys of the in-cluster object store users. The bucket Job fills it.
 		UsersSecret string `json:"usersSecret"`
 	} `json:"blob"`
+	// PostgresTLS names the Secret with the certificate of the bundled PostgreSQL. It is empty without TLS.
+	PostgresTLS struct {
+		Secret string `json:"secret"`
+	} `json:"postgresTLS"`
 	ReadonlyPostgres readonlyPostgresFact `json:"readonlyPostgres"`
 	TemporalAddress  string               `json:"temporalAddress"`
 	KeySecret        string               `json:"keySecret"`
@@ -809,6 +820,7 @@ func (v *chartValues) referencedSecrets() map[string]string {
 	switch v.PostgreSQL.Mode {
 	case "internal":
 		refs["postgresql.internal.existingSecret"] = v.PostgreSQL.Internal.ExistingSecret
+		refs["postgresql.internal.tls.existingSecret"] = v.PostgreSQL.Internal.TLS.ExistingSecret
 	case "cloudnativepg":
 		refs["postgresql.cloudnativepg.existingSecret"] = v.PostgreSQL.CloudNativePG.ExistingSecret
 	default:

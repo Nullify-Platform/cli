@@ -122,8 +122,28 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	for _, result := range databaseResults(preflightResults(out, err)) {
+		if result.check == postgresTLSCheck && result.status == statusFail && postgresTLSIsMadeLater(ctx, k, values) {
+			result = checkResult{check: postgresTLSCheck, status: statusPass, detail: "secrets init makes the certificate of the bundled PostgreSQL before the release changes"}
+		}
 		r.add(result)
 	}
+}
+
+// postgresTLSCheck is the row of the chart preflight on the certificate of the
+// bundled PostgreSQL.
+const postgresTLSCheck = "datastore.postgresTLS"
+
+// postgresTLSIsMadeLater reports whether the certificate Secret is missing only
+// because secrets init, a later step of the same command, makes it. With
+// migrations as a hook the answer is false: the preflight then has another
+// reason to stop, which it gives only when the Secret exists.
+func postgresTLSIsMadeLater(ctx context.Context, k *kube, values *chartValues) bool {
+	tls := values.PostgreSQL.Internal.TLS
+	if !tls.Enabled || tls.ExistingSecret != "" || values.Advanced.Migrations.Mode == "hook" {
+		return false
+	}
+	_, _, found, err := readSecret(ctx, k, name(k.release, "postgresql-tls"))
+	return err == nil && !found
 }
 
 const podRightsFix = "run it as a kubeconfig user that can create, watch and delete Pods and run commands in them (pods/exec) in namespace "

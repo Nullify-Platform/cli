@@ -17,6 +17,7 @@
 
 ### Added
 
+- `nullify selfhosted secrets init`, `install` and `upgrade` make the certificate of the bundled PostgreSQL (`<release>-postgresql-tls`) for a chart that uses it, and `health` checks when it expires.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
