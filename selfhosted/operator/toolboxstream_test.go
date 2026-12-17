@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,6 +141,14 @@ func TestAnUpgradeBackupThatCannotBeCheckedStopsTheUpgrade(t *testing.T) {
 	require.ErrorIs(t, err, ErrBackupUnverified)
 	require.ErrorIs(t, err, ErrConnectionLost)
 	require.ErrorContains(t, err, "make the connection to the cluster stable")
+	require.ErrorContains(t, err, "--backup-skip-databases")
+
+	stopped, cancel := context.WithCancelCause(t.Context())
+	cancel(ErrInterrupted)
+	err = verifyUpgradeBackup(stopped, testKube(), backupOptions{output: rollbackBackup(t)})
+	require.ErrorIs(t, err, ErrInterrupted)
+	require.ErrorContains(t, err, "The check was stopped")
+	require.NotContains(t, err.Error(), "storage")
 }
 
 func TestDumpTOCSendsMoreOnlyWhenTheHeadIsTooShort(t *testing.T) {

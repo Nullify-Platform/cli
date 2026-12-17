@@ -768,9 +768,13 @@ func verifyUpgradeBackup(ctx context.Context, k *kube, o backupOptions) error {
 			_, _ = fmt.Fprint(k.stderr, out.String())
 		}
 	}
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: %s: %w. The upgrade did not start. The check was stopped before it ended; run the upgrade again", ErrBackupUnverified, o.output, context.Cause(ctx))
+	}
 	if errors.Is(err, ErrConnectionLost) {
 		return fmt.Errorf("%w: %s: %w. The upgrade did not start. The backup is complete, but the check did not end: make the connection to the cluster stable "+
-			"(for example, run the CLI closer to it) and run the upgrade again", ErrBackupUnverified, o.output, err)
+			"(for example, run the CLI closer to it) and run the upgrade again. Or take a snapshot of the databases with your provider and run the upgrade with --backup-skip-databases: "+
+			"a rollback then needs that snapshot", ErrBackupUnverified, o.output, err)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w. The upgrade did not start. Check the storage of the backup directory, move it away and run the upgrade again", ErrBackupUnverified, o.output, err)
