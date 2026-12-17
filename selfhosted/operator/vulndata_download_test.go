@@ -12,6 +12,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// downloadServer returns a client of a distribution service that gives files for every request.
+func downloadServer(t *testing.T, files map[string][]byte) *release.Client {
+	t.Helper()
+	var server *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		var downloads []release.Download
+		for name := range files {
+			downloads = append(downloads, release.Download{Name: name, URL: server.URL + "/files/" + name})
+		}
+		writeTestJSON(w, map[string]any{"downloads": downloads})
+	})
+	mux.HandleFunc("GET /files/{name}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(files[r.PathValue("name")])
+	})
+	server = httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+	client, err := release.NewClient(server.URL, release.Credentials{License: json.RawMessage(`{}`), Credential: testCredential}, server.Client())
+	require.NoError(t, err)
+	return client
+}
+
 // TestDownloadVulnData checks that vulndata download writes the files of a
 // bundle under its id only after they verify, and writes nothing when the
 // bundle does not match its signed descriptor.
@@ -37,26 +59,11 @@ func TestDownloadVulnData(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			files := map[string][]byte{"latest.tar": tt.bundle, "latest.tar.sig": f.signer.sign(t, content), "latest.json": descriptor, "latest.json.sig": f.signer.sign(t, descriptor)}
-			var server *httptest.Server
-			mux := http.NewServeMux()
-			mux.HandleFunc("POST /v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
-				var downloads []release.Download
-				for name := range files {
-					downloads = append(downloads, release.Download{Name: name, URL: server.URL + "/files/" + name})
-				}
-				writeTestJSON(w, map[string]any{"downloads": downloads})
-			})
-			mux.HandleFunc("GET /files/{name}", func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write(files[r.PathValue("name")])
-			})
-			server = httptest.NewTLSServer(mux)
-			t.Cleanup(server.Close)
-			client, err := release.NewClient(server.URL, release.Credentials{License: json.RawMessage(`{}`), Credential: testCredential}, server.Client())
-			require.NoError(t, err)
+			client := downloadServer(t, files)
 			dir := t.TempDir()
 			s := &settings{opts: f.options()}
 
-			_, err = s.downloadVulnData(t.Context(), client, "", dir)
+			_, err := s.downloadVulnData(t.Context(), client, "", dir)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			entries, err := os.ReadDir(dir)
@@ -74,6 +81,51 @@ func TestDownloadVulnData(t *testing.T) {
 				_, err = s.downloadVulnData(t.Context(), client, "", dir)
 				require.ErrorIs(t, err, ErrOutputExists)
 			}
+		})
+	}
+}
+
+// TestDownloadDBSnapshot checks that vulndata download --db-snapshot writes a
+// snapshot that vulndata import --db-snapshot accepts, and no file of a
+// snapshot that does not match its signed descriptor.
+func TestDownloadDBSnapshot(t *testing.T) {
+	f := newReleaseFixture(t)
+	dump := []byte("PGDMP snapshot")
+	const id = "vdbs-0123456789abcdef"
+	descriptor := mustJSON(t, DBSnapshotDescriptor{Format: DBSnapshotFormat, ID: id, BuiltAt: "2026-12-14T00:00:00Z",
+		SHA256: sha256Text(dump), SizeBytes: int64(len(dump)), SchemaVersion: 20261216015632})
+
+	tests := []struct {
+		name    string
+		version string
+		dump    []byte
+		signed  []byte
+		wantErr error
+	}{
+		{name: "verified snapshot", version: "1.3.0", dump: dump, signed: descriptor},
+		{name: "changed dump", version: "1.3.0", dump: []byte("PGDMP snapshoT"), signed: descriptor, wantErr: release.ErrDigestMismatch},
+		{name: "descriptor with another signature", version: "1.3.0", dump: dump, signed: []byte("other"), wantErr: release.ErrBadSignature},
+		{name: "no release version", dump: dump, signed: descriptor, wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := downloadServer(t, map[string][]byte{id + ".dump": tt.dump, id + ".json": descriptor, id + ".json.sig": f.signer.sign(t, tt.signed)})
+			dir := t.TempDir()
+			s := &settings{opts: f.options()}
+
+			result, err := s.downloadDBSnapshot(t.Context(), client, tt.version, dir)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr != nil {
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+				return
+			}
+			_, err = verifyDBSnapshot(release.Keys{f.signer.key}, testNow, result.Descriptor, "vulndb", "")
+			require.NoError(t, err)
+			_, err = s.downloadDBSnapshot(t.Context(), client, tt.version, dir)
+			require.ErrorIs(t, err, ErrOutputExists)
 		})
 	}
 }
