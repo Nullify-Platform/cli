@@ -606,15 +606,9 @@ func jobHint(ctx context.Context, k *kube, jobName string) string {
 	if err := k.getJSON(ctx, &pods, "pods", "--selector", "batch.kubernetes.io/job-name="+jobName); err != nil {
 		return ""
 	}
-	for _, p := range pods.Items {
-		if message := unschedulable(p); message != "" {
-			return fmt.Sprintf(": no node accepts Pod %s: %s", p.Metadata.Name, truncate(cell(message), 240))
-		}
-		for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
-			if waiting := status.State.Waiting; waiting != nil && slices.Contains(startErrors, waiting.Reason) {
-				return fmt.Sprintf(": container %s of Pod %s cannot start: %s: %s", status.Name, p.Metadata.Name, waiting.Reason, truncate(cell(waiting.Message), 240))
-			}
-		}
+	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
+		first := stuck[0]
+		return fmt.Sprintf(": %s %s %s: %s. Fix: %s", first.pod, first.what, first.reason, truncate(cell(first.message), 240), first.fix)
 	}
 	if len(pods.Items) > 0 {
 		return ""
@@ -630,9 +624,6 @@ func jobHint(ctx context.Context, k *kube, jobName string) string {
 	}
 	return ": the cluster refuses its Pod: " + truncate(cell(events.Items[len(events.Items)-1].Message), 240)
 }
-
-// startErrors are the reasons of a container that waits for the operator.
-var startErrors = []string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError"}
 
 func sleep(ctx context.Context, d time.Duration) error {
 	select {
