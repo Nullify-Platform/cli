@@ -482,3 +482,18 @@ func TestManagedGatewayGivesItsAddressRanges(t *testing.T) {
 		map[string]any{"ipBlock": map[string]any{"cidr": "35.191.0.0/16"}},
 	}, valueAt(t, values, "ingress.allowFrom"), "a Gateway with no Pods in the cluster admits no namespace")
 }
+
+func TestSetupWritesNoSenderRangesWithAGateway(t *testing.T) {
+	for _, platform := range platforms {
+		t.Run(platform, func(t *testing.T) {
+			a := &answers{platform: platform, domain: "nullify.acme.example", scm: scmGitHub, webhooks: "direct", ingressMode: "gateway",
+				gatewayParent: "gateways/private", webhookGateway: "gateways/public", webhookHost: "hooks.acme.example", webhookAllowFrom: "10.0.128.0/23"}
+
+			webhooks := asMap(a.exposureValues()["webhooks"])
+
+			require.Equal(t, "hooks.acme.example", webhooks["host"])
+			require.NotContains(t, webhooks, "sourceRanges", "the chart refuses them with a Gateway")
+			require.NotContains(t, webhooks, "providerRanges", "the chart refuses them with a Gateway")
+		})
+	}
+}

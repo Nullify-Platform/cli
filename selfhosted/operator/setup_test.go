@@ -393,3 +393,9 @@ func withAdmin(values map[string]any) map[string]any {
 	}
 	return values
 }
+
+func TestBackupAdviceNamesASourceThatExists(t *testing.T) {
+	require.Contains(t, backupAdvice("internal"), "nullify selfhosted backup")
+	require.NotContains(t, backupAdvice("internal"), "snapshots", "an in-cluster database has no database service")
+	require.Contains(t, backupAdvice("external"), "snapshots")
+}

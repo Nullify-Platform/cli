@@ -569,7 +569,7 @@ func (a *answers) questions() []question {
 		}
 		if !a.chartDerivesWebhookPeers() {
 			qs = append(qs, question{field: &a.webhookAllowFrom, flag: "webhook-allow-from", prompt: "CIDRs that reach the webhook port: the subnets of the internet-facing load balancer, or the Pods of its controller, comma-separated",
-				usage: "CIDRs of the subnets of the internet-facing load balancer, or of the Pods of its controller, comma-separated (exposure.webhooks.allowFrom). They are NetworkPolicy peers: the load balancer, not GitHub.com or GitLab.com, opens the connection to the api. They do not limit the senders: the webhook secret proves each delivery. To also limit the senders to the published ranges of GitHub.com and GitLab.com, set exposure.webhooks.providerRanges: true in a values file"})
+				usage: "CIDRs of the subnets of the internet-facing load balancer, or of the Pods of its controller, comma-separated (exposure.webhooks.allowFrom). They are NetworkPolicy peers: the load balancer, not GitHub.com or GitLab.com, opens the connection to the api. They do not limit the senders: the webhook secret proves each delivery. To also limit the senders to the published ranges of GitHub.com and GitLab.com, set exposure.webhooks.providerRanges: true in a values file; with --ingress-mode gateway, limit the senders on your Gateway or its load balancer, because the chart refuses these ranges there"})
 		}
 	}
 	if a.createSecrets {

@@ -646,6 +646,9 @@ func (r *setupRun) summary() {
 	if !public {
 		r.say("  Nothing is public: the install is reachable only from your network.")
 	}
+	if values.Ingress.Mode == "gateway" && public {
+		r.say("  The webhook host accepts every source address, and the webhook secret proves each delivery. To also limit the addresses, do it on your Gateway or its load balancer: the chart cannot do it there.")
+	}
 	r.result.ConnectionSettings = connectionSettings(values)
 	if len(r.result.ConnectionSettings) > 0 {
 		r.say("\nRegister these addresses at your source control system and identity provider:")
@@ -655,8 +658,17 @@ func (r *setupRun) summary() {
 	}
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
 	if !values.Advanced.Backup.Enabled {
-		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). Use the snapshots of your database service.")
+		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
 	}
+}
+
+// backupAdvice says how to back up the databases of a release that makes no
+// backups itself.
+func backupAdvice(postgresMode string) string {
+	if postgresMode != "external" {
+		return "PostgreSQL runs in the cluster, so nothing else backs it up: run nullify selfhosted backup on a schedule, or turn on advanced.backup."
+	}
+	return "Use the snapshots of your database service."
 }
 
 func dataPlace(mode string) string {
