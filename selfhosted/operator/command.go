@@ -249,7 +249,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			"or of the installed release; with -f, helm renders the chart, which refuses wrong values. It checks the platform\n" +
 			"value and that every Secret of nullify selfhosted secrets init has its keys. It sends each AI provider with an API key\n" +
 			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also checks\n" +
-			"the release, workloads (with those of the features the values turn on), migrations and wrapping key.\n" +
+			"the release, workloads (with those of the features the values turn on), migrations, wrapping key and the age of the vulnerability data.\n" +
 			"It checks PostgreSQL from a temporary Pod: the version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with\n" +
 			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
 			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity. --no-pods leaves both out. --in-cluster also probes the other dependencies from a Pod.\n" +
@@ -324,6 +324,9 @@ func doctorCommand(s *settings) *cobra.Command {
 					}
 				}
 				health(ctx, k, values, r)
+				if values.Advanced.VulnDatabase.Enabled {
+					checkVulnDatabase(ctx, k, r)
+				}
 				if !noPods {
 					checkInstalledDatabase(ctx, k, values, r)
 					if len(s.values) == 0 {
