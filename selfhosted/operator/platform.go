@@ -35,10 +35,10 @@ var platformPresets = []platformPreset{
 		name: "eks", ingressClass: "alb", storageClass: "gp3", sandboxClass: "gvisor", identity: true, vmRuntime: true,
 		internalLB:   awsLoadBalancer("internal"),
 		publicLB:     awsLoadBalancer("internet-facing"),
-		sandboxSetup: "add the gVisor node group and runtimeclass-gvisor.yaml of the Nullify Terraform module for eks",
-		storageSetup: "EKS makes no gp3 class: apply the one of the Nullify Terraform module for eks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
+		sandboxSetup: "add the gVisor node group and runtimeclass-gvisor.yaml of the Terraform module infra/eks, which nullify selfhosted release download unpacks",
+		storageSetup: "EKS makes no gp3 class: apply the one of the Terraform module infra/eks, which nullify selfhosted release download unpacks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
 			"or set advanced.storageClassName to a class of your cluster",
-		recipeRuntimes: "Kata Containers on a metal node group (enable_kata_metal of the Nullify Terraform module for eks)",
+		recipeRuntimes: "Kata Containers on a metal node group (enable_kata_metal of the Terraform module infra/eks)",
 	},
 	{
 		name: "gke", ingressClass: "gce-internal", storageClass: "standard-rwo", sandboxClass: "gvisor", identity: true,
@@ -61,26 +61,26 @@ var platformPresets = []platformPreset{
 			"oci-network-load-balancer.oraclecloud.com/internal": "true",
 		},
 		publicLB:     map[string]string{"oci.oraclecloud.com/load-balancer-type": "nlb"},
-		sandboxSetup: "add the gVisor node pool and runtimeclass-gvisor.yaml of the Nullify Terraform module for oke",
+		sandboxSetup: "add the gVisor node pool and runtimeclass-gvisor.yaml of the Terraform module infra/oke, which nullify selfhosted release download unpacks",
 	},
 	{
 		name: "iks", ingressClass: "private-iks-k8s-nginx", storageClass: "ibmc-vpc-block-10iops-tier", sandboxClass: "gvisor",
 		internalLB:   map[string]string{"service.kubernetes.io/ibm-load-balancer-cloud-provider-ip-type": "private"},
 		publicLB:     map[string]string{"service.kubernetes.io/ibm-load-balancer-cloud-provider-ip-type": "public"},
-		sandboxSetup: "apply gvisor-installer.yaml and runtimeclass-gvisor.yaml of the Nullify Terraform module for iks to the sandbox worker pool",
+		sandboxSetup: "apply gvisor-installer.yaml and runtimeclass-gvisor.yaml to the sandbox worker pool: they are in the Terraform module infra/iks, which nullify selfhosted release download unpacks",
 	},
 	{
 		name: "ack", ingressClass: "nginx", storageClass: "alicloud-disk-topology-alltype", sandboxClass: "runv", vmRuntime: true,
 		internalLB:     map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "intranet"},
 		publicLB:       map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "internet"},
-		sandboxSetup:   "add a node pool with the Sandboxed-Container runtime (the Nullify Terraform module for ack)",
+		sandboxSetup:   "add a node pool with the Sandboxed-Container runtime: the Terraform module infra/ack, which nullify selfhosted release download unpacks, makes it",
 		recipeRuntimes: "runv (the Sandboxed-Container node pool)",
 	},
 	{
 		name: "openshift", ingressClass: "openshift-default", sandboxClass: "kata", vmRuntime: true,
 		internalLB:     map[string]string{},
 		publicLB:       map[string]string{},
-		sandboxSetup:   "install the OpenShift sandboxed containers operator and create a KataConfig (the Nullify Terraform module for openshift)",
+		sandboxSetup:   "install the OpenShift sandboxed containers operator and create a KataConfig: the Terraform module infra/openshift, which nullify selfhosted release download unpacks, does both",
 		recipeRuntimes: "kata (OpenShift sandboxed containers)",
 	},
 	{
