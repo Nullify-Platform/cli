@@ -420,7 +420,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return err
 	}
-	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
+	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)

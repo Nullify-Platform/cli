@@ -49,7 +49,11 @@ type upgradeOptions struct {
 	skipVerify    bool
 	// noRollback keeps a failed upgrade in maintenance mode instead of the
 	// automatic rollback.
-	noRollback     bool
+	noRollback bool
+	// allowRemovedValues accepts values files that leave out settings of the
+	// installed release.
+	allowRemovedValues bool
+
 	yes            bool
 	confirmRelease string
 	testTimeout    string
@@ -428,6 +432,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if o.release.backupDir != "" && !o.resume {
 		if err := checkBackupTarget(ctx, o.backup); err != nil {
 			return fmt.Errorf("backup before upgrade (--backup-dir %s, --backup-recipient): %w", o.release.backupDir, err)
+		}
+	}
+	if len(o.release.values) > 0 && !o.resume && !o.allowRemovedValues {
+		if err := refuseRemovedValues(ctx, k, values); err != nil {
+			return err
 		}
 	}
 	if !o.apply {
