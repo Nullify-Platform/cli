@@ -15,12 +15,14 @@
 
 ### Added
 
+- `nullify selfhosted version` prints the fingerprints of the release signing keys that the CLI trusts (`releaseKeys` in JSON), or says that the CLI has none and accepts no self-hosted release.
 - `nullify selfhosted setup` checks the AI provider keys of `--anthropic-api-key`, `--fireworks-api-key` and `--ai-gateway-api-key` before the install with a model list request from this machine. A rejected key fails the preview; before, it showed only at `helm test` after the install, or at the first scan.
 - `nullify selfhosted setup` checks the GitHub App before the install. With `--github-app-id` and `--github-private-key`, it signs in to GitHub (or GitHub Enterprise Server, with the CA of `--scm-ca-file`) as the App and fails when GitHub refuses the key, when `--github-app-slug` or `--github-client-id` is not of that App, when the App lacks a permission or event that Nullify needs, when its webhook URL is not the webhook URL of the install (with direct webhooks), when `--github-installation-id` is not an installation of the App on `--github-owner-id`, or when the installation has not accepted the permissions. Each row names the value to fix. When this machine cannot reach GitHub, the row is a warning.
 - `nullify selfhosted images mirror -f values.yaml` leaves out the images that `advanced.images.overrides` of the values replaces, so that a registry that holds your own images does not also get the release images. It reads the `overrideKey` of each image of `release.json`; a release without it copies every image as before.
 
 ### Fixed
 
+- A CLI with no release signing key no longer suggests `--chart` as a way around the signature check. `--release-key-file` is refused for a licence that is not a Nullify test licence also when the command reads the licence from the cluster.
 - `nullify selfhosted setup` takes `--ingress-peer-cidrs` with `--ingress-mode gateway`, for a Gateway whose load balancer runs outside the cluster, such as a GKE Gateway. Such a Gateway has no proxy Pods, and the check of the ingress controller namespace stopped the install.
 - `nullify selfhosted setup -f` reads a Gateway reference without a namespace as the namespace of the release. It made the NetworkPolicy admit the namespace `<nil>`, so nobody could reach the web app.
 - `nullify selfhosted setup` checks that the namespace of the ingress controller has running Pods before the install. A setup that continues reads changed `-f` values files again, and does not keep their old answers. The egress probe allows a short image pull failure.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/trust"
@@ -67,4 +68,24 @@ func TestReleaseKeyFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReleaseKeyFileNeedsATestLicenseFromTheCluster proves that a command with
+// no --license, which reads the licence from the cluster, also refuses
+// --release-key-file for a customer licence.
+func TestReleaseKeyFileNeedsATestLicenseFromTheCluster(t *testing.T) {
+	testHome(t)
+	s := &settings{g: globalOptions{releaseKeyFile: writeReleaseKeyFile(t)}}
+	customer := LicenseClaims{ID: "lic-customer", Region: "eu"}
+
+	_, err := s.channelFor(t.Context(), LicenseBundle{Credential: "credential"}, customer)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "only for a Nullify test licence")
+
+	err = s.licensedChart(&cobra.Command{}, &installLicenseFile{claims: customer})
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "only for a Nullify test licence")
+
+	require.NoError(t, s.checkReleaseKeyFileLicense(LicenseClaims{Deployment: &LicenseDeployment{StaffTestStack: true}}))
+	require.NoError(t, (&settings{}).checkReleaseKeyFileLicense(customer))
 }

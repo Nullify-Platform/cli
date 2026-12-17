@@ -97,8 +97,8 @@ func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
 		if err != nil {
 			return nil, err
 		}
-		if claims.Deployment == nil || !claims.Deployment.StaffTestStack {
-			return nil, fmt.Errorf("%w: --release-key-file (%s) is only for a Nullify test licence; licence %s is not one, so remove the option", ErrInvalidOption, EnvReleaseKeyFile, claims.ID)
+		if err := s.checkReleaseKeyFileLicense(claims); err != nil {
+			return nil, err
 		}
 	}
 
@@ -121,6 +121,15 @@ func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
 	return releaseKeySet(set), nil
 }
 
+// checkReleaseKeyFileLicense refuses --release-key-file with a licence that is
+// not a Nullify test licence, also when the licence comes from the cluster.
+func (s *settings) checkReleaseKeyFileLicense(claims LicenseClaims) error {
+	if s.releaseKeyFile() == "" || (claims.Deployment != nil && claims.Deployment.StaffTestStack) {
+		return nil
+	}
+	return fmt.Errorf("%w: --release-key-file (%s) is only for a Nullify test licence; licence %s is not one, so remove the option", ErrInvalidOption, EnvReleaseKeyFile, claims.ID)
+}
+
 func releaseKeySet(set trust.KeySet) release.KeySet {
 	keys := make(release.Keys, 0, len(set))
 	for _, key := range set {
@@ -130,14 +139,14 @@ func releaseKeySet(set trust.KeySet) release.KeySet {
 }
 
 // noReleaseKeyError adds to err what the operator can do without a release
-// signing key. --chart replaces the signed release for the commands that
-// install a chart. It does not replace the signed release index, so when the
-// command already has --chart, the hint does not ask for it again.
+// signing key. It names no way around the signature check. --chart does not
+// replace the signed release index, so a command that has --chart gets that
+// reason too.
 func noReleaseKeyError(err error, chart string) error {
 	if chart != "" {
 		return fmt.Errorf("%w; this command reads the signed release index, and --chart does not replace it", err)
 	}
-	return fmt.Errorf("%w; until the CLI embeds the release key, pass --chart with a chart you checked", err)
+	return fmt.Errorf("%w; run nullify update to get a newer CLI, and contact Nullify support if the newest CLI has no key", err)
 }
 
 // releaseCache returns the release cache.
@@ -217,6 +226,9 @@ func (s *settings) channel(ctx context.Context) (*release.Channel, LicenseClaims
 // --release-key-file, it checks that the distribution service publishes a key
 // of that file.
 func (s *settings) channelFor(ctx context.Context, bundle LicenseBundle, claims LicenseClaims) (*release.Channel, error) {
+	if err := s.checkReleaseKeyFileLicense(claims); err != nil {
+		return nil, err
+	}
 	client, err := s.distributionClient(bundle, claims)
 	if err != nil {
 		return nil, err
@@ -305,6 +317,9 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		return nil
 	}
 
+	if err := s.checkReleaseKeyFileLicense(lic.claims); err != nil {
+		return err
+	}
 	var path, version, sum string
 	if s.offline(lic.claims) {
 		m, cache, err := s.cachedRelease(s.version)
