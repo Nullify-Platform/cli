@@ -977,3 +977,42 @@ func TestNoCommandHidesAGlobalFlag(t *testing.T) {
 	}
 	walk(group)
 }
+
+// TestCustomerCommandsOfTheInternalBinary checks that the public CLI has each
+// command and flag that a customer used with nullify-k8s, the internal binary
+// that releases no longer ship. The install pack of the distribution service
+// runs setup, doctor, health and registry pull-secret refresh.
+func TestCustomerCommandsOfTheInternalBinary(t *testing.T) {
+	group := New(Options{})
+	tests := []struct {
+		path  string
+		flags []string
+	}{
+		{path: "setup", flags: []string{"apply", "chart", "license", "values"}},
+		{path: "doctor", flags: []string{"drain-workers", "license"}},
+		{path: "health", flags: nil},
+		{path: "install", flags: []string{"apply", "chart", "skip-preflight"}},
+		{path: "upgrade", flags: []string{"allow-downgrade", "backup-skip-databases", "chart", "skip-preflight"}},
+		{path: "backup create", flags: []string{"skip-databases"}},
+		{path: "uninstall", flags: []string{"jobs-namespace", "delete-namespace"}},
+		{path: "support-bundle", flags: []string{"full", "since"}},
+		{path: "registry pull-secret refresh", flags: []string{"apply", "jobs-namespace", "license"}},
+		{path: "license request", flags: nil},
+		{path: "secrets init", flags: []string{"apply"}},
+		{path: "release verify", flags: []string{"file", "signature", "chart"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			cmd, _, err := group.Find(strings.Fields(tt.path))
+			require.NoError(t, err)
+			require.Equal(t, tt.path, strings.TrimPrefix(cmd.CommandPath(), group.CommandPath()+" "))
+			for _, name := range tt.flags {
+				flag := cmd.Flags().Lookup(name)
+				if flag == nil {
+					flag = cmd.InheritedFlags().Lookup(name)
+				}
+				require.NotNil(t, flag, "%s has no --%s", cmd.CommandPath(), name)
+			}
+		})
+	}
+}
