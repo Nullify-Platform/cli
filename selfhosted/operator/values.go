@@ -102,6 +102,9 @@ type chartValues struct {
 		RoleMapping        []struct {
 			Role string `json:"role"`
 		} `json:"roleMapping"`
+		Claims struct {
+			Subject string `json:"subject"`
+		} `json:"claims"`
 		Dex struct {
 			Connectors      []any  `json:"connectors"`
 			ConnectorSecret string `json:"connectorSecret"`
@@ -119,7 +122,8 @@ type chartValues struct {
 		InstallationID scalar `json:"installationId"`
 	} `json:"github"`
 	Admin struct {
-		Email string `json:"email"`
+		Email   string `json:"email"`
+		Subject string `json:"subject"`
 	} `json:"admin"`
 	PostgreSQL struct {
 		Mode     string `json:"mode"`

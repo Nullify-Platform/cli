@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -515,9 +516,13 @@ func TestCheckAdministratorNeedsAGroupWithEntra(t *testing.T) {
 		name   string
 		issuer string
 		role   string
+		person string
+		claim  string
 		want   string
 	}{
 		{name: "email alone", issuer: entra, want: statusFail},
+		{name: "a person by object id", issuer: entra, person: "00000000-0000-0000-0000-000000000001", claim: "oid", want: statusPass},
+		{name: "a person with the default subject claim", issuer: entra, person: "00000000-0000-0000-0000-000000000001", claim: "sub", want: statusFail},
 		{name: "a group with another role", issuer: entra, role: "member", want: statusFail},
 		{name: "an admin group", issuer: entra, role: "admin", want: statusPass},
 		{name: "another issuer", issuer: "https://sso.acme.example"},
@@ -526,6 +531,7 @@ func TestCheckAdministratorNeedsAGroupWithEntra(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{}
 			values.Identity.Mode, values.Identity.IssuerURL = "oidc", tt.issuer
+			values.Admin.Subject, values.Identity.Claims.Subject = tt.person, tt.claim
 			if tt.role != "" {
 				values.Identity.RoleMapping = append(values.Identity.RoleMapping, struct {
 					Role string `json:"role"`
@@ -623,4 +629,25 @@ func TestOwnRegistryHoldsTheThirdPartyImages(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"registry": "registry.corp.example", "mirror": "registry.corp.example/nullify/third-party", "pullSecrets": []string{"corp-registry"},
 	}, images)
+}
+
+func TestRepositoriesTextFollowsTheChart(t *testing.T) {
+	values := &chartValues{}
+	require.Contains(t, repositoriesText(values), "before anybody signs in")
+
+	values.Advanced.Identity.Session.UncheckedTTL = "1h"
+
+	require.Contains(t, repositoriesText(values), "before an administrator submits the onboarding")
+}
+
+func TestAdminSubjectAnswersTheAdministratorQuestions(t *testing.T) {
+	values := map[string]any{"admin": map[string]any{"subject": "00000000-0000-0000-0000-000000000001"}}
+
+	for _, flag := range []string{"admin-group", "admin-email"} {
+		answered := slices.ContainsFunc(valuesAnswers, func(answer valuesAnswer) bool {
+			_, found := answer.read(values)
+			return answer.flag == flag && found
+		})
+		require.True(t, answered, flag)
+	}
 }

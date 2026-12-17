@@ -29,7 +29,8 @@ type oidcDocument struct {
 
 // checkAdministrator refuses a Microsoft Entra ID install whose only
 // administrator is admin.email: Entra sends no email_verified claim, and the
-// release makes an administrator only from a verified email or a group.
+// release makes an administrator only from a verified email, a group or the
+// object id of a person in admin.subject.
 func (c *setupCheck) checkAdministrator(r *report) {
 	if c.values == nil || c.values.Identity.Mode != "oidc" || !entraIssuer(c.values.Identity.IssuerURL) {
 		return
@@ -40,10 +41,21 @@ func (c *setupCheck) checkAdministrator(r *report) {
 			return
 		}
 	}
+	if c.values.Admin.Subject != "" {
+		if c.values.Identity.Claims.Subject != "oid" {
+			r.add(checkResult{check: "administrator", status: statusFail,
+				detail: "admin.subject names no person of Microsoft Entra ID without identity.claims.subject: oid, because the default subject of Entra is another value",
+				fix:    "set identity.claims.subject: oid in the values file that sets admin.subject, and give admin.subject the object id of the person"})
+			return
+		}
+		r.pass("administrator", "admin.subject names a person of Microsoft Entra ID by object id")
+		return
+	}
 	r.add(checkResult{check: "administrator", status: statusFail,
 		detail: "Microsoft Entra ID does not say that an email is verified, so --admin-email alone makes no administrator and nobody could manage the install",
 		fix: "in the Entra app registration, add the groups claim to the ID token (Token configuration, Add groups claim, Security groups), " +
-			"then pass --admin-group <object id of a group that the administrators are in>"})
+			"then pass --admin-group <object id of a group that the administrators are in>. Or, for a release that has admin.subject, " +
+			"set admin.subject: <object id of the person> and identity.claims.subject: oid in a values file and pass it with -f"})
 }
 
 // checkEntraScopes refuses the scope groups with Microsoft Entra ID. Entra

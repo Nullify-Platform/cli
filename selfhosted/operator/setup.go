@@ -688,6 +688,17 @@ func namesPending(result checkResult, pending map[string]bool) bool {
 	return false
 }
 
+// repositoriesText says when the release starts to clone repositories. A chart
+// with advanced.identity.session.uncheckedTTL is of a release that waits for
+// the onboarding.
+func repositoriesText(values *chartValues) string {
+	const limit = "To limit them, give the App access to fewer repositories on GitHub first."
+	if values.Advanced.Identity.Session.UncheckedTTL != "" {
+		return "the release clones no repository before an administrator submits the onboarding. It can use each repository that the GitHub App can read. " + limit
+	}
+	return "as soon as the release runs, and before anybody signs in, it clones the repositories that the GitHub App can read. " + limit
+}
+
 // endpoints lists the addresses of the release and who can reach them.
 // Every address stays in your network, except the webhook ingress
 // (exposure.webhooks.host) when source control on the internet sends
@@ -780,7 +791,7 @@ func (r *setupRun) summary() {
 		}
 	}
 	if r.a.githubApp() {
-		r.say("\nRepositories: as soon as the release runs, and before anybody signs in, it clones the repositories that the GitHub App can read. To limit them, give the App access to fewer repositories on GitHub first.")
+		r.say("\nRepositories: %s", repositoriesText(values))
 	}
 	r.sayOutbound()
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode, values.PostgreSQL.External.Host),

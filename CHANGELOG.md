@@ -36,6 +36,8 @@
 ### Fixed
 
 - `nullify selfhosted setup` tests the OIDC issuer from each node that can run an api Pod (at most 20), and `doctor --in-cluster` from the node of each api Pod. When one node cannot reach it, some sign-ins fail.
+- `nullify selfhosted setup` accepts `admin.subject` with `identity.claims.subject: oid` as the administrator of a Microsoft Entra ID install, and then does not ask for `--admin-group`.
+- `nullify selfhosted setup` says that the release clones repositories after the onboarding, for a chart that does so.
 - `nullify selfhosted setup`, `doctor` and `health` say that an address is not tested when `kubectl exec` gets no answer from the cluster. They said that the network blocks the address, and told the operator to change the firewall.
 - `nullify selfhosted setup`, `doctor` and `config set --ai-providers` warn when the licence has pentests and the AI providers have only Claude models. The attack steps of a pentest never run on a Claude model.
 - `nullify selfhosted setup`, `install` and `config init` give a new database in the release (`postgresql.mode: internal`) a volume of 50Gi, unless a values file sets `postgresql.internal.storage`. The chart default of 20Gi is too small for the vulnerability data. An installed database keeps its size.
