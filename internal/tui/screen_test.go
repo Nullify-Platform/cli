@@ -173,3 +173,54 @@ func TestOpeningQueueWaitsForTrust(t *testing.T) {
 	m, _ = update(m, tea.PasteMsg{Content: "unexpected"})
 	require.Empty(t, m.(model).input.Value())
 }
+
+type questioningSession struct{ agentStub }
+
+func (questioningSession) AwaitingAnswer() bool { return true }
+
+func TestResumeWaitsForAnswer(t *testing.T) {
+	session := quietSession("resumed")
+	ready := chatOnly(t)
+	ready.Session = questioningSession{agentStub{session}}
+	ready.API = &stubAPI{}
+	ready.Resumed = true
+	m, _ := newTestModel(t, Options{Connect: func(context.Context) (Options, error) { return ready, nil }})
+	connect := m.Init()
+	m, _ = update(m, typeLine("summarize failures")...)
+	m, _ = update(m, typeLine("check tests")...)
+	m, _ = update(m, tea.PasteMsg{Content: "draft"})
+	m, _ = update(m, connect())
+	require.Empty(t, sentTexts(session))
+	require.Empty(t, m.(model).queue)
+	require.Equal(t, "summarize failures\ncheck tests\ndraft", m.(model).input.Value())
+	require.Contains(t, m.View().Content, "waiting for an answer")
+	m, _ = update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, []string{"summarize failures\ncheck tests\ndraft"}, sentTexts(session))
+}
+
+func TestOpeningRetry(t *testing.T) {
+	session := quietSession("retry")
+	ready := chatOnly(t)
+	ready.Session = session
+	attempts := 0
+	m, _ := newTestModel(t, Options{Connect: func(context.Context) (Options, error) {
+		attempts++
+		if attempts == 1 {
+			return Options{}, context.DeadlineExceeded
+		}
+		return ready, nil
+	}})
+	m, _ = update(m, typeLine("first")...)
+	m, _ = update(m, tea.PasteMsg{Content: "draft"}, m.Init()())
+	require.False(t, m.(model).quitting)
+	require.Contains(t, m.View().Content, "Ctrl+R retry")
+	require.Contains(t, m.View().Content, "queued: first")
+	require.Equal(t, "draft", m.(model).input.Value())
+	require.Empty(t, sentTexts(session))
+	m, retry := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	require.NotNil(t, retry)
+	m, _ = update(m, retry())
+	require.NoError(t, m.(model).openErr)
+	require.Equal(t, []string{"first"}, sentTexts(session))
+	require.Equal(t, "draft", m.(model).input.Value())
+}
