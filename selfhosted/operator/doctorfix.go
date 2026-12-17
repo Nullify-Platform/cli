@@ -109,6 +109,19 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	return fixes, errors.Join(errs...)
 }
 
+// checkLicenseFile warns about a licence file of --license or the profile that
+// cannot be read. Without the warning, doctor would offer no licence fix and
+// give no reason.
+func (s *settings) checkLicenseFile(r *report) {
+	if s.g.license == "" {
+		return
+	}
+	if _, err := readInstallLicense(s.g.license); err != nil {
+		r.add(checkResult{check: "licence file", status: statusWarn, detail: s.g.license + ": " + err.Error(),
+			fix: "pass the licence file of this install with --license, or correct the path in the install profile"})
+	}
+}
+
 // licenseFix returns the fix that writes the --license file to the licence
 // Secret of the release, when the file is newer than the Secret, the Secret
 // is missing, or the Secret lost the install credential that the file has.
