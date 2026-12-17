@@ -17,7 +17,6 @@
 
 ### Added
 
-- `nullify selfhosted setup` and `config init` ask where critical alerts go (`--alert-receiver slack:SECRET`, `pagerduty:SECRET` or `webhook:SECRET`). `setup`, `preflight` and `doctor` warn when an install with the bundled Grafana has no alert receiver, or when its NetworkPolicies close every external address.
 - `nullify selfhosted setup` reads the PostgreSQL master password from AWS Secrets Manager when your values files name `postgresql.external.bootstrap.masterPasswordSecretArn`, and adds the address of the Kubernetes Service to the `kubeAPICIDRs` of your files.
 - `nullify selfhosted setup` recommends the image signature check that the cluster can do (Kyverno or Sigstore policy-controller).
 - `nullify selfhosted setup --postgres-databases-exist` says that you made the databases for IAM sign-in yourself. Without it and without the master user, setup now stops before the install: the migrations would fail.
@@ -36,6 +35,8 @@
 
 ### Fixed
 
+- `nullify selfhosted uninstall` without `--purge` warns before it starts, also in the preview, when the installed chart version deletes the CloudNativePG database, and says that a database is kept only when helm keeps it.
+- `nullify selfhosted setup`, `preflight` and `doctor` no longer fail on an empty `postgresql.external.existingSecret` when the release signs in to PostgreSQL with IAM. Before, setup could not install on Amazon RDS or Aurora with IAM sign-in, unless a values file named a Secret there.
 - `nullify pentest --local` says at once that it is reserved for Nullify staff. Before, it pulled the scanner image and then failed with 403. The README no longer offers it.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
 - `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.

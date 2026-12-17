@@ -109,6 +109,13 @@ func TestCheckPullCredentials(t *testing.T) {
 			want:      []checkResult{{check: inRelease, status: statusPass, detail: "Secret nullify/pull expires at 2026-12-09T06:45:00Z"}},
 		},
 		{
+			name:      "a login that nothing refreshed in time warns before it expires",
+			values:    `{"advanced":{"images":{"pullCredentials":{"enabled":true}},"jobs":{"namespace":"nullify"}}}`,
+			responses: []response{{match: "kubectl --namespace nullify get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2026-12-09T06:09:00Z"}},
+			want: []checkResult{{check: inRelease, status: statusWarn, fix: fix,
+				detail: "Secret nullify/nullify-registry expires at 2026-12-09T06:09:00Z and its refresh is overdue: after that, no new Pod can pull an image"}},
+		},
+		{
 			name:   "missing Secret and wrong type",
 			values: `{"advanced":{"images":{"pullCredentials":{"enabled":true}}}}`,
 			responses: []response{

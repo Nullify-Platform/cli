@@ -62,3 +62,15 @@ func TestAlertStatusKeyIsOptional(t *testing.T) {
 	require.Empty(t, plan.problems(existing))
 	require.Regexp(t, "^[A-Za-z0-9]{48}$", string(added[alertStatusKey]))
 }
+
+func TestAlertsWithoutReceiversAreASetupHint(t *testing.T) {
+	now := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+	unset := alertRecord{Rule: receiversUnsetRule, Severity: "warning", StartedAt: now.Add(-time.Hour)}
+	state := alertState{Now: now, LastReceivedAt: &now, Alerts: []alertRecord{unset}}
+
+	require.Equal(t, statusPass, state.result().status)
+	require.True(t, state.receiversUnset())
+
+	state.Alerts[0].EndedAt = &now
+	require.False(t, state.receiversUnset())
+}

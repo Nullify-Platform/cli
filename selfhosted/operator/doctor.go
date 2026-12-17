@@ -774,7 +774,8 @@ func checkReferences(ctx context.Context, k *kube, values *chartValues, r *repor
 		secret := secrets[option]
 		if secret == "" {
 			if required(option, values) {
-				r.fail(option, "empty; the install needs this Secret")
+				r.add(checkResult{check: option, status: statusFail, detail: "empty; the install needs this Secret",
+					fix: "make the Secret in namespace " + k.namespace + " and set " + option + " to its name in a values file"})
 			}
 			continue
 		}
@@ -807,7 +808,10 @@ func required(option string, values *chartValues) bool {
 		return false
 	}
 	switch option {
-	case "github.existingSecret", "postgresql.external.existingSecret", "objectStore.external.accessKey.existingSecret", "tls.secretName":
+	case "postgresql.external.existingSecret":
+		auth := values.PostgreSQL.External.Auth
+		return auth == "" || auth == "password"
+	case "github.existingSecret", "objectStore.external.accessKey.existingSecret", "tls.secretName":
 		return true
 	}
 	return false
