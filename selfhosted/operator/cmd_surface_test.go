@@ -990,9 +990,9 @@ func TestCustomerCommandsOfTheInternalBinary(t *testing.T) {
 	}{
 		{path: "setup", flags: []string{"apply", "chart", "license", "values"}},
 		{path: "doctor", flags: []string{"drain-workers", "license"}},
-		{path: "health", flags: []string{"skip-preflight"}},
-		{path: "install", flags: []string{"apply", "chart"}},
-		{path: "upgrade", flags: []string{"allow-downgrade", "backup-skip-databases", "chart"}},
+		{path: "health", flags: nil},
+		{path: "install", flags: []string{"apply", "chart", "skip-preflight"}},
+		{path: "upgrade", flags: []string{"allow-downgrade", "backup-skip-databases", "chart", "skip-preflight"}},
 		{path: "backup create", flags: []string{"skip-databases"}},
 		{path: "uninstall", flags: []string{"jobs-namespace", "delete-namespace"}},
 		{path: "support-bundle", flags: []string{"full", "since"}},
