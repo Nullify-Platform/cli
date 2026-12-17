@@ -50,7 +50,7 @@ func TestCNPGBackupResult(t *testing.T) {
 			var schedule cnpgScheduledBackup
 			require.NoError(t, json.Unmarshal([]byte(tt.schedule), &schedule))
 
-			got := cnpgBackupResult("nullify-pg", list.Items, schedule, time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+			got := cnpgBackupResult(testKube(), "nullify-pg", list.Items, schedule, time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
 
 			require.Equal(t, tt.wantStatus, got.status)
 			require.Equal(t, tt.wantDetail, got.detail)

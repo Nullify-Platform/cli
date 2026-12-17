@@ -774,5 +774,5 @@ func noteSavedSecrets(ctx context.Context, k *kube) {
 	if len(saved) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace %s %s\n", k.namespace, strings.Join(saved, " "))
+	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: %s\n", k.kubectlHint("delete secret "+strings.Join(saved, " ")))
 }

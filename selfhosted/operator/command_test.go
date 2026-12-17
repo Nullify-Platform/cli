@@ -489,7 +489,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"},
 				{match: "kubectl*get secrets*", out: "nullify-generated-before-restore\nother-before-restore\n"}},
 			want: "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n" +
-				"a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace nullify nullify-generated-before-restore\n",
+				"a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl --context prod --namespace nullify delete secret nullify-generated-before-restore\n",
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",

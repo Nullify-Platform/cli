@@ -70,7 +70,7 @@ const cnpgBackupFix = "check postgresql.cloudnativepg.backup (destination, crede
 // cnpgBackupResult judges the base backups of a CloudNativePG cluster: a
 // cluster without a completed backup, a newer backup that failed, and a
 // scheduled backup that did not complete cannot be recovered to a recent time.
-func cnpgBackupResult(clusterName string, backups []cnpgBackup, schedule cnpgScheduledBackup, now time.Time) checkResult {
+func cnpgBackupResult(k *kube, clusterName string, backups []cnpgBackup, schedule cnpgScheduledBackup, now time.Time) checkResult {
 	result := checkResult{check: "postgres cluster " + clusterName + " base backup", status: statusWarn, fix: cnpgBackupFix}
 	var completed, failed, open *cnpgBackup
 	for i, b := range backups {
@@ -103,7 +103,7 @@ func cnpgBackupResult(clusterName string, backups []cnpgBackup, schedule cnpgSch
 		result.detail = fmt.Sprintf("base backup %s failed: %s; %s", failed.Metadata.Name, reason, last)
 	case schedule.Spec.Suspend:
 		result.detail = "the ScheduledBackup is suspended; " + last
-		result.fix = "kubectl patch scheduledbackup " + clusterName + " --type=merge --patch '{\"spec\":{\"suspend\":false}}'"
+		result.fix = k.kubectlHint("patch scheduledbackup " + clusterName + ` --type=merge --patch '{"spec":{"suspend":false}}'`)
 	case completed == nil && schedule.Status.LastScheduleTime == nil && now.Sub(schedule.Metadata.CreationTimestamp) < cnpgBackupLate:
 		result.detail = "no base backup completed yet; the cluster is new and waits for its first scheduled backup"
 		result.fix = "run nullify selfhosted backup --in-cluster --apply to take the first base backup now"
@@ -151,7 +151,7 @@ func readCNPGBackupResult(ctx context.Context, k *kube, clusterName string, now 
 		return checkResult{check: "postgres cluster " + clusterName + " base backup", status: statusWarn, detail: "the base backups cannot be read: " + err.Error(),
 			fix: "give your kubeconfig user read access to the backups and scheduledbackups of postgresql.cnpg.io in namespace " + k.namespace}
 	}
-	return cnpgBackupResult(clusterName, backups.Items, schedule, now)
+	return cnpgBackupResult(k, clusterName, backups.Items, schedule, now)
 }
 
 // checkBackups judges the backups that the cluster takes by itself: the runs
@@ -249,8 +249,8 @@ func runCNPGBackup(ctx context.Context, k *kube, limit time.Duration) error {
 				ErrCommand, backupName, strings.TrimSpace(firstNonEmpty(b.Status.CommandError, b.Status.Error, "no error recorded")))
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: base backup %s did not end in %s (phase %q). It can still complete: kubectl -n %s get backups.postgresql.cnpg.io %s shows its state",
-				ErrTimeout, backupName, limit, b.Status.Phase, k.namespace, backupName)
+			return fmt.Errorf("%w: base backup %s did not end in %s (phase %q). It can still complete: %s shows its state",
+				ErrTimeout, backupName, limit, b.Status.Phase, k.kubectlHint("get backups.postgresql.cnpg.io "+backupName))
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err

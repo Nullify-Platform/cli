@@ -817,7 +817,7 @@ func TestNextStepsKeepSecretValuesOutOfTheCommandLine(t *testing.T) {
 
 func TestMissingSecretFixKeepsValuesOutOfTheCommandLine(t *testing.T) {
 	for _, option := range []string{"github.existingSecret", "identity.dex.connectorSecret", "advanced.integrations.gitlab.existingSecret", "advanced.scm.gitlab.existingSecret"} {
-		fix := missingObjectFix(option, "secret", "nullify-x", "nullify")
+		fix := missingObjectFix(testKube(), option, "secret", "nullify-x")
 
 		require.Contains(t, fix, "--from-file=")
 		require.NotContains(t, fix, "--from-literal")
