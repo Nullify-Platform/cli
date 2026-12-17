@@ -17,6 +17,17 @@ import (
 // release is available.
 const ExitUpdateAvailable = 10
 
+// ExitValuesRefused is the exit code of upgrade --check when a newer release
+// is available and its chart refuses the values of the install.
+const ExitValuesRefused = 11
+
+// The results of the render of the next chart with the values of the install.
+const (
+	valuesAccepted = "accepted"
+	valuesRefused  = "refused"
+	valuesUnknown  = "notRendered"
+)
+
 // outcomeError is a result that is not a failure, but that sets the exit
 // code, for example an update that is available. The JSON envelope of such
 // a result has ok true.
@@ -57,6 +68,74 @@ type UpgradeCheck struct {
 	NoPath bool `json:"noPath,omitempty"`
 	// MinUpgradeFrom is the minUpgradeFrom of Latest when NoPath is true.
 	MinUpgradeFrom string `json:"minUpgradeFrom,omitempty"`
+	// Values is the result of upgrade --check when it renders the chart of
+	// Next with the values of the install: accepted, refused or notRendered.
+	Values string `json:"values,omitempty"`
+	// ValuesDetail is why the chart refuses the values, or why the CLI did not
+	// render it.
+	ValuesDetail string `json:"valuesDetail,omitempty"`
+}
+
+// outcome returns the error with the exit code of a check that found an
+// upgrade.
+func (c UpgradeCheck) outcome() error {
+	if c.Values == valuesRefused {
+		return &outcomeError{code: ExitValuesRefused, err: fmt.Errorf("release %s is available, and its chart refuses the values of the install", c.Next)}
+	}
+	return &outcomeError{code: ExitUpdateAvailable, err: fmt.Errorf("release %s is available (installed %s)", c.Next, c.Installed)}
+}
+
+// renderNext renders the verified chart of the next release with the values
+// of the install, and records in c whether the chart accepts them. It changes
+// nothing in the cluster.
+func (c *UpgradeCheck) renderNext(ctx context.Context, k *kube, src releaseSource, o upgradeOptions) {
+	err := renderUpgrade(ctx, k, src, c.Next, o)
+	switch {
+	case err == nil:
+		c.Values = valuesAccepted
+	case chartRefusal(err):
+		c.Values, c.ValuesDetail = valuesRefused, err.Error()
+	default:
+		c.Values, c.ValuesDetail = valuesUnknown, err.Error()
+	}
+}
+
+func renderUpgrade(ctx context.Context, k *kube, src releaseSource, to string, o upgradeOptions) error {
+	if err := requireTools("helm"); err != nil {
+		return err
+	}
+	quiet := *k
+	quiet.stdout = io.Discard
+	target, err := resolveTarget(ctx, &quiet, src, to, o.cliVersion)
+	if err != nil {
+		return err
+	}
+	path, _, remove, err := privateChart(target.chart, target.sha256)
+	if err != nil {
+		return err
+	}
+	defer remove()
+
+	o.release.chart = chartSource{ref: path}
+	removeLicenseValues, err := addLicenseValues(ctx, k, o.license, &o.release, o.release.values)
+	if err != nil {
+		return err
+	}
+	defer removeLicenseValues()
+	_, err = plannedRelease(ctx, k, o.release, true)
+	return err
+}
+
+// chartRefusal reports whether helm failed because a template or the schema
+// of the chart refused the values, and not because helm could not run.
+func chartRefusal(err error) bool {
+	text := err.Error()
+	for _, refusal := range []string{"execution error at", "values don't meet the specifications of the schema", "error calling", "YAML parse error on"} {
+		if strings.Contains(text, refusal) {
+			return true
+		}
+	}
+	return false
 }
 
 // noPathError is the error of a check with no upgrade path.
@@ -141,6 +220,16 @@ func (c UpgradeCheck) print(w io.Writer) {
 		security = " It includes security fixes."
 	}
 	_, _ = fmt.Fprintf(w, "Release %s is installed; release %s is available.%s\n", c.Installed, c.Next, security)
+	switch c.Values {
+	case valuesAccepted:
+		_, _ = fmt.Fprintf(w, "The chart of release %s accepts the values of the install.\n", c.Next)
+	case valuesRefused:
+		_, _ = fmt.Fprintf(w, "The chart of release %s refuses the values of the install, so the upgrade would stop before it changes anything: %s\n"+
+			"Change the values in a values file, check them with nullify selfhosted upgrade -f <file>, then run the upgrade with --apply and the same file.\n", c.Next, c.ValuesDetail)
+		return
+	case valuesUnknown:
+		_, _ = fmt.Fprintf(w, "The new chart was not rendered: %s. Run nullify selfhosted upgrade without --apply before the maintenance window.\n", c.ValuesDetail)
+	}
 	if len(c.Path) > 1 {
 		_, _ = fmt.Fprintf(w, "Release %s needs the upgrades %s, one at a time: nullify selfhosted upgrade --apply installs %s.\n",
 			c.Path[len(c.Path)-1], strings.Join(c.Path, ", then "), c.Next)

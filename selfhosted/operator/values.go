@@ -448,6 +448,8 @@ type chartFacts struct {
 		Secret    string            `json:"secret"`
 		TLSSecret string            `json:"tlsSecret"`
 		Buckets   map[string]string `json:"buckets"`
+		// UsersSecret holds the keys of the in-cluster object store users. The bucket Job fills it.
+		UsersSecret string `json:"usersSecret"`
 	} `json:"blob"`
 	ReadonlyPostgres readonlyPostgresFact `json:"readonlyPostgres"`
 	TemporalAddress  string               `json:"temporalAddress"`

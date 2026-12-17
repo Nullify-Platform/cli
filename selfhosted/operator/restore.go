@@ -203,6 +203,15 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool,
 	}
 	if installed {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s is installed; it keeps its current values, not those of the backup\n", k.release)
+		if o.stamp == "" {
+			loadData := load
+			load = func(ctx context.Context) error {
+				if err := loadData(ctx); err != nil {
+					return err
+				}
+				return restoreObjectStoreUsers(ctx, k, values, o.force && present[values.facts.Blob.Secret], o.timeout)
+			}
+		}
 	} else {
 		if err := initSecrets(ctx, k, values); err != nil {
 			return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)

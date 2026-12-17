@@ -52,6 +52,7 @@ func healthCheck(ctx context.Context, k *kube) error {
 	checkRollout(ctx, k, r)
 	checkCronJobs(ctx, k, now, r)
 	checkPullCredentials(ctx, k, values, now, r)
+	checkObjectStoreUsers(ctx, k, values, r)
 	if podsErr != nil {
 		r.fail("pods", podsErr.Error())
 	} else {
