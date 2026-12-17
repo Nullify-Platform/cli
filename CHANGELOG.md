@@ -41,7 +41,7 @@
 
 - `nullify selfhosted upgrade` lists the migrations over a connection that the installed PostgreSQL accepts when the upgrade turns on its TLS (`postgresql.internal.tls.enabled`). Before, this step waited for a certificate that did not exist yet, and the upgrade stopped. The preview warns about a Secret that the upgrade makes itself, and no longer fails on it.
 - `nullify selfhosted setup`, `install` and `upgrade` run failed migrations again with the same command when the database is in the cluster. Before, they kept the failed Job until you deleted it.
-- `nullify selfhosted rollback` and `restore` stop while Flux or Argo CD manages the release.
+- `nullify selfhosted rollback` and `restore` stop before any change when Argo CD manages the release, or Flux manages it and its HelmRelease is not suspended. `restore --secrets-only` works as before.
 - After `nullify selfhosted license install`, the release settings (billing mode, AI mode, region) come from the licence in the cluster, not from the older file of the install profile.
 - `nullify selfhosted backup`, `upgrade` with its backup, `restore` and `rollback` read and write the Temporal databases of an external PostgreSQL with the login of the Temporal role. Before, they used the owner role, and the dump stopped with `permission denied for table schema_version` when that role was not a superuser.
 - `nullify selfhosted restore --rehearsal` refuses the PostgreSQL archive of the backup (`postgresql.cloudnativepg.backup.destinationPath`). Before, the copy could write to the archive of production and delete its expired backups.
