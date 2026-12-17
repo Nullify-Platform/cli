@@ -303,6 +303,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				r.fail("chart values", err.Error())
 				return r.result()
 			}
+			s.checkLicenseFile(r)
 			if installed {
 				s.checkWithdrawn(ctx, k, r)
 			}

@@ -3,6 +3,7 @@ package operator
 import (
 	"encoding/base64"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -51,4 +52,18 @@ func TestDoctorLicenseFixWritesTheSecretOfTheReleaseInLicenceOrder(t *testing.T)
 			require.Contains(t, fix.Detail, "to Secret own-license")
 		})
 	}
+}
+
+func TestCheckLicenseFileWarnsAboutAnUnreadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "license.json")
+	require.NoError(t, os.WriteFile(path, []byte("not a licence"), 0o600))
+	r := &report{table: true}
+
+	(&settings{}).checkLicenseFile(r)
+	require.Empty(t, r.results)
+
+	(&settings{g: globalOptions{license: path}}).checkLicenseFile(r)
+	require.Len(t, r.results, 1)
+	require.Equal(t, statusWarn, r.results[0].status)
+	require.Contains(t, r.results[0].detail, path)
 }
