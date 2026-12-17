@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -30,6 +31,18 @@ var egressProbePodWait = 3 * time.Minute
 // egressProbePullGrace is how long an image pull may fail before the probe
 // reports it: the kubelet tries again, and one failed pull is often short.
 var egressProbePullGrace = 30 * time.Second
+
+// policyWait is the time that the network plugin gets to apply the
+// NetworkPolicies to a new Pod. Before that, the Pod can reach addresses that
+// the policies block.
+var policyWait = 10 * time.Second
+
+// waitPolicies waits for the NetworkPolicies of an installed release.
+func waitPolicies(ctx context.Context, values *chartValues, installed bool) {
+	if installed && values.Advanced.NetworkPolicy.Enabled {
+		_ = sleep(ctx, policyWait)
+	}
+}
 
 // clusterEgressTargets lists the addresses outside the cluster that the
 // workloads of the release call: billing and the image distribution service
@@ -112,6 +125,7 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 		return
 	}
 	defer box.stop(ctx)
+	waitPolicies(ctx, c.values, c.installed)
 
 	for _, target := range targets {
 		through := c.values
@@ -124,7 +138,11 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 			continue
 		}
 		host, port, _ := net.SplitHostPort(dest)
-		out, err := box.output(ctx, "nc", "-z", "-w", "10", host, port)
+		out, err := box.dial(ctx, host, port)
+		if errors.Is(err, ErrConnectionLost) {
+			r.add(dialNotTested(check+" "+hostOf(target.url), dest, err))
+			continue
+		}
 		r.add(egressProbeResult(target, dest, proxy, out, err, c.values, c.installed))
 	}
 }
@@ -159,11 +177,12 @@ func plannedPodTemplate(values *chartValues, deployment string) (podTemplate, er
 }
 
 // egressProbeManifest is the Pod of the egress probe: the labels of the api
-// Pods with component egress-probe, so that the NetworkPolicies of the
-// release select it as they select the workloads, the image pull Secrets and
-// scheduling of the api Pods, and the schema-runner image, which has nc. It
-// mounts nothing and has no service account token. It takes no priority class:
-// the chart makes the class, so before the install the cluster does not have it.
+// Pods with component toolbox, the image pull Secrets and scheduling of the
+// api Pods, and the schema-runner image, which has nc. The NetworkPolicies of
+// the release give the toolbox the egress of the api, also to the addresses of
+// the Kubernetes API, which can serve the issuer too. The Pod mounts nothing
+// and has no service account token. It takes no priority class: the chart
+// makes the class, so before the install the cluster does not have it.
 func egressProbeManifest(release string, template podTemplate, values *chartValues) (map[string]any, error) {
 	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
 	image, pullPolicy, securityContext := schemaWait["image"], schemaWait["imagePullPolicy"], schemaWait["securityContext"]
@@ -181,7 +200,7 @@ func egressProbeManifest(release string, template podTemplate, values *chartValu
 	for key, value := range template.Metadata.Labels {
 		labels[key] = value
 	}
-	labels["app.kubernetes.io/component"] = "egress-probe"
+	labels["app.kubernetes.io/component"] = "toolbox"
 
 	suffix := make([]byte, 3)
 	if _, err := rand.Read(suffix); err != nil {

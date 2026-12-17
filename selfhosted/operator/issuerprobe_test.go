@@ -2,6 +2,8 @@ package operator
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -54,4 +56,49 @@ func TestPlannedIssuerProbeRunsOnEachNodeThatAcceptsTheAPI(t *testing.T) {
 	log, err := os.ReadFile(calls)
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(string(log), " delete pod "), "each probe Pod is removed")
+}
+
+// noDialWait removes the time between two attempts of dial.
+func noDialWait(t *testing.T) {
+	t.Helper()
+	wait := dialRetryWait
+	dialRetryWait = 0
+	t.Cleanup(func() { dialRetryWait = wait })
+}
+
+func TestDialTellsABlockedAddressFromALostExec(t *testing.T) {
+	tests := []struct {
+		name   string
+		exit   int
+		stderr string
+		lost   bool
+		calls  int
+	}{
+		{name: "reached", calls: 1},
+		{name: "blocked", exit: 1, stderr: "command terminated with exit code 1", calls: 2},
+		{name: "the Kubernetes API does not answer", exit: 1, stderr: "Unable to connect to the server: net/http: TLS handshake timeout", lost: true, calls: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			noDialWait(t)
+			calls := fakeTools(t, []response{{match: "kubectl *exec *", exit: tt.exit, stderr: tt.stderr}})
+			box := &toolbox{k: &kube{release: "nullify", namespace: "nullify"}, pod: "probe"}
+
+			_, err := box.dial(t.Context(), "sso.corp.example", "443")
+
+			require.Equal(t, tt.exit != 0, err != nil)
+			require.Equal(t, tt.lost, errors.Is(err, ErrConnectionLost))
+			require.Len(t, loggedCalls(t, calls), tt.calls)
+		})
+	}
+}
+
+func TestIssuerReachResultOfALostExecDoesNotBlameTheNetwork(t *testing.T) {
+	lost := fmt.Errorf("%w: no answer", ErrConnectionLost)
+
+	got := issuerReachResult(issuerReach{untested: []string{"a"}, lost: lost}, "sso.corp.example:443", issuerValues(), true)
+
+	require.Equal(t, statusWarn, got.status)
+	require.Contains(t, got.detail, "is not tested")
+	require.NotContains(t, got.fix, "allowedEgressCIDRs")
 }

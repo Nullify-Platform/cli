@@ -1102,7 +1102,12 @@ func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *rep
 			r.fail(target.check, err.Error())
 			continue
 		}
-		if _, err := box.output(ctx, "nc", "-z", "-w", "10", host, port); err != nil {
+		_, err = box.dial(ctx, host, port)
+		if errors.Is(err, ErrConnectionLost) {
+			r.add(dialNotTested(target.check, net.JoinHostPort(host, port), err))
+			continue
+		}
+		if err != nil {
 			detail := fmt.Sprintf("no TCP connection to %s:%s from the release namespace (NetworkPolicy egress or firewall)", host, port)
 			if values.Advanced.Proxy.HTTPSProxy != "" {
 				r.warn(target.check, detail+"; with proxy.httpsProxy set, the release may reach it only through the proxy")
@@ -1148,7 +1153,12 @@ func probeKubeAPI(ctx context.Context, k *kube, box *toolbox, values *chartValue
 		return
 	}
 	ip := service.Spec.ClusterIP
-	if _, err := box.output(ctx, "nc", "-z", "-w", "10", ip, "443"); err != nil {
+	_, err := box.dial(ctx, ip, "443")
+	if errors.Is(err, ErrConnectionLost) {
+		r.add(dialNotTested(check, net.JoinHostPort(ip, "443"), err))
+		return
+	}
+	if err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: "no TCP connection to " + net.JoinHostPort(ip, "443") + " from the toolbox Pod",
 			fix: "check advanced.networkPolicy.kubeAPICIDRs against the Service IP and the control plane endpoint addresses"})
 		return

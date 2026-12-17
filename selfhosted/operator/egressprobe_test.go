@@ -52,7 +52,7 @@ func TestEgressProbeManifestTakesTheLabelsAndPullSecretsOfTheAPIPods(t *testing.
 	labels := manifest["metadata"].(map[string]any)["labels"].(map[string]string)
 	require.Equal(t, "true", labels["nullify.io/workload"], "the workload-egress NetworkPolicy selects the Pod")
 	require.Equal(t, "nullify", labels["app.kubernetes.io/instance"])
-	require.Equal(t, "egress-probe", labels["app.kubernetes.io/component"])
+	require.Equal(t, "toolbox", labels["app.kubernetes.io/component"], "the kube-api NetworkPolicy selects the Pod as it selects the api Pods")
 	spec := manifest["spec"].(map[string]any)
 	require.Equal(t, []any{map[string]any{"name": "nullify-registry"}}, spec["imagePullSecrets"])
 	require.Equal(t, map[string]any{"pool": "nullify"}, spec["nodeSelector"])

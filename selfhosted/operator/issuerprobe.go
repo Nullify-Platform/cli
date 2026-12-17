@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -22,6 +23,8 @@ type issuerReach struct {
 	failed   []string
 	untested []string
 	cause    string
+	// lost is the error of a probe Pod that started and gave no result.
+	lost error
 }
 
 // probePlannedIssuer tests the OIDC issuer from each node that can run an api
@@ -144,22 +147,33 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 
 	host, port, _ := net.SplitHostPort(dest)
 	deadline := time.Now().Add(egressProbePodWait)
+	var running []string
 	for _, node := range tested {
-		box := boxes[node]
-		if box == nil {
+		if boxes[node] == nil {
 			continue
 		}
-		if result := box.waitEgressProbe(ctx, deadline); result.status != "" {
+		if result := boxes[node].waitEgressProbe(ctx, deadline); result.status != "" {
 			reach.untested = append(reach.untested, node)
 			continue
 		}
-		out, err := box.output(ctx, "nc", "-z", "-w", "10", host, port)
-		if err != nil {
+		running = append(running, node)
+	}
+	if len(running) > 0 {
+		waitPolicies(ctx, values, installed)
+	}
+
+	for _, node := range running {
+		out, err := boxes[node].dial(ctx, host, port)
+		switch {
+		case errors.Is(err, ErrConnectionLost):
+			reach.untested = append(reach.untested, node)
+			reach.lost = err
+		case err != nil:
 			reach.failed = append(reach.failed, node)
 			reach.cause = strings.TrimSpace(string(out) + " " + err.Error())
-			continue
+		default:
+			reach.reached = append(reach.reached, node)
 		}
-		reach.reached = append(reach.reached, node)
 	}
 	r.add(issuerReachResult(reach, dest, values, installed))
 }
@@ -174,6 +188,8 @@ func issuerReachResult(reach issuerReach, dest string, values *chartValues, inst
 	}
 
 	switch {
+	case len(reach.failed) == 0 && len(reach.reached) == 0 && reach.lost != nil:
+		return dialNotTested(checkIssuerReach, dest, reach.lost)
 	case len(reach.failed) == 0 && len(reach.reached) == 0:
 		result.status = statusWarn
 		result.detail = "no probe Pod started, so " + dest + " is not tested"
