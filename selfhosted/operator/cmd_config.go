@@ -322,7 +322,7 @@ func diffValues(prefix string, a, b map[string]any) []string {
 		keys[key] = true
 	}
 	for _, key := range sortedKeys(keys) {
-		path := strings.TrimPrefix(prefix+"."+key, ".")
+		path := strings.TrimPrefix(prefix+"."+escapeKey(key), ".")
 		left, leftMap := a[key].(map[string]any)
 		right, rightMap := b[key].(map[string]any)
 		if leftMap && rightMap {
