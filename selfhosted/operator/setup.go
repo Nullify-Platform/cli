@@ -867,6 +867,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	} else {
 		checkPlannedDatabase(ctx, r.k, r.values, rep)
 	}
+	checkCloudIdentities(ctx, r.k, r.values, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)

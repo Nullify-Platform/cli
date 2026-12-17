@@ -200,6 +200,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 		r := &report{out: k.stdout}
 		preflight(ctx, k, values, r)
 		checkPlannedDatabase(ctx, k, values, r)
+		checkCloudIdentities(ctx, k, values, r)
 		if err := r.result(); err != nil {
 			return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)%s", err, retryHint)
 		}
