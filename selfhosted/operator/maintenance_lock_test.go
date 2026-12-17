@@ -632,7 +632,7 @@ func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
 		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, prior)},
 		{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
 		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
-		{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2}}]}`},
+		{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`},
 		{match: "kubectl*get pods*", out: `{"items":[]}`},
 		{match: "kubectl*get jobs*", out: `{"items":[]}`},
 	})

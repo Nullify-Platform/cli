@@ -651,7 +651,7 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 		verb := "create"
 		if present[secret.Metadata.Name] {
 			verb = "replace"
-			if err := saveReplacedSecret(ctx, k, secret.Metadata.Name); err != nil {
+			if _, err := saveReplacedSecret(ctx, k, secret); err != nil {
 				return err
 			}
 		}
@@ -669,26 +669,47 @@ func restoreSecrets(ctx context.Context, k *kube, secrets []savedSecret, present
 const savedSecretSuffix = "-before-restore"
 
 // saveReplacedSecret copies the current data of a Secret that a restore
-// replaces to <name>-before-restore, without the labels of the release, so a
-// restore that fails after it replaced keys does not lose the keys of the
-// current data.
-func saveReplacedSecret(ctx context.Context, k *kube, secretName string) error {
+// replaces with other data, without the labels of the release, so a purge
+// keeps it, and returns the name of the copy. It never overwrites a copy: the
+// keys in it can be the only ones that read the current data.
+func saveReplacedSecret(ctx context.Context, k *kube, replacement savedSecret) (string, error) {
+	secretName := replacement.Metadata.Name
 	var current savedSecret
 	if err := k.getJSON(ctx, &current, "secret", secretName); err != nil {
-		return fmt.Errorf("read Secret %s: %w", secretName, err)
+		return "", fmt.Errorf("read Secret %s: %w", secretName, err)
 	}
+	if maps.Equal(current.Data, replacement.Data) {
+		return "", nil
+	}
+
+	copyName := secretName + savedSecretSuffix
+	earlier, err := k.kubectlIn(ctx, "get", "secret", copyName, "--ignore-not-found", "--output=json")
+	if err != nil {
+		return "", fmt.Errorf("read Secret %s: %w. Nothing was replaced", copyName, err)
+	}
+	if len(strings.TrimSpace(string(earlier))) > 0 {
+		var saved savedSecret
+		if err := json.Unmarshal(earlier, &saved); err != nil {
+			return "", fmt.Errorf("decode Secret %s: %w. Nothing was replaced", copyName, err)
+		}
+		if maps.Equal(saved.Data, current.Data) {
+			return copyName, nil
+		}
+		copyName = secretName + "-" + time.Now().UTC().Format("20060102150405") + savedSecretSuffix
+	}
+
 	copied := savedSecret{APIVersion: "v1", Kind: "Secret", Type: current.Type, Data: current.Data}
-	copied.Metadata.Name = secretName + savedSecretSuffix
+	copied.Metadata.Name = copyName
 	manifest, err := json.Marshal(copied)
 	if err != nil {
-		return fmt.Errorf("encode Secret %s: %w", copied.Metadata.Name, err)
+		return "", fmt.Errorf("encode Secret %s: %w", copyName, err)
 	}
-	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", k.kubectlArgs([]string{"--namespace", k.namespace, "apply", "--filename", "-"})...); err != nil {
-		return fmt.Errorf("save the current Secret %s before the restore replaces it: %w. Nothing was replaced", secretName, err)
+	if err := k.create(ctx, manifest); err != nil {
+		return "", fmt.Errorf("save the current Secret %s before the restore replaces it: %w. It was not replaced", secretName, err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: saved the current data of Secret %s as Secret %s; delete it when the restored release works\n",
-		secretName, copied.Metadata.Name)
-	return nil
+		secretName, copyName)
+	return copyName, nil
 }
 
 // restoreDatabases restores each dump in one transaction from a toolbox Pod.
