@@ -35,6 +35,8 @@
 
 ### Fixed
 
+- `nullify selfhosted restore --rehearsal` refuses the PostgreSQL archive of the backup (`postgresql.cloudnativepg.backup.destinationPath`). Before, the copy could write to the archive of production and delete its expired backups.
+- `nullify selfhosted restore` on a cluster without the release names the backup stores that the restored release would share with the installation of the backup, in the preview and before the confirmation.
 - `nullify selfhosted setup --image-pull-secret` writes `advanced.images.pullSecrets` as objects with a `name`. Before, it wrote strings, and the chart refused the values.
 - `nullify selfhosted setup` and `doctor --in-cluster` say why a Pod that tests the OIDC issuer did not start, and warn when one node is not tested for that reason.
 - `nullify selfhosted setup` waits for the NetworkPolicies that the namespace already has before it tests a connection, and names them when the connection fails. Before, a blocked connection could pass.

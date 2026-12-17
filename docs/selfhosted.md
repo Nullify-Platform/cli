@@ -307,9 +307,15 @@ restore on another cluster, give other addresses in a values file:
 nullify selfhosted restore --from ./backup --secrets-key ./key.pem --rehearsal -f copy.yaml --kube-context test --confirm-release nullify --apply
 ```
 
-`--rehearsal` refuses a database server or a bucket of the backup, and a
+`--rehearsal` refuses a database server, a bucket or the PostgreSQL archive
+(`postgresql.cloudnativepg.backup.destinationPath`) of the backup, and a
 database that is not empty. The copy has the real credentials: block its access
 to your source control, mail and chat first.
+
+A restore without `--rehearsal` on a cluster that does not have the release
+uses the backup stores of the saved values: it writes scheduled backups and the
+PostgreSQL archive there and deletes expired ones. The preview names these
+stores. Apply it only when the first installation no longer exists.
 
 A restore keeps each Secret that it replaces as `<name>-before-restore`, and
 never overwrites such a copy. When it stops before it loads the databases, it

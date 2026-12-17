@@ -404,9 +404,37 @@ func checkPodReferences(ctx context.Context, k *kube, pod map[string]any, object
 		ErrReleaseMissing, strings.Join(missing, ", "), k.namespace)
 }
 
-// checkRehearsal refuses a rehearsal that would use a database server or a
-// bucket of the backup's installation. Another database on the same server is
-// not enough: the migrations set the passwords of roles, which databases share.
+// postgresArchive returns the path of the PostgreSQL archive of the release,
+// which is empty when CloudNativePG archives nothing.
+func (v *chartValues) postgresArchive() string {
+	if v.PostgreSQL.Mode != "cloudnativepg" {
+		return ""
+	}
+	return strings.TrimRight(v.PostgreSQL.CloudNativePG.Backup.DestinationPath, "/")
+}
+
+// sharedBackupWarning names the backup stores that a release restored on a
+// cluster without it takes over from the installation of the backup. It is
+// empty when the release makes no scheduled backups.
+func sharedBackupWarning(k *kube, target *chartValues) string {
+	var stores []string
+	if store := target.Advanced.Backup; store.Enabled && store.Bucket != "" {
+		stores = append(stores, "its scheduled backups to bucket "+store.Bucket)
+	}
+	if path := target.postgresArchive(); path != "" {
+		stores = append(stores, "its PostgreSQL archive to "+path)
+	}
+	if len(stores) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("WARNING: release %s is not on this cluster. The restored release writes %s, and deletes expired backups there, as the installation of the backup does. "+
+		"If that installation still exists, do not add --apply: use --rehearsal with -f and other backup stores", k.release, strings.Join(stores, " and "))
+}
+
+// checkRehearsal refuses a rehearsal that would use a database server, a
+// bucket or the PostgreSQL archive of the backup's installation. Another
+// database on the same server is not enough: the migrations set the passwords
+// of roles, which databases share.
 func checkRehearsal(target, backup *chartValues) error {
 	if target.PostgreSQL.Mode == "external" && backup.PostgreSQL.Mode == "external" {
 		for _, server := range databaseServers(target) {
@@ -430,6 +458,10 @@ func checkRehearsal(target, backup *chartValues) error {
 
 	if store := target.Advanced.Backup; store.Enabled && store.Bucket != "" && store.Bucket == backup.Advanced.Backup.Bucket {
 		return fmt.Errorf("%w: the rehearsal would write its scheduled backups to bucket %s of the backup. Set advanced.backup.enabled to false in the values file of -f. Nothing changed", ErrOtherInstallation, store.Bucket)
+	}
+
+	if path := target.postgresArchive(); path != "" && path == backup.postgresArchive() {
+		return fmt.Errorf("%w: the rehearsal would write its PostgreSQL archive to %s of the backup and delete expired backups there. Set postgresql.cloudnativepg.backup.destinationPath to another path in the values file of -f. Nothing changed", ErrOtherInstallation, path)
 	}
 	return nil
 }
