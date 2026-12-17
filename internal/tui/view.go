@@ -448,6 +448,9 @@ func (m model) footerView() string {
 	}
 
 	if m.opts.Connect != nil {
+		if m.openErr != nil {
+			left = m.theme.Error.Render("Connection failed · Ctrl+R retry · Esc quit · " + chat.SafeLine(m.openErr.Error()))
+		}
 		return ansi.Truncate("  "+left, m.width, "…")
 	}
 	right := m.theme.Success.Render("● ") + m.theme.Muted.Render("connected")

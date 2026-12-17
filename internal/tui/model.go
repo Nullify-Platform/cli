@@ -589,6 +589,12 @@ func (m model) start() (tea.Model, tea.Cmd) {
 		pending = append([]queuedPrompt{{text: m.opts.Prompt}}, pending...)
 	}
 	if len(pending) > 0 {
+		if session, ok := m.session.(interface{ AwaitingAnswer() bool }); ok && session.AwaitingAnswer() {
+			m.queue = pending
+			m = m.restoreQueue()
+			m.setHint("The agent is waiting for an answer. Review your draft before sending.")
+			return m, tea.Batch(cmds...)
+		}
 		steps := []tea.Cmd{tea.Batch(cmds...)}
 		for _, prompt := range pending {
 			var cmd tea.Cmd
