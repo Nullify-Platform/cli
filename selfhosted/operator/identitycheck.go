@@ -55,22 +55,46 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 }
 
 // checkTerraformModule warns when the cloud resources come from another
-// revision of the Terraform module than the one of the planned release. It
-// says nothing when the values name no module.
+// revision of the Terraform module than the one of the planned release. The
+// modules of older releases wrote no revision: then a cloud identity in the
+// values is the sign that a module can have made them.
 func checkTerraformModule(values *chartValues, r *report) {
 	const check = "terraform module"
 	used := values.Advanced.Install.TerraformModule
 	module, _, _ := strings.Cut(used, "-")
+	if used == "" {
+		module = cloudModule(values)
+	}
 	released := values.facts.TerraformModules[module]
+	fix := "nullify selfhosted release download gets the modules of this release; run terraform plan in infra/" + module + ", apply its changes before the upgrade, and add its values_overlay output with -f"
 	switch {
-	case used == "" || released == "":
+	case released == "":
+	case used == "":
+		r.add(checkResult{check: check, status: statusWarn,
+			detail: fmt.Sprintf("the values name no revision of the %s module, and this release has %s: cloud resources that the release needs can be missing", module, released),
+			fix:    "if the " + module + " module made your cloud resources: " + fix + ". If you made them yourself, compare them with the module"})
 	case used == released:
 		r.pass(check, "the values come from the "+module+" module of this release")
 	default:
 		r.add(checkResult{check: check, status: statusWarn,
 			detail: fmt.Sprintf("the values come from revision %s of the %s module, and this release has %s", used, module, released),
-			fix:    "nullify selfhosted release download gets the modules of this release; run terraform plan in infra/" + module + ", apply its changes before the upgrade, and add its values_overlay output with -f"})
+			fix:    fix})
 	}
+}
+
+// cloudModule names the Terraform module of the cloud whose identity the
+// values use.
+func cloudModule(values *chartValues) string {
+	identity := values.Advanced.WorkloadIdentity
+	switch {
+	case identity.AWS.RoleArn != "":
+		return "eks"
+	case identity.GCP.ServiceAccount != "":
+		return "gke"
+	case identity.Azure.ClientID != "":
+		return "aks"
+	}
+	return ""
 }
 
 // checkInstalledIdentities is checkCloudIdentities for the installed release.
