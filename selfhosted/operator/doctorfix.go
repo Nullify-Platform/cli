@@ -105,8 +105,8 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 }
 
 // licenseFix returns the fix that writes the --license file to the licence
-// Secret of the release, when the file is newer than the Secret or the
-// Secret is missing.
+// Secret of the release, when the file is newer than the Secret, the Secret
+// is missing, or the Secret lost the install credential that the file has.
 func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(context.Context) error) {
 	if s.g.license == "" {
 		return nil, nil
@@ -120,7 +120,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 	if valuesErr == nil && values.License.ExistingSecret != "" {
 		lic.secret = values.License.ExistingSecret
 	}
-	installed, err := secretValue(ctx, k, lic.secret, licenseSecretKey)
+	installed, err := licenseSecretFile(ctx, k, lic.secret)
 	detail := "write " + s.g.license + " (licence " + lic.claims.ID + ", expires " + lic.claims.ExpiresAt.UTC().Format(time.DateOnly) + ") to Secret " + lic.secret
 	if err == nil {
 		if bytes.Equal(bytes.TrimSpace(installed), bytes.TrimSpace(mustLicenseJSON(lic))) {
@@ -128,7 +128,8 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		}
 		current, err := parseLicenseBundle(installed)
 		if err == nil {
-			if claims, err := current.claims(); err == nil && (claims.ID == lic.claims.ID || olderLicense(lic.claims, claims)) {
+			returnsCredential := current.Credential == "" && lic.bundle.Credential != ""
+			if claims, err := current.claims(); err == nil && !returnsCredential && (claims.ID == lic.claims.ID || olderLicense(lic.claims, claims)) {
 				return nil, nil
 			}
 		}
@@ -153,7 +154,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 // mustLicenseJSON returns the licence document of the Secret data of lic,
 // or nil.
 func mustLicenseJSON(lic *installLicenseFile) []byte {
-	data, err := lic.bundle.licenseSecretData()
+	data, err := lic.bundle.licenseSecretData(false)
 	if err != nil {
 		return nil
 	}

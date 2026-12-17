@@ -997,7 +997,7 @@ func checkGitMirror(ctx context.Context, k *kube, r *report) {
 	}
 	for _, shard := range shards.Items {
 		check := "gitmirror volume " + shard.Metadata.Name
-		out, err := k.kubectlIn(ctx, "exec", shard.Metadata.Name, "-c", "gitmirror-shard", "--", "wget", "-qO-", "http://127.0.0.1:8080/volumez")
+		out, err := k.execOutput(ctx, shard.Metadata.Name, "gitmirror-shard", "wget", "-qO-", "http://127.0.0.1:8080/volumez")
 		var volume volumez
 		if err == nil {
 			err = json.Unmarshal(out, &volume)

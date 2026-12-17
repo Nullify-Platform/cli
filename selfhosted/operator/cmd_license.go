@@ -53,12 +53,14 @@ func addLicenseCommands(license *cobra.Command, s *settings) {
 
 func licenseRequestCommand(s *settings) *cobra.Command {
 	var customer, secret, keyName string
+	var apply bool
 	cmd := &cobra.Command{
 		Use:   "request",
 		Short: "Print a licence request token (install id and install public key, signed by the install key)",
 		Long: "request reads the install id and the install usage signing key of the release, and prints a token that\n" +
-			"the install key signs. When the generated Secret of the release does not hold them yet, request makes\n" +
-			"them first (the namespace too), as secrets init does; it never changes an install id or key that exists.\n" +
+			"the install key signs. When the generated Secret of the release does not hold them yet, request --apply\n" +
+			"makes them first (the namespace too), as secrets init does; without --apply it prints what it would make\n" +
+			"and changes nothing. It never changes an install id or key that exists, and then needs no --apply.\n" +
 			"Send the token to Nullify: staff check it and send back the licence bundle (" + LicenseFileName + ")\n" +
 			"that names this install. Then run nullify selfhosted setup or license install with it. The token holds no\n" +
 			"secret and is valid for 30 days.",
@@ -76,6 +78,15 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 				refs.Generated = secret
 			}
 			refs.Signing, refs.SigningKey = refs.signingRef(secret, keyName)
+			if !apply && refs.Signing == refs.Generated && refs.SigningKey == usageSigningKeyName {
+				missing, err := missingInstallIdentity(cmd.Context(), k, refs.Generated)
+				if err != nil {
+					return err
+				}
+				if len(missing) > 0 {
+					return previewLicenseRequest(cmd, k, refs.Generated, missing)
+				}
+			}
 			identity, err := requestIdentity(cmd.Context(), k, refs)
 			if err != nil {
 				return err
@@ -91,10 +102,73 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
+	f.BoolVar(&apply, "apply", false, "make the install id and install key when the cluster has none (default: preview only)")
 	f.StringVar(&customer, "customer", "", "your customer name, as on the order")
 	f.StringVar(&secret, "signing-secret", "", "Secret with install-id and the install usage signing key (default: the Secrets of the release)")
 	f.StringVar(&keyName, "signing-key", "", "key of the usage signing key in --signing-secret (default "+usageSigningKeyName+")")
 	return cmd
+}
+
+// LicenseRequestPreview is the data of license request without --apply, for a
+// cluster that has no install id or install key yet.
+type LicenseRequestPreview struct {
+	Apply      bool     `json:"apply"`
+	Namespace  string   `json:"namespace"`
+	SecretName string   `json:"secretName"`
+	WouldMake  []string `json:"wouldMake"`
+}
+
+// missingInstallIdentity returns the keys of the install id and the install
+// key that the generated Secret does not hold.
+func missingInstallIdentity(ctx context.Context, k *kube, generated string) ([]string, error) {
+	_, data, _, err := readSecret(ctx, k, generated)
+	if err != nil {
+		return nil, err
+	}
+
+	var missing []string
+	for _, key := range []string{"install-id", usageSigningKeyName} {
+		if strings.TrimSpace(string(data[key])) == "" {
+			missing = append(missing, key)
+		}
+	}
+	return missing, nil
+}
+
+// previewLicenseRequest prints what license request --apply would make. It
+// changes nothing.
+func previewLicenseRequest(cmd *cobra.Command, k *kube, generated string, missing []string) error {
+	preview := LicenseRequestPreview{Namespace: k.namespace, SecretName: generated, WouldMake: missing}
+	return emit(cmd, preview, func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "dry run: the cluster has no %s yet. Would make the namespace %s when it does not exist, write %s to Secret %s, "+
+			"and print the licence request token. Add --apply\n", strings.Join(missing, " and no "), k.namespace, strings.Join(missing, " and "), generated)
+		return err
+	})
+}
+
+// licenseRequestCommand returns the command that prints the licence request
+// token of this cluster.
+func (k *kube) licenseRequestCommand() string {
+	return fmt.Sprintf("nullify selfhosted license request --kube-context %s --namespace %s --release %s --customer '<your customer name>' --apply",
+		k.context, k.namespace, k.release)
+}
+
+// downloadLicense says why no install accepts claims, which name no install.
+func downloadLicense(claims LicenseClaims) string {
+	return fmt.Sprintf("licence %s is a download licence: it gets the release and the registry credentials, and no install accepts it", claims.ID)
+}
+
+// installLicenseFix says how to get the licence of this cluster.
+func (k *kube) installLicenseFix() string {
+	return fmt.Sprintf("run %s, send Nullify the token, and use the licence file that Nullify sends for it", k.licenseRequestCommand())
+}
+
+// refuseDownloadLicense refuses a licence that names no install.
+func (k *kube) refuseDownloadLicense(claims LicenseClaims) error {
+	if claims.InstallID != "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %s. Nothing changed. Next: %s", ErrLicenseWrongInstall, downloadLicense(claims), k.installLicenseFix())
 }
 
 // requestIdentity returns the install id and install key that a licence

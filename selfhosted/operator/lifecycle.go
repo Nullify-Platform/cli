@@ -98,6 +98,12 @@ func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		return nil, fmt.Errorf("%w: --create-secrets works only with the wizard (no -f); with your own values files, create the Secrets they name first (README, Secrets)", ErrInvalidOption)
 	}
 
+	if o.license != nil {
+		if err := k.refuseDownloadLicense(o.license.claims); err != nil {
+			return nil, err
+		}
+	}
+
 	run := &installRun{k: k, o: o, a: a, cleanup: func() {}}
 	if len(o.values) == 0 {
 		if err := run.wizard(ctx, p, apply); err != nil {
@@ -134,9 +140,8 @@ func (r *installRun) wizard(ctx context.Context, p *prompter, apply bool) error 
 			return fmt.Errorf("%w: %s (--force overwrites it)", ErrOutputExists, r.a.output)
 		}
 	}
-	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
-		r.a.certManager = true
-	}
+	_, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name")
+	r.a.certManager, r.a.certManagerChecked = err == nil, true
 	if err := r.a.collect(p); err != nil {
 		return err
 	}
@@ -184,7 +189,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 		}
 	}
 	if o.license != nil {
-		if err := writeInstallLicense(ctx, k, o.license); err != nil {
+		if err := writeInstallLicense(ctx, k, values, o.license); err != nil {
 			return fmt.Errorf("%w%s", err, retryHint)
 		}
 	}

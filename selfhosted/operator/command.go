@@ -188,11 +188,17 @@ the Helm chart, with helm and kubectl on PATH. It uses the kubeconfig context of
 needs --kube-context, $K8S_CONTEXT or an install profile with a kube context,
 and stops when --host names another install than the release.
 
-Commands: install (the wizard, or -f values and --license), config init, secrets
-init, doctor, health, bootstrap, test, status, info, logs, upgrade, backup,
-restore, support-bundle, license, uninstall. Every command that changes the
-cluster prints a preview and writes nothing without --apply. The chart is
---chart, else the recorded chart source of the installed release.
+Start here: nullify selfhosted setup --license <licence file> takes a new
+install from nothing to a healthy release, and is safe to run again. A licence
+for one install works only on the cluster that made its install id: run
+nullify selfhosted license request --apply on that cluster, send the token,
+and run setup with the licence file that Nullify sends for it.
+
+Commands: setup, config, install (-f values and --license), secrets init,
+doctor, health, bootstrap, test, status, info, logs, upgrade, backup, restore,
+support-bundle, license, uninstall. Every command that changes the cluster
+prints a preview and writes nothing without --apply. The chart is --chart,
+else the recorded chart source of the installed release.
 
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
@@ -254,7 +260,8 @@ func doctorCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted doctor --fix --apply --license " + LicenseFileName,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
 			if apply && !fix {
 				return fmt.Errorf("%w: --apply needs --fix", ErrInvalidOption)
 			}
@@ -341,10 +348,12 @@ func healthCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
 			if watch > 0 {
-				return s.watchHealth(cmd, k, watch)
+				return s.watchHealth(ctx, cmd, k, watch)
 			}
-			return healthCheck(cmd.Context(), k)
+			return healthCheck(ctx, k)
 		},
 	}
 	cmd.Flags().DurationVar(&watch, "watch", 0, "run the checks again at this interval, for example 1m")
@@ -420,6 +429,9 @@ func installCommand(s *settings) *cobra.Command {
 			}
 			options.license = lic
 			a.licenseAirgapped = s.airgapped() || (lic != nil && s.offline(lic.claims))
+			if lic != nil {
+				a.licenseAIMode = licenseAIMode(lic.claims)
+			}
 			p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if !apply {
 				plan, err := previewInstall(cmd.Context(), k, p, options, a)
@@ -521,7 +533,9 @@ func bootstrapCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return bootstrap(cmd.Context(), k, values, wait)
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			return bootstrap(ctx, k, values, wait)
 		},
 	}
 	cmd.Flags().DurationVar(&wait, "wait", 0, "wait this long for the GitHub App installation to register the tenant owner")

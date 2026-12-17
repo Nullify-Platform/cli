@@ -23,26 +23,31 @@ import (
 // only when the release exists and setup finished: a setup that stopped can
 // run again.
 type SetupResult struct {
-	Apply        bool              `json:"apply"`
-	Installed    bool              `json:"installed"`
-	Release      string            `json:"release"`
-	Namespace    string            `json:"namespace"`
-	Context      string            `json:"context"`
-	ClusterID    string            `json:"clusterId"`
-	Platform     string            `json:"platform"`
-	Cloud        string            `json:"cloud,omitempty"`
-	LicenseID    string            `json:"licenseId"`
-	Connectivity string            `json:"connectivity"`
-	Region       string            `json:"region,omitempty"`
-	ChartVersion string            `json:"chartVersion,omitempty"`
-	Endpoints    []SetupEndpoint   `json:"endpoints,omitempty"`
-	Creates      []string          `json:"creates,omitempty"`
-	Steps        map[string]string `json:"steps,omitempty"`
-	Resumed      bool              `json:"resumed,omitempty"`
-	URL          string            `json:"url,omitempty"`
-	BackupKey    string            `json:"backupKey,omitempty"`
-	Profile      string            `json:"profile,omitempty"`
-	NextSteps    []string          `json:"nextSteps,omitempty"`
+	Apply        bool            `json:"apply"`
+	Installed    bool            `json:"installed"`
+	Release      string          `json:"release"`
+	Namespace    string          `json:"namespace"`
+	Context      string          `json:"context"`
+	ClusterID    string          `json:"clusterId"`
+	Platform     string          `json:"platform"`
+	Cloud        string          `json:"cloud,omitempty"`
+	LicenseID    string          `json:"licenseId"`
+	Connectivity string          `json:"connectivity"`
+	Region       string          `json:"region,omitempty"`
+	ChartVersion string          `json:"chartVersion,omitempty"`
+	Endpoints    []SetupEndpoint `json:"endpoints,omitempty"`
+	Creates      []string        `json:"creates,omitempty"`
+	// Before are the steps that the operator does before setup --apply.
+	Before    []string          `json:"before,omitempty"`
+	Steps     map[string]string `json:"steps,omitempty"`
+	Resumed   bool              `json:"resumed,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	BackupKey string            `json:"backupKey,omitempty"`
+	Profile   string            `json:"profile,omitempty"`
+	NextSteps []string          `json:"nextSteps,omitempty"`
+	// ConnectionSettings are the webhook and callback URLs to register at
+	// the source control system and the identity provider.
+	ConnectionSettings []string `json:"connectionSettings,omitempty"`
 	// VulnDataImport is the progress of the first vulnerability data import
 	// when setup ends before it; scans wait for it.
 	VulnDataImport string `json:"vulnDataImport,omitempty"`
@@ -106,7 +111,9 @@ func setupCommand(s *settings) *cobra.Command {
 			"wins over a file). Before it changes anything it tests the database and\n" +
 			"object store connections, runs the preflight (Kubernetes version, storage, RuntimeClass, node capacity, DNS,\n" +
 			"TLS certificate, egress to Nullify, registry pull with the licence credential, private load balancer, CIDRs)\n" +
-			"and renders the chart, then prints what it will create and who can reach each address.\n" +
+			"and renders the chart, then prints what it will create, who can reach each address, and the webhook and\n" +
+			"callback URLs to register in the GitHub App, GitLab and your identity provider (run it without --apply first\n" +
+			"to read them).\n" +
 			"With --apply it creates the namespace and the Secrets, installs the release, waits for it, runs health and\n" +
 			"doctor, and prints the URL and the next steps. The answers and the values are kept in the cluster (Secret\n" +
 			"<release>-setup), so later commands (config set, upgrade) never need a values file, and a setup that stops\n" +
@@ -116,6 +123,7 @@ func setupCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			a.postgresMaster = masterPassword != ""
 			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword}
 			defer run.close()
 			err := run.run(cmd.Context())
@@ -313,6 +321,7 @@ func urlText(url string) string {
 func (r *setupRun) prepare(ctx context.Context) error {
 	s, a := r.s, r.a
 	a.licenseAirgapped = s.airgapped() || s.offline(r.lic.claims)
+	a.licenseAIMode = licenseAIMode(r.lic.claims)
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
@@ -330,9 +339,8 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		}
 	}
 
-	if _, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name"); err == nil {
-		a.certManager = true
-	}
+	_, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name")
+	a.certManager, a.certManagerChecked = err == nil, true
 	valuesFiles, err := r.answerValues(ctx, s.values)
 	if err != nil {
 		return err
@@ -538,8 +546,12 @@ func (r *setupRun) check(ctx context.Context) error {
 		rep.add(result)
 	}
 	rep.progress = progress
-	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false}
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
 	c.run(ctx, rep)
+	if len(c.clusterEgressTargets()) > 0 {
+		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
+			"after setup makes the namespace and the pull Secret and before the install; a preview writes nothing")
+	}
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
@@ -608,10 +620,19 @@ func (r *setupRun) summary() {
 	}
 	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
 	r.result.Creates = creates
+	if r.a.createSecrets {
+		r.result.Before = temporalDatabaseSteps(k, r.a, values)
+	}
 
 	r.say("\nSetup will create in context %s:", k.context)
 	for _, item := range creates {
 		r.say("  - %s", item)
+	}
+	if len(r.result.Before) > 0 {
+		r.say("\nBefore setup --apply, make the database role of the bundled Temporal, which signs in only with a password:")
+		for _, line := range r.result.Before {
+			r.say("  %s", line)
+		}
 	}
 	r.say("\nAddresses:")
 	public := false
@@ -622,7 +643,17 @@ func (r *setupRun) summary() {
 	if !public {
 		r.say("  Nothing is public: the install is reachable only from your network.")
 	}
+	r.result.ConnectionSettings = connectionSettings(values)
+	if len(r.result.ConnectionSettings) > 0 {
+		r.say("\nRegister these addresses at your source control system and identity provider:")
+		for _, line := range r.result.ConnectionSettings {
+			r.say("  - %s", line)
+		}
+	}
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
+	if !values.Advanced.Backup.Enabled {
+		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). Use the snapshots of your database service.")
+	}
 }
 
 func dataPlace(mode string) string {
@@ -675,7 +706,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 			}
 			return createSecrets(ctx, k, r.a)
 		}},
-		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.lic) }},
+		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.values, r.lic) }},
 		{setupStepPullSecret, r.pullSecret},
 		{setupStepSecretsInit, func(ctx context.Context) error { return initSecrets(ctx, k, r.values) }},
 		{setupStepPreflight, r.preflight},
@@ -691,16 +722,28 @@ func (r *setupRun) steps(ctx context.Context) error {
 		if err := step.run(ctx); err != nil {
 			state.record(step.name, stepFailed, err.Error())
 			r.result.Steps = state.Steps
-			saveErr := state.save(context.WithoutCancel(ctx), k)
-			return errors.Join(fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step.name, err, step.name), saveErr)
+			saveErr := state.saveRetry(ctx, k)
+			if saveErr != nil {
+				saveErr = fmt.Errorf("%w. The state of this run is not saved: a re-run starts again from the first step that an earlier run did not finish, and each step is safe to repeat", saveErr)
+			}
+			return errors.Join(stepError(ctx, step.name, err), saveErr)
 		}
 		state.record(step.name, stepDone, "")
 		r.result.Steps = state.Steps
-		if err := state.save(ctx, k); err != nil {
-			return err
+		if err := state.saveRetry(ctx, k); err != nil {
+			return fmt.Errorf("%w. Step %s finished, but its state is not saved: run the same command again; it repeats step %s, which is safe", err, step.name, step.name)
 		}
 	}
 	return r.finish(ctx)
+}
+
+// stepError explains a setup step that stopped. A step that stopped on a
+// signal (Ctrl-C) or a deadline has no cause to fix.
+func stepError(ctx context.Context, step string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, context.Cause(ctx), step)
+	}
+	return fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step, err, step)
 }
 
 // saveState writes the setup state before the first change, with the
@@ -750,6 +793,8 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 func (r *setupRun) preflight(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil}
+	c.probeClusterEgress(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)
@@ -891,13 +936,30 @@ func (r *setupRun) verify(ctx context.Context) error {
 	preflight(ctx, k, values, rep)
 	health(ctx, k, values, rep)
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
-	c.checkNames(ctx, &report{out: r.out()})
+	addNameWarnings(ctx, c, rep)
+	planned := *c
+	planned.values = r.values
+	planned.probeClusterEgress(ctx, rep)
 	rep.flush()
 	if err := rep.result(); err != nil {
 		return fmt.Errorf("doctor: %w", err)
 	}
 	r.values = values
 	return nil
+}
+
+// addNameWarnings adds the DNS rows of the installed release to rep. A name
+// that does not resolve yet is a warning with its fix: the install is done,
+// and the next steps say where to point it.
+func addNameWarnings(ctx context.Context, c *setupCheck, rep *report) {
+	names := &report{out: io.Discard, table: true}
+	c.checkNames(ctx, names)
+	for _, result := range names.results {
+		if result.status == statusFail {
+			result.status = statusWarn
+		}
+		rep.add(result)
+	}
 }
 
 // finish records the end of setup, saves the install profile and prints the

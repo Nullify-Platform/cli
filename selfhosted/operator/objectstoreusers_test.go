@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -80,30 +79,4 @@ func TestCheckObjectStoreUsers(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLicenseSecretWithASplitCredential(t *testing.T) {
-	_, installed := licenseBundleFile(t, LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}, "credential")
-	split, err := installed.licenseSecretData(true)
-	require.NoError(t, err)
-	require.NotContains(t, string(split[licenseSecretKey]), "credential")
-	joined, err := parseLicenseBundle(joinedLicense(split))
-	require.NoError(t, err)
-	require.Equal(t, installed.Credential, joined.Credential)
-	require.JSONEq(t, string(installed.License), string(joined.License))
-
-	_, renewal := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a"}, "")
-	for _, next := range []bool{true, false} {
-		data, err := renewedLicenseData(renewal, split, next, time.Now())
-		require.NoError(t, err)
-		bundle, err := parseLicenseBundle(joinedLicense(data))
-		require.NoError(t, err)
-		require.Equal(t, "credential", bundle.Credential, "the renewal keeps the credential")
-		_, apart := data[licenseCredentialKey]
-		require.Equal(t, next, apart)
-	}
-
-	replaced, err := installed.encode()
-	require.NoError(t, err)
-	require.Equal(t, replaced, joinedLicense(map[string][]byte{licenseSecretKey: replaced, licenseCredentialKey: []byte("old")}), "a whole bundle wins over the old credential key")
 }

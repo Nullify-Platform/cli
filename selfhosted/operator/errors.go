@@ -134,6 +134,10 @@ var ErrClusterMismatch = errors.New("the context points to another cluster than 
 // and the CLI put the release back to the state from before it.
 var ErrRolledBack = errors.New("the change failed and the release was rolled back")
 
+// ErrConnectionLost is returned when the connection to a Pod stops before the
+// result of a command is known.
+var ErrConnectionLost = errors.New("the connection to the cluster was lost")
+
 // ErrBackupUnverified is returned when the backup before an upgrade cannot
 // be verified. The upgrade does not start.
 var ErrBackupUnverified = errors.New("the backup could not be verified")

@@ -64,7 +64,7 @@ func TestCheckInstallIdentity(t *testing.T) {
 		status string
 		detail string
 	}{
-		{name: "no install id in the licence", claims: LicenseClaims{}},
+		{name: "a download licence", claims: LicenseClaims{ID: "lic-1"}, status: statusFail, detail: "lic-1 is a download licence"},
 		{name: "no install keys yet", claims: LicenseClaims{InstallID: "install-a"}, status: statusFail, detail: "has no install id yet"},
 		{name: "another install", claims: LicenseClaims{InstallID: "install-a"}, out: secret("install-b"), status: statusFail, detail: "this cluster is install install-b"},
 		{name: "another install key", claims: LicenseClaims{InstallID: "install-a", InstallPublicKey: "b3RoZXI="}, out: secret("install-a"), status: statusFail, detail: "names install key b3RoZXI="},
@@ -76,10 +76,6 @@ func TestCheckInstallIdentity(t *testing.T) {
 			c := &setupCheck{k: k, values: &chartValues{}, lic: &installLicenseFile{claims: tt.claims}}
 			r := &report{table: true}
 			c.checkInstallIdentity(t.Context(), r)
-			if tt.status == "" {
-				require.Empty(t, r.results)
-				return
-			}
 			require.Len(t, r.results, 1)
 			require.Equal(t, tt.status, r.results[0].status)
 			require.Contains(t, r.results[0].detail, tt.detail)
@@ -173,4 +169,56 @@ func selfSignedCertificate(t *testing.T) *x509.Certificate {
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
 	return cert
+}
+
+func TestAddNameWarningsShowsTheNamesThatDoNotResolveAfterTheInstall(t *testing.T) {
+	values := &chartValues{Domain: "acme.example"}
+	values.facts.PublicURL = map[string]string{"app": "https://acme.example", "dex": "https://dex.acme.example"}
+	c := &setupCheck{values: values, net: &unresolvedNames{}, installed: true}
+	r := &report{table: true}
+
+	addNameWarnings(t.Context(), c, r)
+
+	require.Len(t, r.results, 2)
+	for _, result := range r.results {
+		require.Equal(t, statusWarn, result.status)
+		require.Contains(t, result.fix, "points at the address of the ingress load balancer")
+	}
+	require.NoError(t, r.result())
+}
+
+func TestCheckIngressController(t *testing.T) {
+	for _, tt := range []struct {
+		name, out, status string
+		code              int
+	}{
+		{name: "running controller", out: "pod/controller-1\n", status: statusPass},
+		{name: "no Pods", status: statusFail},
+		{name: "no permission", out: "forbidden", code: 1, status: statusWarn},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl *get pods --namespace ingress-nginx *", out: tt.out, exit: tt.code}})
+			c := &setupCheck{k: &kube{context: "c", namespace: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}, a: &answers{ingressPeerNamespace: "ingress-nginx"}}
+			r := &report{table: true}
+
+			c.checkIngressController(t.Context(), r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.status, r.results[0].status)
+			if tt.status != statusPass {
+				require.Contains(t, r.results[0].fix, "--ingress-peer-namespace")
+			}
+		})
+	}
+}
+
+func TestSavedAnswersLeaveOutTheValuesFiles(t *testing.T) {
+	a := &answers{platform: "gke", domain: "acme.example"}
+	a.prefillFromValues(map[string]any{"objectStore": map[string]any{"mode": "external", "external": map[string]any{"provider": "gcs"}}})
+	var state setupState
+
+	state.saveAnswers(a)
+
+	require.Equal(t, "acme.example", state.Answers["domain"])
+	require.NotContains(t, state.Answers, "object-store-provider", "a changed file must win in the next run")
 }

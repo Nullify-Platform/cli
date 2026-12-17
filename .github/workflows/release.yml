@@ -36,9 +36,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Get Release Version
         id: get-version
-        uses: nullify-platform/github-actions/actions/release-version@ed364844651af2c552d0f0fb3f096ec507424f39 # v0.1.17
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(go run ./scripts/releaseversion)"
+          echo "version=${VERSION}" >>"$GITHUB_OUTPUT"
       - name: Check the version fits the installers
         env:
           VERSION: ${{ steps.get-version.outputs.version }}

@@ -82,9 +82,11 @@ func diagnoseCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			checksErr := healthCheck(cmd.Context(), k)
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			checksErr := healthCheck(ctx, k)
 
-			diagnosis := diagnose(cmd.Context(), k, s.now().Add(-since), logLines)
+			diagnosis := diagnose(ctx, k, s.now().Add(-since), logLines)
 			if err := emit(cmd, diagnosis, func(w io.Writer) error { return printDiagnosis(w, diagnosis) }); err != nil {
 				return err
 			}
@@ -333,8 +335,7 @@ func certsCommand(s *settings) *cobra.Command {
 
 // watchHealth runs the health checks at each interval until the context
 // ends. With --output json it prints one envelope per run.
-func (s *settings) watchHealth(cmd *cobra.Command, k *kube, interval time.Duration) error {
-	ctx := cmd.Context()
+func (s *settings) watchHealth(ctx context.Context, cmd *cobra.Command, k *kube, interval time.Duration) error {
 	sink, jsonMode := jsonOutput(cmd)
 	if jsonMode {
 		sink.streamed = true

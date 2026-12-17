@@ -2,8 +2,10 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -57,7 +59,7 @@ func registryLoginCommand(s *settings) *cobra.Command {
 			}
 			token, err := s.registryToken(cmd.Context(), nil)
 			if err != nil {
-				return err
+				return withDistributionFix(err)
 			}
 			if tool != "none" {
 				if err := requireTools(tool); err != nil {
@@ -101,7 +103,7 @@ func registryStatusCommand(s *settings) *cobra.Command {
 				r.skip("registry login", "no --license and no licence in the install profile")
 			default:
 				if token, err := s.registryToken(cmd.Context(), nil); err != nil {
-					r.fail("registry login", err.Error())
+					r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
 				} else {
 					r.pass("registry login", token.Registry+" until "+token.ExpiresAt.UTC().Format(time.RFC3339))
 				}
@@ -283,9 +285,39 @@ func licenseSecretBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
 	if err != nil {
 		return LicenseBundle{}, err
 	}
-	raw, err := secretValue(ctx, k, refs.License, licenseSecretKey)
+	raw, err := licenseSecretFile(ctx, k, refs.License)
 	if err != nil {
 		return LicenseBundle{}, err
 	}
 	return parseLicenseBundle(raw)
+}
+
+// distributionFix returns the action for an error of the distribution
+// service, or empty when err does not come from a call to it. A refusal
+// names the licence, so a check of the network is the wrong action for it.
+func distributionFix(err error) string {
+	var network *url.Error
+	switch {
+	case errors.Is(err, release.ErrUnauthorized):
+		return "use " + LicenseFileName + " exactly as Nullify sent it, with its \"credential\" key; if Nullify rotated the credential, ask Nullify for a new licence file"
+	case errors.Is(err, release.ErrForbidden), errors.Is(err, release.ErrNotEntitled):
+		return "run nullify selfhosted license show <licence file> to see its dates, its install and its products; the service refuses a licence that is not valid yet, past its grace days, revoked, or for an install that Nullify did not register: ask Nullify support for a licence file that is valid for this install"
+	case errors.Is(err, release.ErrQuotaExceeded):
+		return "try again in a minute; when the daily request limit of the licence is used, try again after 00:00 UTC, or ask Nullify support to raise the limit"
+	case errors.Is(err, registrycred.ErrRefused):
+		return "the distribution service refused the licence for the reason above: ask Nullify support for a licence file that is valid for this install"
+	case errors.As(err, &network):
+		return "check the HTTPS egress of this machine to the distribution service (set HTTPS_PROXY when a proxy is necessary), or give the address with --dist-url"
+	default:
+		return ""
+	}
+}
+
+// withDistributionFix adds the action of distributionFix to err.
+func withDistributionFix(err error) error {
+	fix := distributionFix(err)
+	if fix == "" {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, fix)
 }

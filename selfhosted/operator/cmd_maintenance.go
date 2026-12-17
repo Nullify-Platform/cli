@@ -103,7 +103,7 @@ func licenseFile(ctx context.Context, path string, k *kube) ([]byte, error) {
 	if !found || len(data[licenseSecretKey]) == 0 {
 		return nil, fmt.Errorf("%w: Secret %s has no %s; pass --license %s", ErrInvalidOption, secret, licenseSecretKey, LicenseFileName)
 	}
-	return joinedLicense(data), nil
+	return joinedLicense(data)
 }
 
 // jsonMode reports a command that runs with --output json.
@@ -778,7 +778,9 @@ func backupCommand(s *settings) *cobra.Command {
 				if offline {
 					cluster = nil
 				}
-				err := verifyBackup(cmd.Context(), cluster, args[0], secretsKey, &out)
+				ctx, stop := interruptible(cmd.Context())
+				defer stop()
+				err := verifyBackup(ctx, cluster, args[0], secretsKey, &out)
 				if !jsonMode(cmd) {
 					_, _ = fmt.Fprint(k.stdout, out.String())
 				}

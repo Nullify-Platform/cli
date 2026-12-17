@@ -293,9 +293,28 @@ func (t *toolbox) psql(ctx context.Context, stdin io.Reader, stdout io.Writer, a
 	return t.exec(ctx, stdin, stdout, append(command, args...)...)
 }
 
-// output runs a command in the toolbox and returns its stdout.
+// output runs a command in the toolbox and returns its stdout. It stops
+// after execLimit.
 func (t *toolbox) output(ctx context.Context, command ...string) ([]byte, error) {
-	return t.k.kubectlIn(ctx, append([]string{"exec", t.pod, "-c", "toolbox", "--"}, command...)...)
+	return t.k.execOutput(ctx, t.pod, "toolbox", command...)
+}
+
+// execOutput runs a command in a container and returns its stdout. It stops
+// after execLimit.
+func (k *kube) execOutput(ctx context.Context, pod, container string, command ...string) ([]byte, error) {
+	limited, cancel := context.WithTimeout(ctx, execLimit)
+	defer cancel()
+	out, err := k.kubectlIn(limited, append([]string{"exec", pod, "-c", container, "--"}, command...)...)
+	return out, execTimeout(ctx, limited, pod, err)
+}
+
+// execTimeout names the time limit in the error of a command that limited
+// stopped.
+func execTimeout(ctx, limited context.Context, pod string, err error) error {
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("%w: %w: no answer from Pod %s in %s", ErrConnectionLost, ErrTimeout, pod, execLimit)
+	}
+	return err
 }
 
 // stop deletes the toolbox Pod. It runs on a context of its own, so an

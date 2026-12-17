@@ -159,9 +159,11 @@ func TestValuesInitRender(t *testing.T) {
 			a.identityMode, a.oidcIssuer, a.gitlabSigninClientID = "oidc", "https://sso.acme.example", ""
 		}},
 		{name: "gitlab with relay webhooks", profile: "gitlab", change: func(a *answers) { a.webhooks = "relay" }},
-		{name: "gateway routes", profile: "minimal", change: func(a *answers) { a.ingressMode, a.gatewayParent = "gateway", "gateways/public/https" }},
+		{name: "gateway routes", profile: "minimal", change: func(a *answers) {
+			a.ingressMode, a.gatewayParent, a.webhookGateway = "gateway", "gateways/private/https", "gateways/public/https"
+		}},
 		{name: "gateway routes with upstream tls", profile: "production", change: func(a *answers) {
-			a.ingressMode, a.gatewayParent, a.tlsMode = "gateway", "gateways/public", "upstream"
+			a.ingressMode, a.gatewayParent, a.webhookGateway, a.tlsMode = "gateway", "gateways/private", "gateways/public", "upstream"
 		}},
 		{name: "tls from a secret", profile: "minimal", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "secret", "" }},
 		{name: "tls upstream", profile: "minimal", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "upstream", "" }},
@@ -169,7 +171,7 @@ func TestValuesInitRender(t *testing.T) {
 			a.ingressClass, a.ingressPeerNamespace = "haproxy", "haproxy-controller"
 		}},
 		{name: "eks with the ranges of its load balancers", profile: "production", change: func(a *answers) {
-			a.platform, a.ingressPeerCIDRs = "eks", "10.0.0.0/16"
+			a.platform, a.ingressPeerCIDRs, a.tlsMode, a.postgresAWSRegion = "eks", "10.0.0.0/16", "upstream", "us-east-1"
 		}},
 		{name: "gke", profile: "minimal", change: func(a *answers) { a.platform, a.ingressPeerCIDRs = "gke", "35.191.0.0/16,130.211.0.0/22" }},
 		{name: "tls from cert-manager", profile: "production", change: func(a *answers) { a.tlsMode, a.tlsIssuer = "certManager", "letsencrypt" }},
@@ -201,6 +203,9 @@ func TestValuesInitRender(t *testing.T) {
 			a.modelSmall, a.modelStandard, a.modelLarge = "", "sonnet-5.5", "sonnet-5.5"
 		}},
 		{name: "ai off", profile: "minimal", change: func(a *answers) { a.aiProviders = "off" }},
+		{name: "nullify ai gateway of the licence", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.licenseAIMode, a.modelLarge, a.modelSmall, a.modelStandard = aiProviderNullify, aiModeGateway, "opus-5.5", "", ""
+		}},
 		{name: "otlp observability", profile: "production", change: func(a *answers) {
 			a.observabilityMode, a.otlpEndpoint = "otlp", "https://otlp.acme.example"
 		}},
@@ -235,6 +240,9 @@ func TestValuesInitRefuses(t *testing.T) {
 		change  func(*answers)
 		wantErr error
 	}{
+		{name: "a Kubernetes TLS Secret on an ALB", profile: "production", change: func(a *answers) {
+			a.platform, a.ingressPeerCIDRs = "eks", "10.0.0.0/16"
+		}, wantErr: ErrInvalidOption},
 		{name: "complete answers", profile: "minimal", change: func(*answers) {}},
 		{name: "production needs its database host", profile: "production", change: func(a *answers) { a.postgresHost = "" }, wantErr: ErrInvalidOption},
 		{name: "rds takes the bundled CA", profile: "production", change: func(a *answers) { a.postgresCAFile = "" }},
@@ -268,6 +276,23 @@ func TestValuesInitRefuses(t *testing.T) {
 		{name: "a tier model the gateway does not serve", profile: "airgapped", change: func(a *answers) { a.modelStandard = "opus-5.5" }, wantErr: ErrInvalidOption},
 		{name: "airgapped reaches only a gateway", profile: "airgapped", change: func(a *answers) { a.aiProviders = "anthropic" }, wantErr: ErrInvalidOption},
 		{name: "openaiCompatible stands alone", profile: "minimal", change: func(a *answers) { a.aiProviders = "anthropic,openaiCompatible" }, wantErr: ErrInvalidOption},
+		{name: "a nullify gateway licence takes the nullify gateway", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.licenseAIMode, a.modelSmall, a.modelStandard, a.modelLarge = aiProviderNullify, aiModeGateway, "", "", "sonnet-5.5"
+		}},
+		{name: "a nullify gateway licence refuses own providers", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.licenseAIMode = "anthropic,fireworks", aiModeGateway
+		}, wantErr: ErrInvalidOption},
+		{name: "a nullify gateway licence refuses ai off", profile: "minimal", change: func(a *answers) { a.aiProviders, a.licenseAIMode = "off", aiModeGateway }, wantErr: ErrInvalidOption},
+		{name: "the nullify gateway needs its licence", profile: "minimal", change: func(a *answers) { a.aiProviders = aiProviderNullify }, wantErr: ErrInvalidOption},
+		{name: "the nullify gateway stands alone", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.licenseAIMode = "nullify,fireworks", aiModeGateway
+		}, wantErr: ErrInvalidOption},
+		{name: "a model that the nullify gateway does not serve", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.licenseAIMode, a.modelSmall, a.modelStandard, a.modelLarge = aiProviderNullify, aiModeGateway, "haiku-5.5", "", ""
+		}, wantErr: ErrInvalidOption},
+		{name: "a customer gateway licence refuses provider keys", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.licenseAIMode = "anthropic", aiModeCustomerGateway
+		}, wantErr: ErrInvalidOption},
 		{name: "the platform is required", profile: "minimal", change: func(a *answers) { a.platform = "" }, wantErr: ErrInvalidOption},
 		{name: "the sandbox resolver address is optional", profile: "minimal", change: func(a *answers) { a.sandboxDNSIP = "" }},
 		{name: "the sandbox resolver address is an IP address", profile: "minimal", change: func(a *answers) { a.sandboxDNSIP = "10.96.0" }, wantErr: ErrInvalidOption},
@@ -340,6 +365,7 @@ func TestSecretsOfAnswers(t *testing.T) {
 			{"nullify-postgres", "readonly-password", "postgres-readonly-password", true},
 			{"nullify-postgres", "vulndb-app-password", "postgres-vulndb-app-password", true},
 			{"nullify-postgres", "vulndb-readonly-password", "postgres-vulndb-readonly-password", true},
+			{"nullify-postgres", "temporal-password", "postgres-temporal-password", true},
 			{"nullify-postgres-ca", "ca.crt", "", false},
 			{"nullify-object-store", "access-key-id", "object-store-access-key-id", false},
 			{"nullify-object-store", "secret-access-key", "object-store-secret-access-key", false},
@@ -792,5 +818,40 @@ func TestMissingSecretFixKeepsValuesOutOfTheCommandLine(t *testing.T) {
 
 		require.Contains(t, fix, "--from-file=")
 		require.NotContains(t, fix, "--from-literal")
+	}
+}
+
+func TestNullifyGatewayAnswersWriteNoProvider(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.aiProviders, a.licenseAIMode, a.modelSmall, a.modelStandard, a.modelLarge = aiProviderNullify, aiModeGateway, "", "", "opus-5.5"
+
+	require.NoError(t, a.validateAI())
+	ai := a.aiValues()
+	require.Equal(t, true, ai["enabled"])
+	require.Equal(t, aiModeGateway, ai["mode"])
+	require.Empty(t, ai["providers"])
+	require.Equal(t, map[string]any{"large": map[string]any{"model": "opus-5.5"}}, ai["roles"])
+	for _, spec := range a.secrets() {
+		require.NotEqual(t, aiSecret, spec.name, "the Nullify AI gateway needs no key of the customer")
+	}
+}
+
+func TestLicenceAIModeDecidesTheDefaultProviders(t *testing.T) {
+	for _, tt := range []struct {
+		mode string
+		want string
+	}{
+		{mode: "", want: "anthropic,fireworks"},
+		{mode: aiModeGateway, want: aiProviderNullify},
+		{mode: aiModeCustomerGateway, want: "openaiCompatible"},
+	} {
+		a := answers{licenseAIMode: tt.mode}
+		var fallback string
+		for _, q := range a.questions() {
+			if q.flag == "ai-providers" {
+				fallback = q.fallback
+			}
+		}
+		require.Equal(t, tt.want, fallback, "licence ai.mode %q", tt.mode)
 	}
 }

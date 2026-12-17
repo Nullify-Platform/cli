@@ -57,6 +57,40 @@ func TestAIChangeRefusesUnknownProvider(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidOption)
 }
 
+func TestAIChangeReadsTheRelease(t *testing.T) {
+	bedrock := []string{"--ai-providers", "bedrock", "--bedrock-region", "us-east-1", "--bedrock-models", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15"}
+	for _, tt := range []struct {
+		name    string
+		release string
+		args    []string
+		changes []string
+		wantErr string
+	}{
+		{name: "Bedrock on eks", release: `{"platform":"eks"}`, args: bedrock},
+		{name: "Bedrock on gke", release: `{"platform":"gke"}`, args: bedrock, wantErr: "on gke use a gateway"},
+		{name: "Bedrock without a region", release: `{"platform":"eks"}`, args: append([]string{"--bedrock-region", ""}, bedrock[:2]...), wantErr: "bedrock-models"},
+		{name: "the Nullify gateway of the licence", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`, args: []string{"--ai-providers", "nullify"}},
+		{name: "own providers with a gateway licence", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`,
+			args: []string{"--ai-providers", "fireworks"}, wantErr: "Use --ai-providers nullify"},
+		{name: "own providers and another AI mode", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`,
+			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=byo"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm * get values nullify --all --output json", out: tt.release}})
+			c := newAIChange(t, tt.args...)
+			require.NoError(t, c.readRelease(t.Context(), &kube{context: "c", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}, tt.changes))
+
+			_, err := c.resolve()
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestMissingAIKeys(t *testing.T) {
 	fakeTools(t, []response{
 		{match: "kubectl * get secret nullify-ai -o json", out: `{"data":{"anthropic-api-key":"YQ=="}}`},

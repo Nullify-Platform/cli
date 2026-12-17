@@ -88,7 +88,7 @@ var platformPresets = []platformPreset{
 		internalLB:     map[string]string{},
 		publicLB:       map[string]string{},
 		sandboxSetup:   "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor",
-		recipeRuntimes: "Kata Containers (kata-fc or kata-qemu)",
+		recipeRuntimes: "Kata Containers with Firecracker or Cloud Hypervisor (kata-fc or kata-clh)",
 	},
 }
 

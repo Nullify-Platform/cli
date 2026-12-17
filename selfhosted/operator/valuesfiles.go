@@ -32,10 +32,13 @@ var valuesAnswers = []valuesAnswer{
 	{flag: "scm", read: sourceControl},
 	scalarAnswer("sandbox-dns-ip", "advanced.sandbox.dns.clusterIP"),
 	scalarAnswer("domain", "domain"),
+	{flag: "domain", read: setInFiles("ingress.hosts.app")},
+	{flag: "domain", read: setInFiles("advanced.publicURL.app")},
 	scalarAnswer("webhooks", "webhooks"),
 	scalarAnswer("ingress-mode", "ingress.mode"),
 	scalarAnswer("ingress-class", "ingress.className"),
-	{flag: "gateway-parent", path: "ingress.gateway.parentRefs", read: gatewayParent},
+	{flag: "gateway-parent", path: "ingress.gateway.parentRefs", read: parentRef("ingress.gateway.parentRefs")},
+	{flag: "webhook-gateway-parent", path: "exposure.webhooks.gateway.parentRefs", read: parentRef("exposure.webhooks.gateway.parentRefs")},
 	{flag: "ingress-peer-cidrs", path: "ingress.allowFrom", read: peerCIDRs("ingress.allowFrom")},
 	{flag: "ingress-peer-namespace", path: "ingress.allowFrom", read: peerNamespace},
 	scalarAnswer("tls-mode", "tls.mode"),
@@ -59,8 +62,10 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("bitbucket-workspace-id", "advanced.tenant.bitbucket.workspaceId"),
 	scalarAnswer("bitbucket-workspace-name", "advanced.tenant.bitbucket.workspaceName"),
 	{flag: "scm-cidrs", path: "advanced.scm.bitbucketDataCenter.privateCIDRs", read: listAnswer("advanced.scm.bitbucketDataCenter.privateCIDRs")},
+	{flag: "scm-cidrs", path: "advanced.networkPolicy.allowedEgressCIDRs", read: setInFiles("advanced.networkPolicy.allowedEgressCIDRs")},
 	{flag: "scm-ca-file", path: "advanced.trust.caConfigMap", read: setInFiles("advanced.trust.caConfigMap")},
 	scalarAnswer("admin-email", "admin.email"),
+	{flag: "admin-email", read: mapsAdminGroup},
 	scalarAnswer("postgres-mode", "postgresql.mode"),
 	scalarAnswer("postgres-provider", "postgresql.external.provider"),
 	scalarAnswer("postgres-auth", "postgresql.external.auth"),
@@ -172,18 +177,22 @@ func peerNamespace(values map[string]any) (string, bool) {
 	return "", true
 }
 
-func gatewayParent(values map[string]any) (string, bool) {
-	value, _ := valuesAt(values, "ingress.gateway.parentRefs")
-	refs, _ := value.([]any)
-	if len(refs) == 0 {
-		return "", false
+// parentRef reads the first Gateway of a parentRefs list as
+// namespace/name[/section].
+func parentRef(path string) func(map[string]any) (string, bool) {
+	return func(values map[string]any) (string, bool) {
+		value, _ := valuesAt(values, path)
+		refs, _ := value.([]any)
+		if len(refs) == 0 {
+			return "", false
+		}
+		ref := asMap(refs[0])
+		parts := []string{fmt.Sprint(ref["namespace"]), fmt.Sprint(ref["name"])}
+		if section, ok := ref["sectionName"].(string); ok && section != "" {
+			parts = append(parts, section)
+		}
+		return strings.Join(parts, "/"), true
 	}
-	ref := asMap(refs[0])
-	parts := []string{fmt.Sprint(ref["namespace"]), fmt.Sprint(ref["name"])}
-	if section, ok := ref["sectionName"].(string); ok && section != "" {
-		parts = append(parts, section)
-	}
-	return strings.Join(parts, "/"), true
 }
 
 func airGappedProfile(values map[string]any) (string, bool) {
@@ -193,14 +202,20 @@ func airGappedProfile(values map[string]any) (string, bool) {
 	return "", false
 }
 
-// sourceControl reads --scm from the tenant and the GitHub values.
+// sourceControl reads --scm from the tenant and the GitHub values. A tenant
+// that the questions do not write is scmFromValues.
 func sourceControl(values map[string]any) (string, bool) {
 	provider, _ := valuesAt(values, "advanced.tenant.provider")
 	switch provider {
 	case "GitLab":
 		return scmGitLab, true
 	case "Bitbucket":
+		if cloud, _ := valuesAt(values, "advanced.scm.bitbucket.enabled"); cloud == true {
+			return scmFromValues, true
+		}
 		return scmBitbucketDataCenter, true
+	case "Azure":
+		return scmFromValues, true
 	}
 	if base, ok := valuesAt(values, "github.baseURL"); ok && base != "" && base != githubCom {
 		return scmGitHubEnterprise, true
@@ -223,10 +238,29 @@ func dexConnector(values map[string]any, kind string) map[string]any {
 	return nil
 }
 
+func hasDexConnectors(values map[string]any) bool {
+	value, _ := valuesAt(values, "identity.dex.connectors")
+	connectors, _ := value.([]any)
+	return len(connectors) > 0
+}
+
+// mapsAdminGroup reports that a group of the identity provider has the admin
+// role: the install then needs no --admin-email.
+func mapsAdminGroup(values map[string]any) (string, bool) {
+	value, _ := valuesAt(values, "identity.roleMapping")
+	mappings, _ := value.([]any)
+	for _, mapping := range mappings {
+		if asMap(mapping)["role"] == "admin" {
+			return "", true
+		}
+	}
+	return "", false
+}
+
 func dexGitHubOrg(values map[string]any) (string, bool) {
 	connector := dexConnector(values, "github")
 	if connector == nil {
-		return "", false
+		return "", hasDexConnectors(values)
 	}
 	orgs, _ := valuesAt(connector, "config.orgs")
 	list, _ := orgs.([]any)
@@ -239,7 +273,7 @@ func dexGitHubOrg(values map[string]any) (string, bool) {
 func dexGitLabClientID(values map[string]any) (string, bool) {
 	connector := dexConnector(values, "gitlab")
 	if connector == nil {
-		return "", false
+		return "", hasDexConnectors(values)
 	}
 	id, _ := valuesAt(connector, "config.clientID")
 	text, _ := scalarText(id)
@@ -262,6 +296,9 @@ func aiProviders(values map[string]any) (string, bool) {
 	value, _ := valuesAt(values, "ai.providers")
 	providers, _ := value.([]any)
 	if len(providers) == 0 {
+		if mode, _ := valuesAt(values, "ai.mode"); mode == aiModeGateway {
+			return aiProviderNullify, true
+		}
 		return "", false
 	}
 	names := aiProviderNames()
@@ -274,6 +311,21 @@ func aiProviders(values map[string]any) (string, bool) {
 		list = append(list, name)
 	}
 	return strings.Join(list, ","), true
+}
+
+// knownAIProviders returns the --ai-providers names of the providers that the
+// files name and the questions know.
+func knownAIProviders(values map[string]any) []string {
+	value, _ := valuesAt(values, "ai.providers")
+	providers, _ := value.([]any)
+	names := aiProviderNames()
+	var known []string
+	for _, provider := range providers {
+		if name := names[fmt.Sprint(asMap(provider)["type"])]; name != "" {
+			known = append(known, name)
+		}
+	}
+	return known
 }
 
 func providerValues(values map[string]any, kind string) map[string]any {
@@ -405,7 +457,19 @@ func (a *answers) answerFields() map[string]*string {
 // prefillFromValues answers each question that no flag answered from the
 // values files. The questions that the files answer are not asked.
 func (a *answers) prefillFromValues(values map[string]any) {
-	a.valuesAnswered = map[string]bool{}
+	a.valuesAnswered, a.valuesGiven = map[string]bool{}, map[string]string{}
+	a.otherConnectors = hasDexConnectors(values) && dexConnector(values, "github") == nil && dexConnector(values, "gitlab") == nil
+	if list, _ := aiProviders(values); list == "" {
+		a.valuesAIProviders = knownAIProviders(values)
+	}
+	allowPublicApp, _ := valuesAt(values, "exposure.allowPublicApp")
+	a.allowPublicApp = allowPublicApp == true
+	autofix, _ := valuesAt(values, "features.autofix")
+	a.autofixOff = autofix == false
+	temporalUser, _ := valuesAt(values, "advanced.temporal.postgresql.user")
+	a.temporalUser, _ = temporalUser.(string)
+	temporalSecret, _ := valuesAt(values, "advanced.temporal.postgresql.existingSecret")
+	a.temporalSecret, _ = temporalSecret.(string)
 	fields := a.answerFields()
 	for _, entry := range valuesAnswers {
 		value, ok := entry.read(values)
@@ -413,6 +477,9 @@ func (a *answers) prefillFromValues(values map[string]any) {
 			continue
 		}
 		a.valuesAnswered[entry.flag] = true
+		if value != "" {
+			a.valuesGiven[entry.flag] = value
+		}
 		if field := fields[entry.flag]; field != nil && *field == "" {
 			*field = value
 		}

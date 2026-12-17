@@ -419,7 +419,7 @@ func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, databa
 		if openErr != nil {
 			return fmt.Errorf("create %s: %w", path, openErr)
 		}
-		dumpErr := box.exec(ctx, nil, file, command...)
+		dumpErr := box.execStream(ctx, nil, file, "dump of database "+database, dumpStalled, command...)
 		closeErr := file.Close()
 		if err = errors.Join(dumpErr, closeErr); err == nil {
 			break
@@ -570,7 +570,8 @@ func fileDigest(path string) (string, error) {
 
 // verifyBackup checks a backup directory: its files, its checksums and, with
 // a cluster, that pg_restore reads the table of contents of each dump in a
-// toolbox Pod of the release.
+// toolbox Pod of the release. It returns ErrConnectionLost, and checks no
+// other dump, when the connection to the Pod fails.
 func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) error {
 	r := &report{out: out}
 	manifest, err := readBackup(dir, true)
@@ -610,22 +611,25 @@ func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.W
 		return r.result()
 	}
 	defer box.stop(ctx)
-	for _, database := range manifest.Databases {
+	for i, database := range manifest.Databases {
 		check := "dump " + database
-		file, err := os.Open(filepath.Join(dir, "databases", database+".dump"))
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: checking the dump of database %s (%d of %d)\n", database, i+1, len(manifest.Databases))
+		toc, err := box.dumpTOC(ctx, filepath.Join(dir, "databases", database+".dump"))
+		if err != nil && ctx.Err() != nil {
+			r.fail(check, "not checked: the check was stopped")
+			return errors.Join(r.result(), context.Cause(ctx))
+		}
+		if errors.Is(err, ErrConnectionLost) {
+			r.fail(check, "not checked: "+err.Error()+". This does not mean that the dump is bad: check the connection to the cluster and run nullify selfhosted backup verify again")
+			return errors.Join(r.result(), ErrConnectionLost)
+		}
 		if err != nil {
 			r.fail(check, err.Error())
 			continue
 		}
-		var toc strings.Builder
-		listErr := box.exec(ctx, file, &toc, "pg_restore", "--list")
-		if err := errors.Join(listErr, file.Close()); err != nil {
-			r.fail(check, "pg_restore --list: "+err.Error())
-			continue
-		}
 		entries := 0
-		for _, line := range strings.Split(toc.String(), "\n") {
-			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, ";") {
+		for _, line := range strings.Split(toc, "\n") {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, ";") && !strings.HasPrefix(line, "pg_restore:") {
 				entries++
 			}
 		}

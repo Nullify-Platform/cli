@@ -22,7 +22,7 @@ func TestPullSecretRefreshWithARenewalFile(t *testing.T) {
 	secret := mustJSON(t, map[string]any{"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(installed)}})
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: "[]"},
-		{match: "kubectl * get secret nullify-license -o json", out: string(secret)},
+		{match: "kubectl * get secret nullify-license *-o json", out: string(secret)},
 		{match: "kubectl * get namespace nullify-jobs *", out: "namespace/nullify-jobs\n"},
 	})
 

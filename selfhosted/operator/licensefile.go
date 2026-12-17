@@ -211,8 +211,12 @@ func (b LicenseBundle) claims() (LicenseClaims, error) {
 	return claims, nil
 }
 
-// licenseSecretData returns the data of the licence Secret of a release.
-func (b LicenseBundle) licenseSecretData() (map[string][]byte, error) {
+// licenseSecretData returns the data of the licence Secret of a release. With split the credential is under
+// its own key, for a release whose chart reads it there (splitCredentialFact).
+func (b LicenseBundle) licenseSecretData(split bool) (map[string][]byte, error) {
+	if split && b.Credential != "" {
+		return map[string][]byte{licenseSecretKey: append(slices.Clone(b.License), '\n'), licenseCredentialKey: []byte(b.Credential)}, nil
+	}
 	raw, err := b.encode()
 	if err != nil {
 		return nil, err
@@ -257,6 +261,10 @@ const (
 	aiSourceBYOK    = "byok"
 )
 
+// aiModeCustomerGateway is the ai.mode that allows only the gateways of the
+// customer.
+const aiModeCustomerGateway = "customerGateway"
+
 // licenseSettings returns the chart values that the claims decide: the
 // billing mode, the billing region and origin, and the AI mode. The chart
 // accepts billing.cloud.region or billing.cloud.url, not both: a licence
@@ -297,13 +305,22 @@ func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 		}
 	}
 
-	switch source := claims.AISourceValue(); {
-	case source == aiSourceGateway:
-		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: "nullifyGateway"})
-	case source == "" && len(claims.AIModes) == 1:
-		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: claims.AIModes[0]})
+	if mode := licenseAIMode(claims); mode != "" {
+		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: mode})
 	}
 	return settings, nil
+}
+
+// licenseAIMode returns the ai.mode that the licence decides, or empty when
+// the licence permits more than one mode.
+func licenseAIMode(claims LicenseClaims) string {
+	switch source := claims.AISourceValue(); {
+	case source == aiSourceGateway:
+		return aiModeGateway
+	case source == "" && len(claims.AIModes) == 1:
+		return claims.AIModes[0]
+	}
+	return ""
 }
 
 // licenseValues returns a values document with the settings.

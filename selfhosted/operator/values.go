@@ -136,6 +136,9 @@ type chartValues struct {
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
 			OwnerUser        string `json:"ownerUser"`
+			Bootstrap        struct {
+				MasterSecret string `json:"masterSecret"`
+			} `json:"bootstrap"`
 		} `json:"external"`
 	} `json:"postgresql"`
 	ObjectStore struct {
@@ -301,9 +304,13 @@ type advancedValues struct {
 		Bucket  string `json:"bucket"`
 	} `json:"backup"`
 	Temporal struct {
-		Mode      string `json:"mode"`
-		Namespace string `json:"namespace"`
-		Bundled   struct {
+		Mode       string `json:"mode"`
+		Namespace  string `json:"namespace"`
+		PostgreSQL struct {
+			User           string `json:"user"`
+			ExistingSecret string `json:"existingSecret"`
+		} `json:"postgresql"`
+		Bundled struct {
 			TLS struct {
 				Enabled      bool   `json:"enabled"`
 				Certificates string `json:"certificates"`
@@ -330,11 +337,13 @@ type advancedValues struct {
 	} `json:"trust"`
 	Proxy struct {
 		HTTPSProxy string `json:"httpsProxy"`
+		NoProxy    string `json:"noProxy"`
 	} `json:"proxy"`
 	NetworkPolicy struct {
-		Enabled            bool     `json:"enabled"`
-		KubeAPICIDRs       []string `json:"kubeAPICIDRs"`
-		AllowedEgressCIDRs []string `json:"allowedEgressCIDRs"`
+		Enabled             bool     `json:"enabled"`
+		AllowExternalEgress *bool    `json:"allowExternalEgress"`
+		KubeAPICIDRs        []string `json:"kubeAPICIDRs"`
+		AllowedEgressCIDRs  []string `json:"allowedEgressCIDRs"`
 	} `json:"networkPolicy"`
 	Integrations struct {
 		GitLab struct {
@@ -456,6 +465,8 @@ type chartFacts struct {
 	KeySecret        string               `json:"keySecret"`
 	GeneratedSecret  string               `json:"generatedSecret"`
 	MigrationKey     string               `json:"migrationKey"`
+	// LicenseCredentialKey is the key of the licence Secret under which the chart reads the install credential.
+	LicenseCredentialKey string `json:"licenseCredentialKey"`
 }
 
 // manifestObject is the part of a rendered object or ConfigMap that the
@@ -718,13 +729,14 @@ func (v *chartValues) mountedSecretKeys() []sourceSecretKey {
 func (v *chartValues) referencedSecrets() map[string]string {
 	a := v.Advanced
 	refs := map[string]string{
-		"advanced.keys.existingSecret":            a.Keys.ExistingSecret,
-		"advanced.secrets.generatedSecret":        a.Secrets.GeneratedSecret,
-		"advanced.temporal.external.tlsSecret":    a.Temporal.External.TLSSecret,
-		"advanced.temporal.external.apiKeySecret": a.Temporal.External.APIKeySecret,
-		"advanced.email.smtp.passwordSecret":      a.Email.SMTP.PasswordSecret,
-		"identity.clientSecretSecret":             v.Identity.ClientSecretSecret,
-		"identity.dex.connectorSecret":            v.Identity.Dex.ConnectorSecret,
+		"advanced.keys.existingSecret":                a.Keys.ExistingSecret,
+		"advanced.secrets.generatedSecret":            a.Secrets.GeneratedSecret,
+		"advanced.temporal.external.tlsSecret":        a.Temporal.External.TLSSecret,
+		"advanced.temporal.external.apiKeySecret":     a.Temporal.External.APIKeySecret,
+		"advanced.temporal.postgresql.existingSecret": a.Temporal.PostgreSQL.ExistingSecret,
+		"advanced.email.smtp.passwordSecret":          a.Email.SMTP.PasswordSecret,
+		"identity.clientSecretSecret":                 v.Identity.ClientSecretSecret,
+		"identity.dex.connectorSecret":                v.Identity.Dex.ConnectorSecret,
 	}
 	if v.AI.Enabled {
 		refs["advanced.aiGateway.signingKeySecret"] = a.AIGateway.SigningKeySecret

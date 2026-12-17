@@ -87,7 +87,7 @@ var eksAnswerFlags = []string{
 	"--domain", "acme.example", "--tls-mode", "upstream", "--ai-providers", "fireworks", "--fireworks-api-key", "fw-key",
 	"--dex-github-org", "acme", "--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "3",
 	"--github-private-key", "file:app.pem", "--github-webhook-secret", "hook", "--github-client-secret", "client",
-	"--admin-email", "admin@acme.example", "--kube-api-cidrs", "10.0.0.1/32",
+	"--admin-email", "admin@acme.example", "--kube-api-cidrs", "10.0.0.1/32", "--postgres-temporal-password", "temporal",
 }
 
 func TestSetupValuesFilesComeAfterTheAnswers(t *testing.T) {
@@ -113,7 +113,7 @@ func TestSetupValuesFilesComeAfterTheAnswers(t *testing.T) {
 	for _, spec := range r.a.secrets() {
 		names = append(names, spec.name)
 	}
-	require.ElementsMatch(t, []string{githubAppSecret, dexConnectorSecret, aiSecret}, names, "rdsIam and workload identity need no Secret")
+	require.ElementsMatch(t, []string{githubAppSecret, dexConnectorSecret, aiSecret, "nullify-temporal-postgres"}, names, "rdsIam and workload identity need no Secret, but Temporal signs in with a password")
 }
 
 func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
