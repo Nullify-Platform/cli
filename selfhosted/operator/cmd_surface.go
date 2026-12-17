@@ -49,7 +49,7 @@ type Envelope struct {
 	// OK is false when the command failed. Error then tells why.
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
-	// Checks are the PASS, WARN, FAIL and SKIP rows of doctor, health and
+	// Checks are the PASS, WARN, FAIL, SKIP and NOT CHECKED rows of doctor, health and
 	// the other checks.
 	Checks []Check `json:"checks,omitempty"`
 	// Data is the result of the command. Each command documents its shape.

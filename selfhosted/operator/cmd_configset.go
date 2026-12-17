@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -440,7 +439,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return err
 	}
-	upgrade := upgradeOptions{release: options, apply: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
+	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
@@ -695,7 +694,7 @@ func rollbackConfig(ctx context.Context, k *kube, revision int, timeout string) 
 		return false, nil
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the change failed; rolling release %s back to revision %d\n", k.release, revision)
-	if err := k.helmWait(ctx, timeout, "rollback", k.release, strconv.Itoa(revision)); err != nil {
+	if err := helmRollback(ctx, k, timeout, revision); err != nil {
 		return false, err
 	}
 	return true, nil

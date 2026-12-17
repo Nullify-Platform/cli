@@ -271,7 +271,7 @@ func TestWaitJob(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: kctl + "get job *", out: tt.job}})
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-			require.ErrorIs(t, waitJob(t.Context(), k, "nullify-restore", 0), tt.wantErr)
+			require.ErrorIs(t, waitJob(t.Context(), k, "nullify-migrate", 0), tt.wantErr)
 		})
 	}
 }

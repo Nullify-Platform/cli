@@ -18,12 +18,15 @@ import (
 )
 
 // fakeTool stands in for helm and kubectl: it logs each call and answers
-// with the output and exit code of the first response whose glob matches.
+// with the output and exit code of the first response whose glob matches. The
+// test fails when a call names an object or a container that the chart does
+// not have (requireChartNames).
 const fakeTool = `#!/usr/bin/env bash
 call="$(basename "$0") $*"
 printf '%s\n' "$call" >>"$FAKE_DIR/calls.log"
 input="$(cat)"
 if [[ -n "$input" ]]; then printf '%s' "$input" >"$FAKE_DIR/stdin.last"; fi
+if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"$FAKE_DIR/stdin.all"; fi
 i=0
 while IFS=$'\t' read -r pattern code; do
   if [[ "$call" == $pattern ]]; then
@@ -60,6 +63,7 @@ func fakeTools(t *testing.T, responses []response) string {
 	}
 	t.Setenv("FAKE_DIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() { requireChartNames(t, dir) })
 	return filepath.Join(dir, "calls.log")
 }
 
@@ -316,7 +320,6 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
@@ -338,10 +341,10 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
+				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
 			}},
@@ -360,9 +363,9 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
 			}},
@@ -380,7 +383,6 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
@@ -399,7 +401,6 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
 				"helm --kube-context prod --namespace nullify get metadata nullify --output json",
@@ -519,9 +520,9 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
@@ -529,6 +530,7 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify status nullify --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --timeout 45m",
 				"helm --kube-context prod --namespace nullify history nullify --max 5",
+				"kubectl --context prod --namespace nullify logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=preflight --all-containers --prefix --tail=50 --ignore-errors",
 				"kubectl --context prod --namespace nullify logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --all-containers --prefix --tail=50 --ignore-errors",
 			},
 			wantErr: ErrCommand},
@@ -559,9 +561,9 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get secret nullify-license --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --dry-run=client --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
-				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get pods -o json",
 				"kubectl --context prod --namespace nullify-jobs get pods -o json",
+				"helm --kube-context prod --namespace nullify get values nullify --output json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",

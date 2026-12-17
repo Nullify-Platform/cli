@@ -12,7 +12,11 @@ const (
 	statusPass = "PASS"
 	statusWarn = "WARN"
 	statusFail = "FAIL"
+	// statusSkip marks a check that does not apply to the release.
 	statusSkip = "SKIP"
+	// statusNotChecked marks a check that applies and did not run: its
+	// subject can be wrong.
+	statusNotChecked = "NOT CHECKED"
 )
 
 // checkResult is one check of a report.
@@ -25,7 +29,7 @@ type checkResult struct {
 	needsAction bool
 }
 
-// report prints one PASS, WARN, FAIL or SKIP line per check and counts
+// report prints one PASS, WARN, FAIL, SKIP or NOT CHECKED line per check and counts
 // failures. Every report keeps the results. A table report prints them as
 // one table with a fix column at flush.
 type report struct {
@@ -62,6 +66,32 @@ func (r *report) fail(check, detail string) {
 
 func (r *report) skip(check, detail string) {
 	r.add(checkResult{check: check, status: statusSkip, detail: detail})
+}
+
+// notChecked records a check that did not run: why, and what the operator can
+// do to run it or to check the subject in another way.
+func (r *report) notChecked(check, why, fix string) {
+	r.add(checkResult{check: check, status: statusNotChecked, detail: why, fix: fix})
+}
+
+// printNotChecked lists the checks that did not run apart from the other
+// results, with what can still go wrong. It returns their number.
+func (r *report) printNotChecked(operation string) int {
+	var lines []string
+	for _, result := range r.results {
+		if result.status != statusNotChecked {
+			continue
+		}
+		line := "  " + result.check + ": " + cell(result.detail)
+		if result.fix != "" {
+			line += "\n    what you can do: " + cell(result.fix)
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > 0 {
+		_, _ = fmt.Fprintf(r.out, "\ndry run: NOT CHECKED. These checks did not run, so the %s can still fail on them:\n%s\n\n", operation, strings.Join(lines, "\n"))
+	}
+	return len(lines)
 }
 
 func (r *report) add(result checkResult) {

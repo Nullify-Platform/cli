@@ -70,7 +70,7 @@ func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
 	checkCloudIdentities(t.Context(), testKube(), values, r)
 
 	require.Len(t, r.results, 3)
-	require.Equal(t, checkResult{check: "cloud identity nullify-mirror", status: statusSkip, detail: "its EKS Pod Identity association: not checked: the ServiceAccount does not exist yet", fix: "run doctor after the install"}, r.results[0])
+	require.Equal(t, checkResult{check: "cloud identity nullify-mirror", status: statusNotChecked, detail: "its EKS Pod Identity association: the ServiceAccount does not exist yet", fix: "run doctor after the install"}, r.results[0])
 	require.Equal(t, checkResult{check: "cloud identity nullify-import", status: statusFail, detail: "arn:aws:iam::123456789012:role/nullify: the cloud refuses it: AccessDenied", fix: "apply the Terraform module of this release first"}, r.results[1])
 	require.Equal(t, statusFail, r.results[2].status)
 	got := strings.Join(loggedCalls(t, calls), "\n")
@@ -90,8 +90,7 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 	checkCloudIdentities(t.Context(), testKube(), values, r)
 
 	for _, result := range r.results {
-		require.Equal(t, statusSkip, result.status)
-		require.Contains(t, result.detail, "not checked")
+		require.Equal(t, statusNotChecked, result.status)
 	}
 }
 

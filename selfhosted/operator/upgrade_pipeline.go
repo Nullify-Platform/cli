@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +50,9 @@ type upgradeOptions struct {
 	// noRollback keeps a failed upgrade in maintenance mode instead of the
 	// automatic rollback.
 	noRollback bool
+	// allowRemovedValues accepts values files that leave out settings of the
+	// installed release.
+	allowRemovedValues bool
 	// allowDataStoreChange lets the values move a data store into or out of
 	// the cluster.
 	allowDataStoreChange bool
@@ -430,10 +432,13 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	}
+	if err := checkVolumeSizes(ctx, k, values); err != nil {
+		return err
+	}
 	if err := refuseDataStoreChange(ctx, k, values, o.allowDataStoreChange); err != nil {
 		return err
 	}
-	if !o.noteless {
+	if o.allowRemovedValues && !o.noteless {
 		noteDroppedValues(ctx, k, o.release)
 	}
 	noteUnscheduledPods(ctx, k, values)
@@ -443,6 +448,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if o.release.backupDir != "" && !o.resume {
 		if err := checkBackupTarget(ctx, o.backup); err != nil {
 			return fmt.Errorf("backup before upgrade (--backup-dir %s, --backup-recipient): %w", o.release.backupDir, err)
+		}
+	}
+	if len(o.release.values) > 0 && !o.resume && !o.allowRemovedValues {
+		if err := refuseRemovedValues(ctx, k, values); err != nil {
+			return err
 		}
 	}
 	if !o.apply {
@@ -875,7 +885,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
-	checkPlannedDatabase(ctx, u.k, u.values, r)
+	checkPlannedPreflight(ctx, u.k, u.values, true, r)
 	checkCloudIdentities(ctx, u.k, u.values, r)
 	checked := &report{out: u.k.stdout, table: true}
 	for _, result := range r.results {
@@ -927,7 +937,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		_ = k.helmStream(ctx, "history", k.release, "--max", "5")
-		printMigrationLogs(ctx, k)
+		printHookLogs(ctx, k)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade did not finish. %s\n", releaseFix("failed", k))
 		return fmt.Errorf("upgrade release %s: %w", k.release, err)
 	}
@@ -1163,7 +1173,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm was not rolled back: %v\n", err)
 			return false, nil
 		}
-		if err := k.helmWait(ctx, u.o.release.timeout, "rollback", k.release, strconv.Itoa(j.FromRevision)); err != nil {
+		if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
 			return false, nil
 		}
 		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {

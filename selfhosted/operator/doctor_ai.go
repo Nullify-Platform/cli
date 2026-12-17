@@ -70,7 +70,7 @@ func checkAIKey(ctx context.Context, k *kube, client *http.Client, values *chart
 	}
 	key, err := secretValue(ctx, k, ref.Name, ref.Key)
 	if err != nil {
-		r.skip(check, "the key is not read: "+err.Error())
+		r.notChecked(check, "the key is not read: "+err.Error(), "check that the Secret exists and that your kubeconfig user can read it")
 		return
 	}
 	request, reason := aiKeyRequestOf(provider, endpoint, strings.TrimSpace(string(key)))
@@ -81,7 +81,7 @@ func checkAIKey(ctx context.Context, k *kube, client *http.Client, values *chart
 	for _, header := range provider.HeadersSecret.Headers {
 		value, err := secretValue(ctx, k, provider.HeadersSecret.Name, header)
 		if err != nil {
-			r.skip(check, "the gateway headers are not read: "+err.Error())
+			r.notChecked(check, "the gateway headers are not read: "+err.Error(), "check that the Secret exists and that your kubeconfig user can read it")
 			return
 		}
 		request.header.Set(header, strings.TrimSpace(string(value)))

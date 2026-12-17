@@ -29,6 +29,7 @@ printf '%s\n' "$call" >>"$FAKE_DIR/calls.log"
 n="$(wc -l <"$FAKE_DIR/calls.log" | tr -d ' ')"
 input="$(cat)"
 if [[ -n "$input" ]]; then printf '%s' "$input" >"$FAKE_DIR/stdin.$n"; fi
+if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"$FAKE_DIR/stdin.all"; fi
 i=0
 while IFS=$'\t' read -r pattern code; do
   if [[ "$call" == $pattern ]]; then

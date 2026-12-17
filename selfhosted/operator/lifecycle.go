@@ -203,8 +203,14 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	if !o.skipPreflight {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, values, r)
-		checkPlannedDatabase(ctx, k, values, r)
-		checkCloudIdentities(ctx, k, values, r)
+		podCtx, stop := interruptible(ctx)
+		defer stop()
+		checkPlannedPreflight(podCtx, k, values, false, r)
+		checkCloudIdentities(podCtx, k, values, r)
+		if err := interruption(podCtx); err != nil {
+			return fmt.Errorf("preflight: %w%s", err, retryHint)
+		}
+		stop()
 		if err := r.result(); err != nil {
 			return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)%s", err, retryHint)
 		}
@@ -283,7 +289,13 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 	} else {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, run.values, r)
+		if run.values.PostgreSQL.Mode == "external" {
+			r.notChecked(plannedCheck, "its Pod needs the namespace and the Secrets of the install; a preview writes nothing", "install --apply runs the check after it makes them and before helm")
+		}
 		plan.Preflight = "pass"
+		if r.printNotChecked("install") > 0 {
+			plan.Preflight = "not complete"
+		}
 		if err := r.result(); err != nil {
 			plan.Preflight = "fail"
 			if makesFirst {
@@ -408,6 +420,9 @@ func ensureNamespace(ctx context.Context, k *kube) error {
 // the upgrade. The preflight reads the Secrets as they are now, before
 // secrets init.
 func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartValues) error {
+	ctx, stop := interruptible(ctx)
+	defer stop()
+
 	installed, err := readReleaseMetadata(ctx, k)
 	if err != nil {
 		return err
@@ -426,6 +441,11 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 
 	r := &report{out: k.stdout}
 	preflight(ctx, k, values, r)
+	checkPlannedPreflight(ctx, k, values, true, r)
+	if err := interruption(ctx); err != nil {
+		return err
+	}
+	unchecked := r.printNotChecked("upgrade")
 	preflightErr := r.result()
 	if preflightErr != nil && created > 0 {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight read the Secrets before secrets init; a failed check of a Secret that secrets init would create can pass in the upgrade")
@@ -436,6 +456,10 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 	if err := errors.Join(secretsErr, preflightErr); err != nil {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the upgrade would stop here; nothing changed")
 		return err
+	}
+	if unchecked > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init and the checks that ran pass, and %d checks did not run (see NOT CHECKED above); nothing changed. Run the same command with --apply to upgrade\n", unchecked)
+		return nil
 	}
 	_, _ = fmt.Fprintln(k.stdout, "dry run: secrets init and the preflight pass; nothing changed. Run the same command with --apply to upgrade")
 	return nil

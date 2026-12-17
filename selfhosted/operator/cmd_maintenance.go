@@ -153,7 +153,11 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"needs a newer CLI, an unknown facts schema, an upgrade from a release older than its minUpgradeFrom or a\n" +
 			"downgrade below the rollbackSafeTo of the installed release, and prints the release notes and required\n" +
 			"actions of every release in between. Without --apply it then prints the changes of secrets init and the\n" +
-			"preflight verdict; it changes nothing. --check compares the installed release with the index and renders\n" +
+			"preflight verdict; it changes nothing of the release. The preview starts a short-lived Pod that runs the\n" +
+			"preflight of the new chart with the planned values, for example against an external database, and deletes\n" +
+			"it after the checks and when you interrupt the command. It lists each check that did not run as NOT\n" +
+			"CHECKED, with the reason and what you can do, such as when your account may not create Pods.\n" +
+			"--skip-preflight leaves all checks and the Pod out. --check compares the installed release with the index and renders\n" +
 			"the verified chart of the next release with the values of the install, for CI and cron. It changes nothing.\n" +
 			"Exit code 0: up to date; " + fmt.Sprint(ExitUpdateAvailable) + ": an upgrade is available; " + fmt.Sprint(ExitValuesRefused) + ": an upgrade is available, but its chart refuses the\n" +
 			"values; 1: no release of the licence upgrades from the installed release, or the check failed.\n" +
@@ -247,6 +251,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
+	f.BoolVar(&o.allowRemovedValues, "allow-removed-values", false, "with -f, remove the settings of the release that the values files leave out (default: refuse, and list them)")
 	f.BoolVar(&o.allowDataStoreChange, "allow-data-store-change", false, "upgrade although the values change postgresql.mode or objectStore.mode: the upgrade does not move the data")
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
 	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again)")

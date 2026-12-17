@@ -1,0 +1,96 @@
+configmap	alloy
+configmap	config
+configmap	dex
+configmap	flags
+configmap	github-app
+configmap	grafana-alerting
+configmap	grafana-alerting-rules
+configmap	grafana-dashboards
+configmap	grafana-provisioning
+configmap	hook-trust
+configmap	llm
+configmap	loki
+configmap	operator
+configmap	params
+configmap	prometheus
+configmap	sandbox-dns
+configmap	task-classes
+configmap	tempo
+configmap	temporal-config
+configmap	temporal-dynamicconfig
+configmap	trust
+cronjob	backup	dump,upload
+cronjob	pkgfirewall-expiry	ca-bundle,pkgfirewall-jobs,wait-for-schema
+cronjob	pkgfirewall-notices	ca-bundle,pkgfirewall-jobs,wait-for-schema
+cronjob	pkgfirewall-retention	ca-bundle,pkgfirewall-jobs,wait-for-schema
+cronjob	tenant-retention	ca-bundle,tenant-retention,wait-for-schema
+cronjob	usage-report	ca-bundle,usage-report,wait-for-schema
+cronjob	vulndb-amazon	amazon,ca-bundle,wait-for-schema
+cronjob	vulndb-arch	arch,ca-bundle,wait-for-schema
+cronjob	vulndb-bundle	arch,ca-bundle,eol,epss,fedora,ghsa,kev,nvd,oracle,osv,osv-advisories,photon,redhat,wait-for-schema
+cronjob	vulndb-eol	ca-bundle,eol,wait-for-schema
+cronjob	vulndb-epss	ca-bundle,epss,wait-for-schema
+cronjob	vulndb-fedora	ca-bundle,fedora,wait-for-schema
+cronjob	vulndb-first-import	amazon,arch,ca-bundle,eol,epss,fedora,ghsa,kev,nvd,oracle,osv,osv-advisories,photon,redhat,wait-for-schema
+cronjob	vulndb-ghsa	ca-bundle,ghsa,wait-for-schema
+cronjob	vulndb-kev	ca-bundle,kev,wait-for-schema
+cronjob	vulndb-nvd	ca-bundle,nvd,wait-for-schema
+cronjob	vulndb-oracle	ca-bundle,oracle,wait-for-schema
+cronjob	vulndb-osv	ca-bundle,osv,wait-for-schema
+cronjob	vulndb-osv-advisories	ca-bundle,osv-advisories,wait-for-schema
+cronjob	vulndb-photon	ca-bundle,photon,wait-for-schema
+cronjob	vulndb-redhat	ca-bundle,redhat,wait-for-schema
+daemonset	alloy	alloy
+deployment	ai-gateway	broker,vendor
+deployment	api	api,ca-bundle,pkgfirewall-installers,wait-for-schema
+deployment	dex	dex
+deployment	github-delivery-poller	ca-bundle,github-delivery-poller,wait-for-schema
+deployment	gitmirror-router	gitmirror-router
+deployment	grafana	grafana
+deployment	inbound-mail	ca-bundle,inbound-mail,wait-for-schema
+deployment	pipelineworker	ca-bundle,pipelineworker,wait-for-schema
+deployment	pkgfirewall	ca-bundle,pkgfirewall,wait-for-schema
+deployment	sandbox-dns	coredns
+deployment	scanworker	ca-bundle,scanworker,wait-for-schema
+deployment	scm-relay	ca-bundle,scm-relay,wait-for-schema
+deployment	temporal-frontend	temporal
+deployment	temporal-history	temporal
+deployment	temporal-matching	temporal
+deployment	temporal-worker	temporal
+deployment	vuln-database	ca-bundle,vuln-database,wait-for-schema
+job	buckets	buckets
+job	migrate	provision,record,tenant,tenant-params-policy,tenant-pkgfirewall-gateway-grants,vuln-database
+job	preflight	preflight
+job	temporal-namespace	namespace
+job	temporal-schema	schema
+service	ai-gateway
+service	alloy
+service	api
+service	dex
+service	gitmirror-router
+service	gitmirror-shard
+service	grafana
+service	inbound-mail
+service	inbound-mail-smtp
+service	loki
+service	minio
+service	pg-metrics
+service	pipelineworker
+service	pkgfirewall
+service	postgresql
+service	prometheus
+service	sandbox-dns
+service	scanworker
+service	tempo
+service	temporal-frontend
+service	temporal-frontend-headless
+service	temporal-history-headless
+service	temporal-matching-headless
+service	temporal-worker-headless
+service	vuln-database
+statefulset	gitmirror-shard	ca-bundle,gitmirror-shard,wait-for-schema
+statefulset	loki	loki
+statefulset	minio	minio
+statefulset	postgresql	postgres
+statefulset	prometheus	prometheus
+statefulset	tempo	tempo
