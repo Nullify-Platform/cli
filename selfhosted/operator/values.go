@@ -398,8 +398,8 @@ type advancedValues struct {
 	NetworkPolicy struct {
 		Enabled             bool  `json:"enabled"`
 		AllowExternalEgress *bool `json:"allowExternalEgress"`
-		// CoversNodeAddresses says that another network rule keeps the
-		// sandboxes from the addresses of the nodes and the control plane.
+		// CoversNodeAddresses says that Calico or Cilium keeps the sandboxes
+		// from the addresses of the nodes and the control plane.
 		CoversNodeAddresses bool     `json:"coversNodeAddresses"`
 		KubeAPICIDRs        []string `json:"kubeAPICIDRs"`
 		AllowedEgressCIDRs  []string `json:"allowedEgressCIDRs"`

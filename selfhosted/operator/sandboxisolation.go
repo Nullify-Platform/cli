@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -13,7 +14,18 @@ import (
 )
 
 const (
+	// sandboxIsolationCheck fails when the sandboxes of the release do not
+	// start, because the Pod reaches an address that the release tests before
+	// each sandbox.
 	sandboxIsolationCheck = "sandbox isolation"
+
+	// sandboxExposureCheck fails when the Pod reaches another address that code
+	// in a sandbox must not reach. The release starts its sandboxes all the same.
+	sandboxExposureCheck = "sandbox exposure"
+
+	// sandboxReleaseTarget is the target that the release also tests before it
+	// starts a sandbox.
+	sandboxReleaseTarget = "kubernetes-api-service"
 
 	// sandboxProbeClass is the job class of the probe Pod. Every release
 	// renders the policies of the sandbox class.
@@ -26,9 +38,13 @@ const (
 	sandboxProbeDone      = "probe-done"
 	sandboxProbeNoNetwork = "no-network"
 
-	sandboxIsolationFix = "on EKS give the sandbox Pods a security group of their own (advanced.jobs.sandbox.securityGroupIds), because the VPC CNI does not apply " +
+	sandboxIsolationFix = "on EKS give the sandbox Pods a security group of their own (advanced.jobs.sandbox.securityGroupIds, with ENABLE_POD_ENI set to \"true\" in the configuration of the vpc-cni add-on), because the VPC CNI does not apply " +
 		"NetworkPolicy to the addresses of the nodes and the control plane; on other clusters use a network plugin that does (Calico or Cilium)"
 )
+
+// sandboxProbeLimit is how long the probe Pod may take to start and to end, for
+// example while a node autoscaler adds a node.
+const sandboxProbeLimit = 7 * time.Minute
 
 // sandboxProbeScript prints "reached <name> <host>:<port>" for each target of
 // TARGETS ("<name>=<host>:<port>", space separated) that it can connect to.
@@ -104,9 +120,9 @@ type clusterNodes struct {
 }
 
 // probeSandboxIsolation starts a Pod with the job class, runtime and nodes of
-// a sandbox guest in the Job namespace. It fails when the Pod reaches the
-// Kubernetes API, a kubelet, node SSH or the instance metadata service. A
-// probe that did not run to its end proves nothing, so its row is NOT CHECKED.
+// a sandbox guest in the Job namespace, and adds the rows of
+// sandboxIsolationResults. A probe that did not run to its end proves nothing,
+// so its row is NOT CHECKED.
 func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r *report) {
 	notChecked := func(err error) {
 		r.notChecked(sandboxIsolationCheck, err.Error(), "correct the cause and run nullify selfhosted doctor again")
@@ -151,28 +167,57 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		notChecked(err)
 		return
 	}
-	r.add(sandboxIsolationResult(output, control, len(targets)))
+	for _, result := range sandboxIsolationResults(output, control, len(targets)) {
+		r.add(result)
+	}
 }
 
-// testInstalledSandboxes runs the isolation test once after an install, so that
-// the install reports a cluster that does not isolate the sandboxes before the
-// first scan.
-func testInstalledSandboxes(ctx context.Context, k *kube, values *chartValues) error {
-	r := &report{out: k.stdout}
-	probeSandboxIsolation(ctx, k, values, r)
-	return r.result()
+// testInstalledSandboxes runs the isolation test once after an install and adds
+// its rows to r. A row fails when the sandboxes of the release do not start. An
+// exposure is a warning, because the release works and the install is done;
+// doctor fails on it. The first Ctrl-C ends the test and deletes its Pod.
+func testInstalledSandboxes(ctx context.Context, k *kube, values *chartValues, r *report) error {
+	ctx, stop := interruptible(ctx)
+	defer stop()
+
+	found := &report{out: io.Discard, table: true}
+	probeSandboxIsolation(ctx, k, values, found)
+	if err := interruption(ctx); err != nil {
+		return fmt.Errorf("the test of its sandboxes stopped: %w (nullify selfhosted doctor runs it again)", err)
+	}
+
+	for _, result := range found.results {
+		if result.check == sandboxExposureCheck && result.status == statusFail {
+			result.status = statusWarn
+		}
+		r.add(result)
+	}
+	return nil
 }
 
-// sandboxIsolationResult judges the log of the probe Pod. A target that the
-// probe reached counts also when the probe did not run to its end.
-func sandboxIsolationResult(output, control string, targets int) checkResult {
-	result := checkResult{check: sandboxIsolationCheck}
+// sandboxIsolationResults judges the log of the probe Pod: whether the release
+// starts its sandboxes, and which other addresses the Pod reaches. A target
+// that the probe reached counts also when the probe did not run to its end.
+func sandboxIsolationResults(output, control string, targets int) []checkResult {
 	reached, done := parseSandboxProbe(output)
+	var refused, exposed []string
+	for _, target := range reached {
+		if strings.HasPrefix(target, sandboxReleaseTarget+" ") {
+			refused = append(refused, target)
+		} else {
+			exposed = append(exposed, target)
+		}
+	}
+
+	result := checkResult{check: sandboxIsolationCheck}
 	switch {
-	case len(reached) > 0:
+	case len(refused) > 0:
 		result.status = statusFail
-		result.detail = "a Pod with the labels of a sandbox reaches " + strings.Join(reached, ", ")
+		result.detail = "a Pod with the labels of a sandbox reaches " + strings.Join(refused, ", ") + ", so the release refuses to start every sandbox"
 		result.fix = sandboxIsolationFix
+	case done && len(exposed) > 0:
+		result.status = statusPass
+		result.detail = "a Pod with the labels of a sandbox does not reach the Kubernetes API Service, which the release tests before it starts a sandbox"
 	case done:
 		result.status = statusPass
 		result.detail = fmt.Sprintf("a Pod with the labels of a sandbox reaches none of %d Kubernetes API, kubelet, node SSH and metadata addresses", targets)
@@ -185,7 +230,13 @@ func sandboxIsolationResult(output, control string, targets int) checkResult {
 		result.detail = "the probe Pod did not run to its end: " + cell(output)
 		result.fix = "run nullify selfhosted doctor again"
 	}
-	return result
+	if len(exposed) == 0 {
+		return []checkResult{result}
+	}
+
+	return []checkResult{result, {check: sandboxExposureCheck, status: statusFail, fix: sandboxIsolationFix,
+		detail: "a Pod with the labels of a sandbox reaches " + strings.Join(exposed, ", ") +
+			"; the release does not test these addresses, so it starts sandboxes, and the code of a scanned repository can connect to them"}}
 }
 
 func readSandboxProbeTargets(ctx context.Context, k *kube) ([]sandboxProbeTarget, error) {
@@ -212,7 +263,7 @@ func readSandboxProbeTargets(ctx context.Context, k *kube) ([]sandboxProbeTarget
 func sandboxProbeTargets(service kubernetesAPIService, slices kubernetesEndpointSlices, nodes clusterNodes) ([]sandboxProbeTarget, error) {
 	var targets []sandboxProbeTarget
 	if isIPv4(service.Spec.ClusterIP) {
-		targets = append(targets, sandboxProbeTarget{"kubernetes-api-service", service.Spec.ClusterIP, 443})
+		targets = append(targets, sandboxProbeTarget{sandboxReleaseTarget, service.Spec.ClusterIP, 443})
 	}
 	for _, slice := range slices.Items {
 		if slice.AddressType != "IPv4" || len(slice.Ports) == 0 {
@@ -363,27 +414,22 @@ func sandboxProbePod(release string, template podTemplate, scheduling sandboxSch
 	}, nil
 }
 
-// runSandboxProbe creates the probe Pod in the namespace of k, waits until it
-// ends and returns its log. It deletes the Pod in every case.
+// runSandboxProbe says what it does, creates the probe Pod in the namespace of
+// k, waits until it ends and returns its log. It deletes the Pod in every case.
 func runSandboxProbe(ctx context.Context, k *kube, manifest map[string]any) (string, error) {
 	pod := manifest["metadata"].(map[string]any)["name"].(string)
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return "", fmt.Errorf("encode the probe Pod: %w", err)
 	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: starting Pod %s, with the labels of a sandbox, to test its network: about 1 minute, and 7 at most when the Pod waits for a node\n", pod)
 	box := &toolbox{k: k, pod: pod}
 	defer box.stop(ctx)
 	if err := k.apply(ctx, data); err != nil {
 		return "", fmt.Errorf("create the probe Pod: %w", err)
 	}
 
-	if _, err := k.kubectlIn(ctx, "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/"+pod, "--timeout=420s"); err != nil {
-		var pods podList
-		if readErr := k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+pod); readErr == nil {
-			if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
-				return "", fmt.Errorf("the probe Pod cannot start: %s: %s. Fix: %s", stuck[0].reason, truncate(cell(stuck[0].message), 240), stuck[0].fix)
-			}
-		}
+	if err := waitSandboxProbe(ctx, box, time.Now().Add(sandboxProbeLimit)); err != nil {
 		return "", fmt.Errorf("the probe Pod %s did not finish: %w", pod, err)
 	}
 	logs, err := k.kubectlIn(ctx, "logs", pod)
@@ -391,6 +437,40 @@ func runSandboxProbe(ctx context.Context, k *kube, manifest map[string]any) (str
 		return "", fmt.Errorf("read the log of the probe Pod %s: %w", pod, err)
 	}
 	return string(logs), nil
+}
+
+// waitSandboxProbe waits until the probe Pod succeeded or failed. It stops
+// early when two reads, 15 seconds apart, find a reason why the Pod does not
+// start, for example an image that the node cannot pull. A Pod that no node
+// accepts may wait until the deadline, because a node autoscaler can add a node.
+func waitSandboxProbe(ctx context.Context, box *toolbox, deadline time.Time) error {
+	var previous podBlock
+	for {
+		_, waitErr := box.k.kubectlIn(ctx, "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/"+box.pod, "--timeout=15s")
+		if waitErr == nil || ctx.Err() != nil || !strings.Contains(waitErr.Error(), "timed out waiting for the condition") {
+			return waitErr
+		}
+		phase, err := box.k.kubectlIn(ctx, "get", "pod", box.pod, "--output=jsonpath={.status.phase}")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(phase)) == "Failed" {
+			return nil
+		}
+
+		block := box.startBlock(ctx)
+		late := time.Now().After(deadline)
+		again := previous.reason != "" && !previous.unschedulable
+		switch {
+		case block.reason != "" && (late || again && !block.unschedulable):
+			return fmt.Errorf("%w: %s", errPodBlocked, block.reason)
+		case late:
+			return waitErr
+		case block.reason != "" && previous.reason == "":
+			_, _ = fmt.Fprintf(box.k.stderr, "nullify selfhosted: Pod %s does not start yet: %s\n", box.pod, block.reason)
+		}
+		previous = block
+	}
 }
 
 // parseSandboxProbe returns the targets that the probe reached, and whether it
