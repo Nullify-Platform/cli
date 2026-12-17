@@ -21,6 +21,11 @@ run-name: Release by @${{ github.actor }} ${{ github.sha }}
 permissions:
   contents: read
 jobs:
+  test:
+    name: Test
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-go.yml
+
   get-version:
     name: Version
     if: github.ref == 'refs/heads/main'
@@ -481,7 +486,7 @@ jobs:
 
   goreleaser:
     name: GoReleaser
-    needs: [get-version, macos, windows]
+    needs: [test, get-version, macos, windows]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
