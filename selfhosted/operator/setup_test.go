@@ -305,6 +305,23 @@ func TestSetupNeedsConfirmedContext(t *testing.T) {
 	require.ErrorContains(t, err, "--kube-context prod-cluster")
 }
 
+func TestSetupRefusesADownloadLicenceBeforeTheQuestions(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{
+		{match: "kubectl *get namespace kube-system *", out: "uid"},
+		{match: "kubectl *get nodes *", out: `{"items":[{}]}`},
+		{match: "helm *list *", out: "[]"},
+	})
+	license := writeLicenseFile(t, LicenseClaims{ID: "lic-download", Customer: "acme"})
+
+	_, _, err := runSelfhosted(t, Options{}, "setup", "--license", license, "--kube-context", "prod")
+
+	require.ErrorIs(t, err, ErrLicenseWrongInstall)
+	require.ErrorContains(t, err, "lic-download is a download licence")
+	require.ErrorContains(t, err, "license request")
+	require.NotContains(t, err.Error(), "--domain", "the questions come after the licence")
+}
+
 func TestClusterGuard(t *testing.T) {
 	testHome(t)
 	calls := fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --request-timeout 30s --output jsonpath={.metadata.uid}", out: "uid-of-staging"}})

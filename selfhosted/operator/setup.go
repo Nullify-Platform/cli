@@ -204,6 +204,9 @@ func (r *setupRun) run(ctx context.Context) error {
 		r.say("Setup of release %s started earlier%s; it continues from there", r.k.release, failedText(r.state))
 	}
 
+	if err := r.k.refuseDownloadLicense(lic.claims); err != nil {
+		return err
+	}
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}

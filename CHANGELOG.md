@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- `nullify selfhosted setup` refuses a download licence before it asks its questions, not after them.
 - `nullify selfhosted setup` tells how to create the GitHub App, with its webhook and callback URLs, before it asks for the App ids, and in the error that names the missing ids. The preview listed these URLs only after you gave the ids of an App that needs them.
 - `nullify selfhosted setup` takes `--ingress-peer-cidrs` with `--ingress-mode gateway`, for a Gateway whose load balancer runs outside the cluster, such as a GKE Gateway. Such a Gateway has no proxy Pods, and the check of the ingress controller namespace stopped the install.
 - `nullify selfhosted setup -f` reads a Gateway reference without a namespace as the namespace of the release. It made the NetworkPolicy admit the namespace `<nil>`, so nobody could reach the web app.
