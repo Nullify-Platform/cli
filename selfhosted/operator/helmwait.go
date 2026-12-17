@@ -1,9 +1,10 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,15 +54,34 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 	if err := waitReleaseJobs(ctx, k, manifest, deadline); err != nil {
 		return err
 	}
-	if vulnDatabase == "" {
+	if vulnDatabase.ref == "" {
 		return nil
 	}
-	return waitVulnDatabase(ctx, k, vulnDatabase, deadline)
+	return waitVulnDatabase(ctx, k.inNamespaceOf(vulnDatabase), vulnDatabase.name(), deadline)
 }
 
-// waitRolloutsUntil waits for each workload (kind/name) with kubectl rollout
-// status until deadline.
-func waitRolloutsUntil(ctx context.Context, k *kube, workloads []string, deadline time.Time) error {
+// waitTarget is an object that the CLI waits for. The chart renders objects
+// into more than one namespace.
+type waitTarget struct {
+	// namespace is empty for the namespace of the release.
+	namespace string
+	// ref is kind/name.
+	ref string
+}
+
+func (w waitTarget) name() string {
+	_, name, _ := strings.Cut(w.ref, "/")
+	return name
+}
+
+// inNamespaceOf returns k for the namespace of w.
+func (k *kube) inNamespaceOf(w waitTarget) *kube {
+	return k.in(firstNonEmpty(w.namespace, k.namespace))
+}
+
+// waitRolloutsUntil waits for each workload with kubectl rollout status until
+// deadline.
+func waitRolloutsUntil(ctx context.Context, k *kube, workloads []waitTarget, deadline time.Time) error {
 	if len(workloads) == 0 {
 		return nil
 	}
@@ -80,15 +100,16 @@ func waitReleaseJobs(ctx context.Context, k *kube, manifest []byte, deadline tim
 	if err != nil {
 		return err
 	}
-	for _, name := range jobs {
-		found, err := k.kubectlIn(ctx, "get", "job", name, "--ignore-not-found", "--output=name")
+	for _, job := range jobs {
+		in, name := k.inNamespaceOf(job), job.name()
+		found, err := in.kubectlIn(ctx, "get", "job", name, "--ignore-not-found", "--output=name")
 		if err != nil {
-			return fmt.Errorf("read Job %s: %w", name, err)
+			return fmt.Errorf("read Job %s of namespace %s: %w", name, in.namespace, err)
 		}
 		if strings.TrimSpace(string(found)) == "" {
 			continue
 		}
-		if err := waitJob(ctx, k, name, time.Until(deadline)); err != nil {
+		if err := waitJob(ctx, in, name, time.Until(deadline)); err != nil {
 			return fmt.Errorf("%w. nullify selfhosted diagnose shows its Pods", err)
 		}
 	}
@@ -158,38 +179,48 @@ func releaseVulnDataImporting(ctx context.Context, k *kube) (string, bool) {
 }
 
 // releaseWorkloads returns the Deployments, StatefulSets and DaemonSets of a
-// manifest as kind/name, without the vuln-database Deployment, and the name
-// of that Deployment.
-func releaseWorkloads(manifest []byte) ([]string, string, error) {
+// manifest without the vuln-database Deployment, and that Deployment.
+func releaseWorkloads(manifest []byte) ([]waitTarget, waitTarget, error) {
 	objects, err := manifestObjects(manifest)
 	if err != nil {
-		return nil, "", err
+		return nil, waitTarget{}, err
 	}
-	var workloads []string
-	var vulnDatabase string
+	var workloads []waitTarget
+	var vulnDatabase waitTarget
 	for _, encoded := range objects {
 		object, err := decodeManifestObject(encoded)
 		if err != nil {
-			return nil, "", err
+			return nil, waitTarget{}, err
 		}
 		switch {
 		case object.Kind == "Deployment" && object.Metadata.Labels["app.kubernetes.io/component"] == vulnDatabaseComponent:
-			vulnDatabase = object.Metadata.Name
+			vulnDatabase = object.waitTarget()
 		case object.Kind == "Deployment" || object.Kind == "StatefulSet" || object.Kind == "DaemonSet":
-			workloads = append(workloads, strings.ToLower(object.Kind)+"/"+object.Metadata.Name)
+			workloads = append(workloads, object.waitTarget())
 		}
 	}
-	sort.Strings(workloads)
+	sortTargets(workloads)
 	return workloads, vulnDatabase, nil
 }
 
-// labeledObject is the kind, name and labels of a manifest object.
+func sortTargets(workloads []waitTarget) {
+	slices.SortFunc(workloads, func(a, b waitTarget) int {
+		return cmp.Or(strings.Compare(a.ref, b.ref), strings.Compare(a.namespace, b.namespace))
+	})
+}
+
+// labeledObject is the kind, namespace, name and labels of a manifest object.
 type labeledObject struct {
 	Kind     string `yaml:"kind"`
 	Metadata struct {
-		Name   string            `yaml:"name"`
-		Labels map[string]string `yaml:"labels"`
+		Namespace string            `yaml:"namespace"`
+		Name      string            `yaml:"name"`
+		Labels    map[string]string `yaml:"labels"`
 	} `yaml:"metadata"`
+}
+
+func (o labeledObject) waitTarget() waitTarget {
+	return waitTarget{namespace: o.Metadata.Namespace, ref: strings.ToLower(o.Kind) + "/" + o.Metadata.Name}
 }
 
 func decodeManifestObject(encoded string) (labeledObject, error) {
@@ -200,24 +231,24 @@ func decodeManifestObject(encoded string) (labeledObject, error) {
 	return object, nil
 }
 
-// releaseJobs returns the names of the Jobs of a manifest, without the
-// vulnerability data imports.
-func releaseJobs(manifest []byte) ([]string, error) {
+// releaseJobs returns the Jobs of a manifest, without the vulnerability data
+// imports.
+func releaseJobs(manifest []byte) ([]waitTarget, error) {
 	objects, err := manifestObjects(manifest)
 	if err != nil {
 		return nil, err
 	}
-	var jobs []string
+	var jobs []waitTarget
 	for _, encoded := range objects {
 		object, err := decodeManifestObject(encoded)
 		if err != nil {
 			return nil, err
 		}
 		if object.Kind == "Job" && object.Metadata.Labels["app.kubernetes.io/component"] != vulnDataImportComponent {
-			jobs = append(jobs, object.Metadata.Name)
+			jobs = append(jobs, object.waitTarget())
 		}
 	}
-	sort.Strings(jobs)
+	sortTargets(jobs)
 	return jobs, nil
 }
 

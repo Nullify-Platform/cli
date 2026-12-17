@@ -19,14 +19,16 @@ import (
 )
 
 type restoreOptions struct {
-	from        string
-	secretsKey  string
-	stamp       string
-	chart       chartSource
-	timeout     string
-	force       bool
-	yes         bool
-	secretsOnly bool
+	from       string
+	secretsKey string
+	stamp      string
+	chart      chartSource
+	timeout    string
+	force      bool
+	// restoreAgain restores the databases although an earlier run did.
+	restoreAgain bool
+	yes          bool
+	secretsOnly  bool
 	// confirmed is true when --confirm-release names the release.
 	confirmed bool
 	// refreshPullSecrets writes a fresh registry login to the image pull
@@ -85,6 +87,14 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 				strings.Join(manifest.Databases, ", "), k.release, k.namespace, manifest.CreatedAt.Format("2006-01-02 15:04 MST"), manifest.Revision)
 		}
 	}
+	keepData, prior, err := planRepeat(ctx, k, o)
+	if err != nil {
+		return err
+	}
+	if keepData {
+		question = fmt.Sprintf("An earlier run of this restore restored the databases at %s. This run keeps them, stops release %s in namespace %s, upgrades it and starts it again.",
+			prior.step(stepRestore).At.Format(time.RFC3339), k.release, k.namespace)
+	}
 	if !o.confirmed && (!o.yes || !o.secretsOnly || o.force) {
 		_, _ = fmt.Fprintf(k.stdout, "%s Type the release name (%s) to continue: ", question, k.release)
 		if err := confirm(in, k.release); err != nil {
@@ -128,7 +138,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 	}
 
-	holder, j, err := startRestore(ctx, k, o)
+	holder, j, err := startRestore(ctx, k, o, keepData)
 	if err != nil {
 		return err
 	}
@@ -136,22 +146,63 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRestore, func(ctx context.Context) error {
-		return restoreData(ctx, k, o, installed, installArgs, values, secrets, present, load)
+		step := func(name string, run func() error) error { return runStep(cleanup, k, j, name, run) }
+		return restoreData(ctx, k, o, installed, installArgs, values, secrets, present, load, step)
 	})
 	return finishRestore(cleanup, k, holder, j, err)
+}
+
+// planRepeat reports whether this restore continues an earlier run that
+// already restored the databases, and returns the journal of that run.
+func planRepeat(ctx context.Context, k *kube, o restoreOptions) (bool, *journal, error) {
+	if o.secretsOnly {
+		return false, nil, nil
+	}
+	prior, err := readJournal(ctx, k)
+	if err != nil {
+		return false, nil, err
+	}
+	backup, err := o.backup()
+	if err != nil {
+		return false, nil, err
+	}
+	keep, err := keepsRestoredData(prior, operationRestore, backup, o.restoreAgain)
+	return keep, prior, err
+}
+
+// backup returns the identity of the backup that the restore reads. A backup
+// of a CLI before checksums has no checksum.
+func (o restoreOptions) backup() (backupIdentity, error) {
+	if o.stamp != "" {
+		return backupIdentity{stamp: o.stamp}, nil
+	}
+	dir, err := filepath.Abs(o.from)
+	if err != nil {
+		return backupIdentity{}, fmt.Errorf("find the backup folder: %w", err)
+	}
+	sum, err := fileSHA256(filepath.Join(dir, checksumsFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return backupIdentity{}, fmt.Errorf("read %s: %w", checksumsFile, err)
+	}
+	return backupIdentity{dir: dir, sha256: sum}, nil
 }
 
 // startRestore takes the maintenance Lease for a restore and writes its
 // journal. It refuses an unfinished operation other than a restore that
 // failed, which a restore runs again. A restore from a directory makes the
-// namespace first, which holds the Lease.
-func startRestore(ctx context.Context, k *kube, o restoreOptions) (string, *journal, error) {
+// namespace first, which holds the Lease. With keepData, the journal takes over
+// the finished restore of the databases.
+func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool) (string, *journal, error) {
 	prior, err := readJournal(ctx, k)
 	if err != nil {
 		return "", nil, err
 	}
 	if prior.unfinished() && !prior.continues(operationRestore) {
 		return "", nil, refuseUnfinished(ctx, k)
+	}
+	backup, err := o.backup()
+	if err != nil {
+		return "", nil, err
 	}
 	if o.stamp == "" {
 		if err := ensureNamespace(ctx, k); err != nil {
@@ -162,8 +213,11 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions) (string, *jour
 	if _, err := acquireLease(ctx, k, holder, operationRestore, time.Now(), prior.endedHolder()); err != nil {
 		return "", nil, err
 	}
-	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(o.from, o.stamp), Chart: o.chart.ref,
+	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(backup.dir, backup.stamp), BackupSHA256: backup.sha256, Chart: o.chart.ref,
 		State: journalRunning, StartedAt: time.Now().UTC()}
+	if keepData {
+		j.Steps = []journalStep{prior.step(stepRestore)}
+	}
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return "", nil, err
 	}
@@ -181,21 +235,19 @@ func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err 
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		j.record(stepRestore, stepFailed, err.Error(), time.Now())
-		return errors.Join(fmt.Errorf("%w; the workloads stay stopped and the release keeps the maintenance lock. Fix the cause and run the same restore "+
-			"command again; or, to give up the restore and start the workloads on the data they now hold, run nullify selfhosted maintenance off --apply --force", err),
+		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock, and workloads can be stopped. Fix the cause and run the restore again%s. "+
+			"Or, to give up the restore and start the workloads on the data they now hold, run nullify selfhosted maintenance off --apply --force", err, j.repeatNote()),
 			j.save(ctx, k, time.Now()))
 	}
 	j.State = journalDone
-	j.record(stepRestore, stepDone, "", time.Now())
 	return errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, holder))
 }
 
 // restoreData restores the Secrets, installs an absent release and replaces
 // the data.
-func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool, installArgs []string, values *chartValues, secrets []savedSecret, present map[string]bool, load func(context.Context) error) error {
+func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool, installArgs []string, values *chartValues, secrets []savedSecret, present map[string]bool, load func(context.Context) error, step stepRunner) error {
 	if o.stamp == "" {
-		if err := restoreSecrets(ctx, k, secrets, present); err != nil {
+		if err := step(stepSecrets, func() error { return restoreSecrets(ctx, k, secrets, present) }); err != nil {
 			return err
 		}
 		if values.Advanced.Images.PullCredentials.Enabled && o.refreshPullSecrets != nil {
@@ -216,25 +268,32 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, installed bool,
 			}
 		}
 	} else {
-		if err := initSecrets(ctx, k, values); err != nil {
-			return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
-		}
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s with the saved values\n", k.release)
-		if err := k.helmWait(ctx, o.timeout, installArgs...); err != nil {
-			return fmt.Errorf("install release %s: %w", k.release, err)
-		}
-		if !values.temporalBundled() {
-			if err := checkTemporalStopped(ctx, k, values); err != nil {
-				return err
-			}
+		if err := step(stepInstall, func() error { return installForRestore(ctx, k, o, installArgs, values) }); err != nil {
+			return err
 		}
 	}
 
-	if err := replaceData(ctx, k, values, o, load); err != nil {
+	if err := replaceData(ctx, k, values, o, load, step); err != nil {
 		return err
 	}
 	warnMissingLicense(ctx, k, values)
 	return status(ctx, k)
+}
+
+// installForRestore installs the release of the backup with its saved values,
+// after it makes the Secrets that the backup does not hold.
+func installForRestore(ctx context.Context, k *kube, o restoreOptions, installArgs []string, values *chartValues) error {
+	if err := initSecrets(ctx, k, values); err != nil {
+		return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s with the saved values\n", k.release)
+	if err := k.helmWait(ctx, o.timeout, installArgs...); err != nil {
+		return fmt.Errorf("install release %s: %w", k.release, err)
+	}
+	if values.temporalBundled() {
+		return nil
+	}
+	return checkTemporalStopped(ctx, k, values)
 }
 
 func restoreKeySecrets(ctx context.Context, k *kube, secrets []savedSecret, force bool) error {

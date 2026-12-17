@@ -174,12 +174,12 @@ workload.
 | `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. |
 | `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
 | `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. Without `--resume`, it takes a free lock and frees it after, or runs in an open maintenance window and keeps that lock. |
-| `rollback --backup <dir> [--confirm-release <release>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. |
+| `rollback --backup <dir> [--restore-again] [--confirm-release <release>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. A rollback that failed after the restore continues when you run it again: it keeps the databases and the data written since. To restore them a second time, add `--restore-again`. |
 | `maintenance on\|off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. `off` refuses a run in progress and an unfinished upgrade, rollback or restore unless you add `--force`. |
 | `maintenance unlock --force [--confirm-release <release>] [--apply]` | Removes the lock of an operation that no longer runs. |
 | `backup [create] --dir <dir> --recipient <pem> [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the scheduled backups of the release once: the backup CronJob, and the base backup of `postgresql.mode: cloudnativepg`. `doctor`, `health` and the preflight of `upgrade` warn when the last of these backups failed or is missing. With `--backup-skip-databases`, the preflight refuses the upgrade of a CloudNativePG install without a good base backup and WAL archive. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. |
-| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--apply]` | Restores the key Secrets and the databases of a backup. `--stamp` restores an in-cluster backup. |
+| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--restore-again] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
 
 Each run takes the lock with its own holder id (`user@host/<run id>`) and
 records it in the journal. Another run, also of the same person on the same
@@ -421,7 +421,7 @@ The `data` of each command:
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
-| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases"}` |
 | `license show` | `{"verified": false, "hasCredential", "license"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
 | `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"fail"\|"skipped"}` |

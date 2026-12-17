@@ -116,7 +116,8 @@ func TestReplaceData(t *testing.T) {
 			values := &chartValues{facts: chartFacts{Databases: []string{"nullify"}}}
 			values.Advanced.Jobs.Namespace = "scan-jobs"
 
-			err := replaceData(t.Context(), k, values, restoreOptions{chart: chartSource{ref: "/chart"}, timeout: tt.timeout}, func(context.Context) error { return tt.load })
+			err := replaceData(t.Context(), k, values, restoreOptions{chart: chartSource{ref: "/chart"}, timeout: tt.timeout}, func(context.Context) error { return tt.load },
+				func(_ string, run func() error) error { return run() })
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCalls, loggedCalls(t, log))
 		})

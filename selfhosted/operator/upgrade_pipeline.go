@@ -30,6 +30,7 @@ const (
 	stepMigrate   = "migrate"
 	stepRestore   = "restore"
 	stepRollback  = "rollback"
+	stepInstall   = "install"
 )
 
 // retryDelay is the wait before the one retry of a release download whose
@@ -1084,7 +1085,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
 			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
 		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmRelease: k.release}); err != nil {
-			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s --apply again when the cause is fixed", err, j.BackupDir))
+			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s --confirm-release %s --apply again when the cause is fixed", err, j.BackupDir, k.release))
 		}
 		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
 			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))

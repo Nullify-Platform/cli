@@ -68,10 +68,15 @@ type journal struct {
 	ValuesSHA256  []string `json:"valuesSHA256,omitempty"`
 	Set           []string `json:"set,omitempty"`
 	BackupDir     string   `json:"backupDir,omitempty"`
-	Recipient     string   `json:"recipient,omitempty"`
-	SkipDatabases bool     `json:"skipDatabases,omitempty"`
-	NoBackup      bool     `json:"noBackup,omitempty"`
-	SkipVerify    bool     `json:"skipVerify,omitempty"`
+	// BackupSHA256 is the checksum of the checksums file of the backup that a
+	// rollback or a restore reads. It names the backup wherever its folder is.
+	BackupSHA256 string `json:"backupSHA256,omitempty"`
+	// TargetRevision is the helm revision that a rollback goes back to.
+	TargetRevision int    `json:"targetRevision,omitempty"`
+	Recipient      string `json:"recipient,omitempty"`
+	SkipDatabases  bool   `json:"skipDatabases,omitempty"`
+	NoBackup       bool   `json:"noBackup,omitempty"`
+	SkipVerify     bool   `json:"skipVerify,omitempty"`
 	// IncludeVulnDatabase is true when the backup holds the vulnerability
 	// database.
 	IncludeVulnDatabase bool `json:"includeVulnDatabase,omitempty"`
@@ -184,7 +189,7 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 // upgrade and ends the journal.
 func (j *journal) revertHint(k *kube) string {
 	if j.BackupDir != "" && !j.SkipDatabases && !j.NoBackup {
-		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --apply", j.BackupDir)
+		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --confirm-release %s --apply", j.BackupDir, k.release)
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: restore the provider snapshot of the databases taken before the upgrade, run helm rollback %s %d --namespace %s, "+
@@ -238,12 +243,22 @@ func (j *journal) record(step, state, detail string, now time.Time) {
 	j.Steps = append(j.Steps, journalStep{Name: step, State: state, At: now.UTC(), Detail: detail})
 }
 
-// failedStep returns the name of the step that failed, or "".
-// stepDone reports whether the journal records the step as done.
-func (j *journal) stepDone(name string) bool {
-	return slices.ContainsFunc(j.Steps, func(s journalStep) bool { return s.Name == name && s.State == stepDone })
+// step returns the record of a step, or an empty one.
+func (j *journal) step(name string) journalStep {
+	for _, s := range j.Steps {
+		if s.Name == name {
+			return s
+		}
+	}
+	return journalStep{}
 }
 
+// stepDone reports whether the journal records the step as done.
+func (j *journal) stepDone(name string) bool {
+	return j.step(name).State == stepDone
+}
+
+// failedStep returns the name of the step that failed, or "".
 func (j *journal) failedStep() string {
 	for _, s := range j.Steps {
 		if s.State == stepFailed {

@@ -1294,8 +1294,8 @@ nullify selfhosted registry status				active
 nullify selfhosted release				active
 nullify selfhosted release download	<version>		bundle,dir,no-chart,no-infra	active
 nullify selfhosted release verify	[<version>]		chart,file,signature	active
-nullify selfhosted restore			apply,confirm-release,force,from,secrets-key,secrets-only,stamp	active
-nullify selfhosted rollback			apply,backup,confirm-release	active
+nullify selfhosted restore			apply,confirm-release,force,from,restore-again,secrets-key,secrets-only,stamp	active
+nullify selfhosted rollback			apply,backup,confirm-release,restore-again	active
 nullify selfhosted rollout				active
 nullify selfhosted rollout status			timeout	active
 nullify selfhosted secrets				active
