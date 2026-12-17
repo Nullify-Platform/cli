@@ -167,6 +167,29 @@ func TestLicenseResult(t *testing.T) {
 			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "expires soon", summary: summary(now.AddDate(0, 0, 10)), wantStatus: statusWarn,
 			wantDetail: "licence lic-1 expires on 2026-12-17", wantFix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
+		{name: "revoked by the stored licence state",
+			summary: func() LicenseSummary {
+				s := summary(now.AddDate(1, 0, 0))
+				s.IntegrityChecked, s.IntegrityNote = true, "licence revoked: Nullify refused the usage report of this installation at 2026-12-06T22:48:51Z"
+				return s
+			}(),
+			wantStatus: statusFail,
+			wantDetail: "licence lic-1: licence revoked: Nullify refused the usage report of this installation at 2026-12-06T22:48:51Z. " +
+				"The install is read-only: no new runs start and only administrators can sign in",
+			wantFix: "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify"},
+		{name: "refused by the install", err: fmt.Errorf("%w: licence lic-1 is revoked. Next: ask Nullify for a new licence of this install", ErrLicenseRefused), wantStatus: statusFail,
+			wantDetail: "the install does not accept the licence: licence lic-1 is revoked. Next: ask Nullify for a new licence of this install. " +
+				"The install is read-only: no new runs start and only administrators can sign in",
+			wantFix: "take the next step above, then run nullify selfhosted license install <license.json> --apply"},
+		{name: "licence state not checked",
+			summary: func() LicenseSummary {
+				s := summary(now.AddDate(1, 0, 0))
+				s.IntegrityNote = "the stored licence state was not read"
+				return s
+			}(),
+			wantStatus: statusWarn,
+			wantDetail: "licence lic-1 names install install-a and expires on 2027-12-07, but the licence state of the install was not checked: the stored licence state was not read",
+			wantFix:    "upgrade to a release that checks the licence state, or run nullify selfhosted doctor --in-cluster again"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

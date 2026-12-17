@@ -193,7 +193,7 @@ func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
 
 	require.Equal(t, []checkResult{{check: "license", status: statusPass, detail: "licence lic-1 names install install-a and expires on 2999-01-01"}}, r.results)
 	require.Equal(t, []LicenseRequest{{License: doc, Secret: "nullify-license", InstallID: "install-a",
-		Deployment: Deployment{BillingMode: "offline", AIMode: "byo", Products: []string{"sast"}}}}, authority.requests)
+		Deployment: Deployment{BillingMode: "offline", AIMode: "byo", Products: []string{"sast"}}, Admit: true}}, authority.requests)
 }
 
 func TestCheckLicenseRefusesADownloadLicence(t *testing.T) {

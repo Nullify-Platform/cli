@@ -253,6 +253,9 @@ func TestCommand(t *testing.T) {
 			"kubectl " + global + " --namespace nullify-jobs get pods --selector nullify.io/job-owner=nullify --output=custom-columns=" + podColumns + " --no-headers",
 		}
 	}
+	statusCommandCalls := func(global string) []string {
+		return append(statusCalls(global), "helm "+strings.ReplaceAll(global, "--context", "--kube-context")+" --namespace nullify get values nullify --all --output json")
+	}
 	tests := []struct {
 		name      string
 		dir       func(*testing.T) string
@@ -270,12 +273,12 @@ func TestCommand(t *testing.T) {
 			args:      []string{"status", "--kube-context", "prod"},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}},
 			want:      "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
-			wantCalls: statusCalls("--context prod")},
+			wantCalls: statusCommandCalls("--context prod")},
 		{name: "without a flag the current context", dir: noCheckout,
 			args:      []string{"status"},
 			responses: []response{{match: "kubectl config current-context", out: "ctx-a\n"}, {match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}},
 			want:      "PASS  release: revision 3, chart 1.2.0, app 1.2.0, deployed\n\n\n",
-			wantCalls: append([]string{"kubectl config current-context"}, statusCalls("--context ctx-a")...)},
+			wantCalls: append([]string{"kubectl config current-context"}, statusCommandCalls("--context ctx-a")...)},
 		{name: "status of an unreachable cluster names the way out", dir: noCheckout,
 			args:      []string{"status", "--kube-context", "gone"},
 			responses: []response{{match: "helm*list*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: context \"gone\" does not exist"}},
@@ -291,7 +294,7 @@ func TestCommand(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: strings.Replace(deployed, "deployed", "failed", 1)}},
 			want: "FAIL  release: revision 3, chart 1.2.0, app 1.2.0, failed (fix: Review the Helm history and migration Job logs for " +
 				"release \"nullify\" in namespace \"nullify\" on context \"prod\". Migrations are forward only. Roll back only to a chart that supports the current database schema.)\n\n\n",
-			wantCalls: statusCalls("--context prod"),
+			wantCalls: statusCommandCalls("--context prod"),
 			wantErr:   ErrChecksFailed},
 		{name: "doctor of an unreachable cluster fails the cluster check with its fix", dir: noCheckout,
 			args: []string{"doctor", "--kube-context", "gone", "--chart", "/chart"},

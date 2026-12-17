@@ -96,11 +96,28 @@ func statusCommand(s *settings) *cobra.Command {
 				clusterFacts(cmd.Context(), k, &result)
 				sink.data, sink.hasData = result, true
 			}
-			return status(cmd.Context(), k)
+			return statusWithLicence(cmd.Context(), k)
 		},
 	}
 	cmd.Flags().StringVar(&plane, "plane", planeAuto, "auto, api (GET /admin/install only) or cluster (kubectl and helm only)")
 	return cmd
+}
+
+// statusWithLicence prints the status of the release and then checks its
+// licence (checkInstalledLicense), which the cluster plane cannot read from
+// GET /admin/install.
+func statusWithLicence(ctx context.Context, k *kube) error {
+	statusErr := status(ctx, k)
+	if statusErr != nil && !errors.Is(statusErr, ErrChecksFailed) {
+		return statusErr
+	}
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return statusErr
+	}
+	r := &report{out: k.stdout}
+	checkInstalledLicense(ctx, k, values, r)
+	return errors.Join(statusErr, r.result())
 }
 
 // overLimit explains a count above the limit of the licence, as after a
