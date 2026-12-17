@@ -284,7 +284,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		strings.Join(tocScriptCommand(), " "),
 		"env PGHOST=workflow.test sh -c " + restoreScript + " sh work ",
 		strings.Join(tocScriptCommand(), " "),
-		"env PGHOST=workflow.test sh -c " + restoreScript + " sh visibility",
+		"env PGHOST=workflow.test sh -c " + restoreScript + " sh visibility ",
 	}, commands)
 }
 
