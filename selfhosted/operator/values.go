@@ -377,6 +377,7 @@ type advancedValues struct {
 	Jobs struct {
 		Namespace                 string   `json:"namespace"`
 		ClusterDomain             string   `json:"clusterDomain"`
+		MaxConcurrent             int      `json:"maxConcurrent"`
 		RuntimeClassName          string   `json:"runtimeClassName"`
 		SandboxAllowedEgressCIDRs []string `json:"sandboxAllowedEgressCIDRs"`
 		Sandbox                   struct {

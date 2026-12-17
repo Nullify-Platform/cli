@@ -227,8 +227,12 @@ type answers struct {
 	licenseAIMode string
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
-	objectStoreCIDRs    []string
-	imageRegistry       string
+	objectStoreCIDRs []string
+	imageRegistry    string
+	awsRoleARN       string
+	// concurrentJobs is the limit of concurrent Jobs on a small cluster, or 0
+	// for the default of the chart.
+	concurrentJobs      int
 	sbomImageMirror     string
 	vulndbBundleVersion string
 
@@ -522,6 +526,10 @@ func (a *answers) questions() []question {
 			question{field: &a.bedrockRegion, flag: "bedrock-region", prompt: "AWS region of Amazon Bedrock"},
 			question{field: &a.bedrockModelSpec, flag: "bedrock-models", prompt: "Bedrock models as id=wire:inputUSD:outputUSD per million tokens, comma-separated; wire is the model id or inference profile, e.g. sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15",
 				usage: "Bedrock models as id=wire:inputUSD:outputUSD, comma-separated: the Nullify model id, the Bedrock model id or inference profile, and the prices of your AWS agreement per million tokens"})
+	}
+	if a.awsIdentity() {
+		qs = append(qs, question{field: &a.awsRoleARN, flag: "aws-role-arn", prompt: "ARN of the IAM role of the ServiceAccounts, for IRSA (empty: EKS Pod Identity associations)", optional: true,
+			usage: "ARN of the IAM role that the ServiceAccounts of the release use for Amazon S3, Amazon RDS or Amazon Bedrock, for IRSA (advanced.workloadIdentity.aws.roleArn); empty with EKS Pod Identity"})
 	}
 	if a.gateway() {
 		qs = append(qs,
@@ -1245,6 +1253,9 @@ func (a *answers) validate() error {
 	if err := a.refuseSaaSSourceControl(); err != nil {
 		return err
 	}
+	if a.awsIdentity() && a.awsRoleARN != "" && !awsRoleARN.MatchString(a.awsRoleARN) {
+		return invalid("--aws-role-arn %q is not the ARN of an IAM role (want arn:aws:iam::<account id>:role/<name>)", a.awsRoleARN)
+	}
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
 	}
@@ -1421,6 +1432,9 @@ func (a *answers) values() map[string]any {
 	if a.sandboxRuntimeClass != "" {
 		advanced["jobs"] = map[string]any{"sandbox": map[string]any{"runtimeClassName": a.sandboxRuntimeClass}}
 	}
+	if a.concurrentJobs > 0 {
+		advanced["jobs"].(map[string]any)["maxConcurrent"] = a.concurrentJobs
+	}
 	if a.sandboxDNSIP != "" {
 		advanced["sandbox"] = map[string]any{"dns": map[string]any{"clusterIP": a.sandboxDNSIP}}
 	}
@@ -1475,6 +1489,9 @@ func (a *answers) values() map[string]any {
 
 	if a.imageRegistry != "" {
 		advanced["images"] = map[string]any{"registry": a.imageRegistry}
+	}
+	if a.awsIdentity() && a.awsRoleARN != "" {
+		advanced["workloadIdentity"] = map[string]any{"aws": map[string]any{"roleArn": a.awsRoleARN}}
 	}
 	if a.keysSecret != "" {
 		advanced["keys"] = map[string]any{"existingSecret": keysSecretName}
@@ -1841,6 +1858,12 @@ func (a *answers) nextSteps() string {
 	if a.keysSecret != "" {
 		lines = append(lines, "  kubectl -n nullify apply -f "+a.keysSecret+"   # the wrapping key; keep a copy offline")
 	}
+	if a.storeWorkloadIdentity() {
+		lines = append(lines, "Amazon S3: the release makes no buckets and no IAM role. Before the install, make them; the preview of nullify selfhosted setup -f "+a.output+" lists the bucket names.")
+		if a.platform == "eks" && a.awsRoleARN == "" {
+			lines = append(lines, "  --aws-role-arn is empty: make an EKS Pod Identity association for each ServiceAccount of the release, or set the role for IRSA.")
+		}
+	}
 	app := "https://" + a.domain
 	switch a.scm {
 	case scmGitLab:
@@ -2188,6 +2211,15 @@ func (a *answers) postgresValuesAuth() bool {
 // eks infra overlay sets), not with an access key.
 func (a *answers) storeWorkloadIdentity() bool {
 	return a.external(a.storeMode) && a.storeProvider == "s3" && a.storeAuth == "workloadIdentity"
+}
+
+// awsRoleARN matches the ARN of an IAM role in each AWS partition.
+var awsRoleARN = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$`)
+
+// awsIdentity reports an EKS release whose ServiceAccounts call AWS: Amazon S3,
+// Amazon RDS with IAM sign-in, or Amazon Bedrock.
+func (a *answers) awsIdentity() bool {
+	return a.platform == "eks" && (a.storeWorkloadIdentity() || a.awsDatabase() && a.postgresAuth == "rdsIam" || slices.Contains(a.aiProviderList(), "bedrock"))
 }
 
 // awsDefault is onEKS on the platform eks, where the infra module gives the

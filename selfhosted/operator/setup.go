@@ -48,6 +48,8 @@ type SetupResult struct {
 	// ConnectionSettings are the webhook and callback URLs to register at
 	// the source control system and the identity provider.
 	ConnectionSettings []string `json:"connectionSettings,omitempty"`
+	// Outbound are the addresses that a firewall must allow.
+	Outbound []SetupOutbound `json:"outbound,omitempty"`
 	// VulnDataImport is the progress of the first vulnerability data import
 	// when setup ends before it; scans wait for it.
 	VulnDataImport string `json:"vulnDataImport,omitempty"`
@@ -328,6 +330,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
+	a.concurrentJobs = r.cluster.concurrentJobs()
 	if a.profile == "" && a.licenseAirgapped {
 		a.profile = "airgapped"
 	}
@@ -626,6 +629,7 @@ func (r *setupRun) summary() {
 	if r.a.createSecrets {
 		r.result.Before = temporalDatabaseSteps(k, r.a, values)
 	}
+	stores := objectStoreSteps(r.a, values)
 
 	r.say("\nSetup will create in context %s:", k.context)
 	for _, item := range creates {
@@ -636,6 +640,13 @@ func (r *setupRun) summary() {
 		for _, line := range r.result.Before {
 			r.say("  %s", line)
 		}
+	}
+	if len(stores) > 0 {
+		r.say("\nBefore setup --apply, prepare Amazon S3:")
+		for _, line := range stores {
+			r.say("  - %s", line)
+		}
+		r.result.Before = append(r.result.Before, stores...)
 	}
 	r.say("\nAddresses:")
 	public := false
@@ -656,10 +667,47 @@ func (r *setupRun) summary() {
 			r.say("  - %s", line)
 		}
 	}
+	if r.a.githubApp() {
+		r.say("\nRepositories: as soon as the release runs, and before anybody signs in, it clones the repositories that the GitHub App can read. To limit them, give the App access to fewer repositories on GitHub first.")
+	}
+	r.sayOutbound()
 	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode), dataPlace(values.ObjectStore.Mode), aiText(values))
+	if jobs := values.Advanced.Jobs.MaxConcurrent; jobs > 0 {
+		r.say("Jobs: at most %d at the same time (advanced.jobs.maxConcurrent)%s.", jobs, smallClusterText(jobs, r.cluster))
+	}
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
 	}
+}
+
+// sayOutbound prints the addresses that a firewall must allow.
+func (r *setupRun) sayOutbound() {
+	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic}
+	downloads := r.s.downloadHost(r.cmd.Context(), r.lic.claims, r.values.chartVersion)
+	r.result.Outbound = c.outboundAddresses(downloads)
+	if len(r.result.Outbound) == 0 {
+		return
+	}
+	r.say("\nOutbound addresses to allow, if a firewall or a proxy limits outbound traffic:")
+	for _, o := range r.result.Outbound {
+		r.say("  %s:%s  from %s: %s", o.Host, o.Port, o.From, o.Use)
+	}
+	if downloads == "" && !r.s.offline(r.lic.claims) {
+		r.say("  *.s3.<AWS region>.amazonaws.com:443  from %s: %s; the download link names the host", fromBoth, outboundDownloads)
+	}
+	r.say("  Scans and the vulnerability data import call more hosts: %s", outboundDocs)
+	if r.a.saasWebhooks() && r.a.githubApp() {
+		r.say("  Inbound: GitHub.com sends the webhooks from the addresses in the hooks list of https://api.github.com/meta")
+	}
+}
+
+// smallClusterText explains the limit of concurrent Jobs that setup chose for
+// a small cluster.
+func smallClusterText(jobs int, cluster detectedCluster) string {
+	if jobs != cluster.concurrentJobs() {
+		return ""
+	}
+	return fmt.Sprintf(", because the nodes have %d CPUs together; raise it in a values file when you add nodes", cluster.MilliCPU/1000)
 }
 
 // backupAdvice says how to back up the databases of a release that makes no
@@ -779,12 +827,16 @@ func (r *setupRun) saveState(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		cert, keyPath, err := newBackupRecipient(dir, r.k.release, time.Now())
-		if err != nil {
-			return err
+		cert, keyPath := savedBackupRecipient(dir)
+		if cert != nil {
+			r.say("  uses the backup key %s of an earlier setup: copy it to safe storage now, if you did not; a restore of a backup needs it", keyPath)
+		} else {
+			if cert, keyPath, err = newBackupRecipient(dir, r.k.release, time.Now()); err != nil {
+				return err
+			}
+			r.say("  wrote the backup key %s: copy it to safe storage now; a restore of a backup needs it", keyPath)
 		}
 		r.state.recipient, r.result.BackupKey = cert, keyPath
-		r.say("  wrote the backup key %s: copy it to safe storage now; a restore of a backup needs it", keyPath)
 	}
 	if err := ensureNamespace(ctx, r.k); err != nil {
 		return err
@@ -1034,7 +1086,7 @@ func (r *setupRun) nextSteps() []string {
 	default:
 		steps = append(steps, "Make sure that the GitHub App has the webhook URL and the callback URLs of this install: nullify selfhosted bootstrap prints them.")
 	}
-	steps = append(steps, "Finish the onboarding in the web app as an administrator.")
+	steps = append(steps, "Finish the onboarding in the web app as an administrator: it starts the reviews and the scheduled scans.")
 	if r.result.BackupKey != "" {
 		steps = append(steps, "Copy the backup key "+r.result.BackupKey+" to safe storage; restore needs it.")
 	}
