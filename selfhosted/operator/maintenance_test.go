@@ -209,7 +209,7 @@ func TestMaintenanceOnRefusesAHeldLockBeforeItStopsAnything(t *testing.T) {
 		{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", time.Now())},
 	})
 
-	err := maintenanceOn(t.Context(), testKube(), "45m")
+	err := maintenanceOn(t.Context(), testKube(), "45m", false)
 
 	require.ErrorIs(t, err, ErrMaintenanceLocked)
 	require.ErrorContains(t, err, "other@laptop")

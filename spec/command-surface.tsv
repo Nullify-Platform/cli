@@ -1279,7 +1279,7 @@ nullify selfhosted license usage export			file,from,license-secret,signing-key,s
 nullify selfhosted logs	<component> [-- kubectl logs flags...]		since,tail	active
 nullify selfhosted maintenance				active
 nullify selfhosted maintenance off			apply,force	active
-nullify selfhosted maintenance on			apply	active
+nullify selfhosted maintenance on			apply,stop-temporal	active
 nullify selfhosted maintenance status				active
 nullify selfhosted maintenance unlock			apply,confirm-release,force	active
 nullify selfhosted migrate				active
