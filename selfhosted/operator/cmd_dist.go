@@ -227,6 +227,27 @@ func (s *settings) channel(ctx context.Context) (*release.Channel, LicenseClaims
 	return ch, claims, err
 }
 
+// installChannel returns the release channel of the licence of --license or
+// of the install profile, else of the licence Secret of the release, which
+// the CLI reads with the kube access of the operator. An operator on a new
+// machine then needs no local copy of the licence. The licence of the Secret
+// gets the same checks as a --license file.
+func (s *settings) installChannel(cmd *cobra.Command) (*release.Channel, error) {
+	if s.installLicense != nil || s.g.license != "" {
+		ch, _, err := s.channel(cmd.Context())
+		return ch, err
+	}
+	bundle, err := installedLicenseBundle(cmd, s)
+	if err != nil {
+		return nil, fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return nil, fmt.Errorf("read the licence in the licence Secret of the release: %w", err)
+	}
+	return s.channelFor(cmd.Context(), bundle, claims)
+}
+
 // channelFor returns the release channel of a licence bundle. With
 // --release-key-file, it checks that the distribution service publishes a key
 // of that file.
