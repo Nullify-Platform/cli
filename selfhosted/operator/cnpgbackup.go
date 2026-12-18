@@ -168,13 +168,15 @@ func checkBackups(ctx context.Context, k *kube, values *chartValues, onlyRecover
 
 	clusterName := name(k.release, "pg")
 	var cluster cnpgCluster
+	var results []checkResult
 	if err := k.getJSON(ctx, &cluster, "clusters.postgresql.cnpg.io", clusterName); err != nil {
-		r.warn("postgres cluster "+clusterName, "the Cluster cannot be read: "+err.Error())
-		return
-	}
-	results := append(cnpgArchiveResults(cluster), readCNPGBackupResult(ctx, k, clusterName, now))
-	for i := range results {
-		results[i] = nameBlockedArchive(results[i], values)
+		results = []checkResult{{check: "postgres cluster " + clusterName, status: statusWarn, detail: "the Cluster cannot be read: " + err.Error(),
+			fix: "give your kubeconfig user read access to clusters.postgresql.cnpg.io in namespace " + k.namespace}}
+	} else {
+		results = append(cnpgArchiveResults(cluster), readCNPGBackupResult(ctx, k, clusterName, now))
+		for i := range results {
+			results[i] = nameBlockedArchive(results[i], values)
+		}
 	}
 	for _, result := range results {
 		if onlyRecovery && result.status == statusWarn {
