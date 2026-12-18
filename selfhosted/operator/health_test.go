@@ -374,7 +374,7 @@ func TestVulnDatabaseResult(t *testing.T) {
 
 func unavailableFeed(name string) checkResult {
 	return checkResult{check: "vulnerability feed " + name, status: statusWarn,
-		detail: "not healthy, never imported, so its findings are missing. Cause: the import state is unavailable",
+		detail: "not healthy, the last import is unknown. Cause: the import state is unavailable",
 		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-" + name + " tries again on its schedule"}
 }
 

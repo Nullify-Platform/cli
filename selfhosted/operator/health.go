@@ -738,13 +738,14 @@ type vendorFeed struct {
 // result says which findings a failing feed holds back. The scans run without
 // the feed, so it is a warning.
 func (f vendorFeed) result() checkResult {
-	missing := "never imported, so its findings are missing"
-	if !f.FinishedAt.IsZero() {
-		missing = "last imported " + f.FinishedAt.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
-	}
 	failing := "not healthy"
+	missing := "the last import is unknown"
 	if !f.FailingSince.IsZero() {
 		failing = "failing since " + f.FailingSince.UTC().Format(time.RFC3339)
+		missing = "never imported, so its findings are missing"
+	}
+	if !f.FinishedAt.IsZero() {
+		missing = "last imported " + f.FinishedAt.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
 	}
 	return checkResult{check: "vulnerability feed " + f.Name, status: statusWarn,
 		detail: fmt.Sprintf("%s, %s. Cause: %s", failing, missing, firstNonEmpty(cell(f.Error), "not recorded")),
