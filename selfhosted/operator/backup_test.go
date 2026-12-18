@@ -281,13 +281,13 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=visibility --dbname=visibility --host=workflow.test",
 		strings.Join(tocScriptCommand(), " "),
-		"sh -c " + restoreScript + " sh appdb ",
+		"sh -c " + restoreScript + " sh appdb " + keepLicenseStateSQL + " " + mergeLicenseStateSQL,
 		strings.Join(tocScriptCommand(), " "),
-		"env PGHOST=recovery.test sh -c " + restoreScript + " sh findings ",
+		"env PGHOST=recovery.test sh -c " + restoreScript + " sh findings  ",
 		strings.Join(tocScriptCommand(), " "),
-		"env PGHOST=workflow.test sh -c " + restoreScript + " sh work ",
+		"env PGHOST=workflow.test sh -c " + restoreScript + " sh work  ",
 		strings.Join(tocScriptCommand(), " "),
-		"env PGHOST=workflow.test sh -c " + restoreScript + " sh visibility ",
+		"env PGHOST=workflow.test sh -c " + restoreScript + " sh visibility  ",
 	}, commands)
 }
 
@@ -399,7 +399,7 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 	require.Contains(t, restore, "DROP %s IF EXISTS %I.%I CASCADE")
 	require.Contains(t, restore, "DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE")
 	require.Contains(t, restore, "DROP SCHEMA IF EXISTS %I CASCADE")
-	require.Contains(t, restore, " sh appdb SELECT set_config(")
+	require.Contains(t, restore, " sh appdb "+keepLicenseStateSQL+"SELECT set_config(")
 }
 
 func TestClearSchemasSQLQuotesSchemaNames(t *testing.T) {
@@ -695,6 +695,7 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 		name        string
 		tools       map[string]string
 		restoreExit string
+		after       string
 		wantDump    string
 		wantRestore string
 	}{
@@ -704,6 +705,10 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n"},
 		{name: "unreadable dump", restoreExit: "1",
 			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\n"},
+		{name: "SQL after the dump", tools: map[string]string{"pg-tool": pgTool}, after: "AFTER",
+			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "CLEAR\nCREATE TABLE from_pg_tool ();\nAFTER\n"},
+		{name: "SQL after an unreadable dump comes after the command that stops psql", restoreExit: "1", after: "AFTER",
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\nAFTER\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			bin := t.TempDir()
@@ -721,7 +726,7 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 			}
 
 			require.Equal(t, tt.wantDump, run(dumpScript))
-			require.Equal(t, tt.wantRestore, run(restoreScript, "CLEAR"))
+			require.Equal(t, tt.wantRestore, run(restoreScript, "CLEAR", tt.after))
 		})
 	}
 }
