@@ -89,10 +89,22 @@ func valuesSetting(files []string, path []string) (string, bool) {
 
 // writeInstallLicense writes the licence bundle to the licence Secret of the
 // release. The credential gets its own key when the chart of values and the
-// chart of a release that runs now both read it there.
+// chart of a release that runs now both read it there. When the Secret holds a
+// newer licence of the same install, for example one that the licence sync
+// installed, it keeps that licence and lic then holds it.
 func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic *installLicenseFile) error {
 	current, installed, _, err := readSecret(ctx, k, lic.secret)
 	if err != nil {
+		return err
+	}
+	if kept, claims, ok := newerInstalledLicense(lic.bundle, installed); ok {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s has licence %s, newer than licence %s of %s; kept it\n",
+			lic.secret, claims.ID, lic.claims.ID, filepath.Base(lic.path))
+		lic.bundle, lic.claims = kept, claims
+		return nil
+	}
+	lic.bundle = withInstalledLicense(lic.bundle, installed)
+	if lic.claims, err = lic.bundle.claims(); err != nil {
 		return err
 	}
 	split := values != nil && values.facts.splitsCredential()
@@ -133,4 +145,24 @@ func verifyInstallLicense(ctx context.Context, k *kube, lic *installLicenseFile)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "licence %s verified: customer %s, plan %s, install %s\n", summary.ID, summary.Customer, summary.Plan, summary.InstallID)
 	return nil
+}
+
+// newerInstalledLicense returns the licence in the data of the licence Secret,
+// with its install credential, when it is a newer licence of the install of
+// bundle and the Secret has a credential. Then the Secret needs no write.
+func newerInstalledLicense(bundle LicenseBundle, installed map[string][]byte) (LicenseBundle, LicenseClaims, bool) {
+	credential, err := credentialOf(installed)
+	if err != nil || credential == "" {
+		return LicenseBundle{}, LicenseClaims{}, false
+	}
+	current, err := parseLicenseBundle(installed[licenseSecretKey])
+	if err != nil {
+		return LicenseBundle{}, LicenseClaims{}, false
+	}
+	currentClaims, currentErr := current.claims()
+	claims, err := bundle.claims()
+	if currentErr != nil || err != nil || claims.InstallID != currentClaims.InstallID || !olderLicense(claims, currentClaims) {
+		return LicenseBundle{}, LicenseClaims{}, false
+	}
+	return LicenseBundle{License: current.License, Credential: credential}, currentClaims, true
 }

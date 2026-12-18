@@ -415,7 +415,7 @@ func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, split
 	if current, err := parseLicenseBundle(installed[licenseSecretKey]); err == nil {
 		if claims, err := current.claims(); err == nil && olderLicense(next, claims) {
 			return nil, fmt.Errorf("%w: licence %s (serial %d, issued %s) is older than the installed licence %s (serial %d, issued %s), "+
-				"and the install refuses an older licence. Nothing changed. Install the newest licence that Nullify sent",
+				"and the install refuses an older licence. Nothing changed: the installed licence stays. It came from Nullify as a file or through the licence sync, and nullify selfhosted license show prints it",
 				ErrLicenseInvalid, next.ID, next.Serial, next.IssuedAt.UTC().Format(time.DateOnly), claims.ID, claims.Serial, claims.IssuedAt.UTC().Format(time.DateOnly))
 		}
 	}
