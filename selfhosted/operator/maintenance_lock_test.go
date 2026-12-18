@@ -205,6 +205,77 @@ func TestUpgradePartialStopRestoresTheWorkloads(t *testing.T) {
 	require.Equal(t, stepQuiesce, j.failedStep())
 }
 
+// TestRollbackThatCannotStopTheWorkloads checks that a rollback that fails to
+// stop the workloads starts them again and frees the lock only when nothing
+// changed the release before: no failed upgrade and no step of an earlier run.
+func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
+	holder := runHolder(t, "me@host/run-1")
+	dir := rollbackBackup(t)
+	const running = `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	const stopped = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"nullify.io/replicas-before-restore":"2"}},"spec":{"replicas":0,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	failedUpgrade := journal{Operation: operationUpgrade, Holder: holder, State: journalFailed,
+		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepDone}, {Name: stepSecrets, State: stepDone}, {Name: stepUpgrade, State: stepFailed}}}
+	failedRollback := journal{Operation: operationRollback, Holder: holder, BackupDir: dir, State: journalFailed, AfterUpgrade: true,
+		Steps: []journalStep{{Name: stepQuiesce, State: stepFailed}}}
+	restoredRollback := journal{Operation: operationRollback, Holder: holder, BackupDir: dir, State: journalFailed,
+		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepRestore, State: stepDone, At: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}, {Name: stepRollback, State: stepFailed}}}
+	tests := []struct {
+		name             string
+		prior            string
+		restoreAgain     bool
+		wantState        string
+		wantAfterUpgrade bool
+		wantSteps        []string
+		wantPatches      int
+		wantLeaseFreed   bool
+		wantMessage      string
+	}{
+		{name: "a rollback with no failed upgrade before it starts the workloads again and frees the lock",
+			wantState: journalAborted, wantSteps: []string{"quiesce=failed"}, wantPatches: 2, wantLeaseFreed: true,
+			wantMessage: "nothing was restored and release nullify runs as before"},
+		{name: "the rollback of a failed upgrade keeps the workloads stopped and the lock",
+			prior: journalConfigMap(t, failedUpgrade), wantState: journalFailed, wantAfterUpgrade: true, wantSteps: []string{"quiesce=failed"}, wantPatches: 1,
+			wantMessage: "did not finish: the failed upgrade before it changed the release or its databases"},
+		{name: "a rollback that continues the failed rollback of a failed upgrade keeps the workloads stopped and the lock",
+			prior: journalConfigMap(t, failedRollback), wantState: journalFailed, wantAfterUpgrade: true, wantSteps: []string{"quiesce=failed"}, wantPatches: 1,
+			wantMessage: "did not finish: the failed upgrade before it changed the release or its databases"},
+		{name: "a rollback that continues a rollback that restored the databases keeps the workloads stopped and the lock",
+			prior: journalConfigMap(t, restoredRollback), wantState: journalFailed, wantSteps: []string{"restore=done", "quiesce=failed"}, wantPatches: 1,
+			wantMessage: "did not finish: an earlier run restored the databases at 2026-12-02T00:00:00Z"},
+		{name: "a rollback with --restore-again after a rollback that restored the databases keeps the workloads stopped and the lock",
+			prior: journalConfigMap(t, restoredRollback), restoreAgain: true, wantState: journalFailed, wantSteps: []string{"quiesce=failed"}, wantPatches: 1,
+			wantMessage: "did not finish: an earlier run restored the databases at 2026-12-02T00:00:00Z"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: installed},
+				{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+				{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+				{match: "kubectl*get configmap nullify-maintenance*", out: tt.prior},
+				{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
+				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+				{match: "kubectl*get deployments*", out: running, next: stopped},
+				{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"nullify-api-7d9"}}]}`},
+				{match: "kubectl*get jobs*", out: `{"items":[]}`},
+			})
+
+			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, restoreAgain: tt.restoreAgain, confirmRelease: "nullify"})
+
+			require.ErrorIs(t, err, ErrWritersRunning)
+			require.ErrorContains(t, err, tt.wantMessage)
+			got := strings.Join(loggedCalls(t, calls), "\n")
+			require.Equal(t, tt.wantPatches, strings.Count(got, "patch deployment/nullify-api"))
+			require.Equal(t, tt.wantLeaseFreed, strings.Contains(got, "delete lease nullify-maintenance"))
+			j, _ := lastJournal(t, calls)
+			require.Equal(t, tt.wantState, j.State)
+			require.Equal(t, tt.wantAfterUpgrade, j.AfterUpgrade)
+			require.Equal(t, tt.wantSteps, stepStates(j))
+		})
+	}
+}
+
 func TestResumeBackupDir(t *testing.T) {
 	tests := []struct {
 		name         string

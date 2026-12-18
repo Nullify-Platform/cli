@@ -159,7 +159,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	from, _ := installedVersion(ctx, k)
 	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
-		State: journalRunning, StartedAt: time.Now().UTC()}
+		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
+		State:        journalRunning, StartedAt: time.Now().UTC()}
+	if prior.continues(operationRollback) {
+		j.Earlier = prior.changedSteps()
+	}
 	if keepData {
 		for _, step := range prior.Steps {
 			if step.State == stepDone && (step.Name == stepRestore || step.Name == stepRollback) {
@@ -180,7 +184,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	switch {
 	case errors.Is(err, ErrLeaseLost):
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
-	case err != nil && j.failedStep() == stepQuiesce:
+	case err != nil && j.failedStep() == stepQuiesce && len(j.changes()) == 0:
 		j.Error = err.Error()
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
 			j.State = journalFailed
@@ -189,6 +193,13 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		}
 		j.State = journalAborted
 		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), releaseLease(cleanup, k, holder))
+	case err != nil && j.failedStep() == stepQuiesce:
+		j.State, j.Error = journalFailed, err.Error()
+		if errors.Is(err, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
+		return errors.Join(fmt.Errorf("%w; the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock. "+
+			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s --confirm-release %s --apply", err, k.release, strings.Join(j.changes(), ", "), o.backupDir, k.release), j.save(cleanup, k, time.Now()))
 	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {
@@ -206,6 +217,44 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
 	return nil
+}
+
+// changes tells what changed the release before this run of a rollback
+// stopped its workloads: the failed upgrade before the rollback, and the
+// steps that an earlier run of the rollback finished. It is empty when
+// nothing changed.
+func (j *journal) changes() []string {
+	var changes []string
+	if j.AfterUpgrade {
+		changes = append(changes, "the failed upgrade before it changed the release or its databases")
+	}
+	for _, step := range j.changedSteps() {
+		switch step.Name {
+		case stepRestore:
+			changes = append(changes, "an earlier run restored the databases at "+step.At.Format(time.RFC3339))
+		case stepRollback:
+			changes = append(changes, fmt.Sprintf("an earlier run rolled helm back to revision %d", j.TargetRevision))
+		}
+	}
+	return changes
+}
+
+// changedSteps returns the restore and rollback steps that this run or an
+// earlier run of the rollback finished, one record of each.
+func (j *journal) changedSteps() []journalStep {
+	var steps []journalStep
+	for _, name := range []string{stepRestore, stepRollback} {
+		step := j.step(name)
+		if step.State != stepDone {
+			i := slices.IndexFunc(j.Earlier, func(s journalStep) bool { return s.Name == name })
+			if i < 0 {
+				continue
+			}
+			step = j.Earlier[i]
+		}
+		steps = append(steps, step)
+	}
+	return steps
 }
 
 // rollbackSteps runs the steps of a rollback on ctx and writes the journal
