@@ -757,6 +757,7 @@ nullify auth switch
 | Command | Description |
 |---------|-------------|
 | `nullify mcp serve` | Start the MCP server for AI coding tools |
+| `nullify mcp login` | Sign in to the hosted MCP server for `nullify mcp serve --remote` |
 | `nullify completion` | Generate shell completions (bash, zsh, fish, powershell) |
 | `nullify api` | Direct API access, one command per API route (see [Command stability](#command-stability)) |
 | `nullify update` | Install the latest release now (`--check` only reports it) |
@@ -881,6 +882,8 @@ The CLI includes a built-in [Model Context Protocol](https://modelcontextprotoco
 The default tool set is read-only. `nullify mcp serve --tools findings-write` adds every tool that changes a finding: allowlist, fix, ticket, feedback, archive and false positive. `--tools default-write` is the default set plus those tools, starting a cloud scan and recording a threat investigation. `--tools all` has every tool. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
 
 `nullify mcp serve --tools selfhosted` operates a self-hosted install through your kubeconfig and needs no Nullify login. Its tools (`selfhosted_status`, `selfhosted_logs` and others) run the matching `nullify selfhosted` command with JSON output and mask credentials. `selfhosted_health`, `selfhosted_doctor`, `selfhosted_diagnose` and `selfhosted_migrate_plan` create temporary Pods or Jobs in the cluster, so they carry no read-only hint. `--tools selfhosted-write` adds the tools that change the install in two steps: `selfhosted_plan` runs the dry run of an install, upgrade, migration, backup, restore, rollback, licence install, maintenance switch or pull secret refresh and returns a `plan_id`, a summary and a preview; `selfhosted_apply` runs that plan with the same `action` and `args` and `confirm: true`. A plan expires after 10 minutes, runs once, and is refused when the install or a local file argument changed after it. A cancelled apply does not stop the change: a long change returns an `operation_id` that `selfhosted_apply_status` reads. Uninstall, purge, key rotation and forced actions are not available as tools.
+
+`nullify mcp serve --remote` runs no tools itself: it relays to the hosted server at `https://mcp.nullify.ai/mcp` (`--remote-url` names another `nullify.ai` server), for a client that starts MCP servers only over stdio. A client that connects to an MCP server over HTTP can use the hosted server directly and needs no relay. The relay signs in to the hosted server in your browser as its own OAuth client, not with your `nullify auth login` session, and keeps that sign-in in `~/.nullify/mcp-remote.json`. Run `nullify mcp login` first when your client gives an MCP server little time to start. `--tools` and `--repo` apply only to the local server.
 
 ### Setup
 

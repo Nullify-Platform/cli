@@ -24,6 +24,19 @@ func configDir() (string, error) {
 	return filepath.Join(home, ".nullify"), nil
 }
 
+// MCPRemotePath returns the private file that holds the hosted MCP relay's
+// sign-in, and creates ~/.nullify with mode 0700 when it is missing.
+func MCPRemotePath() (string, error) {
+	if err := ensureConfigDir(); err != nil {
+		return "", err
+	}
+	dir, err := configDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "mcp-remote.json"), nil
+}
+
 func configPath() (string, error) {
 	dir, err := configDir()
 	if err != nil {

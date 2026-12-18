@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -17,8 +18,10 @@ import (
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/mcp"
+	"github.com/nullify-platform/cli/internal/mcpremote"
 	"github.com/nullify-platform/cli/internal/selfhostedtools"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var mcpCmd = &cobra.Command{
@@ -35,12 +38,21 @@ var mcpServeCmd = &cobra.Command{
 		"The default for calls that name none is fixed when the server starts: --org, NULLIFY_ORG, " +
 		"NULLIFY_GITHUB_OWNER_ID, the git remote's owner, then your default ('nullify org use'). One server serves one instance. " +
 		"The selfhosted and selfhosted-write tool sets operate a self-hosted install through your kubeconfig and need no login: " +
-		"selfhosted reads it, and selfhosted-write also plans and applies changes such as an upgrade or a backup.",
+		"selfhosted reads it, and selfhosted-write also plans and applies changes such as an upgrade or a backup. " +
+		"With --remote it runs no tools itself: it relays to the hosted Nullify MCP server, for AI tools that start MCP servers only over stdio. " +
+		"The relay signs in to the hosted server in your browser as its own OAuth client ('nullify mcp login'), not with your 'nullify auth login' session.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 
 		repoFlag, _ := cmd.Flags().GetString("repo")
 		toolsFlag, _ := cmd.Flags().GetString("tools")
+		remote, remoteURL, err := mcpRemoteFlags(cmd.Flags())
+		if err != nil {
+			return err
+		}
+		if remote {
+			return serveRemoteRelay(ctx, remoteURL)
+		}
 		if set := mcp.ToolSet(toolsFlag); mcp.IsSelfhostedToolSet(set) {
 			if err := mcp.ServeSelfhosted(ctx, set, selfhostedtools.NewRunner(selfhostedCommand)); err != nil {
 				return fmt.Errorf("MCP server error: %w", err)
@@ -345,8 +357,81 @@ func init() {
 	rootCmd.AddCommand(mcpCmd)
 	mcpCmd.AddCommand(mcpServeCmd)
 
-	mcpServeCmd.Flags().String("repo", "", "Repository (owner/name preferred) that findings searches and metrics default to; detected from the git remote if not set")
-	mcpServeCmd.Flags().String("tools", "default", "Tool set to register ("+strings.Join(mcp.ValidToolSets(), ", ")+")")
+	addMCPServeFlags(mcpServeCmd.Flags())
+
+	mcpCmd.AddCommand(mcpLoginCmd)
+	mcpLoginCmd.Flags().String("remote-url", mcpremote.DefaultURL, "Hosted Nullify MCP server to sign in to")
+}
+
+func addMCPServeFlags(flags *pflag.FlagSet) {
+	flags.String("repo", "", "Repository (owner/name preferred) that findings searches and metrics default to; detected from the git remote if not set")
+	flags.String("tools", "default", "Tool set to register ("+strings.Join(mcp.ValidToolSets(), ", ")+")")
+	flags.Bool("remote", false, "Relay to the hosted Nullify MCP server instead of running the tools locally")
+	flags.String("remote-url", mcpremote.DefaultURL, "Hosted Nullify MCP server that --remote relays to")
+}
+
+// mcpRemoteFlags reports whether serve relays to the hosted server, and to
+// which URL. Flags of the local server are refused with --remote.
+func mcpRemoteFlags(flags *pflag.FlagSet) (bool, string, error) {
+	remote, _ := flags.GetBool("remote")
+	remoteURL, _ := flags.GetString("remote-url")
+	switch {
+	case !remote && flags.Changed("remote-url"):
+		return false, "", errors.New("--remote-url needs --remote")
+	case remote && (flags.Changed("tools") || flags.Changed("repo")):
+		return false, "", errors.New("--tools and --repo apply to the local server; the hosted server chooses its own tools")
+	}
+	return remote, remoteURL, nil
+}
+
+var mcpLoginCmd = &cobra.Command{
+	Use:   "login",
+	Short: "Sign in to the hosted MCP server for 'nullify mcp serve --remote'",
+	Long: "Sign in to the hosted Nullify MCP server in your browser, for 'nullify mcp serve --remote'. " +
+		"The relay registers its own OAuth client with the hosted server and keeps that sign-in in ~/.nullify/mcp-remote.json; " +
+		"it does not use your 'nullify auth login' session. Sign in here first when your AI tool gives an MCP server little time to start.",
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		remoteURL, _ := cmd.Flags().GetString("remote-url")
+		client, err := newMCPRemoteClient(remoteURL)
+		if err != nil {
+			return err
+		}
+		return client.SignIn(cmd.Context())
+	},
+}
+
+// serveRemoteRelay relays stdio to the hosted MCP server. Stdout carries
+// only MCP messages; sign-in prompts and relay errors go to stderr.
+func serveRemoteRelay(ctx context.Context, remoteURL string) error {
+	client, err := newMCPRemoteClient(remoteURL)
+	if err != nil {
+		return err
+	}
+	relay := &mcpremote.Relay{Client: client, In: os.Stdin, Out: os.Stdout, Log: os.Stderr}
+	if err := relay.Run(ctx); err != nil {
+		return fmt.Errorf("MCP relay error: %w", err)
+	}
+	return nil
+}
+
+func newMCPRemoteClient(remoteURL string) (*mcpremote.Client, error) {
+	server, err := mcpremote.ParseServerURL(remoteURL, mcpremote.NullifyHosts)
+	if err != nil {
+		return nil, err
+	}
+	path, err := auth.MCPRemotePath()
+	if err != nil {
+		return nil, err
+	}
+	return &mcpremote.Client{
+		Server:      server,
+		Allowed:     mcpremote.NullifyHosts,
+		HTTP:        mcpremote.NewHTTPClient(2 * time.Minute),
+		Store:       mcpremote.Store{Path: path},
+		OpenBrowser: auth.OpenBrowser,
+		Prompt:      os.Stderr,
+	}, nil
 }
 
 func newRefreshingAPIClient(ctx context.Context, authCtx *commandAuthContext, queryParams map[string]string) (*api.Client, error) {
