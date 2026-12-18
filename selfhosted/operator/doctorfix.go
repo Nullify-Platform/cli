@@ -178,7 +178,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 // failed, and command is the next step of the operator.
 func uncheckedLicenseFix(fix *DoctorFix, reason, command string) *DoctorFix {
 	fix.Safe = false
-	fix.Detail += ". " + reason + ", so doctor cannot check the settings that the licence decides. Correct this with the command below, then run doctor --fix again"
+	fix.Detail += ". " + reason + ", so doctor cannot check the settings that the licence decides. Inspect the problem with the command below, correct it, then run doctor --fix again"
 	fix.Command = command
 	return fix
 }

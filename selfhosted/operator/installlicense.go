@@ -23,8 +23,9 @@ type installLicenseFile struct {
 	bundle     LicenseBundle
 	claims     LicenseClaims
 	secret     string
-	// write is false when the licence Secret already holds bundle with its
-	// credential, so the run writes nothing to it.
+	// write is false only when the run keeps a newer installed licence that
+	// the licence Secret holds with its credential. The run then writes
+	// nothing to the Secret.
 	write bool
 }
 
@@ -73,7 +74,7 @@ func resolveInstallLicense(ctx context.Context, k *kube, s *settings, lic *insta
 // keptInstallLicense returns the licence that the licence Secret holds after
 // an install of file: a newer installed licence of the same install, with the
 // credential of the file when the Secret lost it, else file. write is false
-// when the Secret already holds that licence with its credential.
+// only when the newer installed licence stays with its own credential.
 func keptInstallLicense(file LicenseBundle, installed map[string][]byte) (bundle LicenseBundle, write bool) {
 	if kept, _, ok := newerInstalledLicense(file, installed); ok {
 		return kept, false
@@ -155,8 +156,8 @@ func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic 
 	}
 	bundle, write := keptInstallLicense(lic.file, installed)
 	if !bytes.Equal(bundle.License, lic.bundle.License) || bundle.Credential != lic.bundle.Credential {
-		return fmt.Errorf("%w: Secret %s now holds %s, not the licence that this run planned with. The run did not write the licence Secret. Run the command again",
-			ErrLicenseSecretChanged, lic.secret, secretLicenceText(installed))
+		return fmt.Errorf("%w: %s. The run did not write the licence Secret. Run the command again",
+			ErrLicenseSecretChanged, licenceSecretChange(lic, bundle, installed))
 	}
 	if !write {
 		return nil
@@ -178,6 +179,16 @@ func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic 
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: wrote %s to Secret %s\n", filepath.Base(lic.path), lic.secret)
 	return nil
+}
+
+// licenceSecretChange says how the licence Secret of lic changed after
+// resolveInstallLicense read it: only the install credential of the planned
+// licence, or the licence itself.
+func licenceSecretChange(lic *installLicenseFile, kept LicenseBundle, installed map[string][]byte) string {
+	if bytes.Equal(kept.License, lic.bundle.License) {
+		return fmt.Sprintf("the install credential of licence %s in Secret %s changed during the run", lic.claims.ID, lic.secret)
+	}
+	return fmt.Sprintf("Secret %s now holds %s, but the run planned with licence %s", lic.secret, secretLicenceText(installed), lic.claims.ID)
 }
 
 // secretLicenceText names the licence in the data of a licence Secret.
