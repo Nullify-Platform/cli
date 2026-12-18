@@ -222,6 +222,7 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 	tests := []struct {
 		name             string
 		prior            string
+		restoreAgain     bool
 		wantState        string
 		wantAfterUpgrade bool
 		wantSteps        []string
@@ -241,6 +242,9 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 		{name: "a rollback that continues a rollback that restored the databases keeps the workloads stopped and the lock",
 			prior: journalConfigMap(t, restoredRollback), wantState: journalFailed, wantSteps: []string{"restore=done", "quiesce=failed"}, wantPatches: 1,
 			wantMessage: "did not finish: an earlier run restored the databases at 2026-12-02T00:00:00Z"},
+		{name: "a rollback with --restore-again after a rollback that restored the databases keeps the workloads stopped and the lock",
+			prior: journalConfigMap(t, restoredRollback), restoreAgain: true, wantState: journalFailed, wantSteps: []string{"quiesce=failed"}, wantPatches: 1,
+			wantMessage: "did not finish: an earlier run restored the databases at 2026-12-02T00:00:00Z"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -257,7 +261,7 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
 
-			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, confirmRelease: "nullify"})
+			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, restoreAgain: tt.restoreAgain, confirmRelease: "nullify"})
 
 			require.ErrorIs(t, err, ErrWritersRunning)
 			require.ErrorContains(t, err, tt.wantMessage)
