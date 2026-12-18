@@ -224,6 +224,9 @@ type upgradeTarget struct {
 	from     string
 	chart    string
 	sha256   string
+	// vulnMigrations names the releases after from up to the target that add
+	// migrations to the vulnerability database.
+	vulnMigrations []string
 }
 
 // resolveTarget finds release to in the signed index, checks its release.json,
@@ -293,7 +296,32 @@ func verifyTarget(ctx context.Context, k *kube, src releaseSource, index *releas
 		return nil, err
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s verified: release.json signature, chart digest %s, chart archive sha256 %s\n", to, m.Chart.Digest, m.Chart.ArchiveSHA256)
-	return &upgradeTarget{manifest: m, from: from, chart: chart, sha256: m.Chart.ArchiveSHA256}, nil
+	return &upgradeTarget{manifest: m, from: from, chart: chart, sha256: m.Chart.ArchiveSHA256, vulnMigrations: vulnMigrationReleases(ctx, src, index, from, m)}, nil
+}
+
+// vulnMigrationReleases returns the releases after from up to the target
+// that add migrations to the vulnerability database. A release whose
+// manifest the CLI cannot read, or that does not list its migrations, is
+// returned too: the CLI cannot show that it adds none.
+func vulnMigrationReleases(ctx context.Context, src releaseSource, index *release.Index, from string, target *release.Manifest) []string {
+	if release.Compare(target.Version, from) <= 0 {
+		return nil
+	}
+	var versions []string
+	for _, entry := range index.Between(from, target.Version) {
+		m := target
+		if entry.Version != target.Version {
+			var err error
+			if m, err = src.Manifest(ctx, entry.Version); err != nil {
+				versions = append(versions, entry.Version)
+				continue
+			}
+		}
+		if m.Upgrade == nil || len(m.Upgrade.Migrations.VulnDatabase.Added) > 0 {
+			versions = append(versions, entry.Version)
+		}
+	}
+	return versions
 }
 
 // printReleaseNotes prints the notes and required actions of each release
@@ -379,6 +407,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	want := ""
 	var targetManifest *release.Manifest
 	var targetDir string
+	var vulnMigrations []string
 	removeChart := func() {}
 	defer func() { removeChart() }()
 	switch {
@@ -405,7 +434,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 		removeChart = remove
-		targetManifest, targetDir = target.manifest, filepath.Dir(target.chart)
+		targetManifest, targetDir, vulnMigrations = target.manifest, filepath.Dir(target.chart), target.vulnMigrations
 		o.release.chart = chartSource{ref: path}
 		o.release.allowDowngrade = release.Compare(o.to, target.from) < 0
 		want = o.to
@@ -430,6 +459,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	defer removeLicenseValues()
 	if j == nil {
 		j = &journal{Chart: o.release.chart.ref}
+	}
+	if len(vulnMigrations) > 0 && o.release.backupDir != "" && !o.noBackup && !o.backup.skipDatabases && !o.backupVulnDatabase {
+		o.backupVulnDatabase = true
+		_, _ = fmt.Fprintf(k.stdout, "backup before the upgrade: includes the vulnerability database, because release %s adds migrations to it. "+
+			"A rollback to the backup returns it to the schema of release %s\n", strings.Join(vulnMigrations, ", "), firstNonEmpty(j.From, "installed now"))
 	}
 	if o.release.backupDir != "" {
 		o.backup.output = o.release.backupDir
