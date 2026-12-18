@@ -181,7 +181,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	switch {
 	case errors.Is(err, ErrLeaseLost):
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
-	case err != nil && j.failedStep() == stepQuiesce && !j.AfterUpgrade:
+	case err != nil && j.failedStep() == stepQuiesce && len(j.changes()) == 0:
 		j.Error = err.Error()
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
 			j.State = journalFailed
@@ -195,8 +195,8 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		return errors.Join(fmt.Errorf("%w; release %s is not restored: the failed upgrade before this rollback changed it, so the workloads that this rollback stopped stay stopped and the release keeps the maintenance lock. "+
-			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s --confirm-release %s --apply", err, k.release, o.backupDir, k.release), j.save(cleanup, k, time.Now()))
+		return errors.Join(fmt.Errorf("%w; the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock. "+
+			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s --confirm-release %s --apply", err, k.release, strings.Join(j.changes(), ", "), o.backupDir, k.release), j.save(cleanup, k, time.Now()))
 	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {
@@ -214,6 +214,24 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
 	return nil
+}
+
+// changes tells what changed the release before this run of a rollback
+// stopped its workloads: the failed upgrade before the rollback, and the
+// steps that an earlier run of the rollback finished. It is empty when
+// nothing changed.
+func (j *journal) changes() []string {
+	var changes []string
+	if j.AfterUpgrade {
+		changes = append(changes, "the failed upgrade before it changed the release or its databases")
+	}
+	if j.stepDone(stepRestore) {
+		changes = append(changes, "an earlier run restored the databases at "+j.step(stepRestore).At.Format(time.RFC3339))
+	}
+	if j.stepDone(stepRollback) {
+		changes = append(changes, fmt.Sprintf("an earlier run rolled helm back to revision %d", j.TargetRevision))
+	}
+	return changes
 }
 
 // rollbackSteps runs the steps of a rollback on ctx and writes the journal
