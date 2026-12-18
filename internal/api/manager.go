@@ -4388,3 +4388,131 @@ func (c *Client) CreateManagerTrigger(ctx context.Context, in CreateManagerTrigg
 	}
 	return &out, nil
 }
+
+// ListManagerWorkflowsInput is the input for ListManagerWorkflows — Get Manager workflows.
+type ListManagerWorkflowsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerWorkflows - Get Manager workflows
+// GET /manager/workflows
+func (c *Client) ListManagerWorkflows(ctx context.Context, in ListManagerWorkflowsInput) (*models.EndpointsGetManagerWorkflowsOutput, error) {
+	path := "/manager/workflows"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetManagerWorkflowsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// PatchManagerWorkflowsWorkflowIdInput is the input for PatchManagerWorkflowsWorkflowId — Disable or enable a Manager workflow.
+type PatchManagerWorkflowsWorkflowIdInput struct {
+	WorkflowID string `path:"workflowId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Disabled *bool `json:"disabled,omitempty"`
+	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
+	models.RequestScope
+}
+
+// PatchManagerWorkflowsWorkflowId - Disable or enable a Manager workflow
+// PATCH /manager/workflows/{workflowId}
+func (c *Client) PatchManagerWorkflowsWorkflowId(ctx context.Context, in PatchManagerWorkflowsWorkflowIdInput) (*models.EndpointsPatchManagerWorkflowOutput, error) {
+	path := "/manager/workflows/{workflowId}"
+	path = strings.Replace(path, "{workflowId}", url.PathEscape(in.WorkflowID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Disabled *bool `json:"disabled,omitempty"`
+		ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
+	}{
+		Disabled: in.Disabled,
+		ExpectedUpdatedAt: in.ExpectedUpdatedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PATCH", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPatchManagerWorkflowOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerWorkflowsWorkflowIdRunsInput is the input for ListManagerWorkflowsWorkflowIdRuns — Get Manager workflow runs.
+type ListManagerWorkflowsWorkflowIdRunsInput struct {
+	WorkflowID string `path:"workflowId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerWorkflowsWorkflowIdRuns - Get Manager workflow runs
+// GET /manager/workflows/{workflowId}/runs
+func (c *Client) ListManagerWorkflowsWorkflowIdRuns(ctx context.Context, in ListManagerWorkflowsWorkflowIdRunsInput) (*models.EndpointsGetManagerWorkflowRunsOutput, error) {
+	path := "/manager/workflows/{workflowId}/runs"
+	path = strings.Replace(path, "{workflowId}", url.PathEscape(in.WorkflowID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetManagerWorkflowRunsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}

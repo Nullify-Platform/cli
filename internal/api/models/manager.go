@@ -617,6 +617,20 @@ type EndpointsGetManagerStatesOutput struct {
 	Version string `json:"version"`
 }
 
+type EndpointsGetManagerWorkflowRunsOutput struct {
+	Runs []ModelsManagerWorkflowRun `json:"runs,omitempty"`
+	Supported bool `json:"supported"`
+}
+
+type EndpointsGetManagerWorkflowsOutput struct {
+	Compilations []ModelsManagerWorkflowCompilation `json:"compilations,omitempty"`
+	Enabled bool `json:"enabled"`
+	MessageProvider *string `json:"messageProvider,omitempty"`
+	Supported bool `json:"supported"`
+	Warnings []ModelsManagerWorkflowIssue `json:"warnings,omitempty"`
+	Workflows []ModelsManagerWorkflow `json:"workflows,omitempty"`
+}
+
 type EndpointsGetPlansOutput struct {
 	NumItems int `json:"numItems"`
 	Plans []ModelsPlan `json:"plans,omitempty"`
@@ -813,6 +827,16 @@ type EndpointsPatchGroundRulesInput struct {
 type EndpointsPatchGroundRulesOutput struct {
 	GroundRules *ModelsManagerGroundRules `json:"groundRules,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsPatchManagerWorkflowInput struct {
+	Disabled *bool `json:"disabled,omitempty"`
+	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
+}
+
+type EndpointsPatchManagerWorkflowOutput struct {
+	Supported bool `json:"supported"`
+	Workflow ModelsManagerWorkflowState `json:"workflow"`
 }
 
 type EndpointsPatchSecurityProgramInput struct {
@@ -1559,6 +1583,119 @@ type ModelsManagerState struct {
 }
 
 type ModelsManagerStates = []ModelsManagerState
+
+type ModelsManagerWorkflow struct {
+	BlockingReasons []ModelsManagerWorkflowIssue `json:"blockingReasons,omitempty"`
+	Destinations []ModelsManagerWorkflowDestination `json:"destinations,omitempty"`
+	Disabled bool `json:"disabled"`
+	DisabledAt *string `json:"disabledAt,omitempty"`
+	DisabledBy *string `json:"disabledBy,omitempty"`
+	DisabledByName *string `json:"disabledByName,omitempty"`
+	EachTeam bool `json:"eachTeam"`
+	EffectiveStatus string `json:"effectiveStatus"`
+	EnabledAt *string `json:"enabledAt,omitempty"`
+	EnabledBy *string `json:"enabledBy,omitempty"`
+	EnabledByName *string `json:"enabledByName,omitempty"`
+	ID string `json:"id"`
+	Interpretation *string `json:"interpretation,omitempty"`
+	LastRun *ModelsManagerWorkflowRunSummary `json:"lastRun,omitempty"`
+	NeedsInput []ModelsManagerWorkflowIssue `json:"needsInput,omitempty"`
+	OverriddenTeams []ModelsManagerWorkflowOverride `json:"overriddenTeams,omitempty"`
+	ReplacesOrgWorkflowID *string `json:"replacesOrgWorkflowId,omitempty"`
+	Scope string `json:"scope"`
+	SourceExcerpt *string `json:"sourceExcerpt,omitempty"`
+	Status string `json:"status"`
+	TeamID *string `json:"teamId,omitempty"`
+	TeamName *string `json:"teamName,omitempty"`
+	Trigger *ModelsManagerWorkflowTrigger `json:"trigger,omitempty"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type ModelsManagerWorkflowCompilation struct {
+	CompiledAt *string `json:"compiledAt,omitempty"`
+	Issues []ModelsManagerWorkflowIssue `json:"issues,omitempty"`
+	Scope string `json:"scope"`
+	Status string `json:"status"`
+	TeamID *string `json:"teamId,omitempty"`
+	TeamName *string `json:"teamName,omitempty"`
+}
+
+type ModelsManagerWorkflowDestination struct {
+	LastSendReason *string `json:"lastSendReason,omitempty"`
+	LastSendStatus *string `json:"lastSendStatus,omitempty"`
+	Name string `json:"name"`
+	Recipient string `json:"recipient"`
+	RouteStatus string `json:"routeStatus"`
+}
+
+type ModelsManagerWorkflowIssue struct {
+	Code string `json:"code"`
+	IntentKey *string `json:"intentKey,omitempty"`
+	Message string `json:"message"`
+	SourceExcerpt *string `json:"sourceExcerpt,omitempty"`
+}
+
+type ModelsManagerWorkflowOverride struct {
+	TeamID string `json:"teamId"`
+	TeamName string `json:"teamName"`
+	WorkflowID *string `json:"workflowId,omitempty"`
+}
+
+type ModelsManagerWorkflowRun struct {
+	Outcomes []ModelsManagerWorkflowStepOutcome `json:"outcomes,omitempty"`
+	Run ModelsManagerWorkflowRunSummary `json:"run"`
+}
+
+type ModelsManagerWorkflowRunSummary struct {
+	Attempts int `json:"attempts"`
+	BlockedReasons []string `json:"blockedReasons,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	HoldReason *string `json:"holdReason,omitempty"`
+	HoldUntil *string `json:"holdUntil,omitempty"`
+	ID string `json:"id"`
+	OccurrenceKey string `json:"occurrenceKey"`
+	State string `json:"state"`
+	Steps ModelsManagerWorkflowStepCounts `json:"steps"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type ModelsManagerWorkflowState struct {
+	Disabled bool `json:"disabled"`
+	DisabledAt *string `json:"disabledAt,omitempty"`
+	DisabledBy *string `json:"disabledBy,omitempty"`
+	EnabledAt *string `json:"enabledAt,omitempty"`
+	EnabledBy *string `json:"enabledBy,omitempty"`
+	ID string `json:"id"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type ModelsManagerWorkflowStepCounts struct {
+	Blocked int `json:"blocked"`
+	Failed int `json:"failed"`
+	Held int `json:"held"`
+	Skipped int `json:"skipped"`
+	Succeeded int `json:"succeeded"`
+}
+
+type ModelsManagerWorkflowStepOutcome struct {
+	Attempt int `json:"attempt"`
+	Count *int `json:"count,omitempty"`
+	Destination *string `json:"destination,omitempty"`
+	FinishedAt *string `json:"finishedAt,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	Recipient *string `json:"recipient,omitempty"`
+	StartedAt string `json:"startedAt"`
+	Status string `json:"status"`
+	StepID string `json:"stepId"`
+}
+
+type ModelsManagerWorkflowTrigger struct {
+	Kind string `json:"kind"`
+	NextRunAt *string `json:"nextRunAt,omitempty"`
+	Note *string `json:"note,omitempty"`
+	Summary string `json:"summary"`
+	Timezone *string `json:"timezone,omitempty"`
+}
 
 type ModelsMessagingSetupGap struct {
 	ActionItemID string `json:"actionItemId"`

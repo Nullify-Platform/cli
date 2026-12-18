@@ -352,6 +352,7 @@ type EndpointsGetAuthMatrixHypothesesOutput struct {
 
 type EndpointsGetBugHuntConfigOutput struct {
 	Config ModelsBugHuntScanConfig `json:"config"`
+	OwnershipVerification ModelsOwnershipVerification `json:"ownershipVerification"`
 }
 
 type EndpointsGetBugHuntFindingEventsOutput struct {
@@ -910,11 +911,12 @@ type EndpointsPostBugHuntProgramImportOutput struct {
 }
 
 type EndpointsPostBugHuntScanInput struct {
-	Intensity ModelsBugHuntScanIntensity `json:"intensity"`
-	Scope ModelsScopePolicy `json:"scope"`
+	Intensity *ModelsBugHuntScanIntensity `json:"intensity,omitempty"`
+	Scope *ModelsScopePolicy `json:"scope,omitempty"`
 }
 
 type EndpointsPostBugHuntScanOutput struct {
+	Plan *ModelsBugHuntRunPlan `json:"plan,omitempty"`
 	ScanID string `json:"scanId"`
 }
 
@@ -923,6 +925,7 @@ type EndpointsPostBugHuntSuiteRunNowInput struct {
 }
 
 type EndpointsPostBugHuntSuiteRunNowOutput struct {
+	Plan *ModelsBugHuntRunPlan `json:"plan,omitempty"`
 	ScanID string `json:"scanId"`
 }
 
@@ -1153,6 +1156,7 @@ type EndpointsPutBugHuntConfigInput struct {
 
 type EndpointsPutBugHuntConfigOutput struct {
 	Config ModelsBugHuntScanConfig `json:"config"`
+	OwnershipVerification ModelsOwnershipVerification `json:"ownershipVerification"`
 }
 
 type EndpointsPutCredentialActiveInput struct {
@@ -1481,6 +1485,7 @@ type ModelsApplicationPentestConfig struct {
 
 type ModelsApplicationPentestConfigOverrides struct {
 	ApiSchema *string `json:"apiSchema,omitempty"`
+	Concurrency *ModelsPentestConcurrency `json:"concurrency,omitempty"`
 	Credentials []ModelsCredential `json:"credentials,omitempty"`
 	EnableAuthMatrix bool `json:"enableAuthMatrix"`
 	EnableExploitAnalysis bool `json:"enableExploitAnalysis"`
@@ -1902,6 +1907,21 @@ type ModelsBugHuntAssessmentPhase struct {
 	UsageMetrics *ModelsBugHuntPhaseUsageMetrics `json:"usageMetrics,omitempty"`
 }
 
+type ModelsBugHuntBudgetWindow struct {
+	BudgetKey string `json:"budgetKey"`
+	LimitUsd float64 `json:"limitUsd"`
+	RemainingUsd float64 `json:"remainingUsd"`
+	Window string `json:"window"`
+	WindowEnd *string `json:"windowEnd,omitempty"`
+}
+
+type ModelsBugHuntEstimateBasis string
+
+const (
+	ModelsBugHuntEstimateBasisPriorRuns ModelsBugHuntEstimateBasis = "prior_runs"
+	ModelsBugHuntEstimateBasisSurface ModelsBugHuntEstimateBasis = "surface"
+)
+
 type ModelsBugHuntFinding struct {
 	AiTitle *string `json:"aiTitle,omitempty"`
 	AllowlistReason *string `json:"allowlistReason,omitempty"`
@@ -1910,6 +1930,9 @@ type ModelsBugHuntFinding struct {
 	Description string `json:"description"`
 	Evidence map[string]json.RawMessage `json:"evidence,omitempty"`
 	FirstSeenAt *string `json:"firstSeenAt,omitempty"`
+	GroupKey *string `json:"groupKey,omitempty"`
+	GroupMemberIds []string `json:"groupMemberIds,omitempty"`
+	GroupSize *int `json:"groupSize,omitempty"`
 	Host string `json:"host"`
 	ID string `json:"id"`
 	IsAllowlisted *bool `json:"isAllowlisted,omitempty"`
@@ -1947,6 +1970,30 @@ type ModelsBugHuntPhaseUsageMetrics struct {
 	OutputCost float64 `json:"outputCost"`
 	OutputTokenCount int `json:"outputTokenCount"`
 	TotalCost float64 `json:"totalCost"`
+}
+
+type ModelsBugHuntPlanSkipReason string
+
+const (
+	ModelsBugHuntPlanSkipReasonBudgetInsufficient ModelsBugHuntPlanSkipReason = "budget-insufficient"
+	ModelsBugHuntPlanSkipReasonManualCadence ModelsBugHuntPlanSkipReason = "manual-cadence"
+)
+
+type ModelsBugHuntRunPlan struct {
+	BudgetKnown bool `json:"budgetKnown"`
+	Cadence *ModelsCadence `json:"cadence,omitempty"`
+	ConfiguredCadence ModelsCadence `json:"configuredCadence"`
+	DecidedAt string `json:"decidedAt"`
+	Endpoints int `json:"endpoints"`
+	EstimateBasis ModelsBugHuntEstimateBasis `json:"estimateBasis"`
+	EstimatedCostUsd float64 `json:"estimatedCostUsd"`
+	Hosts int `json:"hosts"`
+	Intensity ModelsBugHuntScanIntensity `json:"intensity"`
+	LimitingBudget *ModelsBugHuntBudgetWindow `json:"limitingBudget,omitempty"`
+	PriorRuns int `json:"priorRuns"`
+	RunCeilingUsd float64 `json:"runCeilingUsd"`
+	Skip bool `json:"skip"`
+	SkipReason *ModelsBugHuntPlanSkipReason `json:"skipReason,omitempty"`
 }
 
 type ModelsBugHuntScan struct {
@@ -1988,6 +2035,7 @@ type ModelsBugHuntScanConfig struct {
 	OwnershipProof *ModelsOwnershipProof `json:"ownershipProof,omitempty"`
 	RoeAcknowledgedAt *string `json:"roeAcknowledgedAt,omitempty"`
 	RulesOfEngagement *ModelsRulesOfEngagement `json:"rulesOfEngagement,omitempty"`
+	ScheduleDecision *ModelsBugHuntScheduleDecision `json:"scheduleDecision,omitempty"`
 	Scope ModelsScopePolicy `json:"scope"`
 	ScopeProvenance *ModelsScopeProvenance `json:"scopeProvenance,omitempty"`
 	ScopeVersion *int `json:"scopeVersion,omitempty"`
@@ -2046,6 +2094,14 @@ const (
 	ModelsBugHuntScanStageTriage ModelsBugHuntScanStage = "triage"
 	ModelsBugHuntScanStageComplete ModelsBugHuntScanStage = "complete"
 )
+
+type ModelsBugHuntScheduleDecision struct {
+	DecidedAt string `json:"decidedAt"`
+	Plan *ModelsBugHuntRunPlan `json:"plan,omitempty"`
+	Proceed bool `json:"proceed"`
+	ScanID *string `json:"scanId,omitempty"`
+	SkipReason *string `json:"skipReason,omitempty"`
+}
 
 type ModelsBugHuntSummary struct {
 	FindingsBySeverity map[string]int `json:"findingsBySeverity,omitempty"`
@@ -2583,6 +2639,7 @@ type ModelsDASTExploitValidationCapability string
 const (
 	ModelsDASTExploitValidationCapabilityAnonymousRead ModelsDASTExploitValidationCapability = "anonymous_read"
 	ModelsDASTExploitValidationCapabilityAuthenticatedSession ModelsDASTExploitValidationCapability = "authenticated_session"
+	ModelsDASTExploitValidationCapabilityProductionRead ModelsDASTExploitValidationCapability = "production_read"
 )
 
 type ModelsDASTExploitValidationFindingType string
@@ -3142,9 +3199,17 @@ const (
 	ModelsOAuthFlowAuthorizationCode ModelsOAuthFlow = "authorization_code"
 )
 
+type ModelsOwnershipInstruction struct {
+	Domain *string `json:"domain,omitempty"`
+	Method *ModelsOwnershipProofMethod `json:"method,omitempty"`
+	Value *string `json:"value,omitempty"`
+	Where *string `json:"where,omitempty"`
+}
+
 type ModelsOwnershipProof struct {
 	Domains []string `json:"domains,omitempty"`
 	Method *ModelsOwnershipProofMethod `json:"method,omitempty"`
+	Selectors []ModelsAssetSelector `json:"selectors,omitempty"`
 	Token *string `json:"token,omitempty"`
 	VerifiedAt *string `json:"verifiedAt,omitempty"`
 }
@@ -3157,6 +3222,20 @@ const (
 	ModelsOwnershipProofMethodHttpFile ModelsOwnershipProofMethod = "http_file"
 	ModelsOwnershipProofMethodMetaTag ModelsOwnershipProofMethod = "meta_tag"
 	ModelsOwnershipProofMethodProgramManaged ModelsOwnershipProofMethod = "program_managed"
+)
+
+type ModelsOwnershipVerification struct {
+	Instructions []ModelsOwnershipInstruction `json:"instructions,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	Status *ModelsOwnershipVerificationStatus `json:"status,omitempty"`
+	Token *string `json:"token,omitempty"`
+}
+
+type ModelsOwnershipVerificationStatus string
+
+const (
+	ModelsOwnershipVerificationStatusVerified ModelsOwnershipVerificationStatus = "verified"
+	ModelsOwnershipVerificationStatusVerificationRequired ModelsOwnershipVerificationStatus = "verification_required"
 )
 
 type ModelsPentestAbortCategory string
@@ -3184,6 +3263,7 @@ const (
 	ModelsPentestAbortCodeBudgetExhausted ModelsPentestAbortCode = "budget_exhausted"
 	ModelsPentestAbortCodeConcurrencyLimited ModelsPentestAbortCode = "concurrency_limited"
 	ModelsPentestAbortCodeModelProviderUnavailable ModelsPentestAbortCode = "model_provider_unavailable"
+	ModelsPentestAbortCodeLicenseRefused ModelsPentestAbortCode = "license_refused"
 	ModelsPentestAbortCodeMutationCapabilityInvalid ModelsPentestAbortCode = "mutation_capability_invalid"
 	ModelsPentestAbortCodeResumeConfigChanged ModelsPentestAbortCode = "resume_config_changed"
 	ModelsPentestAbortCodeRunInterrupted ModelsPentestAbortCode = "run_interrupted"
@@ -3297,6 +3377,12 @@ type ModelsPentestChangeLog struct {
 	SkippedLogins *int `json:"skippedLogins,omitempty"`
 }
 
+type ModelsPentestConcurrency struct {
+	BrowserSlots *int `json:"browserSlots,omitempty"`
+	ExploitWorkers *int `json:"exploitWorkers,omitempty"`
+	HostConcurrency *int `json:"hostConcurrency,omitempty"`
+}
+
 type ModelsPentestCoverageStop string
 
 const (
@@ -3381,6 +3467,7 @@ type ModelsPentestFinding struct {
 	ConcurrencyLimit *int `json:"concurrencyLimit,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	Cwe int `json:"cwe"`
+	CweSource *ModelsPentestFindingCWESource `json:"cweSource,omitempty"`
 	EffectivePriority *ModelsPriorityLabel `json:"effectivePriority,omitempty"`
 	EffectiveSeverity *ModelsSeverity `json:"effectiveSeverity,omitempty"`
 	Endpoint ModelsPentestFindingEndpoint `json:"endpoint"`
@@ -3477,6 +3564,17 @@ type ModelsPentestFindingAuthMatrixUser struct {
 	RoleName string `json:"roleName"`
 	UserName string `json:"userName"`
 }
+
+type ModelsPentestFindingCWESource string
+
+const (
+	ModelsPentestFindingCWESourceModel ModelsPentestFindingCWESource = "model"
+	ModelsPentestFindingCWESourceAttackClass ModelsPentestFindingCWESource = "attack_class"
+	ModelsPentestFindingCWESourceTaskClass ModelsPentestFindingCWESource = "task_class"
+	ModelsPentestFindingCWESourceCrossUser ModelsPentestFindingCWESource = "cross_user"
+	ModelsPentestFindingCWESourceClassDefault ModelsPentestFindingCWESource = "class_default"
+	ModelsPentestFindingCWESourceGeneric ModelsPentestFindingCWESource = "generic"
+)
 
 type ModelsPentestFindingCodeLocation struct {
 	EndLine int `json:"endLine"`

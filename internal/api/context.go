@@ -7240,6 +7240,42 @@ func (c *Client) ListContextInfrastructureGraphsAccountIdVersionsVersion(ctx con
 	return &out, nil
 }
 
+// ListContextK8sClusterCoverageInput is the input for ListContextK8sClusterCoverage — List K8s Cluster Coverage.
+type ListContextK8sClusterCoverageInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextK8sClusterCoverage - List K8s Cluster Coverage
+// GET /context/k8s/cluster-coverage
+func (c *Client) ListContextK8sClusterCoverage(ctx context.Context, in ListContextK8sClusterCoverageInput) (*models.EndpointsListK8SClusterCoverageOutput, error) {
+	path := "/context/k8s/cluster-coverage"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListK8SClusterCoverageOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListContextK8sCollectorClustersInput is the input for ListContextK8sCollectorClusters — List K8s Collector Clusters.
 type ListContextK8sCollectorClustersInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`

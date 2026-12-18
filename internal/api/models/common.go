@@ -339,6 +339,7 @@ type FrameworksVulnManagementFrameworks struct {
 type GraphGraph struct {
 	CveAssessments []GraphCVEAssessment `json:"cveAssessments,omitempty"`
 	Edges []GraphEdge `json:"edges,omitempty"`
+	ExploitOverlay *GraphExploitOverlay `json:"exploitOverlay,omitempty"`
 	InvestigationStopReason *string `json:"investigationStopReason,omitempty"`
 	Nodes []json.RawMessage `json:"nodes,omitempty"`
 	PathAssessment *GraphPathAssessment `json:"pathAssessment,omitempty"`
@@ -521,6 +522,16 @@ type ModelsCommentProvider struct {
 	Slack *ModelsSlackCommentProvider `json:"slack,omitempty"`
 	Teams *ModelsTeamsCommentProvider `json:"teams,omitempty"`
 }
+
+type ModelsContainerSuggestionSource string
+
+const (
+	ModelsContainerSuggestionSourceSameRepository ModelsContainerSuggestionSource = "same_repository"
+	ModelsContainerSuggestionSourceNullify ModelsContainerSuggestionSource = "nullify"
+	ModelsContainerSuggestionSourceDhi ModelsContainerSuggestionSource = "dhi"
+	ModelsContainerSuggestionSourceChainguard ModelsContainerSuggestionSource = "chainguard"
+	ModelsContainerSuggestionSourceCustom ModelsContainerSuggestionSource = "custom"
+)
 
 type ModelsDiffFile struct {
 	Header string `json:"header"`

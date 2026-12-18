@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- The API spec and generated commands follow the current prod release. `nullify api dast get-bughunt-scans-logs` and `nullify bughunt get-bughunt-scans-logs` are removed with their route; use `get-bughunt-scans-activity`. `nullify api admin create-decision-by-id` is removed with the Slack link approval route. `nullify api admin create-service_accounts` lists `role` as required, as the API now requires it, and accepts `teamIds`. New commands cover the published audit log, autofix base image, scanner finding count and export, Kubernetes cluster coverage and manager workflow routes.
 - `nullify selfhosted setup`, `install` and `config init` on a managed cloud no longer put the database and the object store in the cluster by default: pass `-f values-infra.yaml`, or choose with `--postgres-mode` and `--object-store-mode`.
 - `nullify selfhosted upgrade` refuses values that change `postgresql.mode` or `objectStore.mode`, because it does not move the data. `--allow-data-store-change` allows it.
 - `nullify selfhosted license request` previews without `--apply` when the cluster has no install id and install key yet, as every other command that writes to the cluster. Add `--apply` to make them and print the token. On a cluster that has them, it prints the token without `--apply`.

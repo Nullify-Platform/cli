@@ -783,6 +783,33 @@ type ModelsEffectiveAssessment struct {
 	SourceAttemptID *string `json:"sourceAttemptId,omitempty"`
 }
 
+type ModelsHardenedRecovery struct {
+	Digest *string `json:"digest,omitempty"`
+	Digests []string `json:"digests,omitempty"`
+	Epoch *int `json:"epoch,omitempty"`
+	ReadAt *string `json:"readAt,omitempty"`
+	Sequence *int `json:"sequence,omitempty"`
+	ValidUntil *string `json:"validUntil,omitempty"`
+}
+
+type ModelsHardenedVerification struct {
+	CatalogStatus *string `json:"catalogStatus,omitempty"`
+	CompatibilityNotes []string `json:"compatibilityNotes,omitempty"`
+	DhiPackageDigest *string `json:"dhiPackageDigest,omitempty"`
+	Entrypoint []string `json:"entrypoint,omitempty"`
+	Libc *string `json:"libc,omitempty"`
+	PackageManager *string `json:"packageManager,omitempty"`
+	Platforms []string `json:"platforms,omitempty"`
+	PublisherVerified *bool `json:"publisherVerified,omitempty"`
+	Recovery *ModelsHardenedRecovery `json:"recovery,omitempty"`
+	RuntimeMajor *string `json:"runtimeMajor,omitempty"`
+	SbomAttested *bool `json:"sbomAttested,omitempty"`
+	ScanCoverage *ModelsScanCoverage `json:"scanCoverage,omitempty"`
+	Shell *bool `json:"shell,omitempty"`
+	Signer *string `json:"signer,omitempty"`
+	User *string `json:"user,omitempty"`
+}
+
 type ModelsImageMetadata struct {
 	Digest string `json:"digest"`
 	Distro ModelsDistro `json:"distro"`
@@ -912,9 +939,9 @@ type ModelsSCAContainerfileFinding struct {
 	NumMedium int `json:"numMedium"`
 	NumUnknown int `json:"numUnknown"`
 	Owner string `json:"owner"`
-	PriorityLabel ModelsPriorityLabel `json:"priorityLabel"`
+	PriorityLabel json.RawMessage `json:"priorityLabel"`
 	PriorityLabelReason string `json:"priorityLabelReason"`
-	PriorityOverride ModelsPriorityLabel `json:"priorityOverride"`
+	PriorityOverride json.RawMessage `json:"priorityOverride"`
 	PriorityScore int `json:"priorityScore"`
 	PrioritySource *ModelsPrioritySource `json:"prioritySource,omitempty"`
 	ProjectID string `json:"projectId"`
@@ -924,8 +951,8 @@ type ModelsSCAContainerfileFinding struct {
 	RepositoryID string `json:"repositoryId"`
 	ResolvedAt *string `json:"resolvedAt,omitempty"`
 	SeverityConfidence string `json:"severityConfidence"`
-	SeverityLabel ModelsSeverity `json:"severityLabel"`
-	SeverityOverride ModelsSeverity `json:"severityOverride"`
+	SeverityLabel json.RawMessage `json:"severityLabel"`
+	SeverityOverride json.RawMessage `json:"severityOverride"`
 	SeverityScore int `json:"severityScore"`
 	SuggestedImages []ModelsImageMetadata `json:"suggestedImages,omitempty"`
 	Suggestions []ModelsSCAContainerfileSuggestion `json:"suggestions,omitempty"`
@@ -943,7 +970,7 @@ type ModelsSCAContainerfileFinding struct {
 	UserNotes string `json:"userNotes"`
 	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitempty"`
 	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitempty"`
-	VulnerabilitiesMaxSeverity ModelsSeverity `json:"vulnerabilitiesMaxSeverity"`
+	VulnerabilitiesMaxSeverity json.RawMessage `json:"vulnerabilitiesMaxSeverity"`
 	VulnerablePackages []ModelsSCAVulnerableContainerPackage `json:"vulnerablePackages,omitempty"`
 	Workflow *string `json:"workflow,omitempty"`
 }
@@ -1004,12 +1031,19 @@ type ModelsSCAContainerfileScoreProvenance struct {
 }
 
 type ModelsSCAContainerfileSuggestion struct {
+	HardenedSourceID *string `json:"hardenedSourceId,omitempty"`
 	ImageMetadata ModelsImageMetadata `json:"imageMetadata"`
+	IndexDigest *string `json:"indexDigest,omitempty"`
 	NumCritical int `json:"numCritical"`
 	NumHigh int `json:"numHigh"`
 	NumLow int `json:"numLow"`
 	NumMedium int `json:"numMedium"`
 	NumUnknown int `json:"numUnknown"`
+	ScannedManifestDigest *string `json:"scannedManifestDigest,omitempty"`
+	Source *ModelsContainerSuggestionSource `json:"source,omitempty"`
+	Variant *string `json:"variant,omitempty"`
+	Verification *ModelsHardenedVerification `json:"verification,omitempty"`
+	VerifiedAt *string `json:"verifiedAt,omitempty"`
 	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitempty"`
 	VulnerablePackages []ModelsSCAVulnerableContainerPackage `json:"vulnerablePackages,omitempty"`
 }
@@ -1071,7 +1105,7 @@ type ModelsSCADependencyFinding struct {
 	IsResolved bool `json:"isResolved"`
 	LatestKnownPatchedVersion *string `json:"latestKnownPatchedVersion,omitempty"`
 	Line int `json:"line"`
-	NonAIPriorityLabel ModelsPriorityLabel `json:"nonAIPriorityLabel"`
+	NonAIPriorityLabel json.RawMessage `json:"nonAIPriorityLabel"`
 	NumCritical int `json:"numCritical"`
 	NumHigh int `json:"numHigh"`
 	NumLow int `json:"numLow"`
@@ -1081,9 +1115,9 @@ type ModelsSCADependencyFinding struct {
 	Package string `json:"package"`
 	PackageFilePath string `json:"packageFilePath"`
 	PerVersionCVEStatus map[string]map[string]ModelsVersionCVEStatus `json:"perVersionCVEStatus,omitempty"`
-	PriorityLabel ModelsPriorityLabel `json:"priorityLabel"`
+	PriorityLabel json.RawMessage `json:"priorityLabel"`
 	PriorityLabelReason string `json:"priorityLabelReason"`
-	PriorityOverride ModelsPriorityLabel `json:"priorityOverride"`
+	PriorityOverride json.RawMessage `json:"priorityOverride"`
 	PriorityScore int `json:"priorityScore"`
 	PrioritySource *ModelsPrioritySource `json:"prioritySource,omitempty"`
 	ProjectID string `json:"projectId"`
@@ -1097,8 +1131,8 @@ type ModelsSCADependencyFinding struct {
 	ResolvedAt *string `json:"resolvedAt,omitempty"`
 	ResolvedWithoutLockfile *bool `json:"resolvedWithoutLockfile,omitempty"`
 	SeverityConfidence string `json:"severityConfidence"`
-	SeverityLabel ModelsSeverity `json:"severityLabel"`
-	SeverityOverride ModelsSeverity `json:"severityOverride"`
+	SeverityLabel json.RawMessage `json:"severityLabel"`
+	SeverityOverride json.RawMessage `json:"severityOverride"`
 	SeverityScore int `json:"severityScore"`
 	SourceFilePaths []string `json:"sourceFilePaths,omitempty"`
 	SuggestedVersion string `json:"suggestedVersion"`
@@ -1119,8 +1153,8 @@ type ModelsSCADependencyFinding struct {
 	Vulnerabilities []ModelsSCADependencyVulnerability `json:"vulnerabilities,omitempty"`
 	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitempty"`
 	VulnerabilitiesCWEIds []string `json:"vulnerabilitiesCWEIds,omitempty"`
-	VulnerabilitiesMaxPriority ModelsPriorityLabel `json:"vulnerabilitiesMaxPriority"`
-	VulnerabilitiesMaxSeverity ModelsSeverity `json:"vulnerabilitiesMaxSeverity"`
+	VulnerabilitiesMaxPriority json.RawMessage `json:"vulnerabilitiesMaxPriority"`
+	VulnerabilitiesMaxSeverity json.RawMessage `json:"vulnerabilitiesMaxSeverity"`
 	Workflow string `json:"workflow"`
 }
 
@@ -1303,6 +1337,14 @@ type ModelsSCAVulnerableContainerPackage struct {
 	Type string `json:"type"`
 	Version string `json:"version"`
 }
+
+type ModelsScanCoverage string
+
+const (
+	ModelsScanCoverageComplete ModelsScanCoverage = "complete"
+	ModelsScanCoveragePartial ModelsScanCoverage = "partial"
+	ModelsScanCoverageUnknown ModelsScanCoverage = "unknown"
+)
 
 type ModelsSeverityOrigin struct {
 	Assigner *string `json:"assigner,omitempty"`
