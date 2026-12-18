@@ -915,8 +915,12 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 	if err != nil {
 		return fmt.Errorf("open dump of %s: %w", database, err)
 	}
+	before, after := clearSchemasSQL(schemas), ""
+	if database == values.Advanced.PostgreSQL.Databases.App {
+		before, after = keepLicenseStateSQL+before, mergeLicenseStateSQL
+	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, clearSchemasSQL(schemas))...)
+	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, before, after)...)
 	if err := errors.Join(restoreErr, file.Close()); err != nil {
 		return fmt.Errorf("restore database %s: %w", database, err)
 	}
@@ -934,7 +938,7 @@ const (
 )
 
 // restoreScript streams the dump as SQL into one psql transaction after the
-// SQL that clears the schemas ($2) of the database $1. pg-tool writes SQL that
+// SQL that clears the schemas ($2) of the database $1, and before the SQL $3. pg-tool writes SQL that
 // the version of the server accepts. An image without it has only one client,
 // whose script sets transaction_timeout, which a version 16 server refuses, and
 // changes extensions, which only their owner can do. Both come before the data.
@@ -943,8 +947,42 @@ const (
 const restoreScript = `set -o pipefail; ` +
 	`script() { if command -v pg-tool >/dev/null; then pg-tool sql "$1" - --clean --if-exists; ` +
 	`else pg_restore --clean --if-exists --file=- | sed -E '1,/^COPY .* FROM stdin;$/{/^SET transaction_timeout = 0;$/d;/^(DROP|COMMENT ON) EXTENSION /d;}'; fi; }; ` +
-	`{ printf '%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; } | ` +
+	`{ printf '%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; [ -z "$3" ] || printf '%s\n' "$3"; } | ` +
 	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"`
+
+// keepLicenseStateSQL copies the licence state of the app database into a
+// temporary table before the restore replaces the database. A database
+// without the table has no state to keep.
+const keepLicenseStateSQL = "DO $keep$ BEGIN IF to_regclass('billing_license_state') IS NOT NULL THEN " +
+	"CREATE TEMP TABLE kept_license_state ON COMMIT DROP AS SELECT * FROM billing_license_state; END IF; END $keep$; "
+
+// mergeLicenseStateSQL writes the licence state that keepLicenseStateSQL kept
+// into the restored app database, so that no part of it goes back to the
+// time of the backup: the newest licence (by serial, issue time and id), the
+// time high-water mark and the newest revocation list. A row that the backup
+// does not have is written as it was. The dump empties search_path, so it is
+// reset first.
+const mergeLicenseStateSQL = "RESET search_path; DO $keep$ BEGIN IF to_regclass('billing_license_state') IS NOT NULL AND to_regclass('pg_temp.kept_license_state') IS NOT NULL THEN " +
+	"INSERT INTO billing_license_state AS s (id, install_id, newest_license_id, newest_license_serial, newest_license_issued_at, time_high_water, " +
+	"revocations, revocations_issued_at, admitted_tenants, cloud_revoked_at, cloud_revoked_reason) " +
+	"SELECT k.id, k.install_id, k.newest_license_id, k.newest_license_serial, k.newest_license_issued_at, k.time_high_water, " +
+	"k.revocations, k.revocations_issued_at, k.admitted_tenants, k.cloud_revoked_at, k.cloud_revoked_reason FROM kept_license_state k " +
+	"ON CONFLICT (install_id) DO UPDATE SET " +
+	"newest_license_id = CASE WHEN " + newerLicense + " THEN EXCLUDED.newest_license_id ELSE s.newest_license_id END, " +
+	"newest_license_serial = CASE WHEN " + newerLicense + " THEN EXCLUDED.newest_license_serial ELSE s.newest_license_serial END, " +
+	"newest_license_issued_at = CASE WHEN " + newerLicense + " THEN EXCLUDED.newest_license_issued_at ELSE s.newest_license_issued_at END, " +
+	"time_high_water = GREATEST(s.time_high_water, EXCLUDED.time_high_water), " +
+	"revocations = CASE WHEN " + newerRevocations + " THEN EXCLUDED.revocations ELSE s.revocations END, " +
+	"revocations_issued_at = CASE WHEN " + newerRevocations + " THEN EXCLUDED.revocations_issued_at ELSE s.revocations_issued_at END, " +
+	"updated_at = NOW(); END IF; END $keep$;"
+
+// newerLicense is true when the kept licence comes after the restored one.
+const newerLicense = "(EXCLUDED.newest_license_serial, EXCLUDED.newest_license_issued_at, EXCLUDED.newest_license_id) > " +
+	"(s.newest_license_serial, s.newest_license_issued_at, s.newest_license_id)"
+
+// newerRevocations is true when the kept revocation list was issued after the
+// restored one.
+const newerRevocations = "EXCLUDED.revocations_issued_at > s.revocations_issued_at OR (s.revocations_issued_at IS NULL AND EXCLUDED.revocations_issued_at IS NOT NULL)"
 
 // dumpSchemas returns the schemas of the dump at path, from its table of
 // contents.

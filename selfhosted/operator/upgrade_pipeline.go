@@ -1094,7 +1094,9 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 // partial stop is undone too. From helm upgrade on, the release stays in
 // maintenance mode and keeps the Lease for --resume or rollback. A run that
 // lost the Lease changes nothing more. A failed step that was not
-// interrupted is recorded in the error reports of the release first.
+// interrupted is recorded in the error reports of the release, after the
+// rollback: a rollback to a backup replaces the app database, and with it a
+// record made before.
 func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) error {
 	k, j := u.k, u.journal
 	if runErr == nil {
@@ -1123,11 +1125,14 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		j.State = journalInterrupted
 	}
 	failed := j.failedStep()
-	if !interrupted && failed != "" {
-		reportUpgradeFailure(ctx, k, j.From, firstNonEmpty(j.To, u.want, j.ChartVersion), failed, runErr)
+	report := func() {
+		if !interrupted && failed != "" {
+			reportUpgradeFailure(ctx, k, j.From, firstNonEmpty(j.To, u.want, j.ChartVersion), failed, runErr)
+		}
 	}
 	switch failed {
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
+		report()
 		var resumeErr error
 		if !u.o.noMaintenance && (failed == stepQuiesce || j.finished(stepQuiesce)) {
 			resumeErr = resumeWorkloads(ctx, k, cleanupTimeout(u.o.release.timeout))
@@ -1146,11 +1151,14 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	case stepUpgrade, stepCheck:
 		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
 			if handled, err := u.autoRollback(ctx, holder, runErr); handled {
+				report()
 				return err
 			}
 		}
+		report()
 		return u.keepLock(ctx, failed, interrupted, runErr)
 	default:
+		report()
 		return u.keepLock(ctx, failed, interrupted, runErr)
 	}
 }
