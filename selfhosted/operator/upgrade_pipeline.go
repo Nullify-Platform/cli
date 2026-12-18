@@ -954,6 +954,9 @@ func (u *upgradeRun) record(name, state, detail string) error {
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
+	if err := checkNoMigrationRunning(ctx, u.k); err != nil {
+		return fmt.Errorf("preflight: %w", err)
+	}
 	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil)
 	if err != nil {
 		return err
@@ -999,12 +1002,17 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 }
 
 // helmUpgrade upgrades the release to the chart. The migration hook runs
-// before the workloads change. Then it starts the Deployments that the
+// before the workloads change. It refuses to start while a migration Job of
+// the release runs: helm deletes the hook Job of an earlier run before it
+// makes the new one, and that stops a migration that is not complete. Then it starts the Deployments that the
 // maintenance stop left at zero replicas and helm did not start, such as an
 // autoscaled API, so the checks test the release that serves.
 func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	k, o := u.k, u.o.release
 	if err := checkHelmNotPending(ctx, k); err != nil {
+		return err
+	}
+	if err := checkNoMigrationRunning(ctx, k); err != nil {
 		return err
 	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)

@@ -51,7 +51,9 @@ type response struct {
 func fakeTools(t *testing.T, responses []response) string {
 	t.Helper()
 	dir := t.TempDir()
-	responses = append(slices.Clone(responses), response{match: "kubectl*get jobs*,nullify.io/migration-key -o json", out: `{"items":[]}`})
+	responses = append(slices.Clone(responses),
+		response{match: "kubectl*get jobs*,nullify.io/migration-key -o json", out: `{"items":[]}`},
+		response{match: "kubectl*get jobs*,app.kubernetes.io/component=migrate -o json", out: `{"items":[]}`})
 	var table strings.Builder
 	for i, r := range responses {
 		_, _ = fmt.Fprintf(&table, "%s\t%d\n", r.match, r.exit)
@@ -544,6 +546,7 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify status nullify --output json",
+				"kubectl --context prod --namespace nullify get jobs " + selector + ",app.kubernetes.io/component=migrate -o json",
 				"kubectl --context prod --namespace nullify get jobs " + selector + ",nullify.io/migration-key -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --timeout 45m",
 				"helm --kube-context prod --namespace nullify history nullify --max 5",
@@ -586,6 +589,7 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify status nullify --output json",
+				"kubectl --context prod --namespace nullify get jobs " + selector + ",app.kubernetes.io/component=migrate -o json",
 				"kubectl --context prod --namespace nullify get jobs " + selector + ",nullify.io/migration-key -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --values /tmp/v.yaml --timeout 45m",
 				"helm --kube-context prod --namespace nullify get manifest nullify",
@@ -610,6 +614,7 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get secret nullify-generated --ignore-not-found -o json",
 				"helm --kube-context prod --namespace nullify status nullify --output json",
+				"kubectl --context prod --namespace nullify get jobs " + selector + ",app.kubernetes.io/component=migrate -o json",
 				"kubectl --context prod --namespace nullify get jobs " + selector + ",nullify.io/migration-key -o json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set domain=a.example --timeout 45m",
 				"helm --kube-context prod --namespace nullify get manifest nullify",
