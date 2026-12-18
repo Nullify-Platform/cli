@@ -1,10 +1,12 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -478,4 +480,46 @@ func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chart
 		return err
 	}
 	return checkRehearsal(target, backup)
+}
+
+// licenseStateTable is the table of the app database that keeps the licence
+// state of the install.
+const licenseStateTable = "billing_license_state"
+
+// licenseTrackingSQL prints t when the database has licenseStateTable.
+const licenseTrackingSQL = "SELECT to_regclass('" + licenseStateTable + "') IS NOT NULL"
+
+// checkBackupTracksLicense refuses to restore the app database from a dump
+// without licenseStateTable into a database that has it. It reads the
+// database and the table of contents of the dump, and changes nothing.
+func checkBackupTracksLicense(ctx context.Context, k *kube, values *chartValues, dir string, databases []string) error {
+	app := values.Advanced.PostgreSQL.Databases.App
+	if app == "" || !slices.Contains(databases, app) {
+		return nil
+	}
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	defer box.stop(ctx)
+
+	var out bytes.Buffer
+	if err := box.psql(ctx, nil, &out, append([]string{"-XAtqc", licenseTrackingSQL}, databaseArgs(values, app)...)...); err != nil {
+		return fmt.Errorf("read the tables of database %s: %w", app, err)
+	}
+	if strings.TrimSpace(out.String()) != "t" {
+		return nil
+	}
+
+	toc, err := box.dumpTOC(ctx, filepath.Join(dir, "databases", app+".dump"))
+	if err != nil {
+		return fmt.Errorf("read the table of contents of the dump of %s: %w", app, err)
+	}
+	for _, line := range strings.Split(toc, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && fields[3] == "TABLE" && fields[5] == licenseStateTable {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the backup predates licence tracking; restore a newer backup or contact Nullify. Nothing changed", ErrInvalidBackup)
 }

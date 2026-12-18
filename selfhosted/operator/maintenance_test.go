@@ -848,6 +848,38 @@ func TestRollback(t *testing.T) {
 	}
 }
 
+func TestRollbackRefusesABackupThatPredatesLicenceTracking(t *testing.T) {
+	holder := runHolder(t, "me@host/run-1")
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	dir := rollbackBackup(t)
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"},"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+		{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
+		{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
+		{match: "kubectl*exec*psql -XAtqc SELECT to_regclass(*", out: "t\n"},
+		{match: "kubectl*pg_restore --list*", out: tocAnswer(";\n215; 1259 16390 TABLE public findings owner\n", 0)},
+		{match: "kubectl*get jobs*", out: `{"items":[]}`},
+	})
+	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(New(Options{}))
+	root.SetOut(new(bytes.Buffer))
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+
+	err := root.Execute()
+
+	require.ErrorIs(t, err, ErrInvalidBackup)
+	require.ErrorContains(t, err, "the backup predates licence tracking")
+	got := strings.Join(loggedCalls(t, calls), "\n")
+	require.NotContains(t, got, "get cronjobs", "the workloads are not stopped")
+	require.NotContains(t, got, "sh -c "+restoreScript, "no database is restored")
+	require.NotContains(t, got, " rollback nullify ", "helm is not rolled back")
+	require.NotContains(t, got, "nullify-maintenance --filename", "the maintenance lock is not taken")
+}
+
 // TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished checks that a
 // rollback that runs again after a failed helm rollback does not restore the
 // databases again, which would lose the data written since.

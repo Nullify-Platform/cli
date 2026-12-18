@@ -154,6 +154,9 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	}
 	checkCtx, stopCheck := interruptible(ctx)
 	err = checkRestoreDatabases(checkCtx, k, values, o, installed, installArgs, secrets)
+	if err == nil && installed && o.stamp == "" && !keepData {
+		err = checkBackupTracksLicense(checkCtx, k, values, o.from, manifest.Databases)
+	}
 	stopCheck()
 	if err != nil {
 		return err

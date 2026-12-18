@@ -1,6 +1,9 @@
 package operator
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -296,4 +299,44 @@ func TestCheckHelmNotPendingOnTheFirstInstall(t *testing.T) {
 	require.ErrorIs(t, err, ErrHelmPending)
 	require.ErrorContains(t, err, "helm uninstall nullify")
 	require.NotContains(t, err.Error(), "rollback")
+}
+
+func TestCheckBackupTracksLicense(t *testing.T) {
+	const (
+		kctl         = "kubectl --namespace nullify "
+		apiTemplate  = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+		withTable    = ";\n210; 1259 16385 TABLE public billing_license_state owner\n215; 1259 16390 TABLE public findings owner\n"
+		withoutTable = ";\n215; 1259 16390 TABLE public findings owner\n"
+	)
+	tests := []struct {
+		name      string
+		databases []string
+		current   string
+		toc       string
+		wantErr   error
+	}{
+		{name: "a backup without the table into a database with it", databases: []string{"appdb"}, current: "t\n", toc: withoutTable, wantErr: ErrInvalidBackup},
+		{name: "a backup with the table", databases: []string{"appdb"}, current: "t\n", toc: withTable},
+		{name: "a database without the table", databases: []string{"appdb"}, current: "f\n", toc: withoutTable},
+		{name: "a backup without the app database", databases: []string{"temporal"}, current: "t\n", toc: withoutTable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: kctl + "get deployment *", out: apiTemplate},
+				{match: kctl + "exec * psql -XAtqc " + licenseTrackingSQL + " --dbname=appdb", out: tt.current},
+				{match: kctl + "exec * pg_restore --list *", out: tocAnswer(tt.toc, 0)},
+			})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+			values := &chartValues{}
+			values.Advanced.PostgreSQL.Databases.App = "appdb"
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", "appdb.dump"), []byte("dump"), 0o600))
+
+			err := checkBackupTracksLicense(t.Context(), k, values, dir, tt.databases)
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
 }

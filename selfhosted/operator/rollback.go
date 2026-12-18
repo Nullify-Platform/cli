@@ -141,6 +141,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return fmt.Errorf("%w. Nothing changed", err)
 	}
+	if !keepData {
+		if err := checkBackupTracksLicense(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
+			return err
+		}
+	}
 	warning := fmt.Sprintf("Rollback replaces the databases of release %s with the backup of %s: the data written since the backup is lost",
 		k.release, manifest.CreatedAt.Format(time.RFC3339))
 	if keepData {
