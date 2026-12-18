@@ -49,11 +49,12 @@ var servingChecks = []string{"release", "values", "expected workloads", "rollout
 // runHealthChecks runs the health checks and the more checks, and prints
 // their table.
 // checkReleaseLicence checks the licence of the installed release
-// (checkInstalledLicense). The release checks report a release that cannot be
-// read.
+// (checkInstalledLicense). When the values of the release cannot be read, the
+// licence is not checked, and the row says so.
 func checkReleaseLicence(ctx context.Context, k *kube, r *report) {
 	values, err := installedRelease(ctx, k)
 	if err != nil {
+		r.add(licenseNotChecked("the values of the release cannot be read: " + err.Error()))
 		return
 	}
 	checkInstalledLicense(ctx, k, values, r)

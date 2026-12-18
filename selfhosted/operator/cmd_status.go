@@ -111,11 +111,12 @@ func statusWithLicence(ctx context.Context, k *kube) error {
 	if statusErr != nil && !errors.Is(statusErr, ErrChecksFailed) {
 		return statusErr
 	}
+	r := &report{out: k.stdout}
 	values, _, err := installedValues(ctx, k)
 	if err != nil {
+		r.add(licenseNotChecked("the values of the release cannot be read: " + err.Error()))
 		return statusErr
 	}
-	r := &report{out: k.stdout}
 	checkInstalledLicense(ctx, k, values, r)
 	return errors.Join(statusErr, r.result())
 }

@@ -306,7 +306,7 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
 	_, data, found, err := readSecret(ctx, k, secret)
 	if err != nil {
-		r.fail("license", err.Error())
+		r.add(licenseNotChecked(err.Error()))
 		return LicenseSummary{}, false
 	}
 	if !found && values.License.ExistingSecret != "" {
@@ -332,6 +332,9 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 		return LicenseSummary{}, false
 	}
 	signed, err := signedLicenseOf(raw)
+	if err != nil && !errors.Is(err, ErrLicenseInvalid) {
+		err = fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+	}
 	if err != nil {
 		r.add(licenseResult(LicenseSummary{}, err, installID, time.Now()))
 		return LicenseSummary{}, false
@@ -352,6 +355,18 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 	result := licenseResult(summary, err, installID, time.Now())
 	r.add(result)
 	return summary, result.status != statusFail
+}
+
+// licenceCheckAccess is the access in the release namespace that the licence
+// check needs.
+const licenceCheckAccess = "the licence check needs get on Secrets and on the api Deployment, create, get and delete on Jobs, " +
+	"and get on Pods and their logs, in the namespace of the release"
+
+// licenseNotChecked is the row of a licence that the check could not reach:
+// the cluster, not the licence, has the problem.
+func licenseNotChecked(reason string) checkResult {
+	return checkResult{check: "license", status: statusWarn, detail: "licence not checked: " + reason,
+		fix: "correct the cause and run the command again; " + licenceCheckAccess}
 }
 
 // readOnlyInstall says what an install does while it does not accept its
@@ -381,8 +396,10 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 	case errors.Is(err, ErrLicenseRefused):
 		return checkResult{check: "license", status: statusFail, detail: err.Error() + ". " + readOnlyInstall,
 			fix: "take the next step above, then run nullify selfhosted license install <license.json> --apply"}
-	case err != nil:
+	case errors.Is(err, ErrLicenseInvalid), errors.Is(err, ErrLicenseInstallKey):
 		return checkResult{check: "license", status: statusFail, detail: err.Error(), fix: "run nullify selfhosted license install <license.json> --apply with a licence file that Nullify issued for install id " + installID}
+	case err != nil:
+		return licenseNotChecked(err.Error())
 	case lic.IntegrityChecked && lic.IntegrityNote != "":
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s: %s. %s", lic.ID, lic.IntegrityNote, readOnlyInstall),
 			fix: "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify"}

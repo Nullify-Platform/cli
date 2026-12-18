@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -181,6 +182,14 @@ func TestLicenseResult(t *testing.T) {
 			wantDetail: "the install does not accept the licence: licence lic-1 is revoked. Next: ask Nullify for a new licence of this install. " +
 				"The install is read-only: no new runs start and only administrators can sign in",
 			wantFix: "take the next step above, then run nullify selfhosted license install <license.json> --apply"},
+		{name: "a check job that cannot run", err: errors.New(`create Job nullify-license-verify-1: jobs.batch is forbidden: User "ops" cannot create resource "jobs"`),
+			wantStatus: statusWarn,
+			wantDetail: `licence not checked: create Job nullify-license-verify-1: jobs.batch is forbidden: User "ops" cannot create resource "jobs"`,
+			wantFix: "correct the cause and run the command again; the licence check needs get on Secrets and on the api Deployment, create, get and delete on Jobs, " +
+				"and get on Pods and their logs, in the namespace of the release"},
+		{name: "a licence file that is not valid", err: fmt.Errorf("%w: not a licence bundle", ErrLicenseInvalid), wantStatus: statusFail,
+			wantDetail: "the licence is not valid: not a licence bundle",
+			wantFix:    "run nullify selfhosted license install <license.json> --apply with a licence file that Nullify issued for install id install-a"},
 		{name: "licence state not checked",
 			summary: func() LicenseSummary {
 				s := summary(now.AddDate(1, 0, 0))
