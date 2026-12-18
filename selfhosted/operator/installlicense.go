@@ -91,7 +91,7 @@ func valuesSetting(files []string, path []string) (string, bool) {
 // release. The credential gets its own key when the chart of values and the
 // chart of a release that runs now both read it there.
 func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic *installLicenseFile) error {
-	_, installed, _, err := readSecret(ctx, k, lic.secret)
+	current, installed, _, err := readSecret(ctx, k, lic.secret)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic 
 	if err != nil {
 		return err
 	}
-	if err := writeSecret(ctx, k, k.namespace, lic.secret, "Opaque", data, nil); err != nil {
+	if err := writeSecretVersion(ctx, k, k.namespace, lic.secret, "Opaque", data, nil, current.Metadata.ResourceVersion); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: wrote %s to Secret %s\n", filepath.Base(lic.path), lic.secret)

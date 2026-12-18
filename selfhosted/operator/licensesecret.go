@@ -117,7 +117,7 @@ func joinLicenseSecretFor(ctx context.Context, k *kube, revision int) error {
 		return err
 	}
 	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
-	_, data, _, err := readSecret(ctx, k, secret)
+	current, data, _, err := readSecret(ctx, k, secret)
 	if err != nil {
 		return err
 	}
@@ -140,5 +140,5 @@ func joinLicenseSecretFor(ctx context.Context, k *kube, revision int) error {
 	}
 	data[licenseSecretKey] = joined
 	delete(data, licenseCredentialKey)
-	return writeSecret(ctx, k, k.namespace, secret, "Opaque", data, nil)
+	return writeSecretVersion(ctx, k, k.namespace, secret, "Opaque", data, nil, current.Metadata.ResourceVersion)
 }
