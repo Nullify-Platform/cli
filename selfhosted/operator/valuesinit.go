@@ -415,7 +415,7 @@ func (a *answers) questions() []question {
 	switch {
 	case a.licenseAIMode == aiModeGateway:
 		aiDefault = aiProviderNullify
-	case a.profile == "airgapped" || a.licenseAIMode == aiModeCustomerGateway:
+	case a.airgapped() || a.licenseAIMode == aiModeCustomerGateway:
 		aiDefault = "openaiCompatible"
 	}
 
@@ -670,7 +670,7 @@ func (a *answers) questions() []question {
 	if a.profile != "minimal" {
 		qs = append(qs, question{field: &a.temporalAddress, flag: "temporal-address", prompt: "Temporal frontend host:port (empty: Temporal in the release)", optional: true})
 	}
-	if a.profile == "airgapped" {
+	if a.airgapped() {
 		qs = append(qs,
 			question{field: &a.vulndbBundleVersion, flag: "vulndb-bundle-version", prompt: "Version of the offline vulnerability data bundle"},
 			question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", prompt: "Registry mirror host[:port] for container image SBOMs (empty turns container scanning off)", optional: true})
@@ -1190,7 +1190,7 @@ func (a *answers) validateSandboxNetwork() error {
 // profile: the sandbox guests have no public egress and reach the store
 // only at its CIDRs.
 func (a *answers) needsObjectStoreCIDRs() bool {
-	return a.profile == "airgapped" && a.externalStore()
+	return a.airgapped() && a.externalStore()
 }
 
 // objectStoreEndpoint is the address of the external object store, as the
@@ -1546,7 +1546,7 @@ func (a *answers) validateAI() error {
 	if slices.Contains(providers, "bedrock") && a.platform != "eks" {
 		return fmt.Errorf("%w: --ai-providers bedrock signs in with the workload identity of eks (IRSA or EKS Pod Identity); on %s use a gateway (openaiCompatible) in front of Bedrock", ErrInvalidOption, a.platform)
 	}
-	if a.profile == "airgapped" && providers != nil && !a.gateway() {
+	if a.airgapped() && providers != nil && !a.gateway() {
 		return fmt.Errorf("%w: the airgapped profile reaches only an in-network gateway: --ai-providers openaiCompatible or off", ErrInvalidOption)
 	}
 
@@ -1659,7 +1659,7 @@ func (a *answers) values() map[string]any {
 		setPath(values, "observability.alerting.receivers.critical."+option, secret)
 	}
 	features, _ := a.featureValues()
-	if a.profile == "airgapped" && a.sbomImageMirror == "" {
+	if a.airgapped() && a.sbomImageMirror == "" {
 		features["containers"] = false
 	}
 	if len(features) > 0 {
@@ -1730,7 +1730,7 @@ func (a *answers) values() map[string]any {
 	if sandboxCIDRs = uniqueCIDRs(sandboxCIDRs); len(sandboxCIDRs) > 0 {
 		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = sandboxCIDRs
 	}
-	if a.profile == "airgapped" {
+	if a.airgapped() {
 		values["billing"] = map[string]any{"mode": "offline"}
 		advanced["airGapped"] = true
 		networkPolicy["allowExternalEgress"] = false
