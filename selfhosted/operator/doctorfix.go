@@ -165,7 +165,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		released, err := k.releaseInstalled(ctx)
 		switch {
 		case err != nil:
-			return uncheckedLicenseFix(fix, "doctor cannot find out if release "+k.release+" is installed ("+err.Error()+")", k.helmHint("list --all")), nil
+			return uncheckedLicenseFix(fix, "doctor cannot find out if release "+k.release+" is installed ("+err.Error()+")", k.helmHint(strings.Join(append(append([]string{"list"}, helmListAnyStatus...), "--filter", "'^"+k.release+"$'"), " "))), nil
 		case released:
 			return uncheckedLicenseFix(fix, "the values of release "+k.release+" cannot be read ("+valuesErr.Error()+")", k.helmHint("get values "+k.release+" --all")), nil
 		}
@@ -178,7 +178,11 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 	}
 	settings, err := licenseSettings(kept)
 	if err != nil {
-		return uncheckedLicenseFix(fix, "the settings of licence "+kept.ID+" cannot be read ("+err.Error()+")", "nullify selfhosted license show "+s.g.license), nil
+		show := "nullify selfhosted license show " + s.g.license
+		if kept.ID != lic.claims.ID {
+			show = "nullify selfhosted license show"
+		}
+		return uncheckedLicenseFix(fix, "the settings of licence "+kept.ID+" cannot be read ("+err.Error()+")", show), nil
 	}
 	if drift := licenseDrift(settings, computed); len(drift) > 0 {
 		fix.Safe = false
