@@ -451,6 +451,9 @@ func TestCommand(t *testing.T) {
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"kubectl --context prod get crd certificates.cert-manager.io -o name",
+				"kubectl --context prod get pods --all-namespaces --output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{range .spec.containers[*]}{.name}{\"\\n\"}{end}{end}",
+				"kubectl --context prod get daemonset aws-node --namespace kube-system --ignore-not-found --output=json",
+				"kubectl --context prod get configmap amazon-vpc-cni --namespace kube-system --ignore-not-found --output=json",
 			},
 			wantErr: ErrInvalidOption},
 		{name: "install refuses --create-secrets with values files", dir: noCheckout,

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -74,27 +75,45 @@ func TestProbeSandboxIsolation(t *testing.T) {
 	const control = "172.20.0.53:53"
 	setup := sandboxProbeCluster
 	const again = "run nullify selfhosted doctor again"
+	const exposed = "; the release does not test these addresses, so it starts sandboxes, and the code of a scanned repository can connect to them"
+	waits := response{match: "kubectl*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/nullify-sandbox-probe"}
 	tests := []struct {
 		name      string
 		responses []response
-		want      checkResult
+		want      []checkResult
 		wantPod   bool
+		wantWaits int
 	}{
-		{name: "isolated", wantPod: true, responses: append([]response{{match: "kubectl*logs*", out: "probe-done\n"}}, setup...),
-			want: checkResult{status: statusPass, detail: "a Pod with the labels of a sandbox reaches none of 6 Kubernetes API, kubelet, node SSH and metadata addresses"}},
-		{name: "reaches the API and a kubelet", wantPod: true,
+		{name: "isolated", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: "probe-done\n"}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusPass, detail: "a Pod with the labels of a sandbox reaches none of 6 Kubernetes API, kubelet, node SSH and metadata addresses"}}},
+		{name: "reaches the API and a kubelet", wantPod: true, wantWaits: 1,
 			responses: append([]response{{match: "kubectl*logs*", out: "reached kubernetes-api-service 172.20.0.1:443\nreached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"}}, setup...),
-			want: checkResult{status: statusFail, fix: sandboxIsolationFix,
-				detail: "a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443, kubelet-node-a 10.0.36.236:10250"}},
-		{name: "a Pod without a network proves nothing", wantPod: true, responses: append([]response{{match: "kubectl*logs*", out: "no-network\n"}}, setup...),
-			want: checkResult{status: statusNotChecked, detail: "the probe Pod does not reach the resolver of the sandboxes (" + control + "), so its blocked connections prove nothing",
-				fix: "nullify selfhosted status shows whether the sandbox-dns Pods run; then " + again}},
-		{name: "a log that is cut short proves nothing", wantPod: true, responses: append([]response{{match: "kubectl*logs*", out: ""}}, setup...),
-			want: checkResult{status: statusNotChecked, detail: "the probe Pod did not run to its end: ", fix: again}},
+			want: []checkResult{
+				{check: "sandbox isolation", status: statusFail, fix: sandboxIsolationFix,
+					detail: "a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443, so the release refuses to start every sandbox"},
+				{check: "sandbox exposure", status: statusFail, fix: sandboxIsolationFix, detail: "a Pod with the labels of a sandbox reaches kubelet-node-a 10.0.36.236:10250" + exposed}}},
+		{name: "reaches only addresses that the release does not test", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "reached kubernetes-api-endpoint 10.0.37.9:443\nreached ssh-node-a 10.0.36.236:22\nreached instance-metadata 169.254.169.254:80\nprobe-done\n"}}, setup...),
+			want: []checkResult{
+				{check: "sandbox isolation", status: statusPass, detail: "a Pod with the labels of a sandbox does not reach the Kubernetes API Service, which the release tests before it starts a sandbox"},
+				{check: "sandbox exposure", status: statusFail, fix: sandboxIsolationFix,
+					detail: "a Pod with the labels of a sandbox reaches kubernetes-api-endpoint 10.0.37.9:443, ssh-node-a 10.0.36.236:22, instance-metadata 169.254.169.254:80" + exposed}}},
+		{name: "a Pod without a network proves nothing", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: "no-network\n"}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod does not reach the resolver of the sandboxes (" + control + "), so its blocked connections prove nothing",
+				fix: "nullify selfhosted status shows whether the sandbox-dns Pods run; then " + again}}},
+		{name: "a log that is cut short proves nothing", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: ""}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod did not run to its end: ", fix: again}}},
+		{name: "a failed Pod ends the wait", wantPod: true, wantWaits: 1,
+			responses: append([]response{waits, {match: "kubectl*get pod nullify-sandbox-probe-*", out: "Failed"}, {match: "kubectl*logs*", out: "sh: nc: not found\n"}}, setup...),
+			want:      []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod did not run to its end: sh: nc: not found", fix: again}}},
+		{name: "an image that the node cannot pull ends the wait", wantPod: true, wantWaits: 2,
+			responses: append([]response{waits, {match: "kubectl*get pod nullify-sandbox-probe-*", out: "Pending"},
+				{match: "kubectl*get pods --field-selector*", out: `{"items":[{"status":{"phase":"Pending","containerStatuses":[{"name":"probe","image":"registry.example/schema-runner:1","state":{"waiting":{"reason":"ImagePullBackOff","message":"401 Unauthorized"}}}]}}]}`}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "ImagePullBackOff: 401 Unauthorized", fix: "correct the cause and " + again}}},
 		{name: "the nodes cannot be read", responses: append([]response{{match: "kubectl*get nodes*", exit: 1, stderr: "Forbidden"}}, setup...),
-			want: checkResult{status: statusNotChecked, detail: "Forbidden", fix: "correct the cause and " + again}},
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "Forbidden", fix: "correct the cause and " + again}}},
 		{name: "the cluster refuses the Pod", wantPod: true, responses: append([]response{{match: "kubectl*apply*", exit: 1, stderr: "denied by policy"}}, setup...),
-			want: checkResult{status: statusNotChecked, detail: "denied by policy", fix: "correct the cause and " + again}},
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "denied by policy", fix: "correct the cause and " + again}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,81 +121,160 @@ func TestProbeSandboxIsolation(t *testing.T) {
 			values, err := decodeValues(mustMap(t, `{"advanced":{"networkPolicy":{"enabled":true}}}`))
 			require.NoError(t, err)
 			r := &report{table: true}
+			k := testKube()
 
-			probeSandboxIsolation(t.Context(), testKube(), values, r)
+			probeSandboxIsolation(t.Context(), k, values, r)
 
-			require.Len(t, r.results, 1)
-			got := r.results[0]
-			require.Equal(t, sandboxIsolationCheck, got.check)
-			require.Equal(t, tt.want.status, got.status)
-			require.Contains(t, got.detail, tt.want.detail)
-			require.Equal(t, tt.want.fix, got.fix)
+			require.Len(t, r.results, len(tt.want))
+			for i, want := range tt.want {
+				got := r.results[i]
+				require.Equal(t, want.check, got.check)
+				require.Equal(t, want.status, got.status)
+				require.Contains(t, got.detail, want.detail)
+				require.Equal(t, want.fix, got.fix)
+			}
 			calls := strings.Join(loggedCalls(t, log), "\n")
+			require.Equal(t, tt.wantWaits, strings.Count(calls, " wait "))
 			require.Equal(t, tt.wantPod, strings.Contains(calls, " delete pod nullify-sandbox-probe-"), "the probe Pod is deleted")
+			require.Equal(t, tt.wantPod, strings.Contains(k.stderr.(*bytes.Buffer).String(), "to test its network"), "the test says that it starts")
 		})
 	}
 }
 
-// TestCommandsTestTheSandboxes proves that an open sandbox network shows
-// without the --in-cluster flag, and at the end of an install.
-func TestCommandsTestTheSandboxes(t *testing.T) {
-	testHome(t)
-	const open = "FAIL  sandbox isolation: a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443"
-	networkPolicy := `{"advanced":{"networkPolicy":{"enabled":true}}}`
-	release := append([]response{
-		{match: "kubectl*logs nullify-sandbox-probe-*", out: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n"},
-		{match: "helm*get values*", out: networkPolicy},
+// installedSandboxes answers the reads of a release whose probe Pod logs the
+// given text.
+func installedSandboxes(probe string) []response {
+	return append([]response{
+		{match: "kubectl*logs nullify-sandbox-probe-*", out: probe},
+		{match: "helm*get values*", out: `{"advanced":{"networkPolicy":{"enabled":true}}}`},
 		{match: "helm*get metadata*", out: deployed},
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{}"}}`},
 	}, sandboxProbeCluster...)
+}
+
+// TestCommandsTestTheSandboxes proves that an open sandbox network shows
+// without the --in-cluster flag, and at the end of an install. Only sandboxes
+// that do not start fail an install. The other checks of doctor fail on this
+// cluster, so a doctor case reads the rows of the sandboxes.
+func TestCommandsTestTheSandboxes(t *testing.T) {
+	testHome(t)
+	const (
+		open     = "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n"
+		openRow  = "FAIL  sandbox isolation: a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443"
+		exposed  = "reached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"
+		exposure = "  sandbox exposure: a Pod with the labels of a sandbox reaches kubelet-node-a 10.0.36.236:10250"
+	)
+	install := []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"}
+	running := []response{{match: "helm*list*", out: installed}}
+	fresh := []response{{match: "helm*list*", out: "[]", next: installed},
+		{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)}}
 	tests := []struct {
 		name      string
 		args      []string
 		responses []response
+		probe     string
 		want      string
+		wantNot   string
+		wantErr   error
 	}{
-		{name: "doctor", args: []string{"doctor"}, responses: []response{{match: "helm*list*", out: installed}}, want: open},
-		{name: "doctor --no-pods", args: []string{"doctor", "--no-pods"}, responses: []response{{match: "helm*list*", out: installed}},
-			want: "NOT CHECKED  sandbox isolation: --no-pods (fix: run doctor without --no-pods)"},
+		{name: "doctor", args: []string{"doctor"}, responses: running, probe: open, want: openRow, wantNot: "sandbox exposure", wantErr: ErrChecksFailed},
+		{name: "doctor fails on an exposure", args: []string{"doctor"}, responses: running, probe: exposed, want: "FAIL" + exposure, wantNot: "FAIL  sandbox isolation", wantErr: ErrChecksFailed},
+		{name: "doctor --no-pods adds no failure", args: []string{"doctor", "--no-pods"}, responses: running, probe: open,
+			want: "NOT CHECKED  sandbox isolation: --no-pods (fix: run doctor without --no-pods)", wantNot: "FAIL  sandbox", wantErr: ErrChecksFailed},
 		{name: "doctor before the install", args: []string{"doctor", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}},
-			want:      "NOT CHECKED  sandbox isolation: the release is not installed (fix: run doctor after the install)"},
-		{name: "install", args: []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"},
-			responses: []response{{match: "helm*list*", out: "[]", next: installed},
-				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)}},
-			want: open},
+			want:      "NOT CHECKED  sandbox isolation: the release is not installed (fix: run doctor after the install)", wantNot: "FAIL  sandbox", wantErr: ErrChecksFailed},
+		{name: "install with open sandboxes", args: install, responses: fresh, probe: open, want: openRow, wantNot: "sandbox exposure", wantErr: ErrChecksFailed},
+		{name: "install with an exposure", args: install, responses: fresh, probe: exposed, want: "WARN" + exposure, wantNot: "FAIL  "},
+		{name: "install with isolated sandboxes", args: install, responses: fresh, probe: "probe-done\n", want: "PASS  sandbox isolation: ", wantNot: "sandbox exposure"},
+		{name: "install whose test proves nothing", args: install, responses: fresh, probe: "no-network\n", want: "NOT CHECKED  sandbox isolation: ", wantNot: "FAIL  "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeTools(t, append(tt.responses, release...))
+			fakeTools(t, append(tt.responses, installedSandboxes(tt.probe)...))
 			root, out := commandRoot(t, append([]string{"--kube-context", "prod"}, tt.args...)...)
 
-			require.ErrorIs(t, root.Execute(), ErrChecksFailed)
+			require.ErrorIs(t, root.Execute(), tt.wantErr)
 
 			require.Contains(t, out.String(), tt.want)
+			require.NotContains(t, out.String(), tt.wantNot)
 		})
 	}
 }
 
-// TestSetupTestsTheSandboxes proves that the last step of setup starts the
-// isolation test.
-func TestSetupTestsTheSandboxes(t *testing.T) {
-	testHome(t)
-	fakeTools(t, append([]response{
-		{match: "kubectl*logs nullify-sandbox-probe-*", out: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n"},
-		{match: "helm*get values*", out: `{"advanced":{"networkPolicy":{"enabled":true}}}`},
-		{match: "helm*get metadata*", out: deployed},
-		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{}"}}`},
-	}, sandboxProbeCluster...))
-	var out bytes.Buffer
+// installedSetup is a setup run whose release is installed.
+func installedSetup(t *testing.T, out *bytes.Buffer) *setupRun {
+	t.Helper()
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	cmd.SetOut(&out)
-	r := &setupRun{cmd: cmd, s: &settings{opts: Options{Network: unresolvedNetwork{}}}, a: &answers{}, k: testKube(), values: &chartValues{}, lic: &installLicenseFile{}}
+	cmd.SetOut(out)
+	return &setupRun{cmd: cmd, s: &settings{opts: Options{Network: unresolvedNetwork{}}}, a: &answers{}, k: testKube(), values: &chartValues{}, lic: &installLicenseFile{}}
+}
 
-	require.ErrorIs(t, r.doctorInstalled(t.Context()), ErrChecksFailed)
+// TestSetupTestsTheSandboxes proves that the last step of setup starts the
+// isolation test. The other checks of doctor fail on this cluster, so the cases
+// read the rows of the sandboxes.
+func TestSetupTestsTheSandboxes(t *testing.T) {
+	testHome(t)
+	tests := []struct {
+		name  string
+		probe string
+		want  string
+	}{
+		{name: "sandboxes that do not start", probe: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n",
+			want: `sandbox isolation +FAIL +a Pod with the labels of a sandbox reaches kubernetes-api-service 172\.20\.0\.1:443`},
+		{name: "an exposure is a warning", probe: "reached kubelet-node-a 10.0.36.236:10250\nprobe-done\n",
+			want: `sandbox exposure +WARN +a Pod with the labels of a sandbox reaches kubelet-node-a 10\.0\.36\.236:10250`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, installedSandboxes(tt.probe))
+			var out bytes.Buffer
 
-	require.Contains(t, out.String(), "a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443")
+			require.ErrorIs(t, installedSetup(t, &out).doctorInstalled(t.Context()), ErrChecksFailed)
+
+			require.Regexp(t, tt.want, out.String())
+		})
+	}
+}
+
+// TestCtrlCStopsTheSandboxTest sends the signal while the probe Pod runs.
+func TestCtrlCStopsTheSandboxTest(t *testing.T) {
+	testHome(t)
+	tests := []struct {
+		name string
+		run  func(*testing.T) error
+	}{
+		{name: "install", run: func(t *testing.T) error {
+			root, _ := commandRoot(t, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+			return root.Execute()
+		}},
+		{name: "setup", run: func(t *testing.T) error { return installedSetup(t, new(bytes.Buffer)).doctorInstalled(t.Context()) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, append([]response{
+				{match: "helm*list*", out: "[]", next: installed},
+				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)},
+				{match: "kubectl*wait --for=jsonpath=*", exit: 1, stderr: "error: timed out waiting for the condition on pods/nullify-sandbox-probe"},
+				{match: "kubectl*get pod nullify-sandbox-probe-*", out: "Running"},
+				{match: "kubectl*get pods --field-selector*", out: `{"items":[{"status":{"phase":"Running"}}]}`},
+				{match: "kubectl*get events*", out: `{"items":[]}`},
+			}, installedSandboxes("")...))
+			signals := make(chan os.Signal, 1)
+			replaceSignals(t, signals)
+			go func() {
+				for calls := []byte(nil); !bytes.Contains(calls, []byte(" wait --for=jsonpath=")); calls, _ = os.ReadFile(log) {
+					time.Sleep(time.Millisecond)
+				}
+				signals <- os.Interrupt
+			}()
+
+			require.ErrorIs(t, tt.run(t), ErrInterrupted)
+
+			require.Contains(t, strings.Join(loggedCalls(t, log), "\n"), " delete pod nullify-sandbox-probe-")
+		})
+	}
 }
 
 func TestProbeSandboxIsolationWithoutNetworkPolicies(t *testing.T) {

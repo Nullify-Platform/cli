@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -566,6 +567,14 @@ func (r *setupRun) extraValues(file string, values map[string]any) (string, erro
 	return path, nil
 }
 
+// detectSandboxNetwork reads the network plugins for a new install. An
+// upgrade keeps its answers: the chart only warns about its sandbox network.
+func (r *setupRun) detectSandboxNetwork(ctx context.Context) {
+	if !r.releaseExists {
+		r.a.detectSandboxNetwork(ctx, r.k, r.cmd.ErrOrStderr())
+	}
+}
+
 // answerValues collects the answers and returns the values files of the
 // release. Without -f files it is the values file of the answers. With
 // them, the files answer the questions that they set, setup asks only the
@@ -587,6 +596,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		}
 		a.prefillFromValues(withGatewayNamespaces(merged, r.k.namespace))
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		r.detectSandboxNetwork(ctx)
 		kubeAPI := a.completeKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
 		if err := r.readAWSMaster(ctx, merged); err != nil {
 			return nil, err
@@ -609,6 +619,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		}
 	} else {
 		a.detectKubeAPI(ctx, r.k, r.cmd.ErrOrStderr())
+		r.detectSandboxNetwork(ctx)
 	}
 	a.createSecrets = createSecrets
 	if err := a.collect(r.p); err != nil {
@@ -976,8 +987,8 @@ func (r *setupRun) steps(ctx context.Context) error {
 // stepError explains a setup step that stopped. A step that stopped on a
 // signal (Ctrl-C) or a deadline has no cause to fix.
 func stepError(ctx context.Context, step string, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, context.Cause(ctx), step)
+	if cause := context.Cause(ctx); cause != nil || errors.Is(err, ErrInterrupted) {
+		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, cmp.Or(cause, err), step)
 	}
 	return fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step, err, step)
 }
@@ -1195,7 +1206,9 @@ func (r *setupRun) doctorInstalled(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
 	health(ctx, k, values, rep)
-	probeSandboxIsolation(ctx, k, values, rep)
+	if err := testInstalledSandboxes(ctx, k, values, rep); err != nil {
+		return fmt.Errorf("release %s is installed, but %w", k.release, err)
+	}
 	c := &setupCheck{k: k, s: r.s, a: r.a, values: values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: true}
 	addNameWarnings(ctx, c, rep)
 	planned := *c

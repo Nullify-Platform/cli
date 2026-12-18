@@ -270,14 +270,15 @@ func refuseChartRules(values map[string]any) error {
 	return nil
 }
 
-// valueTree reads values by their dotted path.
+// valueTree reads values by their dotted path. A backslash keeps the next
+// dot in the key.
 type valueTree struct {
 	values map[string]any
 }
 
 func (v valueTree) get(path string) (any, bool) {
 	var current any = v.values
-	for _, key := range strings.Split(path, ".") {
+	for _, key := range splitPath(path) {
 		m, ok := current.(map[string]any)
 		if !ok {
 			return nil, false

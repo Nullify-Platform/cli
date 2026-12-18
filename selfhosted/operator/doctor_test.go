@@ -3,6 +3,9 @@ package operator
 import (
 	"bytes"
 	"cmp"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,9 +140,9 @@ func TestCNIEnforcement(t *testing.T) {
 		detail: "the Amazon VPC CNI runs with network policy off, so the release policies have no effect and sandbox Jobs are not isolated",
 		fix:    `set enableNetworkPolicy to "true" in the configuration of the vpc-cni add-on, or install Calico or Cilium`}
 	const (
-		eks      = `{"platform":"eks"}`
-		groups   = `{"platform":"eks","advanced":{"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}}`
-		declared = `{"platform":"eks","advanced":{"networkPolicy":{"coversNodeAddresses":true}}}`
+		eks    = `{"platform":"eks"}`
+		groups = `{"platform":"eks","advanced":{"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}}`
+		covers = `{"platform":"eks","advanced":{"networkPolicy":{"coversNodeAddresses":true}}}`
 	)
 	tests := []struct {
 		name      string
@@ -157,9 +160,9 @@ func TestCNIEnforcement(t *testing.T) {
 		{name: "eks with security groups that the plugin ignores", values: groups, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
 			want: checkResult{check: cniCheck, status: statusFail, fix: `set ENABLE_POD_ENI to "true" in the configuration of the vpc-cni add-on`,
 				detail: "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"}},
-		{name: "eks with another rule that the values declare", values: declared, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
-			want: checkResult{check: cniCheck, status: statusWarn, fix: "after the install, nullify selfhosted doctor tests it in the row sandbox isolation",
-				detail: "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane; the values say that another rule does (advanced.networkPolicy.coversNodeAddresses)"}},
+		{name: "eks with coversNodeAddresses and the VPC CNI alone", values: covers, names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("true"),
+			want: checkResult{check: cniCheck, status: statusFail, fix: sandboxIsolationFix,
+				detail: "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, and advanced.networkPolicy.coversNodeAddresses counts only with Calico or Cilium as the network policy engine, which this cluster does not run; the release refuses to start every sandbox"}},
 		{name: "eks default: the agent runs with network policy off", names: eksPods, daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
 		{name: "eks with the agent flag but no controller", names: eksPods, daemonSet: awsNode("true", "false"), configMap: vpcCNIConfigMap("false"), want: vpcOff},
 		{name: "eks with the controller but not the agent", names: eksPods, daemonSet: awsNode("false", "false"), configMap: vpcCNIConfigMap("true"), want: vpcOff},
@@ -180,6 +183,65 @@ func TestCNIEnforcement(t *testing.T) {
 			values, err := decodeValues(mustMap(t, cmp.Or(tt.values, "{}")))
 			require.NoError(t, err)
 			require.Equal(t, tt.want, cniEnforcement(tt.names, []byte(tt.daemonSet), []byte(tt.configMap), values))
+		})
+	}
+}
+
+// TestChangesOfAnInstallWithOpenSandboxes proves that a change stops on an open
+// sandbox network only when it introduces it. The other checks of the preflight
+// fail on this cluster, so the cases read the row of the network plugin.
+func TestChangesOfAnInstallWithOpenSandboxes(t *testing.T) {
+	testHome(t)
+	runHolder(t, "me@host/run-1")
+	const (
+		open     = `"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"advanced":{"networkPolicy":{"enabled":true},"jobs":{"sandbox":{"securityGroupIds":[]}}}`
+		grouped  = `"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"advanced":{"networkPolicy":{"enabled":true},"jobs":{"sandbox":{"securityGroupIds":["sg-0123456789abcdef0"]}}}`
+		known    = "the installed release has this fault already, so it does not stop this change"
+		openText = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane"
+		noENI    = "advanced.jobs.sandbox.securityGroupIds has no effect"
+	)
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("domain: a.example\n"), 0o600))
+	preview := []string{"upgrade", "--chart", "/chart", "-f", file, "--allow-removed-values"}
+	upgrade := append(slices.Clone(preview), "--apply", "--yes", "--confirm-release", "nullify", "--no-backup", "--no-maintenance", "--skip-verify")
+	configSet := []string{"config", "set", "domain=b.example", "--chart", "/chart", "--apply", "--yes"}
+	tests := []struct {
+		name      string
+		args      []string
+		installed string
+		planned   string
+		podENI    string
+		want      string
+	}{
+		{name: "preview of an upgrade with the fault of the release", args: preview, installed: open, planned: open, podENI: "true", want: "WARN +network policy enforcement: " + openText + ".*" + known},
+		{name: "preview of an upgrade that introduces the fault", args: preview, installed: grouped, planned: open, podENI: "true", want: "FAIL +network policy enforcement: " + openText},
+		{name: "upgrade with the fault of the release", args: upgrade, installed: open, planned: open, podENI: "true", want: "network policy enforcement +WARN +" + openText + ".*" + known},
+		{name: "upgrade that introduces the fault", args: upgrade, installed: grouped, planned: open, podENI: "true", want: "network policy enforcement +FAIL +" + openText},
+		{name: "upgrade with security groups that the plugin ignores, as before", args: upgrade, installed: grouped, planned: grouped, podENI: "false", want: "network policy enforcement +WARN +" + noENI + ".*" + known},
+		{name: "config set with the fault of the release", args: configSet, installed: open, planned: open, podENI: "true", want: "network policy enforcement +WARN +" + openText + ".*" + known},
+		{name: "config set that introduces the fault", args: configSet, installed: grouped, planned: open, podENI: "true", want: "network policy enforcement +FAIL +" + openText},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: "{" + tt.installed + "}"},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n","chart":{"metadata":{"version":"1.2.0"},"values":{` + tt.planned + `}}}`},
+				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
+				{match: "kubectl*get configmap nullify-operator*", out: operator},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+				{match: "kubectl*get pods --all-namespaces --output=jsonpath*", out: "aws-node-7xk2p\naws-node\naws-eks-nodeagent\n"},
+				{match: "kubectl*get daemonset aws-node*", out: awsNode("true", tt.podENI)},
+				{match: "kubectl*get configmap amazon-vpc-cni*", out: vpcCNIConfigMap("true")},
+			})
+			root, out := commandRoot(t, append([]string{"--kube-context", "prod"}, tt.args...)...)
+
+			require.ErrorIs(t, root.Execute(), ErrChecksFailed)
+
+			require.Regexp(t, tt.want, out.String())
 		})
 	}
 }

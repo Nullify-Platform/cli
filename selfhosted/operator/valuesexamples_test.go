@@ -62,9 +62,9 @@ func TestSetupTakesTheChartExamples(t *testing.T) {
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			r := setupWithFlags(t, kubeAPIResponses)
-			r.a.platform = "eks"
+			r.a.platform, r.a.networkCoversNodes = "eks", "true"
 			if values, err := readValuesFiles([]string{file}); err == nil && values["platform"] != nil {
-				r.a.platform = values["platform"].(string)
+				r.a.platform, r.a.networkCoversNodes = values["platform"].(string), ""
 			}
 
 			_, err := r.answerValues(t.Context(), []string{file})
@@ -204,11 +204,11 @@ func TestChartExamplesRenderAfterSetup(t *testing.T) {
 				flags = append(flags, flag, secretFile)
 			}
 			r := setupWithFlags(t, kubeAPIResponses, flags...)
-			r.a.platform = "eks"
+			r.a.platform, r.a.networkCoversNodes = "eks", "true"
 			values, err := readValuesFiles([]string{file})
 			require.NoError(t, err)
 			if platform, _ := values["platform"].(string); platform != "" {
-				r.a.platform = platform
+				r.a.platform, r.a.networkCoversNodes = platform, ""
 			}
 
 			layers, err := r.answerValues(t.Context(), []string{file})

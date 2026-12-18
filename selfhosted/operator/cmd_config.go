@@ -63,6 +63,7 @@ func configInitCommand(s *settings) *cobra.Command {
 			if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
 				if k, err := s.kube(cmd); err == nil {
 					a.detectKubeAPI(cmd.Context(), k, cmd.ErrOrStderr())
+					a.detectNewInstallSandboxNetwork(cmd.Context(), k, cmd.ErrOrStderr())
 					cluster = k
 				}
 			}
@@ -322,7 +323,7 @@ func diffValues(prefix string, a, b map[string]any) []string {
 		keys[key] = true
 	}
 	for _, key := range sortedKeys(keys) {
-		path := strings.TrimPrefix(prefix+"."+key, ".")
+		path := strings.TrimPrefix(prefix+"."+escapeKey(key), ".")
 		left, leftMap := a[key].(map[string]any)
 		right, rightMap := b[key].(map[string]any)
 		if leftMap && rightMap {

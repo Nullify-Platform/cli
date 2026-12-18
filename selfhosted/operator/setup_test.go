@@ -133,6 +133,7 @@ func TestChartRulesMatchTheChart(t *testing.T) {
 		head := verb.Split(rule.format, -1)[0]
 		require.Contains(t, templates.String(), head, "the chart has no refusal %q", rule.format)
 	}
+	require.Contains(t, templates.String(), sandboxNetworkRefusal)
 }
 
 func TestConfirmDestructive(t *testing.T) {
@@ -291,11 +292,54 @@ func TestConfigPaths(t *testing.T) {
 	unsetPath(values, "ingress.className")
 	unsetPath(values, "missing.key")
 	require.Equal(t, map[string]any{"mode": "ingress"}, values["ingress"])
+}
 
-	require.True(t, validKey("features.dast"))
-	require.False(t, validKey(""))
-	require.False(t, validKey("features..dast"))
-	require.False(t, validKey("a b"))
+func TestConfigPathsWithDottedKeys(t *testing.T) {
+	set := func(values map[string]any, key string) { setPath(values, key, "tasks") }
+	for _, tt := range []struct {
+		name   string
+		key    string
+		change func(map[string]any, string)
+		want   map[string]any
+	}{
+		{name: "set a node selector", key: `advanced.jobs.nodeSelector.nullify\.io/pool`, change: set,
+			want: map[string]any{"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"nullify.io/pool": "tasks", "zone": "a"}}}}},
+		{name: "unset a node selector", key: `advanced.jobs.nodeSelector.nullify\.io/pool`, change: unsetPath,
+			want: map[string]any{"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"zone": "a"}}}}},
+		{name: "set an annotation", key: `ingress.annotations.alb\.ingress\.kubernetes\.io/scheme`, change: set,
+			want: map[string]any{
+				"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"nullify.io/pool": "jobs", "zone": "a"}}},
+				"ingress":  map[string]any{"annotations": map[string]any{"alb.ingress.kubernetes.io/scheme": "tasks"}},
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := map[string]any{"advanced": map[string]any{"jobs": map[string]any{"nodeSelector": map[string]any{"nullify.io/pool": "jobs", "zone": "a"}}}}
+
+			tt.change(values, tt.key)
+
+			require.Equal(t, tt.want, values)
+		})
+	}
+}
+
+func TestValidKey(t *testing.T) {
+	for _, tt := range []struct {
+		key  string
+		want bool
+	}{
+		{key: "features.dast", want: true},
+		{key: `advanced.jobs.nodeSelector.nullify\.io/pool`, want: true},
+		{key: `a.back\\slash`, want: true},
+		{key: ""},
+		{key: "features..dast"},
+		{key: "a b"},
+		{key: `advanced.jobs.nodeSelector.pool\`},
+		{key: `advanced.jobs.nodeSelector.my\pool`},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			require.Equal(t, tt.want, validKey(tt.key))
+		})
+	}
 }
 
 func TestBackupRecipient(t *testing.T) {
