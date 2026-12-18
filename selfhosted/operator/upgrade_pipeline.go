@@ -807,13 +807,16 @@ func (u *upgradeRun) run(ctx context.Context) error {
 }
 
 // backup writes the backup before the upgrade. A resume keeps a complete
-// backup that an earlier run wrote, and removes the staging directory that
-// a stopped run left.
+// backup that an earlier run wrote, and verifies it again, and removes the
+// staging directory that a stopped run left.
 func (u *upgradeRun) backup(ctx context.Context) error {
 	if u.o.resume {
 		complete, err := resumeBackupDir(u.k, u.o.backup.output)
-		if err != nil || complete {
+		if err != nil {
 			return err
+		}
+		if complete {
+			return verifyUpgradeBackup(ctx, u.k, u.o.backup)
 		}
 	}
 	if err := backup(ctx, u.k, u.o.backup); err != nil {

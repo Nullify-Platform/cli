@@ -144,3 +144,26 @@ func TestNameBlockedArchive(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUpgradeWithoutDumpsNeedsAReadableCNPGCluster(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl*get clusters.postgresql.cnpg.io *", exit: 1, stderr: "forbidden"}})
+	values := &chartValues{}
+	values.PostgreSQL.Mode = "cloudnativepg"
+	tests := []struct {
+		name         string
+		onlyRecovery bool
+		wantErr      error
+	}{
+		{name: "an upgrade without database dumps", onlyRecovery: true, wantErr: ErrChecksFailed},
+		{name: "an upgrade with database dumps", onlyRecovery: false, wantErr: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &report{out: new(strings.Builder), table: true}
+
+			checkBackups(t.Context(), testKube(), values, tt.onlyRecovery, time.Now(), r)
+
+			require.ErrorIs(t, r.result(), tt.wantErr)
+		})
+	}
+}

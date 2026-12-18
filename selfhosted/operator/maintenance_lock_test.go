@@ -246,6 +246,28 @@ func TestResumeBackupDir(t *testing.T) {
 	}
 }
 
+// TestUpgradeResumeVerifiesTheKeptBackup proves that a resumed upgrade checks
+// a complete backup of the earlier run again before it keeps it.
+func TestUpgradeResumeVerifiesTheKeptBackup(t *testing.T) {
+	tests := []struct {
+		name    string
+		resume  bool
+		wantErr error
+	}{
+		{name: "a resume keeps the backup only after the check", resume: true, wantErr: ErrBackupUnverified},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm*list*", exit: 1, stderr: "cluster unreachable"}})
+			u := &upgradeRun{k: testKube(), o: upgradeOptions{resume: tt.resume, backup: backupOptions{output: rollbackBackup(t)}}}
+
+			err := u.backup(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestHoldLease(t *testing.T) {
 	saved := leaseHeartbeat
 	leaseHeartbeat = 20 * time.Millisecond
