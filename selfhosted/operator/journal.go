@@ -279,9 +279,12 @@ func (j *journal) stepDone(name string) bool {
 	return j.step(name).State == stepDone
 }
 
-// failedStep returns the name of the step that failed, or "".
+// failedStep returns the name of the step that failed last, or "". The
+// steps are in the order of their records, so an earlier failure of another
+// command, such as migrate up --resume, does not hide the step that failed
+// in the last run.
 func (j *journal) failedStep() string {
-	for _, s := range j.Steps {
+	for _, s := range slices.Backward(j.Steps) {
 		if s.State == stepFailed {
 			return s.Name
 		}

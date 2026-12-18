@@ -142,7 +142,7 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	if _, err := acquireLease(ctx, k, holder, j.Operation, time.Now(), ended); err != nil {
 		return err
 	}
-	if j.Operation == operationUpgrade && j.failedStep() == stepUpgrade {
+	if j.Operation == operationUpgrade && j.step(stepUpgrade).State == stepFailed {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade to %s stopped in helm upgrade; the workloads start on the chart of the current revision\n", firstNonEmpty(j.To, j.ChartVersion, "the target"))
 	}
 	previous := j.State
