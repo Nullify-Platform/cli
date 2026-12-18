@@ -384,7 +384,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	}
 	options.values, options.license, options.timeout = valuesFiles, r.lic, s.timeoutValue()
-	removeLicenseValues, err := prepareInstallLicense(r.k, &options)
+	removeLicenseValues, err := prepareInstallLicense(ctx, r.k, &options)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -140,9 +141,10 @@ func TestPrepareInstallLicense(t *testing.T) {
 	require.NoError(t, os.WriteFile(values, []byte("domain: nullify.example.com\n"), 0o600))
 	var stderr bytes.Buffer
 	k := &kube{namespace: "nullify", release: "acme", stdout: &bytes.Buffer{}, stderr: &stderr}
+	fakeTools(t, nil)
 
 	o := releaseOptions{values: []string{values}, license: lic}
-	cleanup, err := prepareInstallLicense(k, &o)
+	cleanup, err := prepareInstallLicense(t.Context(), k, &o)
 	require.NoError(t, err)
 	require.Len(t, o.values, 2)
 	raw, err := os.ReadFile(o.values[1])
@@ -159,7 +161,7 @@ func TestPrepareInstallLicense(t *testing.T) {
 	custom := filepath.Join(dir, "custom.yaml")
 	require.NoError(t, os.WriteFile(custom, []byte("license:\n  existingSecret: my-licence\n"), 0o600))
 	o = releaseOptions{values: []string{custom}, license: lic}
-	cleanup, err = prepareInstallLicense(k, &o)
+	cleanup, err = prepareInstallLicense(t.Context(), k, &o)
 	require.NoError(t, err)
 	defer cleanup()
 	require.Equal(t, "my-licence", lic.secret)
@@ -167,9 +169,48 @@ func TestPrepareInstallLicense(t *testing.T) {
 	conflict := filepath.Join(dir, "conflict.yaml")
 	require.NoError(t, os.WriteFile(conflict, []byte("billing:\n  mode: local\n"), 0o600))
 	o = releaseOptions{values: []string{conflict}, license: lic}
-	_, err = prepareInstallLicense(k, &o)
+	_, err = prepareInstallLicense(t.Context(), k, &o)
 	require.ErrorIs(t, err, ErrLicenseConflict)
 	require.Equal(t, []string{conflict}, o.values)
+}
+
+func TestPrepareInstallLicenseTakesTheSettingsOfTheKeptLicence(t *testing.T) {
+	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
+	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
+	older := LicenseClaims{ID: "lic-0", Serial: 0, InstallID: "install-a", BillingModes: []string{"remote"}}
+	tests := []struct {
+		name      string
+		installed map[string][]byte
+		wantMode  string
+		wantNote  string
+	}{
+		{name: "no installed licence", installed: map[string][]byte{}, wantMode: "local", wantNote: "licence lic-1 "},
+		{name: "a newer installed licence decides the settings", installed: licenceSecret(t, newer, "cred", true), wantMode: "remote", wantNote: "licence lic-2 "},
+		{name: "a newer installed licence without a credential decides the settings", installed: licenceSecret(t, newer, "", false), wantMode: "remote", wantNote: "licence lic-2 "},
+		{name: "the file decides over an older installed licence", installed: licenceSecret(t, older, "cred", true), wantMode: "local", wantNote: "licence lic-1 "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get secret nullify-license*-o json", out: secretObject(t, tt.installed)}})
+			path, _ := licenseBundleFile(t, file, "cred")
+			lic, err := readInstallLicense(path)
+			require.NoError(t, err)
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: &stderr}
+			o := releaseOptions{license: lic}
+
+			cleanup, err := prepareInstallLicense(t.Context(), k, &o)
+
+			require.ErrorIs(t, err, nil)
+			defer cleanup()
+			raw, err := os.ReadFile(o.values[0])
+			require.NoError(t, err)
+			var got map[string]any
+			require.NoError(t, yaml.Unmarshal(raw, &got))
+			require.Equal(t, map[string]any{"mode": tt.wantMode}, got["billing"])
+			require.Contains(t, stderr.String(), tt.wantNote)
+		})
+	}
 }
 
 func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {

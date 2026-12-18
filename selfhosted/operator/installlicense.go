@@ -34,22 +34,38 @@ func readInstallLicense(path string) (*installLicenseFile, error) {
 
 // prepareInstallLicense refuses values that conflict with the licence, and
 // adds a values file with the settings that the licence decides after the
-// other values files, so that they apply. It returns a function that removes
-// that file.
-func prepareInstallLicense(k *kube, o *releaseOptions) (func(), error) {
+// other values files, so that they apply. The licence is the one that
+// writeInstallLicense leaves in the licence Secret: a newer installed licence
+// of the same install decides the settings in place of the file. It returns a
+// function that removes that file.
+func prepareInstallLicense(ctx context.Context, k *kube, o *releaseOptions) (func(), error) {
 	lic := o.license
-	settings, err := licenseSettings(lic.claims)
+	lic.secret = name(k.release, "license")
+	secretSet := false
+	if secret, ok := valuesSetting(o.values, []string{"license", "existingSecret"}); ok && secret != "" {
+		lic.secret, secretSet = secret, true
+	}
+
+	_, installed, _, err := readSecret(ctx, k, lic.secret)
+	if err != nil {
+		return nil, err
+	}
+	bundle := withInstalledLicense(lic.bundle, installed)
+	if kept, _, ok := newerInstalledLicense(lic.bundle, installed); ok {
+		bundle = kept
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return nil, err
+	}
+	settings, err := licenseSettings(claims)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkLicenseSettings(settings, o.values, o.set); err != nil {
 		return nil, err
 	}
-
-	lic.secret = name(k.release, "license")
-	if secret, ok := valuesSetting(o.values, []string{"license", "existingSecret"}); ok && secret != "" {
-		lic.secret = secret
-	} else {
+	if !secretSet {
 		settings = append(settings, licenseSetting{path: []string{"license", "existingSecret"}, value: lic.secret})
 	}
 
@@ -63,7 +79,7 @@ func prepareInstallLicense(k *kube, o *releaseOptions) (func(), error) {
 	for _, setting := range settings {
 		names = append(names, setting.option()+"="+setting.value)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s (customer %s, not verified yet) sets %s\n", lic.claims.ID, lic.claims.Customer, strings.Join(names, ", "))
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s (customer %s, not verified yet) sets %s\n", claims.ID, claims.Customer, strings.Join(names, ", "))
 	return cleanup, nil
 }
 
