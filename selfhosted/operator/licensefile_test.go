@@ -196,6 +196,39 @@ func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
 		Deployment: Deployment{BillingMode: "offline", AIMode: "byo", Products: []string{"sast"}}, Admit: true}}, authority.requests)
 }
 
+// A generated Secret that cannot be read leaves the licence not checked; a generated Secret without the install
+// id asks for secrets init.
+func TestCheckLicenseReadsTheInstallID(t *testing.T) {
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"})
+	bundle, err := LicenseBundle{License: doc, Credential: "token"}.encode()
+	require.NoError(t, err)
+	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: bundle})})
+	require.NoError(t, err)
+	tests := []struct {
+		name      string
+		generated response
+		want      checkResult
+	}{
+		{name: "a generated Secret that cannot be read",
+			generated: response{match: "kubectl * get secret nullify-generated *", exit: 1, stderr: `Error from server (Forbidden): secrets "nullify-generated" is forbidden`},
+			want:      licenseNotChecked(`read Secret nullify-generated: command failed: kubectl get secret: exit 1: Error from server (Forbidden): secrets "nullify-generated" is forbidden`)},
+		{name: "a generated Secret without the install id",
+			generated: response{match: "kubectl * get secret nullify-generated *", out: `{"data":{}}`},
+			want:      checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl * get secret nullify-license *", out: string(secret)}, tt.generated})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, opts: Options{License: &fakeAuthority{}}}
+			r := &report{table: true}
+
+			checkLicense(t.Context(), k, &chartValues{}, r)
+
+			require.Equal(t, []checkResult{tt.want}, r.results)
+		})
+	}
+}
+
 func TestCheckLicenseRefusesADownloadLicence(t *testing.T) {
 	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: licenseDocument(t, LicenseClaims{ID: "lic-1"})})})
 	require.NoError(t, err)

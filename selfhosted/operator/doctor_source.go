@@ -326,8 +326,12 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 			detail: fmt.Sprintf("Secret %s has no install credential: image pulls stop when the current registry login expires, and the licence sync fails", secret), fix: missingCredentialFix})
 	}
 	_, generated, _, err := readSecret(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated")))
+	if err != nil {
+		r.add(licenseNotChecked(err.Error()))
+		return LicenseSummary{}, false
+	}
 	installID := strings.TrimSpace(string(generated["install-id"]))
-	if err != nil || installID == "" {
+	if installID == "" {
 		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix})
 		return LicenseSummary{}, false
 	}
