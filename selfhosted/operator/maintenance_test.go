@@ -496,6 +496,31 @@ func TestUpgradeBacksUpBeforeSecretsInit(t *testing.T) {
 	require.NoError(t, verifyChecksums(output))
 }
 
+// stoppedAutoscaledAPI is an autoscaled api Deployment that the maintenance
+// stop left at zero replicas. helm upgrade does not start it: the chart sets
+// no replicas for it.
+const stoppedAutoscaledAPI = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"nullify.io/replicas-before-restore":"3"}},` +
+	`"spec":{"replicas":0,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}},"spec":{}}}}]}`
+
+func TestUpgradeStartsTheDeploymentsBeforeItChecksTheRelease(t *testing.T) {
+	holder := runHolder(t, "me@host/run-1")
+	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get deployments*", out: stoppedAutoscaledAPI}))
+	src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
+	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true,
+		skipVerify: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+	k := testKube()
+
+	err := runUpgrade(t.Context(), k, strings.NewReader(""), o, src)
+
+	require.NoError(t, err, "%s", k.stderr.(*bytes.Buffer).String())
+	got := loggedCalls(t, calls)
+	upgraded, _ := helmUpgradeCall(t, got)
+	afterUpgrade := got[upgraded+1:]
+	started := indexOf(t, afterUpgrade, `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":null}},"spec":{"replicas":3}}`)
+	statusRead := indexOf(t, afterUpgrade, "get metadata")
+	require.Less(t, started, statusRead, "the upgrade step starts the autoscaled api before the release status and the checks")
+}
+
 func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get secret nullify-generated*", exit: 1, stderr: "forbidden"}))

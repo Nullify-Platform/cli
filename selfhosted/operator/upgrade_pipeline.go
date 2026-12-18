@@ -962,7 +962,9 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 }
 
 // helmUpgrade upgrades the release to the chart. The migration hook runs
-// before the workloads change.
+// before the workloads change. Then it starts the Deployments that the
+// maintenance stop left at zero replicas and helm did not start, such as an
+// autoscaled API, so the checks test the release that serves.
 func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	k, o := u.k, u.o.release
 	if err := checkHelmNotPending(ctx, k); err != nil {
@@ -975,6 +977,11 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		printHookLogs(ctx, k)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade did not finish. %s\n", releaseFix("failed", k))
 		return fmt.Errorf("upgrade release %s: %w", k.release, err)
+	}
+	if !u.o.noMaintenance {
+		if err := startDeployments(ctx, k, o.timeout, nil); err != nil {
+			return fmt.Errorf("start the Deployments that helm upgrade did not start: %w", err)
+		}
 	}
 	return status(ctx, k)
 }
