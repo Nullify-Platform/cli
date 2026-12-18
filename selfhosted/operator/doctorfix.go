@@ -180,7 +180,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 	if err != nil {
 		show := "nullify selfhosted license show " + s.g.license
 		if kept.ID != lic.claims.ID {
-			show = "nullify selfhosted license show"
+			show = "nullify selfhosted license show" + k.clusterFlags("--kube-context") + " --namespace " + shellWord(k.namespace) + " --release " + shellWord(k.release)
 		}
 		return uncheckedLicenseFix(fix, "the settings of licence "+kept.ID+" cannot be read ("+err.Error()+")", show), nil
 	}

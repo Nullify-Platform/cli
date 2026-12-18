@@ -129,7 +129,7 @@ func TestDoctorLicenseFixNeedsTheValuesOfTheRelease(t *testing.T) {
 			installed:  newerInvalid,
 			values:     response{out: `{"billing":{"mode":"remote"}}`},
 			releases:   response{out: `[{"name":"nullify"}]`},
-			wantDetail: "the settings of licence lic-3 cannot be read", wantCommand: "nullify selfhosted license show"},
+			wantDetail: "the settings of licence lic-3 cannot be read", wantCommand: "nullify selfhosted license show --kube-context prod --namespace nullify --release nullify"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
