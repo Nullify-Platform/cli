@@ -666,8 +666,9 @@ func installID() (string, error) {
 type clusterSecret struct {
 	Type     string `json:"type"`
 	Metadata struct {
-		Labels      map[string]string `json:"labels"`
-		Annotations map[string]string `json:"annotations"`
+		Labels          map[string]string `json:"labels"`
+		Annotations     map[string]string `json:"annotations"`
+		ResourceVersion string            `json:"resourceVersion"`
 	} `json:"metadata"`
 	Data map[string]string `json:"data"`
 }

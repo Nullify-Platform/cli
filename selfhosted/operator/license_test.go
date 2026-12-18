@@ -234,6 +234,65 @@ func TestLicenseInstallVerifiesSigningKeyBeforeWrite(t *testing.T) {
 	}
 }
 
+func TestLicenseInstallWritesAtTheReadVersion(t *testing.T) {
+	installPublic, installPrivate, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pem, err := encodePrivateKeyPEM(installPrivate)
+	require.NoError(t, err)
+	claims := LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", Plan: "enterprise"}
+	installed := LicenseBundle{License: licenseDocument(t, claims), Credential: "installed-credential"}
+	installedRaw, err := installed.encode()
+	require.NoError(t, err)
+	generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a"), usageSigningKeyName: pem})})
+	require.NoError(t, err)
+	licence, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": "41"}, "data": encodeData(map[string][]byte{licenseSecretKey: installedRaw})})
+	require.NoError(t, err)
+
+	const get = "kubectl --context fixture --namespace nullify get secret "
+	tests := []struct {
+		name         string
+		replaceExit  int
+		replaceError string
+		wantErr      error
+	}{
+		{name: "the replace names the version that the command read"},
+		{name: "a licence that the sync wrote after the read stops the replace", replaceExit: 1,
+			replaceError: `Operation cannot be fulfilled on secrets "nullify-license": the object has been modified`, wantErr: ErrCommand},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _ := licenseBundleFile(t, claims, "new-credential")
+			fakeTools(t, []response{
+				{match: get + "nullify-generated -o json", out: string(generated)},
+				{match: get + "nullify-license --ignore-not-found -o json", out: string(licence)},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{}"}}`},
+				{match: get + "nullify-license --ignore-not-found -o name", out: "secret/nullify-license\n"},
+				{match: "kubectl*replace -f -", exit: tt.replaceExit, stderr: tt.replaceError},
+				{match: "helm*list*", out: "[]"},
+			})
+			authority := &fakeAuthority{summary: LicenseSummary{ID: "lic-1", Customer: "acme", Plan: "enterprise", InstallID: "install-a",
+				ExpiresAt: time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC), InstallPublicKey: encodePublicKey(installPublic)}}
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", opts: Options{License: authority}})
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{file, "--apply"})
+
+			err := cmd.ExecuteContext(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			written, readErr := os.ReadFile(filepath.Join(os.Getenv("FAKE_DIR"), "stdin.last"))
+			require.NoError(t, readErr)
+			var manifest struct {
+				Metadata struct {
+					ResourceVersion string `json:"resourceVersion"`
+				} `json:"metadata"`
+			}
+			require.NoError(t, json.Unmarshal(written, &manifest))
+			require.Equal(t, "41", manifest.Metadata.ResourceVersion)
+		})
+	}
+}
+
 func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
 	installPublic, installPrivate, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)

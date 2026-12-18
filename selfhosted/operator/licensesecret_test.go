@@ -132,6 +132,55 @@ func TestInstallWritesTheFormThatTheRunningChartReads(t *testing.T) {
 	}
 }
 
+func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
+	first := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}
+	renewal := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a"}
+	tests := []struct {
+		name           string
+		installed      map[string][]byte
+		file           LicenseClaims
+		credential     string
+		wantID         string
+		wantCredential string
+		wantWrite      bool
+		wantNote       string
+	}{
+		{name: "a licence that the sync installed stays", installed: licenceSecret(t, renewal, "cred", true), file: first, credential: "cred",
+			wantID: "lic-2", wantCredential: "cred", wantNote: "Secret nullify-license has licence lic-2, newer than licence lic-1"},
+		{name: "a file without a credential keeps the newer licence", installed: licenceSecret(t, renewal, "cred", false), file: first,
+			wantID: "lic-2", wantCredential: "cred", wantNote: "kept it"},
+		{name: "the first file gives back a lost credential and keeps the newer licence", installed: licenceSecret(t, renewal, "", false), file: first, credential: "cred",
+			wantID: "lic-2", wantCredential: "cred", wantWrite: true, wantNote: "wrote"},
+		{name: "a newer file replaces the installed licence", installed: licenceSecret(t, first, "cred", true), file: renewal, credential: "cred",
+			wantID: "lic-2", wantCredential: "cred", wantWrite: true, wantNote: "wrote"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "kubectl*get secret nullify-license*-o json", out: secretObject(t, tt.installed)},
+				{match: "kubectl*get secret nullify-license*-o name", out: "secret/nullify-license"},
+				{match: "kubectl*get configmap nullify-operator*", out: splitFacts},
+				{match: "kubectl*replace -f -"},
+			})
+			path, bundle := licenseBundleFile(t, tt.file, tt.credential)
+			lic := &installLicenseFile{path: path, secret: "nullify-license", bundle: bundle, claims: tt.file}
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: &stderr}
+
+			err := writeInstallLicense(t.Context(), k, &chartValues{facts: chartFacts{LicenseCredentialKey: licenseCredentialKey}}, lic)
+
+			require.ErrorIs(t, err, nil)
+			claims, err := lic.bundle.claims()
+			require.NoError(t, err)
+			require.Equal(t, tt.wantID, claims.ID)
+			require.Equal(t, tt.wantID, lic.claims.ID)
+			require.Equal(t, tt.wantCredential, lic.bundle.Credential)
+			require.Equal(t, tt.wantWrite, strings.Contains(strings.Join(loggedCalls(t, calls), "\n"), "replace -f -"))
+			require.Contains(t, stderr.String(), tt.wantNote)
+		})
+	}
+}
+
 func TestRollbackJoinsTheCredentialForAnOlderChart(t *testing.T) {
 	split := licenceSecret(t, LicenseClaims{ID: "lic-1"}, "cred", true)
 	split[revocationsSecretKey] = []byte(`{}`)

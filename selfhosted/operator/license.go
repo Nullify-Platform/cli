@@ -328,7 +328,7 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 		return fmt.Errorf("read the install id of the licence for install %s: %w. Run %s, send Nullify the token, and install the licence file that Nullify sends for it",
 			claims.InstallID, err, k.licenseRequestCommand())
 	}
-	_, installed, _, err := readSecret(ctx, k, o.secret)
+	current, installed, _, err := readSecret(ctx, k, o.secret)
 	if err != nil {
 		return err
 	}
@@ -368,7 +368,7 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 		}
 	}
 
-	if err := writeSecret(ctx, k, k.namespace, o.secret, "Opaque", data, nil); err != nil {
+	if err := writeSecretVersion(ctx, k, k.namespace, o.secret, "Opaque", data, nil, current.Metadata.ResourceVersion); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote licence %s (customer %s, plan %s, expires %s) to Secret %s\n",
@@ -415,7 +415,7 @@ func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, split
 	if current, err := parseLicenseBundle(installed[licenseSecretKey]); err == nil {
 		if claims, err := current.claims(); err == nil && olderLicense(next, claims) {
 			return nil, fmt.Errorf("%w: licence %s (serial %d, issued %s) is older than the installed licence %s (serial %d, issued %s), "+
-				"and the install refuses an older licence. Nothing changed. Install the newest licence that Nullify sent",
+				"and the install refuses an older licence. Nothing changed: the installed licence stays. It came from Nullify as a file or through the licence sync, and nullify selfhosted license show prints it",
 				ErrLicenseInvalid, next.ID, next.Serial, next.IssuedAt.UTC().Format(time.DateOnly), claims.ID, claims.Serial, claims.IssuedAt.UTC().Format(time.DateOnly))
 		}
 	}
@@ -659,14 +659,26 @@ func namespaceExists(ctx context.Context, k *kube, namespace string) (bool, erro
 // standard input, so no value reaches a command line or a last-applied
 // annotation.
 func writeSecret(ctx context.Context, k *kube, namespace, secretName, secretType string, data map[string][]byte, annotations map[string]string) error {
+	return writeSecretVersion(ctx, k, namespace, secretName, secretType, data, annotations, "")
+}
+
+// writeSecretVersion is writeSecret for a Secret that the command read at
+// resource version version. Kubernetes refuses the replace when another
+// writer changed the Secret after that read, so the command does not undo
+// that change. An empty version replaces the Secret unconditionally.
+func writeSecretVersion(ctx context.Context, k *kube, namespace, secretName, secretType string, data map[string][]byte, annotations map[string]string, version string) error {
 	labels, keep := secretMetadata(k.release)
 	for key, value := range keep {
 		annotations = mergeAnnotation(annotations, key, value)
 	}
+	metadata := map[string]any{"name": secretName, "namespace": namespace, "labels": labels, "annotations": annotations}
+	if version != "" {
+		metadata["resourceVersion"] = version
+	}
 	manifest, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
-		"metadata":   map[string]any{"name": secretName, "namespace": namespace, "labels": labels, "annotations": annotations},
+		"metadata":   metadata,
 		"type":       secretType,
 		"data":       encodeData(data),
 	})
