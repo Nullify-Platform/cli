@@ -372,6 +372,12 @@ func TestVulnDatabaseResult(t *testing.T) {
 	}
 }
 
+func unavailableFeed(name string) checkResult {
+	return checkResult{check: "vulnerability feed " + name, status: statusWarn,
+		detail: "not healthy, never imported, so its findings are missing. Cause: the import state is unavailable",
+		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-" + name + " tries again on its schedule"}
+}
+
 // TestVendorFeedResults reads /readyz bodies that the vulnerability database
 // served (testdata/readyz-*.json): a vendor feed that fails gets its own
 // warning with the cause, and a coverage gap stays visible on a pass.
@@ -385,12 +391,18 @@ func TestVendorFeedResults(t *testing.T) {
 		wantFailing []checkResult
 	}{
 		{name: "a failing vendor feed", fixture: "readyz-vendor-feed-failing.json", wantStatus: statusPass,
-			wantDetail: "fresh: osv of 2026-12-17T22:06:38Z",
+			wantDetail: "fresh: osv of 2026-12-17T22:18:29Z",
 			wantFailing: []checkResult{{check: "vulnerability feed redhat", status: statusWarn,
-				detail: "failing since 2026-12-17T08:06:38Z, never imported, so its findings are missing. Cause: 3 imports failed since the last success; last error: " + redhatCause,
+				detail: "failing since 2026-12-17T08:18:29Z, never imported, so its findings are missing. Cause: 3 imports failed since the last success; last error: " + redhatCause,
 				fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-redhat tries again on its schedule"}}},
+		{name: "an unreadable vendor import state", fixture: "readyz-vendor-state-unavailable.json", wantStatus: statusPass,
+			wantDetail: "fresh: osv of 2026-12-17T22:18:29Z",
+			wantFailing: []checkResult{
+				unavailableFeed("amazon"), unavailableFeed("redhat"), unavailableFeed("oracle"), unavailableFeed("fedora"),
+				unavailableFeed("photon"), unavailableFeed("arch"), unavailableFeed("eol"),
+			}},
 		{name: "a coverage gap", fixture: "readyz-vendor-feed-gap.json", wantStatus: statusPass,
-			wantDetail: "fresh: osv of 2026-12-17T22:06:38Z; coverage gap: redhat left out 1 advisories that the vendor does not serve (RHSA-2026:111662)"},
+			wantDetail: "fresh: osv of 2026-12-17T22:18:29Z; coverage gap: redhat left out 1 advisories that the vendor does not serve (RHSA-2026:111662)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -402,7 +414,7 @@ func TestVendorFeedResults(t *testing.T) {
 			result := vulnDatabaseResult(report)
 			var failing []checkResult
 			for _, feed := range report.VendorSources {
-				if !feed.FailingSince.IsZero() {
+				if !feed.Healthy {
 					failing = append(failing, feed.result())
 				}
 			}

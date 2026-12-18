@@ -719,7 +719,8 @@ type vulnReadyz struct {
 }
 
 // vendorFeed is a vendor distribution feed of the /readyz report. A feed
-// whose imports fail since FailingSince has an Error; FinishedAt, its last
+// that is not healthy has an Error, and FailingSince when its imports fail;
+// FinishedAt, its last
 // success, is zero for a feed that was never imported. Gaps are the
 // advisories that the last success left out because the vendor does not
 // serve them.
@@ -741,8 +742,12 @@ func (f vendorFeed) result() checkResult {
 	if !f.FinishedAt.IsZero() {
 		missing = "last imported " + f.FinishedAt.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
 	}
+	failing := "not healthy"
+	if !f.FailingSince.IsZero() {
+		failing = "failing since " + f.FailingSince.UTC().Format(time.RFC3339)
+	}
 	return checkResult{check: "vulnerability feed " + f.Name, status: statusWarn,
-		detail: fmt.Sprintf("failing since %s, %s. Cause: %s", f.FailingSince.UTC().Format(time.RFC3339), missing, firstNonEmpty(cell(f.Error), "not recorded")),
+		detail: fmt.Sprintf("%s, %s. Cause: %s", failing, missing, firstNonEmpty(cell(f.Error), "not recorded")),
 		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-" + f.Name + " tries again on its schedule"}
 }
 
@@ -840,7 +845,7 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 	}
 	r.add(result)
 	for _, feed := range report.VendorSources {
-		if !feed.FailingSince.IsZero() {
+		if !feed.Healthy {
 			r.add(feed.result())
 		}
 	}
