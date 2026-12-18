@@ -761,6 +761,15 @@ func TestPrivateSourceControlRefuses(t *testing.T) {
 	}
 }
 
+// airgappedLicence gives a an air-gapped licence and the answers that an
+// air-gapped install needs: an in-network model gateway and the offline
+// vulnerability data bundle.
+func airgappedLicence(a *answers) {
+	fixture := profileAnswers["airgapped"]
+	a.licenseAirgapped, a.aiProviders, a.aiBaseURL, a.aiModelSpec, a.modelStandard, a.vulndbBundleVersion =
+		true, "openaiCompatible", fixture.aiBaseURL, fixture.aiModelSpec, fixture.modelStandard, fixture.vulndbBundleVersion
+}
+
 // TestAirgappedRefusesSaaSSourceControl checks that an air-gapped profile or
 // licence refuses GitHub.com, GitLab.com and Bitbucket Cloud, and takes the
 // servers on the customer's network.
@@ -773,17 +782,17 @@ func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
 	}{
 		{name: "github.com on the airgapped profile", profile: "airgapped", change: func(a *answers) { a.scm, a.githubBaseURL, a.scmCIDRs = "github", "", "" },
 			wantErr: "GitHub.com is on the internet"},
-		{name: "github.com with an air-gapped licence", profile: "minimal", change: func(a *answers) { a.licenseAirgapped = true },
+		{name: "github.com with an air-gapped licence", profile: "minimal", change: func(a *answers) { airgappedLicence(a) },
 			wantErr: "GitHub.com is on the internet"},
-		{name: "gitlab.com with an air-gapped licence", profile: "gitlab", change: func(a *answers) { a.licenseAirgapped, a.gitlabBaseURL = true, "https://gitlab.com" },
+		{name: "gitlab.com with an air-gapped licence", profile: "gitlab", change: func(a *answers) { airgappedLicence(a); a.gitlabBaseURL = "https://gitlab.com" },
 			wantErr: "GitLab.com is on the internet"},
-		{name: "bitbucket cloud with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { a.licenseAirgapped, a.scm = true, "bitbucket" },
+		{name: "bitbucket cloud with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { airgappedLicence(a); a.scm = "bitbucket" },
 			wantErr: "an air-gapped install cannot use it"},
 		{name: "github-enterprise on the airgapped profile needs the server CIDRs", profile: "airgapped", change: func(a *answers) { a.scmCIDRs = "" },
 			wantErr: "set --scm-cidrs"},
 		{name: "github-enterprise on the airgapped profile", profile: "airgapped", change: func(*answers) {}},
-		{name: "gitlab self-managed with an air-gapped licence", profile: "gitlab", change: func(a *answers) { a.licenseAirgapped, a.scmCIDRs = true, "10.20.0.30/32" }},
-		{name: "bitbucket-datacenter with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { a.licenseAirgapped = true }},
+		{name: "gitlab self-managed with an air-gapped licence", profile: "gitlab", change: func(a *answers) { airgappedLicence(a); a.scmCIDRs = "10.20.0.30/32" }},
+		{name: "bitbucket-datacenter with an air-gapped licence", profile: "bitbucket-datacenter", change: airgappedLicence},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -800,6 +809,36 @@ func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidOption)
 			require.ErrorContains(t, err, tt.wantErr)
 			require.NoFileExists(t, a.output)
+		})
+	}
+}
+
+// TestAirgappedLicenceWritesTheAirgappedValues checks that an air-gapped
+// licence writes the air-gapped values on any profile: no external egress,
+// offline billing and the vulnerability data from the bundle.
+func TestAirgappedLicenceWritesTheAirgappedValues(t *testing.T) {
+	tests := []struct {
+		name             string
+		licenseAirgapped bool
+		want             []any
+	}{
+		{name: "air-gapped licence on the minimal profile", licenseAirgapped: true, want: []any{true, false, false, "offline", "bundle"}},
+		{name: "connected licence on the minimal profile", licenseAirgapped: false, want: []any{nil, nil, nil, nil, nil}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers["gitlab"]
+			a.licenseAirgapped, a.scmCIDRs = tt.licenseAirgapped, "10.20.0.30/32"
+
+			values := a.values()
+
+			advanced, _ := values["advanced"].(map[string]any)
+			networkPolicy, _ := advanced["networkPolicy"].(map[string]any)
+			jobs, _ := advanced["jobs"].(map[string]any)
+			billing, _ := values["billing"].(map[string]any)
+			vulnDatabase, _ := advanced["vulnDatabase"].(map[string]any)
+			toolData, _ := vulnDatabase["toolData"].(map[string]any)
+			require.Equal(t, tt.want, []any{advanced["airGapped"], networkPolicy["allowExternalEgress"], jobs["allowExternalEgress"], billing["mode"], toolData["source"]})
 		})
 	}
 }

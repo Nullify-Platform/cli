@@ -55,7 +55,7 @@ func configInitCommand(s *settings) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				a.licenseAirgapped = s.offline(claims)
+				a.licenseAirgapped = s.airgapped() || s.offline(claims)
 				a.licenseAIMode = licenseAIMode(claims)
 				a.licensePentests = slices.Contains(claims.Products, productPentest)
 			}
