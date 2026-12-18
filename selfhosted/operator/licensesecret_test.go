@@ -167,6 +167,9 @@ func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
 		{name: "a credential that the sync wrote after the first read stops the run", installed: licenceSecret(t, renewal, "", false),
 			next: secretObject(t, licenceSecret(t, renewal, "other", true)), file: first, credential: "cred",
 			wantErr: ErrLicenseSecretChanged, wantErrText: "the install credential of licence lic-2 in Secret nullify-license changed during the run", wantID: "lic-2", wantCredential: "cred"},
+		{name: "a newer licence that lost its credential after the first read stops the run", installed: licenceSecret(t, synced, "cred", true),
+			next: secretObject(t, licenceSecret(t, synced, "", false)), file: renewal,
+			wantErr: ErrLicenseSecretChanged, wantErrText: "the install credential of licence lic-3 in Secret nullify-license changed during the run", wantID: "lic-3", wantCredential: "cred"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
