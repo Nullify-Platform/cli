@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,63 @@ func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
 			require.Equal(t, tt.wantSafe, fix.Safe, fix.Detail)
 			require.Contains(t, fix.Detail, tt.wantDetail)
 			require.Contains(t, fix.Command, tt.wantCommand)
+		})
+	}
+}
+
+func TestDoctorLicenseFixNeedsTheValuesOfTheRelease(t *testing.T) {
+	first := secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}, "cred", true))
+	newerInvalid := secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a", Region: "nowhere-1"}, "", false))
+	renewal := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
+	tests := []struct {
+		name        string
+		values      response
+		releases    response
+		installed   string
+		file        LicenseClaims
+		wantSafe    bool
+		wantDetail  string
+		wantCommand string
+		wantFile    bool
+		wantRun     bool
+	}{
+		{name: "values that cannot be read stop the fix of an installed release", file: renewal, installed: first,
+			values:     response{exit: 1, stderr: "connection refused"},
+			releases:   response{out: `[{"name":"nullify"}]`},
+			wantDetail: "the values of release nullify cannot be read (read values of release nullify: command failed", wantCommand: "helm get values nullify --all --namespace nullify"},
+		{name: "a release list that fails stops the fix", file: renewal, installed: first,
+			values:     response{exit: 1, stderr: "connection refused"},
+			releases:   response{exit: 1, stderr: "connection refused"},
+			wantDetail: "doctor cannot find out if release nullify is installed", wantCommand: "helm list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter '^nullify$' --namespace nullify"},
+		{name: "a fresh install has no release values to check", file: renewal, installed: first,
+			values:   response{exit: 1, stderr: "Error: release: not found"},
+			releases: response{out: "[]"},
+			wantSafe: true, wantCommand: "license install", wantFile: true, wantRun: true},
+		{name: "a licence with settings that cannot be read stops the fix", file: LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "nowhere-1"}, installed: first,
+			values:     response{out: `{"billing":{"mode":"remote"}}`},
+			releases:   response{out: `[{"name":"nullify"}]`},
+			wantDetail: "the settings of licence lic-2 cannot be read", wantCommand: "nullify selfhosted license show", wantFile: true},
+		{name: "a kept newer licence with settings that cannot be read is shown from the Secret", file: LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}},
+			installed:  newerInvalid,
+			values:     response{out: `{"billing":{"mode":"remote"}}`},
+			releases:   response{out: `[{"name":"nullify"}]`},
+			wantDetail: "the settings of licence lic-3 cannot be read", wantCommand: "nullify selfhosted license show --kube-context prod --namespace nullify --release nullify"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values, releases := tt.values, tt.releases
+			values.match, releases.match = "helm*get values*", "helm*list*"
+			fakeTools(t, []response{values, releases, {match: "kubectl*get secret nullify-license*", out: tt.installed}})
+			s := &settings{}
+			s.g.license, _ = licenseBundleFile(t, tt.file, "cred")
+
+			fix, run := s.licenseFix(t.Context(), testKube())
+
+			require.Equal(t, tt.wantSafe, fix.Safe, fix.Detail)
+			require.Contains(t, fix.Detail, tt.wantDetail)
+			require.Contains(t, fix.Command, tt.wantCommand)
+			require.Equal(t, tt.wantFile, strings.Contains(fix.Command, s.g.license))
+			require.Equal(t, tt.wantRun, run != nil)
 		})
 	}
 }

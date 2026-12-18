@@ -154,23 +154,41 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		detail = "renew: " + detail
 	}
 	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
-	kept, err := keptLicenseClaims(ctx, k, lic)
-	if err != nil {
-		return uncheckedLicenseFix(fix, "Secret "+lic.secret+" cannot be read ("+err.Error()+")", k.kubectlHint("get secret "+lic.secret)), nil
-	}
-	if settings, err := licenseSettings(kept); err == nil && valuesErr == nil {
-		if drift := licenseDrift(settings, computed); len(drift) > 0 {
-			fix.Safe = false
-			fix.Detail += ". The licence changes " + strings.Join(drift, ", ") + ", so the command also upgrades the release on its chart and restarts Pods"
-		}
-	}
-	return fix, func(ctx context.Context) error {
+	run := func(ctx context.Context) error {
 		refs, err := readReleaseSecrets(ctx, k)
 		if err != nil {
 			return err
 		}
 		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}.withDefaults(refs), lic.bundle)
 	}
+	if valuesErr != nil {
+		released, err := k.releaseInstalled(ctx)
+		switch {
+		case err != nil:
+			return uncheckedLicenseFix(fix, "doctor cannot find out if release "+k.release+" is installed ("+err.Error()+")", k.helmHint(strings.Join(append(append([]string{"list"}, helmListAnyStatus...), "--filter", "'^"+k.release+"$'"), " "))), nil
+		case released:
+			return uncheckedLicenseFix(fix, "the values of release "+k.release+" cannot be read ("+valuesErr.Error()+")", k.helmHint("get values "+k.release+" --all")), nil
+		}
+		return fix, run
+	}
+
+	kept, err := keptLicenseClaims(ctx, k, lic)
+	if err != nil {
+		return uncheckedLicenseFix(fix, "Secret "+lic.secret+" cannot be read ("+err.Error()+")", k.kubectlHint("get secret "+lic.secret)), nil
+	}
+	settings, err := licenseSettings(kept)
+	if err != nil {
+		show := "nullify selfhosted license show " + s.g.license
+		if kept.ID != lic.claims.ID {
+			show = "nullify selfhosted license show" + k.clusterFlags("--kube-context") + " --namespace " + shellWord(k.namespace) + " --release " + shellWord(k.release)
+		}
+		return uncheckedLicenseFix(fix, "the settings of licence "+kept.ID+" cannot be read ("+err.Error()+")", show), nil
+	}
+	if drift := licenseDrift(settings, computed); len(drift) > 0 {
+		fix.Safe = false
+		fix.Detail += ". The licence changes " + strings.Join(drift, ", ") + ", so the command also upgrades the release on its chart and restarts Pods"
+	}
+	return fix, run
 }
 
 // uncheckedLicenseFix makes fix a fix that doctor does not apply, because it
