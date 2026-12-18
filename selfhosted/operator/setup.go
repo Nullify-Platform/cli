@@ -190,6 +190,9 @@ func (r *setupRun) run(ctx context.Context) error {
 	if r.cluster, err = detectCluster(ctx, r.k); err != nil {
 		return err
 	}
+	if err := resolveInstallLicense(ctx, r.k, s, lic, s.values); err != nil {
+		return err
+	}
 	r.result = SetupResult{Apply: r.apply, Release: r.k.release, Namespace: r.k.namespace, Context: r.k.context, ClusterID: r.cluster.ClusterID,
 		Platform: r.cluster.Platform, Cloud: r.cluster.Cloud, LicenseID: lic.claims.ID,
 		Connectivity: firstNonEmpty(lic.claims.ConnectivityValue(), "connected"), Region: lic.claims.RegionValue()}
@@ -803,7 +806,10 @@ func (r *setupRun) summary() {
 			creates = append(creates, "Secret "+spec.name)
 		}
 	}
-	creates = append(creates, "Secret "+r.lic.secret+" (licence)", "Secret "+setupSecretName(k.release)+" (setup answers and values)")
+	if r.lic.write {
+		creates = append(creates, "Secret "+r.lic.secret+" (licence)")
+	}
+	creates = append(creates, "Secret "+setupSecretName(k.release)+" (setup answers and values)")
 	if !r.s.offline(r.lic.claims) && values.Advanced.Images.PullCredentials.Enabled {
 		creates = append(creates, "image pull Secret "+firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry")))
 	}

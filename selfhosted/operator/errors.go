@@ -30,6 +30,11 @@ var ErrDowngrade = errors.New("chart is older than the installed chart")
 // ErrReleaseMissing is returned when a command needs an installed release.
 var ErrReleaseMissing = errors.New("release is not installed")
 
+// ErrLicenseSecretChanged is returned when the licence Secret changes
+// between the first read of a run and the licence step. The run then writes
+// no licence.
+var ErrLicenseSecretChanged = errors.New("the licence Secret changed during the run")
+
 // ErrChecksFailed is returned when doctor, bootstrap or test finds a failed
 // check. The checks themselves are printed.
 var ErrChecksFailed = errors.New("checks failed")

@@ -283,8 +283,12 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 	}
 	if lic := run.o.license; lic != nil {
 		plan.LicenseID = lic.claims.ID
-		plan.Secrets = append(plan.Secrets, lic.secret)
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would write licence %s to Secret %s\n", lic.claims.ID, lic.secret)
+		if lic.write {
+			plan.Secrets = append(plan.Secrets, lic.secret)
+			_, _ = fmt.Fprintf(k.stdout, "dry run: would write licence %s to Secret %s\n", lic.claims.ID, lic.secret)
+		} else {
+			_, _ = fmt.Fprintf(k.stdout, "dry run: Secret %s keeps licence %s, no write\n", lic.secret, lic.claims.ID)
+		}
 	}
 
 	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending)

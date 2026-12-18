@@ -500,6 +500,30 @@ func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")
 }
 
+func TestSetupSummaryListsTheLicenceSecretOnlyWhenItWrites(t *testing.T) {
+	tests := []struct {
+		name  string
+		write bool
+		want  bool
+	}{
+		{name: "a licence that setup writes", write: true, want: true},
+		{name: "a newer installed licence that stays", write: false, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.SetOut(&bytes.Buffer{})
+			r := &setupRun{cmd: cmd, s: &settings{opts: Options{Network: unresolvedNetwork{}}}, a: &answers{}, k: testKube(), values: &chartValues{},
+				lic: &installLicenseFile{secret: "nullify-license", write: tt.write}}
+
+			r.summary()
+
+			require.Equal(t, tt.want, strings.Contains(strings.Join(r.result.Creates, "\n"), "Secret nullify-license (licence)"))
+		})
+	}
+}
+
 func TestSetupAsksWhereTheDataOfAManagedCloudGoes(t *testing.T) {
 	for _, platform := range []string{"eks", "gke", "aks"} {
 		a := &answers{platform: platform, profile: "minimal"}

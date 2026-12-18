@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -140,8 +141,10 @@ func TestPrepareInstallLicense(t *testing.T) {
 	require.NoError(t, os.WriteFile(values, []byte("domain: nullify.example.com\n"), 0o600))
 	var stderr bytes.Buffer
 	k := &kube{namespace: "nullify", release: "acme", stdout: &bytes.Buffer{}, stderr: &stderr}
+	fakeTools(t, nil)
 
 	o := releaseOptions{values: []string{values}, license: lic}
+	require.NoError(t, resolveInstallLicense(t.Context(), k, &settings{}, lic, o.values))
 	cleanup, err := prepareInstallLicense(k, &o)
 	require.NoError(t, err)
 	require.Len(t, o.values, 2)
@@ -159,6 +162,7 @@ func TestPrepareInstallLicense(t *testing.T) {
 	custom := filepath.Join(dir, "custom.yaml")
 	require.NoError(t, os.WriteFile(custom, []byte("license:\n  existingSecret: my-licence\n"), 0o600))
 	o = releaseOptions{values: []string{custom}, license: lic}
+	require.NoError(t, resolveInstallLicense(t.Context(), k, &settings{}, lic, o.values))
 	cleanup, err = prepareInstallLicense(k, &o)
 	require.NoError(t, err)
 	defer cleanup()
@@ -167,9 +171,99 @@ func TestPrepareInstallLicense(t *testing.T) {
 	conflict := filepath.Join(dir, "conflict.yaml")
 	require.NoError(t, os.WriteFile(conflict, []byte("billing:\n  mode: local\n"), 0o600))
 	o = releaseOptions{values: []string{conflict}, license: lic}
+	require.NoError(t, resolveInstallLicense(t.Context(), k, &settings{}, lic, o.values))
 	_, err = prepareInstallLicense(k, &o)
 	require.ErrorIs(t, err, ErrLicenseConflict)
 	require.Equal(t, []string{conflict}, o.values)
+}
+
+func TestInstallTakesItsAnswersAndSettingsFromTheKeptLicence(t *testing.T) {
+	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
+	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
+	older := LicenseClaims{ID: "lic-0", Serial: 0, InstallID: "install-a", BillingModes: []string{"remote"}}
+	otherInstall := LicenseClaims{ID: "lic-9", Serial: 9, InstallID: "install-b", BillingModes: []string{"remote"}}
+	gatewayFile := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
+	ownGateway := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}, AIModes: []string{aiModeCustomerGateway}}
+	airgappedFile := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Connectivity: "airgapped"}
+	const kept = "The installed licence stays, and its settings apply"
+	tests := []struct {
+		name          string
+		file          LicenseClaims
+		values        string
+		secret        string
+		installed     string
+		wantID        string
+		wantMode      string
+		wantAIMode    string
+		wantAirgapped bool
+		wantNote      string
+	}{
+		{name: "a missing Secret", file: file, values: "{}\n", secret: "nullify-license", installed: "",
+			wantID: "lic-1", wantMode: "local", wantNote: "licence lic-1 ("},
+		{name: "an empty Secret", file: file, values: "{}\n", secret: "nullify-license", installed: secretObject(t, map[string][]byte{}),
+			wantID: "lic-1", wantMode: "local", wantNote: "licence lic-1 ("},
+		{name: "a newer installed licence decides", file: file, values: "{}\n", secret: "nullify-license", installed: secretObject(t, licenceSecret(t, newer, "cred", true)),
+			wantID: "lic-2", wantMode: "remote", wantNote: "installed in Secret nullify-license and newer than licence lic-1 of"},
+		{name: "a newer installed licence without a credential decides", file: file, values: "{}\n", secret: "nullify-license", installed: secretObject(t, licenceSecret(t, newer, "", false)),
+			wantID: "lic-2", wantMode: "remote", wantNote: kept},
+		{name: "the file decides over an older installed licence", file: file, values: "{}\n", secret: "nullify-license", installed: secretObject(t, licenceSecret(t, older, "cred", true)),
+			wantID: "lic-1", wantMode: "local", wantNote: "licence lic-1 ("},
+		{name: "the file decides over a licence of another install", file: file, values: "{}\n", secret: "nullify-license", installed: secretObject(t, licenceSecret(t, otherInstall, "cred", true)),
+			wantID: "lic-1", wantMode: "local", wantNote: "licence lic-1 ("},
+		{name: "the Secret that the values name", file: file, values: "license:\n  existingSecret: my-licence\n", secret: "my-licence", installed: secretObject(t, licenceSecret(t, newer, "cred", true)),
+			wantID: "lic-2", wantMode: "remote", wantNote: "installed in Secret my-licence"},
+		{name: "a kept licence that allows only the own gateway", file: gatewayFile, values: "ai:\n  mode: customerGateway\n", secret: "nullify-license", installed: secretObject(t, licenceSecret(t, ownGateway, "cred", true)),
+			wantID: "lic-2", wantMode: "remote", wantAIMode: aiModeCustomerGateway, wantNote: kept},
+		{name: "a connected kept licence after an air-gapped file", file: airgappedFile, values: "{}\n", secret: "nullify-license", installed: secretObject(t, licenceSecret(t, newer, "cred", true)),
+			wantID: "lic-2", wantMode: "remote", wantNote: kept},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get secret " + tt.secret + " *-o json", out: tt.installed}})
+			path, _ := licenseBundleFile(t, tt.file, "cred")
+			lic, err := readInstallLicense(path)
+			require.NoError(t, err)
+			values := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(values, []byte(tt.values), 0o600))
+			s := &settings{}
+			s.g.license = path
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: &stderr}
+			o := releaseOptions{values: []string{values}, license: lic}
+
+			require.NoError(t, resolveInstallLicense(t.Context(), k, s, lic, o.values))
+			cleanup, err := prepareInstallLicense(k, &o)
+
+			require.ErrorIs(t, err, nil)
+			defer cleanup()
+			raw, err := os.ReadFile(o.values[1])
+			require.NoError(t, err)
+			var got struct {
+				Billing struct {
+					Mode string `yaml:"mode"`
+				} `yaml:"billing"`
+			}
+			require.NoError(t, yaml.Unmarshal(raw, &got))
+			require.Equal(t, tt.wantMode, got.Billing.Mode)
+			require.Equal(t, tt.wantID, lic.claims.ID)
+			require.Equal(t, tt.wantAIMode, licenseAIMode(lic.claims))
+			require.Equal(t, tt.wantAirgapped, s.airgapped())
+			require.Contains(t, stderr.String(), tt.wantNote)
+		})
+	}
+}
+
+func TestInstallStopsWhenTheLicenceSecretCannotBeRead(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl*get secret nullify-license*", exit: 1, stderr: "forbidden"}})
+	path, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"}, "cred")
+	lic, err := readInstallLicense(path)
+	require.NoError(t, err)
+	k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: io.Discard}
+
+	err = resolveInstallLicense(t.Context(), k, &settings{}, lic, nil)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.Equal(t, "lic-1", lic.claims.ID)
 }
 
 func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
@@ -284,4 +378,44 @@ func TestLicenseAIMode(t *testing.T) {
 	require.Equal(t, aiModeCustomerGateway, licenseAIMode(LicenseClaims{AIModes: []string{aiModeCustomerGateway}}))
 	require.Empty(t, licenseAIMode(LicenseClaims{AIModes: []string{"byo", aiModeCustomerGateway}}))
 	require.Empty(t, licenseAIMode(LicenseClaims{AISource: aiSourceBYOK}))
+}
+
+func TestInstallAndSetupPreviewsShowTheKeptLicence(t *testing.T) {
+	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	installArgs := []string{"install", "--kube-context", "prod", "--chart", "/chart", "--skip-preflight"}
+	tests := []struct {
+		name       string
+		args       []string
+		credential string
+		wantOut    string
+		wantErr    error
+	}{
+		{name: "install keeps a newer licence with its credential and writes nothing", args: installArgs, credential: "cred",
+			wantOut: "dry run: Secret nullify-license keeps licence lic-2, no write"},
+		{name: "install gives a newer licence the lost credential", args: installArgs,
+			wantOut: "dry run: would write licence lic-2 to Secret nullify-license"},
+		{name: "setup shows the kept licence", args: []string{"setup", "--kube-context", "prod"}, credential: "cred",
+			wantOut: "Licence: lic-2 for acme", wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "kubectl *get namespace kube-system *", out: "uid"},
+				{match: "kubectl *get nodes *", out: `{"items":[{}]}`},
+				{match: "helm*list*", out: "[]"},
+				{match: "kubectl*get secret nullify-license *", out: secretObject(t, licenceSecret(t, newer, tt.credential, tt.credential != ""))},
+				{match: "helm*install*--dry-run*", out: plannedExternal},
+			})
+			path, _ := licenseBundleFile(t, file, "cred")
+			values := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(values, []byte("{}\n"), 0o600))
+
+			out, _, err := runSelfhosted(t, Options{}, append(tt.args, "-f", values, "--license", path)...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, out, tt.wantOut)
+		})
+	}
 }

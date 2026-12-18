@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -122,9 +123,12 @@ func TestInstallWritesTheFormThatTheRunningChartReads(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl*get configmap*", out: tt.facts}, {match: "kubectl*"}})
-			path, bundle := licenseBundleFile(t, LicenseClaims{ID: "lic-1"}, "cred")
+			path, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-1"}, "cred")
+			lic, err := readInstallLicense(path)
+			require.NoError(t, err)
+			require.NoError(t, resolveInstallLicense(t.Context(), testKube(), &settings{}, lic, nil))
 
-			require.NoError(t, writeInstallLicense(t.Context(), testKube(), tt.values, &installLicenseFile{path: path, secret: "nullify-license", bundle: bundle}))
+			require.NoError(t, writeInstallLicense(t.Context(), testKube(), tt.values, lic))
 
 			_, split := writtenSecret(t)[licenseCredentialKey]
 			require.Equal(t, tt.wantSplit, split)
@@ -135,41 +139,57 @@ func TestInstallWritesTheFormThatTheRunningChartReads(t *testing.T) {
 func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
 	first := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}
 	renewal := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a"}
+	synced := LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a"}
 	tests := []struct {
 		name           string
 		installed      map[string][]byte
+		next           string
 		file           LicenseClaims
 		credential     string
+		wantErr        error
+		wantErrText    string
 		wantID         string
 		wantCredential string
 		wantWrite      bool
 		wantNote       string
 	}{
 		{name: "a licence that the sync installed stays", installed: licenceSecret(t, renewal, "cred", true), file: first, credential: "cred",
-			wantID: "lic-2", wantCredential: "cred", wantNote: "Secret nullify-license has licence lic-2, newer than licence lic-1"},
+			wantID: "lic-2", wantCredential: "cred", wantNote: "Secret nullify-license has licence lic-2, which is newer than licence lic-1"},
 		{name: "a file without a credential keeps the newer licence", installed: licenceSecret(t, renewal, "cred", false), file: first,
-			wantID: "lic-2", wantCredential: "cred", wantNote: "kept it"},
+			wantID: "lic-2", wantCredential: "cred", wantNote: "The installed licence stays"},
 		{name: "the first file gives back a lost credential and keeps the newer licence", installed: licenceSecret(t, renewal, "", false), file: first, credential: "cred",
 			wantID: "lic-2", wantCredential: "cred", wantWrite: true, wantNote: "wrote"},
 		{name: "a newer file replaces the installed licence", installed: licenceSecret(t, first, "cred", true), file: renewal, credential: "cred",
 			wantID: "lic-2", wantCredential: "cred", wantWrite: true, wantNote: "wrote"},
+		{name: "a licence that the sync wrote after the first read stops the run", installed: licenceSecret(t, first, "cred", true),
+			next: secretObject(t, licenceSecret(t, synced, "cred", true)), file: renewal, credential: "cred",
+			wantErr: ErrLicenseSecretChanged, wantErrText: "Secret nullify-license now holds licence lic-3, but the run planned with licence lic-2", wantID: "lic-2", wantCredential: "cred"},
+		{name: "a credential that the sync wrote after the first read stops the run", installed: licenceSecret(t, renewal, "", false),
+			next: secretObject(t, licenceSecret(t, renewal, "other", true)), file: first, credential: "cred",
+			wantErr: ErrLicenseSecretChanged, wantErrText: "the install credential of licence lic-2 in Secret nullify-license changed during the run", wantID: "lic-2", wantCredential: "cred"},
+		{name: "a newer licence that lost its credential after the first read stops the run", installed: licenceSecret(t, synced, "cred", true),
+			next: secretObject(t, licenceSecret(t, synced, "", false)), file: renewal,
+			wantErr: ErrLicenseSecretChanged, wantErrText: "the install credential of licence lic-3 in Secret nullify-license changed during the run", wantID: "lic-3", wantCredential: "cred"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{
-				{match: "kubectl*get secret nullify-license*-o json", out: secretObject(t, tt.installed)},
+				{match: "kubectl*get secret nullify-license*-o json", out: secretObject(t, tt.installed), next: tt.next},
 				{match: "kubectl*get secret nullify-license*-o name", out: "secret/nullify-license"},
 				{match: "kubectl*get configmap nullify-operator*", out: splitFacts},
 				{match: "kubectl*replace -f -"},
 			})
-			path, bundle := licenseBundleFile(t, tt.file, tt.credential)
-			lic := &installLicenseFile{path: path, secret: "nullify-license", bundle: bundle, claims: tt.file}
+			path, _ := licenseBundleFile(t, tt.file, tt.credential)
+			lic, err := readInstallLicense(path)
+			require.NoError(t, err)
 			var stderr bytes.Buffer
 			k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: &stderr}
+			require.NoError(t, resolveInstallLicense(t.Context(), k, &settings{}, lic, nil))
 
-			err := writeInstallLicense(t.Context(), k, &chartValues{facts: chartFacts{LicenseCredentialKey: licenseCredentialKey}}, lic)
+			err = writeInstallLicense(t.Context(), k, &chartValues{facts: chartFacts{LicenseCredentialKey: licenseCredentialKey}}, lic)
 
-			require.ErrorIs(t, err, nil)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantErrText)
 			claims, err := lic.bundle.claims()
 			require.NoError(t, err)
 			require.Equal(t, tt.wantID, claims.ID)
