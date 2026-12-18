@@ -64,7 +64,7 @@ func (m model) pointList(msg tea.MouseMsg) {
 	} else {
 		selected, count = &m.picker.selected, len(m.picker.sessions)
 		rows = m.sessionRows()
-		m.picker.first = rows.first
+		m.picker.first, m.picker.touched = rows.first, true
 	}
 	e := msg.Mouse()
 	index := rows.first + e.Y - rows.top

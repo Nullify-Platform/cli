@@ -127,13 +127,16 @@ func TestExportRetainsRecentContentWithinLimit(t *testing.T) {
 
 type snapshotAPI struct{ stubAPI }
 
-func (a *snapshotAPI) SessionCatalog(context.Context) ([]chat.SessionSummary, string, error) {
+func (a *snapshotAPI) SessionCatalog(context.Context) <-chan SessionUpdate {
 	a.record("catalog")
 	var sessions []chat.SessionSummary
 	for i := 1; i <= 31; i++ {
 		sessions = append(sessions, chat.SessionSummary{ID: fmt.Sprint(i), Title: fmt.Sprintf("saved %d", i)})
 	}
-	return sessions, "Unavailable: host\nname", nil
+	updates := make(chan SessionUpdate, 1)
+	updates <- SessionUpdate{Sessions: sessions, Notice: "Unavailable: host\nname"}
+	close(updates)
+	return updates
 }
 
 func TestResumeSearchesEntireCatalog(t *testing.T) {

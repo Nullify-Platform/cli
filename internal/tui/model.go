@@ -93,7 +93,6 @@ type model struct {
 	helpTab         int
 	helpTop         int
 	picker          *sessionPicker
-	loadingSessions bool
 	historyRequest  int
 	startingChat    bool
 	completions     []string
@@ -152,7 +151,8 @@ type model struct {
 	// waitingInfo are result panels that wait until the open question or list closes.
 	waitingInfo []*infoPanel
 	cmds        []slashCommand
-	external    int
+	external    []externalRun
+	externalID  int
 	submission  int
 
 	prefs  preferences
@@ -316,16 +316,13 @@ type (
 		clear   bool
 	}
 	sessionsMsg struct {
-		chatID    string
-		previous  *sessionPicker
+		SessionUpdate
+		picker    *sessionPicker
 		tokens    []string
 		nextToken string
-		sessions  []chat.SessionSummary
-		catalog   bool
-		notice    string
 		here      map[string]bool
-		err       error
-		query     string
+		updates   <-chan SessionUpdate
+		done      bool
 	}
 	approvalsMsg struct {
 		chatID  string
@@ -407,6 +404,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case m.overlay == overlayHelp:
 			return m, nil
 		case m.overlay == overlayPicker:
+			m.picker.touched = true
 			m.picker.filter(m.picker.query + chat.SafeLine(msg.Content))
 			return m, nil
 		case m.search != nil:
@@ -533,6 +531,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.customStatusLoaded(msg)
 	case workDoneMsg:
 		return m.workDone(msg)
+	case externalUpdateMsg:
+		return m.externalUpdated(msg), nil
 	case externalDoneMsg:
 		return m.externalDone(msg)
 	case textDoneMsg:

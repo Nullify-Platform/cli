@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +40,12 @@ func commandClash(c slashCommand, name string) error {
 }
 
 type (
+	externalUpdateMsg struct {
+		id   int
+		text string
+	}
 	externalDoneMsg struct {
+		id                     int
 		generation, submission int
 		name                   string
 		result                 CommandResult
@@ -72,24 +78,47 @@ type (
 	doctorMsg struct{ checks []DoctorCheck }
 )
 
+// externalRun is an ExternalCommand that runs. text is the result so far.
+type externalRun struct {
+	id   int
+	name string
+	text string
+}
+
 // externalCommand returns the slash command of c. It runs in the background; its text prints and its proposal opens
 // an approval panel.
 func externalCommand(c ExternalCommand) slashCommand {
-	return slashCommand{name: c.Name, aliases: c.Aliases, usage: c.Usage, description: c.Description, run: func(m model, args string) (model, tea.Cmd) {
-		m.external++
-		run, name := c.Run, c.Name
+	return slashCommand{name: c.Name, aliases: c.Aliases, usage: c.Usage, description: c.Description, acts: c.Acts, run: func(m model, args string) (model, tea.Cmd) {
+		m.externalID++
+		id, name, rt := m.externalID, c.Name, m.rt
+		m.external = append(slices.Clone(m.external), externalRun{id: id, name: name})
+		run := c.Live
+		if run == nil {
+			run = func(ctx context.Context, args string, _ func(string)) (CommandResult, error) { return c.Run(ctx, args) }
+		}
 		generation, submission := m.generation, m.submission
 		return m, m.rt.track(func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), externalTimeout)
 			defer cancel()
-			result, err := run(ctx, args)
-			return externalDoneMsg{name: name, result: result, err: err, generation: generation, submission: submission}
+			result, err := run(ctx, args, func(text string) { rt.post(externalUpdateMsg{id: id, text: text}) })
+			return externalDoneMsg{id: id, name: name, result: result, err: err, generation: generation, submission: submission}
 		})
 	}}
 }
 
+// externalUpdated shows the result so far. An update that comes after the result is dropped.
+func (m model) externalUpdated(msg externalUpdateMsg) model {
+	m.external = slices.Clone(m.external)
+	for i := range m.external {
+		if m.external[i].id == msg.id {
+			m.external[i].text = msg.text
+		}
+	}
+	return m
+}
+
 func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
-	m.external = max(m.external-1, 0)
+	m.external = slices.DeleteFunc(slices.Clone(m.external), func(r externalRun) bool { return r.id == msg.id })
 	if page := msg.result.Work; page != nil && msg.err == nil && msg.result.Proposal == nil {
 		if msg.generation != m.generation {
 			return m, nil
@@ -150,7 +179,7 @@ func customCommand(c customcmd.Command) slashCommand {
 	if c.ArgumentHint != "" {
 		usage = "/" + c.Name + " " + chat.SafeLine(c.ArgumentHint)
 	}
-	return slashCommand{name: c.Name, usage: usage, description: chat.SafeLine(c.Description), source: c.Label(), run: func(m model, args string) (model, tea.Cmd) {
+	return slashCommand{name: c.Name, usage: usage, description: chat.SafeLine(c.Description), source: c.Label(), acts: true, run: func(m model, args string) (model, tea.Cmd) {
 		display := strings.TrimSpace("/" + c.Name + " " + args)
 		return m.sendPrompt(display, c.Expand(args))
 	}}

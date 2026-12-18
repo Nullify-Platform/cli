@@ -688,9 +688,9 @@ func TestResumeListsTheChatsOfThisFolderFirst(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var m tea.Model = newModel(context.Background(), chatOnly(t), &backgroundWork{})
+			opened, _ := runResume(newModel(context.Background(), chatOnly(t), &backgroundWork{}), "")
 
-			m, _ = m.Update(sessionsMsg{sessions: []chat.SessionSummary{{ID: "c1"}, {ID: "c2"}, {ID: "c3"}}, here: tt.here})
+			m, _ := opened.Update(sessionsMsg{picker: opened.picker, done: true, here: tt.here, SessionUpdate: SessionUpdate{Sessions: []chat.SessionSummary{{ID: "c1"}, {ID: "c2"}, {ID: "c3"}}}})
 
 			var got []string
 			for _, s := range m.(model).picker.sessions {

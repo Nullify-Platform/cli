@@ -32,6 +32,9 @@ type ChatAPI = tui.ChatAPI
 // SessionCatalog is an optional ChatAPI extension for backends that can list all chats at once.
 type SessionCatalog = tui.SessionCatalog
 
+// SessionUpdate is the saved chats that a SessionCatalog knows at one time.
+type SessionUpdate = tui.SessionUpdate
+
 // ExternalCommand is a slash command that the backend adds.
 type ExternalCommand = tui.ExternalCommand
 

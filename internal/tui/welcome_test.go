@@ -119,9 +119,9 @@ func TestProgressFollowsPrompt(t *testing.T) {
 	opts.History = []chat.HistoryMessage{{Body: "First question"}}
 	base, _ := newTestModel(t, opts)
 	m := base.(model)
-	m.external = 1
+	m.external = []externalRun{{name: "accounts"}}
 	prompt := screenPosition(t, m, "First question")
-	progress := screenPosition(t, m, "Running the slash command")
+	progress := screenPosition(t, m, "Running /accounts…")
 	require.Equal(t, prompt.Y+2, progress.Y)
 	require.Len(t, strings.Split(m.screen(), "\n"), m.height)
 }

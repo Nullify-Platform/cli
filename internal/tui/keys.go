@@ -58,6 +58,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.searchKey(k)
 	case m.overlay == overlayPicker:
 		if k.Text != "" {
+			m.picker.touched = true
 			m.picker.filter(m.picker.query + k.Text)
 			return m, nil
 		}
@@ -284,8 +285,8 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.search = nil
 		return m, nil
 	case m.overlay != overlayNone || len(m.completions) > 0:
-		m.picker = nil
-		m.overlay, m.completions = overlayNone, nil
+		m = m.closePicker()
+		m.completions = nil
 		return m, nil
 	case m.state.Turn != nil:
 		next, cmd := m.reduce(transcript.Interrupt{At: m.now()})
@@ -339,6 +340,9 @@ func (m model) idle() bool {
 // clearOrRewind clears the input, or opens /rewind when the input is empty.
 func (m model) clearOrRewind() (tea.Model, tea.Cmd) {
 	if m.input.Value() == "" {
+		if _, ok := m.findCommand("rewind"); !ok {
+			return m, nil
+		}
 		return runRewind(m, "")
 	}
 	m.pushUndo(m.snapshot())
@@ -352,10 +356,20 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 	value := m.input.Value()
 	if len(m.completions) > 0 {
 		choice := m.completions[m.choice]
+		if m.unnamedChoice() {
+			hint := "Unknown command " + strings.TrimSpace(value) + ". Did you mean " + strings.Join(m.completions[:min(3, len(m.completions))], " or ") + "?"
+			m.completions = nil
+			m.setHint(hint)
+			return m, nil
+		}
 		exact := strings.HasPrefix(choice, "/") && choice == value && m.input.Column() == utf8.RuneCountInString(value)
 		if m.choice != 0 || !exact {
+			run := m.enterRuns()
 			m.complete()
-			return m, nil
+			if !run {
+				return m, nil
+			}
+			value = choice
 		}
 	}
 	if strings.HasSuffix(value, `\`) {
@@ -363,7 +377,7 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.opts.Connect == nil && strings.HasPrefix(value, "/") && !strings.Contains(value, "\n") && !m.isCommand(value) {
-		m.setHint("Unknown command " + strings.Fields(value)[0] + ". Type /help for the list.")
+		m.setHint(m.unknownCommand(strings.Fields(value)[0]))
 		return m, nil
 	}
 	if len(value) > chat.MaxMessageBytes {
@@ -489,6 +503,25 @@ func (m *model) refreshCompletions() tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// unnamedChoice reports that the user typed no name of a command, and that the highlighted one only matches by its
+// description. Enter must not run or fill a command that the user did not choose.
+func (m model) unnamedChoice() bool {
+	choice := m.completions[m.choice]
+	_, word, _ := m.snapshot().completionWord()
+	return m.choice == 0 && strings.HasPrefix(choice, "/") && !strings.HasPrefix(choice, strings.ToLower(word))
+}
+
+// enterRuns reports that Enter runs the highlighted command: the typed text starts its name and no other name, the
+// command needs no argument, and it only shows something. Otherwise Enter fills the name, so that a short prefix or an
+// arrow key never runs a command that acts, such as /exit, by mistake.
+func (m model) enterRuns() bool {
+	choice := m.completions[m.choice]
+	_, word, _ := m.snapshot().completionWord()
+	c, ok := m.findCommand(strings.TrimPrefix(choice, "/"))
+	return ok && len(m.completions) == 1 && strings.TrimSpace(m.input.Value()) == word && !m.unnamedChoice() &&
+		!strings.HasPrefix(c.usage, "/"+c.name+" <") && !c.acts
 }
 
 func (m *model) complete() {

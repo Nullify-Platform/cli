@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,6 +107,9 @@ func (m model) loadState() model {
 			}
 		}
 		m.cmds = commands
+	}
+	if isAgent(m.session) && m.opts.Local.Engine == nil {
+		m.cmds = slices.DeleteFunc(m.cmds, func(c slashCommand) bool { return contains(agentUnavailable, c.name) })
 	}
 	for _, c := range m.opts.Commands {
 		m.cmds, errs = m.addCommand(externalCommand(c), errs)

@@ -68,8 +68,8 @@ func newConfirm(title string, lines []string, yes, no string, onYes tea.Cmd) *in
 
 // openInfo opens p in place of the input. A typed key does not answer it until keyGuard passes.
 func (m model) openInfo(p *infoPanel) model {
-	m.info = p
-	m.overlay, m.completions = overlayNone, nil
+	m = m.closePicker()
+	m.info, m.completions = p, nil
 	m.lastKey = m.now()
 	return m
 }

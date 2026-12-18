@@ -221,7 +221,7 @@ func (m model) approvalView() string {
 // spinner.
 func (m model) liveView(withStream bool) string {
 	t := m.state.Turn
-	if t == nil && m.running == nil && m.userRun == nil && m.external == 0 {
+	if t == nil && m.running == nil && m.userRun == nil && len(m.external) == 0 {
 		return ""
 	}
 
@@ -247,8 +247,11 @@ func (m model) liveView(withStream bool) string {
 		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-40, "…")+
 			m.theme.Muted.Render("(esc to stop · ctrl+b to background)"))
 	}
-	if m.external > 0 {
-		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("Running the slash command…"))
+	for _, run := range m.external {
+		if run.text != "" {
+			lines = append(lines, m.streamTail(run.text)...)
+		}
+		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("Running /"+run.name+"…"))
 	}
 	if t != nil && t.Stream != "" && withStream {
 		lines = append(lines, m.streamTail(t.Stream)...)
@@ -383,8 +386,6 @@ func (m model) footerView() string {
 		left = "? shortcuts · /help"
 	}
 	switch {
-	case m.loadingSessions:
-		left = "Loading saved chats…"
 	case m.trust != nil:
 		left = "↑ ↓ select · Enter confirm · esc exit"
 	case m.runningAgents() > 0 && !m.localOn:
@@ -432,6 +433,9 @@ func (m model) footerView() string {
 		action := "fill"
 		if file {
 			action = "insert path"
+		}
+		if m.enterRuns() {
+			action += " · Enter run"
 		}
 		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab %s · Esc close", m.choice+1, len(m.completions), action)
 		if m.width < 64 {
@@ -696,6 +700,9 @@ func (m model) helpLines() []string {
 	switch m.helpTab {
 	case 0:
 		lines := helpGeneral
+		if isAgent(m.session) {
+			lines = helpAgent
+		}
 		if m.opts.Backend != "" {
 			lines = []string{"External backend: " + m.opts.Backend,
 				"Ask about existing findings, status, security posture and reports.",
@@ -760,12 +767,18 @@ func (m model) pickerView() string {
 		filter = m.theme.Accent.Render("Filter  ") + transcript.TailCells(p.query, width-13) + m.theme.Accent.Render("▏")
 	}
 	body := []string{m.theme.Bold.Render(title), filter}
-	if len(p.sessions) == 0 {
-		empty := "No matching chats on this page."
-		if p.catalog {
-			empty = "No matching chats."
-		}
-		body = append(body, empty)
+	switch {
+	case len(p.sessions) > 0:
+	case p.failure != "":
+		body = append(body, wrapText(p.failure, width-4)...)
+	case len(p.page) == 0 && p.loading:
+		body = append(body, "Loading saved chats…")
+	case len(p.page) == 0:
+		body = append(body, "No earlier chats.")
+	case p.catalog:
+		body = append(body, "No matching chats.")
+	default:
+		body = append(body, "No matching chats on this page.")
 	}
 	for i := rows.first; i < rows.last; i++ {
 		s := p.sessions[i]
@@ -794,9 +807,12 @@ func (m model) pickerView() string {
 		}
 		body = append(body, line)
 	}
-	detail := ""
+	detail := p.sources
 	if len(p.sessions) > 0 {
-		detail = "ID  " + transcript.TailCells(chat.SafeLine(p.sessions[p.selected].ID), width-8)
+		if detail != "" {
+			detail += " · "
+		}
+		detail += "ID  " + transcript.TailCells(chat.SafeLine(p.sessions[p.selected].ID), width-8)
 	}
 	help := "Enter open · F3 Home · Esc close"
 	if width < 65 {
@@ -811,13 +827,10 @@ func (m model) pickerView() string {
 	if len(p.tokens) > 1 {
 		help = "← newer · " + help
 	}
-	if p.sources != "" {
-		detail = p.sources + " · " + detail
-	}
 	if p.notice != "" {
 		help = p.notice
 	}
-	if m.loadingSessions {
+	if p.loading && !p.catalog && len(p.page) > 0 {
 		help = "Loading chats…"
 	}
 	body = append(body, m.theme.Muted.Render(detail), m.theme.Muted.Render(help))

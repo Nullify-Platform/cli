@@ -351,7 +351,7 @@ Use ← and → for Slack pages. In scripts pass the previous response’s `next
 Use browser login with the same organization and account in the CLI and Operator to see your saved sessions in both places. A service token can use a different identity. Nullify stores chat messages in Postgres. Local prompt recall and recent chat IDs are separate from saved messages.
 
 - Run `nullify chat --continue` to continue the last chat for this folder, or `nullify chat --resume <chat-id>` to select a chat directly.
-- In chat, open `/resume` and type or paste part of a title or ID. The filter applies to the current page. Right loads older chats and Left loads newer ones, keeping the filter. Backspace removes a character and Ctrl+U clears the filter.
+- In chat, open `/resume` and type or paste part of a title or ID. The list opens at once, and you can type the filter while the chats load. The filter applies to the current page. Right loads older chats and Left loads newer ones, keeping the filter. Backspace removes a character and Ctrl+U clears the filter.
 - Click a row, scroll over the list or use ↑ and ↓ to highlight a chat. All letters, including j and k, go into the filter. Enter opens the highlighted chat. Esc returns to the prompt.
 - Use `/history` for the latest 20 saved messages and `/history 2` for the previous 20. Each page reads from oldest to newest. New replies can shift page boundaries. The sessions and history APIs accept at most 500 entries per request. Replay can have a lower limit.
 - `/export` saves the recent transcript loaded in this session, up to 5,000 items or 16 MiB of content. Opening a history page does not append it to the export.

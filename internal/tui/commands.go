@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +36,10 @@ type slashCommand struct {
 	description string
 	// source is "project" or "user" for a custom command, and empty for the others.
 	source string
-	run    func(m model, args string) (model, tea.Cmd)
+	// acts is set for a command that changes something, such as the chat or a file. Enter on a part of its name only
+	// fills the name.
+	acts bool
+	run  func(m model, args string) (model, tea.Cmd)
 }
 
 // builtinCommands returns the commands of the CLI itself. A command that needs an option that is not set is left out
@@ -44,14 +48,14 @@ func builtinCommands(opts Options) []slashCommand {
 	commands := []slashCommand{
 		{name: "home", description: "Refresh action items, tickets and PR reviews", run: runHome},
 		{name: "help", usage: "/help [search]", description: "Show what Nullify can do, the commands and the shortcuts", run: runHelp},
-		{name: "clear", aliases: []string{"new"}, description: newChatDescription, run: runClear},
+		{name: "clear", aliases: []string{"new"}, description: newChatDescription, acts: true, run: runClear},
 		{name: "history", usage: "/history [page]", description: "Read saved messages, newest page first", run: runHistory},
 		{name: "resume", aliases: []string{"sessions"}, usage: "/resume [title or ID]", description: "Continue an earlier chat", run: runResume},
 		{name: "find", usage: "/find <text>", description: "Find text in the current transcript", run: runFind},
-		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", run: runReview},
-		{name: "security-review", description: "Review the security of your changes, the same as /review", run: runReview},
-		{name: "init", usage: "/init [force]", description: "Create NULLIFY.md, the project instructions for Nullify", run: confirmInit},
-		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", run: runMemory},
+		{name: "review", usage: "/review [--staged | --base ref] [-- paths...]", description: "Review the security of your changes since the base branch", acts: true, run: runReview},
+		{name: "security-review", description: "Review the security of your changes, the same as /review", acts: true, run: runReview},
+		{name: "init", usage: "/init [force]", description: "Create NULLIFY.md, the project instructions for Nullify", acts: true, run: confirmInit},
+		{name: "memory", description: "Show the project instructions and edit NULLIFY.md", acts: true, run: runMemory},
 		{name: "model", usage: "/model [auto|id]", description: "Choose the model for subsequent messages in this session", run: runModel},
 		{name: "status", description: "Show the connection, organisation, folder and settings", run: runStatus},
 		{name: "statusline", usage: "/statusline [cmd|off]", description: "Show or set the status line under the input", run: runStatusLine},
@@ -59,7 +63,7 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "approvals", description: "Review actions that wait for your approval", run: runApprovals},
 		{name: "add-dir", usage: "/add-dir <path>", description: "Let Nullify work in one more folder", run: runAddDir},
 		{name: "diff", description: "Show the uncommitted changes and the files Nullify changed", run: runDiff},
-		{name: "rewind", aliases: []string{"checkpoint"}, description: "Restore files to a checkpoint before Nullify changed them", run: runRewind},
+		{name: "rewind", aliases: []string{"checkpoint"}, description: "Restore files to a checkpoint before Nullify changed them", acts: true, run: runRewind},
 		{name: "tasks", aliases: []string{"bashes"}, description: "List local background shell commands", run: runTasks},
 		{name: "agent", usage: "/agent [role task]", description: "Choose a role or start a background agent", run: runAgent},
 		{name: "workflow", usage: "/workflow [name task]", description: "Choose a workflow or run its agents in sequence", run: runWorkflow},
@@ -74,16 +78,16 @@ func builtinCommands(opts Options) []slashCommand {
 			slashCommand{name: "cost", description: "Show organisation usage since this session started, the same as /usage", run: runUsage})
 	}
 	return append(commands, []slashCommand{
-		{name: "export", usage: "/export [file]", description: "Save the loaded messages as a Markdown file", run: runExport},
+		{name: "export", usage: "/export [file]", description: "Save the loaded messages as a Markdown file", acts: true, run: runExport},
 		{name: "copy", description: "Copy the last reply to the clipboard", run: runCopy},
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
-		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", run: runIDE},
+		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", acts: true, run: runIDE},
 		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
 		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
-		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", run: runReconnect},
+		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", acts: true, run: runReconnect},
 		{name: "version", description: "Show the version of the Nullify CLI", run: runVersion},
 		{name: "feedback", aliases: []string{"bug"}, description: "Report a problem or suggest a change", run: runFeedback},
-		{name: "exit", aliases: []string{"quit"}, description: "Exit", run: runExit},
+		{name: "exit", aliases: []string{"quit"}, description: "Exit", acts: true, run: runExit},
 	}...)
 }
 
@@ -144,8 +148,17 @@ func (m model) runSlash(text string) (model, tea.Cmd) {
 		}
 		return c.run(m, strings.TrimSpace(args))
 	}
-	m.setHint("Unknown command /" + name + ". Type /help for the list.")
+	m.setHint(m.unknownCommand("/" + name))
 	return m, nil
+}
+
+// unknownCommand says that name is no command of the chat. In a chat with a coding agent, it points to the agent's own
+// commands.
+func (m model) unknownCommand(name string) string {
+	if _, ok := m.findCommand("skills"); ok && isAgent(m.session) {
+		return "Unknown command " + name + ". Type /help for the list, or /skills for the agent's own commands."
+	}
+	return "Unknown command " + name + ". Type /help for the list."
 }
 
 func contains(list []string, s string) bool {
@@ -194,6 +207,7 @@ func (m *model) resetTranscript() {
 	m.checklist = nil
 	m.stats = sessionStats{started: m.now()}
 	m.serverQueue, m.serverPanel = nil, nil
+	m.external = nil
 	m.state = newState(m.session)
 }
 
@@ -292,56 +306,91 @@ func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 	return m.reopen(msg.chatID, false, true)
 }
 
-func runResume(m model, query string) (model, tea.Cmd) {
-	if m.state.Turn != nil || m.hookPending {
-		m.setHint("Wait for this reply to finish, or press esc to stop it.")
-		return m, nil
+// resumeBlocked returns why another chat cannot open now, or an empty text.
+func (m model) resumeBlocked() string {
+	switch {
+	case m.state.Turn != nil || m.hookPending:
+		return "Wait for this reply to finish, or press esc to stop it."
+	case m.reopening || m.startingChat:
+		return reopeningHint
 	}
-	if m.reopening {
-		m.setHint(reopeningHint)
-		return m, nil
-	}
-	return m.loadSessions([]string{""}, query)
+	return ""
 }
 
-func (m model) loadSessions(tokens []string, query string) (model, tea.Cmd) {
-	if m.loadingSessions {
+func runResume(m model, query string) (model, tea.Cmd) {
+	if hint := m.resumeBlocked(); hint != "" {
+		m.setHint(hint)
 		return m, nil
 	}
-	m.loadingSessions = true
-	api, recent, folder, log, chatID, previous := m.opts.API, m.opts.Recent, m.opts.Folder, m.log, m.chatID, m.picker
-	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
-		defer cancel()
-		msg := sessionsMsg{query: query, chatID: chatID, previous: previous, tokens: tokens}
-		if catalog, ok := api.(SessionCatalog); ok {
-			msg.catalog = true
-			msg.sessions, msg.notice, msg.err = catalog.SessionCatalog(ctx)
-		} else {
-			msg.sessions, msg.nextToken, msg.err = api.ListSessions(ctx, 20, tokens[len(tokens)-1])
-		}
-		if previous != nil {
-			msg.here = previous.here
-		} else if recent != nil {
-			ids, readErr := recent.In(folder)
-			if readErr != nil {
-				log.Warn("recent chats not read", logger.Err(readErr))
+	_, catalog := m.opts.API.(SessionCatalog)
+	m = m.closePicker()
+	m.picker = &sessionPicker{catalog: catalog, query: chat.SafeLine(query)}
+	m.overlay = overlayPicker
+	return m, m.loadSessions([]string{""})
+}
+
+// closePicker closes the list of saved chats and stops its lookup.
+func (m model) closePicker() model {
+	if m.picker != nil && m.picker.cancel != nil {
+		m.picker.cancel()
+	}
+	m.overlay, m.picker = overlayNone, nil
+	return m
+}
+
+// loadSessions reads the page of the last token into the open picker.
+func (m model) loadSessions(tokens []string) tea.Cmd {
+	p := m.picker
+	if p.loading {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, actionTimeout)
+	p.loading, p.cancel = true, cancel
+
+	api, recent, folder, log := m.opts.API, m.opts.Recent, m.opts.Folder, m.log
+	msg := sessionsMsg{picker: p, tokens: tokens, here: p.here}
+	return m.rt.track(func() tea.Msg {
+		if msg.here == nil && recent != nil {
+			ids, err := recent.In(folder)
+			if err != nil {
+				log.Warn("recent chats not read", logger.Err(err))
 			}
 			msg.here = map[string]bool{}
 			for _, id := range ids {
 				msg.here[id] = true
 			}
 		}
+
+		if catalog, ok := api.(SessionCatalog); ok {
+			msg.updates = catalog.SessionCatalog(ctx)
+			return msg.next()
+		}
+		msg.Sessions, msg.nextToken, msg.Err = api.ListSessions(ctx, 20, tokens[len(tokens)-1])
+		msg.done = true
 		return msg
 	})
 }
 
+// next waits for the next update of a catalog lookup. The last message has done set.
+func (msg sessionsMsg) next() tea.Msg {
+	update, open := <-msg.updates
+	if open {
+		msg.SessionUpdate = update
+	}
+	msg.done = !open
+	return msg
+}
+
 type sessionPicker struct {
 	catalog   bool
+	loading   bool
+	cancel    context.CancelFunc
 	sources   string
+	failure   string
 	page      []chat.SessionSummary
 	first     int
 	query     string
+	touched   bool
 	sessions  []chat.SessionSummary
 	here      map[string]bool
 	selected  int
@@ -351,39 +400,44 @@ type sessionPicker struct {
 }
 
 func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
-	m.loadingSessions = false
-	if msg.chatID != "" && (msg.chatID != m.chatID || m.picker != msg.previous || m.reopening || m.startingChat || m.state.Turn != nil || m.hookPending || m.info != nil || m.approvalOpen() || m.search != nil) {
+	p := msg.picker
+	if p != m.picker {
 		return m, nil
 	}
-	if msg.previous == nil && (m.overlay != overlayNone || m.input.Value() != "") {
-		return m, nil
+	p.show(msg)
+	if !msg.done {
+		return m, m.rt.track(msg.next)
 	}
-	if msg.err != nil || len(msg.sessions) == 0 {
-		notice := "No earlier chats."
-		if msg.notice != "" {
-			notice = chat.SafeLine(msg.notice)
-		}
-		if msg.err != nil {
-			notice = chat.Sentence(chat.SafeLine(msg.err.Error()))
-		}
-		if m.picker != nil {
-			m.picker.notice = notice
-		} else {
-			m.setHint(notice)
-		}
-		return m, nil
-	}
-	sessions := append([]chat.SessionSummary(nil), msg.sessions...)
-	sort.SliceStable(sessions, func(i, j int) bool { return msg.here[sessions[i].ID] && !msg.here[sessions[j].ID] })
-	query := chat.SafeLine(msg.query)
-	if msg.previous != nil {
-		query = msg.previous.query
-	}
-	m.picker = &sessionPicker{page: sessions, here: msg.here, tokens: msg.tokens, nextToken: msg.nextToken,
-		catalog: msg.catalog, sources: chat.SafeLine(msg.notice)}
-	m.picker.filter(query)
-	m.overlay = overlayPicker
+	p.loading = false
+	p.cancel()
 	return m, nil
+}
+
+// show puts the chats of msg in the list. The filter stays. After the user touches the list, the highlighted chat stays
+// too, because the chats of a slower source can move it. Before that, the first row is highlighted.
+func (p *sessionPicker) show(msg sessionsMsg) {
+	p.sources = chat.SafeLine(msg.Notice)
+	if msg.Err != nil {
+		text := chat.Sentence(chat.SafeLine(msg.Err.Error()))
+		if len(p.page) == 0 {
+			p.failure = text
+		} else {
+			p.notice = text
+		}
+		return
+	}
+
+	highlighted, first := "", 0
+	if p.touched && len(p.sessions) > 0 && slices.Equal(p.tokens, msg.tokens) {
+		highlighted, first = p.sessions[p.selected].ID, p.first
+	}
+	p.page = slices.Clone(msg.Sessions)
+	sort.SliceStable(p.page, func(i, j int) bool { return msg.here[p.page[i].ID] && !msg.here[p.page[j].ID] })
+	p.here, p.tokens, p.nextToken, p.failure = msg.here, msg.tokens, msg.nextToken, ""
+	p.filter(p.query)
+	if i := slices.IndexFunc(p.sessions, func(s chat.SessionSummary) bool { return s.ID == highlighted }); i >= 0 {
+		p.selected, p.first = i, first
+	}
 }
 
 // relativeTime returns how long before now the RFC 3339 time stamp at is, in words. A time stamp that cannot be
@@ -425,20 +479,20 @@ func (p *sessionPicker) filter(query string) {
 
 func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	p := m.picker
-	p.first = m.sessionRows().first
+	p.first, p.touched, p.notice = m.sessionRows().first, true, ""
 	switch key {
 	case "f3":
-		m.overlay, m.picker = overlayNone, nil
+		m = m.closePicker()
 		return runHome(m, "")
 	case "esc", "f4":
-		m.overlay, m.picker = overlayNone, nil
+		m = m.closePicker()
 	case "right", "pgdown":
 		if p.nextToken != "" {
-			return m.loadSessions(append(p.tokens, p.nextToken), p.query)
+			return m, m.loadSessions(append(p.tokens, p.nextToken))
 		}
 	case "left", "pgup":
 		if len(p.tokens) > 1 {
-			return m.loadSessions(p.tokens[:len(p.tokens)-1], p.query)
+			return m, m.loadSessions(p.tokens[:len(p.tokens)-1])
 		}
 	case "ctrl+u":
 		p.filter("")
@@ -456,11 +510,15 @@ func (m model) pickerKey(key string) (tea.Model, tea.Cmd) {
 	case "down":
 		p.selected = max(0, min(p.selected+1, len(p.sessions)-1))
 	case "enter":
-		if len(p.sessions) == 0 || m.loadingSessions {
+		if len(p.sessions) == 0 || p.loading && !p.catalog {
+			return m, nil
+		}
+		if m.resumeBlocked() != "" {
+			p.notice = "Wait until the current chat is ready."
 			return m, nil
 		}
 		chatID := p.sessions[p.selected].ID
-		m.overlay, m.picker = overlayNone, nil
+		m = m.closePicker()
 		return m.reopen(chatID, true, false)
 	}
 	return m, nil
@@ -817,6 +875,29 @@ var helpGeneral = []string{
 	"",
 	"Docs: " + DocsURL,
 }
+
+// helpAgent explains a chat with a coding agent, which runs its own tools.
+var helpAgent = []string{
+	"Ask the coding agent to read and change the code, run commands and answer questions.",
+	"",
+	"Work with the agent",
+	"  Approvals open here when the agent asks for them.",
+	"  While the agent works, press enter to queue your next message, or esc to stop the reply.",
+	"  The agent keeps working when you leave this chat. Type /resume to continue it.",
+	"  Type @ to point at a file, and ! to run a command yourself and share its output.",
+	"",
+	"Change the chat",
+	"  Type /model to choose the model and where it runs, and /clear to start a new chat.",
+	"  Type /agent or /workflow to start agents in the background.",
+	"",
+	"What leaves your computer",
+	"  Your messages go to the agent and its provider. The agent manages its own tools and permissions.",
+}
+
+// agentUnavailable are the commands that need the local tools, checkpoints or context of a Nullify chat. A coding
+// agent has its own.
+var agentUnavailable = []string{"review", "security-review", "init", "memory", "permissions", "add-dir", "diff", "rewind",
+	"btw", "compact", "context", "doctor", "ide"}
 
 var shortcutRows = [][2]string{
 	{"F3 / F4", "Home / saved sessions"},

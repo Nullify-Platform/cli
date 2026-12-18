@@ -14,7 +14,13 @@ type ExternalCommand struct {
 	Name, Usage, Description string
 	HomeLabel                string
 	Aliases                  []string
-	Run                      func(ctx context.Context, args string) (CommandResult, error)
+	// Acts is set for a command that changes something, such as an account. Enter on a part of its name only fills
+	// the name.
+	Acts bool
+	Run  func(ctx context.Context, args string) (CommandResult, error)
+	// Live replaces Run for a command that collects its result from several sources. Each update shows the text so
+	// far, in place of the text before. The result replaces the last update.
+	Live func(ctx context.Context, args string, update func(text string)) (CommandResult, error)
 }
 
 // CommandResult is the output of an ExternalCommand: text to print, a proposal that needs approval, or both.
