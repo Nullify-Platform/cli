@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -12,11 +13,16 @@ import (
 )
 
 // installLicenseFile is the licence bundle of nullify selfhosted install --license.
+// file and fileClaims are the licence of the file. bundle and claims are the
+// licence that the run installs: the file, or a newer installed licence that
+// resolveInstallLicense keeps.
 type installLicenseFile struct {
-	path   string
-	bundle LicenseBundle
-	claims LicenseClaims
-	secret string
+	path       string
+	file       LicenseBundle
+	fileClaims LicenseClaims
+	bundle     LicenseBundle
+	claims     LicenseClaims
+	secret     string
 }
 
 // readInstallLicense reads the licence bundle of --license.
@@ -29,35 +35,57 @@ func readInstallLicense(path string) (*installLicenseFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &installLicenseFile{path: path, bundle: bundle, claims: claims}, nil
+	return &installLicenseFile{path: path, file: bundle, fileClaims: claims, bundle: bundle, claims: claims}, nil
+}
+
+// resolveInstallLicense names the licence Secret of the release (the
+// license.existingSecret of the values files, else <release>-license), reads
+// it, and makes lic hold the licence that the run installs
+// (keptInstallLicense). The answers, the settings and the summary of the run
+// then come from that licence, and s reads it in place of --license. It
+// prints a line when the Secret holds a newer licence than the file.
+func resolveInstallLicense(ctx context.Context, k *kube, s *settings, lic *installLicenseFile, values []string) error {
+	lic.secret = name(k.release, "license")
+	if secret, ok := valuesSetting(values, []string{"license", "existingSecret"}); ok && secret != "" {
+		lic.secret = secret
+	}
+	_, installed, _, err := readSecret(ctx, k, lic.secret)
+	if err != nil {
+		return err
+	}
+	bundle, _ := keptInstallLicense(lic.file, installed)
+	claims, err := bundle.claims()
+	if err != nil {
+		return err
+	}
+	lic.bundle, lic.claims = bundle, claims
+	s.installLicense = lic
+	if claims.ID != lic.fileClaims.ID {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s has licence %s, which is newer than licence %s of %s. The installed licence stays, and its settings apply\n",
+			lic.secret, claims.ID, lic.fileClaims.ID, filepath.Base(lic.path))
+	}
+	return nil
+}
+
+// keptInstallLicense returns the licence that the licence Secret holds after
+// an install of file: a newer installed licence of the same install, with the
+// credential of the file when the Secret lost it, else file. write is false
+// when the Secret already holds that licence with its credential.
+func keptInstallLicense(file LicenseBundle, installed map[string][]byte) (bundle LicenseBundle, write bool) {
+	if kept, _, ok := newerInstalledLicense(file, installed); ok {
+		return kept, false
+	}
+	return withInstalledLicense(file, installed), true
 }
 
 // prepareInstallLicense refuses values that conflict with the licence, and
 // adds a values file with the settings that the licence decides after the
 // other values files, so that they apply. The licence is the one that
-// writeInstallLicense leaves in the licence Secret: a newer installed licence
-// of the same install decides the settings in place of the file. It returns a
-// function that removes that file.
-func prepareInstallLicense(ctx context.Context, k *kube, o *releaseOptions) (func(), error) {
+// resolveInstallLicense chose, which must run first. It returns a function
+// that removes that file.
+func prepareInstallLicense(k *kube, o *releaseOptions) (func(), error) {
 	lic := o.license
-	lic.secret = name(k.release, "license")
-	secretSet := false
-	if secret, ok := valuesSetting(o.values, []string{"license", "existingSecret"}); ok && secret != "" {
-		lic.secret, secretSet = secret, true
-	}
-
-	_, installed, _, err := readSecret(ctx, k, lic.secret)
-	if err != nil {
-		return nil, err
-	}
-	bundle := withInstalledLicense(lic.bundle, installed)
-	if kept, _, ok := newerInstalledLicense(lic.bundle, installed); ok {
-		bundle = kept
-	}
-	claims, err := bundle.claims()
-	if err != nil {
-		return nil, err
-	}
+	claims := lic.claims
 	settings, err := licenseSettings(claims)
 	if err != nil {
 		return nil, err
@@ -65,7 +93,7 @@ func prepareInstallLicense(ctx context.Context, k *kube, o *releaseOptions) (fun
 	if err := checkLicenseSettings(settings, o.values, o.set); err != nil {
 		return nil, err
 	}
-	if !secretSet {
+	if secret, ok := valuesSetting(o.values, []string{"license", "existingSecret"}); !ok || secret == "" {
 		settings = append(settings, licenseSetting{path: []string{"license", "existingSecret"}, value: lic.secret})
 	}
 
@@ -79,8 +107,17 @@ func prepareInstallLicense(ctx context.Context, k *kube, o *releaseOptions) (fun
 	for _, setting := range settings {
 		names = append(names, setting.option()+"="+setting.value)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s (customer %s, not verified yet) sets %s\n", claims.ID, claims.Customer, strings.Join(names, ", "))
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s (customer %s, not verified yet%s) sets %s\n", claims.ID, claims.Customer, licenceSource(lic), strings.Join(names, ", "))
 	return cleanup, nil
+}
+
+// licenceSource says where the licence of lic comes from when it is not the
+// file: the licence Secret, which holds a newer licence.
+func licenceSource(lic *installLicenseFile) string {
+	if lic.claims.ID == lic.fileClaims.ID {
+		return ""
+	}
+	return fmt.Sprintf(", installed in Secret %s and newer than licence %s of %s", lic.secret, lic.fileClaims.ID, filepath.Base(lic.path))
 }
 
 // valuesSetting returns the last value of path in the values files.
@@ -103,25 +140,23 @@ func valuesSetting(files []string, path []string) (string, bool) {
 	return found, ok
 }
 
-// writeInstallLicense writes the licence bundle to the licence Secret of the
-// release. The credential gets its own key when the chart of values and the
-// chart of a release that runs now both read it there. When the Secret holds a
-// newer licence of the same install, for example one that the licence sync
-// installed, it keeps that licence and lic then holds it.
+// writeInstallLicense writes the licence that resolveInstallLicense chose to
+// the licence Secret of the release. The credential gets its own key when the
+// chart of values and the chart of a release that runs now both read it there.
+// It writes nothing when the Secret already holds that licence, and it stops
+// the run when the Secret changed after resolveInstallLicense read it.
 func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic *installLicenseFile) error {
 	current, installed, _, err := readSecret(ctx, k, lic.secret)
 	if err != nil {
 		return err
 	}
-	if kept, claims, ok := newerInstalledLicense(lic.bundle, installed); ok {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s has licence %s, newer than licence %s of %s; kept it\n",
-			lic.secret, claims.ID, lic.claims.ID, filepath.Base(lic.path))
-		lic.bundle, lic.claims = kept, claims
-		return nil
+	bundle, write := keptInstallLicense(lic.file, installed)
+	if !bytes.Equal(bundle.License, lic.bundle.License) || bundle.Credential != lic.bundle.Credential {
+		return fmt.Errorf("%w: Secret %s changed after this run read it, so the planned licence settings can be wrong. Nothing changed. Run the command again",
+			ErrLicenseConflict, lic.secret)
 	}
-	lic.bundle = withInstalledLicense(lic.bundle, installed)
-	if lic.claims, err = lic.bundle.claims(); err != nil {
-		return err
+	if !write {
+		return nil
 	}
 	split := values != nil && values.facts.splitsCredential()
 	if split {

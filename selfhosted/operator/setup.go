@@ -190,6 +190,9 @@ func (r *setupRun) run(ctx context.Context) error {
 	if r.cluster, err = detectCluster(ctx, r.k); err != nil {
 		return err
 	}
+	if err := resolveInstallLicense(ctx, r.k, s, lic, s.values); err != nil {
+		return err
+	}
 	r.result = SetupResult{Apply: r.apply, Release: r.k.release, Namespace: r.k.namespace, Context: r.k.context, ClusterID: r.cluster.ClusterID,
 		Platform: r.cluster.Platform, Cloud: r.cluster.Cloud, LicenseID: lic.claims.ID,
 		Connectivity: firstNonEmpty(lic.claims.ConnectivityValue(), "connected"), Region: lic.claims.RegionValue()}
@@ -384,7 +387,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	}
 	options.values, options.license, options.timeout = valuesFiles, r.lic, s.timeoutValue()
-	removeLicenseValues, err := prepareInstallLicense(ctx, r.k, &options)
+	removeLicenseValues, err := prepareInstallLicense(r.k, &options)
 	if err != nil {
 		return err
 	}

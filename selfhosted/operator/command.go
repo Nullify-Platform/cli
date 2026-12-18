@@ -35,6 +35,9 @@ type settings struct {
 	nodeAutoscaler bool
 	// removeChart removes the private chart copy of licensedChart.
 	removeChart func()
+	// installLicense is the licence that setup or install keeps
+	// (resolveInstallLicense). Nil reads --license.
+	installLicense *installLicenseFile
 	// errOut is the error stream of the running command.
 	errOut io.Writer
 	// connectedDownload is set by release download: a connected machine
@@ -469,6 +472,9 @@ func installCommand(s *settings) *cobra.Command {
 			var lic *installLicenseFile
 			if s.g.license != "" {
 				if lic, err = readInstallLicense(s.g.license); err != nil {
+					return err
+				}
+				if err := resolveInstallLicense(cmd.Context(), k, s, lic, s.values); err != nil {
 					return err
 				}
 				if err := s.newInstallChart(cmd, lic); err != nil {

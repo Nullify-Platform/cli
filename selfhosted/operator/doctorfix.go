@@ -154,7 +154,8 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		detail = "renew: " + detail
 	}
 	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
-	if settings, err := licenseSettings(lic.claims); err == nil && valuesErr == nil {
+	kept, keptErr := keptLicenseClaims(ctx, k, lic)
+	if settings, err := licenseSettings(kept); err == nil && valuesErr == nil && keptErr == nil {
 		if drift := licenseDrift(settings, computed); len(drift) > 0 {
 			fix.Safe = false
 			fix.Detail += ". The licence changes " + strings.Join(drift, ", ") + ", so the command also upgrades the release on its chart and restarts Pods"
@@ -167,6 +168,19 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		}
 		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}.withDefaults(refs), lic.bundle)
 	}
+}
+
+// keptLicenseClaims returns the licence that the licence Secret of lic holds
+// after the file of lic is installed (keptInstallLicense): a file that gives
+// back a lost credential keeps a newer installed licence, and that licence
+// decides the settings of the release.
+func keptLicenseClaims(ctx context.Context, k *kube, lic *installLicenseFile) (LicenseClaims, error) {
+	_, data, _, err := readSecret(ctx, k, lic.secret)
+	if err != nil {
+		return LicenseClaims{}, err
+	}
+	bundle, _ := keptInstallLicense(lic.file, data)
+	return bundle.claims()
 }
 
 // mustLicenseJSON returns the licence document of the Secret data of lic,

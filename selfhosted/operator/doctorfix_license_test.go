@@ -54,6 +54,36 @@ func TestDoctorLicenseFixWritesTheSecretOfTheReleaseInLicenceOrder(t *testing.T)
 	}
 }
 
+func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
+	older := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
+	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
+	tests := []struct {
+		name      string
+		installed map[string][]byte
+		file      LicenseClaims
+		wantSafe  bool
+	}{
+		{name: "a file that gives back the credential of a newer licence keeps its settings", installed: licenceSecret(t, newer, "", false), file: older, wantSafe: true},
+		{name: "a newer file that changes the billing mode upgrades the release", installed: licenceSecret(t, LicenseClaims{ID: "lic-0", InstallID: "install-a", BillingModes: []string{"remote"}}, "cred", true),
+			file: LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a", BillingModes: []string{"local"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "helm*get values*", out: `{"billing":{"mode":"remote"}}`},
+				{match: "kubectl*get secret nullify-license*", out: secretObject(t, tt.installed)},
+			})
+			s := &settings{}
+			s.g.license, _ = licenseBundleFile(t, tt.file, "cred")
+
+			fix, _ := s.licenseFix(t.Context(), testKube())
+
+			require.NotNil(t, fix)
+			require.Equal(t, tt.wantSafe, fix.Safe, fix.Detail)
+		})
+	}
+}
+
 func TestCheckLicenseFileWarnsAboutAnUnreadableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "license.json")
 	require.NoError(t, os.WriteFile(path, []byte("not a licence"), 0o600))

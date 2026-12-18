@@ -113,7 +113,7 @@ func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		}
 	}
 	if o.license != nil {
-		removeLicenseValues, err := prepareInstallLicense(ctx, k, &run.o)
+		removeLicenseValues, err := prepareInstallLicense(k, &run.o)
 		if err != nil {
 			run.cleanup()
 			return nil, fmt.Errorf("%w%s", err, run.retryHint)

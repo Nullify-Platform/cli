@@ -162,8 +162,12 @@ func (s *settings) releaseCache() (*release.Cache, error) {
 	return release.NewCache(dir), nil
 }
 
-// licenseClaims reads the licence file of --license or of the profile.
+// licenseClaims reads the licence file of --license or of the profile, or
+// returns the licence that setup or install keeps (resolveInstallLicense).
 func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
+	if s.installLicense != nil {
+		return s.installLicense.bundle, s.installLicense.claims, nil
+	}
 	if s.g.license == "" {
 		return LicenseBundle{}, LicenseClaims{}, fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
 	}
