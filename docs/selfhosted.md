@@ -12,7 +12,9 @@ The commands use three access planes:
 | Distribution | The credential in the licence file (`nullify-license.json`) | `update`, `release download`, `registry`, `install --license` |
 
 The API plane is optional. When `--host` is not set or the API does not
-answer, `status`, `version` and `vulndata status` read the cluster.
+answer, `status`, `version` and `vulndata status` read the cluster. When the
+API refuses the token, or with `--plane api`, `status` stops with the error:
+fix the token, or use `--plane cluster`.
 
 ## Global flags
 
@@ -27,6 +29,10 @@ All commands of the group take these flags:
 | `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address of the licence region. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
+| `--chart <chart>`, `--version <version>` | The chart directory, archive or OCI reference, and the chart version of an OCI chart. Default: the recorded chart source of the release. |
+| `-f`, `--values <file>` | A values file. Repeat it for more files. |
+| `--timeout <duration>` | How long to wait for the workloads and Jobs of the release after a helm change. Default: `$K8S_TIMEOUT`, else `45m`. |
+| `--node-autoscaler` | The cluster adds nodes for Pending Pods with a node autoscaler that the CLI does not detect. A node capacity shortfall then warns and does not stop the command. |
 | `--release-key-file <file>` | For Nullify test installs only. Release signing keys that replace the keys built into the CLI. Default: `$NULLIFY_SELFHOSTED_RELEASE_KEY_FILE`. The CLI warns on every use and refuses the option with a licence that is not a Nullify test licence, also when it reads the licence from the cluster. |
 
 A flag always wins. Then `K8S_CONTEXT`, `K8S_NAMESPACE` and `K8S_RELEASE`.
@@ -42,9 +48,8 @@ current context when you give none.
 Every command that changes the cluster previews the change and writes
 nothing, unless you add `--apply`. This includes `install`, `secrets init` and
 `license pull-secret`. With `--yes` no command asks a question: a command
-that needs a confirmation that `--yes` cannot give (`uninstall --purge`,
-`restore --secrets-only --force`) stops instead, unless `--confirm-release`
-names the release.
+that needs the release name ([Guardrails](#guardrails)) stops instead, unless
+`--confirm-release` names the release.
 
 To install, preview first, then apply:
 
@@ -139,6 +144,20 @@ workload.
   `maintenance unlock` and `upgrade --no-backup` need the release name: type it
   on the terminal, or pass `--confirm-release <release>`. `--yes` alone does not
   confirm them.
+- **Releases that Git manages.** When Argo CD or Flux manages the release,
+  `config set --apply` and `upgrade --apply` stop, because the tool would undo
+  the change: change the values or the chart version in Git. `rollback --apply`
+  and `restore --apply` (except `--secrets-only`) stop too. With Flux, run
+  `flux suspend helmrelease <name> --namespace <namespace>` and the command
+  again; before you resume it, set the chart version and the values of the
+  recovered release in Git. With Argo CD, turn off the automatic sync, restore the databases with
+  the tools of your database provider, and set the chart version of the backup
+  in Git.
+- **Data stores.** `upgrade` and `config set --apply` stop when the values
+  change `postgresql.mode` or `objectStore.mode`, because they do not move the
+  data. To move the database, ask Nullify support first. To move the object
+  store, stop the workloads and copy each bucket with the tools of the object
+  store. Then add `--allow-data-store-change`.
 - **Chart refusals before helm.** `config set` refuses the value combinations
   that the chart refuses, with the message of the chart, before it renders the
   chart.
@@ -412,8 +431,9 @@ each Service of type LoadBalancer of the release is internal (`load balancer
 
 `doctor --fix` adds the fix of each problem with its command. `doctor --fix
 --apply` makes the safe fixes, which change no workload and lose no data: new
-image pull Secrets, the licence Secret from a newer `--license` file, and the
-Secrets that `secrets init` makes. It prints the other fixes (a pending helm
+image pull Secrets, the licence Secret from a newer `--license` file, the
+Secrets that `secrets init` makes, the missing users of the bundled object store
+(it runs the bucket Job again), and the missing or changed admission policies. It prints the other fixes (a pending helm
 revision, a stale maintenance lock) for you to run after you check them.
 
 | Command | What it does |
