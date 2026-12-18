@@ -1170,6 +1170,18 @@ func TestHelmUpgradeRefusesWhileAMigrationRuns(t *testing.T) {
 	}
 }
 
+func TestUpgradePreflightRefusesWhileAMigrationRuns(t *testing.T) {
+	calls := fakeTools(t, []response{
+		{match: "kubectl*get jobs*,app.kubernetes.io/component=migrate -o json", out: `{"items":[{"metadata":{"name":"nullify-migrate-abc"},"status":{"active":1}}]}`},
+	})
+	u := &upgradeRun{k: testKube(), values: &chartValues{}}
+
+	err := u.preflight(t.Context())
+
+	require.ErrorIs(t, err, ErrMigrationRunning)
+	require.Len(t, loggedCalls(t, calls), 1, "the preflight reads nothing else before it refuses")
+}
+
 func TestBackupChecksums(t *testing.T) {
 	tests := []struct {
 		name    string

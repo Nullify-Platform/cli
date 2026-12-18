@@ -920,6 +920,9 @@ func (u *upgradeRun) record(name, state, detail string) error {
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
+	if err := checkNoMigrationRunning(ctx, u.k); err != nil {
+		return fmt.Errorf("preflight: %w", err)
+	}
 	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil)
 	if err != nil {
 		return err
