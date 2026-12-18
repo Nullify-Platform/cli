@@ -31,7 +31,7 @@ All commands of the group take these flags:
 | `--yes` | Do not ask for confirmation. |
 | `--chart <chart>`, `--version <version>` | The chart directory, archive or OCI reference, and the chart version of an OCI chart. Default: the recorded chart source of the release. |
 | `-f`, `--values <file>` | A values file. Repeat it for more files. |
-| `--timeout <duration>` | How long to wait for the workloads and Jobs of the release after a helm change. Default: `45m`. |
+| `--timeout <duration>` | How long to wait for the workloads and Jobs of the release after a helm change. Default: `$K8S_TIMEOUT`, else `45m`. |
 | `--node-autoscaler` | The cluster adds nodes for Pending Pods with a node autoscaler that the CLI does not detect. A node capacity shortfall then warns and does not stop the command. |
 | `--release-key-file <file>` | For Nullify test installs only. Release signing keys that replace the keys built into the CLI. Default: `$NULLIFY_SELFHOSTED_RELEASE_KEY_FILE`. The CLI warns on every use and refuses the option with a licence that is not a Nullify test licence, also when it reads the licence from the cluster. |
 
@@ -147,14 +147,17 @@ workload.
 - **Releases that Git manages.** When Argo CD or Flux manages the release,
   `config set --apply` and `upgrade --apply` stop, because the tool would undo
   the change: change the values or the chart version in Git. `rollback --apply`
-  and `restore --apply` stop too. With Flux, run
+  and `restore --apply` (except `--secrets-only`) stop too. With Flux, run
   `flux suspend helmrelease <name> --namespace <namespace>` and the command
-  again. With Argo CD, turn off the automatic sync, restore the databases with
+  again; before you resume it, set the chart version and the values of the
+  recovered release in Git. With Argo CD, turn off the automatic sync, restore the databases with
   the tools of your database provider, and set the chart version of the backup
   in Git.
-- **Data stores.** `upgrade` stops when the values change `postgresql.mode` or
-  `objectStore.mode`, because it does not move the data.
-  `--allow-data-store-change` lets it continue; ask Nullify support first.
+- **Data stores.** `upgrade` and `config set --apply` stop when the values
+  change `postgresql.mode` or `objectStore.mode`, because they do not move the
+  data. To move the database, ask Nullify support first. To move the object
+  store, stop the workloads and copy each bucket with the tools of the object
+  store. Then add `--allow-data-store-change`.
 - **Chart refusals before helm.** `config set` refuses the value combinations
   that the chart refuses, with the message of the chart, before it renders the
   chart.
