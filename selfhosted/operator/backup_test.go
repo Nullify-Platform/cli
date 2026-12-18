@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
 	"github.com/stretchr/testify/require"
@@ -462,6 +463,7 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 		name      string
 		to        string
 		added     map[string][]string
+		missing   string
 		skipDumps bool
 		wantNote  string
 	}{
@@ -471,6 +473,8 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 		{name: "a release before the target with vulnerability database migrations", to: "1.4.0", added: map[string][]string{"1.3.0": {"20261201000000_findings.sql"}},
 			wantNote: note + " 1.3.0 adds migrations to it"},
 		{name: "a backup without database dumps", to: "1.3.0", added: map[string][]string{"1.3.0": {"20261201000000_findings.sql"}}, skipDumps: true},
+		{name: "a release before the target whose manifest cannot be read", to: "1.4.0", missing: "1.3.0",
+			wantNote: note + " 1.3.0 adds migrations to it"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -480,6 +484,7 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 			for version, added := range tt.added {
 				src.manifests[version].Upgrade.Migrations.VulnDatabase.Added = added
 			}
+			delete(src.manifests, tt.missing)
 			o := upgradeOptions{
 				release: releaseOptions{backupDir: filepath.Join(t.TempDir(), "backup"), timeout: "45m", skipPreflight: true},
 				backup:  backupOptions{recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: tt.skipDumps, timeout: "45m"},
@@ -492,6 +497,95 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 			require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
 			require.Equal(t, tt.wantNote != "", strings.Contains(k.stdout.(*bytes.Buffer).String(), note))
 			require.Contains(t, k.stdout.(*bytes.Buffer).String(), tt.wantNote)
+		})
+	}
+}
+
+func TestUpgradeBackupDumpsTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T) {
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"migrationKey\":\"0123456789abcdef\",\"databases\":[\"nullify\",\"vuln_database\"]}"}}`
+	tests := []struct {
+		name          string
+		added         []string
+		wantVulnDump  bool
+		wantInJournal bool
+	}{
+		{name: "the target adds vulnerability database migrations", added: []string{"20261201000000_findings.sql"}, wantVulnDump: true, wantInJournal: true},
+		{name: "the target adds none"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			holder := runHolder(t, "me@host/run-1")
+			calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+				response{match: "kubectl*get configmap nullify-operator*", out: facts},
+				response{match: "helm*get values*", out: `{"advanced":{"postgresql":{"databases":{"app":"nullify","vulnDatabase":"vuln_database"}}}}`},
+				response{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
+				response{match: "kubectl*exec * pg-tool dump *", out: "dump"},
+				response{match: "kubectl*exec * pg_restore --list *", out: tocAnswer(";\n215; 1259 16390 TABLE public findings owner\n", 0)},
+				response{match: "kubectl*exec * psql -XAtq -v ON_ERROR_STOP=1 -v creators=*", out: "16\n"},
+			))
+			fixture, _ := backupFixture(t)
+			src := testSource(chartArchive(t, map[string]string{"export-secrets.sh": exportScript}), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
+			src.manifests["1.3.0"].Upgrade.Migrations.VulnDatabase.Added = tt.added
+			o := upgradeOptions{
+				release: releaseOptions{backupDir: filepath.Join(t.TempDir(), "backup"), timeout: "45m", skipPreflight: true},
+				backup:  backupOptions{recipient: filepath.Join(fixture, "cert.pem"), timeout: "45m"},
+				to:      "1.3.0", apply: true, yes: true, skipVerify: true, cliVersion: "0.44.0",
+			}
+			k := testKube()
+
+			err := runUpgrade(t.Context(), k, strings.NewReader(""), o, src)
+
+			require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
+			got := strings.Join(loggedCalls(t, calls), "\n")
+			require.Contains(t, got, " sh nullify", "the app database is dumped")
+			require.Equal(t, tt.wantVulnDump, strings.Contains(got, " sh vuln_database"), "the vulnerability database is dumped")
+			j, _ := lastJournal(t, calls)
+			require.Equal(t, tt.wantInJournal, j.IncludeVulnDatabase, "a resume keeps the choice")
+		})
+	}
+}
+
+func TestUpgradeResumeKeepsTheVulnDatabaseChoiceOfTheJournal(t *testing.T) {
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"migrationKey\":\"0123456789abcdef\",\"databases\":[\"nullify\",\"vuln_database\"]}"}}`
+	tests := []struct {
+		name         string
+		include      bool
+		wantVulnDump bool
+	}{
+		{name: "the journal includes the vulnerability database", include: true, wantVulnDump: true},
+		{name: "the journal leaves it out"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			holder := runHolder(t, "me@host/run-2")
+			chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+			fixture, _ := backupFixture(t)
+			output := filepath.Join(t.TempDir(), "backup")
+			require.NoError(t, os.MkdirAll(filepath.Join(output, ".nullify-backup", "databases"), 0o700))
+			stopped := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalInterrupted, Chart: chart, ChartSHA256: sha256Hex(mustRead(t, chart)),
+				BackupDir: output, Recipient: filepath.Join(fixture, "cert.pem"), IncludeVulnDatabase: tt.include, SkipVerify: true,
+				Steps: []journalStep{{Name: stepPreflight, State: stepSkipped}, {Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepFailed}}}
+			calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+				response{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, stopped)},
+				response{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
+				response{match: "kubectl*get configmap nullify-operator*", out: facts},
+				response{match: "helm*get values*", out: `{"advanced":{"postgresql":{"databases":{"app":"nullify","vulnDatabase":"vuln_database"}}}}`},
+				response{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
+				response{match: "kubectl*exec * pg-tool dump *", out: "dump"},
+				response{match: "kubectl*exec * pg_restore --list *", out: tocAnswer(";\n215; 1259 16390 TABLE public findings owner\n", 0)},
+				response{match: "kubectl*exec * psql -XAtq -v ON_ERROR_STOP=1 -v creators=*", out: "16\n"},
+			))
+			o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, backup: backupOptions{timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
+			k := testKube()
+
+			err := runUpgrade(t.Context(), k, strings.NewReader(""), o, nil)
+
+			require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
+			got := strings.Join(loggedCalls(t, calls), "\n")
+			require.Contains(t, got, " sh nullify", "the app database is dumped")
+			require.Equal(t, tt.wantVulnDump, strings.Contains(got, " sh vuln_database"), "the vulnerability database is dumped")
 		})
 	}
 }
