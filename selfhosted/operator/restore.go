@@ -962,8 +962,9 @@ const keepLicenseStateSQL = "DO $keep$ BEGIN IF to_regclass('billing_license_sta
 // mergeLicenseStateSQL writes the licence state that keepLicenseStateSQL kept
 // into the restored app database, so that no part of it goes back to the
 // time of the backup: the newest licence (by serial, issue time and id), the
-// time high-water mark and the newest revocation list. A row that the backup
-// does not have is written as it was. The dump empties search_path, so it is
+// time high-water mark, the newest revocation list, a cloud revocation and the
+// admitted tenants, in the order of admission. A row that the backup does not
+// have is written as it was. The dump empties search_path, so it is
 // reset first.
 const mergeLicenseStateSQL = "RESET search_path; DO $keep$ BEGIN IF to_regclass('billing_license_state') IS NOT NULL AND to_regclass('pg_temp.kept_license_state') IS NOT NULL THEN " +
 	"INSERT INTO billing_license_state AS s (id, install_id, newest_license_id, newest_license_serial, newest_license_issued_at, time_high_water, " +
@@ -977,6 +978,10 @@ const mergeLicenseStateSQL = "RESET search_path; DO $keep$ BEGIN IF to_regclass(
 	"time_high_water = GREATEST(s.time_high_water, EXCLUDED.time_high_water), " +
 	"revocations = CASE WHEN " + newerRevocations + " THEN EXCLUDED.revocations ELSE s.revocations END, " +
 	"revocations_issued_at = CASE WHEN " + newerRevocations + " THEN EXCLUDED.revocations_issued_at ELSE s.revocations_issued_at END, " +
+	"cloud_revoked_at = CASE WHEN EXCLUDED.cloud_revoked_at IS NOT NULL THEN EXCLUDED.cloud_revoked_at ELSE s.cloud_revoked_at END, " +
+	"cloud_revoked_reason = CASE WHEN EXCLUDED.cloud_revoked_at IS NOT NULL THEN EXCLUDED.cloud_revoked_reason ELSE s.cloud_revoked_reason END, " +
+	"admitted_tenants = s.admitted_tenants || ARRAY(SELECT t FROM unnest(EXCLUDED.admitted_tenants) WITH ORDINALITY AS u(t, n) " +
+	"WHERE t <> ALL (s.admitted_tenants) ORDER BY n), " +
 	"updated_at = NOW(); END IF; END $keep$;"
 
 // newerLicense is true when the kept licence comes after the restored one.
