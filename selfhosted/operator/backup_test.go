@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nullify-platform/cli/selfhosted/release"
 	"github.com/stretchr/testify/require"
 )
 
@@ -453,6 +454,46 @@ func TestDumpedDatabasesLeaveOutTheVulnDatabaseOnlyWhenAsked(t *testing.T) {
 	names, left = dumpedDatabases(values, backupOptions{skipVulnDatabase: true})
 	require.Equal(t, []string{"appdb", "findings", "work"}, names)
 	require.Empty(t, left)
+}
+
+func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T) {
+	const note = "includes the vulnerability database, because release"
+	tests := []struct {
+		name      string
+		to        string
+		added     map[string][]string
+		skipDumps bool
+		wantNote  string
+	}{
+		{name: "a target without vulnerability database migrations", to: "1.3.0"},
+		{name: "a target with vulnerability database migrations", to: "1.3.0", added: map[string][]string{"1.3.0": {"20261201000000_findings.sql"}},
+			wantNote: note + " 1.3.0 adds migrations to it. A rollback to the backup returns it to the schema of release 1.2.0"},
+		{name: "a release before the target with vulnerability database migrations", to: "1.4.0", added: map[string][]string{"1.3.0": {"20261201000000_findings.sql"}},
+			wantNote: note + " 1.3.0 adds migrations to it"},
+		{name: "a backup without database dumps", to: "1.3.0", added: map[string][]string{"1.3.0": {"20261201000000_findings.sql"}}, skipDumps: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, upgradeResponses(t, runHolder(t, "me@host/run-1")))
+			fixture, _ := backupFixture(t)
+			src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"}, release.IndexEntry{Version: "1.4.0"})
+			for version, added := range tt.added {
+				src.manifests[version].Upgrade.Migrations.VulnDatabase.Added = added
+			}
+			o := upgradeOptions{
+				release: releaseOptions{backupDir: filepath.Join(t.TempDir(), "backup"), timeout: "45m", skipPreflight: true},
+				backup:  backupOptions{recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: tt.skipDumps, timeout: "45m"},
+				to:      tt.to, cliVersion: "0.44.0",
+			}
+			k := testKube()
+
+			err := runUpgrade(t.Context(), k, strings.NewReader(""), o, src)
+
+			require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
+			require.Equal(t, tt.wantNote != "", strings.Contains(k.stdout.(*bytes.Buffer).String(), note))
+			require.Contains(t, k.stdout.(*bytes.Buffer).String(), tt.wantNote)
+		})
+	}
 }
 
 func TestUpgradeBackupLeavesOutTheVulnDatabaseByDefault(t *testing.T) {
