@@ -23,6 +23,9 @@ type installLicenseFile struct {
 	bundle     LicenseBundle
 	claims     LicenseClaims
 	secret     string
+	// write is false when the licence Secret already holds bundle with its
+	// credential, so the run writes nothing to it.
+	write bool
 }
 
 // readInstallLicense reads the licence bundle of --license.
@@ -35,7 +38,7 @@ func readInstallLicense(path string) (*installLicenseFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &installLicenseFile{path: path, file: bundle, fileClaims: claims, bundle: bundle, claims: claims}, nil
+	return &installLicenseFile{path: path, file: bundle, fileClaims: claims, bundle: bundle, claims: claims, write: true}, nil
 }
 
 // resolveInstallLicense names the licence Secret of the release (the
@@ -53,12 +56,12 @@ func resolveInstallLicense(ctx context.Context, k *kube, s *settings, lic *insta
 	if err != nil {
 		return err
 	}
-	bundle, _ := keptInstallLicense(lic.file, installed)
+	bundle, write := keptInstallLicense(lic.file, installed)
 	claims, err := bundle.claims()
 	if err != nil {
 		return err
 	}
-	lic.bundle, lic.claims = bundle, claims
+	lic.bundle, lic.claims, lic.write = bundle, claims, write
 	s.installLicense = lic
 	if claims.ID != lic.fileClaims.ID {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s has licence %s, which is newer than licence %s of %s. The installed licence stays, and its settings apply\n",
@@ -152,8 +155,8 @@ func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic 
 	}
 	bundle, write := keptInstallLicense(lic.file, installed)
 	if !bytes.Equal(bundle.License, lic.bundle.License) || bundle.Credential != lic.bundle.Credential {
-		return fmt.Errorf("%w: Secret %s changed after this run read it, so the planned licence settings can be wrong. Nothing changed. Run the command again",
-			ErrLicenseConflict, lic.secret)
+		return fmt.Errorf("%w: Secret %s now holds %s, not the licence that this run planned with. The run did not write the licence Secret. Run the command again",
+			ErrLicenseSecretChanged, lic.secret, secretLicenceText(installed))
 	}
 	if !write {
 		return nil
@@ -175,6 +178,22 @@ func writeInstallLicense(ctx context.Context, k *kube, values *chartValues, lic 
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: wrote %s to Secret %s\n", filepath.Base(lic.path), lic.secret)
 	return nil
+}
+
+// secretLicenceText names the licence in the data of a licence Secret.
+func secretLicenceText(installed map[string][]byte) string {
+	if len(installed[licenseSecretKey]) == 0 {
+		return "no licence"
+	}
+	bundle, err := parseLicenseBundle(installed[licenseSecretKey])
+	if err != nil {
+		return "a licence that cannot be read"
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return "a licence that cannot be read"
+	}
+	return "licence " + claims.ID
 }
 
 // verifyInstallLicense checks the installed licence with the release.

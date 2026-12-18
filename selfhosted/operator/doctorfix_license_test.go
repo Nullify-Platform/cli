@@ -58,20 +58,26 @@ func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
 	older := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
 	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
 	tests := []struct {
-		name      string
-		installed map[string][]byte
-		file      LicenseClaims
-		wantSafe  bool
+		name        string
+		installed   map[string][]byte
+		secretExit  int
+		file        LicenseClaims
+		wantSafe    bool
+		wantDetail  string
+		wantCommand string
 	}{
-		{name: "a file that gives back the credential of a newer licence keeps its settings", installed: licenceSecret(t, newer, "", false), file: older, wantSafe: true},
+		{name: "a file that gives back the credential of a newer licence keeps its settings", installed: licenceSecret(t, newer, "", false), file: older, wantSafe: true,
+			wantCommand: "license install"},
+		{name: "a licence Secret that cannot be read stops the fix", secretExit: 1, file: older,
+			wantDetail: "Secret nullify-license cannot be read", wantCommand: "--namespace nullify get secret nullify-license"},
 		{name: "a newer file that changes the billing mode upgrades the release", installed: licenceSecret(t, LicenseClaims{ID: "lic-0", InstallID: "install-a", BillingModes: []string{"remote"}}, "cred", true),
-			file: LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a", BillingModes: []string{"local"}}},
+			file: LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a", BillingModes: []string{"local"}}, wantDetail: "The licence changes", wantCommand: "license install"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{
 				{match: "helm*get values*", out: `{"billing":{"mode":"remote"}}`},
-				{match: "kubectl*get secret nullify-license*", out: secretObject(t, tt.installed)},
+				{match: "kubectl*get secret nullify-license*", out: secretObject(t, tt.installed), exit: tt.secretExit, stderr: "forbidden"},
 			})
 			s := &settings{}
 			s.g.license, _ = licenseBundleFile(t, tt.file, "cred")
@@ -80,6 +86,8 @@ func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
 
 			require.NotNil(t, fix)
 			require.Equal(t, tt.wantSafe, fix.Safe, fix.Detail)
+			require.Contains(t, fix.Detail, tt.wantDetail)
+			require.Contains(t, fix.Command, tt.wantCommand)
 		})
 	}
 }

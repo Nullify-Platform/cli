@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,6 +147,7 @@ func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
 		file           LicenseClaims
 		credential     string
 		wantErr        error
+		wantErrText    string
 		wantID         string
 		wantCredential string
 		wantWrite      bool
@@ -161,7 +163,7 @@ func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
 			wantID: "lic-2", wantCredential: "cred", wantWrite: true, wantNote: "wrote"},
 		{name: "a licence that the sync wrote after the first read stops the run", installed: licenceSecret(t, first, "cred", true),
 			next: secretObject(t, licenceSecret(t, synced, "cred", true)), file: renewal, credential: "cred",
-			wantErr: ErrLicenseConflict, wantID: "lic-2", wantCredential: "cred"},
+			wantErr: ErrLicenseSecretChanged, wantErrText: "Secret nullify-license now holds licence lic-3", wantID: "lic-2", wantCredential: "cred"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -181,6 +183,7 @@ func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
 			err = writeInstallLicense(t.Context(), k, &chartValues{facts: chartFacts{LicenseCredentialKey: licenseCredentialKey}}, lic)
 
 			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantErrText)
 			claims, err := lic.bundle.claims()
 			require.NoError(t, err)
 			require.Equal(t, tt.wantID, claims.ID)

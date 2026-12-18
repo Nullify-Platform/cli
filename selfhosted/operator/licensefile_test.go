@@ -379,3 +379,43 @@ func TestLicenseAIMode(t *testing.T) {
 	require.Empty(t, licenseAIMode(LicenseClaims{AIModes: []string{"byo", aiModeCustomerGateway}}))
 	require.Empty(t, licenseAIMode(LicenseClaims{AISource: aiSourceBYOK}))
 }
+
+func TestInstallAndSetupPreviewsShowTheKeptLicence(t *testing.T) {
+	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	installArgs := []string{"install", "--kube-context", "prod", "--chart", "/chart", "--skip-preflight"}
+	tests := []struct {
+		name       string
+		args       []string
+		credential string
+		wantOut    string
+		wantErr    error
+	}{
+		{name: "install keeps a newer licence with its credential and writes nothing", args: installArgs, credential: "cred",
+			wantOut: "dry run: Secret nullify-license keeps licence lic-2, no write"},
+		{name: "install gives a newer licence the lost credential", args: installArgs,
+			wantOut: "dry run: would write licence lic-2 to Secret nullify-license"},
+		{name: "setup shows the kept licence", args: []string{"setup", "--kube-context", "prod"}, credential: "cred",
+			wantOut: "Licence: lic-2 for acme", wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "kubectl *get namespace kube-system *", out: "uid"},
+				{match: "kubectl *get nodes *", out: `{"items":[{}]}`},
+				{match: "helm*list*", out: "[]"},
+				{match: "kubectl*get secret nullify-license *", out: secretObject(t, licenceSecret(t, newer, tt.credential, tt.credential != ""))},
+				{match: "helm*install*--dry-run*", out: plannedExternal},
+			})
+			path, _ := licenseBundleFile(t, file, "cred")
+			values := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(values, []byte("{}\n"), 0o600))
+
+			out, _, err := runSelfhosted(t, Options{}, append(tt.args, "-f", values, "--license", path)...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, out, tt.wantOut)
+		})
+	}
+}

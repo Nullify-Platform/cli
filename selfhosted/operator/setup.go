@@ -806,7 +806,10 @@ func (r *setupRun) summary() {
 			creates = append(creates, "Secret "+spec.name)
 		}
 	}
-	creates = append(creates, "Secret "+r.lic.secret+" (licence)", "Secret "+setupSecretName(k.release)+" (setup answers and values)")
+	if r.lic.write {
+		creates = append(creates, "Secret "+r.lic.secret+" (licence)")
+	}
+	creates = append(creates, "Secret "+setupSecretName(k.release)+" (setup answers and values)")
 	if !r.s.offline(r.lic.claims) && values.Advanced.Images.PullCredentials.Enabled {
 		creates = append(creates, "image pull Secret "+firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry")))
 	}
