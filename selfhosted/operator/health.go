@@ -35,7 +35,7 @@ const (
 // healthCheck runs every health check of an installed release and prints
 // them as one table.
 func healthCheck(ctx context.Context, k *kube) error {
-	r := runHealthChecks(ctx, k, checkMaintenance)
+	r := runHealthChecks(ctx, k, checkMaintenance, checkReleaseLicence)
 	return r.result()
 }
 
@@ -48,6 +48,18 @@ var servingChecks = []string{"release", "values", "expected workloads", "rollout
 
 // runHealthChecks runs the health checks and the more checks, and prints
 // their table.
+// checkReleaseLicence checks the licence of the installed release
+// (checkInstalledLicense). When the values of the release cannot be read, the
+// licence is not checked, and the row says so.
+func checkReleaseLicence(ctx context.Context, k *kube, r *report) {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		r.add(licenseNotChecked("the values of the release cannot be read: " + err.Error()))
+		return
+	}
+	checkInstalledLicense(ctx, k, values, r)
+}
+
 func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) *report {
 	r := &report{out: k.stdout, table: true}
 	defer r.flush()

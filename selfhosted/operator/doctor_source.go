@@ -285,21 +285,32 @@ func checkEgress(values *chartValues, endpoint scmEndpoint, host string, addrs [
 }
 
 // checkLicense checks that the licence Secret holds a licence that this
-// install accepts: signed by a trusted key, naming the install id of the
-// release, and not past its grace period. The Secret itself is checked as a
-// reference.
+// install accepts (checkInstalledLicense), and that the licence allows the
+// settings of the release.
 func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) {
+	if summary, ok := checkInstalledLicense(ctx, k, values, r); ok {
+		checkLicenseOptions(summary, values, r)
+	}
+}
+
+// checkInstalledLicense checks that the licence Secret holds a licence that
+// this install accepts now: signed by a trusted key, naming the install id of
+// the release, not past its grace period, and not refused by the licence state
+// that the install stored, for example after Nullify revoked it. The Secret
+// itself is checked as a reference. ok is true when the licence was read and
+// accepted.
+func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r *report) (summary LicenseSummary, ok bool) {
 	if values.Advanced.Install.TestInstall {
-		return
+		return LicenseSummary{}, false
 	}
 	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
 	_, data, found, err := readSecret(ctx, k, secret)
 	if err != nil {
-		r.fail("license", err.Error())
-		return
+		r.add(licenseNotChecked(err.Error()))
+		return LicenseSummary{}, false
 	}
 	if !found && values.License.ExistingSecret != "" {
-		return
+		return LicenseSummary{}, false
 	}
 	raw := data[licenseSecretKey]
 	if len(raw) == 0 {
@@ -308,40 +319,63 @@ func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) 
 			detail = fmt.Sprintf("Secret %s does not exist: the install starts without a licence, but no agent run starts until you install one", secret)
 		}
 		r.add(checkResult{check: "license", status: statusWarn, detail: detail, fix: "nullify selfhosted license install <license.json> --apply"})
-		return
+		return LicenseSummary{}, false
 	}
 	if credential, err := credentialOf(data); err == nil && credential == "" && values.Advanced.Images.PullCredentials.Enabled {
 		r.add(checkResult{check: "license credential", status: statusFail,
 			detail: fmt.Sprintf("Secret %s has no install credential: image pulls stop when the current registry login expires, and the licence sync fails", secret), fix: missingCredentialFix})
 	}
 	_, generated, _, err := readSecret(ctx, k, firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated")))
+	if err != nil {
+		r.add(licenseNotChecked(err.Error()))
+		return LicenseSummary{}, false
+	}
 	installID := strings.TrimSpace(string(generated["install-id"]))
-	if err != nil || installID == "" {
+	if installID == "" {
 		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix})
-		return
+		return LicenseSummary{}, false
 	}
 	signed, err := signedLicenseOf(raw)
+	if err != nil && !errors.Is(err, ErrLicenseInvalid) {
+		err = fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+	}
 	if err != nil {
 		r.add(licenseResult(LicenseSummary{}, err, installID, time.Now()))
-		return
+		return LicenseSummary{}, false
 	}
 	if claims, err := (LicenseBundle{License: signed}).claims(); err == nil && claims.InstallID == "" {
 		r.add(checkResult{check: "license", status: statusFail, detail: downloadLicense(claims), fix: k.installLicenseFix()})
-		return
+		return LicenseSummary{}, false
 	}
 	if k.opts.License == nil {
 		if installed, err := k.releaseInstalled(ctx); err != nil || !installed {
 			r.skip("license", "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then")
-			return
+			return LicenseSummary{}, false
 		}
 	}
-	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: signed, Secret: secret, InstallID: installID, Deployment: deploymentOf(values)})
+	summary, err = k.licenseAuthority().Verify(ctx, LicenseRequest{
+		License: signed, Revocations: data[revocationsSecretKey], Secret: secret, InstallID: installID, Deployment: deploymentOf(values), Admit: true,
+	})
 	result := licenseResult(summary, err, installID, time.Now())
 	r.add(result)
-	if result.status != statusFail {
-		checkLicenseOptions(summary, values, r)
-	}
+	return summary, result.status != statusFail
 }
+
+// licenceCheckAccess is the access in the release namespace that the licence
+// check needs.
+const licenceCheckAccess = "the licence check needs get on Secrets and on the api Deployment, create, get and delete on Jobs, " +
+	"and get on Pods and their logs, in the namespace of the release"
+
+// licenseNotChecked is the row of a licence that the check could not reach:
+// the cluster, not the licence, has the problem.
+func licenseNotChecked(reason string) checkResult {
+	return checkResult{check: "license", status: statusWarn, detail: "licence not checked: " + reason,
+		fix: "correct the cause and run the command again; " + licenceCheckAccess}
+}
+
+// readOnlyInstall says what an install does while it does not accept its
+// licence.
+const readOnlyInstall = "The install is read-only: no new runs start and only administrators can sign in"
 
 // deploymentOf returns the settings of the release that the licence must
 // allow.
@@ -363,8 +397,16 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 	case errors.Is(err, ErrLicenseUntrusted):
 		return checkResult{check: "license", status: statusFail, detail: err.Error(),
 			fix: "the release does not trust the signer of the file: use a licence file that Nullify issued for install id " + installID}
-	case err != nil:
+	case errors.Is(err, ErrLicenseRefused):
+		return checkResult{check: "license", status: statusFail, detail: err.Error() + ". " + readOnlyInstall,
+			fix: "take the next step above, then run nullify selfhosted license install <license.json> --apply"}
+	case errors.Is(err, ErrLicenseInvalid), errors.Is(err, ErrLicenseInstallKey):
 		return checkResult{check: "license", status: statusFail, detail: err.Error(), fix: "run nullify selfhosted license install <license.json> --apply with a licence file that Nullify issued for install id " + installID}
+	case err != nil:
+		return licenseNotChecked(err.Error())
+	case lic.IntegrityChecked && lic.IntegrityNote != "":
+		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s: %s. %s", lic.ID, lic.IntegrityNote, readOnlyInstall),
+			fix: "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify"}
 	case now.Before(lic.NotBefore):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s starts on %s", lic.ID, lic.NotBefore.UTC().Format(time.RFC3339)), fix: "check the cluster clock and licence start date"}
 	case !now.Before(lic.GraceEndsAt):
@@ -376,6 +418,9 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 	case lic.ExpiresAt.Sub(now) < certificateWarning:
 		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expires on %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
 			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
+	case lic.IntegrityNote != "":
+		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s names install %s and expires on %s, but the licence state of the install was not checked: %s",
+			lic.ID, installID, lic.ExpiresAt.Format(time.DateOnly), lic.IntegrityNote), fix: "upgrade to a release that checks the licence state, or run nullify selfhosted doctor --in-cluster again"}
 	}
 	return checkResult{check: "license", status: statusPass, detail: fmt.Sprintf("licence %s names install %s and expires on %s", lic.ID, installID, lic.ExpiresAt.Format(time.DateOnly))}
 }
