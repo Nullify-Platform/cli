@@ -713,25 +713,33 @@ type vulnReadyz struct {
 		Healthy bool   `json:"healthy"`
 		Error   string `json:"error"`
 	} `json:"enrichment_sources"`
-	// FailedSources are the feeds whose last run failed.
-	FailedSources []failedFeed `json:"failed_sources"`
+	// VendorSources are the vendor distribution feeds that recorded an
+	// import. They do not change Status.
+	VendorSources []vendorFeed `json:"vendor_sources"`
 }
 
-// failedFeed is a vulnerability feed whose runs fail since FailingSince.
-// LastSuccess is zero for a feed that was never imported.
-type failedFeed struct {
+// vendorFeed is a vendor distribution feed of the /readyz report. A feed
+// whose imports fail since FailingSince has an Error; FinishedAt, its last
+// success, is zero for a feed that was never imported. Gaps are the
+// advisories that the last success left out because the vendor does not
+// serve them.
+type vendorFeed struct {
 	Name         string    `json:"name"`
+	Healthy      bool      `json:"healthy"`
+	FinishedAt   time.Time `json:"finished_at"`
 	FailingSince time.Time `json:"failing_since"`
-	LastSuccess  time.Time `json:"last_success_at"`
 	Error        string    `json:"error"`
+	Gaps         *struct {
+		MissingAdvisories []string `json:"missing_advisories"`
+	} `json:"gaps"`
 }
 
-// result says which findings a failed feed holds back. The scans run without
+// result says which findings a failing feed holds back. The scans run without
 // the feed, so it is a warning.
-func (f failedFeed) result() checkResult {
+func (f vendorFeed) result() checkResult {
 	missing := "never imported, so its findings are missing"
-	if !f.LastSuccess.IsZero() {
-		missing = "last imported " + f.LastSuccess.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
+	if !f.FinishedAt.IsZero() {
+		missing = "last imported " + f.FinishedAt.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
 	}
 	return checkResult{check: "vulnerability feed " + f.Name, status: statusWarn,
 		detail: fmt.Sprintf("failing since %s, %s. Cause: %s", f.FailingSince.UTC().Format(time.RFC3339), missing, firstNonEmpty(cell(f.Error), "not recorded")),
@@ -766,8 +774,20 @@ func vulnDatabaseResult(report vulnReadyz) checkResult {
 			stale = append(stale, source.Name+": "+source.Error)
 		}
 	}
+	result := vulnDataStatus(report.Status, fresh, stale)
+	for _, feed := range report.VendorSources {
+		if feed.Gaps != nil {
+			result.detail += fmt.Sprintf("; coverage gap: %s left out %d advisories that the vendor does not serve (%s)",
+				feed.Name, len(feed.Gaps.MissingAdvisories), strings.Join(feed.Gaps.MissingAdvisories, ", "))
+		}
+	}
+	return result
+}
+
+// vulnDataStatus judges the status of the /readyz report.
+func vulnDataStatus(status string, fresh, stale []string) checkResult {
 	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
-	switch report.Status {
+	switch status {
 	case "ok":
 		if len(fresh) == 0 {
 			return checkResult{check: "vulnerability data", status: statusWarn, detail: "the matcher reports no source, so the age of the data is unknown", fix: fix}
@@ -779,7 +799,7 @@ func vulnDatabaseResult(report vulnReadyz) checkResult {
 	case "degraded":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: staleVulnDataFix}
 	}
-	return checkResult{check: "vulnerability data", status: statusFail, detail: report.Status + ": " + strings.Join(stale, "; "), fix: fix}
+	return checkResult{check: "vulnerability data", status: statusFail, detail: status + ": " + strings.Join(stale, "; "), fix: fix}
 }
 
 func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
@@ -819,8 +839,10 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 		}
 	}
 	r.add(result)
-	for _, feed := range report.FailedSources {
-		r.add(feed.result())
+	for _, feed := range report.VendorSources {
+		if !feed.FailingSince.IsZero() {
+			r.add(feed.result())
+		}
 	}
 }
 

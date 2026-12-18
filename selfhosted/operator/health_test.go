@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -370,18 +372,46 @@ func TestVulnDatabaseResult(t *testing.T) {
 	}
 }
 
-func TestFailedFeedResult(t *testing.T) {
-	var report vulnReadyz
-	require.NoError(t, json.Unmarshal([]byte(`{"failed_sources":[
-{"name":"photon","failing_since":"2026-12-17T03:36:00Z","error":"GET index: 403\nForbidden"},
-{"name":"nvd","failing_since":"2026-12-17T04:00:00Z","last_success_at":"2026-12-16T04:00:00Z","error":"timeout"}]}`), &report))
+// TestVendorFeedResults reads /readyz bodies that the vulnerability database
+// served (testdata/readyz-*.json): a vendor feed that fails gets its own
+// warning with the cause, and a coverage gap stays visible on a pass.
+func TestVendorFeedResults(t *testing.T) {
+	redhatCause := "vendor collection is incomplete: rhel: [ERROR] last retry of GET https://security.access.redhat.com/data/csaf/v2/advisories/2026/rhsa-2026_111662.json failed with 404 Client Error: Not Found for url: https://security.access.redhat.com/data/csaf/v2/advisories/2026/rhsa-2026_111662.json"
+	tests := []struct {
+		name        string
+		fixture     string
+		wantStatus  string
+		wantDetail  string
+		wantFailing []checkResult
+	}{
+		{name: "a failing vendor feed", fixture: "readyz-vendor-feed-failing.json", wantStatus: statusPass,
+			wantDetail: "fresh: osv of 2026-12-17T22:06:38Z",
+			wantFailing: []checkResult{{check: "vulnerability feed redhat", status: statusWarn,
+				detail: "failing since 2026-12-17T08:06:38Z, never imported, so its findings are missing. Cause: 3 imports failed since the last success; last error: " + redhatCause,
+				fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-redhat tries again on its schedule"}}},
+		{name: "a coverage gap", fixture: "readyz-vendor-feed-gap.json", wantStatus: statusPass,
+			wantDetail: "fresh: osv of 2026-12-17T22:06:38Z; coverage gap: redhat left out 1 advisories that the vendor does not serve (RHSA-2026:111662)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := os.ReadFile(filepath.Join("testdata", tt.fixture))
+			require.NoError(t, err)
+			var report vulnReadyz
+			require.NoError(t, json.Unmarshal(body, &report))
 
-	never, stale := report.FailedSources[0].result(), report.FailedSources[1].result()
+			result := vulnDatabaseResult(report)
+			var failing []checkResult
+			for _, feed := range report.VendorSources {
+				if !feed.FailingSince.IsZero() {
+					failing = append(failing, feed.result())
+				}
+			}
 
-	require.Equal(t, checkResult{check: "vulnerability feed photon", status: statusWarn,
-		detail: "failing since 2026-12-17T03:36:00Z, never imported, so its findings are missing. Cause: GET index: 403 Forbidden",
-		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-photon tries again on its schedule"}, never)
-	require.Contains(t, stale.detail, "last imported 2026-12-16T04:00:00Z, so newer findings of it are missing. Cause: timeout")
+			require.Equal(t, tt.wantStatus, result.status)
+			require.Equal(t, tt.wantDetail, result.detail)
+			require.Equal(t, tt.wantFailing, failing)
+		})
+	}
 }
 
 func TestReportTable(t *testing.T) {
