@@ -1082,8 +1082,8 @@ func (c *Client) ListDastBughuntScans(ctx context.Context, in ListDastBughuntSca
 // CreateDastBughuntScansInput is the input for CreateDastBughuntScans — Start BugHunt Scan.
 type CreateDastBughuntScansInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Intensity models.ModelsBugHuntScanIntensity `json:"intensity"`
-	Scope models.ModelsScopePolicy `json:"scope"`
+	Intensity *models.ModelsBugHuntScanIntensity `json:"intensity,omitempty"`
+	Scope *models.ModelsScopePolicy `json:"scope,omitempty"`
 	models.RequestScope
 }
 
@@ -1107,8 +1107,8 @@ func (c *Client) CreateDastBughuntScans(ctx context.Context, in CreateDastBughun
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Intensity models.ModelsBugHuntScanIntensity `json:"intensity"`
-		Scope models.ModelsScopePolicy `json:"scope"`
+		Intensity *models.ModelsBugHuntScanIntensity `json:"intensity,omitempty"`
+		Scope *models.ModelsScopePolicy `json:"scope,omitempty"`
 	}{
 		Intensity: in.Intensity,
 		Scope: in.Scope,
@@ -1331,44 +1331,6 @@ func (c *Client) ListDastBughuntScansScanIdFindings(ctx context.Context, in List
 		return nil, err
 	}
 	var out models.EndpointsGetBugHuntScanFindingsOutput
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &out, nil
-}
-
-// ListDastBughuntScansScanIdLogsInput is the input for ListDastBughuntScansScanIdLogs — Get BugHunt Sub-Agent Network Log.
-type ListDastBughuntScansScanIdLogsInput struct {
-	ScanID string `path:"scanId" json:"-"`
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	models.RequestScope
-}
-
-// ListDastBughuntScansScanIdLogs - Get BugHunt Sub-Agent Network Log
-// GET /dast/bughunt/scans/{scanId}/logs
-func (c *Client) ListDastBughuntScansScanIdLogs(ctx context.Context, in ListDastBughuntScansScanIdLogsInput) (*models.EndpointsGetSubAgentNetworkLogOutput, error) {
-	path := "/dast/bughunt/scans/{scanId}/logs"
-	path = strings.Replace(path, "{scanId}", url.PathEscape(in.ScanID), 1)
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	data, err := c.do(ctx, "GET", fullURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	var out models.EndpointsGetSubAgentNetworkLogOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

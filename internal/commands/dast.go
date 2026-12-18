@@ -1332,7 +1332,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-scans",
 			Short: "Start BugHunt Scan",
-			Long: "Request body (JSON) fields: intensity (object, required), scope (object, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: intensity (object), scope (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1620,44 +1620,6 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("offset", "", "")
-		serviceCmd.AddCommand(cmd)
-	}
-
-	{
-		cmd := &cobra.Command{
-			Use:   "get-bughunt-scans-logs <scanId>",
-			Short: "Get BugHunt Sub-Agent Network Log",
-			Args:  cobra.ExactArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				client, err := getClient(cmd.Context())
-				if err != nil {
-					cmd.SilenceUsage = true
-					return err
-				}
-				in := api.ListDastBughuntScansScanIdLogsInput{}
-				in.ScanID = args[0]
-				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
-					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
-						return fmt.Errorf("githubInstallationId"+": %w", err)
-					} else {
-						x := n
-						in.GithubInstallationID = &x
-					}
-				}
-				out, err := client.ListDastBughuntScansScanIdLogs(cmd.Context(), in)
-				if err != nil {
-					return err
-				}
-				data, err := json.Marshal(out)
-				if err != nil {
-					return err
-				}
-				return output.Print(cmd, data)
-			},
-		}
-		preserveRuntimeUsage(cmd)
-		setRoute(cmd, "GET /dast/bughunt/scans/{scanId}/logs")
-		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
 

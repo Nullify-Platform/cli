@@ -276,6 +276,7 @@ type ModelsSASTFinding struct {
 	IsArchived *bool `json:"isArchived,omitempty"`
 	IsAutoFixableAgentVerdict *bool `json:"isAutoFixableAgentVerdict,omitempty"`
 	IsCloudTriaged *bool `json:"isCloudTriaged,omitempty"`
+	IsDuplicate *bool `json:"isDuplicate,omitempty"`
 	IsFalsePositive *bool `json:"isFalsePositive,omitempty"`
 	IsFixed *bool `json:"isFixed,omitempty"`
 	IsInternetReachable *bool `json:"isInternetReachable,omitempty"`

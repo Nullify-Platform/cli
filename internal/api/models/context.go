@@ -3122,6 +3122,19 @@ type EndpointsJARDetailsView struct {
 type EndpointsJenkinsDetailsView struct {
 }
 
+type EndpointsK8SClusterCoverageView struct {
+	ClusterID *string `json:"clusterId,omitempty"`
+	ClusterName *string `json:"clusterName,omitempty"`
+	ClusterType *string `json:"clusterType,omitempty"`
+	LastApiScanAt *string `json:"lastApiScanAt,omitempty"`
+	LastDeliveryAt *string `json:"lastDeliveryAt,omitempty"`
+	Partial bool `json:"partial"`
+	RefusedUpload *EndpointsK8SRefusedUploadView `json:"refusedUpload,omitempty"`
+	Region *string `json:"region,omitempty"`
+	ScanIdentity string `json:"scanIdentity"`
+	Status ModelsK8SClusterCoverageStatus `json:"status"`
+}
+
 type EndpointsK8SClusterDetailsView struct {
 	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
 }
@@ -3179,6 +3192,12 @@ type EndpointsK8SNodeDetailsView struct {
 type EndpointsK8SPodDetailsView struct {
 	NodeID *string `json:"nodeId,omitempty"`
 	NodeName *string `json:"nodeName,omitempty"`
+}
+
+type EndpointsK8SRefusedUploadView struct {
+	LimitBytes int64 `json:"limitBytes"`
+	RefusedAt *string `json:"refusedAt,omitempty"`
+	SizeBytes *int64 `json:"sizeBytes,omitempty"`
 }
 
 type EndpointsK8SRoleBindingDetailsView struct {
@@ -3366,6 +3385,11 @@ type EndpointsListInfrastructureGraphsOutput struct {
 	GcpDiscovery *ModelsGCPProjectDiscoverySnapshot `json:"gcpDiscovery,omitempty"`
 	Graphs []EndpointsInfrastructureGraphSummary `json:"graphs,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsListK8SClusterCoverageOutput struct {
+	Clusters []EndpointsK8SClusterCoverageView `json:"clusters,omitempty"`
+	Version string `json:"version"`
 }
 
 type EndpointsListK8SCollectorClustersOutput struct {
@@ -4959,13 +4983,84 @@ const (
 	GraphEdgeTypeUsesTaskDefinition GraphEdgeType = "USES_TASK_DEFINITION"
 )
 
+type GraphExploitOverlay struct {
+	CodeReachability *GraphExploitOverlayCodeReachability `json:"codeReachability,omitempty"`
+	EntryPointID *string `json:"entryPointId,omitempty"`
+	FindingID *string `json:"findingId,omitempty"`
+	InternetReachability *GraphExploitOverlayInternetReachability `json:"internetReachability,omitempty"`
+	PathNodeIds []string `json:"pathNodeIds,omitempty"`
+	Steps []GraphExploitOverlayStep `json:"steps,omitempty"`
+	Summary *string `json:"summary,omitempty"`
+}
+
+type GraphExploitOverlayCodeReachability string
+
+const (
+	GraphExploitOverlayCodeReachabilityNotReachable GraphExploitOverlayCodeReachability = "NOT_REACHABLE"
+	GraphExploitOverlayCodeReachabilityReachable GraphExploitOverlayCodeReachability = "REACHABLE"
+	GraphExploitOverlayCodeReachabilityUnknown GraphExploitOverlayCodeReachability = "UNKNOWN"
+)
+
+type GraphExploitOverlayInternetReachability string
+
+const (
+	GraphExploitOverlayInternetReachabilityNotReachable GraphExploitOverlayInternetReachability = "NOT_REACHABLE"
+	GraphExploitOverlayInternetReachabilityReachable GraphExploitOverlayInternetReachability = "REACHABLE"
+	GraphExploitOverlayInternetReachabilityUnknown GraphExploitOverlayInternetReachability = "UNKNOWN"
+)
+
+type GraphExploitOverlayStep struct {
+	AssetGraphLinkID *string `json:"assetGraphLinkId,omitempty"`
+	DeclaredArtifactID *string `json:"declaredArtifactId,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	Segment *GraphExploitOverlayStepSegment `json:"segment,omitempty"`
+	SourceID *string `json:"sourceId,omitempty"`
+	Status *GraphExploitOverlayStepStatus `json:"status,omitempty"`
+	TargetID *string `json:"targetId,omitempty"`
+	WorkloadID *string `json:"workloadId,omitempty"`
+}
+
+type GraphExploitOverlayStepSegment string
+
+const (
+	GraphExploitOverlayStepSegmentCode GraphExploitOverlayStepSegment = "CODE"
+	GraphExploitOverlayStepSegmentLink GraphExploitOverlayStepSegment = "LINK"
+	GraphExploitOverlayStepSegmentNetwork GraphExploitOverlayStepSegment = "NETWORK"
+)
+
+type GraphExploitOverlayStepStatus string
+
+const (
+	GraphExploitOverlayStepStatusInferred GraphExploitOverlayStepStatus = "INFERRED"
+	GraphExploitOverlayStepStatusProven GraphExploitOverlayStepStatus = "PROVEN"
+	GraphExploitOverlayStepStatusUnknown GraphExploitOverlayStepStatus = "UNKNOWN"
+)
+
 type GraphPathAssessment struct {
 	Explanation *string `json:"explanation,omitempty"`
 	FindingID *string `json:"findingId,omitempty"`
+	ModelConfidence *GraphPathAssessmentModelConfidence `json:"modelConfidence,omitempty"`
+	ModelStatus *GraphPathAssessmentModelStatus `json:"modelStatus,omitempty"`
 	SourceIds []string `json:"sourceIds,omitempty"`
 	Status *GraphPathAssessmentStatus `json:"status,omitempty"`
 	Unknowns []string `json:"unknowns,omitempty"`
 }
+
+type GraphPathAssessmentModelConfidence string
+
+const (
+	GraphPathAssessmentModelConfidenceHigh GraphPathAssessmentModelConfidence = "HIGH"
+	GraphPathAssessmentModelConfidenceLow GraphPathAssessmentModelConfidence = "LOW"
+	GraphPathAssessmentModelConfidenceMedium GraphPathAssessmentModelConfidence = "MEDIUM"
+)
+
+type GraphPathAssessmentModelStatus string
+
+const (
+	GraphPathAssessmentModelStatusBlocked GraphPathAssessmentModelStatus = "BLOCKED"
+	GraphPathAssessmentModelStatusConfirmed GraphPathAssessmentModelStatus = "CONFIRMED"
+	GraphPathAssessmentModelStatusUnresolved GraphPathAssessmentModelStatus = "UNRESOLVED"
+)
 
 type GraphPathAssessmentStatus string
 
@@ -5819,6 +5914,19 @@ const (
 	ModelsIdentitySubTypeAzureAdGroup ModelsIdentitySubType = "AZURE_AD_GROUP"
 	ModelsIdentitySubTypeGcpServiceAccount ModelsIdentitySubType = "GCP_SERVICE_ACCOUNT"
 	ModelsIdentitySubTypeGcpRole ModelsIdentitySubType = "GCP_ROLE"
+)
+
+type ModelsK8SClusterCoverageStatus string
+
+const (
+	ModelsK8SClusterCoverageStatusApiScanned ModelsK8SClusterCoverageStatus = "api_scanned"
+	ModelsK8SClusterCoverageStatusCollectorCovered ModelsK8SClusterCoverageStatus = "collector_covered"
+	ModelsK8SClusterCoverageStatusCollectorStale ModelsK8SClusterCoverageStatus = "collector_stale"
+	ModelsK8SClusterCoverageStatusInstallCollector ModelsK8SClusterCoverageStatus = "install_collector"
+	ModelsK8SClusterCoverageStatusAccessDenied ModelsK8SClusterCoverageStatus = "access_denied"
+	ModelsK8SClusterCoverageStatusScanFailed ModelsK8SClusterCoverageStatus = "scan_failed"
+	ModelsK8SClusterCoverageStatusExcluded ModelsK8SClusterCoverageStatus = "excluded"
+	ModelsK8SClusterCoverageStatusNotScanned ModelsK8SClusterCoverageStatus = "not_scanned"
 )
 
 type ModelsLoadBalancerSubType string

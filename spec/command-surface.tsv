@@ -24,6 +24,7 @@ nullify api admin create-bulk-set-priority		POST /admin/ticketing/tickets/bulk-s
 nullify api admin create-bulkSearchMappings		POST /admin/users/bulkSearchMappings	data,data-file,github-installation-id	active
 nullify api admin create-by-repository		POST /admin/metrics/findings/by-repository	data,data-file,github-installation-id	active
 nullify api admin create-cancel-by-id	<operationId>	POST /admin/ticketing/bulk-operations/{operationId}/cancel	github-installation-id	active
+nullify api admin create-changes-by-id	<teamID>	POST /admin/teams/{teamID}/code-ownership/changes	data,data-file,github-installation-id	active
 nullify api admin create-clusters		POST /admin/integrations/cloud/k8s/clusters	data,data-file,github-installation-id	active
 nullify api admin create-code-ownership-by-id	<teamID>	POST /admin/teams/{teamID}/code-ownership	data,data-file,github-installation-id	active
 nullify api admin create-compass		POST /admin/teams/compass	data,data-file,github-installation-id	active
@@ -36,7 +37,6 @@ nullify api admin create-consume		POST /admin/git-firewall/requests/consume	data
 nullify api admin create-context-census		POST /admin/triage/context-census	data,data-file,github-installation-id	active
 nullify api admin create-credentials		POST /admin/integrations/azure/credentials	data,data-file,github-installation-id	active
 nullify api admin create-deactivate		POST /admin/users/deactivate	data,data-file,github-installation-id	active
-nullify api admin create-decision-by-id	<requestId>	POST /admin/identity/slack/link-requests/{requestId}/decision	data,data-file,github-installation-id	active
 nullify api admin create-discover		POST /admin/integrations/github-packages/discover	data,data-file,github-installation-id	active
 nullify api admin create-download		POST /admin/findings/download	data,data-file,github-installation-id	active
 nullify api admin create-events		POST /admin/events	data,data-file,github-installation-id	active
@@ -106,6 +106,7 @@ nullify api admin create-settings-by-id	<findingType>	POST /admin/ticketing/sett
 nullify api admin create-sign-in		POST /admin/identity/entra/sign-in	github-installation-id	active
 nullify api admin create-sla		POST /admin/sla	data,data-file,github-installation-id	active
 nullify api admin create-sla-breakdown		POST /admin/teams/sla-breakdown	data,data-file,github-installation-id	active
+nullify api admin create-sources		POST /admin/autofix/base-images/sources	data,data-file,github-installation-id	active
 nullify api admin create-support-access		POST /admin/support-access	data,data-file,github-installation-id	active
 nullify api admin create-suspend		POST /admin/integrations/azure/installations/suspend	data,data-file,github-installation-id	active
 nullify api admin create-sync		POST /admin/teams/findings/sync	data,data-file,github-installation-id	active
@@ -119,6 +120,7 @@ nullify api admin create-upload		POST /admin/integrations/cloud/k8s/collector/up
 nullify api admin create-users		POST /admin/users	data,data-file,github-installation-id	active
 nullify api admin create-validate		POST /admin/integrations/cloud/gcp/validate	data,data-file,github-installation-id	active
 nullify api admin create-validate-role		POST /admin/integrations/cloud/aws/validate-role	data,data-file,github-installation-id	active
+nullify api admin create-verify-by-id	<id>	POST /admin/autofix/base-images/sources/{id}/verify	github-installation-id	active
 nullify api admin create-whitelist		POST /admin/integrations/cloud/k8s/whitelist	data,data-file,github-installation-id	active
 nullify api admin delete-buildkite		DELETE /admin/integrations/buildkite	github-installation-id	active
 nullify api admin delete-circleci		DELETE /admin/integrations/circleci	github-installation-id	active
@@ -148,11 +150,13 @@ nullify api admin delete-saved-filters	<id>	DELETE /admin/ticketing/saved-filter
 nullify api admin delete-savedViews	<savedViewId>	DELETE /admin/ui/savedViews/{savedViewId}	github-installation-id	active
 nullify api admin delete-service_accounts		DELETE /admin/service_accounts	github-installation-id,service-account-id	active
 nullify api admin delete-settings		DELETE /admin/integrations/cloud/k8s/settings	github-installation-id	active
+nullify api admin delete-sources	<id>	DELETE /admin/autofix/base-images/sources/{id}	github-installation-id	active
 nullify api admin delete-support-access		DELETE /admin/support-access	github-installation-id	active
 nullify api admin delete-teams	<teamID>	DELETE /admin/teams/{teamID}	github-installation-id	active
 nullify api admin delete-tokens		DELETE /admin/service_accounts/tokens	github-installation-id,service-account-id,token-id	active
 nullify api admin get-bulk-operations	<operationId>	GET /admin/ticketing/bulk-operations/{operationId}	github-installation-id	active
 nullify api admin get-connect	<handle>	GET /admin/integrations/azure/connect/{handle}	github-installation-id	active
+nullify api admin get-counts	<provider>	GET /admin/scanners/{provider}/findings/counts	comparison,current,cve,github-installation-id,review,severity	active
 nullify api admin get-directories	<repositoryId>	GET /admin/repositories/{repositoryId}/directories	github-installation-id,path	active
 nullify api admin get-events	<kind> <id>	GET /admin/runs/{kind}/{id}/events	after,github-installation-id,limit	active
 nullify api admin get-export	<userId>	GET /admin/users/{userId}/export	format,github-installation-id	active
@@ -163,7 +167,8 @@ nullify api admin get-identity	<providerID> <providerUserID>	GET /admin/users/id
 nullify api admin get-install	<providerId> <capability>	GET /admin/integrations/{providerId}/{capability}/install	github-installation-id	active
 nullify api admin get-raw	<provider> <id>	GET /admin/scanners/{provider}/findings/{id}/raw	github-installation-id	active
 nullify api admin get-runs	<kind> <id>	GET /admin/runs/{kind}/{id}	github-installation-id	active
-nullify api admin get-scanners-findings	<provider>	GET /admin/scanners/{provider}/findings	after,current,github-installation-id	active
+nullify api admin get-scanners-findings	<provider>	GET /admin/scanners/{provider}/findings	after,comparison,current,cve,github-installation-id,review,severity	active
+nullify api admin get-scanners-findings-export	<provider>	GET /admin/scanners/{provider}/findings/export	comparison,current,cursor,cve,github-installation-id,review,severity	active
 nullify api admin get-team	<teamID>	GET /admin/team/{teamID}	github-installation-id	active
 nullify api admin get-tickets	<ticketId>	GET /admin/ticketing/tickets/{ticketId}	github-installation-id	active
 nullify api admin get-user	<userID>	GET /admin/user/{userID}	github-installation-id	active
@@ -180,6 +185,7 @@ nullify api admin list-app-settings		GET /admin/integrations/github/app-settings
 nullify api admin list-appzip		GET /admin/teams/appzip	github-installation-id	active
 nullify api admin list-assessments-scan-coverage-findings		GET /admin/assessments/scan-coverage/findings	github-installation-id,limit,offset,repository-id,type	active
 nullify api admin list-atlassian		GET /admin/integrations/atlassian	github-installation-id	active
+nullify api admin list-audit-logs		GET /admin/audit-logs	change-source,change-type,changed-by,entity-id,entity-type,from,github-installation-id,limit,offset,to	active
 nullify api admin list-azure		GET /admin/integrations/azure	github-installation-id	active
 nullify api admin list-buildkite		GET /admin/integrations/buildkite	github-installation-id	active
 nullify api admin list-catalog		GET /admin/integrations/catalog	github-installation-id	active
@@ -204,11 +210,13 @@ nullify api admin list-handoff		GET /admin/identity/entra/handoff	github-install
 nullify api admin list-identity-slack-links-me		GET /admin/identity/slack/links/me	github-installation-id	active
 nullify api admin list-inference-region		GET /admin/settings/inference-region	github-installation-id	active
 nullify api admin list-install		GET /admin/integrations/jira/install	github-installation-id,site-url	active
+nullify api admin list-install-2		GET /admin/install	github-installation-id	active
 nullify api admin list-installations		GET /admin/installations	github-installation-id	active
 nullify api admin list-integrations-asana-oauth		GET /admin/integrations/asana/oauth	github-installation-id	active
 nullify api admin list-integrations-azure-installations		GET /admin/integrations/azure/installations	github-installation-id	active
 nullify api admin list-integrations-cloud-aws-settings		GET /admin/integrations/cloud/aws/settings	github-installation-id	active
 nullify api admin list-integrations-cloud-azure-settings		GET /admin/integrations/cloud/azure/settings	github-installation-id	active
+nullify api admin list-integrations-cloud-azure-setup		GET /admin/integrations/cloud/azure/setup	github-installation-id	active
 nullify api admin list-integrations-cloud-gcp-settings		GET /admin/integrations/cloud/gcp/settings	github-installation-id	active
 nullify api admin list-integrations-cloud-k8s-settings		GET /admin/integrations/cloud/k8s/settings	github-installation-id	active
 nullify api admin list-integrations-cloud-k8s-setup		GET /admin/integrations/cloud/k8s/setup	github-installation-id	active
@@ -256,9 +264,11 @@ nullify api admin list-scopes		GET /admin/service_accounts/scopes	github-install
 nullify api admin list-security-owner		GET /admin/config/security-owner	github-installation-id	active
 nullify api admin list-service_accounts		GET /admin/service_accounts	github-installation-id	active
 nullify api admin list-service_accounts-policy		GET /admin/service_accounts/policy	github-installation-id	active
+nullify api admin list-settings		GET /admin/autofix/base-images/settings	github-installation-id	active
 nullify api admin list-setup		GET /admin/integrations/cloud/gcp/setup	github-installation-id	active
 nullify api admin list-sla		GET /admin/sla	github-installation-id	active
 nullify api admin list-slack		GET /admin/integrations/slack	github-installation-id	active
+nullify api admin list-sources		GET /admin/autofix/base-images/sources	github-installation-id	active
 nullify api admin list-status		GET /admin/integrations/gitlab/connect/status	github-installation-id,handle	active
 nullify api admin list-suggestions		GET /admin/user/mapping/suggestions	github-installation-id	active
 nullify api admin list-support-access		GET /admin/support-access	github-installation-id,limit	active
@@ -280,6 +290,7 @@ nullify api admin patch-sla	<slaId>	PATCH /admin/sla/{slaId}	data,data-file,gith
 nullify api admin patch-teams	<teamID>	PATCH /admin/teams/{teamID}	data,data-file,github-installation-id	active
 nullify api admin update-access		PUT /admin/identity/google-workspace/access	data,data-file,github-installation-id	active
 nullify api admin update-access-preferences		PUT /admin/access/preferences	data,data-file,github-installation-id	active
+nullify api admin update-autofix-base-images-settings		PUT /admin/autofix/base-images/settings	data,data-file,github-installation-id	active
 nullify api admin update-bulk		PUT /admin/sla/bulk	data,data-file,github-installation-id	active
 nullify api admin update-configure	<providerId> <capability>	PUT /admin/integrations/{providerId}/{capability}/configure	data,data-file,github-installation-id	active
 nullify api admin update-cspm-scan-cadence		PUT /admin/settings/cspm-scan-cadence	data,data-file,github-installation-id	active
@@ -304,6 +315,8 @@ nullify api admin update-scan-scope		PUT /admin/scan-scope	data,data-file,github
 nullify api admin update-security-owner		PUT /admin/config/security-owner	data,data-file,github-installation-id	active
 nullify api admin update-service_accounts-policy		PUT /admin/service_accounts/policy	data,data-file,github-installation-id	active
 nullify api admin update-settings		PUT /admin/manager/settings	data,data-file,github-installation-id	active
+nullify api admin update-source-order		PUT /admin/autofix/base-images/source-order	data,data-file,github-installation-id	active
+nullify api admin update-sources	<id>	PUT /admin/autofix/base-images/sources/{id}	data,data-file,github-installation-id	active
 nullify api admin update-team-source-preferences		PUT /admin/team-source-preferences	data,data-file,github-installation-id	active
 nullify api admin update-tenant-capabilities	<capability>	PUT /admin/tenant-capabilities/{capability}	data,data-file,github-installation-id	active
 nullify api admin update-ui-preferences		PUT /admin/ui/preferences	data,data-file,github-installation-id	active
@@ -478,6 +491,7 @@ nullify api context list-ci-cd		GET /context/asset-inventory/ci-cd	account-id,ac
 nullify api context list-cicd-pipelines		GET /context/cicd-pipelines	github-installation-id,include-deleted,limit,next-token,platform,project-id,repository-id	active
 nullify api context list-cloud-connector-pr-status		GET /context/cloud-connector-pr/status	github-installation-id	active
 nullify api context list-cluster		GET /context/asset-inventory/cluster	account-id,active,github-installation-id,internet-reachable,kubernetes-version,limit,next-token,provider,public-facing,region,sub-type	active
+nullify api context list-cluster-coverage		GET /context/k8s/cluster-coverage	github-installation-id	active
 nullify api context list-collector-clusters		GET /context/k8s/collector-clusters	github-installation-id	active
 nullify api context list-compute		GET /context/asset-inventory/compute	account-id,active,architecture,distro-id,distro-version,github-installation-id,internet-reachable,limit,next-token,os-family,os-source,provider,public-facing,region,sub-type	active
 nullify api context list-connectivity		GET /context/asset-inventory/connectivity	account-id,active,github-installation-id,internet-reachable,limit,next-token,provider,public-facing,region,sub-type	active
@@ -635,7 +649,6 @@ nullify api dast get-bughunt-scans	<scanId>	GET /dast/bughunt/scans/{scanId}	git
 nullify api dast get-bughunt-scans-activity	<scanId>	GET /dast/bughunt/scans/{scanId}/activity	github-installation-id,limit,since-id	active
 nullify api dast get-bughunt-scans-diff	<scanId>	GET /dast/bughunt/scans/{scanId}/diff	against,github-installation-id	active
 nullify api dast get-bughunt-scans-findings	<scanId>	GET /dast/bughunt/scans/{scanId}/findings	github-installation-id,limit,offset	active
-nullify api dast get-bughunt-scans-logs	<scanId>	GET /dast/bughunt/scans/{scanId}/logs	github-installation-id	active
 nullify api dast get-bughunt-scans-status	<scanId>	GET /dast/bughunt/scans/{scanId}/status	github-installation-id	active
 nullify api dast get-cases	<scanId>	GET /dast/pentest/scans/{scanId}/auth-matrix/cases	cursor,github-installation-id,hide-not-run,identity,limit,offset,outcome	active
 nullify api dast get-credentials	<credentialId>	GET /dast/credentials/{credentialId}	github-installation-id	active
@@ -780,6 +793,7 @@ nullify api manager get-runs	<runId>	GET /manager/runs/{runId}	github-installati
 nullify api manager get-sessions	<chatID>	GET /manager/chat/sessions/{chatID}	github-installation-id	active
 nullify api manager get-threat-investigations	<threatInvestigationId>	GET /manager/threat-investigations/{threatInvestigationId}	github-installation-id,include-versions,version-limit,version-offset	active
 nullify api manager get-threat-reports	<requestId>	GET /manager/threat-reports/{requestId}	github-installation-id	active
+nullify api manager get-workflows-runs	<workflowId>	GET /manager/workflows/{workflowId}/runs	github-installation-id,limit	active
 nullify api manager list-action-items		GET /manager/action-items	answer-type,finding-id,finding-type,github-installation-id,group-key,kind,page,page-size,sort,state,status,team-id,unassigned-only	active
 nullify api manager list-campaigns		GET /manager/campaigns	github-installation-id,page,page-size	active
 nullify api manager list-config		GET /manager/config	github-installation-id	active
@@ -810,6 +824,7 @@ nullify api manager list-threat-reports		GET /manager/threat-reports	github-inst
 nullify api manager list-threats		GET /manager/threats	advisory-id,cve-id,ecosystem,github-installation-id,kind,page,page-size,published-after,published-before,q,severity,sort,verdict	active
 nullify api manager list-users		GET /manager/engagement/users	campaign-id,cursor,github-installation-id,since	active
 nullify api manager list-versions		GET /manager/strategy/versions	github-installation-id,page,page-size	active
+nullify api manager list-workflows		GET /manager/workflows	github-installation-id	active
 nullify api manager patch-action-items	<actionItemId>	PATCH /manager/action-items/{actionItemId}	data,data-file,github-installation-id	active
 nullify api manager patch-campaigns	<campaignId>	PATCH /manager/campaigns/{campaignId}	data,data-file,github-installation-id	active
 nullify api manager patch-groundrules		PATCH /manager/groundrules	data,data-file,github-installation-id	active
@@ -817,6 +832,7 @@ nullify api manager patch-program		PATCH /manager/program	data,data-file,github-
 nullify api manager patch-sessions	<chatID>	PATCH /manager/chat/sessions/{chatID}	data,data-file,github-installation-id	active
 nullify api manager patch-strategy		PATCH /manager/strategy	data,data-file,github-installation-id	active
 nullify api manager patch-threat-investigations	<threatInvestigationId>	PATCH /manager/threat-investigations/{threatInvestigationId}	data,data-file,github-installation-id	active
+nullify api manager patch-workflows	<workflowId>	PATCH /manager/workflows/{workflowId}	data,data-file,github-installation-id	active
 nullify api manager update-chat	<actionItemId>	PUT /manager/action-items/{actionItemId}/chat	github-installation-id	active
 nullify api manager update-config		PUT /manager/escalations/config	data,data-file,github-installation-id	active
 nullify api manager update-general		PUT /manager/chat/general	github-installation-id	active
@@ -1070,7 +1086,6 @@ nullify bughunt get-bughunt-scans	<scanId>	GET /dast/bughunt/scans/{scanId}	gith
 nullify bughunt get-bughunt-scans-activity	<scanId>	GET /dast/bughunt/scans/{scanId}/activity	github-installation-id,limit,since-id	active
 nullify bughunt get-bughunt-scans-diff	<scanId>	GET /dast/bughunt/scans/{scanId}/diff	against,github-installation-id	active
 nullify bughunt get-bughunt-scans-findings	<scanId>	GET /dast/bughunt/scans/{scanId}/findings	github-installation-id,limit,offset	active
-nullify bughunt get-bughunt-scans-logs	<scanId>	GET /dast/bughunt/scans/{scanId}/logs	github-installation-id	active
 nullify bughunt get-bughunt-scans-status	<scanId>	GET /dast/bughunt/scans/{scanId}/status	github-installation-id	active
 nullify bughunt list-bughunt-findings		GET /dast/bughunt/findings	github-installation-id	active
 nullify bughunt list-bughunt-scans		GET /dast/bughunt/scans	github-installation-id,limit,next-token,offset,search	active

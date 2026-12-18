@@ -425,6 +425,476 @@ func (c *Client) ListAdminAssessmentsScanCoverageFindings(ctx context.Context, i
 	return &out, nil
 }
 
+// ListAdminAuditLogsInput is the input for ListAdminAuditLogs — List Audit Logs.
+type ListAdminAuditLogsInput struct {
+	ChangeSource *string `url:"changeSource,omitempty" json:"-"`
+	ChangeType *string `url:"changeType,omitempty" json:"-"`
+	ChangedBy *string `url:"changedBy,omitempty" json:"-"`
+	EntityID *string `url:"entityId,omitempty" json:"-"`
+	EntityType *string `url:"entityType,omitempty" json:"-"`
+	From *string `url:"from,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Offset *int32 `url:"offset,omitempty" json:"-"`
+	To *string `url:"to,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminAuditLogs - List Audit Logs
+// GET /admin/audit-logs
+func (c *Client) ListAdminAuditLogs(ctx context.Context, in ListAdminAuditLogsInput) (*models.EndpointsAdminListAuditLogsOutput, error) {
+	path := "/admin/audit-logs"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.From != nil {
+		query.Set("from", string(*in.From))
+	}
+	if in.To != nil {
+		query.Set("to", string(*in.To))
+	}
+	if in.EntityType != nil {
+		query.Set("entityType", string(*in.EntityType))
+	}
+	if in.EntityID != nil {
+		query.Set("entityId", string(*in.EntityID))
+	}
+	if in.ChangeType != nil {
+		query.Set("changeType", string(*in.ChangeType))
+	}
+	if in.ChangedBy != nil {
+		query.Set("changedBy", string(*in.ChangedBy))
+	}
+	if in.ChangeSource != nil {
+		query.Set("changeSource", string(*in.ChangeSource))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminListAuditLogsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminAutofixBaseImagesSettingsInput is the input for ListAdminAutofixBaseImagesSettings — Get Hardened Base Image Settings.
+type ListAdminAutofixBaseImagesSettingsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminAutofixBaseImagesSettings - Get Hardened Base Image Settings
+// GET /admin/autofix/base-images/settings
+func (c *Client) ListAdminAutofixBaseImagesSettings(ctx context.Context, in ListAdminAutofixBaseImagesSettingsInput) (*models.EndpointsAutofixBaseImageSettingsOutput, error) {
+	path := "/admin/autofix/base-images/settings"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAutofixBaseImageSettingsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminAutofixBaseImagesSettingsInput is the input for UpdateAdminAutofixBaseImagesSettings — Put Hardened Base Image Settings.
+type UpdateAdminAutofixBaseImagesSettingsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExpectedRevision *string `json:"expectedRevision,omitempty"`
+	NullifyImagesEnabled bool `json:"nullifyImagesEnabled"`
+	Policy models.ModelsHardenedPolicy `json:"policy"`
+	Reason *string `json:"reason,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminAutofixBaseImagesSettings - Put Hardened Base Image Settings
+// PUT /admin/autofix/base-images/settings
+func (c *Client) UpdateAdminAutofixBaseImagesSettings(ctx context.Context, in UpdateAdminAutofixBaseImagesSettingsInput) (*models.EndpointsAutofixBaseImageSettingsOutput, error) {
+	path := "/admin/autofix/base-images/settings"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ExpectedRevision *string `json:"expectedRevision,omitempty"`
+		NullifyImagesEnabled bool `json:"nullifyImagesEnabled"`
+		Policy models.ModelsHardenedPolicy `json:"policy"`
+		Reason *string `json:"reason,omitempty"`
+	}{
+		ExpectedRevision: in.ExpectedRevision,
+		NullifyImagesEnabled: in.NullifyImagesEnabled,
+		Policy: in.Policy,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAutofixBaseImageSettingsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminAutofixBaseImagesSourceOrderInput is the input for UpdateAdminAutofixBaseImagesSourceOrder — Reorder Hardened Base Image Sources.
+type UpdateAdminAutofixBaseImagesSourceOrderInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	SourceIds []string `json:"sourceIds,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminAutofixBaseImagesSourceOrder - Reorder Hardened Base Image Sources
+// PUT /admin/autofix/base-images/source-order
+func (c *Client) UpdateAdminAutofixBaseImagesSourceOrder(ctx context.Context, in UpdateAdminAutofixBaseImagesSourceOrderInput) (*models.EndpointsListAutofixBaseImageSourcesOutput, error) {
+	path := "/admin/autofix/base-images/source-order"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		SourceIds []string `json:"sourceIds,omitempty"`
+	}{
+		SourceIds: in.SourceIds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListAutofixBaseImageSourcesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminAutofixBaseImagesSourcesInput is the input for ListAdminAutofixBaseImagesSources — List Hardened Base Image Sources.
+type ListAdminAutofixBaseImagesSourcesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminAutofixBaseImagesSources - List Hardened Base Image Sources
+// GET /admin/autofix/base-images/sources
+func (c *Client) ListAdminAutofixBaseImagesSources(ctx context.Context, in ListAdminAutofixBaseImagesSourcesInput) (*models.EndpointsListAutofixBaseImageSourcesOutput, error) {
+	path := "/admin/autofix/base-images/sources"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListAutofixBaseImageSourcesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminAutofixBaseImagesSourcesInput is the input for CreateAdminAutofixBaseImagesSources — Add Hardened Base Image Source.
+type CreateAdminAutofixBaseImagesSourcesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AuthType string `json:"authType"`
+	DisplayName string `json:"displayName"`
+	Enabled bool `json:"enabled"`
+	Kind string `json:"kind"`
+	Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	RegistryHost string `json:"registryHost"`
+	Secret *string `json:"secret,omitempty"`
+	SigningIdentity *string `json:"signingIdentity,omitempty"`
+	SigningIssuer *string `json:"signingIssuer,omitempty"`
+	SigningPublicKey *string `json:"signingPublicKey,omitempty"`
+	Username *string `json:"username,omitempty"`
+	models.RequestScope
+}
+
+// CreateAdminAutofixBaseImagesSources - Add Hardened Base Image Source
+// POST /admin/autofix/base-images/sources
+func (c *Client) CreateAdminAutofixBaseImagesSources(ctx context.Context, in CreateAdminAutofixBaseImagesSourcesInput) (*models.EndpointsAutofixBaseImageSourceOutput, error) {
+	path := "/admin/autofix/base-images/sources"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		AuthType string `json:"authType"`
+		DisplayName string `json:"displayName"`
+		Enabled bool `json:"enabled"`
+		Kind string `json:"kind"`
+		Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+		Namespace *string `json:"namespace,omitempty"`
+		RegistryHost string `json:"registryHost"`
+		Secret *string `json:"secret,omitempty"`
+		SigningIdentity *string `json:"signingIdentity,omitempty"`
+		SigningIssuer *string `json:"signingIssuer,omitempty"`
+		SigningPublicKey *string `json:"signingPublicKey,omitempty"`
+		Username *string `json:"username,omitempty"`
+	}{
+		AuthType: in.AuthType,
+		DisplayName: in.DisplayName,
+		Enabled: in.Enabled,
+		Kind: in.Kind,
+		Mappings: in.Mappings,
+		Namespace: in.Namespace,
+		RegistryHost: in.RegistryHost,
+		Secret: in.Secret,
+		SigningIdentity: in.SigningIdentity,
+		SigningIssuer: in.SigningIssuer,
+		SigningPublicKey: in.SigningPublicKey,
+		Username: in.Username,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAutofixBaseImageSourceOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// DeleteAdminAutofixBaseImagesSourcesIdInput is the input for DeleteAdminAutofixBaseImagesSourcesId — Delete Hardened Base Image Source.
+type DeleteAdminAutofixBaseImagesSourcesIdInput struct {
+	ID string `path:"id" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteAdminAutofixBaseImagesSourcesId - Delete Hardened Base Image Source
+// DELETE /admin/autofix/base-images/sources/{id}
+func (c *Client) DeleteAdminAutofixBaseImagesSourcesId(ctx context.Context, in DeleteAdminAutofixBaseImagesSourcesIdInput) ([]byte, error) {
+	path := "/admin/autofix/base-images/sources/{id}"
+	path = strings.Replace(path, "{id}", url.PathEscape(in.ID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	return data, err
+}
+
+// UpdateAdminAutofixBaseImagesSourcesIdInput is the input for UpdateAdminAutofixBaseImagesSourcesId — Update Hardened Base Image Source.
+type UpdateAdminAutofixBaseImagesSourcesIdInput struct {
+	ID string `path:"id" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AuthType string `json:"authType"`
+	DisplayName string `json:"displayName"`
+	Enabled bool `json:"enabled"`
+	Kind string `json:"kind"`
+	Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	RegistryHost string `json:"registryHost"`
+	Secret *string `json:"secret,omitempty"`
+	SigningIdentity *string `json:"signingIdentity,omitempty"`
+	SigningIssuer *string `json:"signingIssuer,omitempty"`
+	SigningPublicKey *string `json:"signingPublicKey,omitempty"`
+	Username *string `json:"username,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminAutofixBaseImagesSourcesId - Update Hardened Base Image Source
+// PUT /admin/autofix/base-images/sources/{id}
+func (c *Client) UpdateAdminAutofixBaseImagesSourcesId(ctx context.Context, in UpdateAdminAutofixBaseImagesSourcesIdInput) (*models.EndpointsAutofixBaseImageSourceOutput, error) {
+	path := "/admin/autofix/base-images/sources/{id}"
+	path = strings.Replace(path, "{id}", url.PathEscape(in.ID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		AuthType string `json:"authType"`
+		DisplayName string `json:"displayName"`
+		Enabled bool `json:"enabled"`
+		Kind string `json:"kind"`
+		Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+		Namespace *string `json:"namespace,omitempty"`
+		RegistryHost string `json:"registryHost"`
+		Secret *string `json:"secret,omitempty"`
+		SigningIdentity *string `json:"signingIdentity,omitempty"`
+		SigningIssuer *string `json:"signingIssuer,omitempty"`
+		SigningPublicKey *string `json:"signingPublicKey,omitempty"`
+		Username *string `json:"username,omitempty"`
+	}{
+		AuthType: in.AuthType,
+		DisplayName: in.DisplayName,
+		Enabled: in.Enabled,
+		Kind: in.Kind,
+		Mappings: in.Mappings,
+		Namespace: in.Namespace,
+		RegistryHost: in.RegistryHost,
+		Secret: in.Secret,
+		SigningIdentity: in.SigningIdentity,
+		SigningIssuer: in.SigningIssuer,
+		SigningPublicKey: in.SigningPublicKey,
+		Username: in.Username,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAutofixBaseImageSourceOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminAutofixBaseImagesSourcesIdVerifyInput is the input for CreateAdminAutofixBaseImagesSourcesIdVerify — Check Hardened Base Image Source.
+type CreateAdminAutofixBaseImagesSourcesIdVerifyInput struct {
+	ID string `path:"id" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateAdminAutofixBaseImagesSourcesIdVerify - Check Hardened Base Image Source
+// POST /admin/autofix/base-images/sources/{id}/verify
+func (c *Client) CreateAdminAutofixBaseImagesSourcesIdVerify(ctx context.Context, in CreateAdminAutofixBaseImagesSourcesIdVerifyInput) (*models.EndpointsAutofixBaseImageSourceOutput, error) {
+	path := "/admin/autofix/base-images/sources/{id}/verify"
+	path = strings.Replace(path, "{id}", url.PathEscape(in.ID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAutofixBaseImageSourceOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminChecklistInput is the input for ListAdminChecklist — Get Checklist.
 type ListAdminChecklistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -2375,46 +2845,6 @@ func (c *Client) CreateAdminIdentitySlackLink(ctx context.Context, in CreateAdmi
 	return &out, nil
 }
 
-// CreateAdminIdentitySlackLinkRequestsRequestIdDecisionInput is the input for CreateAdminIdentitySlackLinkRequestsRequestIdDecision — Approve or decline a Slack account link.
-type CreateAdminIdentitySlackLinkRequestsRequestIdDecisionInput struct {
-	RequestID string `path:"requestId" json:"-"`
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Approve *bool `json:"approve,omitempty"`
-	models.RequestScope
-}
-
-// CreateAdminIdentitySlackLinkRequestsRequestIdDecision - Approve or decline a Slack account link
-// POST /admin/identity/slack/link-requests/{requestId}/decision
-func (c *Client) CreateAdminIdentitySlackLinkRequestsRequestIdDecision(ctx context.Context, in CreateAdminIdentitySlackLinkRequestsRequestIdDecisionInput) ([]byte, error) {
-	path := "/admin/identity/slack/link-requests/{requestId}/decision"
-	path = strings.Replace(path, "{requestId}", url.PathEscape(in.RequestID), 1)
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	bodyBytes, err := json.Marshal(struct {
-		Approve *bool `json:"approve,omitempty"`
-	}{
-		Approve: in.Approve,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal body: %w", err)
-	}
-	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
-	return data, err
-}
-
 // CreateAdminIdentitySlackLinkPreviewInput is the input for CreateAdminIdentitySlackLinkPreview — Preview a Slack account link.
 type CreateAdminIdentitySlackLinkPreviewInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -2644,6 +3074,42 @@ func (c *Client) DeleteAdminIdentitySlackLinksDirectoryIdSlackUserId(ctx context
 
 	data, err := c.do(ctx, "DELETE", fullURL, nil)
 	return data, err
+}
+
+// ListAdminInstallInput is the input for ListAdminInstall — Get Install.
+type ListAdminInstallInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminInstall - Get Install
+// GET /admin/install
+func (c *Client) ListAdminInstall(ctx context.Context, in ListAdminInstallInput) (*models.EndpointsAdminInstallOutput, error) {
+	path := "/admin/install"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminInstallOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
 }
 
 // ListAdminInstallationsInput is the input for ListAdminInstallations — Get App Installations.
@@ -4296,10 +4762,13 @@ func (c *Client) ListAdminIntegrationsCloudAzureSettings(ctx context.Context, in
 // CreateAdminIntegrationsCloudAzureSettingsInput is the input for CreateAdminIntegrationsCloudAzureSettings — Upsert Cloud Azure Settings.
 type CreateAdminIntegrationsCloudAzureSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitempty"`
 	AuthMode string `json:"authMode"`
 	ClientID *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
+	DiscoveryScope *string `json:"discoveryScope,omitempty"`
 	DisplayName *string `json:"displayName,omitempty"`
+	ManagementGroupID *string `json:"managementGroupId,omitempty"`
 	Subscriptions []models.ModelsAzureSubscriptionInput `json:"subscriptions,omitempty"`
 	TenantID string `json:"tenantId"`
 	models.RequestScope
@@ -4325,17 +4794,23 @@ func (c *Client) CreateAdminIntegrationsCloudAzureSettings(ctx context.Context, 
 	}
 
 	bodyBytes, err := json.Marshal(struct {
+		AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitempty"`
 		AuthMode string `json:"authMode"`
 		ClientID *string `json:"clientId,omitempty"`
 		ClientSecret *string `json:"clientSecret,omitempty"`
+		DiscoveryScope *string `json:"discoveryScope,omitempty"`
 		DisplayName *string `json:"displayName,omitempty"`
+		ManagementGroupID *string `json:"managementGroupId,omitempty"`
 		Subscriptions []models.ModelsAzureSubscriptionInput `json:"subscriptions,omitempty"`
 		TenantID string `json:"tenantId"`
 	}{
+		AksClusterOidcIssuerUrls: in.AksClusterOidcIssuerUrls,
 		AuthMode: in.AuthMode,
 		ClientID: in.ClientID,
 		ClientSecret: in.ClientSecret,
+		DiscoveryScope: in.DiscoveryScope,
 		DisplayName: in.DisplayName,
+		ManagementGroupID: in.ManagementGroupID,
 		Subscriptions: in.Subscriptions,
 		TenantID: in.TenantID,
 	})
@@ -4347,6 +4822,42 @@ func (c *Client) CreateAdminIntegrationsCloudAzureSettings(ctx context.Context, 
 		return nil, err
 	}
 	var out models.EndpointsAdminUpsertAzureSettingsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminIntegrationsCloudAzureSetupInput is the input for ListAdminIntegrationsCloudAzureSetup — Get Cloud Azure Setup.
+type ListAdminIntegrationsCloudAzureSetupInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminIntegrationsCloudAzureSetup - Get Cloud Azure Setup
+// GET /admin/integrations/cloud/azure/setup
+func (c *Client) ListAdminIntegrationsCloudAzureSetup(ctx context.Context, in ListAdminIntegrationsCloudAzureSetupInput) (*models.EndpointsAdminGetAzureSetupOutput, error) {
+	path := "/admin/integrations/cloud/azure/setup"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminGetAzureSetupOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -6996,6 +7507,7 @@ func (c *Client) ListAdminManagerSettings(ctx context.Context, in ListAdminManag
 // UpdateAdminManagerSettingsInput is the input for UpdateAdminManagerSettings — Update Manager Settings.
 type UpdateAdminManagerSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ActionItemsInAppOnly *bool `json:"actionItemsInAppOnly,omitempty"`
 	AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 	AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
 	BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
@@ -7006,6 +7518,7 @@ type UpdateAdminManagerSettingsInput struct {
 	PrimaryContactUserID *string `json:"primaryContactUserId,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	WeeklyUpdatesEnabled *bool `json:"weeklyUpdatesEnabled,omitempty"`
+	WorkingHours *models.ModelsNotificationWorkingHours `json:"workingHours,omitempty"`
 	models.RequestScope
 }
 
@@ -7029,6 +7542,7 @@ func (c *Client) UpdateAdminManagerSettings(ctx context.Context, in UpdateAdminM
 	}
 
 	bodyBytes, err := json.Marshal(struct {
+		ActionItemsInAppOnly *bool `json:"actionItemsInAppOnly,omitempty"`
 		AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 		AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
 		BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
@@ -7039,7 +7553,9 @@ func (c *Client) UpdateAdminManagerSettings(ctx context.Context, in UpdateAdminM
 		PrimaryContactUserID *string `json:"primaryContactUserId,omitempty"`
 		Reason *string `json:"reason,omitempty"`
 		WeeklyUpdatesEnabled *bool `json:"weeklyUpdatesEnabled,omitempty"`
+		WorkingHours *models.ModelsNotificationWorkingHours `json:"workingHours,omitempty"`
 	}{
+		ActionItemsInAppOnly: in.ActionItemsInAppOnly,
 		AppSecTeamID: in.AppSecTeamID,
 		AutomatedThreatInvestigations: in.AutomatedThreatInvestigations,
 		BlockedActionTypes: in.BlockedActionTypes,
@@ -7050,6 +7566,7 @@ func (c *Client) UpdateAdminManagerSettings(ctx context.Context, in UpdateAdminM
 		PrimaryContactUserID: in.PrimaryContactUserID,
 		Reason: in.Reason,
 		WeeklyUpdatesEnabled: in.WeeklyUpdatesEnabled,
+		WorkingHours: in.WorkingHours,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)
@@ -8908,8 +9425,12 @@ func (c *Client) ListAdminScannersNative(ctx context.Context, in ListAdminScanne
 type ListAdminScannersProviderFindingsInput struct {
 	Provider string `path:"provider" json:"-"`
 	After *string `url:"after,omitempty" json:"-"`
+	Comparison []string `url:"comparison,omitempty" json:"-"`
 	Current *bool `url:"current,omitempty" json:"-"`
+	Cve *string `url:"cve,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Review []string `url:"review,omitempty" json:"-"`
+	Severity []string `url:"severity,omitempty" json:"-"`
 	models.RequestScope
 }
 
@@ -8926,11 +9447,23 @@ func (c *Client) ListAdminScannersProviderFindings(ctx context.Context, in ListA
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
 	}
-	if in.After != nil {
-		query.Set("after", string(*in.After))
-	}
 	if in.Current != nil {
 		query.Set("current", strconv.FormatBool(*in.Current))
+	}
+	for _, v := range in.Severity {
+		query.Add("severity", string(v))
+	}
+	for _, v := range in.Comparison {
+		query.Add("comparison", string(v))
+	}
+	for _, v := range in.Review {
+		query.Add("review", string(v))
+	}
+	if in.Cve != nil {
+		query.Set("cve", string(*in.Cve))
+	}
+	if in.After != nil {
+		query.Set("after", string(*in.After))
 	}
 	in.RequestScope.AddTo(query)
 
@@ -8944,6 +9477,126 @@ func (c *Client) ListAdminScannersProviderFindings(ctx context.Context, in ListA
 		return nil, err
 	}
 	var out models.ScannermirrorListing
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminScannersProviderFindingsCountsInput is the input for ListAdminScannersProviderFindingsCounts — Count Scanner Findings.
+type ListAdminScannersProviderFindingsCountsInput struct {
+	Provider string `path:"provider" json:"-"`
+	Comparison []string `url:"comparison,omitempty" json:"-"`
+	Current *bool `url:"current,omitempty" json:"-"`
+	Cve *string `url:"cve,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Review []string `url:"review,omitempty" json:"-"`
+	Severity []string `url:"severity,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminScannersProviderFindingsCounts - Count Scanner Findings
+// GET /admin/scanners/{provider}/findings/counts
+func (c *Client) ListAdminScannersProviderFindingsCounts(ctx context.Context, in ListAdminScannersProviderFindingsCountsInput) (*models.ScannermirrorCounts, error) {
+	path := "/admin/scanners/{provider}/findings/counts"
+	path = strings.Replace(path, "{provider}", url.PathEscape(in.Provider), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Current != nil {
+		query.Set("current", strconv.FormatBool(*in.Current))
+	}
+	for _, v := range in.Severity {
+		query.Add("severity", string(v))
+	}
+	for _, v := range in.Comparison {
+		query.Add("comparison", string(v))
+	}
+	for _, v := range in.Review {
+		query.Add("review", string(v))
+	}
+	if in.Cve != nil {
+		query.Set("cve", string(*in.Cve))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.ScannermirrorCounts
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminScannersProviderFindingsExportInput is the input for ListAdminScannersProviderFindingsExport — Export Scanner Findings.
+type ListAdminScannersProviderFindingsExportInput struct {
+	Provider string `path:"provider" json:"-"`
+	Comparison []string `url:"comparison,omitempty" json:"-"`
+	Current *bool `url:"current,omitempty" json:"-"`
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	Cve *string `url:"cve,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Review []string `url:"review,omitempty" json:"-"`
+	Severity []string `url:"severity,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminScannersProviderFindingsExport - Export Scanner Findings
+// GET /admin/scanners/{provider}/findings/export
+func (c *Client) ListAdminScannersProviderFindingsExport(ctx context.Context, in ListAdminScannersProviderFindingsExportInput) (*models.ScannermirrorExportChunk, error) {
+	path := "/admin/scanners/{provider}/findings/export"
+	path = strings.Replace(path, "{provider}", url.PathEscape(in.Provider), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Current != nil {
+		query.Set("current", strconv.FormatBool(*in.Current))
+	}
+	for _, v := range in.Severity {
+		query.Add("severity", string(v))
+	}
+	for _, v := range in.Comparison {
+		query.Add("comparison", string(v))
+	}
+	for _, v := range in.Review {
+		query.Add("review", string(v))
+	}
+	if in.Cve != nil {
+		query.Set("cve", string(*in.Cve))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.ScannermirrorExportChunk
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -9235,8 +9888,9 @@ type CreateAdminServiceAccountsInput struct {
 	ExpiresInDays *int `json:"expiresInDays,omitempty"`
 	Name string `json:"name"`
 	Platform models.ModelsProviderID `json:"platform"`
-	Role *string `json:"role,omitempty"`
+	Role string `json:"role"`
 	Scopes []string `json:"scopes,omitempty"`
+	TeamIds []string `json:"teamIds,omitempty"`
 	models.RequestScope
 }
 
@@ -9264,8 +9918,9 @@ func (c *Client) CreateAdminServiceAccounts(ctx context.Context, in CreateAdminS
 		ExpiresInDays *int `json:"expiresInDays,omitempty"`
 		Name string `json:"name"`
 		Platform models.ModelsProviderID `json:"platform"`
-		Role *string `json:"role,omitempty"`
+		Role string `json:"role"`
 		Scopes []string `json:"scopes,omitempty"`
+		TeamIds []string `json:"teamIds,omitempty"`
 	}{
 		ExpiresAt: in.ExpiresAt,
 		ExpiresInDays: in.ExpiresInDays,
@@ -9273,6 +9928,7 @@ func (c *Client) CreateAdminServiceAccounts(ctx context.Context, in CreateAdminS
 		Platform: in.Platform,
 		Role: in.Role,
 		Scopes: in.Scopes,
+		TeamIds: in.TeamIds,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)
@@ -10896,6 +11552,56 @@ func (c *Client) CreateAdminTeamsTeamIDCodeOwnership(ctx context.Context, in Cre
 		return nil, err
 	}
 	var out models.EndpointsPostTeamCodeOwnershipOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateAdminTeamsTeamIDCodeOwnershipChangesInput is the input for CreateAdminTeamsTeamIDCodeOwnershipChanges — Change The Repositories A Team Owns.
+type CreateAdminTeamsTeamIDCodeOwnershipChangesInput struct {
+	TeamID string `path:"teamID" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Add []models.EndpointsTeamCodeOwnershipAdd `json:"add,omitempty"`
+	Remove []string `json:"remove,omitempty"`
+	models.RequestScope
+}
+
+// CreateAdminTeamsTeamIDCodeOwnershipChanges - Change The Repositories A Team Owns
+// POST /admin/teams/{teamID}/code-ownership/changes
+func (c *Client) CreateAdminTeamsTeamIDCodeOwnershipChanges(ctx context.Context, in CreateAdminTeamsTeamIDCodeOwnershipChangesInput) (*models.EndpointsPostTeamCodeOwnershipChangesOutput, error) {
+	path := "/admin/teams/{teamID}/code-ownership/changes"
+	path = strings.Replace(path, "{teamID}", url.PathEscape(in.TeamID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Add []models.EndpointsTeamCodeOwnershipAdd `json:"add,omitempty"`
+		Remove []string `json:"remove,omitempty"`
+	}{
+		Add: in.Add,
+		Remove: in.Remove,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostTeamCodeOwnershipChangesOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

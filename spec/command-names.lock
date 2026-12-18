@@ -1,3 +1,4 @@
+DELETE /admin/autofix/base-images/sources/{}	admin	delete-sources
 DELETE /admin/identity/entra	admin	delete-entra
 DELETE /admin/identity/entra/handoff/{}	admin	delete-handoff
 DELETE /admin/identity/google-workspace	admin	delete-google-workspace
@@ -79,6 +80,9 @@ GET /admin/access/users	admin	list-access-users
 GET /admin/access/users/org-owners	admin	list-org-owners
 GET /admin/assessments/scan-coverage	admin	list-scan-coverage
 GET /admin/assessments/scan-coverage/findings	admin	list-assessments-scan-coverage-findings
+GET /admin/audit-logs	admin	list-audit-logs
+GET /admin/autofix/base-images/settings	admin	list-settings
+GET /admin/autofix/base-images/sources	admin	list-sources
 GET /admin/checklist	admin	list-checklist
 GET /admin/config/routing-exclusions	admin	list-routing-exclusions
 GET /admin/config/security-owner	admin	list-security-owner
@@ -97,6 +101,7 @@ GET /admin/identity/google-workspace/access	admin	list-access
 GET /admin/identity/scim	admin	list-scim
 GET /admin/identity/slack/links	admin	list-links
 GET /admin/identity/slack/links/me	admin	list-identity-slack-links-me
+GET /admin/install	admin	list-install-2
 GET /admin/installations	admin	list-installations
 GET /admin/integrations/asana/oauth	admin	list-integrations-asana-oauth
 GET /admin/integrations/atlassian	admin	list-atlassian
@@ -108,6 +113,7 @@ GET /admin/integrations/catalog	admin	list-catalog
 GET /admin/integrations/circleci	admin	list-circleci
 GET /admin/integrations/cloud/aws/settings	admin	list-integrations-cloud-aws-settings
 GET /admin/integrations/cloud/azure/settings	admin	list-integrations-cloud-azure-settings
+GET /admin/integrations/cloud/azure/setup	admin	list-integrations-cloud-azure-setup
 GET /admin/integrations/cloud/gcp/settings	admin	list-integrations-cloud-gcp-settings
 GET /admin/integrations/cloud/gcp/setup	admin	list-setup
 GET /admin/integrations/cloud/k8s/settings	admin	list-integrations-cloud-k8s-settings
@@ -163,6 +169,8 @@ GET /admin/runs/{}/{}/events	admin	get-events
 GET /admin/scan-scope	admin	list-scan-scope
 GET /admin/scanners/native	admin	list-native
 GET /admin/scanners/{}/findings	admin	get-scanners-findings
+GET /admin/scanners/{}/findings/counts	admin	get-counts
+GET /admin/scanners/{}/findings/export	admin	get-scanners-findings-export
 GET /admin/scanners/{}/findings/{}/raw	admin	get-raw
 GET /admin/scans/orchestrator	admin	list-orchestrator
 GET /admin/service_accounts	admin	list-service_accounts
@@ -330,6 +338,7 @@ GET /context/infrastructure/graphs/{}	context	get-graphs
 GET /context/infrastructure/graphs/{}/download	context	get-download
 GET /context/infrastructure/graphs/{}/versions	context	get-infrastructure-graphs-versions
 GET /context/infrastructure/graphs/{}/versions/{}	context	get-infrastructure-graphs-versions-2
+GET /context/k8s/cluster-coverage	context	list-cluster-coverage
 GET /context/k8s/collector-clusters	context	list-collector-clusters
 GET /context/memories	context	list-memories
 GET /context/memories/document/{}	context	get-document
@@ -521,6 +530,8 @@ GET /manager/threat-investigations/{}/progress	manager	get-progress
 GET /manager/threat-reports	manager	list-threat-reports
 GET /manager/threat-reports/{}	manager	get-threat-reports
 GET /manager/threats	manager	list-threats
+GET /manager/workflows	manager	list-workflows
+GET /manager/workflows/{}/runs	manager	get-workflows-runs
 GET /orchestrator/autofix/batch/{}	orchestrator	get-batch
 GET /orchestrator/checkruns	orchestrator	list-checkruns
 GET /orchestrator/codereviews	orchestrator	list-codereviews
@@ -666,6 +677,7 @@ PATCH /manager/groundrules	manager	patch-groundrules
 PATCH /manager/program	manager	patch-program
 PATCH /manager/strategy	manager	patch-strategy
 PATCH /manager/threat-investigations/{}	manager	patch-threat-investigations
+PATCH /manager/workflows/{}	manager	patch-workflows
 PATCH /sast/findings/{}	sast	patch-findings
 PATCH /sca/containers/findings/{}	sca	patch-containers-findings
 PATCH /sca/dependencies/findings/{}	sca	patch-dependencies-findings
@@ -673,6 +685,8 @@ PATCH /scpm/findings/{}	scpm	patch-findings
 PATCH /secrets/credentials/findings/{}	secrets	patch-credentials-findings
 PATCH /secrets/findings/{}	secrets	patch-findings
 PATCH /secrets/sensitivedata/findings/{}	secrets	patch-sensitivedata-findings
+POST /admin/autofix/base-images/sources	admin	create-sources
+POST /admin/autofix/base-images/sources/{}/verify	admin	create-verify-by-id
 POST /admin/context/ingest	admin	create-ingest
 POST /admin/events	admin	create-events
 POST /admin/findings	admin	create-findings
@@ -773,6 +787,7 @@ POST /admin/teams/findings/sync	admin	create-sync
 POST /admin/teams/merge	admin	create-merge
 POST /admin/teams/sla-breakdown	admin	create-sla-breakdown
 POST /admin/teams/{}/code-ownership	admin	create-code-ownership-by-id
+POST /admin/teams/{}/code-ownership/changes	admin	create-changes-by-id
 POST /admin/teams/{}/events	admin	create-events-by-id
 POST /admin/tenant/purge	admin	create-purge
 POST /admin/ticketing/bulk-operations/{}/cancel	admin	create-cancel-by-id
@@ -1028,6 +1043,9 @@ POST /secrets/sensitivedata/findings/{}/ticket	secrets	create-sensitivedata-find
 POST /secrets/sensitivedata/findings/{}/unallowlist	secrets	create-sensitivedata-findings-unallowlist-by-id
 PUT /admin/access/preferences	admin	update-access-preferences
 PUT /admin/access/users/roles	admin	update-roles
+PUT /admin/autofix/base-images/settings	admin	update-autofix-base-images-settings
+PUT /admin/autofix/base-images/source-order	admin	update-source-order
+PUT /admin/autofix/base-images/sources/{}	admin	update-sources
 PUT /admin/config/routing-exclusions	admin	update-routing-exclusions
 PUT /admin/config/security-owner	admin	update-security-owner
 PUT /admin/external-writes	admin	update-external-writes
