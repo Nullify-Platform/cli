@@ -159,7 +159,8 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	from, _ := installedVersion(ctx, k)
 	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
-		State: journalRunning, StartedAt: time.Now().UTC()}
+		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
+		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if keepData {
 		for _, step := range prior.Steps {
 			if step.State == stepDone && (step.Name == stepRestore || step.Name == stepRollback) {
@@ -180,7 +181,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	switch {
 	case errors.Is(err, ErrLeaseLost):
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
-	case err != nil && j.failedStep() == stepQuiesce:
+	case err != nil && j.failedStep() == stepQuiesce && !j.AfterUpgrade:
 		j.Error = err.Error()
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
 			j.State = journalFailed
@@ -189,6 +190,13 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		}
 		j.State = journalAborted
 		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), releaseLease(cleanup, k, holder))
+	case err != nil && j.failedStep() == stepQuiesce:
+		j.State, j.Error = journalFailed, err.Error()
+		if errors.Is(err, ErrInterrupted) {
+			j.State = journalInterrupted
+		}
+		return errors.Join(fmt.Errorf("%w; release %s is not restored: the failed upgrade before this rollback changed it, so the workloads that this rollback stopped stay stopped and the release keeps the maintenance lock. "+
+			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s --confirm-release %s --apply", err, k.release, o.backupDir, k.release), j.save(cleanup, k, time.Now()))
 	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {

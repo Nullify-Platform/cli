@@ -95,12 +95,16 @@ type journal struct {
 	LoadStarted bool `json:"loadStarted,omitempty"`
 	// RolledBack tells how a failed upgrade was undone: backup (databases
 	// and chart) or helm (chart only).
-	RolledBack string        `json:"rolledBack,omitempty"`
-	State      string        `json:"state"`
-	Error      string        `json:"error,omitempty"`
-	Steps      []journalStep `json:"steps"`
-	StartedAt  time.Time     `json:"startedAt"`
-	UpdatedAt  time.Time     `json:"updatedAt"`
+	RolledBack string `json:"rolledBack,omitempty"`
+	// AfterUpgrade is true when a rollback continues a failed upgrade, which
+	// changed the release or its databases. Such a rollback does not start
+	// the workloads again when it cannot stop them.
+	AfterUpgrade bool          `json:"afterUpgrade,omitempty"`
+	State        string        `json:"state"`
+	Error        string        `json:"error,omitempty"`
+	Steps        []journalStep `json:"steps"`
+	StartedAt    time.Time     `json:"startedAt"`
+	UpdatedAt    time.Time     `json:"updatedAt"`
 }
 
 // journalStep is one finished step of a journal.
