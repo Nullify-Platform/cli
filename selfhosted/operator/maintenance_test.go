@@ -1142,6 +1142,34 @@ func TestMigrateRefusesWhileAMigrationRuns(t *testing.T) {
 	require.Len(t, loggedCalls(t, calls), 1)
 }
 
+func TestHelmUpgradeRefusesWhileAMigrationRuns(t *testing.T) {
+	tests := []struct {
+		name        string
+		jobs        string
+		wantErr     error
+		wantUpgrade bool
+	}{
+		{name: "an active migration Job", jobs: `{"items":[{"metadata":{"name":"nullify-migrate-abc"},"status":{"active":1}}]}`, wantErr: ErrMigrationRunning},
+		{name: "a completed migration Job", jobs: `{"items":[{"metadata":{"name":"nullify-migrate-abc"},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}]}`,
+			wantErr: ErrCommand, wantUpgrade: true},
+		{name: "no migration Job", jobs: `{"items":[]}`, wantErr: ErrCommand, wantUpgrade: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "kubectl*get jobs*,app.kubernetes.io/component=migrate -o json", out: tt.jobs},
+				{match: "helm*upgrade nullify*", exit: 1, stderr: "upgrade failed"},
+			})
+			u := &upgradeRun{k: testKube(), o: upgradeOptions{noMaintenance: true, release: releaseOptions{chart: chartSource{ref: "/chart"}, timeout: "45m"}}}
+
+			err := u.helmUpgrade(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantUpgrade, strings.Contains(strings.Join(loggedCalls(t, calls), "\n"), " upgrade nullify "))
+		})
+	}
+}
+
 func TestBackupChecksums(t *testing.T) {
 	tests := []struct {
 		name    string
