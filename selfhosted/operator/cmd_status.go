@@ -186,7 +186,7 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 			sync = licenseSyncOff
 		}
 		line("Licence sync: %s", sync)
-	case state.Modes.Billing == billingModeOffline:
+	case InstallProfileFromState(state).IsAirgapped():
 		line("Licence sync: %s", licenseSyncOff)
 	}
 	if lic.Region != "" || lic.Connectivity != "" {

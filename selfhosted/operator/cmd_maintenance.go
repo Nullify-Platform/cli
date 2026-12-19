@@ -49,7 +49,7 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 		}
 	}
 	src := &channelSource{cache: cache, keys: keys, now: s.now}
-	if s.airgapped() {
+	if !s.installProfile().CanCallDistribution() {
 		return src, nil
 	}
 
@@ -68,7 +68,7 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 	if err != nil {
 		return nil, err
 	}
-	if s.offline(claims) {
+	if !s.installProfileFor(claims).CanCallDistribution() {
 		return src, nil
 	}
 	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {

@@ -193,9 +193,10 @@ func (r *setupRun) run(ctx context.Context) error {
 	if err := resolveInstallLicense(ctx, r.k, s, lic, s.values); err != nil {
 		return err
 	}
+	lp := InstallProfileFromLicense(lic.claims)
 	r.result = SetupResult{Apply: r.apply, Release: r.k.release, Namespace: r.k.namespace, Context: r.k.context, ClusterID: r.cluster.ClusterID,
 		Platform: r.cluster.Platform, Cloud: r.cluster.Cloud, LicenseID: lic.claims.ID,
-		Connectivity: firstNonEmpty(lic.claims.ConnectivityValue(), "connected"), Region: lic.claims.RegionValue()}
+		Connectivity: string(lp.EffectiveConnectivity()), Region: lp.Region}
 	r.say("Cluster: context %s, %d nodes, platform %s%s (cluster %s)", r.k.context, r.cluster.Nodes, r.cluster.Platform, cloudText(r.cluster.Cloud), r.cluster.ClusterID)
 	r.say("Licence: %s for %s, %s, region %s, products %s", lic.claims.ID, lic.claims.Customer, r.result.Connectivity,
 		firstNonEmpty(r.result.Region, "au"), strings.Join(lic.claims.Products, ", "))
@@ -345,14 +346,14 @@ func urlText(url string) string {
 // with the values and the settings of the licence. It changes nothing.
 func (r *setupRun) prepare(ctx context.Context) error {
 	s, a := r.s, r.a
-	a.licenseAirgapped = s.airgapped() || s.offline(r.lic.claims)
-	a.licenseAIMode = licenseAIMode(r.lic.claims)
+	p := s.installProfileFor(r.lic.claims)
+	a.applyInstallProfile(p)
 	a.licensePentests = slices.Contains(r.lic.claims.Products, productPentest)
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
-	if a.profile == "" && a.licenseAirgapped {
-		a.profile = "airgapped"
+	if a.profile == "" && p.IsAirgapped() {
+		a.profile = string(ConnectivityAirgapped)
 	}
 	ownValues := len(s.values) > 0
 	if r.state != nil {
@@ -810,7 +811,7 @@ func (r *setupRun) summary() {
 		creates = append(creates, "Secret "+r.lic.secret+" (licence)")
 	}
 	creates = append(creates, "Secret "+setupSecretName(k.release)+" (setup answers and values)")
-	if !r.s.offline(r.lic.claims) && values.Advanced.Images.PullCredentials.Enabled {
+	if r.s.installProfileFor(r.lic.claims).CanCallDistribution() && values.Advanced.Images.PullCredentials.Enabled {
 		creates = append(creates, "image pull Secret "+firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry")))
 	}
 	if r.bootstrap != nil {
@@ -888,7 +889,7 @@ func (r *setupRun) sayOutbound() {
 	for _, o := range r.result.Outbound {
 		r.say("  %s:%s  from %s: %s", o.Host, o.Port, o.From, o.Use)
 	}
-	if downloads == "" && !r.s.offline(r.lic.claims) {
+	if downloads == "" && r.s.installProfileFor(r.lic.claims).CanCallDistribution() {
 		r.say("  *.s3.<AWS region>.amazonaws.com:443  from %s: %s; the download link names the host", fromBoth, outboundDownloads)
 	}
 	r.say("  Scans and the vulnerability data import call more hosts: %s", outboundDocs)
@@ -1035,7 +1036,7 @@ func (r *setupRun) saveState(ctx context.Context) error {
 }
 
 func (r *setupRun) pullSecret(ctx context.Context) error {
-	if r.s.offline(r.lic.claims) || !r.values.Advanced.Images.PullCredentials.Enabled {
+	if !r.s.installProfileFor(r.lic.claims).CanCallDistribution() || !r.values.Advanced.Images.PullCredentials.Enabled {
 		return nil
 	}
 	secret := firstNonEmpty(r.values.Advanced.Images.PullCredentials.SecretName, name(r.k.release, "registry"))
@@ -1419,8 +1420,9 @@ func (r *setupRun) saveProfile() string {
 	if err != nil {
 		license = r.s.g.license
 	}
+	lp := InstallProfileFromLicense(r.lic.claims)
 	p := profile.Install{Name: nameOf, KubeContext: r.k.context, Kubeconfig: r.k.kubeconfig, Namespace: r.k.namespace, Release: r.k.release,
-		License: license, Region: r.lic.claims.RegionValue(), Connectivity: r.lic.claims.ConnectivityValue(), ClusterID: r.cluster.ClusterID}
+		License: license, Region: lp.Region, Connectivity: string(lp.Connectivity), ClusterID: r.cluster.ClusterID}
 	if existing, ok := f.Get(nameOf); ok {
 		p.Host, p.DistURL = existing.Host, existing.DistURL
 	}

@@ -17,7 +17,7 @@ const pullCredentialsEnabledPath = "advanced.images.pullCredentials.enabled"
 // their choice when they set the pull credentials or the pull Secrets, and a
 // release that pulls from another registry (a mirror) needs none.
 func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, files map[string]any) (map[string]any, error) {
-	if s.offline(claims) || !s.signedChart {
+	if !s.installProfileFor(claims).CanCallDistribution() || !s.signedChart {
 		return nil, nil
 	}
 	if _, set := valuesAt(files, pullCredentialsEnabledPath); set {

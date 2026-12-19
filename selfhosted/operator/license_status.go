@@ -77,6 +77,7 @@ func formatDaysRemaining(target, now time.Time, unit string) string {
 // evaluateLicenseClaims computes the operator-facing status of decoded licence claims at now.
 func evaluateLicenseClaims(claims LicenseClaims, hasCredential bool, now time.Time) LicenseStatus {
 	graceDays := max(claims.GraceDays, 0)
+	p := InstallProfileFromLicense(claims)
 	st := LicenseStatus{
 		Verified:      false,
 		HasCredential: hasCredential,
@@ -84,8 +85,8 @@ func evaluateLicenseClaims(claims LicenseClaims, hasCredential bool, now time.Ti
 		Customer:      claims.Customer,
 		Plan:          claims.Plan,
 		InstallID:     claims.InstallID,
-		Connectivity:  firstNonEmpty(claims.ConnectivityValue(), "connected"),
-		Region:        claims.RegionValue(),
+		Connectivity:  string(p.EffectiveConnectivity()),
+		Region:        p.Region,
 		GraceDays:     graceDays,
 		State:         licenseStateUnknown,
 	}

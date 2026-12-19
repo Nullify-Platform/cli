@@ -40,9 +40,6 @@ type settings struct {
 	installLicense *installLicenseFile
 	// errOut is the error stream of the running command.
 	errOut io.Writer
-	// connectedDownload is set by release download: a connected machine
-	// that downloads the offline bundle of an air-gapped licence.
-	connectedDownload bool
 	// signedChart is true when chart is the signed release chart that
 	// licensedChart pulled, not a chart that the operator named.
 	signedChart bool
@@ -489,11 +486,12 @@ func installCommand(s *settings) *cobra.Command {
 				return err
 			}
 			options.license = lic
-			a.licenseAirgapped = s.airgapped() || (lic != nil && s.offline(lic.claims))
+			var claims *LicenseClaims
 			if lic != nil {
-				a.licenseAIMode = licenseAIMode(lic.claims)
+				claims = &lic.claims
 				a.licensePentests = slices.Contains(lic.claims.Products, productPentest)
 			}
+			a.applyInstallProfile(s.installProfileWith(claims))
 			p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if !apply {
 				plan, err := previewInstall(cmd.Context(), k, p, options, a)

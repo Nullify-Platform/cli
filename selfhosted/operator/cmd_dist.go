@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nullify-platform/cli/selfhosted/profile"
 	"github.com/nullify-platform/cli/selfhosted/region"
 	"github.com/nullify-platform/cli/selfhosted/release"
 	"github.com/nullify-platform/cli/selfhosted/trust"
@@ -182,12 +181,6 @@ func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
 	return bundle, claims, nil
 }
 
-// offline reports whether the install never calls Nullify: an air-gapped
-// profile or licence, or the air-gapped licence claims.
-func (s *settings) offline(claims LicenseClaims) bool {
-	return s.airgapped() || claims.ConnectivityValue() == profile.Airgapped
-}
-
 // distributionURL returns the address of the distribution service that gets
 // the licence credential: --dist-url or the profile's, else the address of the
 // region table for the licence region, else for the profile region. It never
@@ -195,35 +188,43 @@ func (s *settings) offline(claims LicenseClaims) bool {
 // signature, so a changed licence file must not send the credential to
 // another host.
 func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
-	if s.g.distURL != "" {
-		return s.g.distURL, nil
+	explicit := s.g.distURL
+	if explicit == "" && s.g.hasProfile {
+		explicit = s.g.profile.DistURL
+	}
+	if explicit != "" {
+		return explicit, nil
 	}
 	if name := claims.RegionValue(); name != "" {
-		r, err := region.Parse(name)
-		if err != nil {
+		if _, err := region.Parse(name); err != nil {
 			return "", fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
 		}
-		e, _ := region.Lookup(r)
-		return e.DistributionURL, nil
 	}
-	if s.g.hasProfile && s.g.profile.Region != "" {
-		if e, ok := region.Lookup(region.Region(s.g.profile.Region)); ok {
-			return e.DistributionURL, nil
-		}
+	if url := s.installProfileFor(claims).DistributionURL; url != "" {
+		return url, nil
 	}
 	return "", fmt.Errorf("%w: the licence names no region; pass --dist-url or set distURL in the install profile", ErrInvalidOption)
 }
 
 // channel returns the release channel of the licence. It refuses an
-// air-gapped install profile or licence, which never calls Nullify, except in
-// release download: a connected machine that downloads the offline bundle of
-// an air-gapped licence.
+// air-gapped install profile or licence, which never calls Nullify.
 func (s *settings) channel(ctx context.Context) (*release.Channel, LicenseClaims, error) {
+	return s.channelWith(ctx, false)
+}
+
+// downloadChannel returns the release channel for a connected download command
+// such as release download or vulndata download, which may fetch offline
+// artifacts for an air-gapped licence from a connected machine.
+func (s *settings) downloadChannel(ctx context.Context) (*release.Channel, LicenseClaims, error) {
+	return s.channelWith(ctx, true)
+}
+
+func (s *settings) channelWith(ctx context.Context, allowConnectedDownload bool) (*release.Channel, LicenseClaims, error) {
 	bundle, claims, err := s.licenseClaims()
 	if err != nil {
 		return nil, LicenseClaims{}, err
 	}
-	ch, err := s.channelFor(ctx, bundle, claims)
+	ch, err := s.channelForWith(ctx, bundle, claims, allowConnectedDownload)
 	return ch, claims, err
 }
 
@@ -252,10 +253,14 @@ func (s *settings) installChannel(cmd *cobra.Command) (*release.Channel, error) 
 // --release-key-file, it checks that the distribution service publishes a key
 // of that file.
 func (s *settings) channelFor(ctx context.Context, bundle LicenseBundle, claims LicenseClaims) (*release.Channel, error) {
+	return s.channelForWith(ctx, bundle, claims, false)
+}
+
+func (s *settings) channelForWith(ctx context.Context, bundle LicenseBundle, claims LicenseClaims, allowConnectedDownload bool) (*release.Channel, error) {
 	if err := s.checkReleaseKeyFileLicense(claims); err != nil {
 		return nil, err
 	}
-	client, err := s.distributionClient(bundle, claims)
+	client, err := s.distributionClientWith(bundle, claims, allowConnectedDownload)
 	if err != nil {
 		return nil, err
 	}
@@ -278,10 +283,16 @@ func (s *settings) channelFor(ctx context.Context, bundle LicenseBundle, claims 
 // distributionClient returns a client of the distribution service that
 // authenticates with the credential of the licence bundle.
 func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims) (*release.Client, error) {
-	if s.g.hasProfile && s.g.profile.Airgapped() {
-		return nil, errAirgapped
-	}
-	if claims.ConnectivityValue() == profile.Airgapped && !s.connectedDownload {
+	return s.distributionClientWith(bundle, claims, false)
+}
+
+func (s *settings) distributionClientWith(bundle LicenseBundle, claims LicenseClaims, allowConnectedDownload bool) (*release.Client, error) {
+	p := s.installProfileFor(claims)
+	if allowConnectedDownload {
+		if !p.CanDownloadOfflineArtifacts() {
+			return nil, errAirgapped
+		}
+	} else if !p.CanCallDistribution() {
 		return nil, errAirgapped
 	}
 	address, err := s.distributionURL(claims)
@@ -383,7 +394,7 @@ func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) er
 		return err
 	}
 	var path, version, sum string
-	if s.offline(lic.claims) {
+	if s.installProfileFor(lic.claims).ReleaseSource() == ReleaseSourceOfflineBundle {
 		var err error
 		if path, version, sum, err = s.cachedChart(s.version); err != nil {
 			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)

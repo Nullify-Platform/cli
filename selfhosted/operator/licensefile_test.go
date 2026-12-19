@@ -247,7 +247,7 @@ func TestInstallTakesItsAnswersAndSettingsFromTheKeptLicence(t *testing.T) {
 			require.Equal(t, tt.wantMode, got.Billing.Mode)
 			require.Equal(t, tt.wantID, lic.claims.ID)
 			require.Equal(t, tt.wantAIMode, licenseAIMode(lic.claims))
-			require.Equal(t, tt.wantAirgapped, s.airgapped())
+			require.Equal(t, tt.wantAirgapped, s.installProfile().IsAirgapped())
 			require.Contains(t, stderr.String(), tt.wantNote)
 		})
 	}

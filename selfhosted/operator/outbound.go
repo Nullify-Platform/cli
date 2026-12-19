@@ -69,7 +69,7 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 		list = append(list, SetupOutbound{Host: host, Port: port, From: from, Use: use})
 	}
 
-	if !c.s.offline(c.lic.claims) {
+	if c.s.installProfileFor(c.lic.claims).CanCallDistribution() {
 		if dist, err := c.s.distributionURL(c.lic.claims); err == nil {
 			add(dist, fromMachine, outboundUse["distribution"])
 		}
@@ -115,7 +115,7 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 // only the host: the rest of the link is a temporary credential. It is
 // empty when the distribution service gives no link.
 func (s *settings) downloadHost(ctx context.Context, claims LicenseClaims, version string) string {
-	if s.offline(claims) || version == "" || s.chart != "" && !s.signedChart {
+	if !s.installProfileFor(claims).CanCallDistribution() || version == "" || s.chart != "" && !s.signedChart {
 		return ""
 	}
 	channel, _, err := s.channel(ctx)

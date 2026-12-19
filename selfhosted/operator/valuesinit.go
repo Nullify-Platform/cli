@@ -335,9 +335,25 @@ func (a *answers) externalStore() bool {
 	return a.external(a.storeMode) && (a.storeProvider == "" || slices.Contains(storeProviders, a.storeProvider))
 }
 
+func (a *answers) applyInstallProfile(p InstallProfile) {
+	a.licenseAirgapped = p.IsAirgapped()
+	a.licenseAIMode = string(p.AIMode)
+}
+
+func (a *answers) installProfile() InstallProfile {
+	p := InstallProfile{
+		AIMode: AIMode(a.licenseAIMode),
+	}
+	if a.profile == string(ConnectivityAirgapped) || a.licenseAirgapped {
+		p.Connectivity = ConnectivityAirgapped
+		p.BillingMode = BillingModeOffline
+	}
+	return p
+}
+
 // airgapped reports an air-gapped install: the airgapped profile or an
 // air-gapped licence.
-func (a *answers) airgapped() bool { return a.profile == "airgapped" || a.licenseAirgapped }
+func (a *answers) airgapped() bool { return a.installProfile().IsAirgapped() }
 
 // githubApp reports a GitHub App install: GitHub.com or GitHub Enterprise
 // Server.
@@ -411,11 +427,12 @@ func (a *answers) questions() []question {
 	if a.managedCloud() && storeDefault == "internal" {
 		storeDefault = ""
 	}
+	p := a.installProfile()
 	aiDefault := "anthropic,fireworks"
 	switch {
-	case a.licenseAIMode == aiModeGateway:
+	case p.UsesNullifyGateway():
 		aiDefault = aiProviderNullify
-	case a.airgapped() || a.licenseAIMode == aiModeCustomerGateway:
+	case p.IsAirgapped() || p.UsesCustomerGateway():
 		aiDefault = "openaiCompatible"
 	}
 
@@ -1535,18 +1552,19 @@ func (a *answers) validateAI() error {
 		}
 		seen[provider] = true
 	}
+	p := a.installProfile()
 	switch {
-	case a.licenseAIMode == aiModeGateway && !a.nullifyGateway():
+	case p.UsesNullifyGateway() && !a.nullifyGateway():
 		return fmt.Errorf("%w: --ai-providers %q: the licence takes the models from the Nullify AI gateway (ai.mode=nullifyGateway), which needs AI on and no provider of your own. Use --ai-providers nullify", ErrInvalidOption, a.aiProviders)
-	case a.nullifyGateway() && a.licenseAIMode != aiModeGateway:
+	case a.nullifyGateway() && !p.UsesNullifyGateway():
 		return fmt.Errorf("%w: --ai-providers nullify needs a licence whose AI source is the Nullify AI gateway: give that licence with --license, or choose your own providers", ErrInvalidOption)
-	case a.licenseAIMode == aiModeCustomerGateway && providers != nil && !a.gateway():
+	case p.UsesCustomerGateway() && providers != nil && !a.gateway():
 		return fmt.Errorf("%w: --ai-providers %q: the licence allows only your own gateway (ai.mode=customerGateway). Use --ai-providers openaiCompatible or off", ErrInvalidOption, a.aiProviders)
 	}
 	if slices.Contains(providers, "bedrock") && a.platform != "eks" {
 		return fmt.Errorf("%w: --ai-providers bedrock signs in with the workload identity of eks (IRSA or EKS Pod Identity); on %s use a gateway (openaiCompatible) in front of Bedrock", ErrInvalidOption, a.platform)
 	}
-	if a.airgapped() && providers != nil && !a.gateway() {
+	if p.IsAirgapped() && providers != nil && !a.gateway() {
 		return fmt.Errorf("%w: the airgapped profile reaches only an in-network gateway: --ai-providers openaiCompatible or off", ErrInvalidOption)
 	}
 
@@ -1731,7 +1749,7 @@ func (a *answers) values() map[string]any {
 		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = sandboxCIDRs
 	}
 	if a.airgapped() {
-		values["billing"] = map[string]any{"mode": "offline"}
+		values["billing"] = map[string]any{"mode": string(BillingModeOffline)}
 		advanced["airGapped"] = true
 		networkPolicy["allowExternalEgress"] = false
 		advanced["jobs"].(map[string]any)["allowExternalEgress"] = false
@@ -1990,7 +2008,7 @@ func (a *answers) aiValues() map[string]any {
 	}
 	ai := map[string]any{"enabled": true, "providers": list}
 	if a.nullifyGateway() {
-		ai["mode"] = aiModeGateway
+		ai["mode"] = string(AIModeNullifyGateway)
 	}
 
 	roles := map[string]any{}

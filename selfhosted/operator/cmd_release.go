@@ -64,8 +64,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			version := strings.TrimPrefix(args[0], "v")
-			s.connectedDownload = true
-			ch, _, err := s.channel(cmd.Context())
+			ch, _, err := s.downloadChannel(cmd.Context())
 			if err != nil {
 				return err
 			}

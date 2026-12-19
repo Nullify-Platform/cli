@@ -987,12 +987,12 @@ func checkIdentity(values *chartValues, r *report) {
 }
 
 func checkAI(values *chartValues, r *report) {
-	if values.facts.AIMode == aiModeGateway {
-		billing := values.facts.BillingMode
+	p := values.InstallProfile()
+	if p.UsesNullifyGateway() {
 		switch {
 		case !values.AI.Enabled:
 			r.fail("ai.enabled", "enable AI to use the Nullify gateway")
-		case billing != billingModeLocal && billing != billingModeRemote:
+		case !p.UsesCloudBilling():
 			r.fail("billing.mode", "the Nullify gateway requires local or remote billing")
 		case len(values.AI.Providers) > 0:
 			r.fail("ai.providers", "remove provider entries when ai.mode is nullifyGateway")
