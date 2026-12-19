@@ -175,7 +175,7 @@ workload.
 | `status [--plane auto\|api\|cluster]` | The install state from `GET /admin/install`: release, licence, limits, modes, usage reports, updates, vulnerability data, migrations and maintenance. Falls back to the cluster. |
 | `version` | The CLI version, the installed version, the facts schema, the fingerprints of the release signing keys that the CLI trusts, and a verdict (see below). Without a key, the CLI accepts no self-hosted release. |
 | `info` | The products, API address and modes. Stops when `--host` names another install than the cluster. |
-| `uninstall [--keep-data] [--purge] [--confirm-release <release>] --apply` | Without `--apply`, prints what it would delete and keep. Every uninstall needs the release name, typed or with `--confirm-release`. `--purge` also deletes the data. |
+| `uninstall [--keep-data] [--purge] [--delete-database] [--confirm-release <release>] --apply` | Without `--apply`, prints what it would delete and keep. Every uninstall needs the release name, typed or with `--confirm-release`. `--purge` also deletes the data. Without `--purge`, it stops before any change when the installed chart version deletes the CloudNativePG database at an uninstall, or when that cannot be read: take a backup and add `--delete-database`, or upgrade first to a chart version that keeps it. |
 
 `version` verdicts:
 

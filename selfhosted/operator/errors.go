@@ -61,6 +61,11 @@ var ErrInvalidBackup = errors.New("backup directory is not a nullify selfhosted 
 // ErrInvalidOption is returned for a flag value the command does not accept.
 var ErrInvalidOption = errors.New("invalid option")
 
+// ErrDatabaseNotKept is returned by uninstall when the uninstall would delete
+// a CloudNativePG database, or when that is not known, and --delete-database
+// is not given.
+var ErrDatabaseNotKept = errors.New("the uninstall deletes the database")
+
 // ErrWritersRunning is returned by restore when something that writes to the
 // databases does not stop.
 var ErrWritersRunning = errors.New("the databases are in use")

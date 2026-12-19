@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -790,41 +791,81 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 }
 
 func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
-	const keep = `"annotations":{"helm.sh/resource-policy":"keep"}`
-	cluster := func(fields string) string { return `{"items":[{"metadata":{"name":"nullify-pg",` + fields + `}}]}` }
+	const (
+		service  = "---\n# Source: nullify/templates/api.yaml\napiVersion: v1\nkind: Service\nmetadata:\n  name: nullify-api\n"
+		cluster  = "---\n# Source: nullify/templates/cloudnativepg.yaml\napiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"
+		list     = "---\n# Source: nullify/templates/list.yaml\napiVersion: v1\nkind: List\nmetadata:\n  name: databases\n"
+		items    = "items:\n- apiVersion: postgresql.cnpg.io/v1\n  kind: Cluster\n  metadata:\n    name: nullify-pg\n    annotations:\n      helm.sh/resource-policy: keep\n"
+		policy   = "  annotations:\n    helm.sh/resource-policy: %s\n"
+		liveKept = `{"items":[{"metadata":{"name":"nullify-pg","annotations":{"helm.sh/resource-policy":"keep"}}}]}`
+	)
+	writeCall := regexp.MustCompile(writeCalls)
 	for _, tt := range []struct {
-		name       string
-		clusters   response
-		wantOut    string
-		wantStderr string
+		name         string
+		manifest     response
+		args         []string
+		wantErr      error
+		wantWrites   bool
+		wantOut      string
+		wantStderr   string
+		previewKeeps bool
+		previewStops bool
 	}{
-		{name: "kept", clusters: response{out: cluster(keep)}, wantOut: "The database nullify-pg is also kept"},
-		{name: "not kept by the chart", clusters: response{out: cluster(`"labels":{}`)}, wantOut: "Not kept: the database nullify-pg", wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes"},
-		{name: "already in deletion", clusters: response{out: cluster(keep + `,"deletionTimestamp":"2026-12-17T08:00:00Z"`)}},
-		{name: "not readable", clusters: response{exit: 1, stderr: "Forbidden"}, wantStderr: "not known whether the uninstall keeps the database"},
+		{name: "kept", manifest: response{out: service + cluster + fmt.Sprintf(policy, "keep")},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "kept with the value written as helm accepts it", manifest: response{out: service + cluster + fmt.Sprintf(policy, `" Keep"`)},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "kept by another policy value, which helm does not delete", manifest: response{out: cluster + fmt.Sprintf(policy, "retain")},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "not kept by the chart, with a keep annotation only on the live object", manifest: response{out: service + cluster},
+			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "in a List without the policy, whose item policy helm ignores", manifest: response{out: service + list + items},
+			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "in a ClusterList without the policy", manifest: response{out: strings.Replace(list, "kind: List", "kind: ClusterList", 1) + items},
+			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "in a List with the policy", manifest: response{out: list + fmt.Sprintf(policy, "keep") + items},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "not kept by the chart, with --delete-database", manifest: response{out: service + cluster}, args: []string{"--delete-database"},
+			wantWrites: true, wantOut: "Not kept: the database nullify-pg", wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "not readable", manifest: response{exit: 1, stderr: "Forbidden"},
+			wantErr: ErrDatabaseNotKept, wantStderr: "not known whether the uninstall keeps the database"},
+		{name: "--delete-database with --purge", manifest: response{out: cluster}, args: []string{"--delete-database", "--purge"},
+			wantErr: ErrInvalidOption, previewStops: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
-			tt.clusters.match = "kubectl*get clusters.postgresql.cnpg.io*"
-			fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`}, tt.clusters})
+			tt.manifest.match = "helm*get manifest nullify"
+			calls := fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
+				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest})
 
-			out, stderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply")
+			preview, previewStderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
 			require.NoError(t, err)
-			_, note, found := strings.Cut(out, "uninstall --purge --apply deletes them\n")
-			require.True(t, found, out)
-			if tt.wantOut == "" {
-				require.Empty(t, note)
-			}
-			require.Contains(t, note, tt.wantOut)
-			require.Contains(t, stderr, tt.wantStderr)
+			require.Contains(t, previewStderr, tt.wantStderr)
+			require.Equal(t, tt.previewKeeps, strings.Contains(preview, "database nullify-pg, whose Pods still run"))
+			require.Equal(t, tt.previewStops, strings.Contains(preview, "uninstall --apply stops before any change unless you add --delete-database"))
+			require.False(t, strings.Contains(preview, "database nullify-pg and its volumes, which this chart version does not keep"))
+			require.False(t, slices.ContainsFunc(loggedCalls(t, calls), writeCall.MatchString))
 
-			preview, stderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
-			require.NoError(t, err)
-			require.Contains(t, stderr, tt.wantStderr)
-			require.Equal(t, tt.name == "kept", strings.Contains(preview, "database nullify-pg, whose Pods still run"))
-			require.Equal(t, tt.name == "not kept by the chart", strings.Contains(preview, "database nullify-pg and its volumes"))
+			out, stderr, err := runSelfhosted(t, Options{}, append([]string{"uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply"}, tt.args...)...)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, out+stderr+fmt.Sprint(err), tt.wantStderr)
+			require.Contains(t, out, tt.wantOut)
+			require.Equal(t, tt.wantWrites, slices.ContainsFunc(loggedCalls(t, calls), writeCall.MatchString))
 		})
 	}
+}
+
+// TestUninstallPreviewWithDeleteDatabase checks that the preview with
+// --delete-database lists the database that the uninstall deletes.
+func TestUninstallPreviewWithDeleteDatabase(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`},
+		{match: "helm*get manifest nullify", out: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"}})
+
+	preview, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--delete-database")
+
+	require.NoError(t, err)
+	require.Contains(t, preview, "database nullify-pg and its volumes, which this chart version does not keep")
 }
 
 func TestSupportBundleFlags(t *testing.T) {
