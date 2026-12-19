@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,7 +23,10 @@ import (
 	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/output"
 )
+
+var gatewayTokenManagerFactory = resolveGatewayTokenManager
 
 func newGatewayCmd() *cobra.Command {
 	gwCmd := &cobra.Command{
@@ -60,13 +66,13 @@ func newGatewayProxyCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			mgr, err := resolveGatewayTokenManager(ctx)
+			mgr, err := gatewayTokenManagerFactory(ctx)
 			if err != nil {
-				return err
+				return mapGatewayCLIError(err)
 			}
 			tok, err := mgr.Token(ctx)
 			if err != nil {
-				return err
+				return mapGatewayCLIError(err)
 			}
 
 			proxy, err := gateway.StartProxy(ctx, gateway.ProxyConfig{
@@ -79,21 +85,20 @@ func newGatewayProxyCmd() *cobra.Command {
 			defer func() { _ = proxy.Close() }()
 
 			env := proxy.EnvForChild(provider)
-			if asJSON {
-				payload := map[string]any{
-					"addr":          proxy.Addr(),
-					"baseUrl":       proxy.BaseURL(),
-					"provider":      provider,
-					"gatewayUrl":    tok.GatewayURL,
-					"allowedModels": tok.AllowedModels,
-					"env":           env,
-				}
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(payload); err != nil {
-					return err
-				}
-			} else {
+			payload := map[string]any{
+				"addr":          proxy.Addr(),
+				"baseUrl":       proxy.BaseURL(),
+				"provider":      provider,
+				"gatewayUrl":    tok.GatewayURL,
+				"allowedModels": tok.AllowedModels,
+				"env":           env,
+			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+
+			renderShell := func(w io.Writer) error {
 				keys := make([]string, 0, len(env))
 				for k := range env {
 					keys = append(keys, k)
@@ -101,11 +106,21 @@ func newGatewayProxyCmd() *cobra.Command {
 				sort.Strings(keys)
 				for _, k := range keys {
 					if env[k] == "" {
-						fmt.Fprintf(cmd.OutOrStdout(), "unset %s\n", k)
+						fmt.Fprintf(w, "unset %s\n", k)
 					} else {
-						fmt.Fprintf(cmd.OutOrStdout(), "export %s=%q\n", k, env[k])
+						fmt.Fprintf(w, "export %s=%q\n", k, env[k])
 					}
 				}
+				return nil
+			}
+
+			// Default to shell exports (even when piped to eval) unless --json or -o is explicitly set.
+			if asJSON || cmd.Flags().Changed("output") {
+				if err := writeStructuredOutput(cmd, asJSON, raw, renderShell); err != nil {
+					return err
+				}
+			} else if err := renderShell(cmd.OutOrStdout()); err != nil {
+				return err
 			}
 
 			<-ctx.Done()
@@ -135,12 +150,12 @@ func newGatewayExecCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			mgr, err := resolveGatewayTokenManager(ctx)
+			mgr, err := gatewayTokenManagerFactory(ctx)
 			if err != nil {
-				return err
+				return mapGatewayCLIError(err)
 			}
 			if _, err := mgr.Token(ctx); err != nil {
-				return err
+				return mapGatewayCLIError(err)
 			}
 
 			proxy, err := gateway.StartProxy(ctx, gateway.ProxyConfig{
@@ -181,50 +196,73 @@ func newGatewayStatusCmd() *cobra.Command {
 		Short: "Verify Nullify AI Gateway connectivity, token minting, and allowed models",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			mgr, err := resolveGatewayTokenManager(ctx)
+			mgr, err := gatewayTokenManagerFactory(ctx)
 			if err != nil {
-				return err
+				return mapGatewayCLIError(err)
 			}
 			tok, err := mgr.Token(ctx)
 			if err != nil {
+				return mapGatewayCLIError(err)
+			}
+
+			payload := map[string]any{
+				"status":        "ok",
+				"gatewayUrl":    tok.GatewayURL,
+				"expiresAt":     tok.ExpiresAt.UTC().Format(time.RFC3339),
+				"userId":        tok.UserID,
+				"tenantId":      tok.TenantID,
+				"allowedModels": tok.AllowedModels,
+			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
 				return err
 			}
 
-			if asJSON {
-				payload := map[string]any{
-					"status":        "ok",
-					"gatewayUrl":    tok.GatewayURL,
-					"expiresAt":     tok.ExpiresAt.UTC().Format(time.RFC3339),
-					"userId":        tok.UserID,
-					"tenantId":      tok.TenantID,
-					"allowedModels": tok.AllowedModels,
+			return writeStructuredOutput(cmd, asJSON, raw, func(w io.Writer) error {
+				fmt.Fprintf(w, "AI Gateway:     connected\n")
+				fmt.Fprintf(w, "Gateway URL:    %s\n", output.Cell(tok.GatewayURL, 120))
+				if tok.UserID != "" {
+					fmt.Fprintf(w, "User ID:        %s\n", output.Cell(tok.UserID, 80))
 				}
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(payload)
-			}
-
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "AI Gateway:     connected\n")
-			fmt.Fprintf(out, "Gateway URL:    %s\n", tok.GatewayURL)
-			if tok.UserID != "" {
-				fmt.Fprintf(out, "User ID:        %s\n", tok.UserID)
-			}
-			if tok.TenantID != "" {
-				fmt.Fprintf(out, "Tenant ID:      %s\n", tok.TenantID)
-			}
-			if !tok.ExpiresAt.IsZero() {
-				fmt.Fprintf(out, "Token expires:  %s\n", tok.ExpiresAt.UTC().Format(time.RFC3339))
-			}
-			if len(tok.AllowedModels) > 0 {
-				fmt.Fprintf(out, "Allowed models: %s\n", strings.Join(tok.AllowedModels, ", "))
-			}
-			return nil
+				if tok.TenantID != "" {
+					fmt.Fprintf(w, "Tenant ID:      %s\n", output.Cell(tok.TenantID, 80))
+				}
+				if !tok.ExpiresAt.IsZero() {
+					fmt.Fprintf(w, "Token expires:  %s\n", tok.ExpiresAt.UTC().Format(time.RFC3339))
+				}
+				if len(tok.AllowedModels) > 0 {
+					fmt.Fprintf(w, "Allowed models: %s\n", output.Cell(strings.Join(tok.AllowedModels, ", "), 256))
+				}
+				return nil
+			})
 		},
 	}
 
 	c.Flags().BoolVar(&asJSON, "json", false, "Print status as JSON")
 	return c
+}
+
+func mapGatewayCLIError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var coded exitCoder
+	if errors.As(err, &coded) {
+		return err
+	}
+	if errors.Is(err, gateway.ErrUnauthorized) || errors.Is(err, gateway.ErrForbidden) {
+		return authError("%w", err)
+	}
+	var budgetErr *gateway.BudgetError
+	if errors.As(err, &budgetErr) {
+		return err
+	}
+	var urlErr *url.Error
+	var netErr net.Error
+	if errors.As(err, &urlErr) || errors.As(err, &netErr) || strings.Contains(err.Error(), "HTTP 5") {
+		return networkError("%w", err)
+	}
+	return err
 }
 
 func validateGatewayProviderFlag(provider string) error {

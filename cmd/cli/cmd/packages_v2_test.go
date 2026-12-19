@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,7 +76,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 
 	t.Run("block_with_override with reason posts to /pkgfirewall/overrides and allows", func(t *testing.T) {
 		var posted pkgpolicy.OverrideRequest
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.Equal(t, http.MethodPost, r.Method)
 			require.Equal(t, "/pkgfirewall/overrides", r.URL.Path)
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
@@ -93,7 +94,66 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "fresh-pkg", posted.PackageName)
 		require.Equal(t, "needed for urgent hotfix", posted.Reason)
+		require.Equal(t, "npm install fresh-pkg@1.0.0", posted.Command)
 		require.Contains(t, errOut.String(), "break-glass override recorded")
+		require.Contains(t, errOut.String(), "security team notified")
+	})
+
+	t.Run("block_with_override fails closed when override POST fails even if OverrideNotifySecurity=false", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		client := &api.Client{BaseURL: srv.URL, Token: "tok", HTTPClient: srv.Client()}
+		var errOut bytes.Buffer
+		err := evaluateAndEnforcePackageRun(
+			t.Context(), &errOut, cooldownReport,
+			pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierBlockWithOverride, OverrideNotifySecurity: false},
+			client, []string{"npm", "install", "fresh-pkg@1.0.0"}, "npm install fresh-pkg@1.0.0", "needed for urgent hotfix",
+		)
+		require.Error(t, err)
+		require.Equal(t, ExitFindings, ExitCodeForError(err))
+		require.NotContains(t, errOut.String(), "security team notified")
+	})
+
+	t.Run("block_with_override without notify does not print security team notified", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_2", CreatedAt: time.Now().UTC()})
+		}))
+		defer srv.Close()
+
+		client := &api.Client{BaseURL: srv.URL, Token: "tok", HTTPClient: srv.Client()}
+		var errOut bytes.Buffer
+		err := evaluateAndEnforcePackageRun(
+			t.Context(), &errOut, cooldownReport,
+			pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierBlockWithOverride, OverrideNotifySecurity: false},
+			client, []string{"npm", "install", "fresh-pkg@1.0.0"}, "npm install fresh-pkg@1.0.0", "needed for urgent hotfix",
+		)
+		require.NoError(t, err)
+		require.Contains(t, errOut.String(), "break-glass override recorded")
+		require.NotContains(t, errOut.String(), "security team notified")
+	})
+
+	t.Run("interactive TTY prompt overrides block_with_override", func(t *testing.T) {
+		var posted pkgpolicy.OverrideRequest
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
+			_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_tty", CreatedAt: time.Now().UTC()})
+		}))
+		defer srv.Close()
+
+		client := &api.Client{BaseURL: srv.URL, Token: "tok", HTTPClient: srv.Client()}
+		var errOut bytes.Buffer
+		in := strings.NewReader("y\ninteractive hotfix reason\n")
+		err := evaluateAndEnforcePackageRunWithInput(
+			t.Context(), in, &errOut, true, cooldownReport,
+			pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierBlockWithOverride, OverrideNotifySecurity: true},
+			client, []string{"npm", "install", "fresh-pkg@1.0.0"}, "npm install fresh-pkg@1.0.0", "",
+		)
+		require.NoError(t, err)
+		require.Equal(t, "interactive hotfix reason", posted.Reason)
+		require.Contains(t, errOut.String(), "Override this block? [y/N]")
 	})
 
 	t.Run("block_with_override refuses malware even with override reason", func(t *testing.T) {
@@ -150,7 +210,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 
 		t.Run("allowLicenseOverride=true permits override for "+rule, func(t *testing.T) {
 			var posted pkgpolicy.OverrideRequest
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
 				_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_lic", CreatedAt: time.Now().UTC()})
 			}))
@@ -175,8 +235,9 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 }
 
 func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "1")
 	now := time.Now().UTC().Truncate(time.Second)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/exception-requests/explain":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -257,4 +318,150 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 	require.Contains(t, ovrOut.String(), "brew:jq@1.7.1")
 	require.Contains(t, ovrOut.String(), "CI tooling update")
 	require.Contains(t, ovrOut.String(), "alice@acme.com")
+}
+
+func TestPackagesHookRespectsEnforcementTier(t *testing.T) {
+	rep := pkgpolicy.Report{
+		Verdicts: []pkgpolicy.Verdict{{
+			Package:     pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "fresh-pkg", Version: "1.0.0"},
+			Status:      pkgpolicy.StatusBlocked,
+			Action:      "hide",
+			Rule:        "cooldown",
+			Reason:      "Published 2 hours ago.",
+			Requestable: true,
+		}},
+	}
+
+	gate, text := hookGateForReport(rep, pkgpolicy.UnavailableWarn, pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierAudit})
+	require.Equal(t, pkgpolicy.GateAllow, gate)
+	require.Empty(t, text)
+
+	gate, text = hookGateForReport(rep, pkgpolicy.UnavailableWarn, pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierWarn})
+	require.Equal(t, pkgpolicy.GateWarn, gate)
+	require.Contains(t, text, "fresh-pkg")
+
+	gate, text = hookGateForReport(rep, pkgpolicy.UnavailableWarn, pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierBlockWithOverride})
+	require.Equal(t, pkgpolicy.GateDeny, gate)
+	require.Contains(t, text, "--override-reason")
+
+	gate, text = hookGateForReport(rep, pkgpolicy.UnavailableWarn, pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierHardBlock})
+	require.Equal(t, pkgpolicy.GateDeny, gate)
+	require.NotContains(t, text, "--override-reason")
+}
+
+func TestPackagesPolicyExceptionsAndRequestsAdminCommands(t *testing.T) {
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "1")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/policy":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"policyRevision": 11,
+				"gatewayHost":    "gw.acme.nullify.ai",
+				"policy": map[string]any{
+					"mode":                   "enforce",
+					"enforcementTier":        "block_with_override",
+					"allowLicenseOverride":   true,
+					"overrideNotifySecurity": true,
+					"vulnBlockSeverity":      "high",
+					"ecosystems": map[string]any{
+						"npm":  map[string]any{"enabled": true, "mode": "enforce"},
+						"pypi": map[string]any{"enabled": true, "mode": "warn"},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/exceptions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"exceptions": []map[string]any{{
+					"id":          "exc_1",
+					"state":       "active",
+					"kind":        "allow",
+					"ecosystem":   "npm",
+					"name":        "lodash",
+					"versionSpec": "4.17.21",
+					"scopeKind":   "tenant",
+					"expiresAt":   "2027-01-01T00:00:00Z",
+					"reason":      "Approved core dependency",
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/exception-requests":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pendingTotal": 1,
+				"requests": []map[string]any{{
+					"id":            "req_9",
+					"state":         "pending",
+					"ecosystem":     "pypi",
+					"name":          "requests",
+					"versionSpec":   "2.32.3",
+					"rule":          "cooldown",
+					"requester":     "dev@acme.com",
+					"requestedDays": 14,
+					"reason":        "Needed for API client",
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/pkgfirewall/exception-requests/req_9/approve":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"request": map[string]any{
+					"id":          "req_9",
+					"state":       "approved",
+					"ecosystem":   "pypi",
+					"name":        "requests",
+					"exceptionId": "exc_99",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/pkgfirewall/exception-requests/req_9/deny":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"request": map[string]any{
+					"id":        "req_9",
+					"state":     "denied",
+					"ecosystem": "pypi",
+					"name":      "requests",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := &api.Client{BaseURL: srv.URL, Token: "tok", HTTPClient: srv.Client()}
+
+	var polOut bytes.Buffer
+	require.NoError(t, runPackagesPolicy(t.Context(), &polOut, client, false))
+	require.Contains(t, polOut.String(), "Enforcement Tier:       block_with_override")
+	require.Contains(t, polOut.String(), "npm")
+	require.Contains(t, polOut.String(), "pypi")
+
+	var excOut bytes.Buffer
+	require.NoError(t, runPackagesExceptions(t.Context(), &excOut, client, "active", 20, false))
+	require.Contains(t, excOut.String(), "exc_1")
+	require.Contains(t, excOut.String(), "npm:lodash@4.17.21")
+
+	var reqListOut bytes.Buffer
+	require.NoError(t, runPackagesRequestsList(t.Context(), &reqListOut, client, "pending", 20, false))
+	require.Contains(t, reqListOut.String(), "req_9")
+	require.Contains(t, reqListOut.String(), "pypi:requests@2.32.3")
+
+	var approveOut bytes.Buffer
+	require.NoError(t, runPackagesRequestApprove(t.Context(), &approveOut, client, "req_9", 14, "ok", "", "", nil, false))
+	require.Contains(t, approveOut.String(), "Approved package exception request req_9")
+	require.Contains(t, approveOut.String(), "exc_99")
+
+	var denyOut bytes.Buffer
+	require.NoError(t, runPackagesRequestDeny(t.Context(), &denyOut, client, "req_9", "nope", false))
+	require.Contains(t, denyOut.String(), "Denied package exception request req_9")
+}
+
+func TestPythonAndRubyShimFastPath(t *testing.T) {
+	require.False(t, isPythonPackageManagerArgs([]string{"script.py"}))
+	require.False(t, isPythonPackageManagerArgs([]string{"-c", "print(1)"}))
+	require.False(t, isPythonPackageManagerArgs([]string{"--version"}))
+	require.False(t, isPythonPackageManagerArgs([]string{"-m", "http.server"}))
+	require.True(t, isPythonPackageManagerArgs([]string{"-m", "pip", "install", "requests"}))
+	require.True(t, isPythonPackageManagerArgs([]string{"-u", "-m", "pip", "--quiet", "install", "requests"}))
+	require.True(t, isPythonPackageManagerArgs([]string{"-B", "-m", "uv", "pip", "install", "requests"}))
+
+	require.False(t, isRubyPackageManagerArgs([]string{"app.rb"}))
+	require.False(t, isRubyPackageManagerArgs([]string{"-e", "puts 1"}))
+	require.True(t, isRubyPackageManagerArgs([]string{"-S", "gem", "install", "rack"}))
+	require.True(t, isRubyPackageManagerArgs([]string{"-S", "bundle", "install"}))
 }

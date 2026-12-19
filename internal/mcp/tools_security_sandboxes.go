@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -57,44 +59,87 @@ func registerCheckPackageTool(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_check_package",
 			mcp.WithDescription("Evaluate an open-source package against the organization's Package Firewall policy."),
-			mcp.WithString("ecosystem", mcp.Required(), mcp.Description("Package ecosystem (e.g. npm, pypi, go, cargo, gem, brew, conda, pytorch)")),
+			mcp.WithString("ecosystem", mcp.Required(), mcp.Description("Package ecosystem (npm, pypi, go, cargo, gem, brew, conda, pytorch, maven, nuget)")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Package name")),
 			mcp.WithString("version", mcp.Description("Package version (optional)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args := req.GetArguments()
-			eco := strings.TrimSpace(getStringArg(args, "ecosystem"))
+			eco := strings.ToLower(strings.TrimSpace(getStringArg(args, "ecosystem")))
 			name := strings.TrimSpace(getStringArg(args, "name"))
+			version := strings.TrimSpace(getStringArg(args, "version"))
 			if eco == "" || name == "" {
 				return toolError(errors.New("ecosystem and name are required")), nil
 			}
-			return wrapTyped(c.ListPkgfirewallExceptionRequestsExplain(ctx, api.ListPkgfirewallExceptionRequestsExplainInput{
+			if err := checkSecretInput("name", name); err != nil {
+				return toolError(err), nil
+			}
+			if version == "" {
+				return redactToolResult(wrapTyped(c.ListPkgfirewallExplain(ctx, api.ListPkgfirewallExplainInput{
+					Ecosystem: &eco,
+					Name:      &name,
+				})))
+			}
+			return redactToolResult(wrapTyped(c.ListPkgfirewallExceptionRequestsExplain(ctx, api.ListPkgfirewallExceptionRequestsExplainInput{
 				Ecosystem: &eco,
 				Name:      &name,
-				Version:   optionalString(getStringArg(args, "version")),
-			}))
+				Version:   &version,
+			})))
 		},
 	)
 }
 
-func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client) {
+func confineWorkspaceDir(root, candidate string) (string, error) {
+	base := strings.TrimSpace(root)
+	if base == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		base = cwd
+	}
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace root: %w", err)
+	}
+	if realBase, err := filepath.EvalSymlinks(absBase); err == nil {
+		absBase = realBase
+	}
+	if strings.TrimSpace(candidate) == "" {
+		return absBase, nil
+	}
+	target := candidate
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(absBase, target)
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve target directory: %w", err)
+	}
+	if realTarget, err := filepath.EvalSymlinks(absTarget); err == nil {
+		absTarget = realTarget
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("dir %q is outside the trusted workspace root", candidate)
+	}
+	return absTarget, nil
+}
+
+func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerCheckPackageTool(s, c)
 
 	s.AddTool(
 		readOnlyTool("nullify_scan_diff_security",
 			mcp.WithDescription("Run a fast local secret and SAST security check against uncommitted or staged git changes."),
-			mcp.WithString("dir", mcp.Description("Repository directory to scan (defaults to current working directory)")),
+			mcp.WithString("dir", mcp.Description("Repository directory within the trusted workspace root (defaults to workspace root)")),
 			mcp.WithBoolean("staged", mcp.Description("When true, scan only staged changes instead of all working tree changes")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args := req.GetArguments()
-			dir := strings.TrimSpace(getStringArg(args, "dir"))
-			if dir == "" {
-				cwd, err := os.Getwd()
-				if err != nil {
-					return toolError(err), nil
-				}
-				dir = cwd
+			dir, err := confineWorkspaceDir(d.WorkspaceDir, getStringArg(args, "dir"))
+			if err != nil {
+				return toolError(err), nil
 			}
 			staged, _ := getBoolArg(args, "staged")
 			res, err := scanDiffSecurity(ctx, dir, staged)
@@ -105,7 +150,7 @@ func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client
 			if err != nil {
 				return toolError(err), nil
 			}
-			return toolResult(string(b)), nil
+			return redactToolResult(toolResult(string(b)), nil)
 		},
 	)
 
@@ -141,7 +186,7 @@ func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client
 				params.Set("offset", strconv.Itoa(n))
 			}
 			data, err := doAPIGet(ctx, c, "/manager/sandboxes", params)
-			return wrapRaw(data, err)
+			return redactToolResult(wrapRaw(data, err))
 		},
 	)
 
@@ -156,7 +201,7 @@ func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client
 				return toolError(errors.New("sandbox_id is required")), nil
 			}
 			data, err := doAPIGet(ctx, c, "/manager/sandboxes/"+url.PathEscape(id)+"/diff", nil)
-			return wrapRaw(data, err)
+			return redactToolResult(wrapRaw(data, err))
 		},
 	)
 }
@@ -167,7 +212,7 @@ func registerSandboxWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			mcp.WithDescription("Launch a new cloud agent sandbox for coding or security work."),
 			mcp.WithString("prompt", mcp.Required(), mcp.Description("Task instructions for the sandbox agent")),
 			mcp.WithString("mode", mcp.Description("Sandbox mode (default coding)"), mcp.Enum("coding", "security")),
-			mcp.WithString("agent_backend", mcp.Description("Agent backend name")),
+			mcp.WithString("agent_backend", mcp.Description("Agent backend name (default nullify)"), mcp.Enum("nullify", "claude-code", "codex", "cursor-agent", "antigravity")),
 			mcp.WithString("model", mcp.Description("Model identifier")),
 			mcp.WithString("repository_id", mcp.Description("Internal repository ID")),
 			mcp.WithString("repo_name", mcp.Description("Repository owner/name (defaults to server repository)")),
@@ -182,9 +227,16 @@ func registerSandboxWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if prompt == "" {
 				return toolError(errors.New("prompt is required")), nil
 			}
+			if err := checkSecretInput("prompt", prompt); err != nil {
+				return toolError(err), nil
+			}
 			mode := strings.TrimSpace(getStringArg(args, "mode"))
 			if mode == "" {
 				mode = "coding"
+			}
+			agentBackend := strings.TrimSpace(getStringArg(args, "agent_backend"))
+			if agentBackend == "" {
+				agentBackend = "nullify"
 			}
 			repoName := strings.TrimSpace(getStringArg(args, "repo_name"))
 			if repoName == "" {
@@ -192,11 +244,9 @@ func registerSandboxWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			}
 
 			body := map[string]any{
-				"mode":   mode,
-				"prompt": prompt,
-			}
-			if v := strings.TrimSpace(getStringArg(args, "agent_backend")); v != "" {
-				body["agentBackend"] = v
+				"mode":         mode,
+				"prompt":       prompt,
+				"agentBackend": agentBackend,
 			}
 			if v := strings.TrimSpace(getStringArg(args, "model")); v != "" {
 				body["model"] = v
@@ -221,7 +271,7 @@ func registerSandboxWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			}
 
 			data, err := doAPIPost(ctx, c, "/manager/sandboxes", nil, body)
-			return wrapRaw(data, err)
+			return redactToolResult(wrapRaw(data, err))
 		},
 	)
 }

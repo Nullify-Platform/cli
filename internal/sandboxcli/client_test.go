@@ -100,7 +100,7 @@ func TestClientEndpoints(t *testing.T) {
 		})
 	})
 
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
 
 	sc := NewClient(&client.NullifyClient{
@@ -367,4 +367,95 @@ func TestMonorepoSandboxWireContracts(t *testing.T) {
 	require.Equal(t, "https://github.com/acme/api/pull/99", pr.EffectiveURL())
 	require.Equal(t, 99, pr.EffectiveNumber())
 	require.Equal(t, "fix/auth", pr.Branch)
+}
+
+func TestClientEnforcesBearerAllowedAndNoRedirects(t *testing.T) {
+	var gotAuth string
+	var redirectHits atomic.Int32
+
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/manager/sandboxes/redirect-me" {
+			http.Redirect(w, r, "/manager/sandboxes/landed", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/manager/sandboxes/landed" {
+			redirectHits.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(Sandbox{SessionID: "sb-1", Status: "running"})
+	}))
+	defer plainSrv.Close()
+
+	sc := NewClient(&client.NullifyClient{
+		BaseURL:    plainSrv.URL,
+		Token:      "secret-token",
+		HttpClient: plainSrv.Client(),
+	}, map[string]string{"orgId": "org-1"})
+
+	// Plain HTTP must never carry Authorization header.
+	_, err := sc.Get(t.Context(), "sb-1")
+	require.NoError(t, err)
+	require.Empty(t, gotAuth)
+
+	// Redirects must not be followed.
+	_, err = sc.Get(t.Context(), "redirect-me")
+	require.Error(t, err)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, http.StatusFound, apiErr.StatusCode)
+	require.Equal(t, int32(0), redirectHits.Load())
+}
+
+func TestFollowDoesNotSkipPagesWhenLastSeqExceedsReturnedEvents(t *testing.T) {
+	var calls atomic.Int32
+	var seenSinceSeqs []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenSinceSeqs = append(seenSinceSeqs, r.URL.Query().Get("sinceSeq"))
+		switch calls.Add(1) {
+		case 1:
+			// Server reports stream head LastSeq=10 while returning only page [1, 2].
+			_ = json.NewEncoder(w).Encode(EventsResponse{
+				Events: []Event{
+					{Seq: 1, Type: "stdout", Content: "one"},
+					{Seq: 2, Type: "stdout", Content: "two"},
+				},
+				LastSeq: 10,
+				HasMore: true,
+				Status:  "running",
+			})
+		case 2:
+			require.Equal(t, "2", r.URL.Query().Get("sinceSeq"))
+			_ = json.NewEncoder(w).Encode(EventsResponse{
+				Events: []Event{
+					{Seq: 3, Type: "stdout", Content: "three"},
+					{Seq: 4, Type: "status", Status: "completed", Content: "done"},
+				},
+				LastSeq: 4,
+				HasMore: false,
+				Status:  "completed",
+			})
+		default:
+			t.Errorf("unexpected extra poll")
+		}
+	}))
+	defer srv.Close()
+
+	sc := NewClient(&client.NullifyClient{
+		BaseURL:    srv.URL,
+		HttpClient: srv.Client(),
+	}, nil)
+
+	var seqs []uint64
+	err := sc.Follow(t.Context(), "sb-paged", 0, FollowOptions{
+		PollInterval:   time.Millisecond,
+		StopOnTerminal: true,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+	}, func(ev Event) error {
+		seqs = append(seqs, ev.Seq)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1, 2, 3, 4}, seqs)
+	require.Equal(t, []string{"", "2"}, seenSinceSeqs)
 }

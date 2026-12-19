@@ -11,9 +11,12 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/mark3labs/mcp-go/mcp"
+
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 const maxRawResponseBytes = 10 << 20
@@ -35,9 +38,6 @@ func doAPIRequest(ctx context.Context, c *api.Client, method, path string, query
 	}
 
 	merged := url.Values{}
-	for k, v := range c.DefaultParams {
-		merged.Set(k, v)
-	}
 	for k, vals := range query {
 		for i, v := range vals {
 			if i == 0 {
@@ -46,6 +46,15 @@ func doAPIRequest(ctx context.Context, c *api.Client, method, path string, query
 				merged.Add(k, v)
 			}
 		}
+	}
+	// DefaultParams hold tenant/org scope and must always override tool query params.
+	for k, v := range c.DefaultParams {
+		for existing := range merged {
+			if strings.EqualFold(existing, k) {
+				merged.Del(existing)
+			}
+		}
+		merged.Set(k, v)
 	}
 
 	fullURL := c.BaseURL + path
@@ -114,6 +123,30 @@ func getBoolArg(args map[string]any, key string) (bool, bool) {
 	return b, ok
 }
 
+func checkSecretInput(field, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	if len(scanfile.Find(value)) > 0 {
+		return fmt.Errorf("%s contains potential credentials; remove secrets before calling this tool", field)
+	}
+	return nil
+}
+
+func redactToolResult(res *mcp.CallToolResult, err error) (*mcp.CallToolResult, error) {
+	if err != nil || res == nil {
+		return res, err
+	}
+	for i, c := range res.Content {
+		if tc, ok := c.(mcp.TextContent); ok {
+			redacted, _ := scanfile.Redact(tc.Text)
+			tc.Text = redacted
+			res.Content[i] = tc
+		}
+	}
+	return res, nil
+}
+
 func resolveRepositoryID(ctx context.Context, c *api.Client, explicitID, repoName string) (string, error) {
 	if id := strings.TrimSpace(explicitID); id != "" {
 		return id, nil
@@ -124,6 +157,31 @@ func resolveRepositoryID(ctx context.Context, c *api.Client, explicitID, repoNam
 	}
 
 	owner, name, hasSlash := strings.Cut(repo, "/")
+	var contextShortMatch string
+	if ctxRepos, err := c.ListContextRepositories(ctx, api.ListContextRepositoriesInput{Limit: limitPtr(200)}); err == nil && ctxRepos != nil {
+		for k, v := range ctxRepos.RepositoryIds {
+			if strings.EqualFold(k, repo) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), nil
+			}
+		}
+		for _, r := range ctxRepos.Repositories {
+			if r.ID == nil || strings.TrimSpace(*r.ID) == "" {
+				continue
+			}
+			rID := strings.TrimSpace(*r.ID)
+			rName := ""
+			if r.Name != nil {
+				rName = strings.TrimSpace(*r.Name)
+			}
+			if strings.EqualFold(rName, repo) || strings.EqualFold(rID, repo) {
+				return rID, nil
+			}
+			if hasSlash && strings.EqualFold(rName, name) && contextShortMatch == "" {
+				contextShortMatch = rID
+			}
+		}
+	}
+
 	searchTerm := repo
 	if hasSlash && name != "" {
 		searchTerm = name
@@ -134,6 +192,9 @@ func resolveRepositoryID(ctx context.Context, c *api.Client, explicitID, repoNam
 		Limit:  limitPtr(50),
 	})
 	if err != nil {
+		if contextShortMatch != "" {
+			return contextShortMatch, nil
+		}
 		return "", fmt.Errorf("resolve repository %q: %w", repo, err)
 	}
 
@@ -144,6 +205,9 @@ func resolveRepositoryID(ctx context.Context, c *api.Client, explicitID, repoNam
 		if !hasSlash && (strings.EqualFold(r.Repository, repo) || strings.EqualFold(r.RepositoryID, repo)) {
 			return r.RepositoryID, nil
 		}
+	}
+	if contextShortMatch != "" {
+		return contextShortMatch, nil
 	}
 	return "", fmt.Errorf("repository %q was not found", repo)
 }

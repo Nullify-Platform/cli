@@ -22,11 +22,11 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "-") {
-			if arg == "push" && unsafePush {
+			if (arg == "push" || (arg == "lfs" && gitSubcommand(args[i+1:]) == "push") || (arg == "subtree" && gitSubcommand(args[i+1:]) == "push")) && unsafePush {
 				return call, usageError("unsupported Git push configuration. Use -C to select the repository and remove command-line overrides")
 			}
-			if arg == "commit" && unsafeCommit {
-				return call, usageError("unsupported Git commit configuration. Remove core.hooksPath or hook overrides")
+			if (arg == "commit" || arg == "merge" || arg == "cherry-pick" || arg == "rebase" || arg == "am") && unsafeCommit {
+				return call, usageError("unsupported Git commit configuration. Remove core.hooksPath, include.path, credential.helper, or hook overrides")
 			}
 			call.prefix, call.command, call.args = args[:i], arg, args[i+1:]
 			return call, nil
@@ -99,7 +99,71 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 }
 
 func unsafeGitHookConfig(name string) bool {
-	return name == "core.hookspath" || strings.HasPrefix(name, "hook.") || name == "core.fsmonitor"
+	return name == "core.hookspath" ||
+		strings.HasPrefix(name, "hook.") ||
+		name == "core.fsmonitor" ||
+		name == "include.path" ||
+		strings.HasPrefix(name, "includeif.") ||
+		name == "credential.helper" ||
+		strings.HasPrefix(name, "credential.")
+}
+
+func gitSubcommand(args []string) string {
+	for _, a := range args {
+		if a == "--" {
+			return ""
+		}
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
+}
+
+func parseNoVerifyOnly(command string, args []string) error {
+	for _, a := range args {
+		if a == "--" {
+			return nil
+		}
+		if strings.HasPrefix(a, "--") {
+			key, _, _ := strings.Cut(a, "=")
+			if key == "--no-verify" || (len(key) >= 6 && strings.HasPrefix("--no-verify", key)) {
+				return usageError("the Git firewall requires hook verification on git %s (remove --no-verify)", command)
+			}
+		}
+	}
+	return nil
+}
+
+func extractSubcommandPushTarget(command string, args []string) string {
+	// Skip the "push" verb and command flags to locate the remote argument.
+	seenPush := false
+	valued := map[string]bool{"-P": true, "--prefix": true, "--annotate": true, "-m": true, "--message": true}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if !seenPush {
+			if a == "push" {
+				seenPush = true
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			if !strings.Contains(a, "=") && valued[a] {
+				i++
+			}
+			continue
+		}
+		if command == "lfs" || command == "subtree" {
+			return a
+		}
+	}
+	return ""
 }
 
 func parseCommitOptions(args []string) error {

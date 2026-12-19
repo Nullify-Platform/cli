@@ -2,6 +2,7 @@ package seccmd
 
 import (
 	"context"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -70,7 +71,7 @@ func TestLogsAndTracesCommands(t *testing.T) {
 
 func TestDocsCommand(t *testing.T) {
 	f := &fakeAPI{routes: []route{
-		ok("GET", "/context/vault/file", `{"files":[{"documentId":"doc-1","fileName":"incident-runbook.md"}]}`),
+		ok("GET", "/context/vault/files", `{"files":[{"documentId":"doc-1","fileName":"incident-runbook.md"}]}`),
 		ok("POST", "/context/vault/search", `{"results":[{"documentId":"doc-1","fileName":"incident-runbook.md","text":"Page on-call SRE immediately"}]}`),
 		ok("GET", "/context/vault/document/doc-1/text", `{"documentId":"doc-1","fileName":"incident-runbook.md","text":"Step 1: check dashboards","truncated":false}`),
 	}}
@@ -95,7 +96,7 @@ func TestDocsCommand(t *testing.T) {
 func TestBlastRadiusCommand(t *testing.T) {
 	f := &fakeAPI{routes: []route{
 		ok("GET", "/context/asset-graph/retrieve", `{"results":[{"nodeId":"node-api","name":"acme/api"}]}`),
-		ok("GET", "/context/asset-graph/nodes/node-api/reachability", `{"isInternetFacing":true,"status":"reachable","path":[{"id":"internet"},{"id":"alb"},{"id":"node-api"}]}`),
+		ok("GET", "/context/asset-graph/reachability", `{"isInternetFacing":true,"status":"reachable","path":[{"id":"internet"},{"id":"alb"},{"id":"node-api"}]}`),
 		ok("GET", "/context/asset-graph/attack-paths", `{"attackPaths":[{"id":"ap-1","entryNodeId":"internet","entryNodeKind":"internet","terminalNodeId":"prod-db","terminalNodeKind":"database","pathNodeIds":["internet","alb","node-api","prod-db"],"maxFindingSeverity":"critical"}]}`),
 	}}
 	svc := f.service("acme/api", "")
@@ -237,4 +238,98 @@ func indexOfString(haystack, needle string) int {
 		}
 	}
 	return -1
+}
+
+func TestFactoryContractsAndSecurityFixes(t *testing.T) {
+	t.Run("owners decodes structured CodeOwnerEntry", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/admin/repositories", `{"repositories":[{"owner":"acme","repository":"api","repositoryId":"repo-9","isEnrolled":true}]}`),
+			ok("GET", "/admin/code-ownership", `{"team":"Core","lead":{"name":"Alice","email":"alice@acme.io"},"owners":[{"name":"Bob","username":"bob"}],"reviewers":[{"username":"carol"}],"slackChannel":"#core"}`),
+		}}
+		svc := f.service("acme/api", "")
+		res, err := svc.Owners(context.Background(), "")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "Lead:           Alice")
+		require.Contains(t, res.Text, "Bob (@bob)")
+		require.Contains(t, res.Text, "@carol")
+	})
+
+	t.Run("firewall decodes nested policy and override fields", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/admin/git-firewall/policy", `{"policy":{"revision":7,"vulnMinSeverity":"critical","rules":{"secrets":"block"}}}`),
+			ok("GET", "/admin/git-firewall/events", `{"events":[{"rule":"protectedRefs","repository":"acme/api","overrideReason":"emergency fix","userEmail":"oncall@acme.io"}]}`),
+			ok("GET", "/pkgfirewall/policy", `{"policy":{"enforcementTier":"block","vulnBlockSeverity":"high","ecosystems":["go","npm"]}}`),
+			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"go","packageName":"example.com/mod","reason":"approved exception","userEmail":"sec@acme.io"}]}`),
+		}}
+		svc := f.service("acme/api", "")
+		res, err := svc.Firewall(context.Background(), "")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "Revision: 7")
+		require.Contains(t, res.Text, "emergency fix")
+		require.Contains(t, res.Text, "go/example.com/mod")
+
+		ov, err := svc.Overrides(context.Background(), "")
+		require.NoError(t, err)
+		require.Contains(t, ov.Text, "oncall@acme.io")
+		require.Contains(t, ov.Text, "sec@acme.io")
+		require.Contains(t, ov.Text, "go/example.com/mod")
+	})
+
+	t.Run("recipe falls back to per-project resolution", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/admin/repositories", `{"repositories":[{"owner":"acme","repository":"api","repositoryId":"repo-9","isEnrolled":true}]}`),
+			ok("GET", "/context/repositories/repo-9", `{"repository":{"id":"repo-9","name":"acme/api","projects":[{"id":"p-1","name":"service"}]}}`),
+			ok("GET", "/context/repositories/repo-9/projects/p-1/execution-recipe", `{"resolution":{"status":"resolved","trust":"verified","recipe":{"steps":[{"phase":"setup","command":"go mod tidy"},{"phase":"test","command":"go test ./..."}]}}}`),
+		}}
+		svc := f.service("acme/api", "")
+		res, err := svc.Recipe(context.Background(), "")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "service")
+		require.Contains(t, res.Text, "go test ./...")
+	})
+
+	t.Run("rules merges ground rules and remember supports team scope", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/context/repositories", `{"repositories":[{"id":"42","name":"acme/api"}]}`),
+			ok("GET", "/context/organization", `{"summary":"Fintech"}`),
+			ok("GET", "/manager/groundrules", `{"groundRules":{"disablePrCreation":true,"disableTicketClosure":true}}`),
+			ok("POST", "/context/memories/search", `{"results":[{"memory":{"id":"m1","content":"Run lint"}}]}`),
+			ok("POST", "/context/memories", `{"memory":{"id":"m2"}}`),
+		}}
+		svc := f.service("acme/api", "")
+
+		res, err := svc.Rules(context.Background(), "")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "Automated PR creation is disabled")
+		require.Contains(t, res.Text, "Automated ticket closure is disabled")
+
+		rem, err := svc.Remember(context.Background(), "--scope team Deploy on Fridays only with approval")
+		require.NoError(t, err)
+		require.NotNil(t, rem.Proposal)
+		_, err = rem.Proposal.Apply(context.Background())
+		require.NoError(t, err)
+		require.Contains(t, f.bodies[len(f.bodies)-1], `"scope":"TEAM"`)
+
+		remRepo, err := svc.Remember(context.Background(), "Always run sqlc generate")
+		require.NoError(t, err)
+		require.NotNil(t, remRepo.Proposal)
+		_, err = remRepo.Proposal.Apply(context.Background())
+		require.NoError(t, err)
+		require.Contains(t, f.bodies[len(f.bodies)-1], `"repo:42"`)
+	})
+
+	t.Run("validSnapshotURL blocks loopback and metadata endpoints", func(t *testing.T) {
+		parse := func(raw string) *url.URL {
+			u, err := url.Parse(raw)
+			require.NoError(t, err)
+			return u
+		}
+		require.True(t, validSnapshotURL(parse("https://s3.amazonaws.com/bucket/snap.tar.gz?X-Amz-Signature=abc"), false))
+		require.True(t, validSnapshotURL(parse("https://minio.corp.example/bucket/snap.tar.gz"), true))
+		require.False(t, validSnapshotURL(parse("https://127.0.0.1/secret"), true))
+		require.False(t, validSnapshotURL(parse("https://169.254.169.254/latest/meta-data/"), true))
+		require.False(t, validSnapshotURL(parse("https://[::1]/secret"), true))
+		require.False(t, validSnapshotURL(parse("https://localhost/secret"), true))
+		require.False(t, validSnapshotURL(parse("http://example.com/snap.tar.gz"), true))
+	})
 }

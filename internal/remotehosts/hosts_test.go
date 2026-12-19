@@ -133,31 +133,48 @@ func TestDoctorAndInstallDaemon(t *testing.T) {
 		RemoteBin: "nullify",
 	}
 
-	t.Run("happy path", func(t *testing.T) {
+	t.Run("happy path single round-trip", func(t *testing.T) {
+		calls := 0
 		runner := func(_ context.Context, args []string) (string, string, error) {
+			calls++
 			script := args[len(args)-1]
-			switch {
-			case script == "true":
-				return "", "", nil
-			case strings.Contains(script, "version"):
-				return "/usr/local/bin/nullify\n1.2.3", "", nil
-			case strings.Contains(script, "daemon status"):
-				return `{"running":true,"pid":4242}`, "", nil
-			case strings.Contains(script, "tmux"):
-				return "/usr/bin/tmux\ntmux 3.4", "", nil
-			case strings.Contains(script, "cursor-agent"):
-				return "claude=1\ncodex=1\ncursor-agent=0\nagy=1\nantigravity=0", "", nil
-			default:
-				return "", "", nil
-			}
+			require.Contains(t, script, "===NULLIFY_SECTION:OS===")
+			require.Contains(t, script, "===NULLIFY_SECTION:LINGER===")
+			return strings.Join([]string{
+				"===NULLIFY_SECTION:OS===",
+				"Linux",
+				"===NULLIFY_SECTION:NULLIFY===",
+				"/usr/local/bin/nullify",
+				"1.2.3",
+				"===NULLIFY_SECTION:DAEMON===",
+				`{"running":true,"pid":4242}`,
+				"===NULLIFY_SECTION:TMUX===",
+				"/usr/bin/tmux",
+				"tmux 3.4",
+				"===NULLIFY_SECTION:CLIS===",
+				"claude=1",
+				"codex=1",
+				"cursor-agent=0",
+				"agy=1",
+				"antigravity=0",
+				"===NULLIFY_SECTION:DISK===",
+				"10485760",
+				"===NULLIFY_SECTION:LINGER===",
+				"Linger=yes",
+			}, "\n"), "", nil
 		}
 
 		report := Doctor(t.Context(), cfg, runner)
+		require.Equal(t, 1, calls, "doctor must complete in a single SSH round-trip")
 		require.True(t, report.SSHReachable)
+		require.Equal(t, "Linux", report.OS)
 		require.True(t, report.RemoteBinFound)
 		require.Equal(t, "1.2.3", report.RemoteVersion)
 		require.True(t, report.DaemonRunning)
 		require.True(t, report.TmuxAvailable)
+		require.Equal(t, int64(10485760), report.DiskFreeKB)
+		require.NotNil(t, report.LingerEnabled)
+		require.True(t, *report.LingerEnabled)
 		require.True(t, report.InstalledCLIs["claude"])
 		require.True(t, report.InstalledCLIs["codex"])
 		require.False(t, report.InstalledCLIs["cursor-agent"])
@@ -175,7 +192,7 @@ func TestDoctorAndInstallDaemon(t *testing.T) {
 		require.Contains(t, report.Checks[0].Detail, "Permission denied")
 	})
 
-	t.Run("install daemon with and without service", func(t *testing.T) {
+	t.Run("install daemon avoids racing service start and supports install-cli", func(t *testing.T) {
 		var scripts []string
 		runner := func(_ context.Context, args []string) (string, string, error) {
 			scripts = append(scripts, args[len(args)-1])
@@ -189,6 +206,16 @@ func TestDoctorAndInstallDaemon(t *testing.T) {
 
 		_, err = InstallDaemon(t.Context(), cfg, true, runner)
 		require.NoError(t, err)
-		require.Equal(t, "'nullify' daemon install-service && 'nullify' daemon start", scripts[1])
+		require.Contains(t, scripts[1], "'nullify' daemon install-service")
+		require.Contains(t, scripts[1], "daemon status --json")
+		require.NotEqual(t, "'nullify' daemon install-service && 'nullify' daemon start", scripts[1])
+
+		_, err = InstallDaemonWithOptions(t.Context(), cfg, InstallDaemonOptions{
+			InstallService: true,
+			InstallCLI:     true,
+		}, runner)
+		require.NoError(t, err)
+		require.Contains(t, scripts[2], "install.sh")
+		require.Contains(t, scripts[2], "'nullify' daemon install-service")
 	})
 }

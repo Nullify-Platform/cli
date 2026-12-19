@@ -254,6 +254,10 @@ func checkPackageRules(ctx context.Context, client *api.Client, gateway string, 
 			}
 			switch v.Status {
 			case pkgpolicy.StatusBlocked:
+				if v.Action == "audit" || v.Action == "warn" || v.EnforcementTier == pkgpolicy.TierAudit || v.EnforcementTier == pkgpolicy.TierWarn {
+					results[c] = nil
+					continue
+				}
 				message := "is denied by the package firewall"
 				switch v.Rule {
 				case "canary", "tenant_deny", "malware", "suspicious", "reserved_name", "typosquat", "private_namespace", "vulnerability", "not_approved", "cooldown", "license":

@@ -54,6 +54,8 @@ var validEventRules = []string{
 	"packages",
 	"integrity",
 	"automation",
+	"forcePush",
+	"largeFiles",
 	"incomplete",
 }
 
@@ -250,7 +252,7 @@ func eventRefAndCommit(updates []Update) (refName, commitSHA string) {
 // ReportDecisionEvents posts audit, warn, block, and override events for a firewall decision,
 // emitting one event per violated rule to match the RecordGitFirewallEventInput wire contract.
 // Telemetry errors for audit, warn, and block are fail-open. When overrideReason is supplied
-// for an overridable block, override telemetry fails closed if policy.OverrideNotifySecurity is true.
+// for an overridable block, override telemetry always fails closed if persistence fails.
 func ReportDecisionEvents(
 	ctx context.Context,
 	client *api.Client,
@@ -310,7 +312,7 @@ func ReportDecisionEvents(
 				OverrideReason: cleanReason,
 				Summary:        summarizeRuleFindings(decision.BlockedFindings, rule),
 			})
-			if postErr != nil && policy.OverrideNotifySecurity {
+			if postErr != nil {
 				return false, fmt.Errorf("%w: %w", ErrOverrideNotificationRequired, postErr)
 			}
 		}

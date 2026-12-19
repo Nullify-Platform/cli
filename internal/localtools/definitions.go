@@ -22,19 +22,19 @@ const readDescription = `Reads a text file on the user's computer and returns it
 
 - file_path is an absolute path, or a path relative to the working directory (cwd).
 - By default it returns up to {readLines} lines from the start of the file. For a large file, read a range with offset (first line, 1-based) and limit (number of lines, 1 to {readLines}). Read the whole file unless it is large; a file over {readWhole} must be read in ranges, and a file over {readRange} cannot be read.
-- Output is in cat -n format: line number, a tab, then the line. The number and the tab are not part of the file. Never put them in local_edit's old_string.
+- Output is in cat -n format: line number, a tab, then the line. The number and the tab are not part of the file. Never put them in {prefix}edit's old_string.
 - Lines longer than {lineRunes} characters are cut. When output is cut short, a note at the end gives the offset to continue from.
-- Only regular text files can be read. Binary files and folders are refused. Use local_glob to list files.
+- Only regular text files can be read. Binary files and folders are refused. Use {prefix}glob to list files.
 - Some files need the user's approval: files outside the working directory, and files likely to hold secrets such as .env. If the user declines, do not try to read the file another way.
-- local_edit fails on an existing file unless you read it with this tool since the user's last message; a range of the file is enough. local_write fails to replace or append to an existing file unless your reads since the user's last message showed every line in full: a range, a read cut short by the output limit, or a line cut at {lineRunes} characters counts only for the lines it showed in full. You can read several files in a row.`
+- {prefix}edit fails on an existing file unless you read it with this tool since the user's last message; a range of the file is enough. {prefix}write fails to replace or append to an existing file unless your reads since the user's last message showed every line in full: a range, a read cut short by the output limit, or a line cut at {lineRunes} characters counts only for the lines it showed in full. You can read several files in a row.`
 
 const writeDescription = `Writes a file on the user's computer.
 
 - file_path is an absolute path, or a path relative to the working directory (cwd). Missing parent folders are created.
 - content must be at most {writeSize}. For a larger file, write the first part, then add the rest in parts of at most {writeSize} with append set to true.
 - append false (the default) creates the file or replaces all of its contents. append true adds content to the end of a file that you read or wrote since the user's last message.
-- Before you replace or append to an existing file, read all of it with local_read since the user's last message. The reads must show every line in full; a line cut at {lineRunes} characters does not count. The write fails if the file changed after you read it.
-- To change part of an existing file, use local_edit instead. It sends only the change.
+- Before you replace or append to an existing file, read all of it with {prefix}read since the user's last message. The reads must show every line in full; a line cut at {lineRunes} characters does not count. The write fails if the file changed after you read it.
+- To change part of an existing file, use {prefix}edit instead. It sends only the change.
 - Use this tool only for new files or full rewrites. Do not create documentation or README files unless the user asks for them.
 - An existing file keeps its line endings, byte-order mark and permission bits. It does not keep its owner, extended attributes or hard links, because the new content replaces the file. A new file gets the default permissions (umask).
 - The user may need to approve the write. They see the full content or a diff.`
@@ -42,13 +42,13 @@ const writeDescription = `Writes a file on the user's computer.
 const editDescription = `Replaces exact text in a file on the user's computer.
 
 - file_path is an absolute path, or a path relative to the working directory (cwd).
-- Read the file with local_read since the user's last message before you edit it. A range of the file is enough. The edit fails if you did not, or if the file changed after you read it.
-- old_string must match the file exactly, including whitespace and indentation. Copy it from the local_read output after the line-number tab. Never include the line-number prefix.
+- Read the file with {prefix}read since the user's last message before you edit it. A range of the file is enough. The edit fails if you did not, or if the file changed after you read it.
+- old_string must match the file exactly, including whitespace and indentation. Copy it from the {prefix}read output after the line-number tab. Never include the line-number prefix.
 - The edit fails if old_string appears more than once. Add surrounding lines to make it unique, or set replace_all to true to change every occurrence, for example to rename a variable.
 - new_string must be different from old_string. To delete text, give an empty new_string.
 - old_string and new_string together must be at most {editSize}. Make several smaller edits for a larger change.
 - Write \n for line breaks even if the file uses CRLF. The file keeps its own line endings.
-- To create a file, use local_write.
+- To create a file, use {prefix}write.
 - The user may need to approve the edit. They see a diff.`
 
 const globDescription = `Finds files by name pattern on the user's computer. Returns matching paths relative to the search folder, most recently modified first.
@@ -58,7 +58,7 @@ const globDescription = `Finds files by name pattern on the user's computer. Ret
 - .git and files ignored by .gitignore are skipped. To look inside an ignored folder, pass that folder as path.
 - Files that the user's settings do not let you read, such as credential stores, are left out and counted in a note.
 - At most {globPaths} paths are returned. When more files match, a note says so; narrow the pattern.
-- Use this tool to find files by name. Use local_grep to search file contents.`
+- Use this tool to find files by name. Use {prefix}grep to search file contents.`
 
 const grepDescription = `Searches file contents on the user's computer with a regular expression.
 
@@ -70,17 +70,17 @@ const grepDescription = `Searches file contents on the user's computer with a re
 - In content mode, -A, -B and -C (0 to {grepContext}) add context lines, and -n (default true) shows line numbers.
 - head_limit (0 to {grepMaxHead}, default {grepHead}; 0 means no count limit) caps how many lines, paths or entries come back. offset skips entries so you can page.
 - These are skipped: .git, files ignored by .gitignore, binary files and files over {grepFileSize}. Files that need the user's approval to read, such as .env, are skipped and listed in a note. Files that the user's settings do not let you read are skipped and counted in a note.
-- Use this tool for all content searches. Do not run grep or rg with local_shell.`
+- Use this tool for all content searches. Do not run grep or rg with {prefix}shell.`
 
 const shellDescription = `Runs a command with {shell} on the user's computer ({os}/{arch}) and returns its combined stdout and stderr.
 
 - Every command starts in the working directory (cwd). A cd lasts only for that command, so chain commands with && (for example: cd web && npm test). Environment changes do not persist either.
 - command must be at most {shellLines} lines and {shellBytes} bytes, so that the user can see all of it before approving. Split longer work into several commands. Quote paths that contain spaces.
-- Use the dedicated tools rather than shell equivalents: local_read, not cat, head or tail; local_edit or local_write, not sed or echo >; local_glob, not find or ls -R; local_grep, not grep or rg.
+- Use the dedicated tools rather than shell equivalents: {prefix}read, not cat, head or tail; {prefix}edit or {prefix}write, not sed or echo >; {prefix}glob, not find or ls -R; {prefix}grep, not grep or rg.
 - Environment variables that likely hold secrets are removed: names that end in TOKEN, SECRET, PASSWORD, _KEY, _PASS, _PWD, _AUTH, _COOKIE, _SESSION or WEBHOOK, such as GITHUB_TOKEN and STRIPE_KEY. If a command fails because it needs one, tell the user to run it in their own terminal.
 - Commands get no input. A command that waits for input, or opens an editor or a pager, hangs until the timeout. Use non-interactive flags such as git --no-pager, -y and --yes.
 - timeout is in milliseconds, from {shellMinMs} to {shellMaxMs}; the default is {shellDefaultMs} ({shellDefaultMinutes}). Servers, watch modes and background jobs are not supported; background processes are stopped when the command ends.
-- When output is over {shellKeep}, only the first and the last {shellHead} are kept. To keep all of a large output, redirect it to a file in the working directory and search that file with local_grep.
+- When output is over {shellKeep}, only the first and the last {shellHead} are kept. To keep all of a large output, redirect it to a file in the working directory and search that file with {prefix}grep.
 - In description, say in 5 to 10 words what the command does. The user sees it.
 - Most commands need the user's approval. If the user declines, do not retry the same command or a variant of it; ask the user what they want instead.
 - Run git commit, git push, or commands that delete or overwrite data only when the user asked for them. Never change git config or skip hooks unless the user asked.`
@@ -223,8 +223,29 @@ func hasShell(goos string) bool {
 	return goos != "windows"
 }
 
+// DefinitionsWithPrefix returns the tools to declare for env, substituting prefix before cross-tool references
+// in descriptions (for example "local_" for the hosted WebSocket server, or "" for direct gateway sessions).
+func DefinitionsWithPrefix(env Env, prefix string) []Definition {
+	return definitionsWithPrefix(env, prefix)
+}
+
+// ReadOnlyDefinitionsWithPrefix returns the read-only tool definitions with prefix applied to cross-tool references.
+func ReadOnlyDefinitionsWithPrefix(env Env, prefix string) []Definition {
+	var out []Definition
+	for _, d := range definitionsWithPrefix(env, prefix) {
+		if ReadOnlyTool(d.Name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 func definitions(env Env) []Definition {
-	r := strings.NewReplacer("{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel())
+	return definitionsWithPrefix(env, "local_")
+}
+
+func definitionsWithPrefix(env Env, prefix string) []Definition {
+	r := strings.NewReplacer("{os}", env.OS, "{arch}", env.Arch, "{shell}", shellLabel(), "{prefix}", prefix)
 	var out []Definition
 	for _, s := range toolSpecs() {
 		if s.name == toolShell && !hasShell(env.OS) || env.ReadOnly && !ReadOnlyTool(s.name) ||

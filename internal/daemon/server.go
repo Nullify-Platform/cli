@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nullify-platform/cli/internal/gitsafe"
 	"github.com/oklog/ulid/v2"
@@ -24,7 +26,9 @@ import (
 
 const (
 	defaultStopGrace     = 2 * time.Second
-	subscriberBufferSize = 512
+	subscriberBufferSize = 2048
+	defaultMaxSessions   = 64
+	maxDiffWireBytes     = MaxLine - 16*1024
 )
 
 // DefaultBaseDir returns ~/.nullify/daemon.
@@ -51,6 +55,8 @@ type ServerOptions struct {
 	BaseDir      string
 	SocketPath   string
 	RingCapacity int
+	MaxSessions  int
+	NullifyBin   string
 }
 
 // DaemonStatus describes the liveness and state of a local daemon.
@@ -73,6 +79,7 @@ type managedSession struct {
 	journal       *Journal
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
+	ptyMaster     *os.File
 	pid           int
 	stopRequested bool
 	done          chan struct{}
@@ -121,14 +128,17 @@ func (s *managedSession) appendAndBroadcast(ev JournalEvent) (JournalEvent, erro
 
 // Server listens on a local Unix socket and supervises concurrent agent sessions.
 type Server struct {
-	baseDir    string
-	socketPath string
-	pidPath    string
-	ringCap    int
-	epoch      string
+	baseDir     string
+	socketPath  string
+	pidPath     string
+	ringCap     int
+	maxSessions int
+	nullifyBin  string
+	epoch       string
 
 	mu       sync.RWMutex
 	sessions map[string]*managedSession
+	creating map[string]struct{}
 	conns    map[net.Conn]struct{}
 	listener net.Listener
 	closed   bool
@@ -154,23 +164,32 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if ringCap <= 0 {
 		ringCap = defaultRingCapacity
 	}
+	maxSessions := opts.MaxSessions
+	if maxSessions <= 0 {
+		maxSessions = defaultMaxSessions
+	}
 
 	if err := os.MkdirAll(filepath.Join(baseDir, "sessions"), journalDirPerm); err != nil {
 		return nil, fmt.Errorf("create daemon base dir: %w", err)
 	}
-	if err := os.Chmod(baseDir, journalDirPerm); err != nil {
-		return nil, fmt.Errorf("chmod daemon base dir: %w", err)
+	if !isSharedSystemDir(baseDir) {
+		if err := os.Chmod(baseDir, journalDirPerm); err != nil {
+			return nil, fmt.Errorf("chmod daemon base dir: %w", err)
+		}
 	}
 
 	return &Server{
-		baseDir:    baseDir,
-		socketPath: sockPath,
-		pidPath:    PIDPath(baseDir),
-		ringCap:    ringCap,
-		epoch:      ulid.Make().String(),
-		sessions:   make(map[string]*managedSession),
-		conns:      make(map[net.Conn]struct{}),
-		quit:       make(chan struct{}),
+		baseDir:     baseDir,
+		socketPath:  sockPath,
+		pidPath:     PIDPath(baseDir),
+		ringCap:     ringCap,
+		maxSessions: maxSessions,
+		nullifyBin:  strings.TrimSpace(opts.NullifyBin),
+		epoch:       ulid.Make().String(),
+		sessions:    make(map[string]*managedSession),
+		creating:    make(map[string]struct{}),
+		conns:       make(map[net.Conn]struct{}),
+		quit:        make(chan struct{}),
 	}, nil
 }
 
@@ -286,8 +305,10 @@ func (s *Server) prepareSocket() error {
 	if err := os.MkdirAll(sockDir, journalDirPerm); err != nil {
 		return fmt.Errorf("create socket directory: %w", err)
 	}
-	if err := os.Chmod(sockDir, journalDirPerm); err != nil {
-		return fmt.Errorf("chmod socket directory: %w", err)
+	if !isSharedSystemDir(sockDir) {
+		if err := os.Chmod(sockDir, journalDirPerm); err != nil {
+			return fmt.Errorf("chmod socket directory: %w", err)
+		}
 	}
 
 	if _, err := os.Lstat(s.socketPath); errors.Is(err, os.ErrNotExist) {
@@ -407,8 +428,35 @@ func (s *Server) handleConn(conn net.Conn) {
 		_ = conn.Close()
 	}()
 
+	if peerUIDSupported {
+		uid, err := peerUID(conn)
+		if err != nil || uid != os.Getuid() {
+			return
+		}
+	}
+
 	reader := NewReader(conn, MaxLine)
 	writer := NewWriter(conn)
+
+	writeReply := func(id string, env Envelope) bool {
+		if err := writer.Write(env); err != nil {
+			if errors.Is(err, ErrLineTooLong) {
+				return writer.Write(NewError(id, "response_too_large", "response exceeds maximum wire frame size")) == nil
+			}
+			return false
+		}
+		return true
+	}
+	writeOK := func(id string, payload any) bool {
+		resp, err := NewOK(id, payload)
+		if err != nil {
+			return writer.Write(NewError(id, "encode_error", err.Error())) == nil
+		}
+		return writeReply(id, resp)
+	}
+	writeErr := func(id, code, msg string) bool {
+		return writeReply(id, NewError(id, code, msg))
+	}
 
 	var (
 		subMu       sync.Mutex
@@ -430,60 +478,78 @@ func (s *Server) handleConn(conn net.Conn) {
 			return
 		}
 		if env.V != 0 && env.V != ProtocolVersion {
-			_ = writer.Write(NewError(env.ID, "version_mismatch", ErrVersionMismatch.Error()))
+			if !writeErr(env.ID, "version_mismatch", ErrVersionMismatch.Error()) {
+				return
+			}
 			continue
 		}
 
 		switch env.Type {
 		case TypeHello:
-			resp, _ := NewOK(env.ID, HelloResponse{
+			if !writeOK(env.ID, HelloResponse{
 				Protocol:  ProtocolName,
 				DaemonPID: os.Getpid(),
 				Epoch:     s.epoch,
-			})
-			_ = writer.Write(resp)
+			}) {
+				return
+			}
 
 		case TypePing:
-			_ = writer.Write(Envelope{V: ProtocolVersion, ID: env.ID, Type: TypePong})
+			if !writeReply(env.ID, Envelope{V: ProtocolVersion, ID: env.ID, Type: TypePong}) {
+				return
+			}
 
 		case TypePong:
 
 		case MethodSessionCreate:
 			var req CreateSessionRequest
 			if err := env.DecodePayload(&req); err != nil {
-				_ = writer.Write(NewError(env.ID, "bad_request", err.Error()))
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
 				continue
 			}
 			info, err := s.CreateSession(req)
 			if err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, info)
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, info) {
+				return
+			}
 
 		case MethodSessionList:
-			resp, _ := NewOK(env.ID, ListSessionsResponse{Sessions: s.ListSessions()})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, ListSessionsResponse{Sessions: s.ListSessions()}) {
+				return
+			}
 
 		case MethodSessionGet:
 			info, err := s.GetSession(env.SessionID)
 			if err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, info)
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, info) {
+				return
+			}
 
 		case MethodSessionAttach:
 			var req AttachRequest
 			if err := env.DecodePayload(&req); err != nil {
-				_ = writer.Write(NewError(env.ID, "bad_request", err.Error()))
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
 				continue
 			}
 			sess, err := s.lookupSession(env.SessionID)
 			if err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
 
@@ -494,24 +560,24 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			subMu.Unlock()
 
-			sub := sess.addSubscriber()
+			// Replay from journal BEFORE adding a live subscriber so disk replay
+			// never overflows the subscriber buffer while live events arrive.
 			cursor := Cursor{Epoch: req.SinceEpoch, Seq: req.SinceSeq}
 			resumeAfter, replayEvents, err := sess.journal.Replay(cursor)
 			if err != nil {
-				sess.removeSubscriber(sub)
-				_ = writer.Write(NewError(env.ID, "internal", err.Error()))
+				if !writeErr(env.ID, "internal", err.Error()) {
+					return
+				}
 				continue
 			}
 
 			info := sess.journal.Info()
-			ack, _ := NewOK(env.ID, AttachResponse{
+			if !writeOK(env.ID, AttachResponse{
 				Session:      info,
 				ResumeAfter:  resumeAfter,
 				CurrentEpoch: s.epoch,
 				LastSeq:      info.LastSeq,
-			})
-			if err := writer.Write(ack); err != nil {
-				sess.removeSubscriber(sub)
+			}) {
 				return
 			}
 
@@ -522,12 +588,32 @@ func (s *Server) handleConn(conn net.Conn) {
 					continue
 				}
 				if err := writer.Write(evEnv); err != nil {
-					sess.removeSubscriber(sub)
 					return
 				}
 				if ev.Seq > lastSent {
 					lastSent = ev.Seq
 				}
+			}
+
+			sub := sess.addSubscriber()
+			gapEvents, err := sess.journal.ReplayAfterSeq(lastSent)
+			if err != nil {
+				sess.removeSubscriber(sub)
+				return
+			}
+			for _, ev := range gapEvents {
+				if ev.Seq <= lastSent {
+					continue
+				}
+				evEnv, err := NewEventEnvelope(env.SessionID, ev)
+				if err != nil {
+					continue
+				}
+				if err := writer.Write(evEnv); err != nil {
+					sess.removeSubscriber(sub)
+					return
+				}
+				lastSent = ev.Seq
 			}
 
 			if err := writer.Write(Envelope{
@@ -595,85 +681,151 @@ func (s *Server) handleConn(conn net.Conn) {
 				delete(attachments, env.SessionID)
 			}
 			subMu.Unlock()
-			resp, _ := NewOK(env.ID, map[string]bool{"detached": true})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]bool{"detached": true}) {
+				return
+			}
 
 		case MethodSessionSend:
 			var req SendRequest
 			if err := env.DecodePayload(&req); err != nil {
-				_ = writer.Write(NewError(env.ID, "bad_request", err.Error()))
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
 				continue
 			}
 			if err := s.SendInput(env.SessionID, req.Content); err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, map[string]bool{"sent": true})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]bool{"sent": true}) {
+				return
+			}
 
 		case MethodSessionSteer:
 			var req SteerRequest
 			if err := env.DecodePayload(&req); err != nil {
-				_ = writer.Write(NewError(env.ID, "bad_request", err.Error()))
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
 				continue
 			}
 			if err := s.SteerSession(env.SessionID, req.Content); err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, map[string]bool{"steered": true})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]bool{"steered": true}) {
+				return
+			}
 
 		case MethodSessionApprove:
 			var req ApproveRequest
 			if err := env.DecodePayload(&req); err != nil {
-				_ = writer.Write(NewError(env.ID, "bad_request", err.Error()))
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
 				continue
 			}
 			if err := s.ApproveSession(env.SessionID, req); err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, map[string]bool{"recorded": true})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]bool{"recorded": true}) {
+				return
+			}
 
 		case MethodSessionPause:
 			if err := s.PauseSession(env.SessionID); err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, map[string]string{"status": StatusPaused})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]string{"status": StatusPaused}) {
+				return
+			}
 
 		case MethodSessionResume:
 			if err := s.ResumeSession(env.SessionID); err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, map[string]string{"status": StatusRunning})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]string{"status": StatusRunning}) {
+				return
+			}
 
 		case MethodSessionStop:
 			var req StopRequest
 			_ = env.DecodePayload(&req)
 			if err := s.StopSession(env.SessionID, req.Force); err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, map[string]string{"status": StatusStopped})
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, map[string]string{"status": StatusStopped}) {
+				return
+			}
+
+		case MethodSessionResize:
+			var req ResizeRequest
+			if err := env.DecodePayload(&req); err != nil {
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
+				continue
+			}
+			if err := s.ResizeSession(env.SessionID, req.Cols, req.Rows); err != nil {
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
+				continue
+			}
+			if !writeOK(env.ID, map[string]bool{"resized": true}) {
+				return
+			}
+
+		case MethodSessionSignal:
+			var req SignalRequest
+			if err := env.DecodePayload(&req); err != nil {
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
+				continue
+			}
+			if err := s.SignalSession(env.SessionID, req.Signal); err != nil {
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
+				continue
+			}
+			if !writeOK(env.ID, map[string]bool{"signaled": true}) {
+				return
+			}
 
 		case MethodSessionDiff:
 			diffResp, err := s.SessionDiff(env.SessionID)
 			if err != nil {
-				_ = writer.Write(NewError(env.ID, errorCodeFor(err), err.Error()))
+				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
+					return
+				}
 				continue
 			}
-			resp, _ := NewOK(env.ID, diffResp)
-			_ = writer.Write(resp)
+			if !writeOK(env.ID, diffResp) {
+				return
+			}
 
 		default:
-			_ = writer.Write(NewError(env.ID, "unknown_method", fmt.Sprintf("unknown method %q", env.Type)))
+			if !writeErr(env.ID, "unknown_method", fmt.Sprintf("unknown method %q", env.Type)) {
+				return
+			}
 		}
 	}
 }
@@ -701,7 +853,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		name = id
 	}
 
-	workDir := strings.TrimSpace(req.WorkDir)
+	workDir := expandLeadingTilde(strings.TrimSpace(req.WorkDir))
 	if workDir == "" {
 		var err error
 		workDir, err = os.Getwd()
@@ -718,7 +870,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		return SessionInfo{}, fmt.Errorf("working directory %q does not exist", workDir)
 	}
 
-	program, args, agentLabel, err := resolveAgentCommand(req)
+	program, args, agentLabel, err := s.resolveAgentCommand(req)
 	if err != nil {
 		return SessionInfo{}, err
 	}
@@ -728,14 +880,35 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		s.mu.Unlock()
 		return SessionInfo{}, ErrServerClosed
 	}
-	if existing, ok := s.sessions[id]; ok {
-		info := existing.journal.Info()
-		if isActiveStatus(info.Status) {
-			s.mu.Unlock()
-			return SessionInfo{}, fmt.Errorf("%w: %s", ErrSessionExists, id)
+	if _, exists := s.sessions[id]; exists {
+		s.mu.Unlock()
+		return SessionInfo{}, fmt.Errorf("%w: %s", ErrSessionExists, id)
+	}
+	if _, inFlight := s.creating[id]; inFlight {
+		s.mu.Unlock()
+		return SessionInfo{}, fmt.Errorf("%w: %s", ErrSessionExists, id)
+	}
+	activeCount := 0
+	for _, existing := range s.sessions {
+		if isActiveStatus(existing.journal.Info().Status) {
+			activeCount++
 		}
 	}
+	if activeCount+len(s.creating) >= s.maxSessions {
+		s.mu.Unlock()
+		return SessionInfo{}, fmt.Errorf("%w: limit %d", ErrTooManySessions, s.maxSessions)
+	}
+	s.creating[id] = struct{}{}
 	s.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			s.mu.Lock()
+			delete(s.creating, id)
+			s.mu.Unlock()
+		}
+	}()
 
 	j, err := OpenJournal(s.baseDir, id, s.epoch, s.ringCap)
 	if err != nil {
@@ -744,31 +917,59 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 
 	cmd := exec.Command(program, args...)
 	cmd.Dir = workDir
-	configureProcessGroup(cmd)
-	cmd.Env = buildSessionEnv(os.Environ(), req.ViaGateway, req.Env)
+	cmd.Env = buildSessionEnv(os.Environ(), req.Env)
 
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		_ = j.Close()
-		return SessionInfo{}, fmt.Errorf("create stdin pipe: %w", err)
+	var (
+		stdinCloser io.WriteCloser
+		stdoutPipe  io.ReadCloser
+		stderrPipe  io.ReadCloser
+		ptyMaster   *os.File
+		ptySlave    *os.File
+	)
+	if req.PTY {
+		master, slave, ptyErr := openPTY(req.Cols, req.Rows)
+		if ptyErr == nil {
+			ptyMaster = master
+			ptySlave = slave
+			stdinCloser = master
+			stdoutPipe = master
+			configurePTYCommand(cmd, slave)
+		}
 	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		_ = j.Close()
-		return SessionInfo{}, fmt.Errorf("create stdout pipe: %w", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		_ = j.Close()
-		return SessionInfo{}, fmt.Errorf("create stderr pipe: %w", err)
+	if ptyMaster == nil {
+		configureProcessGroup(cmd)
+		stdinPipe, err := cmd.StdinPipe()
+		if err != nil {
+			_ = j.Close()
+			return SessionInfo{}, fmt.Errorf("create stdin pipe: %w", err)
+		}
+		outPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			_ = stdinPipe.Close()
+			_ = j.Close()
+			return SessionInfo{}, fmt.Errorf("create stdout pipe: %w", err)
+		}
+		errPipe, err := cmd.StderrPipe()
+		if err != nil {
+			_ = stdinPipe.Close()
+			_ = j.Close()
+			return SessionInfo{}, fmt.Errorf("create stderr pipe: %w", err)
+		}
+		stdinCloser = stdinPipe
+		stdoutPipe = outPipe
+		stderrPipe = errPipe
 	}
 
 	if err := cmd.Start(); err != nil {
-		_ = stdinPipe.Close()
+		if ptySlave != nil {
+			_ = ptySlave.Close()
+		}
+		_ = stdinCloser.Close()
 		_ = j.Close()
 		return SessionInfo{}, fmt.Errorf("start session process %q: %w", program, err)
+	}
+	if ptySlave != nil {
+		_ = ptySlave.Close()
 	}
 
 	now := time.Now().UTC()
@@ -787,41 +988,39 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	if err := j.InitState(info); err != nil {
 		_ = terminateProcessGroup(cmd.Process.Pid, true, 0)
 		_ = cmd.Wait()
+		_ = stdinCloser.Close()
 		_ = j.Close()
 		return SessionInfo{}, err
 	}
 
 	sess := &managedSession{
-		journal: j,
-		cmd:     cmd,
-		stdin:   stdinPipe,
-		pid:     cmd.Process.Pid,
-		done:    make(chan struct{}),
-		subs:    make(map[*subscriber]struct{}),
+		journal:   j,
+		cmd:       cmd,
+		stdin:     stdinCloser,
+		ptyMaster: ptyMaster,
+		pid:       cmd.Process.Pid,
+		done:      make(chan struct{}),
+		subs:      make(map[*subscriber]struct{}),
 	}
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
+		_ = stdinCloser.Close()
+		if stdoutPipe != nil && ptyMaster == nil {
+			_ = stdoutPipe.Close()
+		}
+		if stderrPipe != nil {
+			_ = stderrPipe.Close()
+		}
 		_ = terminateProcessGroup(cmd.Process.Pid, true, 0)
 		_ = cmd.Wait()
 		_ = j.Close()
 		return SessionInfo{}, ErrServerClosed
 	}
-	if existing, ok := s.sessions[id]; ok && isActiveStatus(existing.journal.Info().Status) {
-		s.mu.Unlock()
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		_ = terminateProcessGroup(cmd.Process.Pid, true, 0)
-		_ = cmd.Wait()
-		_ = j.Close()
-		return SessionInfo{}, fmt.Errorf("%w: %s", ErrSessionExists, id)
-	}
+	delete(s.creating, id)
 	s.sessions[id] = sess
+	committed = true
 	s.wg.Add(1)
 	s.mu.Unlock()
 
@@ -840,11 +1039,22 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	return sess.journal.Info(), nil
 }
 
-func buildSessionEnv(base []string, viaGateway bool, overrides map[string]string) []string {
-	merged := make(map[string]string, len(overrides)+1)
-	if viaGateway {
-		merged["NULLIFY_AI_GATEWAY"] = "1"
+func expandLeadingTilde(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
 	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
+}
+
+func buildSessionEnv(base []string, overrides map[string]string) []string {
+	merged := make(map[string]string, len(overrides))
 	for k, v := range overrides {
 		if k != "" {
 			merged[k] = v
@@ -883,44 +1093,81 @@ func buildSessionEnv(base []string, viaGateway bool, overrides map[string]string
 	return out
 }
 
-func resolveAgentCommand(req CreateSessionRequest) (string, []string, string, error) {
+func (s *Server) resolveNullifyBin() string {
+	if s.nullifyBin != "" {
+		return s.nullifyBin
+	}
+	if p, err := exec.LookPath("nullify"); err == nil && p != "" {
+		return p
+	}
+	return "nullify"
+}
+
+func gatewayProviderForAgent(agent string) string {
+	switch agent {
+	case "claude-code":
+		return "anthropic"
+	case "codex":
+		return "openai"
+	default:
+		return "all"
+	}
+}
+
+func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string, string, error) {
+	nullifyBin := s.resolveNullifyBin()
+	var program string
+	var args []string
+	var label string
+
 	if strings.TrimSpace(req.Command) != "" {
-		label := strings.TrimSpace(req.Agent)
+		label = strings.TrimSpace(req.Agent)
 		if label == "" {
 			label = "custom"
 		}
-		return req.Command, req.Args, label, nil
+		program = req.Command
+		args = append([]string(nil), req.Args...)
+	} else {
+		agent := strings.TrimSpace(req.Agent)
+		if agent == "" {
+			agent = "claude-code"
+		}
+		label = agent
+
+		switch agent {
+		case "claude-code":
+			program, args = "claude", append([]string(nil), req.Args...)
+		case "codex":
+			program, args = "codex", append([]string(nil), req.Args...)
+		case "cursor-agent":
+			program, args = "cursor-agent", append([]string(nil), req.Args...)
+		case "antigravity":
+			if _, err := exec.LookPath("agy"); err == nil {
+				program = "agy"
+			} else {
+				program = "antigravity"
+			}
+			args = append([]string(nil), req.Args...)
+		case "gateway":
+			return nullifyBin, append([]string{"chat", "--backend", "gateway"}, req.Args...), agent, nil
+		case "shell":
+			shell := os.Getenv("SHELL")
+			if shell == "" {
+				shell = "/bin/sh"
+			}
+			program, args = shell, append([]string(nil), req.Args...)
+		default:
+			return "", nil, "", fmt.Errorf("%w: unknown agent %q", ErrInvalidAction, agent)
+		}
 	}
 
-	agent := strings.TrimSpace(req.Agent)
-	if agent == "" {
-		agent = "claude-code"
+	if req.ViaGateway {
+		wrapped := make([]string, 0, 6+len(args))
+		wrapped = append(wrapped, "gateway", "exec", "--provider", gatewayProviderForAgent(label), "--", program)
+		wrapped = append(wrapped, args...)
+		return nullifyBin, wrapped, label, nil
 	}
-
-	switch agent {
-	case "claude-code":
-		return "claude", req.Args, agent, nil
-	case "codex":
-		return "codex", req.Args, agent, nil
-	case "cursor-agent":
-		return "cursor-agent", req.Args, agent, nil
-	case "antigravity":
-		if _, err := exec.LookPath("agy"); err == nil {
-			return "agy", req.Args, agent, nil
-		}
-		return "antigravity", req.Args, agent, nil
-	case "gateway":
-		args := append([]string{"chat"}, req.Args...)
-		return "nullify", args, agent, nil
-	case "shell":
-		shell := os.Getenv("SHELL")
-		if shell == "" {
-			shell = "/bin/sh"
-		}
-		return shell, req.Args, agent, nil
-	default:
-		return "", nil, "", fmt.Errorf("%w: unknown agent %q", ErrInvalidAction, agent)
-	}
+	return program, args, label, nil
 }
 
 func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCloser) {
@@ -928,15 +1175,20 @@ func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCl
 	defer close(sess.done)
 
 	var ioWG sync.WaitGroup
-	ioWG.Add(2)
-	go func() {
-		defer ioWG.Done()
-		streamPipe(stdout, EventKindStdout, "stdout", sess)
-	}()
-	go func() {
-		defer ioWG.Done()
-		streamPipe(stderr, EventKindStderr, "stderr", sess)
-	}()
+	if stdout != nil {
+		ioWG.Add(1)
+		go func() {
+			defer ioWG.Done()
+			streamPipe(stdout, EventKindStdout, "stdout", sess)
+		}()
+	}
+	if stderr != nil {
+		ioWG.Add(1)
+		go func() {
+			defer ioWG.Done()
+			streamPipe(stderr, EventKindStderr, "stderr", sess)
+		}()
+	}
 
 	ioWG.Wait()
 	waitErr := sess.cmd.Wait()
@@ -957,6 +1209,7 @@ func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCl
 		_ = sess.stdin.Close()
 		sess.stdin = nil
 	}
+	sess.ptyMaster = nil
 	sess.pid = 0
 	sess.mu.Unlock()
 
@@ -1201,7 +1454,42 @@ func (s *Server) StopSession(id string, force bool) error {
 	return nil
 }
 
-// SessionDiff returns git diff output for a session's working directory.
+// ResizeSession updates the PTY window size for a PTY-backed running session.
+func (s *Server) ResizeSession(id string, cols, rows uint16) error {
+	sess, err := s.lookupSession(id)
+	if err != nil {
+		return err
+	}
+	if cols == 0 || rows == 0 {
+		return fmt.Errorf("%w: cols and rows must be > 0", ErrInvalidAction)
+	}
+	sess.mu.Lock()
+	master := sess.ptyMaster
+	sess.mu.Unlock()
+	if master == nil {
+		return fmt.Errorf("%w: session %s is not attached to a PTY", ErrInvalidAction, id)
+	}
+	return resizePTY(master, cols, rows)
+}
+
+// SignalSession delivers a POSIX signal (for example SIGINT or SIGTERM) to the
+// running session process group.
+func (s *Server) SignalSession(id, sigName string) error {
+	sess, err := s.lookupSession(id)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	pid := sess.pid
+	sess.mu.Unlock()
+	if pid <= 0 {
+		return fmt.Errorf("%w: session %s is not running", ErrInvalidAction, id)
+	}
+	return sendProcessGroupSignal(pid, sigName)
+}
+
+// SessionDiff returns git diff output for a session's working directory,
+// truncated safely below MaxLine so the wire response always fits in one frame.
 func (s *Server) SessionDiff(id string) (DiffResponse, error) {
 	sess, err := s.lookupSession(id)
 	if err != nil {
@@ -1239,10 +1527,63 @@ func (s *Server) SessionDiff(id string) (DiffResponse, error) {
 		}
 	}
 
+	return capDiffResponse(workDir, diffOut, maxDiffWireBytes), nil
+}
+
+func capDiffResponse(workDir, diffOut string, maxWire int) DiffResponse {
+	resp := DiffResponse{WorkDir: workDir, Diff: diffOut}
+	if raw, err := json.Marshal(resp); err == nil && len(raw) <= maxWire {
+		return resp
+	}
+
+	origLen := len(diffOut)
+	limit := min(origLen, maxWire)
+	for limit > 0 {
+		for limit > 0 && !utf8.RuneStart(diffOut[limit]) {
+			limit--
+		}
+		omitted := origLen - limit
+		candidate := DiffResponse{
+			WorkDir:   workDir,
+			Diff:      fmt.Sprintf("%s\n... [diff truncated: %d bytes omitted]\n", diffOut[:limit], omitted),
+			Truncated: true,
+		}
+		if raw, err := json.Marshal(candidate); err == nil && len(raw) <= maxWire {
+			return candidate
+		}
+		step := max(limit/8, 4096)
+		if step >= limit {
+			limit = 0
+		} else {
+			limit -= step
+		}
+	}
 	return DiffResponse{
-		WorkDir: workDir,
-		Diff:    diffOut,
-	}, nil
+		WorkDir:   workDir,
+		Diff:      fmt.Sprintf("... [diff truncated: %d bytes omitted]\n", origLen),
+		Truncated: true,
+	}
+}
+
+func isSharedSystemDir(dir string) bool {
+	cleaned := filepath.Clean(dir)
+	resolved := cleaned
+	if eval, err := filepath.EvalSymlinks(cleaned); err == nil {
+		resolved = filepath.Clean(eval)
+	}
+	sysTmp := filepath.Clean(os.TempDir())
+	sysTmpResolved := sysTmp
+	if eval, err := filepath.EvalSymlinks(sysTmp); err == nil {
+		sysTmpResolved = filepath.Clean(eval)
+	}
+
+	for _, candidate := range []string{cleaned, resolved} {
+		switch candidate {
+		case "/", "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/run", "/var/run", "/dev/shm", sysTmp, sysTmpResolved:
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) lookupSession(id string) (*managedSession, error) {
@@ -1272,6 +1613,8 @@ func errorCodeFor(err error) string {
 		return "unsupported_platform"
 	case errors.Is(err, ErrServerClosed):
 		return "server_closed"
+	case errors.Is(err, ErrTooManySessions):
+		return "too_many_sessions"
 	default:
 		return "internal"
 	}

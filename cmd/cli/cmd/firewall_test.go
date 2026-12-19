@@ -44,6 +44,11 @@ func TestUserFirewallLifecycle(t *testing.T) {
 	for range 2 {
 		require.NoError(t, f.change(cmd, true))
 	}
+	// Verify both ~/.zshrc and ~/.zshenv were activated for zsh.
+	zshenv := filepath.Join(filepath.Dir(f.profile), ".zshenv")
+	zshenvActive, err := localfirewall.ProfileActive(zshenv, f.bin)
+	require.NoError(t, err)
+	require.True(t, zshenvActive)
 	require.False(t, f.checks()[1].OK)
 	t.Setenv("PATH", f.bin+":"+native)
 	for _, check := range f.checks() {
@@ -73,6 +78,7 @@ func TestUserFirewallLifecycle(t *testing.T) {
 	data, err := os.ReadFile(f.profile)
 	require.NoError(t, err)
 	require.Equal(t, original, string(data))
+	require.NoFileExists(t, zshenv)
 	require.NoFileExists(t, filepath.Join(f.bin, "git"))
 	require.FileExists(t, filepath.Join(native, "git"))
 }
@@ -218,4 +224,45 @@ func TestFirewallDoctorCoverageChecksGitCommitAndPush(t *testing.T) {
 	require.Contains(t, checks[0].Detail, "git push")
 	require.Equal(t, "Managed settings", checks[1].Name)
 	require.True(t, checks[1].OK)
+}
+
+func TestFirewallStatusAndCanaryTestCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	native := filepath.Join(home, "native")
+	require.NoError(t, os.Mkdir(native, 0o700))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(native, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
+	require.NoError(t, localfirewall.SetProfile(f.profile, f.bin, true))
+	require.NoError(t, localfirewall.Install(f.bin, self, []string{"git"}))
+	t.Setenv("PATH", f.bin+":"+native)
+
+	// Status text and JSON output.
+	st := firewallStatusOutput{
+		BinDir:        f.bin,
+		ShellProfile:  f.profile,
+		ProfileActive: true,
+		ShimmedTools:  []string{"git"},
+	}
+	var textOut, jsonOut bytes.Buffer
+	require.NoError(t, writeFirewallStatus(&textOut, st, false))
+	require.Contains(t, textOut.String(), "Shell Profile:")
+	require.Contains(t, textOut.String(), "Active Shims:    1 (git)")
+	require.NoError(t, writeFirewallStatus(&jsonOut, st, true))
+	var decoded firewallStatusOutput
+	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &decoded))
+	require.True(t, decoded.ProfileActive)
+	require.Equal(t, []string{"git"}, decoded.ShimmedTools)
+
+	// Offline secret & SAST canary checks pass.
+	checks := runFirewallCanaryChecks(t.Context(), f)
+	byName := make(map[string]routingCheck)
+	for _, c := range checks {
+		byName[c.Name] = c
+	}
+	require.True(t, byName["Shims"].OK, byName["Shims"].Detail)
+	require.True(t, byName["Secret canary"].OK, byName["Secret canary"].Detail)
+	require.True(t, byName["Code vuln canary"].OK, byName["Code vuln canary"].Detail)
 }

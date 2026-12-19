@@ -3,6 +3,7 @@ package tui
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path"
@@ -93,7 +94,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return runResume(m, "")
-	case "f5", "ctrl+a":
+	case "f5", "alt+f":
 		return m.toggleFleet()
 	case "esc":
 		if m.home.open && m.input.Value() == "" {
@@ -526,7 +527,7 @@ var (
 	}
 	secCompletionPriority = map[string]int{
 		"home": 1, "help": 2, "clear": 3,
-		"inbox": 4, "findings": 5, "campaigns": 6, "posture": 7, "pentests": 8,
+		"inbox": 4, "findings": 5, "campaigns": 6, "posture": 7, "pentest": 8,
 		"approvals": 9, "network": 10, "security-review": 11, "firewall": 12, "overrides": 13,
 		"agents": 14, "agent": 15, "workflow": 16, "mode": 17, "search": 18,
 		"status": 19, "review": 20,
@@ -848,8 +849,11 @@ func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
 		return m, nil
 	}
 	m.reopening = true
-	reopen, api, old, parent := m.opts.Reopen, m.opts.API, m.session, m.ctx
+	reopen, api, old, parent := m.opts.Reopen, m.opts.API, m.session, m.baseCtx()
 	return m, func() tea.Msg {
+		if reopen == nil {
+			return reopenedMsg{err: errors.New("reopening chats is unavailable on this backend")}
+		}
 		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 
@@ -861,7 +865,7 @@ func (m model) reopen(chatID string, withHistory, clear bool) (model, tea.Cmd) {
 			old.Close()
 		}
 		var history []chat.HistoryMessage
-		if withHistory {
+		if withHistory && api != nil {
 			history, err = api.History(ctx, chatID, 20)
 		}
 		return reopenedMsg{session: session, history: history, err: err, clear: clear, resumed: withHistory, release: context.AfterFunc(parent, session.Close)}

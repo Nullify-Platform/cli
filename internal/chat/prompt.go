@@ -124,6 +124,8 @@ type PromptContext struct {
 	OS   string
 	// Mode is the permission mode: default, acceptEdits or plan.
 	Mode string
+	// PersonaMode selects Developer ("dev") or Security Engineer ("sec") framing.
+	PersonaMode string
 	// LocalTools is set when the turn declares local tools.
 	LocalTools bool
 	// RepoSent is set when the message carries the repository in Message.LocalRepository, so the prompt leaves it out.
@@ -138,11 +140,35 @@ func LocalRepositoryOf(repo Repo) *LocalRepository {
 	return &LocalRepository{Remote: repo.Remote, Branch: repo.Branch}
 }
 
+// PersonaSystemPrompt returns a full system prompt tailored to personaMode ("dev" or "sec")
+// for direct AI Gateway sessions.
+func PersonaSystemPrompt(personaMode string) string {
+	switch strings.ToLower(strings.TrimSpace(personaMode)) {
+	case "dev":
+		return "You are Nullify in Developer Mode — an autonomous software engineering partner with built-in security guardrails. " +
+			"Prioritize shipping clean, well-tested code, following repository execution recipes and standing ground rules, " +
+			"checking packages against Package Firewall policy before adding dependencies, and preventing security regressions in diffs and PRs."
+	case "sec":
+		return "You are Nullify in Security Engineer Mode — a product security and SecOps command center partner. " +
+			"Prioritize triaging findings by exploitability and blast radius, analyzing cloud exposures, attack paths, and IAM posture, " +
+			"auditing break-glass firewall overrides, driving remediation campaigns, and producing precise, evidence-backed security guidance."
+	default:
+		return "You are Nullify, a security-aware engineering assistant in the terminal. " +
+			"Use available local and Nullify platform tools to answer accurately with evidence from the workspace and organization."
+	}
+}
+
 // ExtraSystemPrompt returns the extra system prompt of a turn, at most 900 bytes. The mode and local tool
 // instructions come first, so a long folder path cannot push them past the limit.
 func ExtraSystemPrompt(pc PromptContext) string {
 	var b strings.Builder
 	b.WriteString("Terminal session in the Nullify CLI.")
+	switch strings.ToLower(strings.TrimSpace(pc.PersonaMode)) {
+	case "dev":
+		b.WriteString(" Persona: Developer (software engineer: prioritize clean implementation, tests, recipes, and preventing regressions).")
+	case "sec":
+		b.WriteString(" Persona: Security Engineer (AppSec/SecOps: prioritize risk triage, blast radius, campaigns, overrides, and posture).")
+	}
 	if !pc.LocalTools {
 		b.WriteString(" Local tools are off in this session: you cannot read or change files on the user's computer.")
 	} else {

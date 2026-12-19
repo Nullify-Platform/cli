@@ -138,10 +138,17 @@ func gitScopeArgs() []string {
 	return args
 }
 
-func preflightGitPush(ctx context.Context, cmd *cobra.Command, self, dir, target string, single bool) error {
+func preflightGitPush(ctx context.Context, cmd *cobra.Command, self, dir, target string, single bool, overrideReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	args := append(gitScopeArgs(), "git", "check-destination")
+	args := append(gitScopeArgs(), "git")
+	if gitNoCache(cmd) {
+		args = append(args, "--no-cache")
+	}
+	if overrideReason != "" {
+		args = append(args, "--override-reason="+overrideReason)
+	}
+	args = append(args, "check-destination")
 	if single {
 		args = append(args, "--one")
 	}
@@ -163,19 +170,46 @@ func checkGitDestination(ctx context.Context, cmd *cobra.Command, single bool) e
 	if managedPush() && (managedSettings.Org == "" || managedSettings.Host == "") {
 		return errors.New("the managed Git firewall requires a workspace host and organisation")
 	}
+	if gitNoCache(cmd) {
+		ctx = gitfirewall.WithNoCache(ctx)
+	}
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
 		return authError("cannot authenticate the Git firewall. Run 'nullify auth login'")
 	}
-	p, err := gitfirewall.FetchPolicy(ctx, authCtx.APIClient())
+	client := authCtx.APIClient()
+	p, err := gitfirewall.FetchPolicyCached(ctx, client)
 	if err != nil {
 		return networkError("%w", err)
 	}
-	decision := p.CheckDestinations(ctx, ".", string(raw), single)
+	target := string(raw)
+	decision := p.CheckDestinations(ctx, ".", target, single)
 	for _, f := range decision.Findings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall [destination] %s\n", f.Message)
 	}
+	repo := gitfirewall.Repository(target)
+	if repo == "" {
+		repo = currentGitRepoCanonical(ctx)
+	}
+	if repo == "" {
+		repo = target
+	}
+	overrideReason := ""
+	if !single {
+		overrideReason = gitOverrideReason(cmd)
+	}
+	overridden, evErr := gitfirewall.ReportDecisionEvents(ctx, client, p, "push", repo, nil, decision, overrideReason)
+	if evErr != nil {
+		return withExitCode(ExitFindings, evErr)
+	}
+	if overridden {
+		printGitOverrideRecorded(cmd.ErrOrStderr(), p.OverrideNotifySecurity)
+		return nil
+	}
 	if decision.Blocked {
+		if !single && decision.OverridableOnly {
+			printGitOverrideHint(cmd.ErrOrStderr(), "push", p.OverrideNotifySecurity)
+		}
 		return withExitCode(ExitFindings, errors.New("blocked Git push destination"))
 	}
 	return nil

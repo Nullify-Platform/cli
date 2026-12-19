@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -35,6 +34,9 @@ func newDaemonCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if format := resolvedOutputFormat(cmd, false); format != "table" {
+				return printStructuredData(cmd, format, status)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Daemon running (pid=%d, socket=%s, epoch=%s)\n", status.PID, status.SocketPath, status.Epoch)
 			return nil
 		},
@@ -64,10 +66,8 @@ func newDaemonCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if statusJSON || outputFmt == "json" && cmd.Flags().Lookup("output") != nil && cmd.Flags().Lookup("output").Changed {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(status)
+			if format := resolvedOutputFormat(cmd, statusJSON); format != "table" {
+				return printStructuredData(cmd, format, status)
 			}
 			if status.Running {
 				fmt.Fprintf(cmd.OutOrStdout(), "Status:   running\nPID:      %d\nEpoch:    %s\nSocket:   %s\nSessions: %d\n",
@@ -116,10 +116,19 @@ func newDaemonCmd() *cobra.Command {
 				return err
 			}
 			if dryRun {
+				if format := resolvedOutputFormat(cmd, false); format != "table" {
+					return printStructuredData(cmd, format, res)
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "# %s\n%s", res.Path, res.Content)
 				return nil
 			}
+			if format := resolvedOutputFormat(cmd, false); format != "table" {
+				return printStructuredData(cmd, format, res)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Installed %s service at %s (enabled=%v)\n", res.Platform, res.Path, res.Enabled)
+			if res.LingerNote != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", res.LingerNote)
+			}
 			return nil
 		},
 	}
@@ -145,10 +154,11 @@ func newDaemonCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if sessionsJSON {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(sessions)
+			if sessions == nil {
+				sessions = []daemon.SessionInfo{}
+			}
+			if format := resolvedOutputFormat(cmd, sessionsJSON); format != "table" {
+				return printStructuredData(cmd, format, sessions)
 			}
 			if len(sessions) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No daemon sessions.")

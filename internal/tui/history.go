@@ -23,6 +23,10 @@ type historyPageMsg struct {
 }
 
 func runHistory(m model, args string) (model, tea.Cmd) {
+	if m.opts.API == nil {
+		m.setHint("Saved history is unavailable on this backend.")
+		return m, nil
+	}
 	page := 1
 	if args != "" {
 		n, err := strconv.Atoi(args)

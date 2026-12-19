@@ -52,8 +52,11 @@ func TestGitSecretCheck(t *testing.T) {
 		t.Fatalf("expected redacted batch and findings, got %d calls, %d findings, %v", calls, len(findings), err)
 	}
 	output := fmt.Sprint(findings)
-	if strings.Contains(output, value) || strings.Contains(output, change.Path) {
-		t.Fatal("leaked raw match or file path")
+	if strings.Contains(output, value) {
+		t.Fatal("leaked raw secret material")
+	}
+	if !strings.Contains(output, change.Path) {
+		t.Fatalf("expected finding message to include file path %q, got %q", change.Path, output)
 	}
 	missing, err := SecretCheck("tenant/repo", nil)(t.Context(), []Change{change})
 	if err != nil || len(missing) < 2 || missing[len(missing)-1].Rule != "incomplete" {

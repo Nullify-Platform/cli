@@ -166,3 +166,58 @@ func TestTruncateBytesAndParseRemote(t *testing.T) {
 	cancel()
 	require.Empty(t, detectRepoFullNameInDir(canceledCtx, t.TempDir()))
 }
+
+func TestSessionStartHookStructuredOwnershipFallbackRecipeAndGroundRules(t *testing.T) {
+	origClient := sessionStartClientFactory
+	origDetect := sessionStartRepoDetector
+	t.Cleanup(func() {
+		sessionStartClientFactory = origClient
+		sessionStartRepoDetector = origDetect
+	})
+
+	var memoryBody string
+	sessionStartRepoDetector = func(context.Context, string) string { return "acme/payments" }
+	sessionStartClientFactory = func(context.Context) (*api.Client, error) {
+		return api.NewClient("acme.nullify.ai", "tok", map[string]string{}, api.WithHTTPClient(&http.Client{
+			Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch r.URL.Path {
+				case "/admin/repositories":
+					body = `{"repositories":[{"owner":"acme","repository":"payments","repositoryId":"repo-77","isEnrolled":true}]}`
+				case "/context/repositories/repo-77":
+					body = `{"repository":{"id":"repo-77","name":"acme/payments","projects":[{"id":"proj-1","name":"payments-api"}]}}`
+				case "/context/repositories/repo-77/projects/proj-1/execution-recipe":
+					body = `{"resolution":{"status":"resolved","trust":"verified","recipe":{"steps":[{"phase":"build","command":"go build ./..."},{"phase":"test","command":"go test ./..."}]}}}`
+				case "/manager/groundrules":
+					body = `{"groundRules":{"disablePRCreation":true}}`
+				case "/context/memories/search":
+					raw, _ := io.ReadAll(r.Body)
+					memoryBody = string(raw)
+					body = `{"results":[{"memory":{"id":"m1","content":"Always check tenant ID"}}]}`
+				case "/admin/code-ownership":
+					body = `{"team":"Payments","lead":{"name":"Alice Smith","username":"alice"},"owners":[{"name":"Bob Jones","username":"bob"}],"reviewers":[{"username":"carol"}],"slackChannel":"#payments"}`
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			}),
+		})), nil
+	}
+
+	pack, err := runSessionStartHook(context.Background(), t.TempDir())
+	require.NoError(t, err)
+	require.Contains(t, pack, "go build ./...")
+	require.Contains(t, pack, "go test ./...")
+	require.Contains(t, pack, "Automated PR creation is disabled")
+	require.Contains(t, pack, "Always check tenant ID")
+	require.Contains(t, pack, "Alice Smith (@alice)")
+	require.Contains(t, pack, "Bob Jones (@bob)")
+	require.Contains(t, pack, "@carol")
+	require.Contains(t, memoryBody, `"repo:repo-77"`)
+	require.Contains(t, memoryBody, `"repo:acme/payments"`)
+}

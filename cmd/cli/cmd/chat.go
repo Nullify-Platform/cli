@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,11 +26,13 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/checkpoint"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/hooks"
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
+	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/review"
@@ -389,6 +392,33 @@ func orgAPIClient(ctx context.Context, authCtx *commandAuthContext, query map[st
 	return api.NewClient(authCtx.DataHost, authCtx.Token, query, api.WithHTTPClient(httpClient)), nil
 }
 
+type personaTracker struct {
+	mu   sync.RWMutex
+	mode auth.PersonaMode
+}
+
+func newPersonaTracker(initial auth.PersonaMode) *personaTracker {
+	return &personaTracker{mode: initial}
+}
+
+func (p *personaTracker) Get() auth.PersonaMode {
+	if p == nil {
+		return auth.ModeDev
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.mode
+}
+
+func (p *personaTracker) Select(mode auth.PersonaMode) error {
+	if p != nil {
+		p.mu.Lock()
+		p.mode = mode
+		p.mu.Unlock()
+	}
+	return auth.SelectMode(mode)
+}
+
 // localSetup is the local tool state of a chat.
 type localSetup struct {
 	executor     *localtools.Executor
@@ -396,10 +426,12 @@ type localSetup struct {
 	declarations []chat.LocalToolDeclaration
 	offReason    string
 	// root is the trusted root of the local tools: the git root, or the working folder.
-	root      string
-	home      string
-	trustRoot string
-	trust     func() error
+	root         string
+	home         string
+	trustRoot    string
+	trust        func() error
+	trustChecked bool
+	trustStatus  permissions.TrustStatus
 }
 
 // mode returns the permission mode of the local tools.
@@ -455,7 +487,14 @@ func prepareLocalToolsOn(ctx context.Context, general chat.General, host, cwd st
 		env.Selfhosted = selfhostedtools.NewRunner(selfhostedCommand)
 	}
 
-	setup := localSetup{executor: localtools.NewExecutor(engine, env), engine: engine, root: status.Root, home: home}
+	setup := localSetup{
+		executor:     localtools.NewExecutor(engine, env),
+		engine:       engine,
+		root:         status.Root,
+		home:         home,
+		trustChecked: true,
+		trustStatus:  status,
+	}
 	for _, d := range localtools.Definitions(env) {
 		setup.declarations = append(setup.declarations, chat.LocalToolDeclaration{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema})
 	}
@@ -579,8 +618,10 @@ func connectChat(ctx context.Context, backend, prompt string, opts chatOptions, 
 		logger.Any("localTools", setup.general.LocalTools), logger.Any("newChats", setup.general.NewChats),
 		logger.Any("reviewMode", setup.general.ReviewMode))
 
-	wiring := wireChat(ctx, setup, local, cwd, ulid.Make().String())
+	tracker := newPersonaTracker(personaMode)
+	wiring := wireChatWithPersona(ctx, setup, local, cwd, ulid.Make().String(), tracker.Get)
 	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))
+	switcher := liveBackendSwitcher(opts, mode, tracker, cwd, repo, logPath)
 
 	tuiOpts := tui.Options{
 		Session: session,
@@ -619,14 +660,14 @@ func connectChat(ctx context.Context, backend, prompt string, opts chatOptions, 
 		Folder:          folder,
 		Resumed:         opened.resumed,
 		StateDir:        chatStateDir(),
-		Commands:        append(wiring.commands, backendCommandWithSwitch(auth.BackendWebSocket, nil)),
+		Commands:        append(wiring.commands, backendCommandWithSwitch(auth.BackendWebSocket, switcher)),
 		Hooks:           wiring.hooks,
 		Checkpoints:     wiring.checkpoints,
 		StatusLine:      wiring.statusLine,
 		Doctor:          wiring.doctor,
 		Usage:           wiring.usage,
 		PersonaMode:     personaMode,
-		OnModeChange:    auth.SelectMode,
+		OnModeChange:    tracker.Select,
 		Budget:          chatBudgetFetcher(wiring.clientFn),
 		Fleet:           fleet,
 		HomeWidgets:     chatHomeWidgets(wiring.clientFn, fleet),
@@ -673,6 +714,10 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 
 	ctx, stop := withStopSignals(cmd.Context())
 	defer stop()
+
+	if backendCfg, bErr := interactiveBackend(); bErr == nil && backendCfg != nil && backendCfg.Backend == auth.BackendGateway {
+		return runGatewayPrint(ctx, cmd, prompt, opts, mode)
+	}
 
 	setup, err := prepareChat(ctx)
 	if err != nil {
@@ -783,6 +828,177 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 		return withExitCode(1, fmt.Errorf("no update came from Nullify for this reply, so the reply above was read from the chat history (chat %s, request %s)",
 			chatID, result.RequestID))
 	case result.Status != chat.StatusFinished:
+		return withExitCode(1, fmt.Errorf("the reply did not finish (%s): %s", strings.ToLower(chat.SafeLine(result.Status)), chat.SafeLine(result.Reply)))
+	}
+	return nil
+}
+
+func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opts chatOptions, mode permissions.Mode) error {
+	if opts.resume != "" || opts.continueChat {
+		return usageError("gateway backend does not support --resume or --continue in print mode; select websocket to use these options")
+	}
+	personaMode, err := resolvePersonaMode()
+	if err != nil {
+		return err
+	}
+	setup, err := prepareChatForBackend(ctx, false)
+	if err != nil {
+		return err
+	}
+	cwd, err := chatWorkingDir()
+	if err != nil {
+		return fmt.Errorf("find the current folder: %w", err)
+	}
+	apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return err
+	}
+	mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return err
+	}
+	tok, err := mgr.Token(ctx)
+	if err != nil {
+		return chatExitError(fmt.Errorf("connect to ai gateway: %w", err))
+	}
+	gwClient, err := gateway.NewClient(gateway.ClientConfig{
+		Tokens:    mgr,
+		UserAgent: "Nullify-CLI/" + logger.Version,
+	})
+	if err != nil {
+		return err
+	}
+
+	local := prepareLocalTools(ctx, chat.General{LocalTools: true}, setup.auth.DataHost, cwd, mode, false)
+	repo := chat.ReadRepo(cwd)
+	folder := chatFolder(repo, cwd)
+
+	notice := func(line string) {
+		if !quiet {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
+	if local.offReason != "" {
+		notice("Local tools are off: " + chat.SafeLine(local.offReason) + ".")
+	}
+	wiring := wireChatWithPersona(ctx, setup, local, cwd, ulid.Make().String(), func() auth.PersonaMode { return personaMode })
+	for _, line := range append(wiring.info, wiring.notices...) {
+		notice(chat.SafeLine(line))
+	}
+
+	mcpDefaults := nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}
+	mcpSrv := nullifymcp.NewGatewayServer(apiClient, gatewayToolSetForPersona(personaMode), mcpDefaults)
+	platExec, err := gateway.NewMCPPlatformExecutor(ctx, mcpSrv)
+	if err != nil {
+		return fmt.Errorf("initialize in-process platform tools: %w", err)
+	}
+
+	selectedModel := opts.modelID
+	if (selectedModel == "" || selectedModel == "auto") && len(tok.AllowedModels) > 0 {
+		selectedModel = tok.AllowedModels[0]
+	}
+
+	var localDefs []localtools.Definition
+	if local.executor != nil {
+		for _, d := range local.declarations {
+			localDefs = append(localDefs, localtools.Definition{
+				Name:        d.Name,
+				Description: d.Description,
+				InputSchema: d.InputSchema,
+			})
+		}
+	}
+
+	session, err := gateway.NewSession(gateway.SessionConfig{
+		Client:        gwClient,
+		Model:         selectedModel,
+		SystemPrompt:  chat.PersonaSystemPrompt(string(personaMode)),
+		LocalRunner:   local.executor,
+		LocalTools:    localDefs,
+		PlatformTools: platExec,
+		LocalAsker:    printAsker{},
+	})
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+
+	memory := ""
+	if local.executor != nil {
+		loaded, err := chat.LoadProjectMemory(folder, cwd)
+		if err != nil {
+			notice("Some project instructions could not be read: " + chat.SafeLine(err.Error()))
+		}
+		memory = loaded.Block()
+	}
+
+	message := printMessage(chat.General{LocalTools: true}, local, repo, cwd, prompt, memory)
+	message.ModelID = selectedModel
+	if personaMode != "" {
+		message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
+			Cwd: cwd, Repo: repo, OS: runtime.GOOS, Mode: string(local.mode()),
+			PersonaMode: string(personaMode), LocalTools: local.executor != nil,
+			RepoSent: message.LocalRepository != nil,
+		})
+	}
+	if err := session.SendMessage(ctx, message); err != nil {
+		return chatExitError(err)
+	}
+
+	result := chat.TurnResult{
+		RequestID: message.RequestID,
+		Sent:      true,
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return chatExitError(ctx.Err())
+		case ev, ok := <-session.Events():
+			if !ok {
+				if result.Status == "" {
+					result.Status = chat.StatusErrored
+				}
+				goto done
+			}
+			fe, ok := ev.(chat.FrameEvent)
+			if !ok {
+				if fat, isFatal := ev.(chat.Fatal); isFatal {
+					result.Status = chat.StatusErrored
+					if fat.Err != nil {
+						result.Reply = fat.Err.Error()
+					}
+					goto done
+				}
+				continue
+			}
+			switch f := fe.Frame.(type) {
+			case chat.ResponseFrame:
+				if f.RequestID != "" && f.RequestID != message.RequestID {
+					continue
+				}
+				if f.Message != "" {
+					result.Reply = f.Message
+				}
+				if f.Status != "" && f.Status != chat.StatusInProgress {
+					result.Status = f.Status
+					goto done
+				}
+			case chat.ErrorFrame:
+				if f.RequestID != "" && f.RequestID != message.RequestID {
+					continue
+				}
+				result.Status = chat.StatusErrored
+				result.Reply = f.Message
+				goto done
+			}
+		}
+	}
+
+done:
+	if err := writePrintResult(cmd, result); err != nil {
+		return err
+	}
+	if result.Status != chat.StatusFinished {
 		return withExitCode(1, fmt.Errorf("the reply did not finish (%s): %s", strings.ToLower(chat.SafeLine(result.Status)), chat.SafeLine(result.Reply)))
 	}
 	return nil
@@ -914,6 +1130,10 @@ type chatWiring struct {
 // wireChat builds the security commands and the guards of a chat, and sets the guards on the local tools. Each part
 // that cannot start adds a notice, and the chat works without it.
 func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessionID string) chatWiring {
+	return wireChatWithPersona(ctx, setup, local, cwd, sessionID, nil)
+}
+
+func wireChatWithPersona(ctx context.Context, setup chatSetup, local localSetup, cwd, sessionID string, personaFn func() auth.PersonaMode) chatWiring {
 	var w chatWiring
 
 	c, clientErr := orgAPIClient(ctx, setup.auth, setup.rest.Query)
@@ -938,19 +1158,27 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 			Description: "Check packages against your organisation's package policy", Run: textCommand(checker.Slash)},
 		tui.ExternalCommand{Name: "secrets",
 			Description: "Scan your uncommitted changes for secrets", Run: textCommand(scanfile.SecretsCommand(cwd))},
-		chatSandboxCommand(sandboxClientForSetup(setup), cwd),
+		chatSandboxCommandForPersona(sandboxClientForSetup(setup), cwd, personaFn),
 		chatDaemonCommand(defaultDaemonSlashDeps(cwd)),
 	)
 	w.statusLine, w.usage = sec.StatusLine, sec.Usage
 
-	home, homeErr := os.UserHomeDir()
+	home := local.home
+	var homeErr error
+	if home == "" {
+		home, homeErr = os.UserHomeDir()
+	}
 	hooksCfg := hooks.Config{Home: home, Root: cwd, SessionID: sessionID}
 	if homeErr == nil {
-		switch st, err := permissions.CheckTrust(home, cwd); {
-		case err != nil:
-			w.notices = append(w.notices, "Project hooks are off, because folder trust could not be read: "+chat.SafeLine(err.Error()))
-		default:
-			hooksCfg.Root, hooksCfg.Trusted = st.Root, st.Trusted
+		if local.trustChecked {
+			hooksCfg.Root, hooksCfg.Trusted = local.trustStatus.Root, local.trustStatus.Trusted
+		} else {
+			switch st, err := permissions.CheckTrust(home, cwd); {
+			case err != nil:
+				w.notices = append(w.notices, "Project hooks are off, because folder trust could not be read: "+chat.SafeLine(err.Error()))
+			default:
+				hooksCfg.Root, hooksCfg.Trusted = st.Root, st.Trusted
+			}
 		}
 	}
 	hooksCfg = managedHooksConfig(hooksCfg, managedSettings)
@@ -1035,7 +1263,12 @@ func chatDoctorDeps(setup chatSetup, clientFn func(context.Context) (*api.Client
 // externalCommand adapts a security command to the chat.
 func externalCommand(c seccmd.Command) tui.ExternalCommand {
 	run := c.Run
-	home := map[string]string{"inbox": "Action items", "tickets": "My tickets", "reviews": "PR reviews"}
+	home := map[string]string{
+		"inbox":     "Action items",
+		"tickets":   "My tickets",
+		"reviews":   "PR reviews",
+		"campaigns": "Active campaigns",
+	}
 	return tui.ExternalCommand{HomeLabel: home[c.Name], Name: c.Name, Usage: c.Usage, Description: c.Description, Aliases: c.Aliases,
 		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
 			r, err := run(ctx, args)

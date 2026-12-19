@@ -11,8 +11,12 @@ import (
 )
 
 var (
-	// ErrUnauthorized indicates that gateway authentication or token minting failed.
+	// ErrUnauthorized indicates that gateway authentication or token minting failed (HTTP 401).
 	ErrUnauthorized = errors.New("gateway authentication failed")
+	// ErrForbidden indicates that the gateway denied access due to policy or user block (HTTP 403).
+	ErrForbidden = errors.New("ai gateway access forbidden")
+	// ErrModelNotAllowed indicates that the requested model is not allowed by tenant or user policy (HTTP 403).
+	ErrModelNotAllowed = errors.New("ai gateway model not allowed")
 	// ErrBudgetExceeded indicates that the user or tenant AI budget limit was reached.
 	ErrBudgetExceeded = errors.New("ai gateway budget exceeded")
 	// ErrRateLimited indicates that the gateway rejected the request due to rate limits.

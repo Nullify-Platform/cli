@@ -146,3 +146,127 @@ func TestTokenManagerErrorsNotCached(t *testing.T) {
 	require.Equal(t, "recovered-jwt", tok.Token)
 	require.Equal(t, srv.URL, tok.GatewayURL)
 }
+
+func TestTokenManagerZeroExpiryAnd403ClassificationAndDeadlineRetry(t *testing.T) {
+	t.Run("zero ExpiresAt is never valid forever and gets fallback TTL on mint", func(t *testing.T) {
+		now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+		require.False(t, GatewayToken{Token: "abc"}.ValidAt(now, time.Minute))
+
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"no-exp-jwt"}`))
+		}))
+		defer srv.Close()
+
+		cur := now
+		var mu sync.Mutex
+		mgr, err := NewTokenManager(TokenManagerConfig{
+			BaseURL:     srv.URL,
+			AuthToken:   func(context.Context) (string, error) { return "tok", nil },
+			HTTPClient:  srv.Client(),
+			RefreshSkew: 2 * time.Minute,
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return cur
+			},
+		})
+		require.NoError(t, err)
+
+		tok, err := mgr.Token(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "no-exp-jwt", tok.Token)
+		require.False(t, tok.ExpiresAt.IsZero())
+		require.Equal(t, int32(1), calls.Load())
+
+		// Advance past fallback TTL -> must re-mint instead of staying valid forever.
+		mu.Lock()
+		cur = cur.Add(defaultFallbackTokenTTL)
+		mu.Unlock()
+		_, err = mgr.Token(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, int32(2), calls.Load())
+	})
+
+	t.Run("403 classified separately from 401 including model not allowed", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			switch calls.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"model_not_allowed","message":"model claude-opus-4 is not allowed by tenant policy"}`))
+			default:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"user is blocked by organization policy"}`))
+			}
+		}))
+		defer srv.Close()
+
+		mgr, err := NewTokenManager(TokenManagerConfig{
+			BaseURL:    srv.URL,
+			AuthToken:  func(context.Context) (string, error) { return "tok", nil },
+			HTTPClient: srv.Client(),
+		})
+		require.NoError(t, err)
+
+		_, err = mgr.Token(t.Context())
+		require.ErrorIs(t, err, ErrForbidden)
+		require.ErrorIs(t, err, ErrModelNotAllowed)
+		require.NotErrorIs(t, err, ErrUnauthorized)
+
+		_, err = mgr.Token(t.Context())
+		require.ErrorIs(t, err, ErrForbidden)
+		require.NotErrorIs(t, err, ErrModelNotAllowed)
+		require.NotErrorIs(t, err, ErrUnauthorized)
+	})
+
+	t.Run("singleflight coalesced caller retries when leader hits DeadlineExceeded", func(t *testing.T) {
+		var calls atomic.Int32
+		firstStarted := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				close(firstStarted)
+				<-r.Context().Done()
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(GatewayToken{
+				Token:     "second-caller-jwt",
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+		}))
+		defer srv.Close()
+
+		mgr, err := NewTokenManager(TokenManagerConfig{
+			BaseURL:    srv.URL,
+			AuthToken:  func(context.Context) (string, error) { return "tok", nil },
+			HTTPClient: srv.Client(),
+		})
+		require.NoError(t, err)
+
+		shortCtx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+		defer cancel()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var err1, err2 error
+		var tok2 GatewayToken
+		go func() {
+			defer wg.Done()
+			_, err1 = mgr.Token(shortCtx)
+		}()
+		go func() {
+			defer wg.Done()
+			<-firstStarted
+			tok2, err2 = mgr.Token(t.Context())
+		}()
+		wg.Wait()
+
+		require.ErrorIs(t, err1, context.DeadlineExceeded)
+		require.NoError(t, err2)
+		require.Equal(t, "second-caller-jwt", tok2.Token)
+		require.Equal(t, int32(2), calls.Load())
+	})
+}

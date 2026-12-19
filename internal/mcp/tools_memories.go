@@ -15,7 +15,7 @@ import (
 
 var (
 	memoryClasses = []string{"episodic", "procedural", "prospective", "retrieval", "semantic"}
-	memoryScopes  = []string{"ORGANIZATION", "REPOSITORY", "CLOUD"}
+	memoryScopes  = []string{"ORGANIZATION", "REPOSITORY", "CLOUD", "TEAM", "PERSONAL"}
 	memoryTypes   = []string{
 		"KNOWLEDGE", "ANALYSIS", "AUTOFIX", "BRANCH_NAMING_CONVENTION",
 		"DISCOVERY", "ESCALATION", "FOLLOW_UP", "HISTORICAL",
@@ -45,8 +45,11 @@ func registerRecallMemoriesTool(s *server.MCPServer, c *api.Client, d Defaults) 
 			if query == "" {
 				return toolError(errors.New("query is required")), nil
 			}
+			if err := checkSecretInput("query", query); err != nil {
+				return toolError(err), nil
+			}
 
-			anchors := buildMemoryAnchors(args, d)
+			anchors := buildMemoryAnchors(ctx, c, args, d, true)
 			limit := getIntArg(args, "limit", 10)
 			in := api.CreateContextMemoriesSearchInput{
 				Query:   query,
@@ -67,7 +70,7 @@ func registerRecallMemoriesTool(s *server.MCPServer, c *api.Client, d Defaults) 
 			if inc, ok := getBoolArg(args, "include_org_wide"); ok {
 				in.IncludeOrgWide = &inc
 			}
-			return wrapTyped(c.CreateContextMemoriesSearch(ctx, in))
+			return redactToolResult(wrapTyped(c.CreateContextMemoriesSearch(ctx, in)))
 		},
 	)
 }
@@ -90,6 +93,9 @@ func registerMemoryReadTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if pattern == "" {
 				return toolError(errors.New("pattern is required")), nil
 			}
+			if err := checkSecretInput("pattern", pattern); err != nil {
+				return toolError(err), nil
+			}
 
 			in := api.CreateContextMemoriesGrepInput{
 				Pattern: pattern,
@@ -106,7 +112,7 @@ func registerMemoryReadTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if tier := getIntArg(args, "min_trust_tier", 0); tier > 0 {
 				in.MinTrustTier = &tier
 			}
-			return wrapTyped(c.CreateContextMemoriesGrep(ctx, in))
+			return redactToolResult(wrapTyped(c.CreateContextMemoriesGrep(ctx, in)))
 		},
 	)
 
@@ -130,7 +136,7 @@ func registerMemoryReadTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err != nil {
 				return toolError(err), nil
 			}
-			return toolResult(string(b)), nil
+			return redactToolResult(toolResult(string(b)), nil)
 		},
 	)
 }
@@ -156,6 +162,13 @@ func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if content == "" {
 				return toolError(errors.New("content is required")), nil
 			}
+			if err := checkSecretInput("content", content); err != nil {
+				return toolError(err), nil
+			}
+			title := strings.TrimSpace(getStringArg(args, "title"))
+			if err := checkSecretInput("title", title); err != nil {
+				return toolError(err), nil
+			}
 
 			memType := models.ModelsMemoryMemoryTypeKnowledge
 			if t := strings.TrimSpace(getStringArg(args, "memory_type")); t != "" {
@@ -166,10 +179,10 @@ func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 				Content:       content,
 				MemoryType:    memType,
 				IsUserCreated: boolPtr(true),
-				Anchors:       buildMemoryAnchors(args, d),
+				Anchors:       buildMemoryAnchors(ctx, c, args, d, false),
 				Tags:          splitCSV(getStringArg(args, "tags")),
 			}
-			if title := strings.TrimSpace(getStringArg(args, "title")); title != "" {
+			if title != "" {
 				in.Title = &title
 			}
 			if mc := strings.TrimSpace(getStringArg(args, "memory_class")); mc != "" {
@@ -184,7 +197,7 @@ func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 				val := models.ModelsMemoryPriority(pr)
 				in.Priority = &val
 			}
-			return wrapTyped(c.CreateContextMemories(ctx, in))
+			return redactToolResult(wrapTyped(c.CreateContextMemories(ctx, in)))
 		},
 	)
 
@@ -201,22 +214,43 @@ func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if id == "" || reason == "" {
 				return toolError(errors.New("memory_id and reason are required")), nil
 			}
-			return wrapTyped(c.CreateContextMemoriesMemoryIdRetract(ctx, api.CreateContextMemoriesMemoryIdRetractInput{
+			if err := checkSecretInput("reason", reason); err != nil {
+				return toolError(err), nil
+			}
+			return redactToolResult(wrapTyped(c.CreateContextMemoriesMemoryIdRetract(ctx, api.CreateContextMemoriesMemoryIdRetractInput{
 				MemoryID: id,
 				Reason:   reason,
-			}))
+			})))
 		},
 	)
 }
 
-func buildMemoryAnchors(args map[string]any, d Defaults) []string {
+func resolveRepoMemoryAnchors(ctx context.Context, c *api.Client, repo string, includeLegacyName bool) []string {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return nil
+	}
+	var anchors []string
+	if c != nil && strings.Contains(repo, "/") {
+		if id, err := resolveRepositoryID(ctx, c, "", repo); err == nil && id != "" && id != repo {
+			anchors = append(anchors, "repo:"+id)
+			if includeLegacyName {
+				anchors = append(anchors, "repo:"+repo)
+			}
+			return anchors
+		}
+	}
+	return []string{"repo:" + repo}
+}
+
+func buildMemoryAnchors(ctx context.Context, c *api.Client, args map[string]any, d Defaults, isQuery bool) []string {
 	var anchors []string
 	repo := strings.TrimSpace(getStringArg(args, "repository"))
 	if repo == "" && getStringArg(args, "scope") == string(models.ModelsMemoryScopeRepository) {
 		repo = d.Repository
 	}
 	if repo != "" {
-		anchors = append(anchors, "repo:"+repo)
+		anchors = append(anchors, resolveRepoMemoryAnchors(ctx, c, repo, isQuery)...)
 	}
 	if fp := strings.TrimSpace(getStringArg(args, "file_path")); fp != "" {
 		anchors = append(anchors, "file:"+fp)
@@ -232,6 +266,7 @@ type waysOfWorkingResult struct {
 	Team          string                                 `json:"team,omitempty"`
 	Repository    string                                 `json:"repository,omitempty"`
 	Organization  *models.EndpointsGetOrganizationOutput `json:"organization,omitempty"`
+	GroundRules   *models.ModelsManagerGroundRules       `json:"groundRules,omitempty"`
 	StandingRules []models.ModelsMemory                  `json:"standingRules"`
 	Errors        []string                               `json:"errors,omitempty"`
 }
@@ -248,7 +283,7 @@ func getWaysOfWorking(ctx context.Context, c *api.Client, team, repo string) (wa
 		anchors = append(anchors, "team:"+result.Team)
 	}
 	if result.Repository != "" {
-		anchors = append(anchors, "repo:"+result.Repository)
+		anchors = append(anchors, resolveRepoMemoryAnchors(ctx, c, result.Repository, true)...)
 	}
 
 	orgOut, orgErr := c.ListContextOrganization(ctx, api.ListContextOrganizationInput{})
@@ -256,6 +291,11 @@ func getWaysOfWorking(ctx context.Context, c *api.Client, team, repo string) (wa
 		result.Errors = append(result.Errors, "organization context: "+orgErr.Error())
 	} else {
 		result.Organization = orgOut
+	}
+
+	grOut, grErr := c.ListManagerGroundrules(ctx, api.ListManagerGroundrulesInput{})
+	if grErr == nil && grOut != nil && grOut.GroundRules != nil {
+		result.GroundRules = grOut.GroundRules
 	}
 
 	procedural := models.ModelsMemoryMemoryClassProcedural
@@ -274,7 +314,7 @@ func getWaysOfWorking(ctx context.Context, c *api.Client, team, repo string) (wa
 		}
 	}
 
-	if orgErr != nil && memErr != nil {
+	if orgErr != nil && memErr != nil && grErr != nil {
 		return result, memErr
 	}
 	return result, nil

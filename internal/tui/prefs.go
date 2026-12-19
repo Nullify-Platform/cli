@@ -18,6 +18,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/statefile"
@@ -135,6 +136,18 @@ func (m model) applyTheme(name string) model {
 	return m
 }
 
+type prefsSavedMsg struct {
+	context string
+	err     error
+}
+
+func (m model) savePrefsAsync(contextLabel string) tea.Cmd {
+	prefs := m.prefs
+	return m.rt.track(func() tea.Msg {
+		return prefsSavedMsg{context: contextLabel, err: prefs.save()}
+	})
+}
+
 func runTheme(m model, args string) (model, tea.Cmd) {
 	current := m.prefs.Theme
 	if current == "" {
@@ -150,16 +163,13 @@ func runTheme(m model, args string) (model, tea.Cmd) {
 
 	m.prefs.Theme = args
 	m = m.applyTheme(args)
-	m.scrollback.resize(m.render, m.width)
+	m.scrollback.resizeViewport(m.render, m.mainWidth(), m.height)
 	if !m.opts.Color && args != "none" {
 		m.setHint("Colours are off in this terminal, so the theme applies when they are on.")
 	} else {
 		m.setHint("Theme: " + args + ".")
 	}
-	if err := m.prefs.save(); err != nil {
-		return m, m.notice(transcript.NoticeError, "The theme applies to this session only: "+chat.SafeLine(err.Error()))
-	}
-	return m, nil
+	return m, m.savePrefsAsync("The theme applies to this session only")
 }
 
 // statusLine is what the status line under the input shows.
@@ -394,8 +404,56 @@ func (m model) defaultStatus(remaining int) string {
 		remaining -= width + 3
 		return text
 	}
-	var mode, selection, modelName, posture, branch, budget string
+	var mode, selection, modelName, posture, repo, branch, budget, fleetPart string
 	const retry = " · /posture to retry"
+
+	takeBudget := func() {
+		if b := m.budgetShortText(); b != "" {
+			if taken := take(b); taken != "" {
+				switch {
+				case m.status.budgetDone && m.status.budget.HardBlocked:
+					budget = m.theme.Error.Render(taken)
+				case m.status.budgetDone && m.status.budget.SoftWarning:
+					budget = m.theme.Accent.Render(taken)
+				default:
+					budget = taken
+				}
+			}
+		}
+	}
+	takePosture := func() {
+		if m.opts.StatusLine != nil {
+			p := m.status.posture
+			if !m.status.postureDone {
+				p = "checking posture…"
+			}
+			posture = take(strings.TrimSuffix(p, retry))
+		}
+	}
+	takeRepoBranch := func() {
+		repo = take(chat.SafeLine(repoName(m.opts.Repo.Remote)))
+		if m.opts.Repo.Branch != "" {
+			branch = take("⎇ " + chat.SafeLine(m.opts.Repo.Branch))
+		}
+	}
+	takeFleet := func() {
+		approvals, running, total := m.fleetCounts()
+		if total == 0 {
+			return
+		}
+		raw := fmt.Sprintf("fleet %d/%d", running, total)
+		if approvals > 0 {
+			raw = fmt.Sprintf("fleet !%d · %d run", approvals, running)
+		}
+		if taken := take(raw); taken != "" {
+			if approvals > 0 {
+				fleetPart = m.theme.Error.Render(taken)
+			} else {
+				fleetPart = m.theme.Accent.Render(taken)
+			}
+		}
+	}
+
 	if m.localOn {
 		name := modeName(m.mode())
 		if transcript.Cells(name) > remaining {
@@ -407,43 +465,53 @@ func (m model) defaultStatus(remaining int) string {
 	if m.opts.IDE != nil {
 		selection = take(chat.SafeLine(m.opts.IDE.Selection()))
 	}
-	if len(m.opts.Models) > 0 {
-		modelName = take(m.modelLabel())
-	}
-	if b := m.budgetShortText(); b != "" {
-		if taken := take(b); taken != "" {
-			switch {
-			case m.status.budgetDone && m.status.budget.HardBlocked:
-				budget = m.theme.Error.Render(taken)
-			case m.status.budgetDone && m.status.budget.SoftWarning:
-				budget = m.theme.Accent.Render(taken)
-			default:
-				budget = taken
-			}
+
+	var ordered []string
+	switch m.personaMode {
+	case auth.ModeDev:
+		takeRepoBranch()
+		if len(m.opts.Models) > 0 {
+			modelName = take(m.modelLabel())
 		}
-	}
-	if m.opts.StatusLine != nil {
-		posture = m.status.posture
-		if !m.status.postureDone {
-			posture = "checking posture…"
+		takeBudget()
+		takeFleet()
+		takePosture()
+		if posture != "" && m.status.posture == posture+retry && transcript.Cells(retry) <= remaining+3 {
+			posture += retry
 		}
-		posture = take(strings.TrimSuffix(posture, retry))
-	}
-	repo := take(chat.SafeLine(repoName(m.opts.Repo.Remote)))
-	if m.opts.Repo.Branch != "" {
-		branch = take("⎇ " + chat.SafeLine(m.opts.Repo.Branch))
-	}
-	if posture != "" && m.status.posture == posture+retry && transcript.Cells(retry) <= remaining+3 {
-		posture += retry
+		ordered = []string{org, repo, branch, modelName, mode, selection, budget, fleetPart, posture}
+	case auth.ModeSec:
+		takePosture()
+		takeFleet()
+		takeBudget()
+		if len(m.opts.Models) > 0 {
+			modelName = take(m.modelLabel())
+		}
+		takeRepoBranch()
+		if posture != "" && m.status.posture == posture+retry && transcript.Cells(retry) <= remaining+3 {
+			posture += retry
+		}
+		ordered = []string{org, posture, fleetPart, budget, modelName, mode, repo, branch, selection}
+	default:
+		if len(m.opts.Models) > 0 {
+			modelName = take(m.modelLabel())
+		}
+		takeBudget()
+		takePosture()
+		takeRepoBranch()
+		if posture != "" && m.status.posture == posture+retry && transcript.Cells(retry) <= remaining+3 {
+			posture += retry
+		}
+		ordered = []string{org, modelName, repo, branch, mode, selection, budget, posture}
 	}
 
 	var parts []string
-	for _, part := range []string{org, modelName, repo, branch, mode, selection, budget, posture} {
+	for _, part := range ordered {
 		if part != "" {
 			parts = append(parts, part)
 		}
 	}
-	if len(parts) == 0 && m.opts.Backend == "" {
+	if len(parts) == 0 && !m.isExternalCLI() {
 		return chat.SafeLine(m.opts.Org)
 	}
 	return strings.Join(parts, m.theme.Muted.Render(" · "))
@@ -477,8 +545,5 @@ func runStatusLine(m model, args string) (model, tea.Cmd) {
 		m.setHint("The status line now shows your command.")
 	}
 	refresh := m.refreshStatus()
-	if err := m.prefs.save(); err != nil {
-		return m, tea.Batch(refresh, m.notice(transcript.NoticeError, "The status line applies to this session only: "+chat.SafeLine(err.Error())))
-	}
-	return m, refresh
+	return m, tea.Batch(refresh, m.savePrefsAsync("The status line applies to this session only"))
 }

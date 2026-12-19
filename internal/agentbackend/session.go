@@ -146,6 +146,28 @@ func (s *Session) SendMessage(ctx context.Context, m chat.Message) error {
 
 		turnCfg.OnUpdate = func(u StreamUpdate) {
 			lastActivity.Store(time.Now().UnixNano())
+			if u.Tool != nil {
+				if !u.Tool.Done {
+					s.emit(chat.FrameEvent{Frame: chat.ToolStartFrame{
+						RequestID:   m.RequestID,
+						Status:      chat.StatusInProgress,
+						TaskID:      u.Tool.ID,
+						ToolName:    u.Tool.Name,
+						DisplayName: u.Tool.Name,
+						Params:      u.Tool.Input,
+					}})
+				} else {
+					s.emit(chat.FrameEvent{Frame: chat.ToolResultFrame{
+						RequestID:   m.RequestID,
+						Status:      chat.StatusInProgress,
+						TaskID:      u.Tool.ID,
+						ToolName:    u.Tool.Name,
+						DisplayName: u.Tool.Name,
+						Success:     u.Tool.Success,
+						Summary:     u.Tool.Summary,
+					}})
+				}
+			}
 			if u.FullText != "" {
 				s.emit(chat.FrameEvent{Frame: chat.ResponseFrame{
 					RequestID: m.RequestID,

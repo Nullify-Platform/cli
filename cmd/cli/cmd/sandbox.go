@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,8 +20,11 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/lib"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/sandboxcli"
+	"github.com/nullify-platform/cli/internal/termsafe"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 func newSandboxCmd() *cobra.Command {
@@ -129,10 +135,10 @@ func newSandboxCmd() *cobra.Command {
 				TTLSeconds:       createTTLSeconds,
 			})
 			if err != nil {
-				return err
+				return mapSandboxError(err)
 			}
-			if createJSON {
-				return writeIndentedJSON(cmd, sb)
+			if format := resolvedOutputFormat(cmd, createJSON); format != "table" {
+				return printStructuredData(cmd, format, sb)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Created sandbox %s (mode=%s, agent=%s, status=%s)\n",
 				sb.EffectiveID(), sb.Mode, sb.AgentBackend, sb.Status)
@@ -160,8 +166,8 @@ func newSandboxCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			templates := sandboxcli.Templates()
-			if templatesJSON {
-				return writeIndentedJSON(cmd, templates)
+			if format := resolvedOutputFormat(cmd, templatesJSON); format != "table" {
+				return printStructuredData(cmd, format, templates)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "NAME\tMODE\tDEFAULT BUDGET\tDESCRIPTION")
@@ -205,11 +211,14 @@ func newSandboxCmd() *cobra.Command {
 			}
 			resp, err := sc.List(cmd.Context(), params)
 			if err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			items := resp.All()
-			if listJSON {
-				return writeIndentedJSON(cmd, items)
+			if items == nil {
+				items = []sandboxcli.Sandbox{}
+			}
+			if format := resolvedOutputFormat(cmd, listJSON); format != "table" {
+				return printStructuredData(cmd, format, items)
 			}
 			if len(items) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No sandboxes found.")
@@ -245,10 +254,10 @@ func newSandboxCmd() *cobra.Command {
 			}
 			sb, err := sc.Get(cmd.Context(), args[0])
 			if err != nil {
-				return err
+				return mapSandboxError(err)
 			}
-			if getJSON {
-				return writeIndentedJSON(cmd, sb)
+			if format := resolvedOutputFormat(cmd, getJSON); format != "table" {
+				return printStructuredData(cmd, format, sb)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintf(tw, "ID:\t%s\n", sb.EffectiveID())
@@ -306,8 +315,9 @@ func newSandboxCmd() *cobra.Command {
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer cancel()
 
+			format := resolvedOutputFormat(cmd, logsJSON)
 			printEvent := func(ev sandboxcli.Event) error {
-				if logsJSON {
+				if format == "json" {
 					line, mErr := json.Marshal(ev)
 					if mErr != nil {
 						return mErr
@@ -315,23 +325,27 @@ func newSandboxCmd() *cobra.Command {
 					fmt.Fprintln(cmd.OutOrStdout(), string(line))
 					return nil
 				}
+				if format == "yaml" {
+					fmt.Fprintln(cmd.OutOrStdout(), "---")
+					return printStructuredData(cmd, "yaml", ev)
+				}
 				formatSandboxEvent(cmd.OutOrStdout(), ev)
 				return nil
 			}
 
 			if logsFollow {
-				return sc.Follow(ctx, args[0], logsSinceSeq, sandboxcli.FollowOptions{
+				return mapSandboxError(sc.Follow(ctx, args[0], logsSinceSeq, sandboxcli.FollowOptions{
 					Limit:          logsLimit,
 					StopOnTerminal: true,
 					OnError: func(err error, retryIn time.Duration) {
 						fmt.Fprintf(cmd.ErrOrStderr(), "event stream error (%v), retrying in %s...\n", err, retryIn)
 					},
-				}, printEvent)
+				}, printEvent))
 			}
 
 			resp, err := sc.Events(ctx, args[0], logsSinceSeq, logsLimit)
 			if err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			for _, ev := range resp.Events {
 				if err := printEvent(ev); err != nil {
@@ -436,7 +450,7 @@ func newSandboxCmd() *cobra.Command {
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
-			return err
+			return mapSandboxError(err)
 		},
 	}
 	attachCmd.Flags().Uint64Var(&attachSinceSeq, "since-seq", 0, "start after sequence number")
@@ -455,7 +469,7 @@ func newSandboxCmd() *cobra.Command {
 				Content: args[1],
 				Steer:   true,
 			}); err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Steered sandbox %s.\n", args[0])
 			return nil
@@ -475,10 +489,10 @@ func newSandboxCmd() *cobra.Command {
 			}
 			diff, err := sc.Diff(cmd.Context(), args[0])
 			if err != nil {
-				return err
+				return mapSandboxError(err)
 			}
-			if diffJSON {
-				return writeIndentedJSON(cmd, diff)
+			if format := resolvedOutputFormat(cmd, diffJSON); format != "table" {
+				return printStructuredData(cmd, format, diff)
 			}
 			fmt.Fprint(cmd.OutOrStdout(), diff.Text())
 			return nil
@@ -513,10 +527,10 @@ func newSandboxCmd() *cobra.Command {
 				BaseBranch: prBase,
 			})
 			if err != nil {
-				return err
+				return mapSandboxError(err)
 			}
-			if prJSON {
-				return writeIndentedJSON(cmd, resp)
+			if format := resolvedOutputFormat(cmd, prJSON); format != "table" {
+				return printStructuredData(cmd, format, resp)
 			}
 			if num := resp.EffectiveNumber(); num > 0 {
 				fmt.Fprintf(cmd.OutOrStdout(), "Published PR #%d: %s\n", num, resp.EffectiveURL())
@@ -547,7 +561,7 @@ func newSandboxCmd() *cobra.Command {
 				Decision: sandboxcli.DecisionApproved,
 				Reason:   approveReason,
 			}); err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Approved %s on sandbox %s.\n", args[1], args[0])
 			return nil
@@ -569,7 +583,7 @@ func newSandboxCmd() *cobra.Command {
 				Decision: sandboxcli.DecisionDenied,
 				Reason:   denyReason,
 			}); err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Denied %s on sandbox %s.\n", args[1], args[0])
 			return nil
@@ -589,7 +603,7 @@ func newSandboxCmd() *cobra.Command {
 				return err
 			}
 			if err := sc.Control(cmd.Context(), args[0], sandboxcli.ControlRequest{Action: sandboxcli.ActionPause, Reason: pauseReason}); err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Paused sandbox %s.\n", args[0])
 			return nil
@@ -608,7 +622,7 @@ func newSandboxCmd() *cobra.Command {
 				return err
 			}
 			if err := sc.Control(cmd.Context(), args[0], sandboxcli.ControlRequest{Action: sandboxcli.ActionResume, Reason: resumeReason}); err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Resumed sandbox %s.\n", args[0])
 			return nil
@@ -632,7 +646,7 @@ func newSandboxCmd() *cobra.Command {
 				action = sandboxcli.ActionKill
 			}
 			if err := sc.Control(cmd.Context(), args[0], sandboxcli.ControlRequest{Action: action, Reason: stopReason}); err != nil {
-				return err
+				return mapSandboxError(err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Sent %s to sandbox %s.\n", action, args[0])
 			return nil
@@ -669,10 +683,10 @@ func (w *syncWriter) Write(p []byte) (int, error) {
 }
 
 func formatSandboxEvent(w io.Writer, ev sandboxcli.Event) {
-	evType := ev.EffectiveType()
-	text := ev.Text()
+	evType := termsafe.Plain(ev.EffectiveType())
+	text := termsafe.Sanitize(ev.Text())
 	if ev.ApprovalID != "" {
-		fmt.Fprintf(w, "[#%d] [approval:%s] %s\n", ev.Seq, ev.ApprovalID, text)
+		fmt.Fprintf(w, "[#%d] [approval:%s] %s\n", ev.Seq, termsafe.Plain(ev.ApprovalID), text)
 		return
 	}
 	if evType != "" {
@@ -686,4 +700,62 @@ func writeIndentedJSON(cmd *cobra.Command, v any) error {
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func resolvedOutputFormat(cmd *cobra.Command, jsonAlias bool) string {
+	if jsonAlias {
+		return "json"
+	}
+	return output.Format(cmd)
+}
+
+func printStructuredData(cmd *cobra.Command, format string, v any) error {
+	if format == "yaml" {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		var doc any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+		out, err := yaml.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		_, err = cmd.OutOrStdout().Write(out)
+		return err
+	}
+	return writeIndentedJSON(cmd, v)
+}
+
+func mapSandboxError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var apiErr *sandboxcli.APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden:
+			return withExitCode(ExitAuthError, err)
+		case apiErr.StatusCode >= 500:
+			return withExitCode(ExitNetworkError, err)
+		case apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity:
+			return withExitCode(ExitUsageError, err)
+		default:
+			return err
+		}
+	}
+	var netErr net.Error
+	var urlErr *url.Error
+	if errors.As(err, &netErr) || errors.As(err, &urlErr) {
+		return withExitCode(ExitNetworkError, err)
+	}
+	if errors.Is(err, sandboxcli.ErrUnauthorized) {
+		return withExitCode(ExitAuthError, err)
+	}
+	if errors.Is(err, sandboxcli.ErrInvalidRequest) {
+		return withExitCode(ExitUsageError, err)
+	}
+	return err
 }

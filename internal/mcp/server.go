@@ -59,6 +59,26 @@ func NewServer(apiClient *api.Client, toolSet ToolSet, orgs Orgs, defaults Defau
 	return s
 }
 
+// NewGatewayServer builds a tenant-scoped MCP server for direct AI Gateway sessions
+// exposing the requested persona toolset without cross-tenant organization switching.
+func NewGatewayServer(apiClient *api.Client, toolSet ToolSet, defaults Defaults) *server.MCPServer {
+	s := server.NewMCPServer(
+		"Nullify",
+		logger.Version,
+		server.WithToolCapabilities(false),
+		server.WithToolHandlerMiddleware(func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+			return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				if hasScopeOverrideArg(req.GetArguments()) {
+					return toolError(fmt.Errorf("scope overrides are not allowed")), nil
+				}
+				return next(ctx, req)
+			}
+		}),
+	)
+	registerTools(s, apiClient, toolSet, defaults)
+	return s
+}
+
 // registerTools selects which tools to expose. The default set is lean and
 // read-only (the core find, investigate, scan and threat workflow) to keep the
 // tool set small enough for reliable LLM selection. Every tool that changes
@@ -127,25 +147,30 @@ func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerRepositoryLookupTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
 	registerMemoryReadTools(s, c, d)
+	registerGroundRulesTool(s, c)
+	registerAppAndDeploymentTools(s, c, d)
 	registerOrgContextTools(s, c, d)
 	registerObservabilityTools(s, c)
 	registerRepoFindingsTool(s, c, d)
 	registerUnifiedTools(s, c, d)
-	registerLocalSecurityAndSandboxReadTools(s, c)
+	registerLocalSecurityAndSandboxReadTools(s, c, d)
 }
 
 func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerDefaultTools(s, c, d)
 	registerManagerTools(s, c)
+	registerGroundRulesTool(s, c)
 	registerAdminTools(s, c, d)
 	registerCSPMTools(s, c)
+	registerCloudReconTools(s, c)
+	registerAppAndDeploymentTools(s, c, d)
 	registerPentestReadTools(s, c)
 	registerObservabilityTools(s, c)
 	registerMemoryReadTools(s, c, d)
 	registerOrgContextTools(s, c, d)
 	registerAssetGraphTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
-	registerLocalSecurityAndSandboxReadTools(s, c)
+	registerLocalSecurityAndSandboxReadTools(s, c, d)
 }
 
 // readOnlyTool builds a tool that changes nothing on the server.

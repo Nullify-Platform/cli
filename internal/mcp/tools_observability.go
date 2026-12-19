@@ -17,8 +17,11 @@ import (
 type observabilitySource struct {
 	ConnectionID string   `json:"connectionId"`
 	ID           string   `json:"id"`
+	ProviderID   string   `json:"providerId"`
 	Provider     string   `json:"provider"`
+	InstanceKey  string   `json:"instanceKey"`
 	Name         string   `json:"name"`
+	Capability   string   `json:"capability"`
 	Signals      []string `json:"signals"`
 	Status       string   `json:"status"`
 }
@@ -37,7 +40,7 @@ func registerListTelemetrySourcesTool(s *server.MCPServer, c *api.Client) {
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			data, err := doAPIGet(ctx, c, "/admin/observability/sources", nil)
-			return wrapRaw(data, err)
+			return redactToolResult(wrapRaw(data, err))
 		},
 	)
 }
@@ -76,7 +79,7 @@ func registerObservabilityTools(s *server.MCPServer, c *api.Client) {
 			mcp.WithDescription("Fetch spans for a specific distributed trace ID from a connected observability provider."),
 			mcp.WithString("trace_id", mcp.Required(), mcp.Description("Distributed trace ID to look up")),
 			mcp.WithString("connection_id", mcp.Description("Observability connection ID from nullify_list_telemetry_sources")),
-			mcp.WithString("start", mcp.Description("RFC 3339 start time (defaults to 24 hours ago)")),
+			mcp.WithString("start", mcp.Description("RFC 3339 start time (defaults to 1 hour ago; backend max window is 1 hour)")),
 			mcp.WithString("end", mcp.Description("RFC 3339 end time (defaults to now)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -95,7 +98,7 @@ func registerObservabilityTools(s *server.MCPServer, c *api.Client) {
 				"start":         getStringArg(args, "start"),
 				"end":           getStringArg(args, "end"),
 			}
-			return runObservabilitySearch(ctx, c, forwarded, "traces", 24*time.Hour)
+			return runObservabilitySearch(ctx, c, forwarded, "traces", time.Hour)
 		},
 	)
 }
@@ -104,6 +107,12 @@ func runObservabilitySearch(ctx context.Context, c *api.Client, args map[string]
 	query := strings.TrimSpace(getStringArg(args, "query"))
 	if query == "" {
 		return toolError(errors.New("query is required")), nil
+	}
+	if err := checkSecretInput("query", query); err != nil {
+		return toolError(err), nil
+	}
+	if defaultLookback > time.Hour {
+		defaultLookback = time.Hour
 	}
 
 	connID := strings.TrimSpace(getStringArg(args, "connection_id"))
@@ -125,13 +134,13 @@ func runObservabilitySearch(ctx context.Context, c *api.Client, args map[string]
 		end = now.Format(time.RFC3339)
 	}
 
-	return wrapTyped(c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
+	return redactToolResult(wrapTyped(c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
 		ConnectionID: connID,
 		Signal:       signal,
 		Query:        query,
 		Start:        start,
 		End:          end,
-	}))
+	})))
 }
 
 func resolveObservabilityConnectionID(ctx context.Context, c *api.Client, signal string) (string, error) {

@@ -79,9 +79,10 @@ func TestPersonaModesWelcomeStatusHomeAndHotSwitch(t *testing.T) {
 		n, _ := m.Update(msg)
 		m = n.(model)
 	}
-	require.GreaterOrEqual(t, len(m.home.rows), 4)
+	require.Len(t, m.home.rows, 3)
 	require.Equal(t, "reviews", m.home.rows[0].name)
 	require.Equal(t, "tickets", m.home.rows[1].name)
+	require.Equal(t, "inbox", m.home.rows[2].name)
 
 	devLines, _ := m.welcome(26)
 	devText := ansi.Strip(strings.Join(devLines, "\n"))
@@ -298,16 +299,23 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 	require.Equal(t, infoFleet, m.info.kind)
 	require.LessOrEqual(t, m.infoWidth(), m.mainWidth())
 
-	// Approve selected agent (dmn-1, index 0).
-	next, cmd = m.fleetOverlayKey("a")
+	// Approve selected agent (dmn-1, index 0) with confirmation.
+	next, _ = m.fleetOverlayKey("a")
+	m = next.(model)
+	require.Equal(t, fleetConfirmApprove, m.fleet.confirmMode)
+	require.Contains(t, ansi.Strip(m.fleetOverlayView()), "Run git push origin feat/fix")
+	next, cmd = m.fleetOverlayKey("y")
 	m = next.(model)
 	require.NotNil(t, cmd)
 	next, _ = m.Update(cmd())
 	m = next.(model)
 	require.Equal(t, []string{"dmn-1:apr-9"}, approved)
 
-	// Deny selected agent.
-	next, cmd = m.fleetOverlayKey("d")
+	// Deny selected agent with confirmation.
+	next, _ = m.fleetOverlayKey("d")
+	m = next.(model)
+	require.Equal(t, fleetConfirmDeny, m.fleet.confirmMode)
+	next, cmd = m.fleetOverlayKey("y")
 	m = next.(model)
 	next, _ = m.Update(cmd())
 	m = next.(model)
@@ -319,7 +327,7 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 	require.Len(t, m.filteredFleetAgents(), 2)
 	require.Equal(t, "sbx-1", m.filteredFleetAgents()[0].ID)
 
-	// Pause sbx-1, resume sbx-2, stop sbx-1, view diff, and insert output.
+	// Pause sbx-1, resume sbx-2, stop sbx-1 (with confirm), view diff (Esc returns to Fleet), and insert output.
 	next, cmd = m.fleetOverlayKey("p")
 	m = next.(model)
 	_, _ = m.Update(cmd())
@@ -334,7 +342,10 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 
 	next, _ = m.fleetOverlayKey("up")
 	m = next.(model)
-	next, cmd = m.fleetOverlayKey("x")
+	next, _ = m.fleetOverlayKey("x")
+	m = next.(model)
+	require.Equal(t, fleetConfirmStop, m.fleet.confirmMode)
+	next, cmd = m.fleetOverlayKey("y")
 	m = next.(model)
 	_, _ = m.Update(cmd())
 	require.Equal(t, []string{"sbx-1"}, stopped)
@@ -344,10 +355,13 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 	next, _ = m.Update(cmd())
 	m = next.(model)
 	require.Equal(t, infoPager, m.info.kind)
+	require.True(t, m.info.returnToFleet)
 	require.Contains(t, ansi.Strip(m.infoView()), "+safe")
 
-	// Re-open overlay and insert output into prompt draft.
-	m, _ = m.runSlash("/agents")
+	// Esc from diff pager returns directly to Agent Fleet Overlay!
+	m = m.closeInfo()
+	require.NotNil(t, m.info)
+	require.Equal(t, infoFleet, m.info.kind)
 	next, _ = m.fleetOverlayKey("4")
 	m = next.(model)
 	next, _ = m.fleetOverlayKey("i")
@@ -496,7 +510,7 @@ func TestMouseClickReadsCachedFrameLines(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, rows, m.height)
 
-	next := m.mouse(tea.MouseClickMsg{X: 10, Y: 5, Button: tea.MouseLeft})
+	next, _ := m.mouse(tea.MouseClickMsg{X: 10, Y: 5, Button: tea.MouseLeft})
 	require.True(t, next.pointer.dragging)
 	require.NotEmpty(t, next.pointer.rows)
 }
@@ -833,4 +847,151 @@ func TestDiffTextPrependsPerFileSummaryHeader(t *testing.T) {
 		require.Len(t, lines, 2)
 		require.NotContains(t, ansi.Strip(lines[0]), "Files changed")
 	})
+}
+
+func TestFleetIdentityStableCursorConfirmationBackStackAndFilter(t *testing.T) {
+	var stopped []string
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	opts := chatOnly(t)
+	opts.Now = func() time.Time { return now }
+	opts.Fleet = FleetCallbacks{
+		ListFn: func(context.Context) ([]FleetAgent, error) { return nil, nil },
+		AttachFn: func(_ context.Context, id string) (FleetAgent, error) {
+			return FleetAgent{ID: id, Name: "payments-api", Target: FleetTargetSandbox, Status: FleetStatusRunning, Output: "live output line"}, nil
+		},
+		StopFn: func(_ context.Context, id string) error {
+			stopped = append(stopped, id)
+			return nil
+		},
+	}
+
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	m.width, m.height = 140, 32
+	m.fleet.remote = []FleetAgent{
+		{ID: "sandbox:s1", Name: "alpha-worker", Target: FleetTargetSandbox, Host: "cloud", Status: FleetStatusRunning},
+		{ID: "sandbox:s2", Name: "payments-api", Target: FleetTargetSandbox, Host: "cloud", Status: FleetStatusRunning},
+	}
+	m.bumpFleetVersion()
+	m, _ = m.openFleetOverlay()
+
+	// Move cursor to payments-api (index 1).
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(model)
+	require.Equal(t, "sandbox:s2", m.fleet.selectedID)
+
+	// New high-priority agent needing approval arrives at the top of the list.
+	m.fleet.inFlight = true
+	m.fleet.refreshSeq = 1
+	next, _ = m.Update(fleetLoadedMsg{
+		seq: 1,
+		agents: []FleetAgent{
+			{ID: "daemon:d-urgent", Name: "urgent-fix", Target: FleetTargetDaemon, Host: "office2", Status: FleetStatusNeedsApproval, PendingApproval: &FleetApproval{ID: "ap-1", Summary: "Run migration"}},
+			{ID: "sandbox:s1", Name: "alpha-worker", Target: FleetTargetSandbox, Host: "cloud", Status: FleetStatusRunning},
+			{ID: "sandbox:s2", Name: "payments-api", Target: FleetTargetSandbox, Host: "cloud", Status: FleetStatusRunning},
+		},
+	})
+	m = next.(model)
+	require.Equal(t, "sandbox:s2", m.fleet.selectedID)
+
+	// Press 'n' to jump directly to the agent needing approval.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	m = next.(model)
+	require.Equal(t, "daemon:d-urgent", m.fleet.selectedID)
+
+	// Live '/' filter narrows to payments-api.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(model)
+	for _, r := range "payments" {
+		next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(model)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(model)
+	require.Equal(t, "payments", m.fleet.searchQuery)
+	require.Equal(t, "sandbox:s2", m.fleet.selectedID)
+
+	// Stop confirmation: 'x' opens confirm, 'n' cancels, 'x' + 'y' executes stop.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(model)
+	require.Equal(t, fleetConfirmStop, m.fleet.confirmMode)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	m = next.(model)
+	require.Equal(t, fleetConfirmNone, m.fleet.confirmMode)
+	require.Empty(t, stopped)
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(model)
+	now = now.Add(time.Second)
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m = next.(model)
+	require.NotNil(t, cmd)
+	for _, msg := range drain(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(model)
+	}
+	require.Equal(t, []string{"sandbox:s2"}, stopped)
+
+	// Enter inspect opens pager panel with returnToFleet; Esc returns to Fleet Overlay.
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(model)
+	for _, msg := range drain(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(model)
+	}
+	require.NotNil(t, m.info)
+	require.Equal(t, infoPager, m.info.kind)
+	require.True(t, m.info.returnToFleet)
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(model)
+	require.NotNil(t, m.info)
+	require.Equal(t, infoFleet, m.info.kind)
+
+	// F5 closes Fleet Overlay cleanly.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyF5})
+	m = next.(model)
+	require.Nil(t, m.info)
+
+	// Clicking inside Fleet Rail when rail is open opens Fleet Overlay.
+	m.fleet.railOpen = true
+	_ = m.View()
+	clickX := m.mainWidth() + 4
+	next, _ = m.Update(tea.MouseClickMsg(tea.Mouse{X: clickX, Y: 3, Button: tea.MouseLeft}))
+	m = next.(model)
+	require.NotNil(t, m.info)
+	require.Equal(t, infoFleet, m.info.kind)
+}
+
+func TestGatewayBackendKeepsInteractiveCommandsAndSupportsLiveSwitch(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Backend = auth.BackendGateway
+	opts.Models = []chat.ModelOption{{ID: "claude-sonnet-4-5", Name: "Claude Sonnet 4.5"}}
+
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	require.True(t, m.isGateway())
+	require.False(t, m.isExternalCLI())
+
+	cmdNames := make(map[string]bool)
+	for _, c := range m.cmds {
+		cmdNames[c.name] = true
+	}
+	for _, want := range []string{"model", "diff", "permissions", "init", "memory", "doctor", "status", "agents"} {
+		require.True(t, cmdNames[want], "gateway backend missing /%s command", want)
+	}
+
+	// Live SwitchOptions replaces the active session and backend.
+	nextOpts := chatOnly(t)
+	nextOpts.Session = quietSession("switched-session")
+	nextOpts.Backend = ""
+	next, cmd := m.Update(externalDoneMsg{
+		name: "backend",
+		result: CommandResult{
+			Text:          "Switched active backend to websocket.",
+			SwitchOptions: &nextOpts,
+		},
+	})
+	m = next.(model)
+	require.NotNil(t, cmd)
+	require.Equal(t, "switched-session", m.chatID)
+	require.Empty(t, m.opts.Backend)
 }

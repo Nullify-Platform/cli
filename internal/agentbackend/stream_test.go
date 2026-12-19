@@ -50,11 +50,23 @@ func streamProviderFixture(name, prompt string) {
 		fmt.Println(`{"type":"result","result":"Hello from claude","session_id":"sess-claude-1"}`)
 
 	case "codex":
+		if strings.Contains(prompt, "budget-402") {
+			fmt.Println(`{"type":"turn.failed","status_code":402,"error":{"message":"AI budget limit reached (HTTP 402)"}}`)
+			os.Exit(1)
+		}
+		if strings.Contains(args, "resume\n--json") && strings.Contains(args, "thr-1") {
+			fmt.Println(`{"type":"thread.started","thread_id":"thr-1"}`)
+			fmt.Println(`{"type":"item.delta","delta":"Codex resumed ok."}`)
+			fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"Codex resumed ok."}}`)
+			fmt.Println(`{"type":"turn.completed"}`)
+			os.Exit(0)
+		}
 		if os.Getenv("OPENAI_BASE_URL") != "" && os.Getenv("OPENAI_API_KEY") == "" {
 			os.Exit(95)
 		}
 		fmt.Println(`{"type":"thread.started","thread_id":"thr-1"}`)
-		fmt.Println(`{"type":"item.started","item":{"type":"mcp_tool_call","tool":"nullify_search_findings"}}`)
+		fmt.Println(`{"type":"item.started","item":{"id":"mc-1","type":"mcp_tool_call","tool":"nullify_search_findings"}}`)
+		fmt.Println(`{"type":"item.completed","item":{"id":"mc-1","type":"mcp_tool_call","tool":"nullify_search_findings","status":"completed"}}`)
 		fmt.Println(`{"type":"item.delta","delta":"Part 1 "}`)
 		fmt.Println(`{"type":"item.delta","delta":"Part 2"}`)
 		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"Part 1 Part 2"}}`)
@@ -216,19 +228,25 @@ func TestLiveStreamingSessionAndViaGatewayAndCodingMode(t *testing.T) {
 		name       string
 		backend    string
 		codingMode bool
+		viaGateway bool
 		wantAnswer string
 	}{
-		{"claude-code coding + via-gateway", "claude-code", true, "Hello from claude"},
-		{"codex streaming + via-gateway", "codex", false, "Part 1 Part 2"},
-		{"cursor-agent fallback binary agent", "cursor-agent", false, "Cursor stream"},
-		{"antigravity fallback binary agy", "antigravity", false, "Antigravity live"},
+		{"claude-code coding + via-gateway", "claude-code", true, true, "Hello from claude"},
+		{"codex coding + via-gateway + resume", "codex", true, true, "Part 1 Part 2"},
+		{"codex defensive + via-gateway", "codex", false, true, "Part 1 Part 2"},
+		{"cursor-agent coding fallback binary agent", "cursor-agent", true, false, "Cursor stream"},
+		{"antigravity coding fallback binary agy", "antigravity", true, false, "Antigravity live"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			var gwProxy *gateway.Proxy
+			if tt.viaGateway {
+				gwProxy = proxy
+			}
 			s := NewSession(Config{
 				Name:         tt.backend,
 				Handler:      http.NotFoundHandler(),
-				ViaGateway:   true,
-				GatewayProxy: proxy,
+				ViaGateway:   tt.viaGateway,
+				GatewayProxy: gwProxy,
 				CodingMode:   tt.codingMode,
 				WorkDir:      workDir,
 			})
@@ -238,6 +256,7 @@ func TestLiveStreamingSessionAndViaGatewayAndCodingMode(t *testing.T) {
 			require.NoError(t, s.SendMessage(t.Context(), chat.Message{RequestID: "req-1", Text: "stream-fixture hello"}))
 
 			var inProgress []string
+			var sawToolStart, sawToolResult bool
 			var final chat.ResponseFrame
 			deadline := time.After(10 * time.Second)
 			for {
@@ -247,11 +266,16 @@ func TestLiveStreamingSessionAndViaGatewayAndCodingMode(t *testing.T) {
 					if !ok {
 						continue
 					}
-					if rf, ok := fe.Frame.(chat.ResponseFrame); ok {
-						if rf.Status == chat.StatusInProgress {
-							inProgress = append(inProgress, rf.Message)
+					switch f := fe.Frame.(type) {
+					case chat.ToolStartFrame:
+						sawToolStart = true
+					case chat.ToolResultFrame:
+						sawToolResult = true
+					case chat.ResponseFrame:
+						if f.Status == chat.StatusInProgress {
+							inProgress = append(inProgress, f.Message)
 						} else {
-							final = rf
+							final = f
 							goto finished
 						}
 					}
@@ -263,16 +287,24 @@ func TestLiveStreamingSessionAndViaGatewayAndCodingMode(t *testing.T) {
 			require.Equal(t, chat.StatusFinished, final.Status)
 			require.Equal(t, tt.wantAnswer, final.Message)
 			require.GreaterOrEqual(t, len(inProgress), 2, "expected live streaming InProgress response frames")
+			if tt.backend == "codex" {
+				require.True(t, sawToolStart, "expected structured ToolStartFrame from codex")
+				require.True(t, sawToolResult, "expected structured ToolResultFrame from codex")
+			}
 
-			// Verify claude-code session continuity (--resume) on turn 2 in coding mode.
-			if tt.backend == "claude-code" && tt.codingMode {
+			// Verify claude-code and codex session continuity (resume) on turn 2 in coding mode.
+			if (tt.backend == "claude-code" || tt.backend == "codex") && tt.codingMode {
+				wantResume := "Resumed ok."
+				if tt.backend == "codex" {
+					wantResume = "Codex resumed ok."
+				}
 				require.NoError(t, s.SendMessage(t.Context(), chat.Message{RequestID: "req-2", Text: "stream-fixture follow-up"}))
 				for {
 					ev := <-s.Events()
 					if fe, ok := ev.(chat.FrameEvent); ok {
 						if rf, ok := fe.Frame.(chat.ResponseFrame); ok && rf.Status != chat.StatusInProgress {
 							require.Equal(t, chat.StatusFinished, rf.Status)
-							require.Equal(t, "Resumed ok.", rf.Message)
+							require.Equal(t, wantResume, rf.Message)
 							break
 						}
 					}
@@ -280,6 +312,58 @@ func TestLiveStreamingSessionAndViaGatewayAndCodingMode(t *testing.T) {
 			}
 		})
 	}
+
+	// Verify 402 budget-exceeded error surfaces cleanly for codex (not just claude-code).
+	t.Run("codex 402 budget error surfaces ErrBudgetExceeded", func(t *testing.T) {
+		_, err := Run(t.Context(), Config{
+			Name:         "codex",
+			Handler:      http.NotFoundHandler(),
+			ViaGateway:   true,
+			GatewayProxy: proxy,
+		}, "stream-fixture budget-402")
+		require.ErrorIs(t, err, gateway.ErrBudgetExceeded)
+		require.ErrorContains(t, err, "HTTP 402")
+	})
+
+	// Verify defensive-mode and --via-gateway security fail-closed guards.
+	t.Run("defensive mode and via-gateway fail closed for unsupported backends", func(t *testing.T) {
+		for _, backend := range []string{"cursor-agent", "antigravity"} {
+			_, err := Run(t.Context(), Config{
+				Name:       backend,
+				Handler:    http.NotFoundHandler(),
+				CodingMode: false,
+			}, "hello")
+			require.Error(t, err)
+			require.ErrorContains(t, err, "defensive read-only mode")
+
+			_, err = Run(t.Context(), Config{
+				Name:         backend,
+				Handler:      http.NotFoundHandler(),
+				CodingMode:   true,
+				ViaGateway:   true,
+				GatewayProxy: proxy,
+			}, "hello")
+			require.Error(t, err)
+			require.ErrorContains(t, err, "cannot route requests through the Nullify AI Gateway")
+		}
+
+		// ViaGateway without a proxy fails closed.
+		_, err := Run(t.Context(), Config{
+			Name:       "claude-code",
+			Handler:    http.NotFoundHandler(),
+			ViaGateway: true,
+		}, "hello")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "no gateway proxy is configured")
+
+		// gatewayEnvOverrides strips all direct provider keys.
+		overrides := gatewayEnvOverrides(proxy, "claude-code")
+		for _, k := range []string{"CURSOR_API_KEY", "ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "FIREWORKS_API_KEY"} {
+			v, ok := overrides[k]
+			require.True(t, ok, "expected %s in overrides", k)
+			require.Empty(t, v)
+		}
+	})
 }
 
 func TestStartBridgeWithExpandedToolProvider(t *testing.T) {
@@ -318,4 +402,110 @@ func TestStartBridgeWithExpandedToolProvider(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.True(t, called)
+}
+
+func TestBackendSecurityGuardsCodexResumeStructuredToolsAnd402Parsing(t *testing.T) {
+	t.Run("defensive mode and via-gateway fail closed for unsupported backends", func(t *testing.T) {
+		for _, backend := range []string{"cursor-agent", "antigravity"} {
+			err := validateBackendConfig(Config{Name: backend, CodingMode: false})
+			require.Error(t, err)
+			require.ErrorContains(t, err, "defensive read-only mode")
+
+			err = validateBackendConfig(Config{Name: backend, CodingMode: true, ViaGateway: true})
+			require.Error(t, err)
+			require.ErrorContains(t, err, "cannot route requests through the Nullify AI Gateway")
+		}
+
+		err := validateBackendConfig(Config{Name: "claude-code", ViaGateway: true, GatewayProxy: nil})
+		require.Error(t, err)
+		require.ErrorContains(t, err, "no gateway proxy is configured")
+	})
+
+	t.Run("codex coding mode invocation includes resume subcommand when SessionID is set", func(t *testing.T) {
+		b := &Bridge{URL: "http://127.0.0.1:9999/mcp", Token: "tok"}
+		args, err := invocation(Config{Name: "codex", CodingMode: true, SessionID: "thr-42"}, b, t.TempDir())
+		require.NoError(t, err)
+		require.Contains(t, args, "resume")
+		require.Contains(t, args, "thr-42")
+		require.Contains(t, args, "--json")
+		require.Equal(t, "-", args[len(args)-1])
+	})
+
+	t.Run("structured tool start and result events across all providers", func(t *testing.T) {
+		// Claude-code
+		var claudeTools []*ToolEvent
+		cp := newStreamParser("claude-code", func(u StreamUpdate) {
+			if u.Tool != nil {
+				claudeTools = append(claudeTools, u.Tool)
+			}
+		})
+		require.NoError(t, cp.FeedLine(`{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"tu-1","name":"read"}}}`))
+		require.NoError(t, cp.FeedLine(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"ok","is_error":false}]}}`))
+		require.Len(t, claudeTools, 2)
+		require.Equal(t, "read", claudeTools[0].Name)
+		require.False(t, claudeTools[0].Done)
+		require.True(t, claudeTools[1].Done)
+		require.True(t, claudeTools[1].Success)
+		require.Equal(t, "read", claudeTools[1].Name)
+
+		// Codex
+		var codexTools []*ToolEvent
+		xp := newStreamParser("codex", func(u StreamUpdate) {
+			if u.Tool != nil {
+				codexTools = append(codexTools, u.Tool)
+			}
+		})
+		require.NoError(t, xp.FeedLine(`{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"go test ./..."}}`))
+		require.NoError(t, xp.FeedLine(`{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","status":"completed","exit_code":0}}`))
+		require.Len(t, codexTools, 2)
+		require.Equal(t, "shell", codexTools[0].Name)
+		require.True(t, codexTools[1].Done)
+		require.True(t, codexTools[1].Success)
+
+		// Cursor
+		var curTools []*ToolEvent
+		curp := newStreamParser("cursor-agent", func(u StreamUpdate) {
+			if u.Tool != nil {
+				curTools = append(curTools, u.Tool)
+			}
+		})
+		require.NoError(t, curp.FeedLine(`{"type":"tool_call","tool_call":{"id":"tc-1","name":"grep"}}`))
+		require.NoError(t, curp.FeedLine(`{"type":"tool_call","subtype":"completed","tool_call":{"id":"tc-1","name":"grep","success":true}}`))
+		require.Len(t, curTools, 2)
+		require.False(t, curTools[0].Done)
+		require.True(t, curTools[1].Done)
+		require.True(t, curTools[1].Success)
+
+		// Antigravity
+		var agyTools []*ToolEvent
+		agyp := newStreamParser("antigravity", func(u StreamUpdate) {
+			if u.Tool != nil {
+				agyTools = append(agyTools, u.Tool)
+			}
+		})
+		require.NoError(t, agyp.FeedLine(`{"type":"tool_call","tool_id":"ag-1","tool_name":"read_file"}`))
+		require.NoError(t, agyp.FeedLine(`{"type":"tool_result","tool_id":"ag-1","tool_name":"read_file","is_error":true}`))
+		require.Len(t, agyTools, 2)
+		require.False(t, agyTools[0].Done)
+		require.True(t, agyTools[1].Done)
+		require.False(t, agyTools[1].Success)
+	})
+
+	t.Run("402 budget errors parsed across all providers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			line string
+		}{
+			{"claude-code", `{"type":"result","is_error":true,"api_error_status":402,"result":"budget exceeded"}`},
+			{"codex", `{"type":"turn.failed","error":{"status_code":402,"message":"AI budget limit reached"}}`},
+			{"cursor-agent", `{"type":"error","status_code":402,"error":"payment required"}`},
+			{"antigravity", `{"type":"error","message":"HTTP 402 Payment Required: budget exceeded"}`},
+		} {
+			p := newStreamParser(tc.name, nil)
+			_ = p.FeedLine(tc.line)
+			require.Equal(t, http.StatusPaymentRequired, p.APIErrorStatus(), tc.name)
+			err := formatProviderAPIError(tc.name, p.APIErrorStatus())
+			require.ErrorIs(t, err, gateway.ErrBudgetExceeded, tc.name)
+		}
+	})
 }

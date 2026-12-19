@@ -76,6 +76,10 @@ func run(ctx context.Context, cfg Config, prompt string, env []string) (string, 
 }
 
 func runStream(ctx context.Context, cfg Config, prompt string, env []string) (RunResult, error) {
+	if err := validateBackendConfig(cfg); err != nil {
+		return RunResult{}, err
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
@@ -115,8 +119,8 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 		"NULLIFY_AGENT_MCP_URL="+bridge.URL,
 		"NULLIFY_AGENT_MCP_TOKEN="+bridge.Token,
 	)
-	if cfg.ViaGateway && cfg.GatewayProxy != nil {
-		childEnv = applyEnvOverrides(childEnv, cfg.GatewayProxy.EnvForChild(gatewayProviderForBackend(cfg.Name)))
+	if cfg.ViaGateway {
+		childEnv = applyEnvOverrides(childEnv, gatewayEnvOverrides(cfg.GatewayProxy, cfg.Name))
 	}
 	cmd.Env = childEnv
 	cmd.Stdin = strings.NewReader(prompt)
@@ -195,15 +199,12 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 		return RunResult{}, ctx.Err()
 	}
 
-	if cfg.Name == "claude-code" {
-		switch parser.APIErrorStatus() {
-		case http.StatusTooManyRequests:
-			return RunResult{}, fmt.Errorf("claude-code returned HTTP 429. Check the selected profile and its /usage report before retrying")
-		case http.StatusUnauthorized:
-			return RunResult{}, fmt.Errorf("claude-code authentication failed (401). Sign in to Claude Code and try again")
-		case 529:
-			return RunResult{}, fmt.Errorf("claude-code is overloaded (529). Try again later")
-		}
+	apiStatus := parser.APIErrorStatus()
+	if apiStatus == 0 {
+		apiStatus = detectBudgetErrorStatus(stderr.Bytes())
+	}
+	if err := formatProviderAPIError(cfg.Name, apiStatus); err != nil {
+		return RunResult{}, err
 	}
 
 	if waitErr != nil {
@@ -222,6 +223,93 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 		return RunResult{}, parseErr
 	}
 	return parser.Finalize()
+}
+
+func validateBackendConfig(cfg Config) error {
+	switch cfg.Name {
+	case "cursor-agent", "antigravity":
+		if !cfg.CodingMode {
+			return fmt.Errorf("%s cannot run in defensive read-only mode because it lacks verified read-only tool-restriction flags; enable --coding-mode or use gateway, claude-code, or codex", cfg.Name)
+		}
+	}
+	if cfg.ViaGateway {
+		if !supportsGatewayProxy(cfg.Name) {
+			return fmt.Errorf("%s cannot route requests through the Nullify AI Gateway loopback proxy (--via-gateway); use gateway, claude-code, or codex", cfg.Name)
+		}
+		if cfg.GatewayProxy == nil {
+			return fmt.Errorf("via-gateway is enabled for %s, but no gateway proxy is configured", cfg.Name)
+		}
+	}
+	return nil
+}
+
+func supportsGatewayProxy(name string) bool {
+	switch name {
+	case "claude-code", "codex":
+		return true
+	default:
+		return false
+	}
+}
+
+func gatewayEnvOverrides(proxy *gateway.Proxy, name string) map[string]string {
+	overrides := map[string]string{
+		"ANTHROPIC_API_KEY":       "",
+		"CLAUDE_CODE_OAUTH_TOKEN": "",
+		"OPENAI_API_KEY":          "",
+		"CURSOR_API_KEY":          "",
+		"ANTIGRAVITY_API_KEY":     "",
+		"GEMINI_API_KEY":          "",
+		"GOOGLE_API_KEY":          "",
+		"FIREWORKS_API_KEY":       "",
+	}
+	if proxy != nil {
+		for k, v := range proxy.EnvForChild(gatewayProviderForBackend(name)) {
+			overrides[k] = v
+		}
+	}
+	return overrides
+}
+
+func formatProviderAPIError(name string, status int) error {
+	switch status {
+	case http.StatusPaymentRequired:
+		return fmt.Errorf("%w: %s returned HTTP 402 (AI budget limit reached). Run 'nullify usage status' to inspect your limits", gateway.ErrBudgetExceeded, name)
+	case http.StatusTooManyRequests:
+		if name == "claude-code" {
+			return fmt.Errorf("claude-code returned HTTP 429. Check the selected profile and its /usage report before retrying")
+		}
+		return fmt.Errorf("%s returned HTTP 429 (rate limited). Wait and try again", name)
+	case http.StatusUnauthorized:
+		if name == "claude-code" {
+			return fmt.Errorf("claude-code authentication failed (401). Sign in to Claude Code and try again")
+		}
+		return fmt.Errorf("%s authentication failed (401). Check provider credentials and try again", name)
+	case 529:
+		if name == "claude-code" {
+			return fmt.Errorf("claude-code is overloaded (529). Try again later")
+		}
+		return fmt.Errorf("%s is overloaded (529). Try again later", name)
+	default:
+		return nil
+	}
+}
+
+func detectBudgetErrorStatus(raw []byte) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	return inferAPIStatusFromText(string(raw))
+}
+
+func inferAPIStatusFromText(text string) int {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "ai budget limit reached") ||
+		strings.Contains(lower, "budget exceeded") ||
+		(strings.Contains(lower, "402") && (strings.Contains(lower, "payment required") || strings.Contains(lower, "budget") || strings.Contains(lower, "limit") || strings.Contains(lower, "quota"))) {
+		return http.StatusPaymentRequired
+	}
+	return 0
 }
 
 func gatewayProviderForBackend(name string) string {
@@ -321,6 +409,15 @@ func invocation(cfg Config, b *Bridge, dir string) ([]string, error) {
 	case "codex":
 		urlJSON, _ := json.Marshal(b.URL)
 		if cfg.CodingMode {
+			if cfg.SessionID != "" {
+				return []string{"codex", "exec",
+					"--sandbox", "workspace-write",
+					"resume", "--json",
+					"-c", "mcp_servers.nullify.url=" + string(urlJSON),
+					"-c", `mcp_servers.nullify.bearer_token_env_var="NULLIFY_AGENT_MCP_TOKEN"`,
+					"-c", `mcp_servers.nullify.required=true`,
+					cfg.SessionID, "-"}, nil
+			}
 			return []string{"codex", "exec", "--json",
 				"--sandbox", "workspace-write",
 				"-c", "mcp_servers.nullify.url=" + string(urlJSON),
@@ -337,13 +434,16 @@ func invocation(cfg Config, b *Bridge, dir string) ([]string, error) {
 			"-c", `mcp_servers.nullify.required=true`, "-"}, nil
 
 	case "cursor-agent":
+		if !cfg.CodingMode {
+			return nil, fmt.Errorf("cursor-agent cannot run in defensive read-only mode because it lacks verified read-only tool-restriction flags; enable --coding-mode or use gateway, claude-code, or codex")
+		}
 		path, err := writeMCPConfig(dir, b)
 		if err != nil {
 			return nil, err
 		}
 		bin := detectBinary(cfg.LookPath, "cursor-agent", "agent")
 		args := []string{bin, "--print", "--output-format", "stream-json", "--mcp-config", path}
-		if cfg.CodingMode && strings.TrimSpace(cfg.WorkDir) != "" {
+		if strings.TrimSpace(cfg.WorkDir) != "" {
 			args = append(args, "--workspace", cfg.WorkDir)
 		}
 		if cfg.SessionID != "" {
@@ -352,6 +452,9 @@ func invocation(cfg Config, b *Bridge, dir string) ([]string, error) {
 		return args, nil
 
 	case "antigravity":
+		if !cfg.CodingMode {
+			return nil, fmt.Errorf("antigravity cannot run in defensive read-only mode because it lacks verified read-only tool-restriction flags; enable --coding-mode or use gateway, claude-code, or codex")
+		}
 		path, err := writeMCPConfig(dir, b)
 		if err != nil {
 			return nil, err

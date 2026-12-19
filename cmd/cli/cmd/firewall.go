@@ -19,22 +19,49 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/spf13/cobra"
 )
 
 func init() {
 	group := &cobra.Command{Use: "firewall", Short: "Route Git and package managers through Nullify for this user"}
-	for _, sub := range []*cobra.Command{
-		{Use: "setup", Short: "Install launchers and add them to your shell PATH", RunE: changeFirewall},
-		{Use: "uninstall", Short: "Remove user launchers and the selected shell's PATH entry", RunE: changeFirewall},
-		{Use: "doctor", Short: "Check Git and package manager routing and workspace policies", RunE: runFirewallDoctor},
-	} {
+	setupCmd := &cobra.Command{
+		Use:     "setup",
+		Aliases: []string{"install"},
+		Short:   "Install launchers and add them to your shell PATH",
+		RunE:    changeFirewall,
+	}
+	uninstallCmd := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Remove user launchers and the selected shell's PATH entry",
+		RunE:  changeFirewall,
+	}
+	doctorCmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check Git and package manager routing and workspace policies",
+		RunE:  runFirewallDoctor,
+	}
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show a concise overview of shims, Git hooks, and active firewall policies",
+		RunE:  runFirewallStatus,
+	}
+	testCmd := &cobra.Command{
+		Use:   "test",
+		Short: "Run a canary dry-run verifying shims, hooks, secret detection, and policy connectivity",
+		RunE:  runFirewallTest,
+	}
+
+	for _, sub := range []*cobra.Command{setupCmd, uninstallCmd, doctorCmd, statusCmd, testCmd} {
 		sub.Args = cobra.NoArgs
 		sub.Flags().String("shell", "", "Shell profile to use (bash, zsh, sh, fish or pwsh). Defaults to your login shell")
-		if sub.Name() != "doctor" {
+		if sub == setupCmd || sub == uninstallCmd {
 			sub.Flags().Bool("yes", false, "Apply the displayed changes without prompting")
 			sub.Flags().Bool("dry-run", false, "Show the plan without changing files")
+		} else {
+			sub.Flags().Bool("no-cache", false, "Bypass the local 60s firewall policy cache")
+			sub.Flags().Bool("json", false, "Write the result as JSON (same as -o json)")
 		}
 		group.AddCommand(sub)
 	}
@@ -155,7 +182,7 @@ func (f userFirewall) tools() ([]string, error) {
 }
 
 func changeFirewall(cmd *cobra.Command, _ []string) error {
-	enable := cmd.Name() == "setup"
+	enable := cmd.Name() == "setup" || cmd.Name() == "install"
 	if enable && managedSettings.Present() {
 		return errors.New("this device has managed settings. Run 'nullify doctor --managed' or ask IT about firewall deployment")
 	}
@@ -166,14 +193,24 @@ func changeFirewall(cmd *cobra.Command, _ []string) error {
 	return f.change(cmd, enable)
 }
 
+func (f userFirewall) allProfiles() []string {
+	return append([]string{f.profile}, localfirewall.CompanionProfiles(f.profile)...)
+}
+
 func (f userFirewall) change(cmd *cobra.Command, enable bool) error {
-	active, err := localfirewall.ProfileActive(f.profile, f.bin)
-	if err != nil {
-		return err
+	profiles := f.allProfiles()
+	activeState := make([]bool, len(profiles))
+	for i, p := range profiles {
+		active, err := localfirewall.ProfileActive(p, f.bin)
+		if err != nil {
+			return err
+		}
+		activeState[i] = active
 	}
 	out := cmd.ErrOrStderr()
 	var tools []string
 	if enable {
+		var err error
 		tools, err = f.tools()
 		if err != nil {
 			return err
@@ -181,14 +218,14 @@ func (f userFirewall) change(cmd *cobra.Command, enable bool) error {
 		if len(tools) == 0 {
 			return errors.New("install Git or a supported package manager on PATH, then retry")
 		}
-		fmt.Fprintf(out, "Route %s through %s.\nPrepend %s to PATH in %s.\n", strings.Join(tools, ", "), f.self, f.bin, f.profile)
+		fmt.Fprintf(out, "Route %s through %s.\nPrepend %s to PATH in %s.\n", strings.Join(tools, ", "), f.self, f.bin, strings.Join(profiles, " and "))
 		fmt.Fprintln(out, "Pushes and recognized installs require your workspace policy. Unverifiable installs, including unsupported ecosystems, can be blocked.")
 		fmt.Fprintln(out, "Only processes using this PATH are covered. Shell aliases, absolute paths and separate tool environments can skip these checks.")
 	} else {
 		if err := localfirewall.CheckRemoval(f.bin, f.self); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Remove Nullify launchers in %s and the PATH entry in %s.\n", f.bin, f.profile)
+		fmt.Fprintf(out, "Remove Nullify launchers in %s and the PATH entry in %s.\n", f.bin, strings.Join(profiles, " and "))
 	}
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
 		return nil
@@ -203,8 +240,10 @@ func (f userFirewall) change(cmd *cobra.Command, enable bool) error {
 		}
 	}
 	if !enable {
-		if err := localfirewall.SetProfile(f.profile, f.bin, false); err != nil {
-			return err
+		for _, p := range profiles {
+			if err := localfirewall.SetProfile(p, f.bin, false); err != nil {
+				return err
+			}
 		}
 		if err := localfirewall.Remove(f.bin, f.self); err != nil {
 			return err
@@ -212,16 +251,24 @@ func (f userFirewall) change(cmd *cobra.Command, enable bool) error {
 		fmt.Fprintln(out, "Removed user firewall launchers. Open a new shell to refresh PATH.")
 		return nil
 	}
-	if !active {
-		if err := localfirewall.SetProfile(f.profile, f.bin, true); err != nil {
-			return err
+	var updated []string
+	rollbackProfiles := func() error {
+		var errs []error
+		for _, p := range updated {
+			errs = append(errs, localfirewall.SetProfile(p, f.bin, false))
+		}
+		return errors.Join(errs...)
+	}
+	for i, p := range profiles {
+		if !activeState[i] {
+			if err := localfirewall.SetProfile(p, f.bin, true); err != nil {
+				return errors.Join(err, rollbackProfiles())
+			}
+			updated = append(updated, p)
 		}
 	}
 	if err := localfirewall.Install(f.bin, f.self, tools); err != nil {
-		if !active {
-			return errors.Join(err, localfirewall.SetProfile(f.profile, f.bin, false))
-		}
-		return err
+		return errors.Join(err, rollbackProfiles())
 	}
 	activation, err := localfirewall.Activation(f.profile, f.bin)
 	if err != nil {
@@ -354,7 +401,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		return []routingCheck{{"Authentication", false, "Run 'nullify auth login' and use personal sign-in without an API token"}}
 	}
 	git := routingCheck{"Git policy", false, "Cannot read the workspace policy. Check your access and server version"}
-	policy, err := gitfirewall.FetchPolicy(ctx, auth.APIClient())
+	policy, err := gitfirewall.FetchPolicyCached(ctx, auth.APIClient())
 	switch {
 	case errors.Is(err, gitfirewall.ErrUnavailable):
 		git.Detail = "The Git firewall is not available on this Nullify server yet"
@@ -383,7 +430,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 			packages.Detail = "Enable a package policy in workspace settings"
 		}
 	} else if c, clientErr := orgAPIClient(ctx, auth, auth.QueryParams); clientErr == nil {
-		if settings, sErr := pkgpolicy.FetchPolicySettings(ctx, c); sErr == nil {
+		if settings, sErr := pkgpolicy.FetchPolicySettingsCached(ctx, c); sErr == nil {
 			packages.Detail = fmt.Sprintf(
 				"Active tier=%s, overrideNotify=%t",
 				settings.EnforcementTier, settings.OverrideNotifySecurity,
@@ -396,14 +443,249 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 	return []routingCheck{git, packages}
 }
 
+func firewallContext(cmd *cobra.Command) context.Context {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cmd != nil && cmd.Flags().Lookup("no-cache") != nil {
+		if v, _ := cmd.Flags().GetBool("no-cache"); v {
+			ctx = gitfirewall.WithNoCache(ctx)
+			ctx = pkgpolicy.WithNoCache(ctx)
+		}
+	}
+	return ctx
+}
+
 func runFirewallDoctor(cmd *cobra.Command, _ []string) error {
 	f, err := currentFirewall(cmd)
 	if err != nil {
 		return err
 	}
-	checks := append(f.checks(), firewallCoverageChecks(cmd.Context(), f)...)
-	checks = append(checks, firewallPolicies(cmd.Context())...)
+	ctx := firewallContext(cmd)
+	checks := append(f.checks(), firewallCoverageChecks(ctx, f)...)
+	checks = append(checks, firewallPolicies(ctx)...)
 	return writeFirewallChecks(cmd, checks)
+}
+
+type firewallStatusOutput struct {
+	BinDir        string                 `json:"binDir"`
+	ShellProfile  string                 `json:"shellProfile"`
+	ProfileActive bool                   `json:"profileActive"`
+	ShimmedTools  []string               `json:"shimmedTools"`
+	MissingShims  []string               `json:"missingShims,omitempty"`
+	GitHooks      map[string]string      `json:"gitHooks,omitempty"`
+	GitPolicy     *firewallGitStatus     `json:"gitPolicy,omitempty"`
+	PackagePolicy *firewallPackageStatus `json:"packagePolicy,omitempty"`
+	Managed       bool                   `json:"managed"`
+}
+
+type firewallGitStatus struct {
+	Available       bool   `json:"available"`
+	Revision        int64  `json:"revision,omitempty"`
+	BlockingRules   int    `json:"blockingRules"`
+	MonitoringRules int    `json:"monitoringRules"`
+	CodeVulns       string `json:"codeVulns,omitempty"`
+	OverrideNotify  bool   `json:"overrideNotify"`
+	Detail          string `json:"detail,omitempty"`
+}
+
+type firewallPackageStatus struct {
+	Available            bool   `json:"available"`
+	EnforcementTier      string `json:"enforcementTier,omitempty"`
+	AllowLicenseOverride bool   `json:"allowLicenseOverride"`
+	OverrideNotify       bool   `json:"overrideNotify"`
+	VulnBlockSeverity    string `json:"vulnBlockSeverity,omitempty"`
+	Detail               string `json:"detail,omitempty"`
+}
+
+func runFirewallStatus(cmd *cobra.Command, _ []string) error {
+	f, err := currentFirewall(cmd)
+	if err != nil {
+		return err
+	}
+	ctx := firewallContext(cmd)
+	status := collectFirewallStatus(ctx, f)
+	jsonFlag, _ := cmd.Flags().GetBool("json")
+	asJSON := jsonFlag || output.Format(cmd) == "json"
+	if cmd.Flags().Lookup("output") != nil && cmd.Flags().Changed("output") {
+		asJSON = outputFmt == "json"
+	}
+	return writeFirewallStatus(cmd.OutOrStdout(), status, asJSON)
+}
+
+func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOutput {
+	active, _ := localfirewall.ProfileActive(f.profile, f.bin)
+	out := firewallStatusOutput{
+		BinDir:        f.bin,
+		ShellProfile:  f.profile,
+		ProfileActive: active,
+		ShimmedTools:  []string{},
+		Managed:       managedSettings.Present(),
+	}
+	if tools, err := f.tools(); err == nil {
+		for _, name := range tools {
+			if localfirewall.Check(f.bin, f.self, name) == nil {
+				out.ShimmedTools = append(out.ShimmedTools, name)
+			} else {
+				out.MissingShims = append(out.MissingShims, name)
+			}
+		}
+	}
+	if dir, err := gitHooksDir(ctx); err == nil {
+		out.GitHooks = map[string]string{
+			"pre-commit": hookStatus(filepath.Join(dir, "pre-commit"), preCommitHook),
+			"commit-msg": hookStatus(filepath.Join(dir, "commit-msg"), commitMsgHook),
+			"pre-push":   hookStatus(filepath.Join(dir, "pre-push"), prePushHook),
+		}
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	auth, err := resolveCommandAuth(pCtx)
+	if err == nil && !usesMachineToken() {
+		gitSt := &firewallGitStatus{}
+		if pol, pErr := gitfirewall.FetchPolicyCached(pCtx, auth.APIClient()); pErr == nil {
+			blocked, monitored := pol.RuleCounts()
+			gitSt.Available = true
+			gitSt.Revision = pol.Revision
+			gitSt.BlockingRules = blocked
+			gitSt.MonitoringRules = monitored
+			gitSt.CodeVulns = string(pol.CodeVulns.Effective())
+			gitSt.OverrideNotify = pol.OverrideNotifySecurity
+		} else {
+			gitSt.Detail = pErr.Error()
+		}
+		out.GitPolicy = gitSt
+
+		pkgSt := &firewallPackageStatus{}
+		if c, cErr := orgAPIClient(pCtx, auth, auth.QueryParams); cErr == nil {
+			if settings, sErr := pkgpolicy.FetchPolicySettingsCached(pCtx, c); sErr == nil {
+				pkgSt.Available = true
+				pkgSt.EnforcementTier = string(settings.EnforcementTier)
+				pkgSt.AllowLicenseOverride = settings.AllowLicenseOverride
+				pkgSt.OverrideNotify = settings.OverrideNotifySecurity
+				pkgSt.VulnBlockSeverity = settings.VulnBlockSeverity
+			} else {
+				pkgSt.Detail = sErr.Error()
+			}
+		}
+		out.PackagePolicy = pkgSt
+	}
+	return out
+}
+
+func writeFirewallStatus(out io.Writer, st firewallStatusOutput, asJSON bool) error {
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(st)
+	}
+	profileState := "inactive"
+	if st.ProfileActive {
+		profileState = "active"
+	}
+	fmt.Fprintf(out, "Shell Profile:   %s (%s)\n", chat.SafeLine(st.ShellProfile), profileState)
+	fmt.Fprintf(out, "Shim Directory:  %s\n", chat.SafeLine(st.BinDir))
+	fmt.Fprintf(out, "Active Shims:    %d", len(st.ShimmedTools))
+	if len(st.ShimmedTools) > 0 {
+		fmt.Fprintf(out, " (%s)", strings.Join(st.ShimmedTools, ", "))
+	}
+	fmt.Fprintln(out)
+	if len(st.MissingShims) > 0 {
+		fmt.Fprintf(out, "Inactive Shims:  %s\n", strings.Join(st.MissingShims, ", "))
+	}
+	if len(st.GitHooks) > 0 {
+		fmt.Fprintf(out, "Git Hooks:       pre-commit=%s, commit-msg=%s, pre-push=%s\n",
+			st.GitHooks["pre-commit"], st.GitHooks["commit-msg"], st.GitHooks["pre-push"])
+	} else {
+		fmt.Fprintln(out, "Git Hooks:       (not in a Git repository)")
+	}
+	if st.GitPolicy != nil && st.GitPolicy.Available {
+		fmt.Fprintf(out, "Git Policy:      rev %d (blocking=%d, monitoring=%d, codeVulns=%s, overrideNotify=%t)\n",
+			st.GitPolicy.Revision, st.GitPolicy.BlockingRules, st.GitPolicy.MonitoringRules,
+			st.GitPolicy.CodeVulns, st.GitPolicy.OverrideNotify)
+	} else if st.GitPolicy != nil {
+		fmt.Fprintf(out, "Git Policy:      unavailable (%s)\n", chat.SafeLine(st.GitPolicy.Detail))
+	} else {
+		fmt.Fprintln(out, "Git Policy:      not signed in")
+	}
+	if st.PackagePolicy != nil && st.PackagePolicy.Available {
+		fmt.Fprintf(out, "Package Policy:  tier=%s, overrideNotify=%t", st.PackagePolicy.EnforcementTier, st.PackagePolicy.OverrideNotify)
+		if st.PackagePolicy.VulnBlockSeverity != "" {
+			fmt.Fprintf(out, ", vulnBlockSeverity=%s", st.PackagePolicy.VulnBlockSeverity)
+		}
+		fmt.Fprintln(out)
+	} else if st.PackagePolicy != nil {
+		fmt.Fprintf(out, "Package Policy:  unavailable (%s)\n", chat.SafeLine(st.PackagePolicy.Detail))
+	} else {
+		fmt.Fprintln(out, "Package Policy:  not signed in")
+	}
+	return nil
+}
+
+func runFirewallTest(cmd *cobra.Command, _ []string) error {
+	f, err := currentFirewall(cmd)
+	if err != nil {
+		return err
+	}
+	ctx := firewallContext(cmd)
+	checks := runFirewallCanaryChecks(ctx, f)
+	return writeFirewallChecks(cmd, checks)
+}
+
+func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck {
+	var checks []routingCheck
+
+	// 1. Verify PATH shims.
+	shimCheck := routingCheck{Name: "Shims", OK: false, Detail: "Run 'nullify firewall setup' and open a new shell"}
+	if err := localfirewall.Check(f.bin, f.self, "git"); err == nil {
+		shimCheck.OK = true
+		shimCheck.Detail = fmt.Sprintf("Active in %s (git shim verified on PATH)", f.bin)
+	} else {
+		shimCheck.Detail = err.Error()
+	}
+	checks = append(checks, shimCheck)
+
+	// 2. Verify Git hooks when inside a repository.
+	hookCheck := routingCheck{Name: "Git hooks", OK: true, Detail: "Not inside a Git repository (PATH shim provides global coverage)"}
+	if dir, err := gitHooksDir(ctx); err == nil {
+		preCommit := hookStatus(filepath.Join(dir, "pre-commit"), preCommitHook)
+		commitMsg := hookStatus(filepath.Join(dir, "commit-msg"), commitMsgHook)
+		prePush := hookStatus(filepath.Join(dir, "pre-push"), prePushHook)
+		hookCheck.Detail = fmt.Sprintf("pre-commit=%s, commit-msg=%s, pre-push=%s", preCommit, commitMsg, prePush)
+		if preCommit != "installed" && !shimCheck.OK {
+			hookCheck.OK = false
+		}
+	}
+	checks = append(checks, hookCheck)
+
+	// 3. Offline secret detection canary dry-run (no network, no files modified).
+	secretCanary := routingCheck{Name: "Secret canary", OK: false, Detail: "Offline secret detector did not trigger on synthetic private key canary"}
+	canaryPEM := []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA000000000000000000000000000000000000000000000000\n-----END RSA PRIVATE KEY-----\n")
+	if findings, sErr := gitfirewall.SecretCheck("canary/dry-run", nil)(ctx, []gitfirewall.Change{
+		{Commit: "000000000000", Path: "canary_key.pem", NewOID: "canary", After: canaryPEM},
+	}); sErr == nil && len(findings) > 0 {
+		secretCanary.OK = true
+		secretCanary.Detail = "Offline secret engine detected synthetic private key canary"
+	} else if sErr != nil {
+		secretCanary.Detail = sErr.Error()
+	}
+	checks = append(checks, secretCanary)
+
+	// 4. Offline code vulnerability scanner canary dry-run.
+	sastCanary := routingCheck{Name: "Code vuln canary", OK: false, Detail: "Offline SAST scanner did not trigger on synthetic TLS canary"}
+	vulns := gitfirewall.ScanCodeVulns([]gitfirewall.Change{
+		{Path: "canary.go", NewOID: "canary", After: []byte("package canary\nvar _ = &tls.Config{InsecureSkipVerify: true}\n")},
+	}, "")
+	if len(vulns) > 0 {
+		sastCanary.OK = true
+		sastCanary.Detail = fmt.Sprintf("Offline SAST engine detected %s (%s)", vulns[0].RuleID, vulns[0].CWE)
+	}
+	checks = append(checks, sastCanary)
+
+	// 5. Policy connectivity (when authenticated).
+	checks = append(checks, firewallPolicies(ctx)...)
+	return checks
 }
 
 func writeFirewallChecks(cmd *cobra.Command, checks []routingCheck) error {
@@ -414,7 +696,12 @@ func writeFirewallChecks(cmd *cobra.Command, checks []routingCheck) error {
 			failed++
 		}
 	}
-	if outputFmt == "json" {
+	jsonFlag := false
+	if cmd != nil && cmd.Flags().Lookup("json") != nil {
+		jsonFlag, _ = cmd.Flags().GetBool("json")
+	}
+	asJSON := jsonFlag || outputFmt == "json"
+	if asJSON {
 		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 			Checks []routingCheck `json:"checks"`
 			Scope  string         `json:"scope"`

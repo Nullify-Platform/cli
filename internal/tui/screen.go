@@ -48,11 +48,16 @@ type renderCache struct {
 
 	liveKey   liveCacheKey
 	liveLines []string
+
+	fleetVer    uint64
+	fleetAgents []FleetAgent
 }
 
 type liveCacheKey struct {
 	width        int
 	height       int
+	requestID    string
+	streamVer    uint64
 	streamLen    int
 	liveHash     uint64
 	withStream   bool
@@ -90,6 +95,40 @@ func (c *renderCache) cachedFrame(width, height int) (rows []string, top int, ok
 	out := make([]string, len(c.frameRows))
 	copy(out, c.frameRows)
 	return out, c.frameTop, true
+}
+
+func (c *renderCache) cachedTop(width, height int) (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frameWidth != width || c.frameHeight != height || len(c.frameRows) == 0 {
+		return 0, false
+	}
+	return c.frameTop, true
+}
+
+func (c *renderCache) cachedFleet(ver uint64) ([]FleetAgent, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.fleetVer != ver || c.fleetAgents == nil {
+		return nil, false
+	}
+	return c.fleetAgents, true
+}
+
+func (c *renderCache) storeFleet(ver uint64, agents []FleetAgent) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.fleetVer = ver
+	c.fleetAgents = agents
+	c.mu.Unlock()
 }
 
 func (c *renderCache) cachedLive(key liveCacheKey) ([]string, bool) {
@@ -377,6 +416,12 @@ func (m model) screen() string {
 		m.pointer.selection(rows)
 	}
 
+	leftRows := make([]string, len(rows))
+	for i, line := range rows {
+		leftRows[i] = strings.TrimRight(ansi.Truncate(line, mainW, "…"), " ")
+	}
+	m.cache.storeFrame(m.width, m.height, top, controlsCount, leftRows)
+
 	if railW > 0 {
 		rail := m.fleetRailLines(railW, len(rows))
 		sep := m.theme.Muted.Render("│")
@@ -390,12 +435,9 @@ func (m model) screen() string {
 			rows[i] = strings.TrimRight(ansi.Truncate(left+pad+sep+right, m.width, "…"), " ")
 		}
 	} else {
-		for i, line := range rows {
-			rows[i] = strings.TrimRight(ansi.Truncate(line, m.width, "…"), " ")
-		}
+		copy(rows, leftRows)
 	}
 
-	m.cache.storeFrame(m.width, m.height, top, controlsCount, rows)
 	return strings.Join(rows, "\n")
 }
 

@@ -32,6 +32,9 @@ func runModel(m model, args string) (model, tea.Cmd) {
 			return m, nil
 		}
 		m.opts.ModelID = id
+		if setter, ok := m.session.(interface{ SetModel(string) }); ok {
+			setter.SetModel(id)
+		}
 		m.setHint("Next message · " + m.modelLabel())
 		return m.chatForModel(id)
 	}

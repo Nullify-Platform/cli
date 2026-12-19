@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/client"
 )
 
 const (
@@ -37,7 +38,7 @@ type OverrideRequest struct {
 	PackageVersion string `json:"packageVersion,omitempty"`
 	Rule           string `json:"rule"`
 	Reason         string `json:"reason"`
-	Command        string `json:"-"`
+	Command        string `json:"command,omitempty"`
 }
 
 // OverrideRecord represents one recorded break-glass override from GET/POST /pkgfirewall/overrides.
@@ -271,7 +272,7 @@ func FetchPolicySettings(ctx context.Context, client *api.Client) (PolicySetting
 
 func doPkgFirewallJSON(
 	ctx context.Context,
-	client *api.Client,
+	apiClient *api.Client,
 	method, endpointPath string,
 	extraParams map[string]string,
 	body []byte,
@@ -281,13 +282,13 @@ func doPkgFirewallJSON(
 	defer cancel()
 
 	query := url.Values{}
-	for k, v := range client.DefaultParams {
+	for k, v := range apiClient.DefaultParams {
 		query.Set(k, v)
 	}
 	for k, v := range extraParams {
 		query.Set(k, v)
 	}
-	fullURL := strings.TrimRight(client.BaseURL, "/") + endpointPath
+	fullURL := strings.TrimRight(apiClient.BaseURL, "/") + endpointPath
 	if len(query) > 0 {
 		fullURL += "?" + query.Encode()
 	}
@@ -304,13 +305,21 @@ func doPkgFirewallJSON(
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if client.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+client.Token)
+	if apiClient.Token != "" {
+		if baseParsed, parseErr := url.Parse(apiClient.BaseURL); parseErr == nil && baseParsed.Host != "" {
+			host := baseParsed.Host
+			if baseParsed.Path != "" && baseParsed.Path != "/" {
+				host += strings.TrimRight(baseParsed.Path, "/")
+			}
+			if client.BearerAllowed(host, req) {
+				req.Header.Set("Authorization", "Bearer "+apiClient.Token)
+			}
+		}
 	}
 
 	hc := http.Client{Timeout: overrideRequestTimeout}
-	if client.HTTPClient != nil {
-		hc = *client.HTTPClient
+	if apiClient.HTTPClient != nil {
+		hc = *apiClient.HTTPClient
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 

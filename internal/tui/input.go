@@ -194,7 +194,8 @@ func (m model) searchKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // searchView draws the reverse history search in place of the input.
 func (m model) searchView() string {
 	s := m.search
-	rule := m.theme.Muted.Render(strings.Repeat("─", max(m.width, 10)))
+	width := m.mainWidth()
+	rule := m.theme.Muted.Render(strings.Repeat("─", max(width, 10)))
 	found := m.theme.Muted.Render("no match")
 	switch {
 	case s.match >= 0:
@@ -208,7 +209,7 @@ func (m model) searchView() string {
 	}
 	line := m.theme.Accent.Render("search: ") + chat.SafeLine(s.query) + m.theme.Muted.Render(" ⏵ ") + found
 	help := m.theme.Muted.Render("  ctrl+r older · enter to use · esc to cancel")
-	return rule + "\n" + ansi.Truncate("  "+line, m.width, "…") + "\n" + rule + "\n" + ansi.Truncate(help, m.width, "…")
+	return rule + "\n" + ansi.Truncate("  "+line, width, "…") + "\n" + rule + "\n" + ansi.Truncate(help, width, "…")
 }
 
 // promptEditedMsg carries the prompt after the user edited it in the editor.
@@ -272,14 +273,15 @@ func (m model) queueView() string {
 	if len(m.queue) == 0 {
 		return ""
 	}
+	width := m.mainWidth()
 	var lines []string
 	for _, q := range m.queue {
 		first, _, more := strings.Cut(chat.SafeText(q.display), "\n")
 		if more {
 			first += " …"
 		}
-		lines = append(lines, ansi.Truncate(m.theme.Muted.Render("  ⏵ queued: ")+chat.SafeLine(first), m.width, "…"))
+		lines = append(lines, ansi.Truncate(m.theme.Muted.Render("  ⏵ queued: ")+chat.SafeLine(first), width, "…"))
 	}
-	lines = append(lines, ansi.Truncate(m.theme.Muted.Render("  ↑ on an empty input to edit the last one"), m.width, "…"))
+	lines = append(lines, ansi.Truncate(m.theme.Muted.Render("  ↑ on an empty input to edit the last one"), width, "…"))
 	return strings.Join(lines, "\n")
 }

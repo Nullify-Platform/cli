@@ -147,9 +147,10 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 		args := []string{"rev-list", "--topo-order", "--max-count=" + strconv.Itoa(maxCommits+1), u.New + "^{commit}"}
 		if !u.Create() {
 			args = append(args, "^"+u.Old+"^{commit}")
-		}
-		if r.receive && u.Create() {
+		} else if r.receive {
 			args = append(args, "--not", "--all")
+		} else {
+			args = append(args, "--not", "--remotes")
 		}
 		data, err := r.git(ctx, "", maxMetadata, append(args, "--")...)
 		if err != nil {
@@ -348,6 +349,27 @@ func sensitive(file string) bool {
 	return false
 }
 
+func (r repository) isFastForward(ctx context.Context, oldOID, newOID string) (bool, error) {
+	if !objectID.MatchString(oldOID) || !objectID.MatchString(newOID) {
+		return false, errInput
+	}
+	prefix := append([]string{"-C", r.dir, "--no-replace-objects"}, r.opts...)
+	cmd := exec.CommandContext(ctx, gitExecutable(ctx), append(prefix, "merge-base", "--is-ancestor", oldOID+"^{commit}", newOID+"^{commit}")...)
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(strings.ToUpper(v), "NULLIFY_")
+	})
+	cmd.Env = append(append(env, gitsafe.Env...), "GIT_NO_LAZY_FETCH=1", "GIT_GRAFT_FILE="+os.DevNull, "GIT_SHALLOW_FILE=", "LC_ALL=C")
+	err := cmd.Run()
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == 128) {
+		return false, nil
+	}
+	return false, errHistory
+}
+
 func (r repository) inspect(ctx context.Context, p Policy, updates []Update) (findings []Finding, changes []Change, err error) {
 	commits, err := r.commits(ctx, updates)
 	if err != nil {
@@ -358,7 +380,7 @@ func (r repository) inspect(ctx context.Context, p Policy, updates []Update) (fi
 		return nil, nil, err
 	}
 	trusted := p.Signatures.Enabled() && r.trustedConfig(ctx)
-	content := p.Secrets.Enabled() || p.CodeVulns.Enabled() || p.Packages.Enabled() || p.Dependencies.Enabled() || p.Integrity.Enabled()
+	content := p.Secrets.Enabled() || p.CodeVulns.Enabled() || p.Packages.Enabled() || p.Dependencies.Enabled() || p.Integrity.Enabled() || p.LargeFiles.Enabled()
 	var messages []Change
 	for _, oid := range commits {
 		c, err := parseCommit(raw[oid])

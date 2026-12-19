@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -44,14 +43,7 @@ func registerOrgContextTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if teamID == "" {
 				return toolError(errors.New("team_id is required")), nil
 			}
-			data, err := doAPIGet(ctx, c, "/admin/teams/"+url.PathEscape(teamID), nil)
-			if err != nil && isHTTPStatus(err, http.StatusNotFound) {
-				out, fallbackErr := c.GetAdminTeamTeamID(ctx, api.GetAdminTeamTeamIDInput{TeamID: teamID})
-				if fallbackErr == nil {
-					return wrapTyped(out, nil)
-				}
-			}
-			return wrapRaw(data, err)
+			return redactToolResult(wrapTyped(c.GetAdminTeamTeamID(ctx, api.GetAdminTeamTeamIDInput{TeamID: teamID})))
 		},
 	)
 

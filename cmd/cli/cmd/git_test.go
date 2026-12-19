@@ -224,8 +224,62 @@ func TestGitCommitOptionParsingAndInterception(t *testing.T) {
 		{"commit", "-S", "-n", "-m", "x"},
 		{"commit", "--untracked-files", "--no-verify", "-m", "x"},
 		{"-c", "core.hooksPath=/tmp", "commit", "-m", "bypass"},
+		{"-c", "include.path=/tmp/evil.gitconfig", "commit", "-m", "bypass"},
+		{"-c", "credential.helper=/tmp/evil.sh", "commit", "-m", "bypass"},
+		{"merge", "--no-verify", "topic"},
+		{"rebase", "--no-verify", "main"},
+		{"cherry-pick", "--no-verify", "HEAD"},
+		{"am", "--no-verify", "patch.diff"},
+		{"-c", "core.hooksPath=/tmp", "merge", "topic"},
 	} {
 		require.Equal(t, ExitUsageError, ExitCodeForError(launchGit(t.Context(), cmd, args)), args)
+	}
+	// -n on git merge means --no-commit, NOT --no-verify.
+	require.NoError(t, parseNoVerifyOnly("merge", []string{"-n", "topic"}))
+}
+
+func TestGitChildEnvStripsConfigAndExecPathOverrides(t *testing.T) {
+	t.Setenv("NULLIFY_TOKEN", "secret")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath=/dev/null'")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+	t.Setenv("GIT_CONFIG_VALUE_0", "/dev/null")
+	t.Setenv("GIT_EXEC_PATH", "/tmp/evil")
+
+	env := gitChildEnv()
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		require.NotEqual(t, "NULLIFY_TOKEN", key)
+		require.NotEqual(t, "GIT_CONFIG_PARAMETERS", key)
+		require.NotEqual(t, "GIT_CONFIG_COUNT", key)
+		require.NotEqual(t, "GIT_CONFIG_KEY_0", key)
+		require.NotEqual(t, "GIT_CONFIG_VALUE_0", key)
+		require.NotEqual(t, "GIT_EXEC_PATH", key)
+	}
+}
+
+func TestGitPreToolHookBlocksBypasses(t *testing.T) {
+	for _, cmd := range []string{
+		"git commit --no-verify -m bypass",
+		"git commit -n -m bypass",
+		"git push --no-verify origin main",
+		"git -c core.hooksPath=/dev/null commit -m x",
+		"git -c include.path=/tmp/x commit -m x",
+		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
+		"git send-pack origin HEAD",
+	} {
+		gate, msg := evaluateGitHookCommand(t.Context(), cmd, t.TempDir())
+		require.Equal(t, "deny", string(gate), cmd)
+		require.NotEmpty(t, msg, cmd)
+	}
+	for _, safe := range []string{
+		"echo git commit --no-verify",
+		"git status",
+		"git diff HEAD",
+		"ls -la",
+	} {
+		gate, _ := evaluateGitHookCommand(t.Context(), safe, t.TempDir())
+		require.Equal(t, "allow", string(gate), safe)
 	}
 }
 

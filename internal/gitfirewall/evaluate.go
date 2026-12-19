@@ -1,13 +1,17 @@
 package gitfirewall
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/nullify-platform/cli/internal/gitsafe"
 )
+
+const defaultMaxFileSizeBytes int64 = 5 << 20
 
 // Decision contains the enforced, overridable, warned, and audited findings for a check.
 type Decision struct {
@@ -68,7 +72,8 @@ func protectedWithPatterns(ref string, patterns []string) bool {
 func approvableRule(rule string) bool {
 	switch canonicalRuleName(rule) {
 	case "destination", "signatures", "author", "committer", "protectedRefs",
-		"secrets", "codeVulns", "dependencies", "packages", "integrity", "automation":
+		"secrets", "codeVulns", "dependencies", "packages", "integrity", "automation",
+		"forcePush", "largeFiles":
 		return true
 	default:
 		return false
@@ -76,21 +81,36 @@ func approvableRule(rule string) bool {
 }
 
 type decisionBuilder struct {
-	modes            map[string]Mode
-	incompleteMode   Mode
-	approval         bool
-	result           Decision
-	deferred         []string
-	hasHardBlock     bool
-	blockedRules     []string
-	overridableRules []string
+	modes                  map[string]Mode
+	incompleteMode         Mode
+	allowSecretOverride    bool
+	allowIntegrityOverride bool
+	approval               bool
+	result                 Decision
+	deferred               []string
+	hasHardBlock           bool
+	blockedRules           []string
+	overridableRules       []string
 }
 
 func newDecisionBuilder(p Policy, approval bool) *decisionBuilder {
 	return &decisionBuilder{
-		modes:          p.modes(),
-		incompleteMode: p.Incomplete,
-		approval:       approval,
+		modes:                  p.modes(),
+		incompleteMode:         p.Incomplete,
+		allowSecretOverride:    p.AllowSecretOverride,
+		allowIntegrityOverride: p.AllowIntegrityOverride,
+		approval:               approval,
+	}
+}
+
+func (b *decisionBuilder) ruleOverridable(rule string) bool {
+	switch canonicalRuleName(rule) {
+	case "secrets":
+		return b.allowSecretOverride
+	case "integrity":
+		return b.allowIntegrityOverride
+	default:
+		return true
 	}
 }
 
@@ -161,7 +181,7 @@ func (b *decisionBuilder) add(f Finding, fallback Mode) {
 		if !slices.Contains(b.blockedRules, f.Rule) {
 			b.blockedRules = append(b.blockedRules, f.Rule)
 		}
-		if eff == BlockWithOverride {
+		if eff == BlockWithOverride && b.ruleOverridable(f.Rule) {
 			if !slices.Contains(b.overridableRules, f.Rule) {
 				b.overridableRules = append(b.overridableRules, f.Rule)
 			}
@@ -203,18 +223,40 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		return b.finish()
 	}
 	deps := p.Dependencies.Enabled() || p.Packages.Enabled() || p.Integrity.Enabled()
-	if !deps && !p.Secrets.Enabled() && !p.CodeVulns.Enabled() && !p.Signatures.Enabled() && !p.Author.Enabled() && !p.Committer.Enabled() && !p.Automation.Enabled() {
+	if !deps && !p.Secrets.Enabled() && !p.CodeVulns.Enabled() && !p.Signatures.Enabled() && !p.Author.Enabled() && !p.Committer.Enabled() && !p.Automation.Enabled() && !p.ForcePush.Enabled() && !p.LargeFiles.Enabled() {
 		return b.finish()
 	}
 
 	requireDeps := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity)
-	requireHistory := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Signatures, p.Author, p.Committer, p.Automation)
+	requireHistory := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Signatures, p.Author, p.Committer, p.Automation, p.ForcePush, p.LargeFiles)
 	opts, err := gitsafe.OptionsWithGit(ctx, dir, gitExecutable(ctx))
 	if err != nil {
 		b.add(Finding{"incomplete", "Cannot safely inspect this Git repository."}, requireHistory)
 		return b.finish()
 	}
 	r := repository{dir: dir, opts: opts, receive: receive}
+	if p.ForcePush.Enabled() {
+		for _, u := range updates {
+			if u.Delete() || u.Create() {
+				continue
+			}
+			ff, ffErr := r.isFastForward(ctx, u.Old, u.New)
+			if ffErr != nil {
+				b.add(Finding{"incomplete", "Cannot verify whether push is a fast-forward update."}, strictestBlockingMode(p.ForcePush))
+				continue
+			}
+			if !ff {
+				b.add(Finding{"forcePush", fmt.Sprintf("Non-fast-forward (force) push detected on %s.", u.Ref)}, Off)
+			}
+		}
+		if b.hasHardBlock {
+			return b.finish()
+		}
+	}
+	needInspect := deps || p.Secrets.Enabled() || p.CodeVulns.Enabled() || p.Signatures.Enabled() || p.Author.Enabled() || p.Committer.Enabled() || p.Automation.Enabled() || p.LargeFiles.Enabled()
+	if !needInspect {
+		return b.finish()
+	}
 	findings, changes, err := r.inspect(ctx, p, updates)
 	for _, f := range findings {
 		b.add(f, requireHistory)
@@ -222,6 +264,14 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 	if err != nil {
 		b.add(Finding{"incomplete", err.Error()}, requireHistory)
 		return b.finish()
+	}
+	if p.LargeFiles.Enabled() {
+		for _, f := range checkLargeAndBinaryFiles(changes, p.MaxFileSizeBytes) {
+			b.add(f, Off)
+		}
+		if b.hasHardBlock {
+			return b.finish()
+		}
 	}
 	run := func(check Check, fallback Mode, message string) {
 		if b.hasHardBlock || len(changes) == 0 {
@@ -249,4 +299,39 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		run(secrets, strictestBlockingMode(p.Secrets), "Secret detection or triage did not complete.")
 	}
 	return b.finish()
+}
+
+func isBinaryBlob(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	sample := data[:min(len(data), 8192)]
+	return bytes.IndexByte(sample, 0) >= 0
+}
+
+func checkLargeAndBinaryFiles(changes []Change, maxFileSize int64) []Finding {
+	limit := maxFileSize
+	if limit <= 0 {
+		limit = defaultMaxFileSizeBytes
+	}
+	var findings []Finding
+	for _, c := range changes {
+		if c.NewOID == "" || c.Path == "COMMIT_EDITMSG" || c.Path == "TAG_EDITMSG" {
+			continue
+		}
+		if int64(len(c.After)) > limit {
+			findings = append(findings, Finding{
+				Rule:    "largeFiles",
+				Message: fmt.Sprintf("File %s exceeds maximum allowed size (%d bytes > %d bytes).", c.Path, len(c.After), limit),
+			})
+			continue
+		}
+		if isBinaryBlob(c.After) {
+			findings = append(findings, Finding{
+				Rule:    "largeFiles",
+				Message: fmt.Sprintf("Binary file detected: %s.", c.Path),
+			})
+		}
+	}
+	return findings
 }

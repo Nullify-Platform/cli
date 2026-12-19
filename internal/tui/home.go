@@ -43,21 +43,20 @@ func runHome(m model, _ string) (model, tea.Cmd) {
 var devHomeOrder = map[string]int{
 	"reviews":  1,
 	"tickets":  2,
-	"firewall": 3,
-	"posture":  4,
+	"inbox":    3,
+	"firewall": 4,
 	"agents":   5,
-	"inbox":    6,
-	"findings": 7,
+	"findings": 6,
 }
 
 var secHomeOrder = map[string]int{
 	"inbox":     1,
 	"campaigns": 2,
 	"posture":   3,
-	"pentests":  4,
-	"findings":  5,
-	"firewall":  6,
-	"overrides": 7,
+	"overrides": 4,
+	"pentest":   5,
+	"findings":  6,
+	"firewall":  7,
 	"network":   8,
 	"reviews":   9,
 	"tickets":   10,
@@ -75,6 +74,10 @@ func homeOrderForPersona(mode auth.PersonaMode) map[string]int {
 }
 
 func (m *model) refreshHome() tea.Cmd {
+	return m.refreshHomeWithExtras(true)
+}
+
+func (m *model) refreshHomeWithExtras(includeBudget bool) tea.Cmd {
 	if m.home.cancel != nil {
 		m.home.cancel()
 	}
@@ -97,9 +100,11 @@ func (m *model) refreshHome() tea.Cmd {
 		}
 		ord := 100 + i
 		if order != nil {
-			if p, ok := order[c.Name]; ok {
-				ord = p
+			p, ok := order[c.Name]
+			if !ok {
+				continue
 			}
+			ord = p
 		}
 		picked = append(picked, homeCmd{cmd: c, ord: ord})
 	}
@@ -139,8 +144,10 @@ func (m *model) refreshHome() tea.Cmd {
 			return homeWidgetsMsg{id: id, widgets: widgets}
 		}))
 	}
-	if cmd := m.refreshBudget(); cmd != nil {
-		cmds = append(cmds, cmd)
+	if includeBudget {
+		if cmd := m.refreshBudget(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 	if cmd := m.refreshFleet(); cmd != nil {
 		cmds = append(cmds, cmd)

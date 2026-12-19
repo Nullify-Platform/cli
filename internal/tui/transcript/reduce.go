@@ -39,15 +39,16 @@ type Turn struct {
 	Body    string
 	Started time.Time
 	// LastFrame is when the chat connection last delivered a frame, or when local work last kept the turn busy.
-	LastFrame  time.Time
-	Guard      *chat.CallGuard
-	Stream     string
-	Status     string
-	Subtasks   []Subtask
-	Tools      []RunningTool
-	Cards      []chat.AnswerCard
-	Results    []chat.ResultCard
-	Cancelling bool
+	LastFrame     time.Time
+	Guard         *chat.CallGuard
+	Stream        string
+	StreamVersion uint64
+	Status        string
+	Subtasks      []Subtask
+	Tools         []RunningTool
+	Cards         []chat.AnswerCard
+	Results       []chat.ResultCard
+	Cancelling    bool
 	// CancelAt is when the user asked to stop the turn.
 	CancelAt time.Time
 	// Heard is set when a frame of the turn came.
@@ -260,6 +261,9 @@ const (
 
 // Reduce applies ev to s and returns the new state and the effects to carry out. It does not change s.
 func Reduce(s State, ev Event) (State, []Effect) {
+	if t, ok := ev.(Tick); ok && isNoopTick(s, t) {
+		return s, nil
+	}
 	s = s.clone()
 
 	switch ev := ev.(type) {
@@ -308,6 +312,29 @@ func Reduce(s State, ev Event) (State, []Effect) {
 	default:
 		return s, nil
 	}
+}
+
+func isNoopTick(s State, ev Tick) bool {
+	if s.Turn == nil {
+		return true
+	}
+	if s.Turn.Cancelling {
+		return ev.At.Sub(s.Turn.CancelAt) < chat.CancelWait
+	}
+	if !s.Agent && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
+		return false
+	}
+	if ev.LocalBusy {
+		return false
+	}
+	quiet := ev.At.Sub(s.Turn.LastFrame)
+	if quiet >= chat.StallLimit {
+		return false
+	}
+	if quiet >= chat.ProbeAfter && !s.Turn.Probed {
+		return false
+	}
+	return true
 }
 
 // tick runs the reply watchdogs. A stop that Nullify does not confirm within chat.CancelWait ends the turn here. A turn
@@ -421,7 +448,10 @@ func receive(s State, ev Received) (State, []Effect) {
 	t.Heard = true
 	switch f := ev.Frame.(type) {
 	case chat.ResponseFrame:
-		t.Stream = f.Message
+		if t.Stream != f.Message {
+			t.Stream = f.Message
+			t.StreamVersion++
+		}
 	case chat.StatusMessageFrame:
 		t.Status = chat.SafeLine(f.Message)
 	case chat.ToolCallFrame:

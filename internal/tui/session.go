@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/customcmd"
 	"github.com/nullify-platform/cli/internal/history"
@@ -22,6 +23,14 @@ const (
 	maxExported    = 5000
 	maxExportBytes = 16 << 20
 )
+
+func (m model) isGateway() bool {
+	return m.opts.Backend == auth.BackendGateway
+}
+
+func (m model) isExternalCLI() bool {
+	return m.opts.Backend != "" && m.opts.Backend != auth.BackendGateway
+}
 
 type externalConversation interface {
 	ClearContext() error
@@ -96,7 +105,7 @@ func (m model) loadState() model {
 	}
 
 	m.cmds = builtinCommands(m.opts)
-	if m.opts.Backend != "" {
+	if m.isExternalCLI() {
 		allowed := map[string]bool{"home": true, "help": true, "find": true, "status": true, "clear": true,
 			"agent": true, "workflow": true, "agents": true, "context": true, "export": true, "copy": true, "theme": true,
 			"mode": true, "version": true, "feedback": true, "exit": true, "reconnect": true}
@@ -344,7 +353,7 @@ func (m *model) trackSubtasks(frame chat.Frame) {
 
 // notice returns the command that prints text as a notice.
 func (m model) notice(kind transcript.NoticeKind, text string) tea.Cmd {
-	return m.println(m.render.Render(transcript.NoticeItem{Kind: kind, Text: text}, m.width))
+	return m.println(m.render.Render(transcript.NoticeItem{Kind: kind, Text: text}, m.mainWidth()))
 }
 
 func (m model) historySaved(msg historySavedMsg) (tea.Model, tea.Cmd) {

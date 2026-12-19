@@ -12,12 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/providerhome"
 	"github.com/nullify-platform/cli/internal/remotehosts"
+	"github.com/nullify-platform/cli/internal/termsafe"
 )
 
 const (
@@ -34,7 +37,19 @@ var (
 	namePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 	serverPattern = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9._-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	pathPattern   = regexp.MustCompile(`^[a-zA-Z0-9_./~][-a-zA-Z0-9_./+~ ]*$`)
+	envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
+
+// SessionSummary describes one running or recorded session for structured CLI output.
+type SessionSummary struct {
+	Name      string `json:"name"`
+	Agent     string `json:"agent,omitempty"`
+	Status    string `json:"status,omitempty"`
+	LastSeq   uint64 `json:"lastSeq,omitempty"`
+	WorkDir   string `json:"workDir,omitempty"`
+	Transport string `json:"transport"`
+	Server    string `json:"server"`
+}
 
 // ValidServer accepts local or a single OpenSSH destination.
 func ValidServer(server string) bool { return len(server) <= 255 && serverPattern.MatchString(server) }
@@ -230,6 +245,74 @@ func (c Client) daemonClient() (*daemon.Client, error) {
 	return daemon.NewSSHClient(c.Server, c.RemoteBin, baseDir), nil
 }
 
+// ListStructured lists sessions as structured records suitable for JSON/YAML/table output.
+func (c Client) ListStructured(ctx context.Context) ([]SessionSummary, error) {
+	server, transport, remoteBin, _, _, env, err := c.resolveTarget(Request{Action: "list"})
+	if err != nil {
+		return nil, err
+	}
+	c.Server = server
+	c.Transport = transport
+	c.RemoteBin = remoteBin
+	c.Env = env
+
+	if !ValidServer(c.Server) {
+		return nil, errors.New("use local or an SSH destination such as user@build-server")
+	}
+
+	if transport == TransportDaemon {
+		dc, err := c.daemonClient()
+		if err != nil {
+			return nil, err
+		}
+		list, err := dc.ListSessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]SessionSummary, 0, len(list))
+		for _, s := range list {
+			out = append(out, SessionSummary{
+				Name:      s.ID,
+				Agent:     s.Agent,
+				Status:    s.Status,
+				LastSeq:   s.LastSeq,
+				WorkDir:   s.WorkDir,
+				Transport: TransportDaemon,
+				Server:    c.Server,
+			})
+		}
+		return out, nil
+	}
+
+	var buf bytes.Buffer
+	c.Out = &buf
+	if err := c.Do(ctx, Request{Action: "list", Transport: transport}); err != nil {
+		return nil, err
+	}
+	var out []SessionSummary
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "No running sessions." {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		summary := SessionSummary{
+			Name:      fields[0],
+			Transport: transport,
+			Server:    c.Server,
+			Status:    "running",
+		}
+		if len(fields) > 1 {
+			summary.Agent = fields[1]
+		}
+		out = append(out, summary)
+	}
+	return out, nil
+}
+
 func (c Client) doDaemon(ctx context.Context, r Request) error {
 	dc, err := c.daemonClient()
 	if err != nil {
@@ -284,6 +367,10 @@ func (c Client) doDaemon(ctx context.Context, r Request) error {
 		if errOut == nil {
 			errOut = io.Discard
 		}
+		safeOut := termsafe.NewWriter(out)
+		defer func() { _ = safeOut.Flush() }()
+		safeErr := termsafe.NewWriter(errOut)
+		defer func() { _ = safeErr.Flush() }()
 
 		attachCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -291,25 +378,47 @@ func (c Client) doDaemon(ctx context.Context, r Request) error {
 		stream := dc.NewAttachSession(r.Name, daemon.AttachCallbacks{
 			StopOnExit: true,
 			OnRollback: func(resumeAfter uint64) {
-				fmt.Fprintf(errOut, "[daemon] journal rolled back; replaying after seq %d\n", resumeAfter)
+				_ = safeOut.Flush()
+				fmt.Fprintf(safeErr, "[daemon] journal rolled back; replaying after seq %d\n", resumeAfter)
+			},
+			OnCommandError: func(method string, cmdErr error) {
+				_ = safeOut.Flush()
+				fmt.Fprintf(safeErr, "[daemon] %s error: %s\n", termsafe.Plain(method), termsafe.Plain(cmdErr.Error()))
 			},
 			OnEvent: func(ev daemon.JournalEvent) {
 				switch ev.Kind {
 				case daemon.EventKindStdout, daemon.EventKindDelta:
-					_, _ = io.WriteString(out, ev.Data)
+					_, _ = io.WriteString(safeOut, ev.Data)
 				case daemon.EventKindStderr:
-					_, _ = io.WriteString(errOut, ev.Data)
+					_, _ = io.WriteString(safeErr, ev.Data)
+				case daemon.EventKindApprovalRequest:
+					_ = safeOut.Flush()
+					appID := termsafe.Plain(ev.ApprovalID)
+					summary := termsafe.Sanitize(ev.Data)
+					if summary == "" {
+						summary = "action requires approval"
+					}
+					fmt.Fprintf(safeErr, "\n[approval required: %s] %s\nType /approve %s or /deny %s\n", appID, summary, appID, appID)
+					_ = safeErr.Flush()
 				case daemon.EventKindStatus, daemon.EventKindExit:
-					fmt.Fprintf(errOut, "[%s] %s\n", ev.Status, ev.Data)
+					_ = safeOut.Flush()
+					fmt.Fprintf(safeErr, "[%s] %s\n", termsafe.Plain(ev.Status), termsafe.Sanitize(ev.Data))
+					_ = safeErr.Flush()
 				}
 			},
 			OnDisconnect: func(_ error, retryIn time.Duration) {
-				fmt.Fprintf(errOut, "Daemon connection dropped. Reconnecting to %s on %s in %s. Press Ctrl+C to stop.\n", r.Name, c.Server, retryIn)
+				_ = safeOut.Flush()
+				fmt.Fprintf(safeErr, "Daemon connection dropped. Reconnecting to %s on %s in %s. Press Ctrl+C to stop.\n", r.Name, c.Server, retryIn)
+				_ = safeErr.Flush()
 			},
 		})
 
+		var stdinDone chan struct{}
+		var unblocked atomic.Bool
 		if c.In != nil {
+			stdinDone = make(chan struct{})
 			go func() {
+				defer close(stdinDone)
 				scanner := bufio.NewScanner(c.In)
 				for scanner.Scan() {
 					if attachCtx.Err() != nil {
@@ -339,10 +448,49 @@ func (c Client) doDaemon(ctx context.Context, r Request) error {
 			}()
 		}
 
-		return stream.Run(attachCtx)
+		runErr := stream.Run(attachCtx)
+		cancel()
+		if stdinDone != nil {
+			restoreDeadline := unblockInputReader(c.In, &unblocked)
+			if unblocked.Load() {
+				<-stdinDone
+			}
+			if restoreDeadline != nil {
+				restoreDeadline()
+			}
+		}
+		return runErr
 	}
 
 	return errors.New("unknown session action")
+}
+
+func unblockInputReader(r io.Reader, unblocked *atomic.Bool) func() {
+	if r == nil {
+		return nil
+	}
+	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if err := d.SetReadDeadline(time.Now()); err == nil {
+			unblocked.Store(true)
+			return func() { _ = d.SetReadDeadline(time.Time{}) }
+		}
+	}
+	if closer, ok := r.(io.Closer); ok && r != os.Stdin {
+		_ = closer.Close()
+		unblocked.Store(true)
+	}
+	return nil
+}
+
+func gatewayProviderForAgent(agent string) string {
+	switch agent {
+	case "claude-code":
+		return "anthropic"
+	case "codex":
+		return "openai"
+	default:
+		return "all"
+	}
 }
 
 func resolveLocalAgentBin(agent string) (string, []string, error) {
@@ -359,7 +507,7 @@ func resolveLocalAgentBin(agent string) (string, []string, error) {
 		}
 		return "antigravity", nil, nil
 	case "gateway":
-		return "nullify", []string{"chat"}, nil
+		return "nullify", []string{"chat", "--backend", "gateway"}, nil
 	default:
 		return "", nil, errors.New("choose --agent claude-code, codex, cursor-agent, antigravity, or gateway")
 	}
@@ -389,16 +537,27 @@ func (c Client) local(ctx context.Context, r Request) error {
 		if profile.Dir != "" {
 			args = append(args, "-e", profile.Key+"="+profile.Dir)
 		}
-		if r.ViaGateway {
-			args = append(args, "-e", "NULLIFY_AI_GATEWAY=1")
+		for _, kv := range sortedSafeEnv(c.Env) {
+			args = append(args, "-e", kv.k+"="+kv.v)
 		}
 		for _, key := range []string{"PATH", "HOME"} {
 			if value, ok := os.LookupEnv(key); ok {
 				args = append(args, "-e", key+"="+value)
 			}
 		}
-		args = append(args, "env", bin)
-		args = append(args, extraArgs...)
+		if r.ViaGateway && r.Agent != "gateway" {
+			nullifyBin := "nullify"
+			if _, err := exec.LookPath(nullifyBin); err != nil {
+				if exe, eErr := os.Executable(); eErr == nil && exe != "" {
+					nullifyBin = exe
+				}
+			}
+			args = append(args, "env", nullifyBin, "gateway", "exec", "--provider", gatewayProviderForAgent(r.Agent), "--", bin)
+			args = append(args, extraArgs...)
+		} else {
+			args = append(args, "env", bin)
+			args = append(args, extraArgs...)
+		}
 	case "list":
 		args = append(args, "list-sessions", "-F", "#{session_name}  #{pane_current_command}  clients=#{session_attached}")
 		var diagnostic bytes.Buffer
@@ -430,16 +589,22 @@ func (c Client) remote(ctx context.Context, r Request) error {
 	if remoteBin == "" {
 		remoteBin = "nullify"
 	}
-	line := []string{"exec", shellQuote(remoteBin), "session", r.Action}
+	line := []string{"exec"}
+	if r.Action == "new" {
+		if envPairs := sortedSafeEnv(c.Env); len(envPairs) > 0 {
+			line = append(line, "env")
+			for _, kv := range envPairs {
+				line = append(line, kv.k+"="+shellQuote(kv.v))
+			}
+		}
+	}
+	line = append(line, shellQuote(remoteBin), "session", r.Action)
 	if r.Action != "list" {
 		line = append(line, r.Name)
 	}
 	switch r.Action {
 	case "new":
-		dir := r.Directory
-		if strings.Contains(dir, " ") {
-			dir = "'" + dir + "'"
-		}
+		dir := quoteRemoteDir(r.Directory)
 		line = append(line, "--agent", r.Agent, "--dir", dir, "--detach")
 		if r.ViaGateway {
 			line = append(line, "--via-gateway")
@@ -503,4 +668,48 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func quoteRemoteDir(dir string) string {
+	if dir == "~" {
+		return "~"
+	}
+	if strings.HasPrefix(dir, "~/") {
+		rest := dir[2:]
+		if rest == "" {
+			return "~"
+		}
+		return "~/" + shellQuote(rest)
+	}
+	if strings.Contains(dir, " ") {
+		return shellQuote(dir)
+	}
+	return dir
+}
+
+type envPair struct {
+	k string
+	v string
+}
+
+func sortedSafeEnv(env map[string]string) []envPair {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		if !envKeyPattern.MatchString(k) {
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(k), "NULLIFY_") {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]envPair, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, envPair{k: k, v: env[k]})
+	}
+	return out
 }

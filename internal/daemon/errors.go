@@ -41,4 +41,10 @@ var (
 
 	// ErrInvalidServicePath indicates a service binary or directory path contains disallowed characters.
 	ErrInvalidServicePath = errors.New("service path contains disallowed control characters")
+
+	// ErrPeer indicates peer UID verification failed on a Unix socket connection.
+	ErrPeer = errors.New("peer credential check failed")
+
+	// ErrTooManySessions indicates the daemon reached its concurrent session limit.
+	ErrTooManySessions = errors.New("maximum concurrent sessions reached")
 )

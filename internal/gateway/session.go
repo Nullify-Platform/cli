@@ -13,12 +13,14 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/localtools"
+	"github.com/nullify-platform/cli/internal/permissions"
 )
 
 const (
 	defaultGatewayModel     = "claude-sonnet-4-5"
 	defaultMaxToolLoops     = 25
 	defaultContextLimitByte = 2 << 20
+	compactedToolMaxBytes   = 512
 )
 
 // LocalToolRunner matches *localtools.Executor and tui.ToolRunner for in-process tool execution.
@@ -29,21 +31,25 @@ type LocalToolRunner interface {
 
 // SessionConfig configures a direct AI Gateway chat session.
 type SessionConfig struct {
-	Client        *Client
-	Model         string
-	SystemPrompt  string
-	MaxTokens     int
-	MaxToolLoops  int
-	LocalRunner   LocalToolRunner
-	LocalTools    []localtools.Definition
-	PlatformTools PlatformToolExecutor
-	Asker         localtools.Asker
-	ToolTimeout   time.Duration
+	Client            *Client
+	Model             string
+	SystemPrompt      string
+	MaxTokens         int
+	MaxToolLoops      int
+	ContextLimitBytes int
+	LocalRunner       LocalToolRunner
+	LocalTools        []localtools.Definition
+	PlatformTools     PlatformToolExecutor
+	// LocalAsker optionally bridges local and mutating platform tool approvals directly to the TUI's native approval panel.
+	LocalAsker  localtools.Asker
+	Asker       localtools.Asker
+	ToolTimeout time.Duration
 }
 
 type historyEntry struct {
 	Role        string
 	Text        string
+	Thinking    []ThinkingBlock
 	ToolCalls   []ToolCall
 	ToolResults []toolResultEntry
 }
@@ -56,7 +62,8 @@ type toolResultEntry struct {
 }
 
 type pendingApproval struct {
-	ch chan bool
+	requestID string
+	ch        chan bool
 }
 
 // Session implements chatui.ChatSession and tui.AgentSession directly over the Nullify AI Gateway.
@@ -87,6 +94,9 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 	}
 	if cfg.MaxToolLoops <= 0 {
 		cfg.MaxToolLoops = defaultMaxToolLoops
+	}
+	if cfg.ContextLimitBytes <= 0 {
+		cfg.ContextLimitBytes = defaultContextLimitByte
 	}
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = 2 * time.Minute
@@ -167,8 +177,9 @@ func (s *Session) ContextUsage() (turns, historyBytes, limit int) {
 	s.mu.Lock()
 	history := append([]historyEntry(nil), s.history...)
 	s.mu.Unlock()
+	limit = s.cfg.ContextLimitBytes
 	if len(history) == 0 {
-		return 0, 0, defaultContextLimitByte
+		return 0, 0, limit
 	}
 	for _, h := range history {
 		if h.Role == "user" && len(h.ToolResults) == 0 {
@@ -176,7 +187,15 @@ func (s *Session) ContextUsage() (turns, historyBytes, limit int) {
 		}
 	}
 	raw, _ := json.Marshal(history)
-	return turns, len(raw), defaultContextLimitByte
+	return turns, len(raw), limit
+}
+
+// SubagentRunner returns an isolated single-turn runner for /agent and /workflow background jobs.
+// Subagents use only read-only tools, never share main chat history, and honor ctx cancellation.
+func (s *Session) SubagentRunner() func(context.Context, string) (string, error) {
+	return func(ctx context.Context, task string) (string, error) {
+		return s.runSubagentTurn(ctx, s.Model(), task)
+	}
 }
 
 // SendMessage starts an asynchronous streaming agent turn against the AI Gateway.
@@ -218,6 +237,15 @@ func (s *Session) CancelTurn(_ context.Context, requestID string) error {
 	s.mu.Lock()
 	if s.cancel != nil && (requestID == "" || s.requestID == requestID) {
 		s.cancel()
+		for id, p := range s.approvals {
+			if requestID == "" || p.requestID == requestID {
+				select {
+				case p.ch <- false:
+				default:
+				}
+				delete(s.approvals, id)
+			}
+		}
 	}
 	s.mu.Unlock()
 	return nil
@@ -300,12 +328,15 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 	}
 
 	systemPrompt := buildSystemPrompt(s.cfg.SystemPrompt, m.ExtraSystemPrompt)
-	tools, localNames, platformNames := s.collectTools(m.LocalTools)
+	tools, localNames, platformTools := s.collectTools(m.LocalTools, false)
 	provider := ProviderForModel(model)
 
 	turnHistory := append(history, historyEntry{Role: "user", Text: m.Text})
 	var fullText strings.Builder
 	warnedBudget := false
+	completedToolRounds := 0
+	committedLen := len(history)
+	hitToolLimit := false
 
 	var turnErr error
 	for step := range s.cfg.MaxToolLoops {
@@ -313,6 +344,8 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 			turnErr = ctx.Err()
 			break
 		}
+
+		turnHistory = compactHistory(turnHistory, s.cfg.ContextLimitBytes)
 
 		if step > 0 && fullText.Len() > 0 && !strings.HasSuffix(fullText.String(), "\n") {
 			fullText.WriteString("\n\n")
@@ -343,25 +376,7 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 		}
 
 		var res TurnResult
-		switch provider {
-		case ProviderOpenAI:
-			res, turnErr = s.cfg.Client.StreamOpenAI(ctx, OpenAIRequest{
-				Model:           model,
-				Instructions:    systemPrompt,
-				Input:           toOpenAIInput(turnHistory),
-				Tools:           tools,
-				MaxOutputTokens: s.cfg.MaxTokens,
-			}, onEvent)
-		default:
-			res, turnErr = s.cfg.Client.StreamAnthropic(ctx, AnthropicRequest{
-				Model:     model,
-				MaxTokens: s.cfg.MaxTokens,
-				System:    systemPrompt,
-				Messages:  toAnthropicMessages(turnHistory),
-				Tools:     tools,
-			}, onEvent)
-		}
-
+		res, turnErr = s.streamProviderTurn(ctx, provider, model, systemPrompt, turnHistory, tools, onEvent)
 		if turnErr != nil {
 			break
 		}
@@ -383,22 +398,18 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 		turnHistory = append(turnHistory, historyEntry{
 			Role:      "assistant",
 			Text:      res.Text,
+			Thinking:  res.ThinkingBlocks,
 			ToolCalls: res.ToolCalls,
 		})
 
 		if len(res.ToolCalls) == 0 {
+			committedLen = len(turnHistory)
 			break
 		}
 
-		results := make([]toolResultEntry, 0, len(res.ToolCalls))
-		for _, call := range res.ToolCalls {
-			if ctx.Err() != nil {
-				turnErr = ctx.Err()
-				break
-			}
-			results = append(results, s.executeTool(ctx, m.RequestID, call, localNames, platformNames))
-		}
-		if turnErr != nil {
+		results, execErr := s.executeToolBatch(ctx, m.RequestID, res.ToolCalls, localNames, platformTools, nil)
+		if execErr != nil {
+			turnErr = execErr
 			break
 		}
 
@@ -406,10 +417,28 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 			Role:        "user",
 			ToolResults: results,
 		})
+		completedToolRounds++
+		committedLen = len(turnHistory)
+
+		if step == s.cfg.MaxToolLoops-1 {
+			hitToolLimit = true
+		}
 	}
 
 	status := chat.StatusFinished
 	finalMsg := fullText.String()
+
+	if turnErr == nil && hitToolLimit {
+		limitNote := fmt.Sprintf("Reached maximum tool loop limit (%d steps). Send another message to continue.", s.cfg.MaxToolLoops)
+		turnHistory = append(turnHistory, historyEntry{
+			Role: "assistant",
+			Text: limitNote,
+		})
+		if finalMsg != "" && !strings.HasSuffix(finalMsg, "\n") {
+			finalMsg += "\n\n"
+		}
+		finalMsg += limitNote
+	}
 
 	s.mu.Lock()
 	if turnErr != nil {
@@ -420,8 +449,18 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 			status = chat.StatusErrored
 			finalMsg = formatGatewayError(turnErr)
 		}
+		if completedToolRounds > 0 && committedLen <= len(turnHistory) {
+			preserved := append([]historyEntry(nil), turnHistory[:committedLen]...)
+			if len(preserved) > 0 && preserved[len(preserved)-1].Role == "user" {
+				preserved = append(preserved, historyEntry{
+					Role: "assistant",
+					Text: "[Turn stopped: " + finalMsg + "]",
+				})
+			}
+			s.history = compactHistory(preserved, s.cfg.ContextLimitBytes)
+		}
 	} else {
-		s.history = turnHistory
+		s.history = compactHistory(turnHistory, s.cfg.ContextLimitBytes)
 	}
 	s.cancel = nil
 	s.requestID = ""
@@ -434,26 +473,231 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 	}})
 }
 
+func (s *Session) runSubagentTurn(ctx context.Context, model, task string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	systemPrompt := buildSystemPrompt(s.cfg.SystemPrompt, "Subagent mode: read-only analysis only. Do not attempt mutating actions.")
+	tools, localNames, platformTools := s.collectTools(nil, true)
+	provider := ProviderForModel(model)
+	turnHistory := []historyEntry{{Role: "user", Text: task}}
+	reqID := "sub-" + ulid.Make().String()
+	var fullText strings.Builder
+
+	for step := range s.cfg.MaxToolLoops {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		turnHistory = compactHistory(turnHistory, s.cfg.ContextLimitBytes)
+
+		res, err := s.streamProviderTurn(ctx, provider, model, systemPrompt, turnHistory, tools, nil)
+		if err != nil {
+			return "", err
+		}
+		if res.Text != "" {
+			if fullText.Len() > 0 && !strings.HasSuffix(fullText.String(), "\n") {
+				fullText.WriteString("\n\n")
+			}
+			fullText.WriteString(res.Text)
+		}
+
+		turnHistory = append(turnHistory, historyEntry{
+			Role:      "assistant",
+			Text:      res.Text,
+			Thinking:  res.ThinkingBlocks,
+			ToolCalls: res.ToolCalls,
+		})
+
+		if len(res.ToolCalls) == 0 {
+			return fullText.String(), nil
+		}
+
+		results, err := s.executeToolBatch(ctx, reqID, res.ToolCalls, localNames, platformTools, denyAllAsker{})
+		if err != nil {
+			return "", err
+		}
+
+		turnHistory = append(turnHistory, historyEntry{
+			Role:        "user",
+			ToolResults: results,
+		})
+		if step == s.cfg.MaxToolLoops-1 {
+			if fullText.Len() == 0 {
+				return "", fmt.Errorf("subagent reached maximum tool loop limit (%d steps)", s.cfg.MaxToolLoops)
+			}
+			return fullText.String(), nil
+		}
+	}
+	return fullText.String(), nil
+}
+
+func (s *Session) streamProviderTurn(
+	ctx context.Context,
+	provider Provider,
+	model string,
+	systemPrompt string,
+	turnHistory []historyEntry,
+	tools []ToolDefinition,
+	onEvent func(StreamEvent),
+) (TurnResult, error) {
+	switch provider {
+	case ProviderOpenAI:
+		return s.cfg.Client.StreamOpenAI(ctx, OpenAIRequest{
+			Model:           model,
+			Instructions:    systemPrompt,
+			Input:           toOpenAIInput(turnHistory),
+			Tools:           tools,
+			MaxOutputTokens: s.cfg.MaxTokens,
+		}, onEvent)
+	case ProviderGemini:
+		return TurnResult{}, fmt.Errorf("%w: gemini streaming is not yet supported for model %q", ErrInvalidProvider, model)
+	default:
+		return s.cfg.Client.StreamAnthropic(ctx, AnthropicRequest{
+			Model:     model,
+			MaxTokens: s.cfg.MaxTokens,
+			System:    systemPrompt,
+			Messages:  toAnthropicMessages(turnHistory),
+			Tools:     tools,
+		}, onEvent)
+	}
+}
+
+func (s *Session) isReadOnlyCall(call ToolCall, localNames map[string]bool, platformTools map[string]PlatformTool) bool {
+	if call.InputError != "" {
+		return false
+	}
+	if localNames[call.Name] {
+		return localtools.ReadOnlyTool(call.Name)
+	}
+	if pt, ok := platformTools[call.Name]; ok {
+		return pt.ReadOnly
+	}
+	return false
+}
+
+func (s *Session) executeToolBatch(
+	ctx context.Context,
+	requestID string,
+	calls []ToolCall,
+	localNames map[string]bool,
+	platformTools map[string]PlatformTool,
+	askerOverride localtools.Asker,
+) ([]toolResultEntry, error) {
+	results := make([]toolResultEntry, len(calls))
+
+	for i := 0; i < len(calls); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		if !s.isReadOnlyCall(calls[i], localNames, platformTools) {
+			results[i] = s.executeTool(ctx, requestID, calls[i], localNames, platformTools, askerOverride)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			i++
+			continue
+		}
+
+		end := i + 1
+		for end < len(calls) && s.isReadOnlyCall(calls[end], localNames, platformTools) {
+			end++
+		}
+
+		if end-i == 1 {
+			results[i] = s.executeTool(ctx, requestID, calls[i], localNames, platformTools, askerOverride)
+		} else {
+			var wg sync.WaitGroup
+			for idx := i; idx < end; idx++ {
+				wg.Add(1)
+				go func(pos int, c ToolCall) {
+					defer wg.Done()
+					results[pos] = s.executeTool(ctx, requestID, c, localNames, platformTools, askerOverride)
+				}(idx, calls[idx])
+			}
+			wg.Wait()
+		}
+
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		i = end
+	}
+
+	return results, nil
+}
+
+func (s *Session) effectiveAsker(requestID, toolName string, override localtools.Asker) localtools.Asker {
+	if override != nil {
+		return override
+	}
+	if s.cfg.LocalAsker != nil {
+		return s.cfg.LocalAsker
+	}
+	if s.cfg.Asker != nil {
+		return s.cfg.Asker
+	}
+	return &sessionAsker{session: s, requestID: requestID, toolName: toolName}
+}
+
 func (s *Session) executeTool(
 	ctx context.Context,
 	requestID string,
 	call ToolCall,
 	localNames map[string]bool,
-	platformNames map[string]bool,
+	platformTools map[string]PlatformTool,
+	askerOverride localtools.Asker,
 ) toolResultEntry {
 	start := time.Now()
+	emitFrames := askerOverride == nil
+
+	if call.InputError != "" || (len(bytesTrimSpace(call.Input)) > 0 && !json.Valid(call.Input)) {
+		errMsg := call.InputError
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("truncated or invalid JSON tool arguments for %q", call.Name)
+		}
+		if emitFrames {
+			s.emit(chat.FrameEvent{Frame: chat.ToolStartFrame{
+				RequestID:   requestID,
+				Status:      chat.StatusInProgress,
+				TaskID:      call.ID,
+				ToolName:    call.Name,
+				DisplayName: call.Name,
+			}})
+			s.emit(chat.FrameEvent{Frame: chat.ToolResultFrame{
+				RequestID:   requestID,
+				Status:      chat.StatusInProgress,
+				TaskID:      call.ID,
+				ToolName:    call.Name,
+				DisplayName: call.Name,
+				Success:     false,
+				Summary:     "Invalid tool arguments",
+				DurationMs:  int(time.Since(start).Milliseconds()),
+			}})
+		}
+		return toolResultEntry{
+			CallID:  call.ID,
+			Name:    call.Name,
+			Output:  errMsg + ". Retry with a complete valid JSON object.",
+			IsError: true,
+		}
+	}
+
 	var params map[string]any
 	_ = json.Unmarshal(call.Input, &params)
 
 	displayName := call.Name
-	s.emit(chat.FrameEvent{Frame: chat.ToolStartFrame{
-		RequestID:   requestID,
-		Status:      chat.StatusInProgress,
-		TaskID:      call.ID,
-		ToolName:    call.Name,
-		DisplayName: displayName,
-		Params:      params,
-	}})
+	if emitFrames {
+		s.emit(chat.FrameEvent{Frame: chat.ToolStartFrame{
+			RequestID:   requestID,
+			Status:      chat.StatusInProgress,
+			TaskID:      call.ID,
+			ToolName:    call.Name,
+			DisplayName: displayName,
+			Params:      params,
+		}})
+	}
 
 	toolCtx, cancel := context.WithTimeout(ctx, s.cfg.ToolTimeout)
 	defer cancel()
@@ -466,16 +710,13 @@ func (s *Session) executeTool(
 
 	switch {
 	case localNames[call.Name] && s.cfg.LocalRunner != nil:
-		asker := s.cfg.Asker
-		if asker == nil {
-			asker = &sessionAsker{session: s, requestID: requestID, toolName: call.Name}
-		}
+		asker := s.effectiveAsker(requestID, call.Name, askerOverride)
 		res := s.cfg.LocalRunner.Handle(toolCtx, localtools.Call{
 			ID:    call.ID,
 			Name:  call.Name,
 			Input: call.Input,
 		}, asker, func(line string) {
-			if line != "" {
+			if emitFrames && line != "" {
 				s.emit(chat.FrameEvent{Frame: chat.StatusMessageFrame{
 					RequestID: requestID,
 					Status:    chat.StatusInProgress,
@@ -487,19 +728,46 @@ func (s *Session) executeTool(
 		summary = res.Summary
 		ok = res.Outcome == localtools.OutcomeOK
 
-	case platformNames[call.Name] && s.cfg.PlatformTools != nil:
-		out, err := s.cfg.PlatformTools.Execute(toolCtx, call.Name, call.Input)
-		if err != nil {
-			output = err.Error()
-			if out != "" && out != output {
-				output = out
+	case platformTools[call.Name].Name != "" && s.cfg.PlatformTools != nil:
+		pt := platformTools[call.Name]
+		if !pt.ReadOnly {
+			asker := s.effectiveAsker(requestID, call.Name, askerOverride)
+			title := "Run platform tool"
+			reason := fmt.Sprintf("Platform tool %q may modify state and requires your approval.", call.Name)
+			if pt.Destructive {
+				title = "Run destructive platform tool"
+				reason = fmt.Sprintf("Platform tool %q is destructive and requires your approval.", call.Name)
 			}
-			summary = "Failed: " + chat.SafeLine(err.Error())
-			ok = false
+			ans, askErr := asker.Ask(toolCtx, localtools.Prompt{
+				Preview: localtools.Preview{
+					Kind:        localtools.PreviewShell,
+					Title:       title,
+					Subject:     formatPlatformToolSubject(call.Name, call.Input),
+					Description: pt.Description,
+					Label:       call.Name + "()",
+				},
+				Decision: permissions.Decision{
+					Behavior: permissions.Ask,
+					Reason:   reason,
+				},
+			})
+			switch {
+			case askErr != nil:
+				output = "Approval cancelled or failed: " + askErr.Error()
+				summary = "Approval cancelled"
+				ok = false
+			case !ans.Allow:
+				output = "The user declined this action."
+				if fb := strings.TrimSpace(ans.Feedback); fb != "" {
+					output += "\nUser's instructions: " + fb
+				}
+				summary = "Declined"
+				ok = false
+			default:
+				output, summary, ok = s.runPlatformTool(toolCtx, call)
+			}
 		} else {
-			output = out
-			summary = "Completed"
-			ok = true
+			output, summary, ok = s.runPlatformTool(toolCtx, call)
 		}
 
 	default:
@@ -508,16 +776,18 @@ func (s *Session) executeTool(
 		ok = false
 	}
 
-	s.emit(chat.FrameEvent{Frame: chat.ToolResultFrame{
-		RequestID:   requestID,
-		Status:      chat.StatusInProgress,
-		TaskID:      call.ID,
-		ToolName:    call.Name,
-		DisplayName: displayName,
-		Success:     ok,
-		Summary:     summary,
-		DurationMs:  int(time.Since(start).Milliseconds()),
-	}})
+	if emitFrames {
+		s.emit(chat.FrameEvent{Frame: chat.ToolResultFrame{
+			RequestID:   requestID,
+			Status:      chat.StatusInProgress,
+			TaskID:      call.ID,
+			ToolName:    call.Name,
+			DisplayName: displayName,
+			Success:     ok,
+			Summary:     summary,
+			DurationMs:  int(time.Since(start).Milliseconds()),
+		}})
+	}
 
 	return toolResultEntry{
 		CallID:  call.ID,
@@ -527,14 +797,61 @@ func (s *Session) executeTool(
 	}
 }
 
-func (s *Session) collectTools(extraLocal []chat.LocalToolDeclaration) ([]ToolDefinition, map[string]bool, map[string]bool) {
+func (s *Session) runPlatformTool(ctx context.Context, call ToolCall) (output, summary string, ok bool) {
+	out, err := s.cfg.PlatformTools.Execute(ctx, call.Name, call.Input)
+	if err != nil {
+		output = err.Error()
+		if out != "" && out != output {
+			output = out
+		}
+		summary = "Failed: " + chat.SafeLine(err.Error())
+		return output, summary, false
+	}
+	return out, "Completed", true
+}
+
+func formatPlatformToolSubject(name string, input json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(input))
+	if trimmed == "" || trimmed == "{}" {
+		return name
+	}
+	if len(trimmed) > 200 {
+		trimmed = trimmed[:200] + "…"
+	}
+	return name + " " + chat.SafeLine(trimmed)
+}
+
+func bytesTrimSpace(raw json.RawMessage) []byte {
+	return []byte(strings.TrimSpace(string(raw)))
+}
+
+var bareLocalToolReplacer = strings.NewReplacer(
+	"local_read", "read",
+	"local_write", "write",
+	"local_edit", "edit",
+	"local_glob", "glob",
+	"local_grep", "grep",
+	"local_shell", "shell",
+)
+
+func normalizeLocalToolDescription(name, desc string) string {
+	if strings.HasPrefix(name, "local_") {
+		return desc
+	}
+	return bareLocalToolReplacer.Replace(desc)
+}
+
+func (s *Session) collectTools(extraLocal []chat.LocalToolDeclaration, readOnlyOnly bool) ([]ToolDefinition, map[string]bool, map[string]PlatformTool) {
 	var out []ToolDefinition
 	seen := make(map[string]bool)
 	localNames := make(map[string]bool)
-	platformNames := make(map[string]bool)
+	platformTools := make(map[string]PlatformTool)
 
 	if s.cfg.LocalRunner != nil {
 		for _, d := range s.cfg.LocalTools {
+			if readOnlyOnly && !localtools.ReadOnlyTool(d.Name) {
+				continue
+			}
 			if seen[d.Name] {
 				continue
 			}
@@ -542,11 +859,14 @@ func (s *Session) collectTools(extraLocal []chat.LocalToolDeclaration) ([]ToolDe
 			localNames[d.Name] = true
 			out = append(out, ToolDefinition{
 				Name:        d.Name,
-				Description: d.Description,
+				Description: normalizeLocalToolDescription(d.Name, d.Description),
 				InputSchema: d.InputSchema,
 			})
 		}
 		for _, d := range extraLocal {
+			if readOnlyOnly && !localtools.ReadOnlyTool(d.Name) {
+				continue
+			}
 			if seen[d.Name] {
 				continue
 			}
@@ -554,7 +874,7 @@ func (s *Session) collectTools(extraLocal []chat.LocalToolDeclaration) ([]ToolDe
 			localNames[d.Name] = true
 			out = append(out, ToolDefinition{
 				Name:        d.Name,
-				Description: d.Description,
+				Description: normalizeLocalToolDescription(d.Name, d.Description),
 				InputSchema: d.InputSchema,
 			})
 		}
@@ -562,16 +882,29 @@ func (s *Session) collectTools(extraLocal []chat.LocalToolDeclaration) ([]ToolDe
 
 	if s.cfg.PlatformTools != nil {
 		for _, t := range s.cfg.PlatformTools.Tools() {
+			if readOnlyOnly && !t.ReadOnly {
+				continue
+			}
 			if seen[t.Name] {
 				continue
 			}
 			seen[t.Name] = true
-			platformNames[t.Name] = true
-			out = append(out, ToolDefinition(t))
+			platformTools[t.Name] = t
+			out = append(out, ToolDefinition{
+				Name:        t.Name,
+				Description: t.Description,
+				InputSchema: t.InputSchema,
+			})
 		}
 	}
 
-	return out, localNames, platformNames
+	return out, localNames, platformTools
+}
+
+type denyAllAsker struct{}
+
+func (denyAllAsker) Ask(_ context.Context, _ localtools.Prompt) (localtools.Answer, error) {
+	return localtools.Answer{Allow: false, Feedback: "Subagents run in read-only mode and cannot request approvals."}, nil
 }
 
 type sessionAsker struct {
@@ -582,7 +915,7 @@ type sessionAsker struct {
 
 func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools.Answer, error) {
 	actionID := "gw-" + ulid.Make().String()
-	pending := &pendingApproval{ch: make(chan bool, 1)}
+	pending := &pendingApproval{requestID: a.requestID, ch: make(chan bool, 1)}
 
 	a.session.mu.Lock()
 	if a.session.closed {
@@ -635,6 +968,90 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 	return localtools.Answer{Allow: allow}, nil
 }
 
+func compactHistory(history []historyEntry, limitBytes int) []historyEntry {
+	if limitBytes <= 0 || len(history) == 0 {
+		return history
+	}
+	threshold := (limitBytes * 4) / 5
+	if threshold <= 0 {
+		threshold = limitBytes
+	}
+	if historySizeBytes(history) <= threshold {
+		return history
+	}
+
+	// Copy slices so compaction never mutates shared backing arrays.
+	out := make([]historyEntry, len(history))
+	for i, h := range history {
+		out[i] = h
+		if len(h.ToolResults) > 0 {
+			out[i].ToolResults = append([]toolResultEntry(nil), h.ToolResults...)
+		}
+	}
+
+	// Pass 1: compact oldest large tool results while keeping the most recent 2 tool-result entries intact.
+	var toolResultIndices []int
+	for i, h := range out {
+		if len(h.ToolResults) > 0 {
+			toolResultIndices = append(toolResultIndices, i)
+		}
+	}
+	keepRecent := 2
+	compactable := len(toolResultIndices) - keepRecent
+	if compactable < 0 {
+		compactable = 0
+	}
+	for k := 0; k < compactable && historySizeBytes(out) > threshold; k++ {
+		idx := toolResultIndices[k]
+		for j := range out[idx].ToolResults {
+			tr := &out[idx].ToolResults[j]
+			if len(tr.Output) > compactedToolMaxBytes {
+				tr.Output = fmt.Sprintf("[compacted tool output: %d bytes omitted]", len(tr.Output))
+			}
+		}
+	}
+
+	// If still over the hard limit, also compact even the recent tool results.
+	if historySizeBytes(out) > limitBytes {
+		for _, idx := range toolResultIndices {
+			if historySizeBytes(out) <= limitBytes {
+				break
+			}
+			for j := range out[idx].ToolResults {
+				tr := &out[idx].ToolResults[j]
+				if len(tr.Output) > compactedToolMaxBytes {
+					tr.Output = fmt.Sprintf("[compacted tool output: %d bytes omitted]", len(tr.Output))
+				}
+			}
+		}
+	}
+
+	// Pass 2: drop oldest complete user turns at clean prompt boundaries so tool_results are never orphaned.
+	for historySizeBytes(out) > limitBytes {
+		nextTurn := -1
+		for i := 1; i < len(out); i++ {
+			if out[i].Role == "user" && len(out[i].ToolResults) == 0 {
+				nextTurn = i
+				break
+			}
+		}
+		if nextTurn <= 0 {
+			break
+		}
+		out = out[nextTurn:]
+	}
+
+	return out
+}
+
+func historySizeBytes(history []historyEntry) int {
+	raw, err := json.Marshal(history)
+	if err != nil {
+		return 0
+	}
+	return len(raw)
+}
+
 func buildSystemPrompt(base, extra string) string {
 	base = strings.TrimSpace(base)
 	extra = strings.TrimSpace(extra)
@@ -660,12 +1077,27 @@ func toAnthropicMessages(history []historyEntry) []AnthropicMessage {
 	msgs := make([]AnthropicMessage, 0, len(history))
 	for _, h := range history {
 		var blocks []AnthropicContentBlock
+		for _, tb := range h.Thinking {
+			switch tb.Type {
+			case "redacted_thinking":
+				blocks = append(blocks, AnthropicContentBlock{
+					Type: "redacted_thinking",
+					Data: tb.Data,
+				})
+			case "thinking":
+				blocks = append(blocks, AnthropicContentBlock{
+					Type:      "thinking",
+					Thinking:  tb.Thinking,
+					Signature: tb.Signature,
+				})
+			}
+		}
 		if h.Text != "" {
 			blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: h.Text})
 		}
 		for _, tc := range h.ToolCalls {
 			input := tc.Input
-			if len(input) == 0 {
+			if len(input) == 0 || !json.Valid(input) {
 				input = json.RawMessage(`{}`)
 			}
 			blocks = append(blocks, AnthropicContentBlock{
@@ -702,7 +1134,7 @@ func toOpenAIInput(history []historyEntry) []any {
 		}
 		for _, tc := range h.ToolCalls {
 			args := string(tc.Input)
-			if strings.TrimSpace(args) == "" {
+			if strings.TrimSpace(args) == "" || !json.Valid(tc.Input) {
 				args = "{}"
 			}
 			items = append(items, map[string]any{
@@ -713,10 +1145,18 @@ func toOpenAIInput(history []historyEntry) []any {
 			})
 		}
 		for _, tr := range h.ToolResults {
+			out := tr.Output
+			if tr.IsError {
+				if out == "" {
+					out = "ERROR: tool execution failed"
+				} else if !strings.HasPrefix(out, "ERROR:") {
+					out = "ERROR: " + out
+				}
+			}
 			items = append(items, map[string]any{
 				"type":    "function_call_output",
 				"call_id": tr.CallID,
-				"output":  tr.Output,
+				"output":  out,
 			})
 		}
 	}

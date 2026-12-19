@@ -480,11 +480,11 @@ async def exercise(browser, binary: Path, output: Path):
             await t.expect("demo/checkout-api")
             await t.expect("APPROVE: git push")
             await t.expect("demo/payments-worker")
-            await t.expect("F5 hide · /agents manage")
+            await t.expect("F5 hide · click open")
             await capture(t, "04-fleet-rail-wide")
             await t.key("F5")
 
-            # 5. Resize to 120x36 + /agents Fleet Overlay -> filter -> diff -> approve!
+            # 5. Resize to 120x36 + /agents Fleet Overlay -> filter -> diff -> back-stack -> confirm approve!
             resize_overlay_ms = await t.measure_resize(120, 36)
             resize_samples.append(resize_overlay_ms)
             await t.submit("/agents")
@@ -503,14 +503,16 @@ async def exercise(browser, binary: Path, output: Path):
             await t.expect("SELECT id, role FROM users")
             assert fixture.diff_reads == ["sbx-code-01"], fixture.diff_reads
 
-            # Close diff pager, reopen /agents, filter to Sandbox, and approve ('a')
+            # Close diff pager -> verify back-stack returns directly to /agents, then confirm approve ('a' -> 'y')
             await t.key("Escape")
             await t.expect("Diff · demo/checkout-api", absent=True)
-            await t.submit("/agents")
             await t.expect("Agent Fleet · 2 total · 1 needs approval · 1 running")
             await t.key("4")
             await t.expect("[4:Sandbox]")
             await t.key("a")
+            await t.expect("Press y confirm")
+            await asyncio.sleep(0.45)
+            await t.key("y")
             await t.expect("Approved demo/checkout-api")
             await t.expect("Agent Fleet · 2 total · 2 running")
             await t.expect("Approved · pushing branch")
@@ -525,19 +527,10 @@ async def exercise(browser, binary: Path, output: Path):
 
             await t.key("Escape")
 
-            # Save gateway backend and launch fresh Direct AI Gateway session at 120x36
+            # Live-switch to gateway backend in-place (no restart required!) and verify streaming
             await t.submit("/backend gateway")
-            await t.expect("Saved backend: gateway")
-            await t.close()
-
-            t = Terminal(await browser.new_page(), output)
-            await t.start(project, env, cols=120, rows=36, args=["--mode", "dev"])
-            await t.expect("No, chat without local tools")
-            await t.expect("● connected")
-            await asyncio.sleep(0.6)
-            await t.key("2")
-            await t.expect("No, chat without local tools", absent=True)
             await t.expect("gateway")
+            await t.expect("claude-sonnet-4-5")
             await t.expect("AI $15.80/$20 (79%) !")
 
             # 6. Direct AI Gateway SSE streaming + live soft budget warning + TTFT & chunk lag!
@@ -634,6 +627,10 @@ async def exercise(browser, binary: Path, output: Path):
                 "screenshots": screenshots,
             }
             (output / "latency.json").write_text(json.dumps(latency, indent=2) + "\n")
+            assert latency["startup_ms"] < 2000, f"startup latency SLO exceeded: {latency}"
+            assert latency["keystroke_p95_ms"] < 100, f"keystroke p95 SLO exceeded: {latency}"
+            assert latency["resize_ms"] < 150, f"resize p50 SLO exceeded: {latency}"
+            assert latency["stream_ttft_ms"] < 2000, f"stream TTFT SLO exceeded: {latency}"
             return latency
         except Exception:
             if t.proc:

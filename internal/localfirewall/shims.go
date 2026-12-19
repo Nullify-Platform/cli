@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,13 +18,50 @@ func BinDir(home string) string {
 	return filepath.Join(home, ".nullify", "firewall", "bin")
 }
 
-// ShimmedManagers returns the default list of package manager executables supported by the local firewall shims.
+// shimmedManagerEcosystems is the single source of truth for package manager executables
+// intercepted by the local firewall shims and their mapped package ecosystems.
+var shimmedManagerEcosystems = map[string]string{
+	"brew":       "brew",
+	"bun":        "npm",
+	"bundle":     "gem",
+	"bundler":    "gem",
+	"bunx":       "npm",
+	"cargo":      "cargo",
+	"conda":      "conda",
+	"corepack":   "npm",
+	"deno":       "npm",
+	"gem":        "gem",
+	"go":         "go",
+	"mamba":      "conda",
+	"micromamba": "conda",
+	"npm":        "npm",
+	"npx":        "npm",
+	"pdm":        "pypi",
+	"pip":        "pypi",
+	"pip3":       "pypi",
+	"pipenv":     "pypi",
+	"pipx":       "pypi",
+	"pixi":       "conda",
+	"pnpm":       "npm",
+	"pnpx":       "npm",
+	"poetry":     "pypi",
+	"python":     "pypi",
+	"python3":    "pypi",
+	"ruby":       "gem",
+	"uv":         "pypi",
+	"uvx":        "pypi",
+	"volta":      "npm",
+	"yarn":       "npm",
+}
+
+// ManagerEcosystems returns a copy of the canonical package manager to ecosystem map.
+func ManagerEcosystems() map[string]string {
+	return maps.Clone(shimmedManagerEcosystems)
+}
+
+// ShimmedManagers returns the sorted list of package manager executables supported by the local firewall shims.
 func ShimmedManagers() []string {
-	return []string{
-		"brew", "bun", "bundle", "bunx", "cargo", "conda", "deno", "gem", "go",
-		"mamba", "micromamba", "npm", "npx", "pdm", "pip", "pip3", "pipenv",
-		"pipx", "pixi", "pnpm", "pnpx", "poetry", "uv", "uvx", "volta", "yarn",
-	}
+	return slices.Sorted(maps.Keys(shimmedManagerEcosystems))
 }
 
 func launcher(name string) string {

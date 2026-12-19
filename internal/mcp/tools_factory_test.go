@@ -105,11 +105,18 @@ func TestMemoryAndWaysOfWorkingTools(t *testing.T) {
 		"min_trust_tier": 2,
 	})
 	require.False(t, res.IsError, res.Content)
-	require.Contains(t, string(ft.requests[0].body), `"repo:acme/api"`)
-	require.Contains(t, string(ft.requests[0].body), `"file:db/migrate.go"`)
-	require.Contains(t, string(ft.requests[0].body), `"finding:f-9"`)
-	require.Contains(t, string(ft.requests[0].body), `"memoryClass":"procedural"`)
-	require.Contains(t, string(ft.requests[0].body), `"minTrustTier":2`)
+	var searchBody string
+	for _, r := range ft.requests {
+		if r.path == "/context/memories/search" {
+			searchBody = string(r.body)
+			break
+		}
+	}
+	require.Contains(t, searchBody, `"repo:acme/api"`)
+	require.Contains(t, searchBody, `"file:db/migrate.go"`)
+	require.Contains(t, searchBody, `"finding:f-9"`)
+	require.Contains(t, searchBody, `"memoryClass":"procedural"`)
+	require.Contains(t, searchBody, `"minTrustTier":2`)
 
 	res = callFindingTool(t, s, "nullify_grep_memories", map[string]any{"pattern": "sqlc"})
 	require.False(t, res.IsError, res.Content)
@@ -141,8 +148,8 @@ func TestOrgOwnershipTools(t *testing.T) {
 	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
 		switch req.path {
 		case "/admin/code-ownership":
-			return 200, `{"team":"Payments","lead":"alice","slackChannel":"#payments","ticketProject":"PAY"}`
-		case "/admin/teams/team-1":
+			return 200, `{"team":"Payments","lead":{"name":"Alice","email":"alice@acme.io"},"slackChannel":"#payments","ticketProject":"PAY"}`
+		case "/admin/team/team-1":
 			return 200, `{"team":{"id":"team-1","name":"Payments"}}`
 		case "/admin/org-chart/search":
 			return 200, `{"people":[{"name":"Alice"}],"teams":[{"name":"Payments"}]}`
@@ -174,13 +181,13 @@ func TestOrgOwnershipTools(t *testing.T) {
 func TestAssetGraphVaultRecipeAndSandboxTools(t *testing.T) {
 	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
 		switch req.path {
-		case "/context/asset-graph/nodes/node-1/neighbourhood":
+		case "/context/asset-graph/subgraph":
 			return 200, `{"nodes":[{"id":"node-1"},{"id":"node-2"}]}`
-		case "/context/asset-graph/nodes/node-1/reachability":
+		case "/context/asset-graph/reachability":
 			return 200, `{"isInternetFacing":true,"path":[{"id":"internet"}]}`
 		case "/context/asset-graph/attack-paths":
 			return 200, `{"attackPaths":[{"id":"ap-1"}]}`
-		case "/context/vault/file":
+		case "/context/vault/files":
 			return 200, `{"files":[{"documentId":"doc-1","fileName":"runbook.md"}]}`
 		case "/context/vault/document/doc-1/text":
 			return 200, `{"documentId":"doc-1","fileName":"runbook.md","text":"Restart procedure"}`
@@ -262,9 +269,14 @@ func TestScanDiffSecurityTool(t *testing.T) {
 	vulnCode := "package app\n\nimport \"crypto/tls\"\n\nvar cfg = &tls.Config{InsecureSkipVerify: true}\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "app.go"), []byte(vulnCode), 0o600))
 
-	s := newTestMCPServer(testClient(&fakeTransport{}), ToolSetDev, Defaults{})
+	s := newTestMCPServer(testClient(&fakeTransport{}), ToolSetDev, Defaults{WorkspaceDir: dir})
 	res := callFindingTool(t, s, "nullify_scan_diff_security", map[string]any{"dir": dir})
 	require.False(t, res.IsError, res.Content)
+
+	outside := t.TempDir()
+	resOutside := callFindingTool(t, s, "nullify_scan_diff_security", map[string]any{"dir": outside})
+	require.True(t, resOutside.IsError)
+	require.Contains(t, resOutside.Content[0].(mcp.TextContent).Text, "outside the trusted workspace root")
 
 	var out diffSecurityResult
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &out))
@@ -375,6 +387,157 @@ func TestNewMCPResources(t *testing.T) {
 			require.Contains(t, string(out), tc.want)
 		})
 	}
+}
+
+func TestMCPContractAndSecurityFixes(t *testing.T) {
+	t.Run("defensive scope override blocks case-insensitive tenant keys", func(t *testing.T) {
+		s := NewDefensiveServer(testClient(&fakeTransport{}), Defaults{})
+		for _, key := range []string{"GitHubOwnerId", "gitlabGroupId", "azureOrganizationId", "bitbucketWorkspaceId", "githubInstallationId", "TENANT_ID", "installation_id"} {
+			res := callFindingTool(t, s, "nullify_who_owns", map[string]any{"repository_id": "r1", key: "evil"})
+			require.True(t, res.IsError, "expected %s to be blocked", key)
+			require.Contains(t, res.Content[0].(mcp.TextContent).Text, "scope overrides are not allowed")
+		}
+	})
+
+	t.Run("default params always win over tool query params", func(t *testing.T) {
+		var capturedQuery string
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			return 200, `{"ok":true}`
+		}}
+		c := testClient(ft)
+		c.DefaultParams = map[string]string{"githubOwnerId": "111"}
+		q := make(map[string][]string)
+		q["GitHubOwnerId"] = []string{"999"}
+		q["other"] = []string{"keep"}
+		_, err := doAPIGet(context.Background(), c, "/admin/code-ownership", q)
+		require.NoError(t, err)
+		require.Len(t, ft.queries, 1)
+		capturedQuery = ft.queries[0].Encode()
+		require.Contains(t, capturedQuery, "githubOwnerId=111")
+		require.NotContains(t, capturedQuery, "999")
+		require.Contains(t, capturedQuery, "other=keep")
+	})
+
+	t.Run("secret input guard and output redaction", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			return 200, `{"results":[{"memory":{"id":"m1","content":"token ghp_1234567890abcdefghijklmnopqrstuvwxyz"}}]}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetAll, Defaults{})
+
+		blocked := callFindingTool(t, s, "nullify_search_logs", map[string]any{
+			"connection_id": "conn-1",
+			"query":         "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+		})
+		require.True(t, blocked.IsError)
+		require.Contains(t, blocked.Content[0].(mcp.TextContent).Text, "potential credentials")
+
+		res := callFindingTool(t, s, "nullify_recall_memories", map[string]any{"query": "tokens"})
+		require.False(t, res.IsError, res.Content)
+		require.NotContains(t, res.Content[0].(mcp.TextContent).Text, "ghp_1234567890abcdefghijklmnopqrstuvwxyz")
+	})
+
+	t.Run("check package without version uses explain route and sandbox defaults to nullify", func(t *testing.T) {
+		var pkgPath string
+		var sandboxBody string
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			switch req.path {
+			case "/pkgfirewall/explain":
+				pkgPath = req.path
+				return 200, `{"decision":"allow","ecosystem":"go","name":"github.com/pkg/errors"}`
+			case "/manager/sandboxes":
+				sandboxBody = string(req.body)
+				return 200, `{"sessionId":"sbx-2","status":"starting"}`
+			}
+			return 404, `{}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetAll, Defaults{})
+
+		res := callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "go", "name": "github.com/pkg/errors"})
+		require.False(t, res.IsError, res.Content)
+		require.Equal(t, "/pkgfirewall/explain", pkgPath)
+
+		res = callFindingTool(t, s, "nullify_create_sandbox", map[string]any{"prompt": "run tests"})
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, sandboxBody, `"agentBackend":"nullify"`)
+	})
+
+	t.Run("execution recipe falls back to per-project resolution", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			switch req.path {
+			case "/context/repositories/r-1/execution-recipes":
+				return 404, `{}`
+			case "/context/repositories/r-1":
+				return 200, `{"repository":{"id":"r-1","name":"acme/api","projects":[{"id":"proj-1","name":"api"}]}}`
+			case "/context/repositories/r-1/projects/proj-1/execution-recipe":
+				return 200, `{"resolution":{"status":"resolved","trust":"verified","recipe":{"steps":[{"phase":"setup","command":"go mod download"},{"phase":"test","command":"go test ./..."}]}}}`
+			}
+			return 404, `{}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetDev, Defaults{})
+		res := callFindingTool(t, s, "nullify_get_execution_recipe", map[string]any{"repository_id": "r-1"})
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "go test ./...")
+	})
+
+	t.Run("ways of working merges ground rules and resolves repo ID anchor", func(t *testing.T) {
+		var searchBody string
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			switch req.path {
+			case "/context/repositories":
+				return 200, `{"repositories":[{"id":"999","name":"acme/api"}]}`
+			case "/context/memories/search":
+				searchBody = string(req.body)
+				return 200, `{"results":[{"memory":{"id":"m1","content":"Use sqlc"}}]}`
+			case "/context/organization":
+				return 200, `{"organization":{"name":"Acme"}}`
+			case "/manager/groundrules":
+				return 200, `{"groundRules":{"disablePrCreation":true,"disableTicketClosure":true}}`
+			}
+			return 404, `{}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetDev, Defaults{Repository: "acme/api"})
+		res := callFindingTool(t, s, "nullify_get_ways_of_working", nil)
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, searchBody, `"repo:999"`)
+		require.Contains(t, searchBody, `"repo:acme/api"`)
+		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "disablePRCreation")
+	})
+
+	t.Run("new platform tools register and execute", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			switch req.path {
+			case "/manager/groundrules":
+				return 200, `{"groundRules":{"disablePRCreation":true}}`
+			case "/context/applications/app-1/schema":
+				return 200, `{"applicationId":"app-1","format":"openapi"}`
+			case "/context/cloud-recon/accounts/acct-1/network-exposures":
+				return 200, `{"accountId":"acct-1","exposures":[]}`
+			case "/context/cloud-recon/accounts/acct-1/iam-posture":
+				return 200, `{"accountId":"acct-1"}`
+			case "/context/artifact-deployments":
+				return 200, `{"deployments":[{"id":"dep-1"}]}`
+			}
+			return 404, `{}`
+		}}
+		s := NewGatewayServer(testClient(ft), ToolSetSec, Defaults{Repository: "acme/api"})
+
+		res := callFindingTool(t, s, "nullify_get_ground_rules", nil)
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "disablePRCreation")
+
+		res = callFindingTool(t, s, "nullify_get_app_schema", map[string]any{"application_id": "app-1"})
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "openapi")
+
+		res = callFindingTool(t, s, "nullify_get_cloud_exposures", map[string]any{"account_id": "acct-1"})
+		require.False(t, res.IsError, res.Content)
+
+		res = callFindingTool(t, s, "nullify_get_cloud_iam_posture", map[string]any{"account_id": "acct-1"})
+		require.False(t, res.IsError, res.Content)
+
+		res = callFindingTool(t, s, "nullify_list_artifact_deployments", nil)
+		require.False(t, res.IsError, res.Content)
+	})
 }
 
 func TestToolSurfaceBackwardsCompatible(t *testing.T) {

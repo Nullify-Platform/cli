@@ -14,6 +14,8 @@ type PlatformTool struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage
+	ReadOnly    bool
+	Destructive bool
 }
 
 // PlatformToolExecutor lists and executes Nullify platform tools directly in-process.
@@ -46,6 +48,10 @@ func NewMCPPlatformExecutor(ctx context.Context, srv *server.MCPServer) (*MCPPla
 				Name        string          `json:"name"`
 				Description string          `json:"description"`
 				InputSchema json.RawMessage `json:"inputSchema"`
+				Annotations *struct {
+					ReadOnlyHint    *bool `json:"readOnlyHint"`
+					DestructiveHint *bool `json:"destructiveHint"`
+				} `json:"annotations"`
 			} `json:"tools"`
 		} `json:"result"`
 		Error *struct {
@@ -65,10 +71,22 @@ func NewMCPPlatformExecutor(ctx context.Context, srv *server.MCPServer) (*MCPPla
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
+		readOnly := false
+		destructive := false
+		if t.Annotations != nil {
+			if t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint {
+				readOnly = true
+			}
+			if t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint {
+				destructive = true
+			}
+		}
 		tools = append(tools, PlatformTool{
 			Name:        t.Name,
 			Description: t.Description,
 			InputSchema: schema,
+			ReadOnly:    readOnly,
+			Destructive: destructive,
 		})
 	}
 	return &MCPPlatformExecutor{srv: srv, tools: tools}, nil

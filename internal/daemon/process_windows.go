@@ -46,3 +46,7 @@ func signalDaemonStop(pid int) error {
 }
 
 func configureDetachedDaemon(_ *exec.Cmd) {}
+
+func sendProcessGroupSignal(_ int, _ string) error {
+	return ErrUnsupportedPlatform
+}

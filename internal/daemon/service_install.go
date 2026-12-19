@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -28,11 +29,13 @@ type ServiceInstallOptions struct {
 
 // ServiceInstallResult describes the generated service file and its contents.
 type ServiceInstallResult struct {
-	Platform string `json:"platform"`
-	Path     string `json:"path"`
-	Content  string `json:"content"`
-	Written  bool   `json:"written"`
-	Enabled  bool   `json:"enabled"`
+	Platform      string `json:"platform"`
+	Path          string `json:"path"`
+	Content       string `json:"content"`
+	Written       bool   `json:"written"`
+	Enabled       bool   `json:"enabled"`
+	LingerEnabled bool   `json:"lingerEnabled,omitempty"`
+	LingerNote    string `json:"lingerNote,omitempty"`
 }
 
 // RenderSystemdUnit builds a systemd user unit file for Linux hosts.
@@ -110,7 +113,9 @@ func RenderLaunchdPlist(binPath, baseDir string) string {
 
 	logDir := baseDir
 	if logDir == "" {
-		logDir = filepath.Join("/tmp", "nullify-daemon")
+		logDir = defaultLaunchdLogDir()
+	} else {
+		logDir = filepath.Join(logDir, "logs")
 	}
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -226,16 +231,48 @@ func InstallService(ctx context.Context, opts ServiceInstallOptions) (ServiceIns
 				return res, err
 			}
 			res.Enabled = true
+			username := currentUsername()
+			if username != "" {
+				if err := run(ctx, "loginctl", "enable-linger", username); err == nil {
+					res.LingerEnabled = true
+				} else {
+					res.LingerNote = fmt.Sprintf("could not enable systemd linger automatically (%v); run 'loginctl enable-linger %s' so the daemon survives SSH disconnect", err, username)
+				}
+			}
 		case "darwin":
-			_ = run(ctx, "launchctl", "unload", path)
-			if err := run(ctx, "launchctl", "load", "-w", path); err != nil {
-				return res, err
+			if err := os.MkdirAll(filepath.Join(baseDir, "logs"), journalDirPerm); err != nil {
+				return res, fmt.Errorf("create daemon log directory: %w", err)
+			}
+			domain := fmt.Sprintf("gui/%d", os.Getuid())
+			_ = run(ctx, "launchctl", "bootout", domain+"/ai.nullify.daemon")
+			if err := run(ctx, "launchctl", "bootstrap", domain, path); err != nil {
+				_ = run(ctx, "launchctl", "unload", path)
+				if loadErr := run(ctx, "launchctl", "load", "-w", path); loadErr != nil {
+					return res, fmt.Errorf("launchctl bootstrap (%v) and load fallback failed: %w", err, loadErr)
+				}
 			}
 			res.Enabled = true
 		}
 	}
 
 	return res, nil
+}
+
+func defaultLaunchdLogDir() string {
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "nullify", "daemon")
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
+		return filepath.Join(homeDir, ".nullify", "daemon", "logs")
+	}
+	return filepath.Join(".", ".nullify", "daemon", "logs")
+}
+
+func currentUsername() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return strings.TrimSpace(os.Getenv("USER"))
 }
 
 func xmlEscape(s string) string {

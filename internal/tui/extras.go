@@ -140,10 +140,51 @@ func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
 	if text := strings.TrimRight(chat.SafeText(msg.result.Text), "\n"); text != "" {
 		cmds = append(cmds, m.println("\n"+text))
 	}
+	if msg.result.SwitchOptions != nil {
+		var switchCmd tea.Cmd
+		m, switchCmd = m.switchSession(*msg.result.SwitchOptions)
+		if switchCmd != nil {
+			cmds = append(cmds, switchCmd)
+		}
+	}
 	if p := msg.result.Proposal; p != nil {
 		m = m.showInfo(m.proposalPanel(p))
 	}
 	return m, tea.Sequence(cmds...)
+}
+
+func (m model) switchSession(nextOpts Options) (model, tea.Cmd) {
+	if nextOpts.Session == nil {
+		return m, nil
+	}
+	oldSession := m.session
+	if oldSession != nil {
+		go oldSession.Close()
+	}
+	if m.opts.IDE != nil {
+		m.opts.IDE.Close()
+	}
+	if nextOpts.Now == nil {
+		nextOpts.Now = m.opts.Now
+	}
+	if nextOpts.StateDir == "" {
+		nextOpts.StateDir = m.opts.StateDir
+	}
+	if nextOpts.PersonaMode == "" {
+		nextOpts.PersonaMode = m.personaMode
+	}
+	m.opts = nextOpts
+	m.session = nextOpts.Session
+	m.chatID = nextOpts.Session.ChatID()
+	m.memorySent = nextOpts.Resumed
+	m.generation++
+	m.fleet.version++
+	m = m.loadState()
+	cmds := []tea.Cmd{m.waitEvent()}
+	if m.opts.Fleet != nil {
+		cmds = append(cmds, m.refreshFleet())
+	}
+	return m, tea.Batch(cmds...)
 }
 
 // proposalPanel returns the approval panel of p. Apply runs only when the user answers Yes.

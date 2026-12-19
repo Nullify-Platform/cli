@@ -114,10 +114,11 @@ func (l panelLayout) rows(from, to int) []string {
 // approvalLayout returns how the open approval panel fits in the rows and columns of the window, with the footer
 // below it. Widths are measured as either method of the renderer can measure them.
 func (m model) approvalLayout() panelLayout {
+	mainW := m.mainWidth()
 	head, tail, width := m.approvalBody(true)
 	footer := strings.Split(m.footerView(), "\n")
 	l := panelLayout{head: head.lines, tail: tail, width: width}
-	if width > m.width || !head.fits || !fitCells(tail, width-4) || !fitCells(footer, m.width) {
+	if width > mainW || !head.fits || !fitCells(tail, width-4) || !fitCells(footer, mainW) {
 		l.short = true
 		return l
 	}
@@ -260,8 +261,11 @@ func (m model) activeRunningCalls() []*runningCall {
 func (m model) liveBodyCacheKey(t *transcript.Turn, running []*runningCall, withStream bool, width int) liveCacheKey {
 	var h maphash.Hash
 	h.SetSeed(liveHashSeed)
+	var requestID string
+	var streamVer uint64
 	streamLen := 0
 	if t != nil {
+		requestID = t.RequestID
 		for _, sub := range t.Subtasks {
 			_, _ = h.WriteString(sub.Description)
 			_ = h.WriteByte(0)
@@ -276,8 +280,15 @@ func (m model) liveBodyCacheKey(t *transcript.Turn, running []*runningCall, with
 		}
 		if withStream && t.Stream != "" {
 			streamLen = len(t.Stream)
-			_, _ = h.WriteString(t.Stream)
-			_ = h.WriteByte(3)
+			streamVer = t.StreamVersion
+			if streamVer == 0 {
+				tail := t.Stream
+				if len(tail) > 64 {
+					tail = tail[len(tail)-64:]
+				}
+				_, _ = h.WriteString(tail)
+				_ = h.WriteByte(3)
+			}
 		}
 	}
 	for _, rc := range running {
@@ -304,6 +315,8 @@ func (m model) liveBodyCacheKey(t *transcript.Turn, running []*runningCall, with
 	return liveCacheKey{
 		width:      width,
 		height:     m.height,
+		requestID:  requestID,
+		streamVer:  streamVer,
 		streamLen:  streamLen,
 		liveHash:   h.Sum64(),
 		withStream: withStream,
@@ -353,14 +366,32 @@ func (m model) buildLiveBody(t *transcript.Turn, running []*runningCall, withStr
 }
 
 // streamTail returns the last lines of the reply text that fit on the screen.
+// For large streams it wraps only the trailing window instead of re-wrapping from byte 0.
 func (m model) streamTail(text string) []string {
-	wrapped := strings.Split(ansi.Wrap(chat.SafeText(text), min(96, max(m.mainWidth()-2, 10)), " "), "\n")
+	wrapWidth := min(96, max(m.mainWidth()-2, 10))
 	room := max(m.height-12, 3)
-	if len(wrapped) <= room {
+	trimmed := false
+	windowBytes := max(room*wrapWidth*3, 4096)
+	if len(text) > windowBytes {
+		start := len(text) - windowBytes
+		for start < len(text) && (text[start]&0xc0) == 0x80 {
+			start++
+		}
+		if nl := strings.IndexByte(text[start:min(len(text), start+512)], '\n'); nl >= 0 {
+			start += nl + 1
+		}
+		text = text[start:]
+		trimmed = true
+	}
+	wrapped := strings.Split(ansi.Wrap(chat.SafeText(text), wrapWidth, " "), "\n")
+	if len(wrapped) > room {
+		wrapped = wrapped[len(wrapped)-room:]
+		trimmed = true
+	}
+	if !trimmed {
 		return prefixLines(wrapped, "  ")
 	}
-	tail := wrapped[len(wrapped)-room:]
-	return append([]string{m.theme.Muted.Render("  …")}, prefixLines(tail, "  ")...)
+	return append([]string{m.theme.Muted.Render("  …")}, prefixLines(wrapped, "  ")...)
 }
 
 func prefixLines(lines []string, prefix string) []string {
@@ -406,6 +437,7 @@ func (m model) belowInputView() string {
 		return ""
 	}
 
+	width := m.mainWidth()
 	var lines []string
 	start, end := m.choiceWindow()
 	column := 0
@@ -419,11 +451,11 @@ func (m model) belowInputView() string {
 		label, detail := c, ""
 		if strings.HasPrefix(c, "/") {
 			padding := strings.Repeat(" ", max(2, column-ansi.StringWidth(c)+2))
-			if room := m.width - 2 - ansi.StringWidth(c) - len(padding); room >= 10 {
+			if room := width - 2 - ansi.StringWidth(c) - len(padding); room >= 10 {
 				detail = padding + ansi.Truncate(m.commandDescription(c), room, "…")
 			}
 		} else if path, ok := strings.CutPrefix(c, "@"); ok {
-			label = "@" + pathTail(path, m.width-3)
+			label = "@" + pathTail(path, width-3)
 		}
 		line := "  " + label + m.theme.Muted.Render(detail)
 		if i == m.choice {
@@ -434,7 +466,7 @@ func (m model) belowInputView() string {
 			}
 			line = focus.Render("❯ "+label) + detail
 		}
-		lines = append(lines, ansi.Truncate(line, m.width, "…"))
+		lines = append(lines, ansi.Truncate(line, width, "…"))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -455,6 +487,7 @@ func (m model) commandDescription(name string) string {
 }
 
 func (m model) shortcutsView() string {
+	width := m.mainWidth()
 	var lines []string
 	half := (len(shortcutRows) + 1) / 2
 	for i := 0; i < half; i++ {
@@ -463,7 +496,7 @@ func (m model) shortcutsView() string {
 		if i+half < len(shortcutRows) {
 			right = fmt.Sprintf("%-14s %s", shortcutRows[i+half][0], shortcutRows[i+half][1])
 		}
-		lines = append(lines, ansi.Truncate(m.theme.Muted.Render(left+right), m.width, "…"))
+		lines = append(lines, ansi.Truncate(m.theme.Muted.Render(left+right), width, "…"))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -471,8 +504,12 @@ func (m model) shortcutsView() string {
 func (m model) footerView() string {
 	width := m.mainWidth()
 	left := "? shortcuts · /help commands · /exit quit"
-	if m.canPoint() && m.opts.Backend == "" && m.state.Turn == nil {
-		left = "? shortcuts · /help · F3 Home · F4 Sessions"
+	if m.canPoint() && !m.isExternalCLI() && m.state.Turn == nil {
+		if (m.personaMode != "" || m.isGateway()) && width >= 66 {
+			left = "? shortcuts · /help · F3 Home · F4 Sessions · F5 Fleet"
+		} else {
+			left = "? shortcuts · /help · F3 Home · F4 Sessions"
+		}
 	}
 	if width < 56 {
 		left = "? shortcuts · /help"
@@ -503,6 +540,8 @@ func (m model) footerView() string {
 	}
 	if m.nativeSelection && (m.canPoint() || m.canPointList()) {
 		left = "Terminal selection · F2 to restore mouse controls"
+	} else if m.hint != "" && m.now().Before(m.hintUntil) {
+		left = m.theme.Accent.Render(m.hint)
 	} else if m.canPointList() {
 		left = "Click or ↑↓ to highlight"
 		if m.info != nil && m.info.kind == infoWork {
@@ -539,8 +578,6 @@ func (m model) footerView() string {
 			}
 			left = fmt.Sprintf("%d/%d ↑↓ · Tab %s · Esc", m.choice+1, len(m.completions), action)
 		}
-	} else if m.hint != "" && m.now().Before(m.hintUntil) {
-		left = m.theme.Accent.Render(m.hint)
 	}
 	if n := len(m.serverQueue); n > 0 {
 		left += m.theme.Muted.Render(fmt.Sprintf(" · %d more %s waiting for approval", n, plural(n, "action")))
@@ -583,7 +620,7 @@ func plural(n int, word string) string {
 // choiceBody returns the lines inside the border of a choice panel, and the width of the panel. A panel that is not
 // full shows only its title and a note, without options.
 func (m model) choiceBody(p *choicePanel, full bool) ([]string, int) {
-	width := max(min(m.width, 100), 4)
+	width := max(min(m.mainWidth(), 100), 4)
 	inner := width - 4
 	body := styleLines(m.theme.Bold.Render, wrapText(p.title, inner))
 	if !full {
@@ -637,7 +674,7 @@ func (m model) optionLines(i int, label string, selected bool, width int) []stri
 // panel. A panel that is not full shows only its title and a note, without options.
 func (m model) localPanelBody(full bool) (panelHead, []string, int) {
 	p := m.localPanel
-	width := max(min(m.width, 120), 4)
+	width := max(min(m.mainWidth(), 120), 4)
 	inner := width - 4
 
 	if !full {
@@ -772,7 +809,7 @@ func (m model) helpView() string {
 }
 
 func (m model) helpWidth() int {
-	return min(max(m.width, 40), 110)
+	return min(max(m.mainWidth(), 40), 110)
 }
 
 // helpRows returns how many lines of the open help tab show at a time.
@@ -798,10 +835,18 @@ func (m model) helpLines() []string {
 	switch m.helpTab {
 	case 0:
 		lines := helpGeneral
-		if isAgent(m.session) {
+		if isAgent(m.session) && !m.isGateway() {
 			lines = helpAgent
 		}
-		if m.opts.Backend != "" {
+		if m.isGateway() {
+			lines = []string{
+				"Backend: gateway (direct Nullify AI Gateway SSE + in-process local & platform tools).",
+				"Ask Nullify to inspect code, edit files, run commands, and query organization security context.",
+				"Local edits and commands follow your permission rules and mode (shift+tab to cycle).",
+				"Use /model to switch gateway models, /clear to reset context, and /agents or F5 for the fleet.",
+				"Use /backend to switch backends or save one for the next interactive chat.",
+			}
+		} else if m.isExternalCLI() {
 			lines = []string{"External backend: " + m.opts.Backend,
 				"Ask about existing findings, status, security posture and reports.",
 				"Prompts and retrieved defensive data go to your selected provider.",
@@ -809,7 +854,7 @@ func (m model) helpLines() []string {
 				"Replies appear when the provider finishes. Esc stops a reply.",
 				"Use /context to check conversation size and /clear to start over with this provider.",
 				"Use /backend to list choices or save one for the next interactive chat.",
-				"Print mode (-p) always uses the hosted WebSocket backend."}
+				"Print mode (-p) uses websocket or gateway."}
 		}
 		for _, line := range lines {
 			body = append(body, wrapText(line, inner)...)

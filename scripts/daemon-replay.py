@@ -416,7 +416,7 @@ async def exercise(browser, binary: Path, output: Path) -> dict:
         t: Terminal | None = None
         try:
             # 1. Start real background daemon and verify `daemon status --json`
-            start_out = run_cli(binary, ["daemon", "start", "--dir", str(daemon_dir)], env)
+            start_out = run_cli(binary, ["daemon", "start", "--dir", str(daemon_dir), "-o", "table"], env)
             assert "Daemon running" in start_out.stdout, start_out.stdout
 
             status_raw = run_cli(
@@ -692,17 +692,19 @@ async def exercise(browser, binary: Path, output: Path) -> dict:
             await t.expect("SELECT id, role FROM users WHERE email = $1")
             await capture(t, "02b-daemon-real-diff")
 
-            # Close diff pager and return to /agents -> [3:Daemon]
+            # Close diff pager -> verify back-stack returns directly to /agents -> [3:Daemon]
             await t.key("Escape")
             await t.expect("Diff · daemon-diff-worker", absent=True)
-
-            # Screenshot 3: Stop `daemon-stream` from TUI (`x`) and verify clean status update
-            await t.submit("/agents")
             await t.expect("Agent Fleet · 4 total")
+
+            # Screenshot 3: Stop `daemon-stream` from TUI (`x` -> confirm `y`) and verify clean status update
             await t.key("3")
             await t.expect("[3:Daemon]")
             await select_overlay_row(t, "daemon-stream")
             await t.key("x")
+            await t.expect("Press y to confirm")
+            await asyncio.sleep(0.45)
+            await t.key("y")
             await t.expect("Stopped daemon-stream")
             await t.expect("■ stopped")
             await t.expect("daemon-diff-worker")
@@ -737,7 +739,7 @@ async def exercise(browser, binary: Path, output: Path) -> dict:
             print("[stdio-stop] daemon-diff-worker stopped cleanly via nullify-daemon/1", flush=True)
 
             # 8. Stop local daemon cleanly and verify zero orphan processes remain
-            stop_out = run_cli(binary, ["daemon", "stop", "--dir", str(daemon_dir)], env)
+            stop_out = run_cli(binary, ["daemon", "stop", "--dir", str(daemon_dir), "-o", "table"], env)
             assert "Daemon stopped" in stop_out.stdout, stop_out.stdout
             final_status = json.loads(
                 run_cli(binary, ["daemon", "status", "--dir", str(daemon_dir), "--json"], env).stdout
