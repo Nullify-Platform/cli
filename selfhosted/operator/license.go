@@ -94,11 +94,12 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install <" + LicenseFileName + ">",
 		Short: "Check the licence file of the install and put it in the licence Secret of the release",
-		Long: "install reads the licence bundle (" + LicenseFileName + ") or a signed licence file, and a Job of the release\n" +
-			"checks the licence signature, the install id and, when the licence names an install public key, its match to\n" +
-			"the usage signing key. It also checks that the install will accept the licence: the revocation list, the dates\n" +
-			"and the newest licence that the install accepted. The command then writes the licence bundle to the licence\n" +
-			"Secret of the release under " + licenseSecretKey + ". The Secret names come from the values of the installed release.\n" +
+		Long: "install reads the licence bundle (" + LicenseFileName + ") or a signed licence file (as a positional argument\n" +
+			"or with --license), and a Job of the release checks the licence signature, the install id and, when the\n" +
+			"licence names an install public key, its match to the usage signing key. It also checks that the install will\n" +
+			"accept the licence: the revocation list, the dates and the newest licence that the install accepted. The\n" +
+			"command then writes the licence bundle to the licence Secret of the release under " + licenseSecretKey + ".\n" +
+			"The Secret names come from the values of the installed release.\n" +
 			"A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
 			"--pending installs the newer licence that the licence sync of a connected install received but did not\n" +
 			"install, because it changes settings of the release. It takes no licence file.\n" +
@@ -109,11 +110,27 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			"gets the release and the registry credentials: no install accepts it.\n" +
 			"Without --apply it checks the licence against the Secrets of the cluster, prints the unverified licence and the\n" +
 			"Secret it would write, and changes nothing.",
+		Example: "  nullify selfhosted license install " + LicenseFileName + " --apply\n" +
+			"  nullify selfhosted license install --license " + LicenseFileName + " --apply",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if (len(args) == 1) == o.pending {
-				return fmt.Errorf("%w: give the licence file or --pending", ErrInvalidOption)
+			flagLicense := cmd.Flags().Changed("license")
+			if flagLicense && len(args) == 1 {
+				return fmt.Errorf("%w: give the licence file as an argument or with --license, not both", ErrInvalidOption)
+			}
+			if o.pending && (len(args) == 1 || flagLicense) {
+				return fmt.Errorf("%w: give the licence file or --pending, not both", ErrInvalidOption)
+			}
+			var licensePath string
+			switch {
+			case o.pending:
+			case len(args) == 1:
+				licensePath = args[0]
+			case flagLicense && s.g.license != "":
+				licensePath = s.g.license
+			default:
+				return fmt.Errorf("%w: give the licence file (positional or --license) or --pending", ErrInvalidOption)
 			}
 			k, err := s.kube(cmd)
 			if err != nil {
@@ -128,7 +145,7 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			if o.pending {
 				bundle, err = pendingLicense(cmd.Context(), k, o.secret)
 			} else {
-				bundle, err = readLicenseBundle(args[0])
+				bundle, err = readLicenseBundle(licensePath)
 			}
 			if err != nil {
 				return err
@@ -200,19 +217,14 @@ func licenseShowCommand(s *settings) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show [<" + LicenseFileName + ">]",
 		Short: "Print the fields of a licence file, or of the installed licence, as JSON, without a check of its signature",
-		Long: "show decodes the licence bundle or signed licence file and prints its fields. With no file it reads the\n" +
-			"licence Secret of the release. It does not check the signature: nullify selfhosted license install and\n" +
-			"doctor check it in the cluster.",
+		Long: "show decodes the licence bundle or signed licence file and prints its fields and expiry summary as JSON.\n" +
+			"With no file it reads the licence Secret of the release. Run nullify selfhosted license status for a\n" +
+			"human-readable summary. It does not check the signature: nullify selfhosted license install and doctor\n" +
+			"check it in the cluster.",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var bundle LicenseBundle
-			var err error
-			if len(args) == 1 {
-				bundle, err = readLicenseBundle(args[0])
-			} else {
-				bundle, err = installedLicenseBundle(cmd, s)
-			}
+			bundle, err := readLicenseArgOrInstalled(cmd, s, args)
 			if err != nil {
 				return err
 			}
@@ -220,13 +232,27 @@ func licenseShowCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result := map[string]any{"verified": false, "hasCredential": bundle.Credential != "", "license": claims}
+			result := licenseShowResult(claims, bundle.Credential != "", s.now())
 			return emit(cmd, result, func(w io.Writer) error {
 				encoder := json.NewEncoder(w)
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(result)
 			})
 		},
+	}
+}
+
+func readLicenseArgOrInstalled(cmd *cobra.Command, s *settings, args []string) (LicenseBundle, error) {
+	if cmd.Flags().Changed("license") && len(args) == 1 {
+		return LicenseBundle{}, fmt.Errorf("%w: give the licence file as an argument or with --license, not both", ErrInvalidOption)
+	}
+	switch {
+	case len(args) == 1:
+		return readLicenseBundle(args[0])
+	case cmd.Flags().Changed("license") && s.g.license != "":
+		return readLicenseBundle(s.g.license)
+	default:
+		return installedLicenseBundle(cmd, s)
 	}
 }
 

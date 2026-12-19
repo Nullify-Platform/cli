@@ -343,7 +343,8 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 		r.add(licenseResult(LicenseSummary{}, err, installID, time.Now()))
 		return LicenseSummary{}, false
 	}
-	if claims, err := (LicenseBundle{License: signed}).claims(); err == nil && claims.InstallID == "" {
+	claims, claimsErr := (LicenseBundle{License: signed}).claims()
+	if claimsErr == nil && claims.InstallID == "" {
 		r.add(checkResult{check: "license", status: statusFail, detail: downloadLicense(claims), fix: k.installLicenseFix()})
 		return LicenseSummary{}, false
 	}
@@ -356,6 +357,12 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 	summary, err = k.licenseAuthority().Verify(ctx, LicenseRequest{
 		License: signed, Revocations: data[revocationsSecretKey], Secret: secret, InstallID: installID, Deployment: deploymentOf(values), Admit: true,
 	})
+	if errors.Is(err, ErrLicenseRefused) && claimsErr == nil && summary.ExpiresAt.IsZero() && !claims.ExpiresAt.IsZero() {
+		summary.ExpiresAt = claims.ExpiresAt
+		if graceDays := max(claims.GraceDays, 0); graceDays > 0 {
+			summary.GraceEndsAt = claims.ExpiresAt.AddDate(0, 0, graceDays)
+		}
+	}
 	result := licenseResult(summary, err, installID, time.Now())
 	r.add(result)
 	return summary, result.status != statusFail
@@ -398,8 +405,23 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 		return checkResult{check: "license", status: statusFail, detail: err.Error(),
 			fix: "the release does not trust the signer of the file: use a licence file that Nullify issued for install id " + installID}
 	case errors.Is(err, ErrLicenseRefused):
-		return checkResult{check: "license", status: statusFail, detail: err.Error() + ". " + readOnlyInstall,
-			fix: "take the next step above, then run nullify selfhosted license install <license.json> --apply"}
+		detail := err.Error()
+		if !lic.ExpiresAt.IsZero() {
+			dates := "expired " + lic.ExpiresAt.UTC().Format(time.DateOnly)
+			if lic.ExpiresAt.After(now) {
+				dates = "expires " + lic.ExpiresAt.UTC().Format(time.DateOnly)
+			}
+			if !lic.GraceEndsAt.IsZero() && lic.GraceEndsAt.After(lic.ExpiresAt) {
+				if !now.Before(lic.GraceEndsAt) {
+					dates += ", grace ended " + lic.GraceEndsAt.UTC().Format(time.DateOnly)
+				} else {
+					dates += ", grace until " + lic.GraceEndsAt.UTC().Format(time.DateOnly)
+				}
+			}
+			detail += " (" + dates + ")"
+		}
+		return checkResult{check: "license", status: statusFail, detail: detail + ". " + readOnlyInstall,
+			fix: licenseRenewFix}
 	case errors.Is(err, ErrLicenseInvalid), errors.Is(err, ErrLicenseInstallKey):
 		return checkResult{check: "license", status: statusFail, detail: err.Error(), fix: "run nullify selfhosted license install <license.json> --apply with a licence file that Nullify issued for install id " + installID}
 	case err != nil:
@@ -407,22 +429,43 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 	case lic.IntegrityChecked && lic.IntegrityNote != "":
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s: %s. %s", lic.ID, lic.IntegrityNote, readOnlyInstall),
 			fix: "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify"}
-	case now.Before(lic.NotBefore):
+	case !lic.NotBefore.IsZero() && now.Before(lic.NotBefore):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s starts on %s", lic.ID, lic.NotBefore.UTC().Format(time.RFC3339)), fix: "check the cluster clock and licence start date"}
-	case !now.Before(lic.GraceEndsAt):
-		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s expired on %s and its grace period ended: the install is read-only", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
-			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
-	case !now.Before(lic.ExpiresAt):
-		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expired on %s and runs in its grace period until %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly), lic.GraceEndsAt.Format(time.DateOnly)),
-			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
-	case lic.ExpiresAt.Sub(now) < certificateWarning:
-		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s expires on %s", lic.ID, lic.ExpiresAt.Format(time.DateOnly)),
-			fix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"}
+	case !lic.ExpiresAt.IsZero() && !now.Before(lic.ExpiresAt) && (lic.GraceEndsAt.IsZero() || !now.Before(lic.GraceEndsAt)):
+		detail := fmt.Sprintf("licence %s expired on %s. %s",
+			lic.ID, lic.ExpiresAt.UTC().Format(time.DateOnly), readOnlyInstall)
+		if !lic.GraceEndsAt.IsZero() && lic.GraceEndsAt.After(lic.ExpiresAt) {
+			detail = fmt.Sprintf("licence %s expired on %s and its grace period ended on %s. %s",
+				lic.ID, lic.ExpiresAt.UTC().Format(time.DateOnly), lic.GraceEndsAt.UTC().Format(time.DateOnly), readOnlyInstall)
+		}
+		return checkResult{check: "license", status: statusFail, detail: detail, fix: licenseRenewFix}
+	case !lic.ExpiresAt.IsZero() && !now.Before(lic.ExpiresAt):
+		return checkResult{check: "license", status: statusWarn,
+			detail: fmt.Sprintf("licence %s expired on %s and runs in its grace period until %s (%s)",
+				lic.ID, lic.ExpiresAt.UTC().Format(time.DateOnly), lic.GraceEndsAt.UTC().Format(time.DateOnly), formatDaysRemaining(lic.GraceEndsAt, now, "remaining")),
+			fix: licenseRenewFix}
+	case !lic.ExpiresAt.IsZero() && lic.ExpiresAt.Sub(now) <= licenseExpiryNotice:
+		return checkResult{check: "license", status: statusWarn,
+			detail: fmt.Sprintf("licence %s expires on %s (%s)",
+				lic.ID, lic.ExpiresAt.UTC().Format(time.DateOnly), formatDaysRemaining(lic.ExpiresAt, now, "remaining")),
+			fix: licenseRenewFix}
 	case lic.IntegrityNote != "":
-		return checkResult{check: "license", status: statusWarn, detail: fmt.Sprintf("licence %s names install %s and expires on %s, but the licence state of the install was not checked: %s",
-			lic.ID, installID, lic.ExpiresAt.Format(time.DateOnly), lic.IntegrityNote), fix: "upgrade to a release that checks the licence state, or run nullify selfhosted doctor --in-cluster again"}
+		detail := fmt.Sprintf("licence %s names install %s, but the licence state of the install was not checked: %s",
+			lic.ID, installID, lic.IntegrityNote)
+		if !lic.ExpiresAt.IsZero() {
+			detail = fmt.Sprintf("licence %s names install %s and expires on %s (%s), but the licence state of the install was not checked: %s",
+				lic.ID, installID, lic.ExpiresAt.UTC().Format(time.DateOnly), formatDaysRemaining(lic.ExpiresAt, now, "remaining"), lic.IntegrityNote)
+		}
+		return checkResult{check: "license", status: statusWarn,
+			detail: detail,
+			fix:    "upgrade to a release that checks the licence state, or run nullify selfhosted doctor --in-cluster again"}
 	}
-	return checkResult{check: "license", status: statusPass, detail: fmt.Sprintf("licence %s names install %s and expires on %s", lic.ID, installID, lic.ExpiresAt.Format(time.DateOnly))}
+	detail := fmt.Sprintf("licence %s names install %s", lic.ID, installID)
+	if !lic.ExpiresAt.IsZero() {
+		detail = fmt.Sprintf("licence %s names install %s and expires on %s (%s)",
+			lic.ID, installID, lic.ExpiresAt.UTC().Format(time.DateOnly), formatDaysRemaining(lic.ExpiresAt, now, "remaining"))
+	}
+	return checkResult{check: "license", status: statusPass, detail: detail}
 }
 
 // sourceSecretKey is a key that the chart reads from a Secret of a source

@@ -381,8 +381,9 @@ release cache that `bundle import` fills is used.
 | --- | --- |
 | `license public-key` | The public key of the install. |
 | `license request [--customer <name>] [--apply]` | Prints a licence request token: the install id and its public key, signed with the install key. Send the token to Nullify to get a licence for this install. On a cluster that has no install id and install key yet, `--apply` makes them (and the namespace); without it, the command prints what it would make. |
-| `license show [<file>]` | The fields of a licence file, or of the installed licence, without a check of the signature. |
-| `license install {<file> \| --pending} [--revocations <file>] [--apply]` | Checks a new or renewed licence in the cluster, and that the install accepts it now (revocation list, dates, newest accepted licence), and writes it to the licence Secret of the release. A renewal without a credential keeps the installed credential. `--pending` installs the newer licence that the licence sync received but did not install, because it changes settings of the release. |
+| `license show [<file> \| --license <file>]` | The fields and computed expiry summary of a licence file, or of the installed licence, as JSON, without a check of the signature. |
+| `license status [<file> \| --license <file>]` | Prints a human-readable summary of a licence file, or of the installed licence: identity, connectivity, expiry state, days remaining, grace end date and renewal next step, without a check of the signature. Informational (exits 0; use `doctor` or `health` for non-zero CI checks). |
+| `license install {<file> \| --license <file> \| --pending} [--revocations <file>] [--apply]` | Checks a new or renewed licence in the cluster, and that the install accepts it now (revocation list, dates, newest accepted licence), and writes it to the licence Secret of the release. A renewal without a credential keeps the installed credential. `--pending` installs the newer licence that the licence sync received but did not install, because it changes settings of the release. |
 | `license pull-secret [--license-file <file>] --token-service-url <url> [--apply]` | Exchanges the licence for an image pull credential and writes the pull Secret. Without `--apply` it gets no credential and prints the Secrets it would write. |
 | `license usage export [--from] [--to] [--file]` | Runs the usage export Job in the cluster and writes the signed usage report. |
 
@@ -546,7 +547,8 @@ The `data` of each command:
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
 | `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "secretsKeyChecked"}` |
-| `license show` | `{"verified": false, "hasCredential", "license"}` |
+| `license show` | `{"verified": false, "hasCredential", "state", "connectivity", "daysUntilExpiry", "daysUntilGraceEnd", "graceEndsAt", "warning", "nextStep", "license"}` |
+| `license status` | `{"verified": false, "hasCredential", "id", "customer", "plan", "installId", "connectivity", "region", "state", "notBefore", "expiresAt", "graceEndsAt", "graceDays", "daysUntilExpiry", "daysUntilGraceEnd", "warning", "nextStep"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
 | `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"not complete"\|"fail"\|"skipped"}` |
 | `secrets init` (preview) | `{"apply", "namespace", "createNamespace", "secrets"}` |
