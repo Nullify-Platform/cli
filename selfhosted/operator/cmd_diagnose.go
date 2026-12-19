@@ -399,7 +399,7 @@ type UninstallPlan struct {
 }
 
 // previewUninstall prints what uninstall --apply would delete and keep.
-func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) error {
+func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, deleteDatabase bool) error {
 	installed, err := k.releaseInstalled(cmd.Context())
 	if err != nil {
 		return err
@@ -433,7 +433,11 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 				_, _ = fmt.Fprintln(k.stderr, warning)
 			}
 			for _, cluster := range deleted {
-				plan.Deletes = append(plan.Deletes, "the CloudNativePG database "+cluster+" and its volumes, which this chart version does not keep")
+				if deleteDatabase {
+					plan.Deletes = append(plan.Deletes, "the CloudNativePG database "+cluster+" and its volumes, which this chart version does not keep")
+				} else {
+					plan.Keeps = append(plan.Keeps, "the CloudNativePG database "+cluster+": this chart version deletes it, so uninstall --apply stops before any change unless you add --delete-database")
+				}
 			}
 			for _, cluster := range kept {
 				plan.Keeps = append(plan.Keeps, "the CloudNativePG database "+cluster+", whose Pods still run")

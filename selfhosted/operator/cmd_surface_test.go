@@ -792,9 +792,12 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 
 func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 	const (
-		withoutKeep = "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"
-		withKeep    = withoutKeep + "  annotations:\n    helm.sh/resource-policy: keep\n"
-		liveKept    = `{"items":[{"metadata":{"name":"nullify-pg","annotations":{"helm.sh/resource-policy":"keep"}}}]}`
+		service  = "---\n# Source: nullify/templates/api.yaml\napiVersion: v1\nkind: Service\nmetadata:\n  name: nullify-api\n"
+		cluster  = "---\n# Source: nullify/templates/cloudnativepg.yaml\napiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"
+		list     = "---\n# Source: nullify/templates/list.yaml\napiVersion: v1\nkind: List\nmetadata:\n  name: databases\n"
+		items    = "items:\n- apiVersion: postgresql.cnpg.io/v1\n  kind: Cluster\n  metadata:\n    name: nullify-pg\n    annotations:\n      helm.sh/resource-policy: keep\n"
+		policy   = "  annotations:\n    helm.sh/resource-policy: %s\n"
+		liveKept = `{"items":[{"metadata":{"name":"nullify-pg","annotations":{"helm.sh/resource-policy":"keep"}}}]}`
 	)
 	writeCall := regexp.MustCompile(writeCalls)
 	for _, tt := range []struct {
@@ -806,18 +809,26 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 		wantOut      string
 		wantStderr   string
 		previewKeeps bool
-		previewLoses bool
+		previewStops bool
 	}{
-		{name: "kept", manifest: response{out: withKeep},
+		{name: "kept", manifest: response{out: service + cluster + fmt.Sprintf(policy, "keep")},
 			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
-		{name: "not kept by the chart, with a keep annotation only on the live object", manifest: response{out: withoutKeep},
-			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewLoses: true},
-		{name: "not kept by the chart, with --delete-database", manifest: response{out: withoutKeep}, args: []string{"--delete-database"},
-			wantWrites: true, wantOut: "Not kept: the database nullify-pg", wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewLoses: true},
+		{name: "kept with the value written as helm accepts it", manifest: response{out: service + cluster + fmt.Sprintf(policy, `" Keep"`)},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "kept by another policy value, which helm does not delete", manifest: response{out: cluster + fmt.Sprintf(policy, "retain")},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "not kept by the chart, with a keep annotation only on the live object", manifest: response{out: service + cluster},
+			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "in a List without the policy, whose item policy helm ignores", manifest: response{out: service + list + items},
+			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "in a List with the policy", manifest: response{out: list + fmt.Sprintf(policy, "keep") + items},
+			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
+		{name: "not kept by the chart, with --delete-database", manifest: response{out: service + cluster}, args: []string{"--delete-database"},
+			wantWrites: true, wantOut: "Not kept: the database nullify-pg", wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
 		{name: "not readable", manifest: response{exit: 1, stderr: "Forbidden"},
 			wantErr: ErrDatabaseNotKept, wantStderr: "not known whether the uninstall keeps the database"},
-		{name: "--delete-database with --purge", manifest: response{out: withoutKeep}, args: []string{"--delete-database", "--purge"}, previewLoses: true,
-			wantErr: ErrInvalidOption},
+		{name: "--delete-database with --purge", manifest: response{out: cluster}, args: []string{"--delete-database", "--purge"},
+			wantErr: ErrInvalidOption, previewStops: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
@@ -829,7 +840,8 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, previewStderr, tt.wantStderr)
 			require.Equal(t, tt.previewKeeps, strings.Contains(preview, "database nullify-pg, whose Pods still run"))
-			require.Equal(t, tt.previewLoses, strings.Contains(preview, "database nullify-pg and its volumes"))
+			require.Equal(t, tt.previewStops, strings.Contains(preview, "uninstall --apply stops before any change unless you add --delete-database"))
+			require.False(t, strings.Contains(preview, "database nullify-pg and its volumes, which this chart version does not keep"))
 			require.False(t, slices.ContainsFunc(loggedCalls(t, calls), writeCall.MatchString))
 
 			out, stderr, err := runSelfhosted(t, Options{}, append([]string{"uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply"}, tt.args...)...)
@@ -839,6 +851,19 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 			require.Equal(t, tt.wantWrites, slices.ContainsFunc(loggedCalls(t, calls), writeCall.MatchString))
 		})
 	}
+}
+
+// TestUninstallPreviewWithDeleteDatabase checks that the preview with
+// --delete-database lists the database that the uninstall deletes.
+func TestUninstallPreviewWithDeleteDatabase(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`},
+		{match: "helm*get manifest nullify", out: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"}})
+
+	preview, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--delete-database")
+
+	require.NoError(t, err)
+	require.Contains(t, preview, "database nullify-pg and its volumes, which this chart version does not keep")
 }
 
 func TestSupportBundleFlags(t *testing.T) {

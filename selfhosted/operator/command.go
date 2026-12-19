@@ -868,7 +868,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 				}
 			}
 			if !apply {
-				return previewUninstall(cmd, k, o.purge, o.deleteNamespace)
+				return previewUninstall(cmd, k, o.purge, o.deleteNamespace, o.deleteDatabase)
 			}
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)

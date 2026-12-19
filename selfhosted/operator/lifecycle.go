@@ -791,8 +791,10 @@ func confirm(in io.Reader, want string) error {
 const keepPolicy = "helm.sh/resource-policy"
 
 // releaseClusters names the CloudNativePG clusters in the stored manifest of
-// the release: those that an uninstall keeps and those that it deletes. Helm
-// reads the keep policy from the stored manifest, not from the live object.
+// the release: those that an uninstall keeps and those that it deletes. It
+// reads the keep policy as helm does: from the stored manifest, not from the
+// live object, and for a List only from the metadata of the List. Helm deletes
+// no object whose policy annotation has another value than keep.
 func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err error) {
 	out, err := k.helm(ctx, "get", "manifest", k.release)
 	if err != nil {
@@ -801,14 +803,7 @@ func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err 
 
 	decoder := yaml.NewDecoder(bytes.NewReader(out))
 	for {
-		var object struct {
-			APIVersion string `yaml:"apiVersion"`
-			Kind       string `yaml:"kind"`
-			Metadata   struct {
-				Name        string            `yaml:"name"`
-				Annotations map[string]string `yaml:"annotations"`
-			} `yaml:"metadata"`
-		}
+		var object manifestCluster
 		err := decoder.Decode(&object)
 		if errors.Is(err, io.EOF) {
 			return kept, deleted, nil
@@ -816,23 +811,42 @@ func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err 
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode the manifest of release %s: %w", k.release, err)
 		}
-		if object.Kind != "Cluster" || !strings.HasPrefix(object.APIVersion, "postgresql.cnpg.io/") {
-			continue
+
+		_, policy := object.Metadata.Annotations[keepPolicy]
+		items := []manifestCluster{object}
+		if object.Kind == "List" {
+			items = object.Items
 		}
-		if object.Metadata.Annotations[keepPolicy] == "keep" {
-			kept = append(kept, object.Metadata.Name)
-		} else {
-			deleted = append(deleted, object.Metadata.Name)
+		for _, item := range items {
+			switch {
+			case item.Kind != "Cluster" || !strings.HasPrefix(item.APIVersion, "postgresql.cnpg.io/"):
+			case policy:
+				kept = append(kept, item.Metadata.Name)
+			default:
+				deleted = append(deleted, item.Metadata.Name)
+			}
 		}
 	}
+}
+
+// manifestCluster is the part of a document of a stored release manifest that
+// tells whether helm uninstall deletes a CloudNativePG cluster.
+type manifestCluster struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Metadata   struct {
+		Name        string            `yaml:"name"`
+		Annotations map[string]string `yaml:"annotations"`
+	} `yaml:"metadata"`
+	Items []manifestCluster `yaml:"items"`
 }
 
 // refuseDatabaseDeletion stops an uninstall before it changes anything when
 // the uninstall deletes a CloudNativePG database, or when that is not known.
 // deleteDatabase is the explicit consent of --delete-database.
 func refuseDatabaseDeletion(deleted []string, err error, deleteDatabase bool) error {
-	const wayOut = "Nothing changed. Upgrade to a chart version that keeps the database at an uninstall, or take a backup with " +
-		"nullify selfhosted backup and run the same command with --delete-database"
+	const wayOut = "Nothing changed. Take a backup with nullify selfhosted backup and run the same command with --delete-database. " +
+		"If a newer chart version keeps the database at an uninstall, upgrade to it first instead"
 	switch {
 	case deleteDatabase:
 		return nil
