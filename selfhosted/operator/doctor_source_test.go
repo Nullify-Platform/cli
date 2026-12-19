@@ -153,7 +153,7 @@ func TestLicenseResult(t *testing.T) {
 		wantDetail string
 		wantFix    string
 	}{
-		{name: "valid", summary: summary(now.AddDate(1, 0, 0)), wantStatus: statusPass, wantDetail: "licence lic-1 names install install-a and expires on 2027-12-07"},
+		{name: "valid", summary: summary(now.AddDate(1, 0, 0)), wantStatus: statusPass, wantDetail: "licence lic-1 names install install-a and expires on 2027-12-07 (365 days remaining)"},
 		{name: "another install", err: fmt.Errorf("%w: licence lic-1 names install \"install-b\"", ErrLicenseWrongInstall), wantStatus: statusFail,
 			wantDetail: `the licence is for another install: licence lic-1 names install "install-b"; the install id of this release is install-a`,
 			wantFix:    "send that install id to Nullify, then run nullify selfhosted license install <license.json> --apply with the licence you get"},
@@ -161,13 +161,26 @@ func TestLicenseResult(t *testing.T) {
 			wantDetail: "no trusted licence key signed the licence: key k2",
 			wantFix:    "the release does not trust the signer of the file: use a licence file that Nullify issued for install id install-a"},
 		{name: "in the grace period", summary: summary(now.AddDate(0, 0, -3)), wantStatus: statusWarn,
-			wantDetail: "licence lic-1 expired on 2026-12-04 and runs in its grace period until 2026-12-18",
-			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
+			wantDetail: "licence lic-1 expired on 2026-12-04 and runs in its grace period until 2026-12-18 (11 days remaining)",
+			wantFix:    "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "past the grace period", summary: summary(now.AddDate(0, 0, -30)), wantStatus: statusFail,
-			wantDetail: "licence lic-1 expired on 2026-11-07 and its grace period ended: the install is read-only",
-			wantFix:    "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
+			wantDetail: "licence lic-1 expired on 2026-11-07 and its grace period ended on 2026-11-21. " +
+				"The install is read-only: no new runs start and only administrators can sign in",
+			wantFix: "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "expires soon", summary: summary(now.AddDate(0, 0, 10)), wantStatus: statusWarn,
-			wantDetail: "licence lic-1 expires on 2026-12-17", wantFix: "ask Nullify for a renewal, then run nullify selfhosted license install <license.json> --apply"},
+			wantDetail: "licence lic-1 expires on 2026-12-17 (10 days remaining)",
+			wantFix:    "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
+		{name: "expires in exactly 30 days", summary: summary(now.AddDate(0, 0, 30)), wantStatus: statusWarn,
+			wantDetail: "licence lic-1 expires on 2027-01-06 (30 days remaining)",
+			wantFix:    "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
+		{name: "zero expiry and grace dates", summary: LicenseSummary{ID: "lic-1", Customer: "acme", InstallID: "install-a"}, wantStatus: statusPass,
+			wantDetail: "licence lic-1 names install install-a"},
+		{name: "valid with zero grace end", summary: LicenseSummary{ID: "lic-1", Customer: "acme", InstallID: "install-a", NotBefore: now.AddDate(-1, 0, 0), ExpiresAt: now.AddDate(0, 0, 90)}, wantStatus: statusPass,
+			wantDetail: "licence lic-1 names install install-a and expires on 2027-03-07 (90 days remaining)"},
+		{name: "expired with zero grace period", summary: LicenseSummary{ID: "lic-1", Customer: "acme", InstallID: "install-a", NotBefore: now.AddDate(-1, 0, 0), ExpiresAt: now.AddDate(0, 0, -30)}, wantStatus: statusFail,
+			wantDetail: "licence lic-1 expired on 2026-11-07. " +
+				"The install is read-only: no new runs start and only administrators can sign in",
+			wantFix: "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "revoked by the stored licence state",
 			summary: func() LicenseSummary {
 				s := summary(now.AddDate(1, 0, 0))
@@ -181,7 +194,11 @@ func TestLicenseResult(t *testing.T) {
 		{name: "refused by the install", err: fmt.Errorf("%w: licence lic-1 is revoked. Next: ask Nullify for a new licence of this install", ErrLicenseRefused), wantStatus: statusFail,
 			wantDetail: "the install does not accept the licence: licence lic-1 is revoked. Next: ask Nullify for a new licence of this install. " +
 				"The install is read-only: no new runs start and only administrators can sign in",
-			wantFix: "take the next step above, then run nullify selfhosted license install <license.json> --apply"},
+			wantFix: "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
+		{name: "refused expired with dates", summary: summary(now.AddDate(0, 0, -30)), err: fmt.Errorf("%w: licence lic-1 expired", ErrLicenseRefused), wantStatus: statusFail,
+			wantDetail: "the install does not accept the licence: licence lic-1 expired (expired 2026-11-07, grace ended 2026-11-21). " +
+				"The install is read-only: no new runs start and only administrators can sign in",
+			wantFix: "Ask Nullify for a new licence, then run nullify selfhosted license install <license.json> --apply"},
 		{name: "a check job that cannot run", err: errors.New(`create Job nullify-license-verify-1: jobs.batch is forbidden: User "ops" cannot create resource "jobs"`),
 			wantStatus: statusWarn,
 			wantDetail: `licence not checked: create Job nullify-license-verify-1: jobs.batch is forbidden: User "ops" cannot create resource "jobs"`,
@@ -197,7 +214,7 @@ func TestLicenseResult(t *testing.T) {
 				return s
 			}(),
 			wantStatus: statusWarn,
-			wantDetail: "licence lic-1 names install install-a and expires on 2027-12-07, but the licence state of the install was not checked: the stored licence state was not read",
+			wantDetail: "licence lic-1 names install install-a and expires on 2027-12-07 (365 days remaining), but the licence state of the install was not checked: the stored licence state was not read",
 			wantFix:    "upgrade to a release that checks the licence state, or run nullify selfhosted doctor --in-cluster again"},
 	}
 	for _, tt := range tests {

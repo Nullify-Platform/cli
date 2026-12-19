@@ -116,5 +116,9 @@ func TestStatusShowsTheLicenceSyncAndTheReportDeadline(t *testing.T) {
 
 	out.Reset()
 	require.NoError(t, printInstallState(&out, &InstallState{LicenseSync: &InstallLicenseSync{}, Modes: InstallModes{Billing: "offline"}}))
-	require.NotContains(t, out.String(), "Licence sync")
+	require.Contains(t, out.String(), "Licence sync: off. This install does not receive a renewal from Nullify")
+
+	out.Reset()
+	require.NoError(t, printInstallState(&out, &InstallState{Modes: InstallModes{Billing: "offline"}}))
+	require.Contains(t, out.String(), "Licence sync: off. This install does not receive a renewal from Nullify")
 }

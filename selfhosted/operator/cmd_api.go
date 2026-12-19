@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // InstallState is the answer of GET /admin/install of a self-hosted install:
@@ -186,7 +187,17 @@ func (s *settings) installState(ctx context.Context) (*InstallState, error) {
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
 		return nil, ErrNoAPIRoute
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+	case resp.StatusCode == http.StatusForbidden:
+		msg, code := apiErrorDetail(body)
+		if strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-Nullify-Licence-State")), "read_only") {
+			detail := firstNonEmpty(msg, code, "licence is read-only (only administrators can sign in)")
+			return nil, fmt.Errorf("%w: GET %s: %s: %s", ErrAPIAuth, endpoint, resp.Status, detail)
+		}
+		if isLicenseRestrictedError(msg, code) {
+			return nil, fmt.Errorf("%w: GET %s: %s: %s", ErrAPIAuth, endpoint, resp.Status, firstNonEmpty(msg, code))
+		}
+		return nil, fmt.Errorf("%w: GET %s: %s (the token needs config:read)", ErrAPIAuth, endpoint, resp.Status)
+	case resp.StatusCode == http.StatusUnauthorized:
 		return nil, fmt.Errorf("%w: GET %s: %s (the token needs config:read)", ErrAPIAuth, endpoint, resp.Status)
 	case resp.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("GET %s: %s", endpoint, resp.Status)
@@ -196,6 +207,68 @@ func (s *settings) installState(ctx context.Context) (*InstallState, error) {
 		return nil, fmt.Errorf("decode GET %s: %w", endpoint, err)
 	}
 	return &state, nil
+}
+
+// apiErrorDetail extracts a short error message and code from a JSON or plain-text API error body.
+func apiErrorDetail(body []byte) (message, code string) {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" || trimmed == "{}" || trimmed == "[]" {
+		return "", ""
+	}
+	var payload struct {
+		Error   any    `json:"error"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+		Code    string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &payload); err == nil {
+		code = strings.TrimSpace(payload.Code)
+		message = firstNonEmpty(strings.TrimSpace(payload.Message), strings.TrimSpace(payload.Detail))
+		switch e := payload.Error.(type) {
+		case string:
+			message = firstNonEmpty(message, strings.TrimSpace(e))
+		case map[string]any:
+			if m, ok := e["message"].(string); ok {
+				message = firstNonEmpty(message, strings.TrimSpace(m))
+			}
+			if c, ok := e["code"].(string); ok {
+				code = firstNonEmpty(code, strings.TrimSpace(c))
+			}
+		}
+		return sanitizeAPIError(message), code
+	}
+	if strings.HasPrefix(trimmed, "<") {
+		return "", ""
+	}
+	return sanitizeAPIError(trimmed), ""
+}
+
+func sanitizeAPIError(text string) string {
+	clean := strings.Join(strings.Fields(text), " ")
+	const maxLen = 256
+	if len(clean) <= maxLen {
+		return clean
+	}
+	cut := maxLen
+	for cut > 0 && !utf8.RuneStart(clean[cut]) {
+		cut--
+	}
+	return clean[:cut]
+}
+
+// isLicenseRestrictedError reports whether a 403 error message or code indicates
+// that the install restricted access because of its licence state rather than a missing token scope.
+func isLicenseRestrictedError(message, code string) bool {
+	combined := strings.ToLower(message + " " + code)
+	if strings.TrimSpace(combined) == "" {
+		return false
+	}
+	for _, needle := range []string{"license", "licence", "read-only", "read_only", "only administrators", "only admins", "admins only", "admins-only"} {
+		if strings.Contains(combined, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultAPICredentials uses https://<host> and $NULLIFY_TOKEN.

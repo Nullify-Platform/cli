@@ -1326,6 +1326,7 @@ nullify selfhosted license public-key			signing-key,signing-secret	active
 nullify selfhosted license pull-secret			apply,jobs-namespace,license-file,license-secret,registry,secret,token-service-url	active
 nullify selfhosted license request			apply,customer,signing-key,signing-secret	active
 nullify selfhosted license show	[<nullify-license.json>]			active
+nullify selfhosted license status	[<nullify-license.json>]			active
 nullify selfhosted license usage				active
 nullify selfhosted license usage export			file,from,license-secret,signing-key,signing-secret,to	active
 nullify selfhosted logs	<component> [-- kubectl logs flags...]		since,tail	active

@@ -68,7 +68,7 @@ func statusCommand(s *settings) *cobra.Command {
 					result.LicenseID = state.License.ID
 					result.MigrationVersion = state.Migrations.Key
 					result.Maintenance = &held
-					return emit(cmd, result, func(w io.Writer) error { return printInstallState(w, state) })
+					return emit(cmd, result, func(w io.Writer) error { return printInstallStateAt(w, state, s.now()) })
 				}
 				if plane == planeAPI || errors.Is(err, ErrAPIAuth) {
 					return err
@@ -138,6 +138,10 @@ func overLimit(limit InstallLimit) string {
 
 // printInstallState prints the install state as text.
 func printInstallState(w io.Writer, state *InstallState) error {
+	return printInstallStateAt(w, state, time.Now())
+}
+
+func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error {
 	var b strings.Builder
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format+"\n", args...) }
 
@@ -148,23 +152,42 @@ func printInstallState(w io.Writer, state *InstallState) error {
 		licence += fmt.Sprintf(", %s (%s, plan %s)", lic.ID, lic.Customer, lic.Plan)
 	}
 	if lic.ExpiresAt != nil {
-		licence += ", expires " + lic.ExpiresAt.UTC().Format(time.DateOnly)
+		switch {
+		case lic.State == "active" && lic.ExpiresAt.After(now):
+			licence += fmt.Sprintf(", expires %s (%s)", lic.ExpiresAt.UTC().Format(time.DateOnly), formatDaysRemaining(*lic.ExpiresAt, now, "left"))
+		case !lic.ExpiresAt.After(now):
+			licence += ", expired " + lic.ExpiresAt.UTC().Format(time.DateOnly)
+		default:
+			licence += ", expires " + lic.ExpiresAt.UTC().Format(time.DateOnly)
+		}
 	}
-	if lic.GraceEndsAt != nil && lic.State == "grace" {
-		licence += ", grace until " + lic.GraceEndsAt.UTC().Format(time.DateOnly)
+	if lic.GraceEndsAt != nil {
+		switch lic.State {
+		case "grace":
+			licence += fmt.Sprintf(", grace until %s (%s)", lic.GraceEndsAt.UTC().Format(time.DateOnly), formatDaysRemaining(*lic.GraceEndsAt, now, "left"))
+		case "read_only":
+			if !lic.GraceEndsAt.After(now) && (lic.ExpiresAt == nil || lic.GraceEndsAt.After(*lic.ExpiresAt)) {
+				licence += ", grace ended " + lic.GraceEndsAt.UTC().Format(time.DateOnly)
+			}
+		}
 	}
 	if lic.Reason != "" {
 		licence += ": " + lic.Reason
 	}
 	line("Licence:      %s", licence)
-	if state.LicenseSync != nil {
+	if label, warning := installLicenseWarning(lic, now); warning != "" {
+		line("              %s: %s", label, warning)
+	}
+	const licenseSyncOff = "off. This install does not receive a renewal from Nullify: install each licence file with " + licenseInstallHint
+	switch {
+	case state.LicenseSync != nil:
 		sync := licenseSyncLine(*state.LicenseSync)
-		if sync == "" && state.Modes.Billing != "offline" {
-			sync = "off. This install does not receive a renewal from Nullify: install each licence file with nullify selfhosted license install <license.json> --apply"
+		if sync == "" {
+			sync = licenseSyncOff
 		}
-		if sync != "" {
-			line("Licence sync: %s", sync)
-		}
+		line("Licence sync: %s", sync)
+	case state.Modes.Billing == billingModeOffline:
+		line("Licence sync: %s", licenseSyncOff)
 	}
 	if lic.Region != "" || lic.Connectivity != "" {
 		line("Profile:      region %s, %s, AI %s", firstNonEmpty(lic.Region, "-"), firstNonEmpty(lic.Connectivity, "-"), firstNonEmpty(lic.AISource, "-"))
@@ -189,7 +212,7 @@ func printInstallState(w io.Writer, state *InstallState) error {
 		report += ", due " + due.UTC().Format(time.RFC3339)
 	}
 	line("Usage report: %s%s", report, suffix(state.UsageReport.Error))
-	if warning := usageReportWarning(state.UsageReport, time.Now()); warning != "" {
+	if warning := usageReportWarning(state.UsageReport, now); warning != "" {
 		line("              WARNING: %s", warning)
 	}
 	update := "up to date"

@@ -285,7 +285,11 @@ func TestCheckLicenseVerifiesWithTheAuthority(t *testing.T) {
 
 	checkLicense(t.Context(), k, values, r)
 
-	require.Equal(t, []checkResult{{check: "license", status: statusPass, detail: "licence lic-1 names install install-a and expires on 2999-01-01"}}, r.results)
+	require.Len(t, r.results, 1)
+	require.Equal(t, "license", r.results[0].check)
+	require.Equal(t, statusPass, r.results[0].status)
+	require.Regexp(t, `^licence lic-1 names install install-a and expires on 2999-01-01 \(\d+ days remaining\)$`, r.results[0].detail)
+	require.Empty(t, r.results[0].fix)
 	require.Equal(t, []LicenseRequest{{License: doc, Secret: "nullify-license", InstallID: "install-a",
 		Deployment: Deployment{BillingMode: "offline", AIMode: "byo", Products: []string{"sast"}}, Admit: true}}, authority.requests)
 }

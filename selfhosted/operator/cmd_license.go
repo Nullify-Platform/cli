@@ -48,11 +48,40 @@ type LicenseRequestToken struct {
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
-// addLicenseCommands adds request and usage export to the license command.
+// addLicenseCommands adds request, status and usage export to the license command.
 func addLicenseCommands(license *cobra.Command, s *settings) {
 	usage := &cobra.Command{Use: "usage", Short: "Work with the usage reports of the install"}
 	usage.AddCommand(licenseUsageExportCommand(s))
-	license.AddCommand(licenseRequestCommand(s), usage)
+	license.AddCommand(licenseRequestCommand(s), licenseStatusCommand(s), usage)
+}
+
+func licenseStatusCommand(s *settings) *cobra.Command {
+	return &cobra.Command{
+		Use:   "status [<" + LicenseFileName + ">]",
+		Short: "Print a human-readable summary of a licence file or of the installed licence",
+		Long: "status decodes the licence bundle or signed licence file and prints its identity, connectivity,\n" +
+			"expiry state, days remaining, grace end date and renewal next step. With no file it reads the licence\n" +
+			"Secret of the release. It is informational and exits 0 regardless of expiry state; use nullify selfhosted\n" +
+			"doctor or health for non-zero checks in CI. It does not check the signature: nullify selfhosted license\n" +
+			"install and doctor check it in the cluster.",
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			bundle, err := readLicenseArgOrInstalled(cmd, s, args)
+			if err != nil {
+				return err
+			}
+			claims, err := bundle.claims()
+			if err != nil {
+				return err
+			}
+			now := s.now()
+			st := evaluateLicenseClaims(claims, bundle.Credential != "", now)
+			return emit(cmd, st, func(w io.Writer) error {
+				return printLicenseStatus(w, st, now)
+			})
+		},
+	}
 }
 
 func licenseRequestCommand(s *settings) *cobra.Command {
