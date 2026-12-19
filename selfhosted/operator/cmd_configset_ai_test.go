@@ -86,6 +86,16 @@ func TestAIChangeReadsTheRelease(t *testing.T) {
 			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}},
 		{name: "customerGateway allows own providers when ai.mode changes", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
 			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=byo"}},
+		{name: "transitioning into nullifyGateway refuses direct providers", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
+			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=nullifyGateway"}, wantErr: "Use --ai-providers nullify"},
+		{name: "transitioning into nullifyGateway allows nullify provider", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
+			args: []string{"--ai-providers", "nullify"}, changes: []string{"ai.mode=nullifyGateway"}},
+		{name: "transitioning into customerGateway refuses direct providers", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
+			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=customerGateway"}, wantErr: "ai.mode=customerGateway"},
+		{name: "transitioning into customerGateway allows openaiCompatible", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
+			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}, changes: []string{"ai.mode=customerGateway"}},
+		{name: "last ai.mode argument wins", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`,
+			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=customerGateway", "ai.mode=byo"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "helm * get values nullify --all --output json", out: tt.release}})

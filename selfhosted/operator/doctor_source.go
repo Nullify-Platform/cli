@@ -335,15 +335,21 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix})
 		return LicenseSummary{}, false
 	}
+	profile := values.InstallProfile()
 	signed, err := signedLicenseOf(raw)
 	if err != nil && !errors.Is(err, ErrLicenseInvalid) {
 		err = fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
 	}
 	if err != nil {
-		r.add(licenseResultFor(LicenseSummary{}, err, installID, time.Now(), values.InstallProfile()))
+		r.add(licenseResultFor(LicenseSummary{}, err, installID, time.Now(), profile))
 		return LicenseSummary{}, false
 	}
 	claims, claimsErr := (LicenseBundle{License: signed}).claims()
+	if claimsErr == nil && !profile.IsAirgapped() {
+		if lp := InstallProfileFromLicense(claims); lp.IsAirgapped() {
+			profile = lp
+		}
+	}
 	if claimsErr == nil && claims.InstallID == "" {
 		r.add(checkResult{check: "license", status: statusFail, detail: downloadLicense(claims), fix: k.installLicenseFix()})
 		return LicenseSummary{}, false
@@ -363,7 +369,7 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 			summary.GraceEndsAt = claims.ExpiresAt.AddDate(0, 0, graceDays)
 		}
 	}
-	result := licenseResultFor(summary, err, installID, time.Now(), values.InstallProfile())
+	result := licenseResultFor(summary, err, installID, time.Now(), profile)
 	r.add(result)
 	return summary, result.status != statusFail
 }

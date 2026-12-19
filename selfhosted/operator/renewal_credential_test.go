@@ -42,32 +42,43 @@ func TestPullSecretRefreshWithARenewalFile(t *testing.T) {
 
 func TestUpgradeCheckRenewalCredential(t *testing.T) {
 	testHome(t)
-	installedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	installedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a", Region: "eu"})
 	installedRaw, err := os.ReadFile(installedFile)
 	require.NoError(t, err)
 	installedSecret := string(mustJSON(t, map[string]any{
 		"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(installedRaw)},
 	}))
 
-	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "")
-	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "wrong-credential")
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "")
+	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", Serial: 2, InstallID: "install-b", Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "wrong-credential")
 
 	tests := []struct {
 		name           string
 		license        string
 		wantErr        error
 		wantSecretRead bool
+		wantRequests   int
 	}{
 		{
 			name:           "upgrade --check inherits cluster Secret credential for renewal file",
 			license:        renewalFile,
 			wantSecretRead: true,
+			wantRequests:   1,
+		},
+		{
+			name:           "upgrade --check does not inherit cluster Secret credential for another install ID",
+			license:        otherInstallRenewal,
+			wantErr:        ErrLicenseInvalid,
+			wantSecretRead: true,
+			wantRequests:   0,
 		},
 		{
 			name:           "upgrade --check fails with wrong non-empty --license credential",
 			license:        wrongFile,
 			wantErr:        release.ErrUnauthorized,
 			wantSecretRead: false,
+			wantRequests:   1,
 		},
 	}
 
@@ -84,26 +95,28 @@ func TestUpgradeCheckRenewalCredential(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantSecretRead, hasLoggedCall(t, calls, "get secret nullify-license"))
-			require.Equal(t, 1, f.requests["releases"])
+			require.Equal(t, tt.wantRequests, f.requests["releases"])
 		})
 	}
 }
 
 func TestRegistryStatusClusterLicenseAndRenewal(t *testing.T) {
-	connectedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	connectedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a", Region: "eu"})
 	connectedRaw, err := os.ReadFile(connectedFile)
 	require.NoError(t, err)
 
 	airgappedFile := writeLicenseFile(t, LicenseClaims{
 		ID:         "lic-air",
+		InstallID:  "install-a",
 		Region:     "eu",
 		Deployment: &LicenseDeployment{Connectivity: "airgapped"},
 	})
 	airgappedRaw, err := os.ReadFile(airgappedFile)
 	require.NoError(t, err)
 
-	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "")
-	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "wrong-credential")
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "")
+	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", Serial: 2, InstallID: "install-b", Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "wrong-credential")
 
 	secretOf := func(raw []byte) string {
 		return string(mustJSON(t, map[string]any{
@@ -143,6 +156,15 @@ func TestRegistryStatusClusterLicenseAndRenewal(t *testing.T) {
 			wantSecretRead: true,
 		},
 		{
+			name:           "connected cluster with mismatched install ID renewal does not inherit cluster Secret credential",
+			secretOut:      secretOf(connectedRaw),
+			licenseFlag:    otherInstallRenewal,
+			wantErr:        ErrChecksFailed,
+			wantContains:   []string{"FAIL", "registry login", "has no credential"},
+			wantTokenCalls: 0,
+			wantSecretRead: true,
+		},
+		{
 			name:           "connected cluster with wrong non-empty --license credential fails without reading Secret",
 			secretOut:      secretOf(connectedRaw),
 			licenseFlag:    wrongFile,
@@ -175,6 +197,64 @@ func TestRegistryStatusClusterLicenseAndRenewal(t *testing.T) {
 			}
 			require.Equal(t, tt.wantTokenCalls, f.requests["token"])
 			require.Equal(t, tt.wantSecretRead, hasLoggedCall(t, calls, "get secret nullify-license"))
+		})
+	}
+}
+
+func TestRegistryStatusWithoutClusterAccess(t *testing.T) {
+	connectedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a", Region: "eu"})
+	airgappedFile := writeLicenseFile(t, LicenseClaims{
+		ID:         "lic-air",
+		InstallID:  "install-a",
+		Region:     "eu",
+		Deployment: &LicenseDeployment{Connectivity: "airgapped"},
+	})
+
+	tests := []struct {
+		name           string
+		licenseFlag    string
+		wantContains   []string
+		wantTokenCalls int
+	}{
+		{
+			name:           "with connected --license passes registry login and skips image pull credentials",
+			licenseFlag:    connectedFile,
+			wantContains:   []string{"PASS", "registry login", "SKIP", "image pull credentials", "read the kubeconfig context"},
+			wantTokenCalls: 1,
+		},
+		{
+			name:           "with air-gapped --license skips registry login and image pull credentials",
+			licenseFlag:    airgappedFile,
+			wantContains:   []string{"SKIP", "registry login", "the install is air-gapped", "image pull credentials"},
+			wantTokenCalls: 0,
+		},
+		{
+			name:           "without --license skips both registry login and image pull credentials",
+			wantContains:   []string{"SKIP", "registry login", "no readable cluster licence Secret", "image pull credentials", "read the kubeconfig context"},
+			wantTokenCalls: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "")
+			f := newReleaseFixture(t)
+			fakeTools(t, []response{
+				{match: "kubectl*config current-context*", exit: 1, stderr: "error: current-context is not set"},
+			})
+
+			args := []string{"registry", "status", "--dist-url", f.server.URL}
+			if tt.licenseFlag != "" {
+				args = append(args, "--license", tt.licenseFlag)
+			}
+			out, _, err := runSelfhosted(t, f.options(), args...)
+
+			require.NoError(t, err)
+			for _, want := range tt.wantContains {
+				require.Contains(t, out, want)
+			}
+			require.Equal(t, tt.wantTokenCalls, f.requests["token"])
 		})
 	}
 }

@@ -84,9 +84,11 @@ func (c *aiChange) readRelease(ctx context.Context, k *kube, changes []string) e
 		p.Connectivity = ConnectivityAirgapped
 		p.BillingMode = BillingModeOffline
 	}
-	if slices.ContainsFunc(changes, func(change string) bool { return strings.HasPrefix(change, "ai.mode=") }) {
-		p.AIMode = ""
-		p.AISource = ""
+	for _, change := range changes {
+		if mode, ok := strings.CutPrefix(change, "ai.mode="); ok {
+			p.AIMode = AIMode(strings.TrimSpace(mode))
+			p.AISource = ""
+		}
 	}
 	c.answers.applyInstallProfile(p)
 	return nil

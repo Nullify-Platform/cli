@@ -285,15 +285,16 @@ func TestUpdateCommandsAirgappedClusterLicenseSecret(t *testing.T) {
 
 func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 	testHome(t)
-	validFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	validFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a", Region: "eu"})
 	validRaw, err := os.ReadFile(validFile)
 	require.NoError(t, err)
 	validSecret := string(mustJSON(t, map[string]any{
 		"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(validRaw)},
 	}))
 
-	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "")
-	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "wrong-credential")
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "")
+	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", Serial: 2, InstallID: "install-b", Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "wrong-credential")
 
 	tests := []struct {
 		name           string
@@ -301,6 +302,7 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 		license        string
 		wantErr        error
 		wantSecretRead bool
+		wantRequests   int
 		checkJSON      func(t *testing.T, out string)
 	}{
 		{
@@ -308,6 +310,7 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 			args:           []string{"update", "check", "--installed", "1.0.0", "--output", "json"},
 			license:        renewalFile,
 			wantSecretRead: true,
+			wantRequests:   1,
 			checkJSON: func(t *testing.T, out string) {
 				var check UpdateCheck
 				dataOf(t, decodeEnvelope(t, out), &check)
@@ -320,6 +323,7 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 			args:           []string{"update", "notes", "--from", "1.0.0", "--output", "json"},
 			license:        renewalFile,
 			wantSecretRead: true,
+			wantRequests:   1,
 			checkJSON: func(t *testing.T, out string) {
 				var notes UpdateNotes
 				dataOf(t, decodeEnvelope(t, out), &notes)
@@ -328,11 +332,28 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 			},
 		},
 		{
+			name:           "update check refuses to inherit cluster Secret credential for another install ID",
+			args:           []string{"update", "check", "--installed", "1.0.0", "--output", "json"},
+			license:        otherInstallRenewal,
+			wantErr:        ErrLicenseInvalid,
+			wantSecretRead: true,
+			wantRequests:   0,
+		},
+		{
+			name:           "update notes refuses to inherit cluster Secret credential for another install ID",
+			args:           []string{"update", "notes", "--from", "1.0.0", "--output", "json"},
+			license:        otherInstallRenewal,
+			wantErr:        ErrLicenseInvalid,
+			wantSecretRead: true,
+			wantRequests:   0,
+		},
+		{
 			name:           "update check refuses wrong non-empty --license credential without reading cluster Secret",
 			args:           []string{"update", "check", "--installed", "1.0.0", "--output", "json"},
 			license:        wrongFile,
 			wantErr:        release.ErrUnauthorized,
 			wantSecretRead: false,
+			wantRequests:   1,
 		},
 		{
 			name:           "update notes refuses wrong non-empty --license credential without reading cluster Secret",
@@ -340,6 +361,7 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 			license:        wrongFile,
 			wantErr:        release.ErrUnauthorized,
 			wantSecretRead: false,
+			wantRequests:   1,
 		},
 	}
 
@@ -356,6 +378,7 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 			out, _, err := runSelfhosted(t, f.options(), args...)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantSecretRead, hasLoggedCall(t, calls, "get secret nullify-license"))
+			require.Equal(t, tt.wantRequests, f.requests["releases"])
 			if tt.checkJSON != nil {
 				tt.checkJSON(t, out)
 			}

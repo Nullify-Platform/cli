@@ -228,6 +228,27 @@ func (s *settings) channelWith(ctx context.Context, allowConnectedDownload bool)
 	return ch, claims, err
 }
 
+// inheritClusterCredential copies the install credential from the cluster
+// licence Secret into bundle when bundle has no credential and belongs to the
+// same installation (or either licence names no install ID).
+func inheritClusterCredential(ctx context.Context, k *kube, bundle *LicenseBundle, claims LicenseClaims) {
+	if bundle.Credential != "" || k == nil {
+		return
+	}
+	installed, err := licenseSecretBundle(ctx, k)
+	if err != nil || installed.Credential == "" {
+		return
+	}
+	installedClaims, err := installed.claims()
+	if err != nil {
+		return
+	}
+	if claims.InstallID != "" && installedClaims.InstallID != "" && claims.InstallID != installedClaims.InstallID {
+		return
+	}
+	bundle.Credential = installed.Credential
+}
+
 // installedLicense returns the effective licence bundle, claims and install
 // profile: --license (or the install profile licence) first, else the licence
 // Secret of the release when k is not nil. When a local licence file is a
@@ -242,9 +263,7 @@ func (s *settings) installedLicense(ctx context.Context, k *kube) (LicenseBundle
 		}
 		p := s.installProfileFor(claims)
 		if bundle.Credential == "" && k != nil && p.CanCallDistribution() {
-			if installed, err := licenseSecretBundle(ctx, k); err == nil && installed.Credential != "" {
-				bundle.Credential = installed.Credential
-			}
+			inheritClusterCredential(ctx, k, &bundle, claims)
 		}
 		return bundle, claims, p, nil
 	}
@@ -273,9 +292,7 @@ func (s *settings) installLicenseForCommand(cmd *cobra.Command) (LicenseBundle, 
 		p := s.installProfileFor(claims)
 		if bundle.Credential == "" && p.CanCallDistribution() {
 			if k, err := s.kube(cmd); err == nil {
-				if installed, err := licenseSecretBundle(cmd.Context(), k); err == nil && installed.Credential != "" {
-					bundle.Credential = installed.Credential
-				}
+				inheritClusterCredential(cmd.Context(), k, &bundle, claims)
 			}
 		}
 		return bundle, claims, p, nil

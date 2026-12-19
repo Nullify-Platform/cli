@@ -271,6 +271,77 @@ func TestLicenseResultIntegrityFixByProfile(t *testing.T) {
 	}
 }
 
+func TestCheckInstalledLicenseAirgappedWithoutFacts(t *testing.T) {
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name           string
+		claims         LicenseClaims
+		wantFix        string
+		wantNotContain string
+	}{
+		{
+			name: "air-gapped licence Secret omits usage report hint even without chart facts",
+			claims: LicenseClaims{
+				ID:           "lic-air",
+				Customer:     "acme",
+				InstallID:    "install-a",
+				Connectivity: "airgapped",
+				ExpiresAt:    now.AddDate(1, 0, 0),
+			},
+			wantFix:        "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply",
+			wantNotContain: "then let the next usage report reach Nullify",
+		},
+		{
+			name: "connected licence Secret keeps usage report hint without chart facts",
+			claims: LicenseClaims{
+				ID:           "lic-conn",
+				Customer:     "acme",
+				InstallID:    "install-a",
+				Connectivity: "connected",
+				ExpiresAt:    now.AddDate(1, 0, 0),
+			},
+			wantFix: "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := licenseDocument(t, tt.claims)
+			bundle, err := LicenseBundle{License: doc, Credential: "cred"}.encode()
+			require.NoError(t, err)
+			secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: bundle})})
+			require.NoError(t, err)
+			generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a")})})
+			require.NoError(t, err)
+
+			fakeTools(t, []response{
+				{match: "kubectl * get secret nullify-license *", out: string(secret)},
+				{match: "kubectl * get secret nullify-generated *", out: string(generated)},
+			})
+			authority := &fakeAuthority{summary: LicenseSummary{
+				ID:               tt.claims.ID,
+				InstallID:        "install-a",
+				ExpiresAt:        now.AddDate(1, 0, 0),
+				IntegrityChecked: true,
+				IntegrityNote:    "licence state verification failed",
+			}}
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, opts: Options{License: authority}}
+			r := &report{table: true}
+
+			_, ok := checkInstalledLicense(t.Context(), k, &chartValues{}, r)
+
+			require.False(t, ok)
+			require.Len(t, r.results, 1)
+			require.Equal(t, statusFail, r.results[0].status)
+			require.Equal(t, tt.wantFix, r.results[0].fix)
+			if tt.wantNotContain != "" {
+				require.NotContains(t, r.results[0].fix, tt.wantNotContain)
+			}
+		})
+	}
+}
+
 func TestCheckLicense(t *testing.T) {
 	tests := []struct {
 		name       string
