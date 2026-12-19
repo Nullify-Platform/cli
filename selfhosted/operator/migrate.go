@@ -126,7 +126,7 @@ func planForInstalledServer(ctx context.Context, k *kube, plan *helmPlan, args [
 	if err != nil {
 		return nil, err
 	}
-	if installed.PostgreSQL.Mode != "internal" || installed.bundledPostgresTLS() {
+	if !installed.UsesBundledPostgres() || installed.bundledPostgresTLS() {
 		return plan, nil
 	}
 	return dryRun(ctx, k, append(slices.Clone(args), "--set", "postgresql.internal.tls.enabled=false")...)

@@ -397,7 +397,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return missingRelease(ctx, k, "; use nullify selfhosted install")
 	}
 	if o.apply {
-		if err := refuseGitOps(ctx, k); err != nil {
+		if err := detectReleaseOwner(ctx, k).checkMutation(k); err != nil {
 			return err
 		}
 	}
@@ -1316,7 +1316,7 @@ func refuseDataStoreChange(ctx context.Context, k *kube, planned *chartValues, a
 		return err
 	}
 	for _, store := range []struct{ name, key, from, to, move string }{
-		{"database", "postgresql.mode", current.PostgreSQL.Mode, planned.PostgreSQL.Mode,
+		{"database", "postgresql.mode", string(current.PostgresMode()), string(planned.PostgresMode()),
 			"ask Nullify support first: nobody has tested a move with backup and restore yet, and what the new release stores before the restore is lost. --allow-data-store-change lets the upgrade continue"},
 		{"object store", "objectStore.mode", current.ObjectStore.Mode, planned.ObjectStore.Mode,
 			"stop the workloads, copy each bucket with the tools of the object store (a backup holds no objects), then upgrade with --allow-data-store-change"},

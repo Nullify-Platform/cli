@@ -539,7 +539,7 @@ const rdsSignInNote = "the IAM sign-in is not tested before the install: the IAM
 // schema migrations. Setup cannot sign in to look for them.
 func (c *setupCheck) checkPostgresDatabases(r *report) {
 	const check = "postgresql databases"
-	if c.values == nil || c.installed || c.values.PostgreSQL.Mode != "external" || c.values.PostgreSQL.External.Auth != "rdsIam" {
+	if c.values == nil || c.installed || !c.values.UsesRDSIAM() {
 		return
 	}
 	if c.bootstrap || c.values.PostgreSQL.External.Bootstrap.MasterSecret != "" {
@@ -555,7 +555,7 @@ func (c *setupCheck) checkPostgresDatabases(r *report) {
 // TLS certificate as the sslmode of the answers does.
 func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 	const check = "postgresql"
-	if c.a == nil && c.values != nil && c.values.PostgreSQL.Mode == "external" {
+	if c.a == nil && c.values != nil && c.values.UsesExternalPostgres() {
 		r.notChecked(check, notTestedFromValues, notTestedFix)
 		return
 	}

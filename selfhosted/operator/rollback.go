@@ -85,7 +85,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if o.apply {
-		if err := checkGitOpsRecovery(ctx, k); err != nil {
+		if err := detectReleaseOwner(ctx, k).checkRecovery(ctx, k); err != nil {
 			return err
 		}
 	}

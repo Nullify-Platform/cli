@@ -110,7 +110,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return restoreKeySecrets(ctx, k, secrets, o.force)
 	}
 
-	if err := checkGitOpsRecovery(ctx, k); err != nil {
+	if err := detectReleaseOwner(ctx, k).checkRecovery(ctx, k); err != nil {
 		return err
 	}
 	installed, err := k.releaseInstalled(ctx)

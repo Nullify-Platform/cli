@@ -572,9 +572,66 @@ func (o manifestObject) facts() (chartFacts, error) {
 	return facts, nil
 }
 
-// bundledPostgresTLS reports whether the bundled PostgreSQL serves TLS.
+// PostgresMode identifies where the PostgreSQL databases of a release run.
+type PostgresMode string
+
+const (
+	// PostgresModeInternal runs the bundled PostgreSQL StatefulSet in the cluster.
+	PostgresModeInternal PostgresMode = "internal"
+	// PostgresModeCNPG runs a CloudNativePG Cluster in the cluster.
+	PostgresModeCNPG PostgresMode = "cloudnativepg"
+	// PostgresModeExternal connects to a PostgreSQL server outside the cluster.
+	PostgresModeExternal PostgresMode = "external"
+)
+
+// PostgresMode returns the configured PostgreSQL mode of the release.
+func (v *chartValues) PostgresMode() PostgresMode {
+	if v == nil {
+		return ""
+	}
+	return PostgresMode(v.PostgreSQL.Mode)
+}
+
+// UsesExternalPostgres reports whether the release connects to an external
+// PostgreSQL server.
+func (v *chartValues) UsesExternalPostgres() bool {
+	return v.PostgresMode() == PostgresModeExternal
+}
+
+// UsesCNPG reports whether the release runs PostgreSQL with CloudNativePG.
+func (v *chartValues) UsesCNPG() bool {
+	return v.PostgresMode() == PostgresModeCNPG
+}
+
+// UsesBundledPostgres reports whether the release runs the bundled PostgreSQL
+// StatefulSet.
+func (v *chartValues) UsesBundledPostgres() bool {
+	return v.PostgresMode() == PostgresModeInternal
+}
+
+// UsesInClusterPostgres reports whether PostgreSQL runs in the cluster as the
+// bundled StatefulSet or a CloudNativePG Cluster.
+func (v *chartValues) UsesInClusterPostgres() bool {
+	return v.UsesBundledPostgres() || v.UsesCNPG()
+}
+
+// UsesRDSIAM reports whether the release connects to an external PostgreSQL
+// server with AWS RDS IAM authentication.
+func (v *chartValues) UsesRDSIAM() bool {
+	return v.UsesExternalPostgres() && v.PostgreSQL.External.Auth == "rdsIam"
+}
+
+// NeedsPersistentVolumes reports whether any in-cluster dependency of the
+// release requires a PersistentVolume.
+func (v *chartValues) NeedsPersistentVolumes() bool {
+	if v == nil {
+		return false
+	}
+	return !v.UsesExternalPostgres() || v.objectStoreInternal() || v.Observability.Mode == "bundled"
+}
+
 func (v *chartValues) bundledPostgresTLS() bool {
-	return v.PostgreSQL.Mode == "internal" && v.PostgreSQL.Internal.TLS.Enabled
+	return v.UsesBundledPostgres() && v.PostgreSQL.Internal.TLS.Enabled
 }
 
 // installedRelease reads the computed values and the facts of the installed
@@ -744,7 +801,7 @@ func (v *chartValues) tenantID() string {
 // (postgresql.external.hosts.runtime), or "" when the app server holds them.
 func (v *chartValues) runtimeServer() string {
 	runtime := v.PostgreSQL.External.Hosts.Runtime
-	if v.PostgreSQL.Mode != "external" || runtime == "" || runtime == v.PostgreSQL.External.Host {
+	if !v.UsesExternalPostgres() || runtime == "" || runtime == v.PostgreSQL.External.Host {
 		return ""
 	}
 	return runtime
@@ -848,11 +905,11 @@ func (v *chartValues) referencedSecrets() map[string]string {
 	if v.TLS.Mode == "secret" && v.routed() {
 		refs["tls.secretName"] = v.TLS.SecretName
 	}
-	switch v.PostgreSQL.Mode {
-	case "internal":
+	switch v.PostgresMode() {
+	case PostgresModeInternal:
 		refs["postgresql.internal.existingSecret"] = v.PostgreSQL.Internal.ExistingSecret
 		refs["postgresql.internal.tls.existingSecret"] = v.PostgreSQL.Internal.TLS.ExistingSecret
-	case "cloudnativepg":
+	case PostgresModeCNPG:
 		refs["postgresql.cloudnativepg.existingSecret"] = v.PostgreSQL.CloudNativePG.ExistingSecret
 	default:
 		refs["postgresql.external.existingSecret"] = v.PostgreSQL.External.ExistingSecret
@@ -892,7 +949,7 @@ func (v *chartValues) referencedConfigMaps() map[string]string {
 		"advanced.trust.caConfigMap":      v.Advanced.Trust.CAConfigMap,
 		"advanced.email.smtp.caConfigMap": v.Advanced.Email.SMTP.CAConfigMap,
 	}
-	if v.PostgreSQL.Mode == "external" {
+	if v.UsesExternalPostgres() {
 		refs["postgresql.external.caConfigMap"] = v.PostgreSQL.External.CAConfigMap
 	}
 	for i, configMap := range v.Advanced.Params.ConfigMaps {

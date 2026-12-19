@@ -162,7 +162,7 @@ func checkBackups(ctx context.Context, k *kube, values *chartValues, onlyRecover
 	if values.Advanced.Backup.Enabled {
 		checkBackupCronJob(ctx, k, now, r)
 	}
-	if values.PostgreSQL.Mode != "cloudnativepg" {
+	if !values.UsesCNPG() {
 		return
 	}
 

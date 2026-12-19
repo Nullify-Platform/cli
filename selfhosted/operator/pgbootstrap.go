@@ -31,7 +31,7 @@ func newPostgresBootstrap(user, passwordInput string, values *chartValues) (*pos
 	if passwordInput == "" {
 		return nil, nil
 	}
-	if values.PostgreSQL.Mode != "external" || values.PostgreSQL.External.Auth != "rdsIam" {
+	if !values.UsesRDSIAM() {
 		return nil, fmt.Errorf("%w: --postgres-master-password is only for an external RDS or Aurora PostgreSQL with IAM sign-in (postgresql.external.auth rdsIam); with password sign-in, the owner role provisions the databases",
 			ErrInvalidOption)
 	}

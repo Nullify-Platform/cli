@@ -195,7 +195,7 @@ func checkBackupMode(values *chartValues, options backupOptions, skipFlag string
 
 func checkDatabaseLayout(values *chartValues) error {
 	hosts := values.PostgreSQL.External.Hosts
-	split := values.PostgreSQL.Mode == "external" && (hosts.VulnDatabase != "" || hosts.Temporal != "")
+	split := values.UsesExternalPostgres() && (hosts.VulnDatabase != "" || hosts.Temporal != "")
 	db := values.Advanced.PostgreSQL.Databases
 	names := values.facts.Databases
 	if split && (db.App == "" || db.VulnDatabase == "" || !slices.Contains(names, db.App) || !slices.Contains(names, db.VulnDatabase)) {
@@ -232,7 +232,7 @@ func databaseArgs(values *chartValues, database string) []string {
 // databaseHost is the server of a database that does not use the default
 // server of the release.
 func databaseHost(values *chartValues, database string) string {
-	if values.PostgreSQL.Mode != "external" {
+	if !values.UsesExternalPostgres() {
 		return ""
 	}
 
@@ -290,7 +290,7 @@ func asDatabaseOwner(values *chartValues, database string, command []string) []s
 // server and the Secret with its password. It is empty for a server in the
 // cluster, whose owner role is a superuser.
 func (v *chartValues) temporalLogin() (user, secret string) {
-	if v.PostgreSQL.Mode != "external" {
+	if !v.UsesExternalPostgres() {
 		return "", ""
 	}
 	login := v.Advanced.Temporal.PostgreSQL
@@ -503,7 +503,7 @@ func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, databa
 // backupInCluster runs each backup that the release takes by itself once: the
 // chart's backup CronJob and the base backup of CloudNativePG.
 func backupInCluster(ctx context.Context, k *kube, values *chartValues, timeout string) error {
-	cnpg := values.PostgreSQL.Mode == "cloudnativepg"
+	cnpg := values.UsesCNPG()
 	if !values.Advanced.Backup.Enabled && !cnpg {
 		return fmt.Errorf("%w: --in-cluster needs advanced.backup.enabled or postgresql.mode cloudnativepg in the release values", ErrInvalidOption)
 	}

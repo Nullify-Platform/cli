@@ -156,13 +156,13 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 	}
 	plans = append(plans, generated)
 
-	if mode := values.PostgreSQL.Mode; mode == "internal" || mode == "cloudnativepg" {
-		postgres := secretPlan{name: name(release, "postgresql"), owned: true, secretType: "Opaque", groups: postgresGroups(values.workloadRoles(), mode == "cloudnativepg")}
-		if mode == "cloudnativepg" {
+	if values.UsesInClusterPostgres() {
+		postgres := secretPlan{name: name(release, "postgresql"), owned: true, secretType: "Opaque", groups: postgresGroups(values.workloadRoles(), values.UsesCNPG())}
+		if values.UsesCNPG() {
 			postgres.equal = [][2]string{{"owner-password", "password"}}
 		}
 		custom, option := values.PostgreSQL.Internal.ExistingSecret, "postgresql.internal.existingSecret"
-		if mode == "cloudnativepg" {
+		if values.UsesCNPG() {
 			custom, option = values.PostgreSQL.CloudNativePG.ExistingSecret, "postgresql.cloudnativepg.existingSecret"
 		}
 		if custom != "" {
@@ -170,7 +170,7 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 		}
 		plans = append(plans, postgres)
 
-		if mode == "internal" && values.PostgreSQL.Internal.TLS.Enabled {
+		if values.bundledPostgresTLS() {
 			tls := secretPlan{name: name(release, "postgresql-tls"), owned: true, secretType: "kubernetes.io/tls",
 				groups: []keyGroup{serverCertificate("postgresql", serviceNames(values, name(release, "postgresql"), namespace))}}
 			if custom := values.PostgreSQL.Internal.TLS.ExistingSecret; custom != "" {

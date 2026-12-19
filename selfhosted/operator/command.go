@@ -819,7 +819,7 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, backup
 		warning = sharedBackupWarning(k, values)
 	}
 	target = databaseTarget(k, values)
-	if values.PostgreSQL.Mode == "external" {
+	if values.UsesExternalPostgres() {
 		target += ". With --apply, the restore first asks these databases whether another installation uses them"
 	}
 	return target, warning, nil

@@ -768,8 +768,7 @@ func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {
 }
 
 func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) {
-	needsVolume := values.PostgreSQL.Mode != "external" || values.objectStoreInternal() || values.Observability.Mode == "bundled"
-	if !needsVolume {
+	if !values.NeedsPersistentVolumes() {
 		return
 	}
 	if class := values.storageClass(); class != "" {

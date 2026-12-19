@@ -470,9 +470,24 @@ func withAdmin(values map[string]any) map[string]any {
 }
 
 func TestBackupAdviceNamesASourceThatExists(t *testing.T) {
-	require.Contains(t, backupAdvice("internal"), "nullify selfhosted backup")
-	require.NotContains(t, backupAdvice("internal"), "snapshots", "an in-cluster database has no database service")
-	require.Contains(t, backupAdvice("external"), "snapshots")
+	tests := []struct {
+		name           string
+		mode           PostgresMode
+		wantContain    string
+		wantNotContain string
+	}{
+		{name: "internal", mode: PostgresModeInternal, wantContain: "nullify selfhosted backup", wantNotContain: "snapshots"},
+		{name: "cloudnativepg", mode: PostgresModeCNPG, wantContain: "nullify selfhosted backup", wantNotContain: "snapshots"},
+		{name: "empty mode", mode: "", wantContain: "nullify selfhosted backup", wantNotContain: "snapshots"},
+		{name: "external", mode: PostgresModeExternal, wantContain: "snapshots", wantNotContain: "nullify selfhosted backup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := backupAdvice(tt.mode)
+			require.Contains(t, got, tt.wantContain)
+			require.NotContains(t, got, tt.wantNotContain)
+		})
+	}
 }
 
 func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {

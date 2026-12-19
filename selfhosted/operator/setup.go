@@ -460,7 +460,7 @@ func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) err
 		return err
 	}
 	arn := values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN
-	if arn == "" || values.PostgreSQL.Mode != "external" || values.PostgreSQL.External.Auth != "rdsIam" ||
+	if arn == "" || !values.UsesRDSIAM() ||
 		r.masterPassword != "" || r.databasesExist {
 		return nil
 	}
@@ -733,7 +733,7 @@ func (r *setupRun) check(ctx context.Context) error {
 		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
 			"after setup makes the namespace and the pull Secret and before the install; a preview writes nothing")
 	}
-	if r.values.PostgreSQL.Mode == "external" && r.bootstrap == nil {
+	if r.values.UsesExternalPostgres() && r.bootstrap == nil {
 		rep.notChecked(plannedCheck, "its Pod needs the namespace and the Secrets that setup makes", "setup --apply runs the check after it makes them and before the install")
 	}
 	rep.flush()
@@ -863,16 +863,16 @@ func (r *setupRun) summary() {
 		r.say("\nRepositories: %s", repositoriesText(values))
 	}
 	r.sayOutbound()
-	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.PostgreSQL.Mode, values.PostgreSQL.External.Host),
+	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(string(values.PostgresMode()), values.PostgreSQL.External.Host),
 		dataPlace(values.ObjectStore.Mode, hostOf(values.facts.Blob.Endpoint)), aiText(values))
-	if r.a.managedCloud() && (values.PostgreSQL.Mode != "external" || values.ObjectStore.Mode != "external") {
+	if r.a.managedCloud() && (!values.UsesExternalPostgres() || values.ObjectStore.Mode != "external") {
 		r.say("  For a trial only: data in the cluster is lost with its volumes, and a later move to your cloud database or buckets is a manual copy.")
 	}
 	if jobs := values.Advanced.Jobs.MaxConcurrent; jobs > 0 {
 		r.say("Jobs: at most %d at the same time in each of the three pools: tasks, functions, and calls of a running Job (advanced.jobs.maxConcurrent)%s.", jobs, r.jobLimitReason)
 	}
 	if !values.Advanced.Backup.Enabled {
-		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgreSQL.Mode))
+		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgresMode()))
 	}
 }
 
@@ -899,8 +899,8 @@ func (r *setupRun) sayOutbound() {
 
 // backupAdvice says how to back up the databases of a release that makes no
 // backups itself.
-func backupAdvice(postgresMode string) string {
-	if postgresMode != "external" {
+func backupAdvice(postgresMode PostgresMode) string {
+	if postgresMode != PostgresModeExternal {
 		return "PostgreSQL runs in the cluster, so nothing else backs it up: run nullify selfhosted backup on a schedule, or turn on advanced.backup."
 	}
 	return "Use the snapshots of your database service."
