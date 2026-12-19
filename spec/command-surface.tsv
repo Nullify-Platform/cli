@@ -1367,7 +1367,7 @@ nullify selfhosted setup			admin-email,admin-group,ai-base-url,ai-gateway-api-ke
 nullify selfhosted status			plane	active
 nullify selfhosted support-bundle			file,full,since	active
 nullify selfhosted test			smoke,test-timeout	active
-nullify selfhosted uninstall			apply,confirm-release,delete-namespace,jobs-namespace,keep-data,purge	active
+nullify selfhosted uninstall			apply,confirm-release,delete-database,delete-namespace,jobs-namespace,keep-data,purge	active
 nullify selfhosted update				active
 nullify selfhosted update check			installed,offline	active
 nullify selfhosted update notes			from,offline,to	active

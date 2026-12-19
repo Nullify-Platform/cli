@@ -842,6 +842,9 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if keepData && o.purge {
 				return fmt.Errorf("%w: give one of --keep-data and --purge", ErrInvalidOption)
 			}
+			if o.deleteDatabase && o.purge {
+				return fmt.Errorf("%w: --purge already deletes the database; give one of --delete-database and --purge", ErrInvalidOption)
+			}
 			if o.deleteNamespace && !o.purge {
 				return fmt.Errorf("%w: --delete-namespace needs --purge", ErrInvalidOption)
 			}
@@ -865,7 +868,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 				}
 			}
 			if !apply {
-				return previewUninstall(cmd, k, o.purge, o.deleteNamespace)
+				return previewUninstall(cmd, k, o.purge, o.deleteNamespace, o.deleteDatabase)
 			}
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
@@ -880,6 +883,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.purge, "purge", false, "also delete the generated Secrets, PVCs, the Job namespace and the recipe sandbox namespace")
 	confirmReleaseFlag(f, &confirmRelease)
 	f.StringVar(&o.jobsNamespace, "jobs-namespace", "", "with --purge, the Job namespace of a release that is not installed, when the chart did not make it")
+	f.BoolVar(&o.deleteDatabase, "delete-database", false, "without --purge, uninstall also when the chart version deletes the CloudNativePG database at an uninstall")
 	f.BoolVar(&o.deleteNamespace, "delete-namespace", false, "with --purge, also delete the release namespace; refused when it holds another Helm release or Pod")
 	return cmd
 }

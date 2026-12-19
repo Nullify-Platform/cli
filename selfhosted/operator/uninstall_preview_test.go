@@ -37,7 +37,7 @@ func TestUninstallPreviewNamesOnlyTheNamespacesThatAPurgeDeletes(t *testing.T) {
 			cmd.SetContext(t.Context())
 			cmd.SetOut(k.stdout)
 
-			require.NoError(t, previewUninstall(cmd, k, true, false))
+			require.NoError(t, previewUninstall(cmd, k, true, false, false))
 
 			out := k.stdout.(interface{ String() string }).String()
 			for _, want := range append(tt.want, "the pipeline worker Deployments of every build") {
