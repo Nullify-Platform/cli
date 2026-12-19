@@ -41,6 +41,10 @@
 // read from NULLIFY_MCP_TOKEN, which is ignored without --mcp-url. Its results
 // have the target "hosted". Redirects are not followed.
 //
+// With --mcp-bridge, the same server is also checked through the binary's
+// relay, 'mcp serve --remote --remote-url <mcp-url>', which gets the token
+// in NULLIFY_MCP_TOKEN. Its results have the target "bridge".
+//
 // The binary reads the host and token from the environment. The token is
 // never passed as an argument and never written to the report.
 package main
@@ -76,6 +80,7 @@ type config struct {
 	fixtures    string
 	mcpFixtures string
 	mcpURL      string
+	mcpBridge   bool
 	spec        string
 	services    serviceSpecFlag
 	out         string
@@ -96,6 +101,7 @@ func main() {
 	flag.StringVar(&cfg.fixtures, "fixtures", "", "JSON file of read-command args and query flags; requires --spec")
 	flag.StringVar(&cfg.mcpFixtures, "mcp-fixtures", "", "JSON file mapping read-only MCP tool names to input arguments")
 	flag.StringVar(&cfg.mcpURL, "mcp-url", "", "also check the MCP server at this https URL over Streamable HTTP, with the token in "+hostedTokenEnv)
+	flag.BoolVar(&cfg.mcpBridge, "mcp-bridge", false, "also check the --mcp-url server through the binary's relay, 'mcp serve --remote'")
 	flag.StringVar(&cfg.out, "out", "", "write the report to this file instead of stdout")
 	flag.DurationVar(&cfg.timeout, "timeout", 25*time.Second, "time limit for one command or tool call")
 	flag.IntVar(&cfg.parallel, "parallel", 4, "number of commands to run at the same time")
@@ -126,6 +132,9 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	}
 	if len(cfg.services) > 0 && cfg.spec == "" {
 		return Report{}, errors.New("--service-spec requires --spec")
+	}
+	if cfg.mcpBridge && cfg.mcpURL == "" {
+		return Report{}, errBridgeNeedsURL
 	}
 	var hostedURL *url.URL
 	if cfg.mcpURL != "" {
@@ -221,6 +230,9 @@ func run(ctx context.Context, cfg config) (Report, error) {
 
 	if hostedURL != nil {
 		results = append(results, checkHostedMCP(ctx, hostedURL, tools, cfg.mcpToken, cfg.timeout, nil, mcpFixtures)...)
+	}
+	if hostedURL != nil && cfg.mcpBridge {
+		results = append(results, checkBridgeMCP(ctx, cfg.bin, hostedURL, tools, cfg.mcpToken, cfg.timeout, mcpFixtures)...)
 	}
 
 	if shape != nil {
