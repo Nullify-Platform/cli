@@ -405,16 +405,26 @@ var mcpLoginCmd = &cobra.Command{
 // serveRemoteRelay relays stdio to the hosted MCP server. Stdout carries
 // only MCP messages; sign-in prompts and relay errors go to stderr.
 func serveRemoteRelay(ctx context.Context, remoteURL string) error {
-	client, err := newMCPRemoteClient(remoteURL)
+	client, err := newMCPRelayClient(remoteURL)
 	if err != nil {
 		return err
 	}
-	client.StaticToken = os.Getenv(mcpremote.StaticTokenEnv)
 	relay := &mcpremote.Relay{Client: client, In: os.Stdin, Out: os.Stdout, Log: os.Stderr}
 	if err := relay.Run(ctx); err != nil {
 		return fmt.Errorf("MCP relay error: %w", err)
 	}
 	return nil
+}
+
+// newMCPRelayClient is the relay's client: it uses the token in
+// NULLIFY_MCP_TOKEN, when set, instead of a browser sign-in.
+func newMCPRelayClient(remoteURL string) (*mcpremote.Client, error) {
+	client, err := newMCPRemoteClient(remoteURL)
+	if err != nil {
+		return nil, err
+	}
+	client.StaticToken = strings.TrimSpace(os.Getenv(mcpremote.StaticTokenEnv))
+	return client, nil
 }
 
 func newMCPRemoteClient(remoteURL string) (*mcpremote.Client, error) {
