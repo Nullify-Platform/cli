@@ -14,6 +14,7 @@ import (
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/mcp"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 )
@@ -507,5 +508,46 @@ func TestMCPDefaultRepository(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, mcp.Defaults{Repository: tt.want}, mcpDefaults(tt.flag, tt.detect))
 		})
+	}
+}
+
+func TestMCPRemoteFlags(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		remote  bool
+		url     string
+		wantErr string
+	}{
+		{name: "local by default", args: nil, url: "https://mcp.nullify.ai/mcp"},
+		{name: "remote", args: []string{"--remote"}, remote: true, url: "https://mcp.nullify.ai/mcp"},
+		{name: "remote URL", args: []string{"--remote", "--remote-url", "https://mcp.eu.nullify.ai/mcp"}, remote: true, url: "https://mcp.eu.nullify.ai/mcp"},
+		{name: "remote URL without remote", args: []string{"--remote-url", "https://mcp.nullify.ai/mcp"}, wantErr: "--remote-url needs --remote"},
+		{name: "tools with remote", args: []string{"--remote", "--tools", "all"}, wantErr: "apply to the local server"},
+		{name: "repo with remote", args: []string{"--remote", "--repo", "acme/api"}, wantErr: "apply to the local server"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := pflag.NewFlagSet("serve", pflag.ContinueOnError)
+			addMCPServeFlags(flags)
+			require.NoError(t, flags.Parse(tt.args))
+
+			remote, url, err := mcpRemoteFlags(flags)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.remote, remote)
+			require.Equal(t, tt.url, url)
+		})
+	}
+}
+
+func TestMCPRemoteClientRefusesHostsOutsideNullify(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, raw := range []string{"http://mcp.nullify.ai/mcp", "https://mcp.example.com/mcp"} {
+		_, err := newMCPRemoteClient(raw)
+		require.Error(t, err, raw)
 	}
 }

@@ -1158,7 +1158,8 @@ nullify integrations linear				active
 nullify integrations list				active
 nullify integrations slack			cursor	active
 nullify mcp				active
-nullify mcp serve			repo,tools	active
+nullify mcp login			remote-url	active
+nullify mcp serve			remote,remote-url,repo,tools	active
 nullify memories				active
 nullify memories list				active
 nullify memories search	<query>			active
