@@ -9,12 +9,21 @@ const (
 	ToolSetMinimal  ToolSet = "minimal"
 	ToolSetFindings ToolSet = "findings"
 	ToolSetAdmin    ToolSet = "admin"
+	// ToolSetDev exposes developer-focused read and local security check tools:
+	// repository context, execution recipes, memories, ways of working, code
+	// ownership, org chart, observability logs and traces, Vault docs, repo
+	// findings, package firewall checks, local diff checks, and cloud sandboxes.
+	ToolSetDev ToolSet = "dev"
+	// ToolSetSec exposes security-engineer read tools across findings, triage,
+	// posture, pentests, threats, CSPM, campaigns, attack paths, reachability,
+	// ownership, telemetry, memories, sandboxes, and firewall checks.
+	ToolSetSec ToolSet = "sec"
 	// ToolSetFindingsWrite adds every tool that changes a finding to the findings
 	// set: allowlist, fix, ticket, feedback, archive and false positive.
 	ToolSetFindingsWrite ToolSet = "findings-write"
 	// ToolSetDefaultWrite adds the tools that change state to the default set:
-	// the finding tools of findings-write, start a cloud scan and record a threat
-	// investigation.
+	// the finding tools of findings-write, start a cloud scan, record a threat
+	// investigation, save or retract memories, and create cloud sandboxes.
 	ToolSetDefaultWrite ToolSet = "default-write"
 	// ToolSetSelfhosted reads a self-hosted installation through the
 	// kubeconfig: status, health, logs and the licence. It needs no Nullify
@@ -34,6 +43,8 @@ func ValidToolSets() []string {
 		string(ToolSetMinimal),
 		string(ToolSetFindings),
 		string(ToolSetAdmin),
+		string(ToolSetDev),
+		string(ToolSetSec),
 		string(ToolSetFindingsWrite),
 		string(ToolSetDefaultWrite),
 		string(ToolSetSelfhosted),

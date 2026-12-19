@@ -113,7 +113,7 @@ async def claude_agents(t, home):
     await t.expect("#2  failed")
     await asyncio.sleep(0.55)
     await t.key("Enter")
-    await t.expect("Background agents", absent=True)
+    await t.expect("Agent Fleet", absent=True)
     view = await t.expect("HTTP 429")
     assert "HTTP 429" in view.rsplit("Agent #2", 1)[-1] and "private provider diagnostic" not in view
     await t.shot("workflow-failed")
@@ -136,19 +136,20 @@ async def codex_agents(t, home):
     await t.expect("Parent history intact")
     await t.resize(52, 16)
     await t.submit("/agents")
-    await t.expect("Background agents")
+    await t.expect("Agent Fleet")
     view = await t.expect("#2  done")
     assert "#1  running" in view
     await t.shot("agents-narrow")
     await asyncio.sleep(0.55)
+    await t.key("ArrowDown")
     await t.key("i")
-    await t.expect("Background agents", absent=True)
+    await t.expect("Agent Fleet", absent=True)
     await t.expect("Planner recommendation")
     await t.shot("workflow-draft")
     await t.key("Control+c")
     await t.expect("Planner recommendation", absent=True)
     await t.submit("/agents")
-    await t.expect("Background agents")
+    await t.expect("Agent Fleet")
     await t.key("ArrowUp")
     await asyncio.sleep(0.55)
     await t.key("x")
@@ -279,7 +280,7 @@ async def exercise(browser, output, binary):
                 provider.chmod(0o700)
                 await t.submit("/backend " + name)
                 view = await t.expect("Saved backend: " + name)
-                assert view.splitlines()[-2].strip().startswith(active + " · "), view
+                assert (active + " · ") in view.splitlines()[-2], view
                 await t.close()
                 t = Terminal(await browser.new_page(), output)
                 await t.start(project, env, 110, 35)
@@ -287,7 +288,7 @@ async def exercise(browser, output, binary):
                 await t.submit("synthetic question")
                 view = await t.expect(answer + " fixture answered")
                 active = name
-                assert view.splitlines()[-2].strip().startswith(active + " · "), view
+                assert (active + " · ") in view.splitlines()[-2], view
                 assert len(fixture.sent) == 1
                 await t.shot("backend-" + name)
                 await t.resize(52, 16)
@@ -295,7 +296,7 @@ async def exercise(browser, output, binary):
                 view = await t.expect("Backend         " + active)
                 assert "Chat model      Auto" not in view
                 assert "Read-only Nullify tools" in view and "Mode            " not in view
-                assert view.splitlines()[-2].strip().startswith(active + " · "), view
+                assert (active + " · ") in view.splitlines()[-2], view
                 await t.shot("backend-" + name + "-narrow")
                 await t.resize(110, 35)
                 if name == "claude-code":
@@ -334,6 +335,7 @@ async def exercise(browser, output, binary):
             await t.submit("/workflow")
             await t.expect("Choose a workflow")
             await t.shot("workflow-picker")
+            await t.key("ArrowDown")
             await asyncio.sleep(0.55)
             await t.key("Enter")
             await t.expect("/workflow plan")

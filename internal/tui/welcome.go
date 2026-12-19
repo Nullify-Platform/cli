@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 )
 
@@ -16,7 +17,7 @@ type welcomeLink struct {
 
 func (m model) showWelcome() bool {
 	return (m.canPoint() || m.opts.Connect != nil) && (m.home.open || len(m.scrollback.lines) == 0) && m.state.Turn == nil &&
-		m.running == nil && m.userRun == nil && len(m.external) == 0
+		!m.hasRunningCalls() && m.userRun == nil && len(m.external) == 0
 }
 
 func (m *model) fillWelcome(x, y, height int) {
@@ -39,16 +40,35 @@ type shortcut struct {
 	name, description string
 }
 
+func (m model) personaSubtitle() string {
+	switch m.personaMode {
+	case auth.ModeDev:
+		return "Developer Mode · Autonomous software factory with built-in security"
+	case auth.ModeSec:
+		return "Security Engineer Mode · Product security & SecOps command center"
+	default:
+		return ""
+	}
+}
+
 func (m model) welcome(height int) ([]string, []welcomeLink) {
-	width := max(1, min(m.width-4, 72))
+	mainW := m.mainWidth()
+	width := max(1, min(mainW-4, 72))
 	version := chat.SafeLine(m.opts.Version)
 	if len(version) >= 40 && strings.Trim(version[:40], "0123456789abcdef") == "" {
 		version = version[:8] + version[40:]
 	}
 	muted := m.theme.Muted.Render
 	title := m.theme.Accent.Render("▚ ") + m.theme.Bold.Render("Nullify") + muted("  "+version)
-	if len(m.home.rows) > 0 && m.opts.Backend == "" {
+	if badge := m.personaMode.ShortLabel(); badge != "" {
+		title += "  " + m.theme.Accent.Render("["+badge+"]")
+	}
+	homeRows := m.personaHomeRows()
+	if len(homeRows) > 0 && m.opts.Backend == "" {
 		navigation := "F3 Home · F4 Sessions"
+		if m.personaMode != "" {
+			navigation = "F3 Home · F4 Sessions · F5 Fleet"
+		}
 		if gap := width - ansi.StringWidth(title) - ansi.StringWidth(navigation); gap >= 2 {
 			title += strings.Repeat(" ", gap) + muted(navigation)
 		}
@@ -58,6 +78,9 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 		context := chat.SafeLine(joinNonEmpty(" · ", m.opts.Org, m.opts.Host))
 		folder := pathTail(chat.SafeLine(homeRelative(m.opts.Cwd)), width)
 		lines = append(lines, muted(strings.Repeat("─", width)), ansi.Truncate(context, width, "…"), muted(folder))
+	}
+	if sub := m.personaSubtitle(); sub != "" && m.opts.Welcome == "" && height > len(lines)+2 {
+		lines = append(lines, ansi.Truncate(m.theme.Bold.Render(sub), width, "…"))
 	}
 	note := ""
 	switch {
@@ -80,19 +103,39 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 	var links []welcomeLink
 	if m.opts.Connect == nil && m.input.Value() == "" && width >= 30 && height >= len(lines)+4 {
 		security := []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
-		if len(m.home.rows) > 0 && height >= len(lines)+len(m.home.rows)+2 {
-			for _, row := range m.home.rows {
+		leftTitle := "Security"
+		rightTitle := "Workspace"
+		switch m.personaMode {
+		case auth.ModeDev:
+			leftTitle = "Developer"
+			security = []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"tickets", "Assigned tickets"}, {"review", "Security review"}, {"findings", "Repo findings"}, {"posture", "Repo security"}, {"search", "Search Nullify"}}
+		case auth.ModeSec:
+			leftTitle = "SecOps"
+			security = []shortcut{{"inbox", "AppSec inbox"}, {"campaigns", "Active campaigns"}, {"posture", "Posture summary"}, {"findings", "Open findings"}, {"network", "Cloud network"}, {"approvals", "Pending approvals"}, {"search", "Search Nullify"}}
+		}
+
+		if len(homeRows) > 0 && height >= len(lines)+len(homeRows)+2 {
+			for _, row := range homeRows {
 				label := "/" + row.name
 				links = append(links, welcomeLink{label, 0, width, len(lines)})
 				lines = append(lines, ansi.Truncate(m.theme.Accent.Render(label+strings.Repeat(" ", max(1, 11-len(label))))+m.theme.Bold.Render(row.label)+" · "+row.summary, width, "…"))
 			}
 			security = slices.DeleteFunc(security, func(s shortcut) bool {
-				return slices.ContainsFunc(m.home.rows, func(row homeRow) bool { return row.name == s.name })
+				return slices.ContainsFunc(homeRows, func(row homeRow) bool { return row.name == s.name })
 			})
 		}
 		workspace := []shortcut{{"resume", "Continue a chat"}}
 		if m.opts.Backend != "" {
 			workspace = nil
+		}
+		if c, ok := m.findCommand("repo"); ok && c.source == "" {
+			workspace = append(workspace, shortcut{"repo", "Repo context"})
+		}
+		if m.personaMode != "" {
+			workspace = append(workspace, shortcut{"mode", "Switch persona"})
+			if !slices.ContainsFunc(homeRows, func(row homeRow) bool { return row.name == "agents" }) {
+				workspace = append(workspace, shortcut{"agents", "Agent fleet"})
+			}
 		}
 		if _, ok := m.findCommand("backend"); ok {
 			workspace = append(workspace, shortcut{"backend", "Choose backend"})
@@ -105,9 +148,6 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 			workspace = append(workspace, shortcut{"model", label})
 		}
 		primary := len(workspace)
-		if c, ok := m.findCommand("repo"); ok && c.source == "" {
-			workspace = append(workspace, shortcut{"repo", "Repo context"})
-		}
 		if c, ok := m.findCommand("integrations"); ok && c.source == "" {
 			workspace = append(workspace, shortcut{"integrations", "Connections"})
 		}
@@ -134,7 +174,7 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 		first := width
 		if columns {
 			first = second - 2
-			lines = append(lines, m.theme.Bold.Render("Security"+strings.Repeat(" ", second-8)+"Workspace"))
+			lines = append(lines, m.theme.Bold.Render(leftTitle+strings.Repeat(" ", max(1, second-len(leftTitle)))+rightTitle))
 		} else {
 			lines = append(lines, m.theme.Bold.Render("Quick start"))
 			available = append(available, workspace...)
@@ -155,7 +195,11 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 			return width
 		}
 		left, right := labelWidth(available), labelWidth(workspace)
-		for i := 0; i < max(len(available), len(workspace)) && len(lines) < height; i++ {
+		rowLimit := height
+		if columns && !m.nativeSelection && height >= len(lines)+5 {
+			rowLimit = height - 2
+		}
+		for i := 0; i < max(len(available), len(workspace)) && len(lines) < rowLimit; i++ {
 			line := ""
 			if i < len(available) {
 				line = cell(available[i], 0, first, left)
@@ -170,8 +214,8 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 		}
 	}
 	for i := range links {
-		links[i].x += (m.width - width) / 2
-		links[i].end += (m.width - width) / 2
+		links[i].x += (mainW - width) / 2
+		links[i].end += (mainW - width) / 2
 		links[i].y += (height - len(lines)) / 2
 	}
 	return m.centered(strings.Join(lines, "\n"), height), links

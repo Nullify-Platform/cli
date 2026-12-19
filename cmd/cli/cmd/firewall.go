@@ -284,6 +284,68 @@ func (f userFirewall) checks() []routingCheck {
 	return checks
 }
 
+func firewallCoverageChecks(ctx context.Context, f userFirewall) []routingCheck {
+	var checks []routingCheck
+
+	gitInterception := routingCheck{
+		Name:   "Git interception",
+		OK:     false,
+		Detail: "Install and activate the git PATH shim ('nullify firewall setup') to intercept both git commit and git push",
+	}
+	if err := localfirewall.Check(f.bin, f.self, "git"); err == nil {
+		detail := "PATH shim intercepts both git commit (--no-verify blocked) and git push"
+		if dir, hookErr := gitHooksDir(ctx); hookErr == nil {
+			hookStates := []string{
+				"pre-commit=" + hookStatus(filepath.Join(dir, "pre-commit"), preCommitHook),
+				"commit-msg=" + hookStatus(filepath.Join(dir, "commit-msg"), commitMsgHook),
+				"pre-push=" + hookStatus(filepath.Join(dir, "pre-push"), prePushHook),
+			}
+			detail += "; repo hooks: " + strings.Join(hookStates, ", ")
+		}
+		gitInterception.OK = true
+		gitInterception.Detail = detail
+	}
+	checks = append(checks, gitInterception)
+
+	managedCheck := routingCheck{
+		Name:   "Managed settings",
+		OK:     true,
+		Detail: "Not enrolled (user-managed firewall mode)",
+	}
+	if managedSettings.Present() {
+		parts := []string{}
+		if managedSettings.Host != "" && managedSettings.Org != "" {
+			parts = append(parts, fmt.Sprintf("pinned %s/%s", managedSettings.Host, managedSettings.Org))
+		}
+		if len(managedSettings.RequiredGuardrails.GitHooks) > 0 {
+			parts = append(parts, "gitHooks="+strings.Join(managedSettings.RequiredGuardrails.GitHooks, ","))
+		}
+		if managedSettings.RequiredGuardrails.PackageGateway != "" {
+			parts = append(parts, "gateway="+managedSettings.RequiredGuardrails.PackageGateway)
+		}
+		if len(parts) == 0 {
+			parts = append(parts, "present")
+		}
+		managedCheck.Detail = strings.Join(parts, "; ")
+	}
+	checks = append(checks, managedCheck)
+
+	if gw := managedGateway(); gw != "" {
+		gwCheck := routingCheck{
+			Name:   "Package gateway",
+			OK:     true,
+			Detail: fmt.Sprintf("Gateway %s answered a live connectivity check", gw),
+		}
+		if err := pkgpolicy.CheckGateway(ctx, gw, pkgpolicy.EcosystemNPM); err != nil {
+			gwCheck.OK = false
+			gwCheck.Detail = fmt.Sprintf("Gateway %s connectivity failed: %s", gw, chat.SafeLine(err.Error()))
+		}
+		checks = append(checks, gwCheck)
+	}
+
+	return checks
+}
+
 func firewallPolicies(ctx context.Context) []routingCheck {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -298,10 +360,19 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		git.Detail = "The Git firewall is not available on this Nullify server yet"
 	case err == nil:
 		blocked, monitored := policy.RuleCounts()
-		git.OK = blocked > 0
-		git.Detail = fmt.Sprintf("Revision %d, %d blocking and %d monitor rules", policy.Revision, blocked, monitored)
-		if !git.OK {
-			git.Detail += ". Enable blocking in Git firewall settings"
+		hardBlock, blockOverride, warnCount, auditCount, offCount := policy.RuleBreakdown()
+		git.OK = blocked > 0 || monitored > 0
+		git.Detail = fmt.Sprintf(
+			"Revision %d (block=%d, block_with_override=%d, warn=%d, audit=%d, off=%d; codeVulns=%s; overrideNotify=%t)",
+			policy.Revision, hardBlock, blockOverride, warnCount, auditCount, offCount,
+			policy.CodeVulns.Effective(), policy.OverrideNotifySecurity,
+		)
+		if policy.VulnMinSeverity != "" {
+			git.Detail += fmt.Sprintf("; vulnMinSeverity=%s", policy.VulnMinSeverity)
+		}
+		if blocked == 0 {
+			git.OK = false
+			git.Detail += ". Enable blocking or block_with_override in Git firewall settings"
 		}
 	}
 	packages := routingCheck{"Package policy", true, "The workspace package policy answered a preflight check"}
@@ -310,6 +381,16 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		packages.Detail = "Cannot read the package policy. Check workspace access and connectivity"
 		if errors.Is(err, pkgpolicy.ErrNoPolicy) {
 			packages.Detail = "Enable a package policy in workspace settings"
+		}
+	} else if c, clientErr := orgAPIClient(ctx, auth, auth.QueryParams); clientErr == nil {
+		if settings, sErr := pkgpolicy.FetchPolicySettings(ctx, c); sErr == nil {
+			packages.Detail = fmt.Sprintf(
+				"Active tier=%s, overrideNotify=%t",
+				settings.EnforcementTier, settings.OverrideNotifySecurity,
+			)
+			if settings.VulnBlockSeverity != "" {
+				packages.Detail += fmt.Sprintf(", vulnBlockSeverity=%s", settings.VulnBlockSeverity)
+			}
 		}
 	}
 	return []routingCheck{git, packages}
@@ -320,7 +401,8 @@ func runFirewallDoctor(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	checks := append(f.checks(), firewallPolicies(cmd.Context())...)
+	checks := append(f.checks(), firewallCoverageChecks(cmd.Context(), f)...)
+	checks = append(checks, firewallPolicies(cmd.Context())...)
 	return writeFirewallChecks(cmd, checks)
 }
 

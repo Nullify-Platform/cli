@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -168,6 +169,20 @@ type Options struct {
 	Doctor func(ctx context.Context) []DoctorCheck
 	// Usage returns the usage and cost of the chat since a time, for /usage and /cost. Nil turns them off.
 	Usage func(ctx context.Context, chatID string, since time.Time) (string, error)
+	// PersonaMode selects Developer ("dev") or Security Engineer ("sec") mode. Empty preserves the default view.
+	PersonaMode auth.PersonaMode
+	// OnModeChange persists or reacts to /mode switches. When nil and StateDir is set, /mode writes config.json in StateDir.
+	OnModeChange func(mode auth.PersonaMode) error
+	// BudgetSummary is an optional pre-formatted personal AI budget string shown in the status bar and Home dashboard.
+	BudgetSummary string
+	// Budget fetches the authenticated user's personal AI spend and limits asynchronously. Nil disables polling.
+	Budget func(ctx context.Context) (BudgetStatus, error)
+	// HomeWidgets returns extra persona-scoped sections for the Home dashboard (F3), such as firewall status or override queues.
+	HomeWidgets func(ctx context.Context, mode auth.PersonaMode) ([]HomeSection, error)
+	// MaxRunningAgents overrides the concurrent local agent limit. Values <= 0 default to 16.
+	MaxRunningAgents int
+	// Fleet supplies remote daemon and cloud sandbox agents merged live into the Agent Fleet Rail and Fleet Overlay.
+	Fleet FleetProvider
 	// IDE is the editor bridge, for /ide. Nil means no editor bridge.
 	IDE IDEBridge
 	// ConnectIDE connects to the editor when the chat starts, as /ide does.

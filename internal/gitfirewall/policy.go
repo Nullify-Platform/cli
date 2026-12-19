@@ -21,29 +21,72 @@ import (
 type Mode string
 
 const (
-	Off     Mode = "off"
-	Monitor Mode = "monitor"
-	Block   Mode = "block"
+	Off               Mode = "off"
+	Audit             Mode = "audit"
+	Warn              Mode = "warn"
+	Monitor           Mode = "monitor"
+	BlockWithOverride Mode = "block_with_override"
+	Block             Mode = "block"
 )
 
-// Policy is version one of the workspace Git policy.
+// Valid reports whether m is a supported enforcement tier.
+func (m Mode) Valid() bool {
+	switch m {
+	case Off, Audit, Warn, Monitor, BlockWithOverride, Block:
+		return true
+	}
+	return false
+}
+
+// Effective normalizes backward-compatible mode aliases (monitor -> warn).
+func (m Mode) Effective() Mode {
+	if m == Monitor {
+		return Warn
+	}
+	if m == "" {
+		return Off
+	}
+	return m
+}
+
+// Enabled reports whether the rule is active in any tier.
+func (m Mode) Enabled() bool {
+	return m.Effective() != Off
+}
+
+// Blocking reports whether the rule blocks execution unless overridden or approved.
+func (m Mode) Blocking() bool {
+	eff := m.Effective()
+	return eff == Block || eff == BlockWithOverride
+}
+
+// Overridable reports whether the rule permits break-glass override with a reason.
+func (m Mode) Overridable() bool {
+	return m.Effective() == BlockWithOverride
+}
+
+// Policy is the workspace Git firewall policy.
 type Policy struct {
-	Revision      int64  `json:"-"`
-	Version       int    `json:"version"`
-	Kind          string `json:"kind"`
-	Owners        string `json:"owners"`
-	Domains       string `json:"domains"`
-	Destination   Mode   `json:"destination"`
-	Signatures    Mode   `json:"signatures"`
-	Author        Mode   `json:"author"`
-	Committer     Mode   `json:"committer"`
-	ProtectedRefs Mode   `json:"protectedRefs"`
-	Secrets       Mode   `json:"secrets"`
-	Dependencies  Mode   `json:"dependencies"`
-	Packages      Mode   `json:"packages"`
-	Integrity     Mode   `json:"integrity"`
-	Automation    Mode   `json:"automation"`
-	Incomplete    Mode   `json:"incomplete"`
+	Revision               int64    `json:"-"`
+	Version                int      `json:"version"`
+	Kind                   string   `json:"kind"`
+	Owners                 string   `json:"owners"`
+	Domains                string   `json:"domains"`
+	Destination            Mode     `json:"destination"`
+	Signatures             Mode     `json:"signatures"`
+	Author                 Mode     `json:"author"`
+	Committer              Mode     `json:"committer"`
+	ProtectedRefs          Mode     `json:"protectedRefs"`
+	Secrets                Mode     `json:"secrets"`
+	CodeVulns              Mode     `json:"codeVulns,omitempty"`
+	Dependencies           Mode     `json:"dependencies"`
+	Packages               Mode     `json:"packages"`
+	Integrity              Mode     `json:"integrity"`
+	Automation             Mode     `json:"automation"`
+	Incomplete             Mode     `json:"incomplete"`
+	VulnMinSeverity        string   `json:"vulnMinSeverity,omitempty"`
+	ProtectedRefPatterns   []string `json:"protectedRefPatterns,omitempty"`
+	OverrideNotifySecurity bool     `json:"overrideNotifySecurity,omitempty"`
 }
 
 // Change holds one path at one outgoing commit. Empty object IDs mean absent files.
@@ -57,15 +100,30 @@ type Finding struct {
 	Rule, Message string
 }
 
-// Check inspects the complete set of changes in a push.
+// Check inspects the complete set of changes in a push or commit.
 type Check func(context.Context, []Change) ([]Finding, error)
 
 func (p Policy) modes() map[string]Mode {
+	codeVulns := p.CodeVulns
+	if codeVulns == "" {
+		codeVulns = Off
+	}
 	return map[string]Mode{
 		"destination": p.Destination, "signatures": p.Signatures, "author": p.Author,
 		"committer": p.Committer, "protectedRefs": p.ProtectedRefs, "secrets": p.Secrets,
-		"dependencies": p.Dependencies, "packages": p.Packages, "integrity": p.Integrity,
-		"automation": p.Automation, "incomplete": p.Incomplete,
+		"codeVulns": codeVulns, "dependencies": p.Dependencies, "packages": p.Packages,
+		"integrity": p.Integrity, "automation": p.Automation, "incomplete": p.Incomplete,
+	}
+}
+
+func canonicalRuleName(rule string) string {
+	switch rule {
+	case "code_vulns":
+		return "codeVulns"
+	case "protected_refs":
+		return "protectedRefs"
+	default:
+		return rule
 	}
 }
 
@@ -126,26 +184,57 @@ func decodePolicy(data []byte) (Policy, error) {
 	}
 	raw := envelope["policy"]
 	fields, ok := uniqueFields(raw)
-	keys := []string{"version", "kind", "owners", "domains"}
-	for name := range p.modes() {
-		keys = append(keys, name)
+	requiredKeys := []string{
+		"version", "kind", "owners", "domains",
+		"destination", "signatures", "author", "committer", "protectedRefs",
+		"secrets", "dependencies", "packages", "integrity", "automation", "incomplete",
 	}
-	if !ok || len(fields) != len(keys) {
+	optionalKeys := map[string]bool{
+		"codeVulns":              true,
+		"vulnMinSeverity":        true,
+		"protectedRefPatterns":   true,
+		"overrideNotifySecurity": true,
+	}
+	if !ok {
 		return Policy{}, errPolicy
 	}
-	for _, key := range keys {
+	requiredSet := make(map[string]bool, len(requiredKeys))
+	for _, key := range requiredKeys {
+		requiredSet[key] = true
 		if fields[key] == nil || bytes.Equal(fields[key], []byte("null")) {
+			return Policy{}, errPolicy
+		}
+	}
+	for key, val := range fields {
+		if !requiredSet[key] && !optionalKeys[key] {
+			return Policy{}, errPolicy
+		}
+		if key == "codeVulns" && bytes.Equal(val, []byte("null")) {
 			return Policy{}, errPolicy
 		}
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return Policy{}, errPolicy
 	}
+	if p.CodeVulns == "" {
+		p.CodeVulns = Off
+	}
 	if p.Kind != "git-firewall-policy" || p.Version != 1 || len(p.Owners) > 4096 || len(p.Domains) > 2048 {
 		return Policy{}, errPolicy
 	}
 	for _, mode := range p.modes() {
-		if mode != Off && mode != Monitor && mode != Block {
+		if !mode.Valid() {
+			return Policy{}, errPolicy
+		}
+	}
+	if !validVulnMinSeverity(p.VulnMinSeverity) {
+		return Policy{}, errPolicy
+	}
+	if len(p.ProtectedRefPatterns) > 64 {
+		return Policy{}, errPolicy
+	}
+	for _, pat := range p.ProtectedRefPatterns {
+		if pat == "" || len(pat) > 256 || strings.ContainsAny(pat, "\x00\r\n") {
 			return Policy{}, errPolicy
 		}
 	}
@@ -270,4 +359,27 @@ func approved(repo, owners string) bool {
 func employee(email, domains string) bool {
 	user, domain, ok := strings.Cut(email, "@")
 	return ok && user != "" && !strings.ContainsAny(email, "<> \t\r\n") && slices.Contains(entries(strings.ToLower(domains)), strings.ToLower(domain))
+}
+
+func validVulnMinSeverity(sev string) bool {
+	switch strings.ToLower(strings.TrimSpace(sev)) {
+	case "", "critical", "high", "medium", "low":
+		return true
+	}
+	return false
+}
+
+func severityLevel(sev string) int {
+	switch strings.ToLower(strings.TrimSpace(sev)) {
+	case "critical":
+		return 4
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
 }

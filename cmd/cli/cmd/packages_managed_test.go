@@ -91,6 +91,7 @@ func TestPackageManagerInstallCoverage(t *testing.T) {
 		"poetry": "add demo@1.2.3", "pdm": "add demo==1.2.3", "pipenv": "install demo==1.2.3",
 		"conda": "install demo==1.2.3", "mamba": "install demo==1.2.3", "micromamba": "install demo==1.2.3", "pixi": "add demo==1.2.3",
 		"go": "mod download example.com/Demo@v1.2.3", "cargo": "install demo --version 1.2.3", "gem": "install demo -v 1.2.3", "bundle": "add demo --version 1.2.3",
+		"brew": "install demo@1.2.3",
 	}
 	require.Len(t, cases, len(packageManagers))
 	for manager, args := range cases {

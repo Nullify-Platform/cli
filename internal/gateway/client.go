@@ -1,0 +1,757 @@
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	// ProviderAnthropic routes requests to the Anthropic Messages endpoint on the AI Gateway.
+	ProviderAnthropic Provider = "anthropic"
+	// ProviderOpenAI routes requests to the OpenAI Responses endpoint on the AI Gateway.
+	ProviderOpenAI Provider = "openai"
+
+	anthropicMessagesPath = "/ai/v1/anthropic/v1/messages"
+	openaiResponsesPath   = "/ai/v1/openai/v1/responses"
+	anthropicVersion      = "2023-06-01"
+	defaultMaxTokens      = 8192
+	maxErrorBodyBytes     = 256 << 10
+)
+
+// Provider identifies an upstream wire protocol exposed by the Nullify AI Gateway.
+type Provider string
+
+// ProviderForModel infers the AI Gateway provider wire format for a model identifier.
+func ProviderForModel(model string) Provider {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(m, "openai/"),
+		strings.HasPrefix(m, "gpt-"),
+		strings.HasPrefix(m, "o1"),
+		strings.HasPrefix(m, "o3"),
+		strings.HasPrefix(m, "o4"),
+		strings.HasPrefix(m, "codex"):
+		return ProviderOpenAI
+	default:
+		return ProviderAnthropic
+	}
+}
+
+// BudgetStatus captures Nullify AI Gateway per-user metering headers.
+type BudgetStatus struct {
+	Metered             bool
+	Warning             bool
+	DailyRemainingUSD   string
+	MonthlyRemainingUSD string
+}
+
+// Notice returns a user-facing budget warning string when Warning is active, or empty otherwise.
+func (b BudgetStatus) Notice() string {
+	if !b.Warning {
+		return ""
+	}
+	var parts []string
+	if b.DailyRemainingUSD != "" {
+		parts = append(parts, "daily remaining $"+b.DailyRemainingUSD)
+	}
+	if b.MonthlyRemainingUSD != "" {
+		parts = append(parts, "monthly remaining $"+b.MonthlyRemainingUSD)
+	}
+	if len(parts) == 0 {
+		return "AI budget soft warning reached."
+	}
+	return "AI budget warning: " + strings.Join(parts, ", ")
+}
+
+func parseBudgetHeaders(h http.Header) BudgetStatus {
+	return BudgetStatus{
+		Metered:             strings.EqualFold(strings.TrimSpace(h.Get("X-Nullify-Gateway-Metered")), "true"),
+		Warning:             strings.EqualFold(strings.TrimSpace(h.Get("X-Nullify-User-Budget-Warning")), "true"),
+		DailyRemainingUSD:   strings.TrimSpace(h.Get("X-Nullify-User-Daily-Remaining-Usd")),
+		MonthlyRemainingUSD: strings.TrimSpace(h.Get("X-Nullify-User-Monthly-Remaining-Usd")),
+	}
+}
+
+// ToolDefinition declares a tool to the model.
+type ToolDefinition struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+// ToolCall is a completed model tool invocation.
+type ToolCall struct {
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+// Usage tracks input and output token counts reported by the model.
+type Usage struct {
+	InputTokens  int `json:"inputTokens"`
+	OutputTokens int `json:"outputTokens"`
+}
+
+// StreamEventType classifies a streamed event emitted by Client.
+type StreamEventType string
+
+const (
+	EventTextDelta StreamEventType = "text_delta"
+	EventToolDelta StreamEventType = "tool_delta"
+	EventToolUse   StreamEventType = "tool_use"
+	EventDone      StreamEventType = "done"
+)
+
+// StreamEvent is emitted incrementally as SSE frames arrive from the AI Gateway.
+type StreamEvent struct {
+	Type       StreamEventType
+	Text       string
+	ToolCall   *ToolCall
+	StopReason string
+	Usage      Usage
+	Budget     BudgetStatus
+}
+
+// TurnResult summarizes one completed streaming LLM call.
+type TurnResult struct {
+	Text       string
+	ToolCalls  []ToolCall
+	StopReason string
+	Usage      Usage
+	Budget     BudgetStatus
+	ResponseID string
+}
+
+// AnthropicContentBlock is one block inside an Anthropic message.
+type AnthropicContentBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`
+	ID        string          `json:"id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	ToolUseID string          `json:"tool_use_id,omitempty"`
+	Content   string          `json:"content,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
+}
+
+// AnthropicMessage is one message in an Anthropic Messages API request.
+type AnthropicMessage struct {
+	Role    string                  `json:"role"`
+	Content []AnthropicContentBlock `json:"content"`
+}
+
+// AnthropicRequest is the payload sent to POST /ai/v1/anthropic/v1/messages.
+type AnthropicRequest struct {
+	Model     string
+	MaxTokens int
+	System    string
+	Messages  []AnthropicMessage
+	Tools     []ToolDefinition
+}
+
+// OpenAIRequest is the payload sent to POST /ai/v1/openai/v1/responses.
+type OpenAIRequest struct {
+	Model           string
+	Instructions    string
+	Input           []any
+	Tools           []ToolDefinition
+	MaxOutputTokens int
+}
+
+// ClientConfig configures an AI Gateway SSE client.
+type ClientConfig struct {
+	Tokens     *TokenManager
+	HTTPClient *http.Client
+	UserAgent  string
+}
+
+// Client streams Anthropic Messages and OpenAI Responses over the Nullify AI Gateway.
+type Client struct {
+	tokens     *TokenManager
+	httpClient *http.Client
+	userAgent  string
+}
+
+// NewClient constructs a streaming AI Gateway client using HTTP/2 when supported.
+func NewClient(cfg ClientConfig) (*Client, error) {
+	if cfg.Tokens == nil {
+		return nil, fmt.Errorf("gateway client requires TokenManager")
+	}
+
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.ForceAttemptHTTP2 = true
+		transport.ResponseHeaderTimeout = 60 * time.Second
+		httpClient = &http.Client{Transport: transport}
+	}
+
+	return &Client{
+		tokens:     cfg.Tokens,
+		httpClient: httpClient,
+		userAgent:  cfg.UserAgent,
+	}, nil
+}
+
+// StreamAnthropic streams a Messages API turn from /ai/v1/anthropic/v1/messages.
+func (c *Client) StreamAnthropic(ctx context.Context, req AnthropicRequest, onEvent func(StreamEvent)) (TurnResult, error) {
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = defaultMaxTokens
+	}
+
+	payload := map[string]any{
+		"model":      req.Model,
+		"max_tokens": maxTokens,
+		"stream":     true,
+		"messages":   req.Messages,
+	}
+	if req.System != "" {
+		payload["system"] = req.System
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			schema := t.InputSchema
+			if len(schema) == 0 {
+				schema = json.RawMessage(`{"type":"object","properties":{}}`)
+			}
+			tools = append(tools, map[string]any{
+				"name":         t.Name,
+				"description":  t.Description,
+				"input_schema": schema,
+			})
+		}
+		payload["tools"] = tools
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return TurnResult{}, fmt.Errorf("marshal anthropic request: %w", err)
+	}
+
+	extraHeaders := map[string]string{
+		"anthropic-version": anthropicVersion,
+	}
+	resp, err := c.doStreamRequest(ctx, anthropicMessagesPath, body, extraHeaders)
+	if err != nil {
+		return TurnResult{}, err
+	}
+	defer resp.Body.Close()
+
+	budget := parseBudgetHeaders(resp.Header)
+	return parseAnthropicSSE(resp.Body, budget, onEvent)
+}
+
+// StreamOpenAI streams a Responses API turn from /ai/v1/openai/v1/responses.
+func (c *Client) StreamOpenAI(ctx context.Context, req OpenAIRequest, onEvent func(StreamEvent)) (TurnResult, error) {
+	payload := map[string]any{
+		"model":  req.Model,
+		"stream": true,
+		"input":  req.Input,
+	}
+	if req.Instructions != "" {
+		payload["instructions"] = req.Instructions
+	}
+	if req.MaxOutputTokens > 0 {
+		payload["max_output_tokens"] = req.MaxOutputTokens
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			schema := t.InputSchema
+			if len(schema) == 0 {
+				schema = json.RawMessage(`{"type":"object","properties":{}}`)
+			}
+			tools = append(tools, map[string]any{
+				"type":        "function",
+				"name":        t.Name,
+				"description": t.Description,
+				"parameters":  schema,
+			})
+		}
+		payload["tools"] = tools
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return TurnResult{}, fmt.Errorf("marshal openai request: %w", err)
+	}
+
+	resp, err := c.doStreamRequest(ctx, openaiResponsesPath, body, nil)
+	if err != nil {
+		return TurnResult{}, err
+	}
+	defer resp.Body.Close()
+
+	budget := parseBudgetHeaders(resp.Header)
+	return parseOpenAISSE(resp.Body, budget, onEvent)
+}
+
+func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, extraHeaders map[string]string) (*http.Response, error) {
+	for attempt := range 2 {
+		var tok GatewayToken
+		var err error
+		if attempt == 0 {
+			tok, err = c.tokens.Token(ctx)
+		} else {
+			tok, err = c.tokens.Refresh(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		endpoint := strings.TrimRight(tok.GatewayURL, "/") + path
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("create gateway request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		if c.userAgent != "" {
+			req.Header.Set("User-Agent", c.userAgent)
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("call ai gateway: %w", err)
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+			_ = resp.Body.Close()
+			continue
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			_ = resp.Body.Close()
+			return nil, classifyGatewayHTTPError(resp.StatusCode, resp.Header, errBody)
+		}
+		return resp, nil
+	}
+	return nil, ErrUnauthorized
+}
+
+type sseFrame struct {
+	Event string
+	Data  string
+}
+
+func readSSE(r io.Reader, handle func(sseFrame) error) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var eventName string
+	var dataLines []string
+
+	flush := func() error {
+		if eventName == "" && len(dataLines) == 0 {
+			return nil
+		}
+		frame := sseFrame{
+			Event: eventName,
+			Data:  strings.Join(dataLines, "\n"),
+		}
+		eventName = ""
+		dataLines = dataLines[:0]
+		return handle(frame)
+	}
+
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if ferr := flush(); ferr != nil {
+				return ferr
+			}
+		} else if !strings.HasPrefix(line, ":") {
+			field, value, found := strings.Cut(line, ":")
+			if found {
+				value = strings.TrimPrefix(value, " ")
+				switch field {
+				case "event":
+					eventName = value
+				case "data":
+					dataLines = append(dataLines, value)
+				}
+			}
+		}
+
+		if errors.Is(err, io.EOF) {
+			return flush()
+		}
+	}
+}
+
+func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent)) (TurnResult, error) {
+	type activeTool struct {
+		id    string
+		name  string
+		input strings.Builder
+	}
+
+	var result TurnResult
+	result.Budget = budget
+	var text strings.Builder
+	activeTools := make(map[int]*activeTool)
+	toolOrder := make([]int, 0)
+
+	emit := func(ev StreamEvent) {
+		if onEvent != nil {
+			ev.Budget = budget
+			onEvent(ev)
+		}
+	}
+
+	err := readSSE(r, func(frame sseFrame) error {
+		data := strings.TrimSpace(frame.Data)
+		if data == "" || data == "[DONE]" {
+			return nil
+		}
+
+		var env struct {
+			Type    string `json:"type"`
+			Index   int    `json:"index"`
+			Message struct {
+				ID    string `json:"id"`
+				Usage struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+			} `json:"message"`
+			ContentBlock struct {
+				Type  string          `json:"type"`
+				ID    string          `json:"id"`
+				Name  string          `json:"name"`
+				Text  string          `json:"text"`
+				Input json.RawMessage `json:"input"`
+			} `json:"content_block"`
+			Delta struct {
+				Type        string `json:"type"`
+				Text        string `json:"text"`
+				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
+			} `json:"delta"`
+			Usage struct {
+				OutputTokens int `json:"output_tokens"`
+			} `json:"usage"`
+			Error *struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &env); err != nil {
+			return fmt.Errorf("parse anthropic sse frame: %w", err)
+		}
+
+		evType := env.Type
+		if evType == "" {
+			evType = frame.Event
+		}
+
+		switch evType {
+		case "message_start":
+			result.ResponseID = env.Message.ID
+			result.Usage.InputTokens += env.Message.Usage.InputTokens
+			result.Usage.OutputTokens += env.Message.Usage.OutputTokens
+
+		case "content_block_start":
+			switch env.ContentBlock.Type {
+			case "text":
+				if env.ContentBlock.Text != "" {
+					text.WriteString(env.ContentBlock.Text)
+					emit(StreamEvent{Type: EventTextDelta, Text: env.ContentBlock.Text})
+				}
+			case "tool_use":
+				at := &activeTool{id: env.ContentBlock.ID, name: env.ContentBlock.Name}
+				if len(env.ContentBlock.Input) > 0 && string(env.ContentBlock.Input) != "{}" {
+					at.input.Write(env.ContentBlock.Input)
+				}
+				activeTools[env.Index] = at
+				toolOrder = append(toolOrder, env.Index)
+			}
+
+		case "content_block_delta":
+			switch env.Delta.Type {
+			case "text_delta":
+				if env.Delta.Text != "" {
+					text.WriteString(env.Delta.Text)
+					emit(StreamEvent{Type: EventTextDelta, Text: env.Delta.Text})
+				}
+			case "input_json_delta":
+				if at, ok := activeTools[env.Index]; ok && env.Delta.PartialJSON != "" {
+					at.input.WriteString(env.Delta.PartialJSON)
+					emit(StreamEvent{Type: EventToolDelta, Text: env.Delta.PartialJSON})
+				}
+			}
+
+		case "content_block_stop":
+			if at, ok := activeTools[env.Index]; ok {
+				raw := strings.TrimSpace(at.input.String())
+				if raw == "" {
+					raw = "{}"
+				}
+				tc := ToolCall{ID: at.id, Name: at.name, Input: json.RawMessage(raw)}
+				result.ToolCalls = append(result.ToolCalls, tc)
+				delete(activeTools, env.Index)
+				emit(StreamEvent{Type: EventToolUse, ToolCall: &tc})
+			}
+
+		case "message_delta":
+			if env.Delta.StopReason != "" {
+				result.StopReason = env.Delta.StopReason
+			}
+			if env.Usage.OutputTokens > 0 {
+				result.Usage.OutputTokens = env.Usage.OutputTokens
+			}
+
+		case "message_stop":
+			emit(StreamEvent{
+				Type:       EventDone,
+				StopReason: result.StopReason,
+				Usage:      result.Usage,
+			})
+
+		case "error":
+			if env.Error != nil {
+				return fmt.Errorf("anthropic stream error (%s): %s", env.Error.Type, env.Error.Message)
+			}
+			return fmt.Errorf("anthropic stream error")
+		}
+		return nil
+	})
+	if err != nil {
+		return TurnResult{}, err
+	}
+
+	for _, idx := range toolOrder {
+		if at, ok := activeTools[idx]; ok {
+			raw := strings.TrimSpace(at.input.String())
+			if raw == "" {
+				raw = "{}"
+			}
+			tc := ToolCall{ID: at.id, Name: at.name, Input: json.RawMessage(raw)}
+			result.ToolCalls = append(result.ToolCalls, tc)
+			emit(StreamEvent{Type: EventToolUse, ToolCall: &tc})
+		}
+	}
+
+	result.Text = text.String()
+	return result, nil
+}
+
+func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent)) (TurnResult, error) {
+	type activeCall struct {
+		id   string
+		name string
+		args strings.Builder
+		done bool
+	}
+
+	var result TurnResult
+	result.Budget = budget
+	var text strings.Builder
+	callsByItemID := make(map[string]*activeCall)
+	callsByIndex := make(map[int]*activeCall)
+	callOrder := make([]*activeCall, 0)
+
+	emit := func(ev StreamEvent) {
+		if onEvent != nil {
+			ev.Budget = budget
+			onEvent(ev)
+		}
+	}
+
+	finalizeCall := func(ac *activeCall, finalArgs string) {
+		if ac == nil || ac.done {
+			return
+		}
+		ac.done = true
+		raw := strings.TrimSpace(finalArgs)
+		if raw == "" {
+			raw = strings.TrimSpace(ac.args.String())
+		}
+		if raw == "" {
+			raw = "{}"
+		}
+		tc := ToolCall{ID: ac.id, Name: ac.name, Input: json.RawMessage(raw)}
+		result.ToolCalls = append(result.ToolCalls, tc)
+		emit(StreamEvent{Type: EventToolUse, ToolCall: &tc})
+	}
+
+	err := readSSE(r, func(frame sseFrame) error {
+		data := strings.TrimSpace(frame.Data)
+		if data == "" || data == "[DONE]" {
+			return nil
+		}
+
+		var env struct {
+			Type        string `json:"type"`
+			Delta       string `json:"delta"`
+			Text        string `json:"text"`
+			ItemID      string `json:"item_id"`
+			OutputIndex int    `json:"output_index"`
+			Arguments   string `json:"arguments"`
+			Name        string `json:"name"`
+			CallID      string `json:"call_id"`
+			Item        struct {
+				ID        string `json:"id"`
+				Type      string `json:"type"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			} `json:"item"`
+			Response struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Usage  struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+				Error *struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			} `json:"response"`
+			Error *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &env); err != nil {
+			return fmt.Errorf("parse openai sse frame: %w", err)
+		}
+
+		evType := env.Type
+		if evType == "" {
+			evType = frame.Event
+		}
+
+		switch evType {
+		case "response.output_text.delta":
+			if env.Delta != "" {
+				text.WriteString(env.Delta)
+				emit(StreamEvent{Type: EventTextDelta, Text: env.Delta})
+			}
+
+		case "response.output_item.added":
+			if env.Item.Type == "function_call" {
+				callID := env.Item.CallID
+				if callID == "" {
+					callID = env.Item.ID
+				}
+				ac := &activeCall{id: callID, name: env.Item.Name}
+				if env.Item.Arguments != "" {
+					ac.args.WriteString(env.Item.Arguments)
+				}
+				if env.Item.ID != "" {
+					callsByItemID[env.Item.ID] = ac
+				}
+				callsByIndex[env.OutputIndex] = ac
+				callOrder = append(callOrder, ac)
+			}
+
+		case "response.function_call_arguments.delta":
+			ac := callsByItemID[env.ItemID]
+			if ac == nil {
+				ac = callsByIndex[env.OutputIndex]
+			}
+			if ac == nil {
+				callID := env.CallID
+				if callID == "" {
+					callID = env.ItemID
+				}
+				ac = &activeCall{id: callID, name: env.Name}
+				if env.ItemID != "" {
+					callsByItemID[env.ItemID] = ac
+				}
+				callsByIndex[env.OutputIndex] = ac
+				callOrder = append(callOrder, ac)
+			}
+			if env.Delta != "" {
+				ac.args.WriteString(env.Delta)
+				emit(StreamEvent{Type: EventToolDelta, Text: env.Delta})
+			}
+
+		case "response.function_call_arguments.done":
+			ac := callsByItemID[env.ItemID]
+			if ac == nil {
+				ac = callsByIndex[env.OutputIndex]
+			}
+			if ac != nil {
+				if env.Name != "" && ac.name == "" {
+					ac.name = env.Name
+				}
+				finalizeCall(ac, env.Arguments)
+			}
+
+		case "response.output_item.done":
+			if env.Item.Type == "function_call" {
+				ac := callsByItemID[env.Item.ID]
+				if ac == nil {
+					ac = callsByIndex[env.OutputIndex]
+				}
+				if ac == nil {
+					callID := env.Item.CallID
+					if callID == "" {
+						callID = env.Item.ID
+					}
+					ac = &activeCall{id: callID, name: env.Item.Name}
+					callOrder = append(callOrder, ac)
+				}
+				finalizeCall(ac, env.Item.Arguments)
+			}
+
+		case "response.completed":
+			result.ResponseID = env.Response.ID
+			result.StopReason = env.Response.Status
+			result.Usage.InputTokens = env.Response.Usage.InputTokens
+			result.Usage.OutputTokens = env.Response.Usage.OutputTokens
+			for _, ac := range callOrder {
+				finalizeCall(ac, "")
+			}
+			emit(StreamEvent{
+				Type:       EventDone,
+				StopReason: result.StopReason,
+				Usage:      result.Usage,
+			})
+
+		case "response.failed":
+			if env.Response.Error != nil {
+				return fmt.Errorf("openai response failed (%s): %s", env.Response.Error.Code, env.Response.Error.Message)
+			}
+			return fmt.Errorf("openai response failed")
+
+		case "error":
+			if env.Error != nil {
+				return fmt.Errorf("openai stream error (%s): %s", env.Error.Code, env.Error.Message)
+			}
+			return fmt.Errorf("openai stream error")
+		}
+		return nil
+	})
+	if err != nil {
+		return TurnResult{}, err
+	}
+
+	for _, ac := range callOrder {
+		finalizeCall(ac, "")
+	}
+	result.Text = text.String()
+	return result, nil
+}

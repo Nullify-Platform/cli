@@ -1,0 +1,169 @@
+package seccmd
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestFactorySlashCommandsRegistered(t *testing.T) {
+	svc := (&fakeAPI{}).service("acme/api", "")
+	names := make(map[string]bool)
+	for _, cmd := range svc.Commands() {
+		names[cmd.Name] = true
+	}
+	for _, want := range []string{
+		"owners", "logs", "traces", "docs", "blast-radius",
+		"rules", "remember", "recipe", "budget", "firewall",
+	} {
+		require.True(t, names[want], "missing command /%s", want)
+	}
+}
+
+func TestOwnersCommand(t *testing.T) {
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/admin/repositories", `{"repositories":[{"owner":"acme","repository":"api","repositoryId":"repo-9","isEnrolled":true}]}`),
+		ok("GET", "/admin/code-ownership", `{"team":"Platform","lead":"alice","owners":["@acme/platform"],"slackChannel":"#platform-eng","ticketProject":"PLAT","reviewers":["bob","carol"]}`),
+	}}
+	svc := f.service("acme/api", "")
+
+	res, err := svc.Owners(context.Background(), "pkg/auth/token.go")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Platform")
+	require.Contains(t, res.Text, "#platform-eng")
+	require.Contains(t, res.Text, "@acme/platform")
+	require.Contains(t, res.Text, "PLAT")
+	require.Contains(t, res.Text, "bob, carol")
+	require.Contains(t, res.Text, "pkg/auth/token.go")
+
+	res, err = svc.Owners(context.Background(), "acme/api")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Ownership for acme/api")
+
+	_, err = svc.Owners(context.Background(), "a b c")
+	require.ErrorIs(t, err, ErrUsage)
+}
+
+func TestLogsAndTracesCommands(t *testing.T) {
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/admin/observability/sources", `{"sources":[{"connectionId":"conn-1","provider":"datadog","signals":["logs","traces"]}]}`),
+		ok("POST", "/admin/integrations/connections/conn-1/observability/search", `{"limited":false,"rows":[{"timestamp":"2026-12-19T00:00:00Z","service":"checkout","traceId":"0123456789abcdef","durationMs":412,"excerpt":"timeout calling stripe"}]}`),
+	}}
+	svc := f.service("acme/api", "")
+
+	res, err := svc.Logs(context.Background(), "--since 30m service:checkout level:error")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "timeout calling stripe")
+	require.Contains(t, res.Text, "412ms")
+	require.Contains(t, f.bodies[1], `"signal":"logs"`)
+
+	res, err = svc.Traces(context.Background(), "0123456789abcdef0123456789abcdef")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "trace=0123456789abcdef")
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"signal":"traces"`)
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"query":"trace_id=0123456789abcdef0123456789abcdef"`)
+
+	_, err = svc.Logs(context.Background(), "")
+	require.ErrorIs(t, err, ErrUsage)
+}
+
+func TestDocsCommand(t *testing.T) {
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/context/vault/file", `{"files":[{"documentId":"doc-1","fileName":"incident-runbook.md"}]}`),
+		ok("POST", "/context/vault/search", `{"results":[{"documentId":"doc-1","fileName":"incident-runbook.md","text":"Page on-call SRE immediately"}]}`),
+		ok("GET", "/context/vault/document/doc-1/text", `{"documentId":"doc-1","fileName":"incident-runbook.md","text":"Step 1: check dashboards","truncated":false}`),
+	}}
+	svc := f.service("acme/api", "")
+
+	res, err := svc.Docs(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "incident-runbook.md")
+
+	res, err = svc.Docs(context.Background(), "on-call")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Page on-call SRE immediately")
+
+	res, err = svc.Docs(context.Background(), "read doc-1")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Step 1: check dashboards")
+
+	_, err = svc.Docs(context.Background(), "read")
+	require.ErrorIs(t, err, ErrUsage)
+}
+
+func TestBlastRadiusCommand(t *testing.T) {
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/context/asset-graph/retrieve", `{"results":[{"nodeId":"node-api","name":"acme/api"}]}`),
+		ok("GET", "/context/asset-graph/nodes/node-api/reachability", `{"isInternetFacing":true,"status":"reachable","path":[{"id":"internet"},{"id":"alb"},{"id":"node-api"}]}`),
+		ok("GET", "/context/asset-graph/attack-paths", `{"attackPaths":[{"id":"ap-1","entryNodeId":"internet","entryNodeKind":"internet","terminalNodeId":"prod-db","terminalNodeKind":"database","pathNodeIds":["internet","alb","node-api","prod-db"],"maxFindingSeverity":"critical"}]}`),
+	}}
+	svc := f.service("acme/api", "")
+
+	res, err := svc.BlastRadius(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "INTERNET-FACING")
+	require.Contains(t, res.Text, "3 ingress hops")
+	require.Contains(t, res.Text, "internet -> alb -> node-api -> prod-db")
+	require.Contains(t, res.Text, "[CRITICAL]")
+}
+
+func TestRulesAndRememberCommands(t *testing.T) {
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/context/organization", `{"summary":"B2B payments platform"}`),
+		ok("POST", "/context/memories/search", `{"results":[{"memory":{"id":"m1","title":"Migrations","content":"Always write reversible Down migrations"}}]}`),
+		ok("POST", "/context/memories", `{"memory":{"id":"m99"}}`),
+	}}
+	svc := f.service("acme/api", "")
+
+	res, err := svc.Rules(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Always write reversible Down migrations")
+
+	res, err = svc.Remember(context.Background(), "--class procedural Always run go test -race before merge")
+	require.NoError(t, err)
+	require.NotNil(t, res.Proposal)
+	require.Contains(t, res.Proposal.Summary, "procedural")
+
+	applied, err := res.Proposal.Apply(context.Background())
+	require.NoError(t, err)
+	require.Contains(t, applied, "m99")
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"repo:acme/api"`)
+
+	_, err = svc.Remember(context.Background(), "")
+	require.ErrorIs(t, err, ErrUsage)
+}
+
+func TestRecipeBudgetAndFirewallCommands(t *testing.T) {
+	f := &fakeAPI{routes: []route{
+		ok("GET", "/admin/repositories", `{"repositories":[{"owner":"acme","repository":"api","repositoryId":"repo-9","isEnrolled":true}]}`),
+		ok("GET", "/context/repositories/repo-9/execution-recipes", `{"recipes":[{"name":"backend","verified":true,"buildCommand":"go build ./...","testCommand":"go test -race ./...","runCommand":"go run ./cmd/api"}]}`),
+		ok("GET", "/admin/ai-limits/me", `{"userId":"u1","dailySpentCents":2500,"dailyLimitCents":5000,"monthlySpentCents":12000,"monthlyLimitCents":20000,"softWarningActive":true,"enforcementMode":"warn","allowedModels":["claude-sonnet-4-6"],"bySource":[{"source":"cli_chat","dailyCents":1500,"monthlyCents":8000},{"source":"ai_gateway","dailyCents":1000,"monthlyCents":4000}]}`),
+		ok("GET", "/admin/git-firewall/policy", `{"revision":4,"vulnMinSeverity":"high","rules":{"secrets":"block","protectedRefs":"block_with_override"}}`),
+		ok("GET", "/admin/git-firewall/events", `{"events":[{"rule":"protectedRefs","repository":"acme/api","reason":"hotfix release"}]}`),
+		ok("GET", "/pkgfirewall/policy", `{"enforcementTier":"block_with_override","vulnBlockSeverity":"critical","ecosystems":["npm","pypi","go"]}`),
+		ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"npm","package":"left-pad","reason":"legacy build"}]}`),
+	}}
+	svc := f.service("acme/api", "")
+
+	res, err := svc.Recipe(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "go test -race ./...")
+	require.Contains(t, res.Text, "verified")
+
+	res, err = svc.Budget(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "$25.00 / $50.00")
+	require.Contains(t, res.Text, "50%")
+	require.Contains(t, res.Text, "SOFT WARNING")
+	require.Contains(t, res.Text, "cli_chat")
+	require.Contains(t, res.Text, "ai_gateway")
+
+	res, err = svc.Firewall(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Revision: 4")
+	require.Contains(t, res.Text, "secrets=block")
+	require.Contains(t, res.Text, "block_with_override")
+	require.Contains(t, res.Text, "hotfix release")
+	require.Contains(t, res.Text, "npm/left-pad")
+}

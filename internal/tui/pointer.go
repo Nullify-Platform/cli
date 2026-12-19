@@ -18,7 +18,7 @@ type pointerState struct {
 func (m *model) resizeInput() {
 	m.pointer = pointerState{}
 	m.input.MaxHeight = min(10, max(m.height-5, 1))
-	m.input.SetWidth(max(m.width-4, 1))
+	m.input.SetWidth(max(m.mainWidth()-4, 1))
 }
 
 func (m model) canPoint() bool {
@@ -88,7 +88,11 @@ func (m model) mouse(msg tea.MouseMsg) model {
 			m.input.BeginSelection(event.X-2, y)
 			m.pointer.input = true
 		} else if event.Y >= 0 && event.Y < top {
-			m.pointer = pointerState{start: event, dragging: true, rows: strings.Split(m.screen(), "\n")[:top]}
+			rows, _, hasCached := m.cache.cachedFrame(m.width, m.height)
+			if !hasCached || len(rows) < top {
+				rows = strings.Split(m.screen(), "\n")
+			}
+			m.pointer = pointerState{start: event, dragging: true, rows: rows[:min(top, len(rows))]}
 		} else if len(m.completions) > 0 {
 			first, last := m.choiceWindow()
 			index := first + y - m.input.Height() - 1

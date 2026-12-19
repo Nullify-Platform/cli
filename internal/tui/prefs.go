@@ -171,6 +171,9 @@ type statusLine struct {
 	// custom is the first line of the custom status line command, or the reason it failed.
 	custom       string
 	customFailed bool
+	// budget holds the refreshed personal AI budget status.
+	budget     BudgetStatus
+	budgetDone bool
 }
 
 type (
@@ -183,6 +186,10 @@ type (
 		command string
 		text    string
 		err     error
+	}
+	budgetMsg struct {
+		status BudgetStatus
+		err    error
 	}
 )
 
@@ -201,34 +208,82 @@ type statusInput struct {
 // refreshStatus returns the commands that update the status line. They run in the background, so they never block
 // the chat.
 func (m model) refreshStatus() tea.Cmd {
+	var cmds []tea.Cmd
+	if cmd := m.refreshBudget(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if command := m.prefs.StatusLine; command != "" {
 		if !m.localOn {
-			return nil
+			return tea.Batch(cmds...)
 		}
 		input := statusInput{ChatID: m.chatID, Cwd: m.opts.Cwd, Folder: m.opts.Folder, Org: m.opts.Org,
 			Repo: m.opts.Repo.Remote, Branch: m.opts.Repo.Branch, Mode: string(m.mode()), Version: m.opts.Version}
-		cwd := m.opts.Cwd
-		return m.rt.track(func() tea.Msg {
-			text, err := runStatusCommand(command, cwd, input)
+		cwd, parent := m.opts.Cwd, m.baseCtx()
+		cmds = append(cmds, m.rt.track(func() tea.Msg {
+			text, err := runStatusCommand(parent, command, cwd, input)
 			return customStatusMsg{command: command, text: text, err: err}
-		})
+		}))
+		return tea.Batch(cmds...)
 	}
 	posture := m.opts.StatusLine
 	if posture == nil {
-		return nil
+		return tea.Batch(cmds...)
 	}
-	return m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, postureTimeout)
+	parent := m.baseCtx()
+	cmds = append(cmds, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, postureTimeout)
 		defer cancel()
 		text, err := posture(ctx)
 		return postureMsg{text: text, err: err, generation: m.status.generation}
+	}))
+	return tea.Batch(cmds...)
+}
+
+func (m model) refreshBudget() tea.Cmd {
+	fetch := m.opts.Budget
+	if fetch == nil {
+		return nil
+	}
+	parent := m.baseCtx()
+	return m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
+		defer cancel()
+		status, err := fetch(ctx)
+		return budgetMsg{status: status, err: err}
 	})
+}
+
+func (m model) budgetLoaded(msg budgetMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		return m, nil
+	}
+	m.status.budget = msg.status
+	m.status.budgetDone = true
+	return m, nil
+}
+
+func (m model) budgetShortText() string {
+	if m.status.budgetDone {
+		if s := m.status.budget.FormatShort(); s != "" {
+			return chat.SafeLine(s)
+		}
+	}
+	return chat.SafeLine(m.opts.BudgetSummary)
+}
+
+func (m model) budgetMeterText() string {
+	if m.status.budgetDone {
+		if s := m.status.budget.FormatMeter(); s != "" {
+			return chat.SafeLine(s)
+		}
+	}
+	return chat.SafeLine(m.opts.BudgetSummary)
 }
 
 // runStatusCommand runs command with the shell, with input as JSON on standard input, and returns the first line of
 // its output.
-func runStatusCommand(command, dir string, input statusInput) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), statusCommandTimeout)
+func runStatusCommand(parent context.Context, command, dir string, input statusInput) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, statusCommandTimeout)
 	defer cancel()
 
 	data, err := json.Marshal(input)
@@ -295,10 +350,17 @@ func (m model) customStatusLoaded(msg customStatusMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// statusView keeps the active external provider visible before the status line.
+// statusView keeps the active persona badge and external provider visible before the status line.
 func (m model) statusView() string {
+	width := m.mainWidth()
 	backend := chat.SafeLine(m.opts.Backend)
-	remaining := m.width - 2
+	badgeText := m.personaMode.ShortLabel()
+	badge := ""
+	remaining := width - 2
+	if badgeText != "" {
+		badge = m.theme.Accent.Render("[" + badgeText + "]")
+		remaining -= transcript.Cells("["+badgeText+"]") + 3
+	}
 	if backend != "" {
 		remaining -= transcript.Cells(backend) + 3
 	}
@@ -317,7 +379,10 @@ func (m model) statusView() string {
 	if backend != "" {
 		line = joinNonEmpty(m.theme.Muted.Render(" · "), backend, line)
 	}
-	return ansi.Truncate("  "+line, m.width, "…")
+	if badge != "" {
+		line = joinNonEmpty(m.theme.Muted.Render(" · "), badge, line)
+	}
+	return ansi.Truncate("  "+line, width, "…")
 }
 
 func (m model) defaultStatus(remaining int) string {
@@ -329,7 +394,7 @@ func (m model) defaultStatus(remaining int) string {
 		remaining -= width + 3
 		return text
 	}
-	var mode, selection, modelName, posture, branch string
+	var mode, selection, modelName, posture, branch, budget string
 	const retry = " · /posture to retry"
 	if m.localOn {
 		name := modeName(m.mode())
@@ -344,6 +409,18 @@ func (m model) defaultStatus(remaining int) string {
 	}
 	if len(m.opts.Models) > 0 {
 		modelName = take(m.modelLabel())
+	}
+	if b := m.budgetShortText(); b != "" {
+		if taken := take(b); taken != "" {
+			switch {
+			case m.status.budgetDone && m.status.budget.HardBlocked:
+				budget = m.theme.Error.Render(taken)
+			case m.status.budgetDone && m.status.budget.SoftWarning:
+				budget = m.theme.Accent.Render(taken)
+			default:
+				budget = taken
+			}
+		}
 	}
 	if m.opts.StatusLine != nil {
 		posture = m.status.posture
@@ -361,7 +438,7 @@ func (m model) defaultStatus(remaining int) string {
 	}
 
 	var parts []string
-	for _, part := range []string{org, modelName, repo, branch, mode, selection, posture} {
+	for _, part := range []string{org, modelName, repo, branch, mode, selection, budget, posture} {
 		if part != "" {
 			parts = append(parts, part)
 		}

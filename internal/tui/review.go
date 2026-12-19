@@ -133,10 +133,10 @@ func runReview(m model, args string) (model, tea.Cmd) {
 		return m, nil
 	}
 
-	reviewer, dir, base := m.opts.Reviewer, m.opts.Cwd, strings.TrimSpace(args)
+	reviewer, dir, base, parent := m.opts.Reviewer, m.opts.Cwd, strings.TrimSpace(args), m.baseCtx()
 	m.setHint("Preparing the review of your changes…")
 	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, 2*actionTimeout)
 		defer cancel()
 		turn, err := reviewer.Prepare(ctx, dir, base)
 		return reviewPreparedMsg{base: base, turn: turn, err: err}

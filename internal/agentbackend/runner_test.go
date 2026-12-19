@@ -26,8 +26,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if name := filepath.Base(os.Args[0]); name == "claude" || name == "codex" {
+	switch name := filepath.Base(os.Args[0]); name {
+	case "claude", "codex":
 		providerFixture(name)
+		return
+	case "cursor-agent", "agent", "antigravity", "agy":
+		streamProviderFixture(name, "")
 		return
 	}
 	goleak.VerifyTestMain(m)
@@ -37,6 +41,10 @@ func providerFixture(name string) {
 	prompt, err := io.ReadAll(os.Stdin)
 	if err != nil || os.Getenv("NULLIFY_TOKEN") != "" {
 		os.Exit(97)
+	}
+	if strings.Contains(string(prompt), "stream-fixture") {
+		streamProviderFixture(name, string(prompt))
+		return
 	}
 	if string(prompt) == "malformed" {
 		fmt.Print("not valid JSON")

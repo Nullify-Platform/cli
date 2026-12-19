@@ -47,54 +47,7 @@ func limitPtr(n int) *int {
 
 func registerCompositeTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerPostureSummaryTool(s, c, d)
-
-	s.AddTool(
-		readOnlyTool("get_findings_for_repo",
-			mcp.WithDescription("Get the findings of one repository across all scanner types, as compact rows (id, type, priority, severity, title, location). "+
-				"Without a repository argument it uses the repository this server started with, and with neither it refuses. Pass * for every repository. "+
-				fmt.Sprintf("Each type returns one page of at most %d rows; a type with more rows gives a next_cursor, and a call with that cursor returns the next page of that type only. ", maxPageSize)+
-				"Call nullify_get_finding for the full record of a finding. "+findingsSearchScope),
-			mcp.WithString("repository", mcp.Description(repositoryFilterHelp+" Pass * for every repository.")),
-			mcp.WithString("type", mcp.Description("Only this scanner type"), mcp.Enum(scannerTypes...)),
-			mcp.WithString("severity", mcp.Description("Filter by severity"), mcp.Enum("critical", "high", "medium", "low")),
-			mcp.WithString("priority", mcp.Description("Filter by priority"), mcp.Enum(findings.Priorities...)),
-			mcp.WithNumber("limit", mcp.Description(fmt.Sprintf("Rows per scanner type (default %d, at most %d)", defaultPageSize, maxPageSize))),
-			mcp.WithString("cursor", mcp.Description("The next_cursor of an earlier result, to read the next page of that type. Keep the other arguments the same.")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			args := req.GetArguments()
-			explicit := getStringArg(args, "repository")
-			if explicit == "" && d.Repository == "" {
-				return toolError(errRepositoryRequired), nil
-			}
-
-			at, err := decodeCursor(getStringArg(args, "cursor"), pageSize(args))
-			if err != nil {
-				return toolError(err), nil
-			}
-			only := getStringArg(args, "type")
-			if at.Scope != "" && only != "" && at.Scope != only {
-				return toolError(errCursorType), nil
-			}
-			if at.Scope != "" {
-				only = at.Scope
-			}
-
-			out := repoFindings{Scope: d.listScope(explicit)}
-			for _, name := range scannerTypes {
-				if only != "" && name != only {
-					continue
-				}
-				out.Types = append(out.Types, repoTypePage(ctx, c, d, name, explicit, getStringArg(args, "severity"), getStringArg(args, "priority"), at))
-			}
-
-			b, err := json.Marshal(out)
-			if err != nil {
-				return toolError(err), nil
-			}
-			return toolResult(string(b)), nil
-		},
-	)
+	registerRepoFindingsTool(s, c, d)
 
 	s.AddTool(
 		readOnlyTool("get_critical_path",
@@ -167,6 +120,56 @@ func registerCompositeTools(s *server.MCPServer, c *api.Client, d Defaults) {
 }
 
 // repoTypePage reads one page of the findings of scanner type name for get_findings_for_repo.
+func registerRepoFindingsTool(s *server.MCPServer, c *api.Client, d Defaults) {
+	s.AddTool(
+		readOnlyTool("get_findings_for_repo",
+			mcp.WithDescription("Get the findings of one repository across all scanner types, as compact rows (id, type, priority, severity, title, location). "+
+				"Without a repository argument it uses the repository this server started with, and with neither it refuses. Pass * for every repository. "+
+				fmt.Sprintf("Each type returns one page of at most %d rows; a type with more rows gives a next_cursor, and a call with that cursor returns the next page of that type only. ", maxPageSize)+
+				"Call nullify_get_finding for the full record of a finding. "+findingsSearchScope),
+			mcp.WithString("repository", mcp.Description(repositoryFilterHelp+" Pass * for every repository.")),
+			mcp.WithString("type", mcp.Description("Only this scanner type"), mcp.Enum(scannerTypes...)),
+			mcp.WithString("severity", mcp.Description("Filter by severity"), mcp.Enum("critical", "high", "medium", "low")),
+			mcp.WithString("priority", mcp.Description("Filter by priority"), mcp.Enum(findings.Priorities...)),
+			mcp.WithNumber("limit", mcp.Description(fmt.Sprintf("Rows per scanner type (default %d, at most %d)", defaultPageSize, maxPageSize))),
+			mcp.WithString("cursor", mcp.Description("The next_cursor of an earlier result, to read the next page of that type. Keep the other arguments the same.")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			args := req.GetArguments()
+			explicit := getStringArg(args, "repository")
+			if explicit == "" && d.Repository == "" {
+				return toolError(errRepositoryRequired), nil
+			}
+
+			at, err := decodeCursor(getStringArg(args, "cursor"), pageSize(args))
+			if err != nil {
+				return toolError(err), nil
+			}
+			only := getStringArg(args, "type")
+			if at.Scope != "" && only != "" && at.Scope != only {
+				return toolError(errCursorType), nil
+			}
+			if at.Scope != "" {
+				only = at.Scope
+			}
+
+			out := repoFindings{Scope: d.listScope(explicit)}
+			for _, name := range scannerTypes {
+				if only != "" && name != only {
+					continue
+				}
+				out.Types = append(out.Types, repoTypePage(ctx, c, d, name, explicit, getStringArg(args, "severity"), getStringArg(args, "priority"), at))
+			}
+
+			b, err := json.Marshal(out)
+			if err != nil {
+				return toolError(err), nil
+			}
+			return toolResult(string(b)), nil
+		},
+	)
+}
+
 func repoTypePage(ctx context.Context, c *api.Client, d Defaults, name, explicit, severity, priority string, at cursor) repoTypeResult {
 	apiTypes := findings.Types[name].APITypes
 	if !findings.HasRepository(apiTypes) {

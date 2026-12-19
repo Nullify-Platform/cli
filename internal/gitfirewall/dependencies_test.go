@@ -95,9 +95,11 @@ func TestDependencyIntegrity(t *testing.T) {
 func TestDependencyPackageDecision(t *testing.T) {
 	for _, tt := range []struct{ action, rule, name, want string }{
 		{"allow", "", "demo", ""},
-		{"allow", "cooldown", "demo", "incomplete"},
+		{"allow", "exception", "demo", ""},
+		{"allow", "tenant_allow", "demo", ""},
+		{"allow", "cooldown", "demo", ""},
+		{"allow", "not_approved", "demo", ""},
 		{"allow", "cooldown_unknown", "demo", "incomplete"},
-		{"allow", "not_approved", "demo", "incomplete"},
 		{"allow", "", "other", "incomplete"},
 		{"block", "cooldown", "demo", "packages"},
 		{"hide", "tenant_deny", "demo", "packages"},
@@ -184,5 +186,74 @@ func TestDependencyBatchLimits(t *testing.T) {
 		if err != nil || len(found) != 1001 || calls.Load() != tt.calls {
 			t.Fatalf("got %d findings across %d calls, err %v", len(found), calls.Load(), err)
 		}
+	}
+}
+
+func TestDependencyVulnMinSeverity(t *testing.T) {
+	tests := []struct {
+		name        string
+		minSeverity string
+		vulnsJSON   string
+		wantCount   int
+	}{
+		{
+			name:        "empty threshold blocks on low",
+			minSeverity: "",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","severity":"LOW"}]`,
+			wantCount:   1,
+		},
+		{
+			name:        "high threshold ignores low and medium",
+			minSeverity: "high",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","severity":"LOW"},{"advisoryId":"GHSA-2","severity":"MEDIUM"}]`,
+			wantCount:   0,
+		},
+		{
+			name:        "high threshold blocks on high",
+			minSeverity: "high",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","severity":"LOW"},{"advisoryId":"GHSA-2","severity":"HIGH"}]`,
+			wantCount:   1,
+		},
+		{
+			name:        "critical threshold ignores high and blocks critical",
+			minSeverity: "critical",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","severity":"HIGH"}]`,
+			wantCount:   0,
+		},
+		{
+			name:        "critical threshold blocks critical",
+			minSeverity: "critical",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","severity":"CRITICAL"}]`,
+			wantCount:   1,
+		},
+		{
+			name:        "cvss fallback respects threshold",
+			minSeverity: "high",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","cvssScore":8.1}]`,
+			wantCount:   1,
+		},
+		{
+			name:        "malware advisory always blocks regardless of threshold",
+			minSeverity: "critical",
+			vulnsJSON:   `[{"advisoryId":"GHSA-1","severity":"LOW","isMalware":true}]`,
+			wantCount:   1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := dependencyClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"results":[{"ecosystem":"pypi","name":"demo","version":"2.1.0","found":true,"isMalicious":false,"analysisStatus":"complete","vulnerabilities":%s}]}`, tt.vulnsJSON)
+			})
+			found, err := DependencyCheck(c, Policy{Dependencies: Block, VulnMinSeverity: tt.minSeverity}, "")(
+				t.Context(),
+				[]Change{{Path: "requirements.txt", NewOID: "new", After: []byte("demo==2.1.0\n")}},
+			)
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if len(found) != tt.wantCount {
+				t.Fatalf("got %d findings (%v), want %d", len(found), found, tt.wantCount)
+			}
+		})
 	}
 }

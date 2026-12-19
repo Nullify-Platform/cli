@@ -32,7 +32,13 @@ func TestBuiltinsAreIndependent(t *testing.T) {
 	require.Equal(t, map[string][]string{
 		"plan":   {"explorer", "planner"},
 		"review": {"explorer", "reviewer", "tester"},
+		"audit":  {"explorer", "reviewer", "tester"},
 	}, got.Workflows)
+	stages, ok := got.WorkflowStages("audit")
+	require.True(t, ok)
+	require.Equal(t, []Stage{{Roles: []string{"explorer", "reviewer", "tester"}, Parallel: true}}, stages)
+	require.Equal(t, "explorer ∥ reviewer ∥ tester", got.WorkflowSummary("audit"))
+	require.Equal(t, "explorer → planner", got.WorkflowSummary("plan"))
 	for _, steps := range got.Workflows {
 		for _, role := range steps {
 			require.NotEmpty(t, got.Agents[role])
@@ -42,13 +48,28 @@ func TestBuiltinsAreIndependent(t *testing.T) {
 
 func TestLoadUserDefinitions(t *testing.T) {
 	dir := writeDefinitions(t, `{
-		"workflows":{"release-check":["reviewer","docs_2","tester","docs_2"]},
+		"workflows":{
+			"release-check":["reviewer","docs_2","tester","docs_2"],
+			"fast-scan":{"parallel":true,"steps":["explorer","reviewer"]},
+			"staged-verify":{"stages":[{"roles":["explorer"]},{"roles":["reviewer","tester"],"parallel":true}]},
+			"mixed-flow":["explorer",{"roles":["reviewer","docs_2"],"parallel":true}]
+		},
 		"agents":{"docs_2":"Check release notes.\nList missing examples."}
 	}`)
 	got, err := Load(dir)
 	require.NoError(t, err)
 	require.Equal(t, "Check release notes.\nList missing examples.", got.Agents["docs_2"])
 	require.Equal(t, []string{"reviewer", "docs_2", "tester", "docs_2"}, got.Workflows["release-check"])
+	require.Equal(t, []Stage{{Roles: []string{"explorer", "reviewer"}, Parallel: true}}, got.Stages["fast-scan"])
+	require.Equal(t, []Stage{
+		{Roles: []string{"explorer"}},
+		{Roles: []string{"reviewer", "tester"}, Parallel: true},
+	}, got.Stages["staged-verify"])
+	require.Equal(t, "explorer → [reviewer ∥ tester]", got.WorkflowSummary("staged-verify"))
+	require.Equal(t, []Stage{
+		{Roles: []string{"explorer"}},
+		{Roles: []string{"reviewer", "docs_2"}, Parallel: true},
+	}, got.Stages["mixed-flow"])
 	require.NotEmpty(t, got.Workflows["review"])
 	require.NotEmpty(t, got.Agents["planner"])
 }
@@ -72,6 +93,7 @@ func TestInvalidDefinitionsRejectWholeFile(t *testing.T) {
 		{"workflow name", `{"workflows":{"bad/name":["tester"]}}`, "invalid workflow name"},
 		{"role override", `{"agents":{"tester":"other"}}`, "cannot replace built-in agent"},
 		{"workflow override", `{"workflows":{"plan":["tester"]}}`, "cannot replace built-in workflow"},
+		{"audit override", `{"workflows":{"audit":["tester"]}}`, "cannot replace built-in workflow"},
 		{"blank", `{"agents":{"new":" \t\n"}}`, "needs instructions"},
 		{"control", `{"agents":{"new":"\u001b[1m"}}`, "control character"},
 		{"long", `{"agents":{"new":"` + strings.Repeat("a", maxInstructionBytes+1) + `"}}`, "needs instructions"},
@@ -79,6 +101,9 @@ func TestInvalidDefinitionsRejectWholeFile(t *testing.T) {
 		{"too many steps", `{"workflows":{"job":[` + strings.Repeat(`"tester",`, maxSteps) + `"tester"]}}`, "needs 1 to"},
 		{"unknown role", `{"agents":{"new":"ok"},"workflows":{"job":["other"]}}`, "unknown agent"},
 		{"nested workflow", `{"workflows":{"job":["plan"]}}`, "unknown agent"},
+		{"unknown stage field", `{"workflows":{"job":{"stages":[{"roles":["tester"],"bogus":true}]}}}`, "unknown field"},
+		{"empty stage roles", `{"workflows":{"job":{"stages":[{"roles":[]}]}}}`, "empty stage"},
+		{"both stages and steps", `{"workflows":{"job":{"stages":[{"roles":["tester"]}],"steps":["tester"]}}}`, "cannot combine"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Load(writeDefinitions(t, tt.data))

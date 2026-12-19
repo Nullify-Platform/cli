@@ -7,63 +7,182 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/oklog/ulid/v2"
+
 	"github.com/nullify-platform/cli/chatui"
 	"github.com/nullify-platform/cli/internal/agentbackend"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/gateway"
+	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/logger"
 	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
+	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/seccmd"
 	"github.com/nullify-platform/cli/internal/tui"
 )
+
+// BackendSwitchRequest describes a live /backend switch request from the chat TUI.
+type BackendSwitchRequest struct {
+	Backend    string
+	ViaGateway bool
+	CodingMode bool
+}
 
 func interactiveBackend() (*auth.Config, error) {
 	if !managedSettings.Present() {
 		return auth.BackendConfig()
 	}
 	if managedSettings.RequiredGuardrails.PackagePolicy {
-		return auth.ResolveBackend("websocket", "")
+		return auth.ResolveBackend(auth.BackendWebSocket, "")
 	}
 	return auth.ResolveBackend(managedSettings.Backend, managedSettings.Defaults.Backend)
 }
 
 func backendCommand(active string) tui.ExternalCommand {
-	return tui.ExternalCommand{Name: "backend", Usage: "/backend [websocket|claude-code|codex|adapter]",
-		Description: "List or save the agent backend for the next interactive chat",
-		Run: func(_ context.Context, args string) (tui.CommandResult, error) {
-			name := strings.TrimSpace(args)
-			if name != "" {
+	return backendCommandWithSwitch(active, nil)
+}
+
+func backendCommandWithSwitch(active string, onSwitch func(context.Context, BackendSwitchRequest) error) tui.ExternalCommand {
+	return tui.ExternalCommand{
+		Name:        "backend",
+		Usage:       "/backend [websocket|gateway|claude-code|codex|cursor-agent|antigravity|adapter] [--via-gateway] [--coding-mode]",
+		Description: "List, save, or switch the agent backend for interactive chat",
+		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
+			name, viaGateway, codingMode, err := parseBackendArgs(args)
+			if err != nil {
+				return tui.CommandResult{}, err
+			}
+
+			if name != "" || viaGateway != nil || codingMode != nil {
 				if managedSettings.Present() {
 					if managedSettings.Backend != "" {
 						return tui.CommandResult{}, managedSettings.Locked("backend")
 					}
-					if managedSettings.RequiredGuardrails.PackagePolicy && name != "websocket" {
+					if managedSettings.RequiredGuardrails.PackagePolicy && name != "" && name != auth.BackendWebSocket {
 						return tui.CommandResult{}, managedSettings.Locked("requiredGuardrails.packagePolicy")
 					}
 				}
-				if err := auth.SelectBackend(name); err != nil {
+				if err := auth.SelectBackendWithOptions(name, viaGateway, codingMode); err != nil {
 					return tui.CommandResult{}, err
 				}
-				return tui.CommandResult{Text: fmt.Sprintf("Saved backend: %s. Takes effect when you exit and start a new interactive chat. Active: %s. Print mode (-p) always uses websocket.", name, active)}, nil
+				cfg, opts, err := auth.ResolveBackendWithOptions("", "")
+				if err != nil {
+					return tui.CommandResult{}, err
+				}
+				target := cfg.Backend
+				if name != "" {
+					target = name
+				}
+
+				if onSwitch != nil {
+					req := BackendSwitchRequest{
+						Backend:    target,
+						ViaGateway: opts.ViaGateway,
+						CodingMode: opts.CodingMode,
+					}
+					if err := onSwitch(ctx, req); err != nil {
+						return tui.CommandResult{}, err
+					}
+					return tui.CommandResult{
+						Text: fmt.Sprintf("Switched active backend to %s (%s).", target, formatBackendFlags(opts)),
+					}, nil
+				}
+
+				return tui.CommandResult{
+					Text: fmt.Sprintf("Saved backend: %s (%s). Takes effect when you exit and start a new interactive chat. Active: %s. Print mode (-p) always uses websocket.",
+						target, formatBackendFlags(opts), active),
+				}, nil
 			}
+
 			cfg, err := interactiveBackend()
+			if err != nil {
+				return tui.CommandResult{}, err
+			}
+			opts, err := auth.LoadBackendOptions()
 			if err != nil {
 				return tui.CommandResult{}, err
 			}
 			if managedSettings.Present() && (managedSettings.Backend != "" || managedSettings.RequiredGuardrails.PackagePolicy) {
 				return tui.CommandResult{Text: fmt.Sprintf("Active: %s. Your organization requires %s for interactive chat. Print mode (-p) uses websocket.", active, cfg.Backend)}, nil
 			}
-			return tui.CommandResult{Text: fmt.Sprintf("Active: %s. Saved for next interactive chat: %s.\nwebsocket — Nullify hosted (default)\nclaude-code — installed Claude Code, separate provider login\ncodex — installed Codex, separate provider login\nadapter — configured compatible executable\nUse /backend <name>, then exit and restart. External backends send prompts and retrieved defensive data to that provider. Print mode (-p) always uses websocket.", active, cfg.Backend)}, nil
-		}}
+			return tui.CommandResult{Text: fmt.Sprintf(
+				"Active: %s. Saved for next interactive chat: %s (%s).\n"+
+					"websocket    — Nullify hosted WebSocket (default)\n"+
+					"gateway      — Direct Nullify AI Gateway SSE + in-process local & platform tools\n"+
+					"claude-code  — Installed Claude Code CLI (live stream-json, optional --via-gateway)\n"+
+					"codex        — Installed Codex CLI (live JSONL stream, optional --via-gateway)\n"+
+					"cursor-agent — Installed Cursor Agent CLI (live stream-json, optional --via-gateway)\n"+
+					"antigravity  — Installed Antigravity CLI (live stream, optional --via-gateway)\n"+
+					"adapter      — Configured compatible executable\n"+
+					"Use /backend <name> [--via-gateway|--no-via-gateway] [--coding-mode|--no-coding-mode]. Print mode (-p) always uses websocket.",
+				active, cfg.Backend, formatBackendFlags(opts))}, nil
+		},
+	}
+}
+
+func parseBackendArgs(raw string) (name string, viaGateway, codingMode *bool, err error) {
+	fields := strings.Fields(raw)
+	for _, f := range fields {
+		switch f {
+		case "--via-gateway":
+			viaGateway = new(true)
+		case "--no-via-gateway":
+			viaGateway = new(false)
+		case "--coding-mode":
+			codingMode = new(true)
+		case "--no-coding-mode":
+			codingMode = new(false)
+		default:
+			if strings.HasPrefix(f, "-") {
+				return "", nil, nil, fmt.Errorf("unknown flag %q; supported flags: --via-gateway, --no-via-gateway, --coding-mode, --no-coding-mode", f)
+			}
+			if name != "" {
+				return "", nil, nil, fmt.Errorf("unexpected extra argument %q", f)
+			}
+			name = f
+		}
+	}
+	return name, viaGateway, codingMode, nil
+}
+
+func formatBackendFlags(opts auth.BackendOptions) string {
+	var parts []string
+	if opts.ViaGateway {
+		parts = append(parts, "via-gateway=on")
+	} else {
+		parts = append(parts, "via-gateway=off")
+	}
+	if opts.CodingMode {
+		parts = append(parts, "coding-mode=on")
+	} else {
+		parts = append(parts, "coding-mode=off")
+	}
+	return strings.Join(parts, ", ")
 }
 
 func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, opts chatOptions, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
 	if managedSettings.Present() && managedSettings.RequiredGuardrails.PackagePolicy {
 		return tui.Options{}, usageError("your organization requires local package checks. Select the websocket backend")
 	}
+	if cfg.Backend == auth.BackendGateway {
+		mode, err := chatMode(opts.permissionMode)
+		if err != nil {
+			return tui.Options{}, err
+		}
+		personaMode, err := resolvePersonaMode()
+		if err != nil {
+			return tui.Options{}, err
+		}
+		return connectGatewayChat(ctx, prompt, opts, mode, personaMode, cwd, repo, logPath)
+	}
 	if opts.resume != "" || opts.continueChat || opts.modelID != "auto" && opts.modelID != "" || opts.permissionMode != "" || opts.ide {
 		return tui.Options{}, usageError("external backends do not support --resume, --continue, --model, --permission-mode or --ide; select websocket to use these options")
+	}
+	personaMode, err := resolvePersonaMode()
+	if err != nil {
+		return tui.Options{}, err
 	}
 	setup, err := prepareChatForBackend(ctx, false)
 	if err != nil {
@@ -73,19 +192,197 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, o
 	if err != nil {
 		return tui.Options{}, err
 	}
+
+	backendOpts, err := auth.LoadBackendOptions()
+	if err != nil {
+		return tui.Options{}, err
+	}
+
+	var gwProxy *gateway.Proxy
+	if backendOpts.ViaGateway {
+		mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
+		if err != nil {
+			return tui.Options{}, err
+		}
+		gwProxy, err = gateway.StartProxy(ctx, gateway.ProxyConfig{Tokens: mgr})
+		if err != nil {
+			return tui.Options{}, fmt.Errorf("start loopback ai gateway proxy: %w", err)
+		}
+	}
+
 	handler := server.NewStreamableHTTPServer(nullifymcp.NewDefensiveServer(client,
 		nullifymcp.Defaults{}), server.WithStateLess(true))
-	session := agentbackend.NewSession(agentbackend.Config{Name: cfg.Backend,
-		Adapter: cfg.Adapter, Handler: handler, Tools: nullifymcp.DefensiveTools()})
-	return tui.Options{Session: session, Backend: cfg.Backend,
-		Org: setup.orgName, TenantID: setup.tenant.ID, Host: setup.auth.DataHost,
-		Version: logger.Version, Cwd: cwd, Repo: repo, Folder: chatFolder(repo, cwd),
-		OS: runtime.GOOS, Arch: runtime.GOARCH, LogPath: logPath,
-		Prompt: prompt, Color: !noColor, StateDir: chatStateDir(),
-		Local:    tui.LocalTools{OffReason: "External backend: only defensive Nullify reads are available."},
-		Commands: append([]tui.ExternalCommand{backendCommand(cfg.Backend)}, readCommands(func(context.Context) (*api.Client, error) { return client, nil })...),
-		Info:     []string{"Backend: " + cfg.Backend + ". Prompts and retrieved defensive data go to this provider. Replies appear when each turn finishes. Use /context to check conversation size and /clear to start over."},
+	tools := nullifymcp.DefensiveTools()
+	provider := agentbackend.NewStaticToolProvider(handler, tools)
+
+	session := agentbackend.NewSession(agentbackend.Config{
+		Name:              cfg.Backend,
+		Adapter:           cfg.Adapter,
+		Handler:           handler,
+		ToolProvider:      provider,
+		Tools:             tools,
+		ViaGateway:        backendOpts.ViaGateway,
+		GatewayProxy:      gwProxy,
+		CloseProxyOnClose: gwProxy != nil,
+		CodingMode:        backendOpts.CodingMode,
+		WorkDir:           cwd,
+	})
+
+	info := "Backend: " + cfg.Backend + ". Replies stream live. Use /context to check conversation size and /clear to start over."
+	if backendOpts.ViaGateway {
+		info += " LLM requests route through the Nullify AI Gateway loopback proxy."
+	}
+	if backendOpts.CodingMode {
+		info += " Coding mode is enabled in this workspace."
+	}
+
+	clientFn := func(context.Context) (*api.Client, error) { return client, nil }
+	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))
+
+	return tui.Options{
+		Session:      session,
+		Backend:      cfg.Backend,
+		Org:          setup.orgName,
+		TenantID:     setup.tenant.ID,
+		Host:         setup.auth.DataHost,
+		Version:      logger.Version,
+		Cwd:          cwd,
+		Repo:         repo,
+		Folder:       chatFolder(repo, cwd),
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		LogPath:      logPath,
+		Prompt:       prompt,
+		Color:        !noColor,
+		StateDir:     chatStateDir(),
+		Local:        tui.LocalTools{OffReason: "External backend: only defensive Nullify reads are available."},
+		Commands:     append([]tui.ExternalCommand{backendCommandWithSwitch(cfg.Backend, nil)}, readCommands(clientFn)...),
+		PersonaMode:  personaMode,
+		OnModeChange: auth.SelectMode,
+		Budget:       chatBudgetFetcher(clientFn),
+		Fleet:        fleet,
+		HomeWidgets:  chatHomeWidgets(clientFn, fleet),
+		Info:         []string{info},
 	}, nil
+}
+
+func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mode permissions.Mode, personaMode auth.PersonaMode, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+	if opts.resume != "" || opts.continueChat || opts.ide {
+		return tui.Options{}, usageError("gateway backend does not support --resume, --continue or --ide; select websocket to use these options")
+	}
+
+	setup, err := prepareChatForBackend(ctx, false)
+	if err != nil {
+		return tui.Options{}, err
+	}
+	apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return tui.Options{}, err
+	}
+
+	mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return tui.Options{}, err
+	}
+	tok, err := mgr.Token(ctx)
+	if err != nil {
+		return tui.Options{}, fmt.Errorf("connect to ai gateway: %w", err)
+	}
+	gwClient, err := gateway.NewClient(gateway.ClientConfig{
+		Tokens:    mgr,
+		UserAgent: "Nullify-CLI/" + logger.Version,
+	})
+	if err != nil {
+		return tui.Options{}, err
+	}
+
+	local := prepareLocalTools(ctx, chat.General{LocalTools: true}, setup.auth.DataHost, cwd, mode, true)
+	wiring := wireChat(ctx, setup, local, cwd, ulid.Make().String())
+	mcpSrv := nullifymcp.NewDefensiveServer(apiClient, nullifymcp.Defaults{})
+	platExec, err := gateway.NewMCPPlatformExecutor(ctx, mcpSrv)
+	if err != nil {
+		return tui.Options{}, fmt.Errorf("initialize in-process platform tools: %w", err)
+	}
+
+	models := make([]chat.ModelOption, 0, len(tok.AllowedModels))
+	for _, m := range tok.AllowedModels {
+		models = append(models, chat.ModelOption{ID: m, Name: m})
+	}
+	selectedModel := opts.modelID
+	if (selectedModel == "" || selectedModel == "auto") && len(tok.AllowedModels) > 0 {
+		selectedModel = tok.AllowedModels[0]
+	}
+
+	var localDefs []localtools.Definition
+	if local.executor != nil {
+		for _, d := range local.declarations {
+			localDefs = append(localDefs, localtools.Definition{
+				Name:        d.Name,
+				Description: d.Description,
+				InputSchema: d.InputSchema,
+			})
+		}
+	}
+
+	session, err := gateway.NewSession(gateway.SessionConfig{
+		Client:        gwClient,
+		Model:         selectedModel,
+		LocalRunner:   local.executor,
+		LocalTools:    localDefs,
+		PlatformTools: platExec,
+	})
+	if err != nil {
+		return tui.Options{}, err
+	}
+
+	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))
+	info := append([]string{"Backend: gateway (direct Nullify AI Gateway SSE + in-process tools). Replies stream live. Use /clear to reset context."}, wiring.info...)
+
+	tuiOpts := tui.Options{
+		Session:  session,
+		Backend:  auth.BackendGateway,
+		Org:      setup.orgName,
+		TenantID: setup.tenant.ID,
+		Host:     setup.auth.DataHost,
+		Version:  logger.Version,
+		Cwd:      cwd,
+		Repo:     repo,
+		Folder:   chatFolder(repo, cwd),
+		OS:       runtime.GOOS,
+		Arch:     runtime.GOARCH,
+		LogPath:  logPath,
+		Prompt:   prompt,
+		Color:    !noColor,
+		StateDir: chatStateDir(),
+		Models:   models,
+		ModelID:  session.Model(),
+		Local: tui.LocalTools{
+			Declarations: local.declarations,
+			OffReason:    local.offReason,
+			TrustRoot:    local.trustRoot,
+			Trust:        wiring.trust,
+		},
+		Commands:     append(wiring.commands, backendCommandWithSwitch(auth.BackendGateway, nil)),
+		Hooks:        wiring.hooks,
+		Checkpoints:  wiring.checkpoints,
+		StatusLine:   wiring.statusLine,
+		Doctor:       wiring.doctor,
+		Usage:        wiring.usage,
+		PersonaMode:  personaMode,
+		OnModeChange: auth.SelectMode,
+		Budget:       chatBudgetFetcher(wiring.clientFn),
+		Fleet:        fleet,
+		HomeWidgets:  chatHomeWidgets(wiring.clientFn, fleet),
+		Notices:      wiring.notices,
+		Info:         info,
+		IDE:          newIDEBridge(cwd, local.home, local.engine),
+	}
+	if local.executor != nil {
+		tuiOpts.Local.Runner = local.executor
+		tuiOpts.Local.Engine = local.engine
+		tuiOpts.AddDir = local.engine.AddDir
+	}
+	return tuiOpts, nil
 }
 
 // ReadCommands returns the read-only chat commands for an embedded terminal.
@@ -104,7 +401,8 @@ func readCommands(client func(context.Context) (*api.Client, error)) []chatui.Ex
 	var commands []chatui.ExternalCommand
 	for _, c := range seccmd.New(seccmd.Deps{Client: client}).Commands() {
 		switch c.Name {
-		case "inbox", "reviews", "tickets", "activity", "campaigns", "findings", "triage", "repo", "network", "exposure", "vuln", "sbom", "posture", "threats", "search", "integrations", "memories":
+		case "inbox", "reviews", "tickets", "activity", "campaigns", "findings", "triage", "repo", "network", "exposure", "vuln", "sbom", "posture", "threats", "search", "integrations", "memories",
+			"owners", "logs", "traces", "docs", "blast-radius", "rules", "recipe", "budget", "firewall":
 			commands = append(commands, externalCommand(c))
 		}
 	}

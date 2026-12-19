@@ -357,24 +357,24 @@ func (r repository) inspect(ctx context.Context, p Policy, updates []Update) (fi
 	if err != nil {
 		return nil, nil, err
 	}
-	trusted := p.Signatures != Off && r.trustedConfig(ctx)
-	content := p.Secrets != Off || p.Packages != Off || p.Dependencies != Off || p.Integrity != Off
+	trusted := p.Signatures.Enabled() && r.trustedConfig(ctx)
+	content := p.Secrets.Enabled() || p.CodeVulns.Enabled() || p.Packages.Enabled() || p.Dependencies.Enabled() || p.Integrity.Enabled()
 	var messages []Change
 	for _, oid := range commits {
 		c, err := parseCommit(raw[oid])
 		if err != nil {
 			return findings, nil, err
 		}
-		if p.Author != Off && !employee(c.author, p.Domains) {
+		if p.Author.Enabled() && !employee(c.author, p.Domains) {
 			findings = append(findings, Finding{"author", fmt.Sprintf("Commit %.12s has an unapproved author domain.", oid)})
 		}
-		if p.Committer != Off && !employee(c.committer, p.Domains) {
+		if p.Committer.Enabled() && !employee(c.committer, p.Domains) {
 			findings = append(findings, Finding{"committer", fmt.Sprintf("Commit %.12s has an unapproved committer domain.", oid)})
 		}
-		if p.Signatures != Off && (!trusted || !r.signature(ctx, oid, c.committer)) {
+		if p.Signatures.Enabled() && (!trusted || !r.signature(ctx, oid, c.committer)) {
 			findings = append(findings, Finding{"signatures", fmt.Sprintf("Commit %.12s lacks a trusted signature for its committer.", oid)})
 		}
-		if !content && p.Automation == Off {
+		if !content && !p.Automation.Enabled() {
 			continue
 		}
 		files, err := r.changed(ctx, oid, c.parent)
@@ -391,11 +391,11 @@ func (r repository) inspect(ctx context.Context, p Policy, updates []Update) (fi
 				break
 			}
 		}
-		if p.Secrets != Off {
+		if p.Secrets.Enabled() {
 			messages = append(messages, Change{Commit: oid, Path: "COMMIT_EDITMSG", NewOID: oid, After: c.message})
 		}
 	}
-	if p.Secrets != Off {
+	if p.Secrets.Enabled() {
 		tags, err := r.tagMessages(ctx, updates)
 		if err != nil {
 			return findings, nil, err

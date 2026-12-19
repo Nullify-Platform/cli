@@ -1,0 +1,173 @@
+package pkgpolicy
+
+import (
+	"fmt"
+	"strings"
+)
+
+// EnforcementTier controls how Package Firewall v2 verdicts are enforced in the CLI.
+type EnforcementTier string
+
+const (
+	TierAudit             EnforcementTier = "audit"
+	TierWarn              EnforcementTier = "warn"
+	TierBlockWithOverride EnforcementTier = "block_with_override"
+	TierHardBlock         EnforcementTier = "hard_block"
+)
+
+// ParseEnforcementTier parses a server or config enforcement tier string, normalizing legacy aliases.
+func ParseEnforcementTier(s string) (EnforcementTier, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "hard_block", "enforce", "block":
+		return TierHardBlock, true
+	case "audit":
+		return TierAudit, true
+	case "warn", "monitor":
+		return TierWarn, true
+	case "block_with_override":
+		return TierBlockWithOverride, true
+	default:
+		return "", false
+	}
+}
+
+// Normalized returns the canonical tier, defaulting unknown/empty values to TierHardBlock.
+func (t EnforcementTier) Normalized() EnforcementTier {
+	parsed, ok := ParseEnforcementTier(string(t))
+	if !ok {
+		return TierHardBlock
+	}
+	return parsed
+}
+
+// NonOverridableRule reports whether a package firewall rule cannot be bypassed with a break-glass override.
+func NonOverridableRule(rule string) bool {
+	switch strings.ToLower(strings.TrimSpace(rule)) {
+	case "malware", "canary", "tenant_deny":
+		return true
+	default:
+		return false
+	}
+}
+
+// CanOverrideRule reports whether rule allows a developer break-glass override
+// given the tenant's allowLicenseOverride setting.
+func CanOverrideRule(rule string, allowLicenseOverride bool) bool {
+	if NonOverridableRule(rule) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(rule)) {
+	case "license", "license_unknown":
+		return allowLicenseOverride
+	default:
+		return true
+	}
+}
+
+// CanOverride reports whether a blocked verdict allows a developer break-glass override under tier.
+func (v Verdict) CanOverride(tier EnforcementTier, allowLicenseOverride bool) bool {
+	if v.Status != StatusBlocked {
+		return false
+	}
+	if !CanOverrideRule(v.Rule, allowLicenseOverride) {
+		return false
+	}
+	eff := effectiveVerdictTier(v, tier)
+	return eff == TierBlockWithOverride
+}
+
+func effectiveVerdictTier(v Verdict, policyTier EnforcementTier) EnforcementTier {
+	if policyTier != "" {
+		return policyTier.Normalized()
+	}
+	if v.EnforcementTier != "" {
+		return v.EnforcementTier.Normalized()
+	}
+	switch strings.ToLower(v.Action) {
+	case "audit":
+		return TierAudit
+	case "warn":
+		return TierWarn
+	case "block_with_override":
+		return TierBlockWithOverride
+	default:
+		return TierHardBlock
+	}
+}
+
+// TierEvaluation summarizes how a Report behaves under a Package Firewall v2 enforcement tier.
+type TierEvaluation struct {
+	Tier        EnforcementTier
+	Allow       bool
+	Silent      bool
+	Audited     []Verdict
+	Warned      []Verdict
+	Blocked     []Verdict
+	HardBlocked []Verdict
+	Overridable bool
+}
+
+// EvaluateTier evaluates all verdicts in r under the given enforcement tier and
+// license override policy.
+func (r Report) EvaluateTier(tier EnforcementTier, allowLicenseOverride bool) TierEvaluation {
+	eval := TierEvaluation{
+		Tier:  tier.Normalized(),
+		Allow: true,
+	}
+	if tier == "" {
+		eval.Tier = ""
+	}
+	for _, v := range r.Verdicts {
+		isDenied := v.Status == StatusBlocked || (r.DenyUnchecked && v.Ruling() != RulingAllow)
+		if !isDenied {
+			continue
+		}
+		eff := effectiveVerdictTier(v, tier)
+		if eval.Tier == "" {
+			eval.Tier = eff
+		}
+		switch eff {
+		case TierAudit:
+			eval.Audited = append(eval.Audited, v)
+		case TierWarn:
+			eval.Warned = append(eval.Warned, v)
+		case TierBlockWithOverride:
+			eval.Allow = false
+			eval.Blocked = append(eval.Blocked, v)
+			if !CanOverrideRule(v.Rule, allowLicenseOverride) || v.Status != StatusBlocked {
+				eval.HardBlocked = append(eval.HardBlocked, v)
+			}
+		default:
+			eval.Allow = false
+			eval.Blocked = append(eval.Blocked, v)
+			eval.HardBlocked = append(eval.HardBlocked, v)
+		}
+	}
+	if eval.Tier == "" {
+		eval.Tier = TierHardBlock
+	}
+	eval.Silent = eval.Allow && len(eval.Audited) > 0 && len(eval.Warned) == 0
+	eval.Overridable = !eval.Allow && len(eval.Blocked) > 0 && len(eval.HardBlocked) == 0
+	return eval
+}
+
+// PackageCoordinate formats a package as <ecosystem>:<name>[@<version>].
+func PackageCoordinate(p Package) string {
+	coord := fmt.Sprintf("%s:%s", p.Ecosystem, p.Name)
+	if p.Version != "" {
+		coord += "@" + p.Version
+	} else if p.Spec != "" {
+		coord += "@" + p.Spec
+	}
+	return coord
+}
+
+// OverrideCommandHint formats the exact break-glass command for nullify packages run.
+func OverrideCommandHint(args []string) string {
+	return fmt.Sprintf(`nullify packages run --override-reason "<reason>" -- %s`, strings.Join(args, " "))
+}
+
+// ExceptionRequestHint formats the exact CLI command to request a package firewall exception.
+func ExceptionRequestHint(p Package) string {
+	return fmt.Sprintf(`nullify packages request %s --reason "<reason>"`, PackageCoordinate(p))
+}

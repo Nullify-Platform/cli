@@ -89,5 +89,15 @@ func (s *Service) Commands() []Command {
 		{Name: "search", Usage: "/search [--source all|memories|assets|findings|documents|tickets] <query>", Description: "Search memories, assets, findings and documents or look up tickets", Run: s.search},
 		{Name: "integrations", Usage: "/integrations [slack|linear]", Description: "Check connections, browse Slack channels or list Linear teams", Run: s.integrations},
 		{Name: "memories", Usage: "/memories [query]", Description: "List or search your organisation's memories", Run: s.Memories},
+		{Name: "owners", Usage: ownersUsage, Description: "Show owning team, CODEOWNERS, Slack channel, ticket project and reviewers", Run: s.Owners},
+		{Name: "logs", Usage: logsUsage, Description: "Query connected observability providers for recent matching logs", Run: s.Logs},
+		{Name: "traces", Usage: tracesUsage, Description: "Query distributed traces from connected observability providers", Run: s.Traces},
+		{Name: "docs", Usage: docsUsage, Description: "List, search or read Vault runbooks and architecture docs", Run: s.Docs},
+		{Name: "blast-radius", Usage: blastRadiusUsage, Description: "Show asset graph internet reachability and attack paths", Run: s.BlastRadius},
+		{Name: "rules", Usage: rulesUsage, Description: "Show company and team ways-of-working ground rules", Run: s.Rules},
+		{Name: "remember", Usage: rememberUsage, Description: "Save a scoped cognitive memory, after you approve", Run: s.Remember},
+		{Name: "recipe", Usage: recipeUsage, Description: "Display the verified build, test and run execution recipe for this repository", Run: s.Recipe},
+		{Name: "budget", Usage: budgetUsage, Description: "Show your personal AI billing usage and limits", Run: s.Budget},
+		{Name: "firewall", Usage: firewallUsage, Description: "Show active Package Firewall and Git Firewall policy status and recent overrides", Run: s.Firewall},
 	}
 }

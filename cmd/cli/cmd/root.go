@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -30,6 +31,7 @@ var (
 	host      string
 	caBundle  string
 	orgFlag   string
+	modeFlag  string
 	verbose   bool
 	debug     bool
 	quiet     bool
@@ -62,6 +64,11 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 			}
 		default:
 			return usageError("unknown output format %q: choose json, table, yaml or sarif", outputFmt)
+		}
+	}
+	if flag := cmd.Flags().Lookup("mode"); flag != nil && flag.Changed && flag == cmd.Root().PersistentFlags().Lookup("mode") {
+		if _, err := auth.ParsePersonaMode(modeFlag); err != nil {
+			return usageError("invalid --mode %q: choose dev or sec", modeFlag)
 		}
 	}
 	if noColor || os.Getenv("NO_COLOR") != "" {
@@ -97,6 +104,10 @@ func configuredCABundle() string {
 }
 
 func Execute() error {
+	return executeWithFirewall(context.Background())
+}
+
+func executeWithFirewall(ctx context.Context) error {
 	args, err := firewallArgs(os.Args)
 	if err != nil {
 		fmt.Fprintln(rootCmd.ErrOrStderr(), err)
@@ -105,7 +116,7 @@ func Execute() error {
 	if args != nil {
 		rootCmd.SetArgs(args)
 	}
-	return execute(context.Background())
+	return execute(ctx)
 }
 
 func execute(ctx context.Context) error {
@@ -178,6 +189,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Nullify Cloud (nullify.ai), dedicated instance (acme.nullify.ai) or self-hosted API (https://nullify.example.com/api)")
 	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE)")
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
+	rootCmd.PersistentFlags().StringVar(&modeFlag, "mode", "", "Persona mode: dev (Developer) or sec (Security Engineer) (default $NULLIFY_MODE or saved config)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
 	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "json", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
@@ -213,8 +225,38 @@ func init() {
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
 	commands.RegisterScanFileCommand(secretsCmd)
-	rootCmd.AddCommand(selfhostedCommand())
+	attachContextHookCmd(hooksCmd)
+	rootCmd.AddCommand(
+		selfhostedCommand(),
+		newGatewayCmd(),
+		newDaemonCmd(),
+		newHostsCmd(),
+		newSandboxCmd(),
+		newUsageCmd(),
+	)
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
+}
+
+func resolvePersonaMode() (auth.PersonaMode, error) {
+	if strings.TrimSpace(modeFlag) != "" {
+		mode, err := auth.ParsePersonaMode(modeFlag)
+		if err != nil {
+			return "", usageError("invalid --mode %q: choose dev or sec", modeFlag)
+		}
+		return mode, nil
+	}
+	if envMode := strings.TrimSpace(os.Getenv("NULLIFY_MODE")); envMode != "" {
+		mode, err := auth.ParsePersonaMode(envMode)
+		if err != nil {
+			return "", usageError("invalid NULLIFY_MODE %q: choose dev or sec", envMode)
+		}
+		return mode, nil
+	}
+	mode, err := auth.ResolveMode("", auth.ModeDev)
+	if err != nil {
+		return auth.ModeDev, nil
+	}
+	return mode, nil
 }
 
 // selfhostedCommand returns nullify selfhosted with the token flags of the

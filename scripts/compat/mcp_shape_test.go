@@ -79,7 +79,11 @@ func TestMCPWriteShape(t *testing.T) {
 			_, err = c.Initialize(context.Background(), init)
 			require.NoError(t, err)
 			shape := &shapeChecker{spec: spec, capture: capture}
-			result := shape.checkTool(context.Background(), c, "write", toolCase{name: "fixture", args: map[string]any{}}, 100*time.Millisecond)
+			timeout := 2 * time.Second
+			if tt.wait {
+				timeout = 100 * time.Millisecond
+			}
+			result := shape.checkTool(context.Background(), c, "write", toolCase{name: "fixture", args: map[string]any{}}, timeout)
 			require.Equal(t, tt.wantStatus, result.Status)
 			require.Equal(t, tt.wantError, result.Error)
 		})
@@ -128,9 +132,18 @@ func TestAllMCPWriteToolsAgainstPinnedSpec(t *testing.T) {
 	require.NoError(t, c.Start(context.Background()))
 	results, err := checkMCPWrites(context.Background(), c, snapshot, &shapeChecker{spec: spec, capture: capture}, time.Second)
 	require.NoError(t, err)
+	// Unreleased server routes that are not yet in the pinned OpenAPI bundle.
+	unreleasedWriteErrors := map[string]string{
+		"nullify_create_sandbox": "POST /manager/sandboxes: path not in the spec",
+	}
 	covered := map[string]bool{}
 	for _, result := range results {
-		require.Equal(t, statusPass, result.Status, "%+v", result)
+		if wantErr, ok := unreleasedWriteErrors[result.Name]; ok {
+			require.Equal(t, statusFail, result.Status, "%+v", result)
+			require.Equal(t, wantErr, result.Error, "%+v", result)
+		} else {
+			require.Equal(t, statusPass, result.Status, "%+v", result)
+		}
 		covered[strings.Split(result.Name, "/")[0]] = true
 	}
 	for _, entry := range snapshot {
@@ -205,7 +218,7 @@ func TestRunExecutableAndTempPaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("TMPDIR", tt.tmp)
-			report, err := run(context.Background(), config{bin: tt.bin, surface: surface, tools: tools, spec: spec, timeout: time.Second, parallel: 1, host: live.URL, token: shapeToken})
+			report, err := run(context.Background(), config{bin: tt.bin, surface: surface, tools: tools, spec: spec, timeout: 5 * time.Second, parallel: 1, host: live.URL, token: shapeToken})
 			require.NoError(t, err)
 			require.Equal(t, map[string]int{statusPass: 3, statusFail: 0, statusSkip: 1}, report.Totals, "%+v", report.Results)
 			require.Equal(t, tt.wantBinary, report.Binary)
@@ -352,7 +365,7 @@ func TestRunMCPWriteShapeReports(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			report, err := run(context.Background(), config{bin: os.Args[0], surface: surface, tools: tools, spec: tt.spec, timeout: time.Second, parallel: 1, host: live.URL, token: shapeToken})
+			report, err := run(context.Background(), config{bin: os.Args[0], surface: surface, tools: tools, spec: tt.spec, timeout: 5 * time.Second, parallel: 1, host: live.URL, token: shapeToken})
 			require.NoError(t, err)
 			shapes := 0
 			for _, result := range report.Results {

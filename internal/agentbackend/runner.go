@@ -1,9 +1,11 @@
 package agentbackend
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
@@ -21,91 +24,291 @@ const maxOutput = 4 << 20
 // Config selects the provider executable. Adapter uses the documented stdin /
 // stdout contract, with literal argv and no shell interpolation.
 type Config struct {
-	Name    string
-	Adapter []string
-	Handler http.Handler
-	Tools   []string
+	Name         string
+	Adapter      []string
+	Handler      http.Handler
+	ToolProvider BridgeToolProvider
+	Tools        []string
+	// ViaGateway routes external CLI LLM requests through GatewayProxy instead of direct provider credentials.
+	ViaGateway bool
+	// GatewayProxy is the loopback AI Gateway reverse proxy used when ViaGateway is true.
+	GatewayProxy *gateway.Proxy
+	// CloseProxyOnClose closes GatewayProxy when a Session built from this Config closes.
+	CloseProxyOnClose bool
+	// CodingMode runs the external CLI in WorkDir with workspace tools enabled instead of a read-only temp dir.
+	CodingMode bool
+	// WorkDir is the repository directory used when CodingMode is true.
+	WorkDir string
+	// SessionID resumes a previous provider session when supported by the provider CLI.
+	SessionID string
+	// OnUpdate receives live streaming output updates from the provider subprocess.
+	OnUpdate func(StreamUpdate)
+	// LookPath overrides exec.LookPath for binary detection in tests.
+	LookPath func(string) (string, error)
 }
 
 // Run invokes one provider turn. It never passes tenant credentials, inherited
 // Nullify environment variables, or the unrestricted tool registry.
 func Run(ctx context.Context, cfg Config, prompt string) (string, error) {
-	env, err := launchEnvironment(cfg.Name)
+	res, err := RunStream(ctx, cfg, prompt)
 	if err != nil {
 		return "", err
 	}
-	return run(ctx, cfg, prompt, env)
+	return res.Answer, nil
+}
+
+// RunStream invokes one provider turn, emitting live StreamUpdate deltas to cfg.OnUpdate
+// and returning the final answer and optional provider session ID.
+func RunStream(ctx context.Context, cfg Config, prompt string) (RunResult, error) {
+	env, err := launchEnvironment(cfg.Name)
+	if err != nil {
+		return RunResult{}, err
+	}
+	return runStream(ctx, cfg, prompt, env)
 }
 
 func run(ctx context.Context, cfg Config, prompt string, env []string) (string, error) {
+	res, err := runStream(ctx, cfg, prompt, env)
+	if err != nil {
+		return "", err
+	}
+	return res.Answer, nil
+}
+
+func runStream(ctx context.Context, cfg Config, prompt string, env []string) (RunResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	bridge, err := StartBridge(ctx, cfg.Handler)
+
+	provider := cfg.ToolProvider
+	if provider == nil {
+		provider = NewStaticToolProvider(cfg.Handler, cfg.Tools)
+	}
+	bridge, err := StartBridgeWithProvider(ctx, provider)
 	if err != nil {
-		return "", fmt.Errorf("start defensive bridge: %w", err)
+		return RunResult{}, fmt.Errorf("start defensive bridge: %w", err)
 	}
 	defer bridge.Close()
-	dir, err := os.MkdirTemp("", "nullify-agent-")
+
+	tempDir, err := os.MkdirTemp("", "nullify-agent-")
 	if err != nil {
-		return "", err
+		return RunResult{}, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	argv, err := invocation(cfg, bridge, dir)
+	defer func() { _ = os.RemoveAll(tempDir) }()
+
+	if len(cfg.Tools) == 0 && len(bridge.Tools) > 0 {
+		cfg.Tools = bridge.Tools
+	}
+
+	argv, err := invocation(cfg, bridge, tempDir)
 	if err != nil {
-		return "", err
+		return RunResult{}, err
 	}
+
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = dir // Never discover project hooks, skills or MCP servers.
-	cmd.Env = append(env[:len(env):len(env)], "NULLIFY_AGENT_MCP_URL="+bridge.URL,
-		"NULLIFY_AGENT_MCP_TOKEN="+bridge.Token)
+	if cfg.CodingMode && strings.TrimSpace(cfg.WorkDir) != "" {
+		cmd.Dir = cfg.WorkDir
+	} else {
+		cmd.Dir = tempDir // Never discover project hooks, skills or MCP servers in defensive mode.
+	}
+
+	childEnv := append(env[:len(env):len(env)],
+		"NULLIFY_AGENT_MCP_URL="+bridge.URL,
+		"NULLIFY_AGENT_MCP_TOKEN="+bridge.Token,
+	)
+	if cfg.ViaGateway && cfg.GatewayProxy != nil {
+		childEnv = applyEnvOverrides(childEnv, cfg.GatewayProxy.EnvForChild(gatewayProviderForBackend(cfg.Name)))
+	}
+	cmd.Env = childEnv
 	cmd.Stdin = strings.NewReader(prompt)
-	stdout, stderr := &limitedOutput{cancel: cancel}, &limitedOutput{cancel: cancel}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return RunResult{}, fmt.Errorf("open %s stdout: %w", cfg.Name, err)
+	}
+	stderr := &limitedOutput{cancel: cancel}
+	cmd.Stderr = stderr
 	cmd.WaitDelay = 2 * time.Second
 	containProcess(cmd)
-	err = cmd.Run()
-	if stdout.overflow || stderr.overflow {
-		return "", fmt.Errorf("%s output exceeds 4 MiB", cfg.Name)
+
+	if err := cmd.Start(); err != nil {
+		return RunResult{}, fmt.Errorf("%s failed: %w; check its installation and provider login", cfg.Name, err)
 	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if cfg.Name == "claude-code" {
-		var failure struct {
-			Status int `json:"api_error_status"`
+
+	parser := newStreamParser(cfg.Name, cfg.OnUpdate)
+	var (
+		rawAdapterBuf bytes.Buffer
+		stdoutOver    bool
+		parseErr      error
+	)
+
+	if cfg.Name == "adapter" {
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := stdoutPipe.Read(buf)
+			if n > 0 {
+				if rawAdapterBuf.Len()+n > maxOutput {
+					stdoutOver = true
+					cancel()
+					break
+				}
+				rawAdapterBuf.Write(buf[:n])
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				break
+			}
 		}
-		if json.Unmarshal(stdout.Bytes(), &failure) == nil {
-			switch failure.Status {
-			case http.StatusTooManyRequests:
-				return "", fmt.Errorf("claude-code returned HTTP 429. Check the selected profile and its /usage report before retrying")
-			case http.StatusUnauthorized:
-				return "", fmt.Errorf("claude-code authentication failed (401). Sign in to Claude Code and try again")
-			case 529:
-				return "", fmt.Errorf("claude-code is overloaded (529). Try again later")
+	} else {
+		br := bufio.NewReaderSize(stdoutPipe, 64*1024)
+		totalBytes := 0
+		for {
+			line, rerr := br.ReadString('\n')
+			if len(line) > 0 {
+				totalBytes += len(line)
+				if totalBytes > maxOutput {
+					stdoutOver = true
+					cancel()
+					break
+				}
+				if parseErr == nil {
+					if ferr := parser.FeedLine(strings.TrimRight(line, "\r\n")); ferr != nil {
+						parseErr = ferr
+					}
+				}
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				break
 			}
 		}
 	}
-	if err != nil {
-		return "", fmt.Errorf("%s failed: %w; check its installation and provider login", cfg.Name, err)
+
+	waitErr := cmd.Wait()
+	if stdoutOver || stderr.overflow {
+		return RunResult{}, fmt.Errorf("%s output exceeds 4 MiB", cfg.Name)
 	}
-	return decodeOutput(cfg.Name, stdout.Bytes())
+	if ctx.Err() != nil {
+		return RunResult{}, ctx.Err()
+	}
+
+	if cfg.Name == "claude-code" {
+		switch parser.APIErrorStatus() {
+		case http.StatusTooManyRequests:
+			return RunResult{}, fmt.Errorf("claude-code returned HTTP 429. Check the selected profile and its /usage report before retrying")
+		case http.StatusUnauthorized:
+			return RunResult{}, fmt.Errorf("claude-code authentication failed (401). Sign in to Claude Code and try again")
+		case 529:
+			return RunResult{}, fmt.Errorf("claude-code is overloaded (529). Try again later")
+		}
+	}
+
+	if waitErr != nil {
+		return RunResult{}, fmt.Errorf("%s failed: %w; check its installation and provider login", cfg.Name, waitErr)
+	}
+
+	if cfg.Name == "adapter" {
+		answer := rawAdapterBuf.String()
+		if strings.TrimSpace(answer) == "" {
+			return RunResult{}, fmt.Errorf("%s returned no answer", cfg.Name)
+		}
+		return RunResult{Answer: answer}, nil
+	}
+
+	if parseErr != nil {
+		return RunResult{}, parseErr
+	}
+	return parser.Finalize()
+}
+
+func gatewayProviderForBackend(name string) string {
+	switch name {
+	case "claude-code":
+		return "anthropic"
+	case "codex":
+		return "openai"
+	default:
+		return "all"
+	}
+}
+
+func applyEnvOverrides(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, replaced := overrides[key]; replaced {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for k, v := range overrides {
+		if v == "" {
+			continue
+		}
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func detectBinary(lookPath func(string) (string, error), candidates ...string) string {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	for _, c := range candidates {
+		if _, err := lookPath(c); err == nil {
+			return c
+		}
+	}
+	if len(candidates) > 0 {
+		return candidates[0]
+	}
+	return ""
+}
+
+func writeMCPConfig(dir string, b *Bridge) (string, error) {
+	data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"nullify": map[string]any{
+			"type": "http",
+			"url":  b.URL,
+			"headers": map[string]string{
+				"Authorization": "Bearer " + b.Token,
+			},
+		},
+	}})
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "mcp.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func invocation(cfg Config, b *Bridge, dir string) ([]string, error) {
 	switch cfg.Name {
 	case "claude-code":
-		data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
-			"nullify": map[string]any{"type": "http", "url": b.URL,
-				"headers": map[string]string{"Authorization": "Bearer " + b.Token}},
-		}})
+		path, err := writeMCPConfig(dir, b)
 		if err != nil {
 			return nil, err
 		}
-		path := filepath.Join(dir, "mcp.json")
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			return nil, err
+		if cfg.CodingMode {
+			args := []string{"claude", "-p", "--output-format", "stream-json",
+				"--verbose", "--include-partial-messages",
+				"--mcp-config", path}
+			if cfg.SessionID != "" {
+				args = append(args, "--resume", cfg.SessionID)
+			}
+			return args, nil
 		}
-		args := []string{"claude", "-p", "--output-format", "json",
+		args := []string{"claude", "-p", "--output-format", "stream-json",
+			"--verbose", "--include-partial-messages",
 			"--no-session-persistence", "--restricted", "--tools", "",
 			"--disable-slash-commands", "--setting-sources", "",
 			"--strict-mcp-config", "--mcp-config", path,
@@ -114,16 +317,52 @@ func invocation(cfg Config, b *Bridge, dir string) ([]string, error) {
 			args = append(args, "--allowedTools", "mcp__nullify__"+name)
 		}
 		return args, nil
+
 	case "codex":
-		url, _ := json.Marshal(b.URL)
+		urlJSON, _ := json.Marshal(b.URL)
+		if cfg.CodingMode {
+			return []string{"codex", "exec", "--json",
+				"--sandbox", "workspace-write",
+				"-c", "mcp_servers.nullify.url=" + string(urlJSON),
+				"-c", `mcp_servers.nullify.bearer_token_env_var="NULLIFY_AGENT_MCP_TOKEN"`,
+				"-c", `mcp_servers.nullify.required=true`, "-"}, nil
+		}
 		return []string{"codex", "exec", "--json", "--ephemeral",
 			"--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
 			"--sandbox", "read-only", "--disable", "shell_tool",
 			"--disable", "shell_snapshot", "--disable", "multi_agent",
 			"-c", `web_search="disabled"`,
-			"-c", "mcp_servers.nullify.url=" + string(url),
+			"-c", "mcp_servers.nullify.url=" + string(urlJSON),
 			"-c", `mcp_servers.nullify.bearer_token_env_var="NULLIFY_AGENT_MCP_TOKEN"`,
 			"-c", `mcp_servers.nullify.required=true`, "-"}, nil
+
+	case "cursor-agent":
+		path, err := writeMCPConfig(dir, b)
+		if err != nil {
+			return nil, err
+		}
+		bin := detectBinary(cfg.LookPath, "cursor-agent", "agent")
+		args := []string{bin, "--print", "--output-format", "stream-json", "--mcp-config", path}
+		if cfg.CodingMode && strings.TrimSpace(cfg.WorkDir) != "" {
+			args = append(args, "--workspace", cfg.WorkDir)
+		}
+		if cfg.SessionID != "" {
+			args = append(args, "--resume", cfg.SessionID)
+		}
+		return args, nil
+
+	case "antigravity":
+		path, err := writeMCPConfig(dir, b)
+		if err != nil {
+			return nil, err
+		}
+		bin := detectBinary(cfg.LookPath, "antigravity", "agy")
+		args := []string{bin, "--print", "--output-format", "stream-json", "--mcp-config", path}
+		if cfg.SessionID != "" {
+			args = append(args, "--resume", cfg.SessionID)
+		}
+		return args, nil
+
 	case "adapter":
 		if len(cfg.Adapter) > 0 && cfg.Adapter[0] != "" {
 			return append([]string(nil), cfg.Adapter...), nil
@@ -166,6 +405,16 @@ func providerEnvironment(name string, env []string) []string {
 	case "codex":
 		allowed["CODEX_HOME"] = true
 		allowed["OPENAI_API_KEY"] = true
+	case "cursor-agent":
+		allowed["CURSOR_API_KEY"] = true
+		allowed["CURSOR_CONFIG_DIR"] = true
+		allowed["ANTHROPIC_API_KEY"] = true
+		allowed["OPENAI_API_KEY"] = true
+	case "antigravity":
+		allowed["ANTIGRAVITY_API_KEY"] = true
+		allowed["ANTIGRAVITY_CONFIG_DIR"] = true
+		allowed["GEMINI_API_KEY"] = true
+		allowed["GOOGLE_API_KEY"] = true
 	}
 	var out []string
 	for _, entry := range env {
@@ -192,58 +441,4 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("provider output exceeds limit")
 	}
 	return b.buffer.Write(p)
-}
-
-func decodeOutput(name string, data []byte) (string, error) {
-	var answer string
-	switch name {
-	case "adapter":
-		answer = string(data)
-	case "claude-code":
-		var result struct {
-			Type    string `json:"type"`
-			Result  string `json:"result"`
-			IsError bool   `json:"is_error"`
-		}
-		if err := json.Unmarshal(data, &result); err != nil || result.Type != "result" || result.IsError {
-			return "", fmt.Errorf("claude-code returned an invalid or failed result")
-		}
-		answer = result.Result
-	case "codex":
-		dec := json.NewDecoder(bytes.NewReader(data))
-		completed := false
-		for {
-			var event struct {
-				Type string `json:"type"`
-				Item struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"item"`
-			}
-			err := dec.Decode(&event)
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return "", fmt.Errorf("codex returned invalid JSON: %w", err)
-			}
-			switch event.Type {
-			case "turn.failed", "error":
-				return "", fmt.Errorf("codex reported a failed turn")
-			case "turn.completed":
-				completed = true
-			case "item.completed":
-				if event.Item.Type == "agent_message" {
-					answer = event.Item.Text
-				}
-			}
-		}
-		if !completed {
-			return "", fmt.Errorf("codex did not complete the turn")
-		}
-	}
-	if strings.TrimSpace(answer) == "" {
-		return "", fmt.Errorf("%s returned no answer", name)
-	}
-	return answer, nil
 }

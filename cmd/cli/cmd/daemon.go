@@ -1,0 +1,179 @@
+package cmd
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"text/tabwriter"
+
+	"github.com/nullify-platform/cli/internal/daemon"
+	"github.com/spf13/cobra"
+)
+
+func newDaemonCmd() *cobra.Command {
+	var baseDir string
+
+	root := &cobra.Command{
+		Use:   "daemon",
+		Short: "Manage the Nullify local agent daemon and resumable stdio bridge",
+		Long:  "Run and manage the zero-tmux Nullify agent daemon so coding agents keep running across SSH disconnects and resume with zero lost events.",
+	}
+	root.PersistentFlags().StringVar(&baseDir, "dir", "", "daemon state directory (default ~/.nullify/daemon)")
+
+	var foreground bool
+	startCmd := &cobra.Command{
+		Use:   "start",
+		Short: "Start the Nullify agent daemon",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if foreground {
+				return runDaemonForeground(cmd, baseDir)
+			}
+			status, err := daemon.StartBackground(cmd.Context(), "", baseDir)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Daemon running (pid=%d, socket=%s, epoch=%s)\n", status.PID, status.SocketPath, status.Epoch)
+			return nil
+		},
+	}
+	startCmd.Flags().BoolVar(&foreground, "foreground", false, "run the daemon in the foreground instead of detaching")
+
+	stopCmd := &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the running Nullify agent daemon",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := daemon.StopLocalDaemon(cmd.Context(), baseDir); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Daemon stopped.")
+			return nil
+		},
+	}
+
+	var statusJSON bool
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show daemon liveness, PID, socket path, and active session count",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status, err := daemon.CheckStatus(cmd.Context(), baseDir)
+			if err != nil {
+				return err
+			}
+			if statusJSON || outputFmt == "json" && cmd.Flags().Lookup("output") != nil && cmd.Flags().Lookup("output").Changed {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(status)
+			}
+			if status.Running {
+				fmt.Fprintf(cmd.OutOrStdout(), "Status:   running\nPID:      %d\nEpoch:    %s\nSocket:   %s\nSessions: %d\n",
+					status.PID, status.Epoch, status.SocketPath, status.Sessions)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Status:   stopped\nSocket:   %s\n", status.SocketPath)
+			}
+			return nil
+		},
+	}
+	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "output daemon status as JSON")
+
+	var stdioMode bool
+	var autoStart bool
+	serveCmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Run the daemon listener or a stateless NDJSON stdio bridge for SSH",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if stdioMode {
+				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+				defer cancel()
+				return daemon.ServeStdio(ctx, daemon.StdioOptions{
+					BaseDir:   baseDir,
+					AutoStart: autoStart,
+				}, cmd.InOrStdin(), cmd.OutOrStdout())
+			}
+			return runDaemonForeground(cmd, baseDir)
+		},
+	}
+	serveCmd.Flags().BoolVar(&stdioMode, "stdio", false, "bridge NDJSON over stdin/stdout to daemon.sock (for ssh -T)")
+	serveCmd.Flags().BoolVar(&autoStart, "auto-start", true, "automatically start the daemon if not running in --stdio mode")
+
+	var dryRun, noEnable bool
+	installCmd := &cobra.Command{
+		Use:   "install-service",
+		Short: "Install a systemd user unit (Linux) or launchd agent (macOS) for the daemon",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			res, err := daemon.InstallService(cmd.Context(), daemon.ServiceInstallOptions{
+				BaseDir: baseDir,
+				DryRun:  dryRun,
+				Enable:  !noEnable,
+			})
+			if err != nil {
+				return err
+			}
+			if dryRun {
+				fmt.Fprintf(cmd.OutOrStdout(), "# %s\n%s", res.Path, res.Content)
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Installed %s service at %s (enabled=%v)\n", res.Platform, res.Path, res.Enabled)
+			return nil
+		},
+	}
+	installCmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the generated service file without writing or enabling it")
+	installCmd.Flags().BoolVar(&noEnable, "no-enable", false, "write the service file without calling systemctl/launchctl")
+
+	var sessionsJSON bool
+	sessionsCmd := &cobra.Command{
+		Use:   "sessions",
+		Short: "List sessions managed by the local daemon",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dir := baseDir
+			if dir == "" {
+				var err error
+				dir, err = daemon.DefaultBaseDir()
+				if err != nil {
+					return err
+				}
+			}
+			c := daemon.NewLocalClient(daemon.SocketPath(dir), dir)
+			sessions, err := c.ListSessions(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if sessionsJSON {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(sessions)
+			}
+			if len(sessions) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No daemon sessions.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tAGENT\tSTATUS\tSEQ\tWORKDIR")
+			for _, s := range sessions {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", s.ID, s.Agent, s.Status, s.LastSeq, s.WorkDir)
+			}
+			return tw.Flush()
+		},
+	}
+	sessionsCmd.Flags().BoolVar(&sessionsJSON, "json", false, "output sessions as JSON")
+
+	root.AddCommand(startCmd, stopCmd, statusCmd, serveCmd, installCmd, sessionsCmd)
+	return root
+}
+
+func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
+	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return srv.Serve(ctx)
+}

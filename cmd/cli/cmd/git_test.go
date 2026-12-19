@@ -189,3 +189,114 @@ func TestGitPushOptionParsing(t *testing.T) {
 		require.Error(t, err, option)
 	}
 }
+
+func TestGitCommitOptionParsingAndInterception(t *testing.T) {
+	for _, allowed := range [][]string{
+		{"-m", "feat: add scanner"},
+		{"-am", "fix: handle edge case"},
+		{"-m", "-n"},
+		{"--message=--no-verify"},
+		{"--", "-n", "--no-verify"},
+	} {
+		require.NoError(t, parseCommitOptions(allowed), allowed)
+	}
+	for _, rejected := range [][]string{
+		{"-n", "-m", "skip"},
+		{"-an", "-m", "skip"},
+		{"-u", "-n", "-m", "x"},
+		{"-S", "-n", "-m", "x"},
+		{"--untracked-files", "--no-verify", "-m", "x"},
+		{"--no-verify", "-m", "skip"},
+		{"--no-ver", "-m", "skip"},
+		{"-m", "skip", "--no-verify"},
+	} {
+		require.Error(t, parseCommitOptions(rejected), rejected)
+	}
+
+	cmd := &cobra.Command{}
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	for _, args := range [][]string{
+		{"commit", "--no-verify", "-m", "bypass"},
+		{"commit", "-n", "-m", "bypass"},
+		{"commit", "-u", "-n", "-m", "x"},
+		{"commit", "-S", "-n", "-m", "x"},
+		{"commit", "--untracked-files", "--no-verify", "-m", "x"},
+		{"-c", "core.hooksPath=/tmp", "commit", "-m", "bypass"},
+	} {
+		require.Equal(t, ExitUsageError, ExitCodeForError(launchGit(t.Context(), cmd, args)), args)
+	}
+}
+
+func TestGitCommitHooksChainingAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	launch := t.TempDir()
+	stub := filepath.Join(dir, "nullify")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >>check-args\nexit 0\n"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pre-commit"), []byte("#!/bin/sh\necho chained-pre-commit >chained-pre\n"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "commit-msg"), []byte("#!/bin/sh\necho \"$1\" >chained-msg\n"), 0700))
+
+	require.NoError(t, writeCommitHooks(launch, dir, stub, "emergency hotfix INC-99"))
+
+	// Run pre-commit hook.
+	preCmd := exec.CommandContext(t.Context(), filepath.Join(launch, "pre-commit"))
+	preCmd.Dir = dir
+	out, err := preCmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	chainedPre, err := os.ReadFile(filepath.Join(dir, "chained-pre"))
+	require.NoError(t, err)
+	require.Equal(t, "chained-pre-commit\n", string(chainedPre))
+
+	// Run commit-msg hook.
+	msgFile := filepath.Join(dir, "COMMIT_EDITMSG")
+	require.NoError(t, os.WriteFile(msgFile, []byte("fix: hotfix\n"), 0600))
+	msgCmd := exec.CommandContext(t.Context(), filepath.Join(launch, "commit-msg"), msgFile)
+	msgCmd.Dir = dir
+	out, err = msgCmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	chainedMsg, err := os.ReadFile(filepath.Join(dir, "chained-msg"))
+	require.NoError(t, err)
+	require.Equal(t, msgFile+"\n", string(chainedMsg))
+
+	args, err := os.ReadFile(filepath.Join(dir, "check-args"))
+	require.NoError(t, err)
+	require.Contains(t, string(args), "--override-reason=emergency hotfix INC-99")
+	require.Contains(t, string(args), "check-commit\n--launcher")
+	require.Contains(t, string(args), "--commit-msg\n"+msgFile)
+}
+
+func TestReadBoundedFileAndResolveHooksWithGitDir(t *testing.T) {
+	tmp := t.TempDir()
+	okPath := filepath.Join(tmp, "ok.txt")
+	require.NoError(t, os.WriteFile(okPath, []byte("hello"), 0o600))
+	got, err := readBoundedFile(okPath, 10)
+	require.NoError(t, err)
+	require.Equal(t, []byte("hello"), got)
+
+	bigPath := filepath.Join(tmp, "big.txt")
+	require.NoError(t, os.WriteFile(bigPath, bytes.Repeat([]byte("a"), 11), 0o600))
+	_, err = readBoundedFile(bigPath, 10)
+	require.Error(t, err)
+
+	// Verify --git-dir is forwarded to resolveOriginalHooksDir when running from outside the repo.
+	repoDir := t.TempDir()
+	outsideDir := t.TempDir()
+	initCmd := exec.CommandContext(t.Context(), "git", "-C", repoDir, "init")
+	out, err := initCmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	bin, err := checkedGitBinary()
+	require.NoError(t, err)
+	gitDir := filepath.Join(repoDir, ".git")
+	flags := extractGitDirFlags([]string{"--git-dir", gitDir, "--work-tree", repoDir})
+	require.Equal(t, []string{"--git-dir", gitDir}, flags)
+
+	hooksDir, err := resolveOriginalHooksDir(t.Context(), bin, outsideDir, flags...)
+	require.NoError(t, err)
+	wantHooks, err := filepath.EvalSymlinks(filepath.Join(gitDir, "hooks"))
+	require.NoError(t, err)
+	gotHooks, err := filepath.EvalSymlinks(hooksDir)
+	require.NoError(t, err)
+	require.Equal(t, wantHooks, gotHooks)
+}

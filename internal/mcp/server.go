@@ -84,21 +84,28 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerManagerTools(s, c)
 		registerCompositeTools(s, c, d)
 
+	case ToolSetDev:
+		registerDevTools(s, c, d)
+
+	case ToolSetSec:
+		registerSecTools(s, c, d)
+
 	case ToolSetDefaultWrite:
 		registerDefaultTools(s, c, d)
 		registerFindingWriteTools(s, c)
 		registerScanWriteTools(s, c)
 		registerThreatWriteTools(s, c)
+		registerMemoryWriteTools(s, c, d)
+		registerSandboxWriteTools(s, c, d)
 
 	case ToolSetAll:
-		registerDefaultTools(s, c, d)
+		registerSecTools(s, c, d)
 		registerFindingWriteTools(s, c)
 		registerScanWriteTools(s, c)
 		registerThreatWriteTools(s, c)
-		registerManagerTools(s, c)
-		registerAdminTools(s, c, d)
-		registerCSPMTools(s, c)
-		registerPentestTools(s, c)
+		registerPentestWriteTools(s, c)
+		registerMemoryWriteTools(s, c, d)
+		registerSandboxWriteTools(s, c, d)
 
 	default:
 		registerDefaultTools(s, c, d)
@@ -113,6 +120,32 @@ func registerDefaultTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerRepositoryInsights(s, c, d)
 	registerScanTools(s, c)
 	registerThreatTools(s, c)
+}
+
+func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
+	registerRepositoryContextTool(s, c, d)
+	registerRepositoryLookupTools(s, c)
+	registerVaultAndRecipeTools(s, c, d)
+	registerMemoryReadTools(s, c, d)
+	registerOrgContextTools(s, c, d)
+	registerObservabilityTools(s, c)
+	registerRepoFindingsTool(s, c, d)
+	registerUnifiedTools(s, c, d)
+	registerLocalSecurityAndSandboxReadTools(s, c)
+}
+
+func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
+	registerDefaultTools(s, c, d)
+	registerManagerTools(s, c)
+	registerAdminTools(s, c, d)
+	registerCSPMTools(s, c)
+	registerPentestReadTools(s, c)
+	registerObservabilityTools(s, c)
+	registerMemoryReadTools(s, c, d)
+	registerOrgContextTools(s, c, d)
+	registerAssetGraphTools(s, c)
+	registerVaultAndRecipeTools(s, c, d)
+	registerLocalSecurityAndSandboxReadTools(s, c)
 }
 
 // readOnlyTool builds a tool that changes nothing on the server.

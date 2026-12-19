@@ -281,3 +281,27 @@ func TestNativeRejectsWindowsBatchLaunchers(t *testing.T) {
 		t.Fatalf("expected native executable: %q, %v", path, err)
 	}
 }
+
+func TestShimmedManagersIncludesBrew(t *testing.T) {
+	managers := ShimmedManagers()
+	foundBrew := false
+	for _, m := range managers {
+		if m == "brew" {
+			foundBrew = true
+			break
+		}
+	}
+	if !foundBrew {
+		t.Fatalf("expected brew in ShimmedManagers(), got %v", managers)
+	}
+	bin, self := shimPaths(t)
+	native := t.TempDir()
+	fakeTool(t, native, "brew")
+	if err := Install(bin, self, []string{"brew"}); err != nil {
+		t.Fatalf("install brew shim: %v", err)
+	}
+	shimPath(t, bin, native)
+	if err := Check(bin, self, "brew"); err != nil {
+		t.Fatalf("check brew shim: %v", err)
+	}
+}

@@ -28,15 +28,16 @@ const approvalTimedOut = "The approval timed out."
 
 // asker shows approval panels for local tool calls. It runs on the goroutine of the call.
 type asker struct {
-	rt  *backgroundWork
-	now func() time.Time
+	rt     *backgroundWork
+	now    func() time.Time
+	callID string
 }
 
 // Ask opens an approval panel and waits for the answer. It refuses the call five seconds before the server stops
 // waiting, and it closes the panel when ctx ends.
 func (a *asker) Ask(ctx context.Context, p localtools.Prompt) (localtools.Answer, error) {
 	reply := make(chan localtools.Answer, 1)
-	a.rt.post(askMsg{prompt: p, reply: reply})
+	a.rt.post(askMsg{callID: a.callID, prompt: p, reply: reply})
 
 	var timeout <-chan time.Time
 	if deadline, ok := ctx.Deadline(); ok {
@@ -230,6 +231,7 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 		case "enter":
 			p.answer(localtools.Answer{Allow: false, Feedback: strings.TrimSpace(p.amend)})
 			m.localPanel = nil
+			m.openNextAskPanel()
 		case "backspace":
 			if p.amend != "" {
 				runes := []rune(p.amend)
@@ -246,6 +248,7 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 		if quiet {
 			p.answer(localtools.Answer{Allow: false})
 			m.localPanel = nil
+			m.openNextAskPanel()
 		}
 		return m, nil
 	case "tab":
@@ -286,6 +289,7 @@ func (m model) localPanelKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd)
 	}
 	p.answer(p.options[choice].answer)
 	m.localPanel = nil
+	m.openNextAskPanel()
 	return m, nil
 }
 
@@ -341,17 +345,17 @@ func (m model) serverPanelKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 	m.serverPanel = nil
 	m.openNextServerPanel()
 
-	session, actionID := m.session, p.action.ActionID
+	session, actionID, parent := m.session, p.action.ActionID, m.baseCtx()
 	switch choice {
 	case 0:
 		return m, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+			ctx, cancel := context.WithTimeout(parent, actionTimeout)
 			defer cancel()
 			return actionDoneMsg{label: "Could not approve", err: session.Approve(ctx, actionID)}
 		}
 	case 1:
 		return m, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+			ctx, cancel := context.WithTimeout(parent, actionTimeout)
 			defer cancel()
 			return actionDoneMsg{label: "Could not deny", err: session.Deny(ctx, actionID)}
 		}

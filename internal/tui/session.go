@@ -99,7 +99,7 @@ func (m model) loadState() model {
 	if m.opts.Backend != "" {
 		allowed := map[string]bool{"home": true, "help": true, "find": true, "status": true, "clear": true,
 			"agent": true, "workflow": true, "agents": true, "context": true, "export": true, "copy": true, "theme": true,
-			"version": true, "feedback": true, "exit": true, "reconnect": true}
+			"mode": true, "version": true, "feedback": true, "exit": true, "reconnect": true}
 		var commands []slashCommand
 		for _, c := range m.cmds {
 			if allowed[c.name] {
@@ -154,9 +154,9 @@ func (m model) sendPrompt(display, text string) (model, tea.Cmd) {
 	}
 
 	m.hookPending = true
-	hooks := m.opts.Hooks
+	hooks, parent := m.opts.Hooks, m.baseCtx()
 	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+		ctx, cancel := context.WithTimeout(parent, hookTimeout)
 		defer cancel()
 		result, err := hooks.UserPromptSubmit(ctx, text)
 		return promptHookMsg{display: display, text: text, result: result, err: err}
@@ -205,9 +205,9 @@ func reasonText(reason string) string {
 func (m model) turnEnded(turn *transcript.Turn) (model, tea.Cmd) {
 	cmds := []tea.Cmd{m.refreshStatus()}
 	if hooks := m.opts.Hooks; hooks != nil {
-		chatID := m.chatID
+		chatID, parent := m.chatID, m.baseCtx()
 		cmds = append(cmds, m.rt.track(func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+			ctx, cancel := context.WithTimeout(parent, hookTimeout)
 			defer cancel()
 			result, err := hooks.Stop(ctx, chatID)
 			return stopHookMsg{result: result, err: err}

@@ -198,3 +198,24 @@ func TestFirewallIdentityMismatchPreservesProfileAndRejectsGitDispatch(t *testin
 	require.NoError(t, err)
 	require.Equal(t, []string{"packages", "run", "--managed", "--", "npm", "--version"}, args)
 }
+
+func TestFirewallDoctorCoverageChecksGitCommitAndPush(t *testing.T) {
+	home := t.TempDir()
+	native := filepath.Join(home, "native")
+	require.NoError(t, os.Mkdir(native, 0o700))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(native, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
+	require.NoError(t, localfirewall.Install(f.bin, self, []string{"git"}))
+	t.Setenv("PATH", f.bin+":"+native)
+
+	checks := firewallCoverageChecks(t.Context(), f)
+	require.GreaterOrEqual(t, len(checks), 2)
+	require.Equal(t, "Git interception", checks[0].Name)
+	require.True(t, checks[0].OK)
+	require.Contains(t, checks[0].Detail, "git commit")
+	require.Contains(t, checks[0].Detail, "git push")
+	require.Equal(t, "Managed settings", checks[1].Name)
+	require.True(t, checks[1].OK)
+}

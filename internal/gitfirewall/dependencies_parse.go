@@ -135,8 +135,20 @@ func parseDependencyFile(name string, data []byte, lock npmLock, gateway string)
 		out.requirements(data)
 	case name == "go.sum" || name == "go.work.sum":
 		out.moduleSums(data)
+	case name == "go.mod":
+		out.goMod(data)
 	case name == "cargo.lock":
 		out.cargoLock(data)
+	case name == "pnpm-lock.yaml":
+		out.pnpmLock(data, gateway)
+	case name == "yarn.lock":
+		out.yarnLock(data, gateway)
+	case name == "uv.lock":
+		out.uvLock(data, gateway)
+	case name == "poetry.lock":
+		out.poetryLock(data, gateway)
+	case name == "gemfile.lock":
+		out.gemfileLock(data, gateway)
 	default:
 		out.incomplete = true
 	}

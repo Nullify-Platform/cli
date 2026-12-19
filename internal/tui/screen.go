@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -21,17 +22,103 @@ type outputMsg struct {
 type transcriptBuffer struct {
 	rawBytes, lineBytes int
 	entries             []outputMsg
+	estLines            []int
 	lines               []string
+	renderedStart       int
+	unrenderedLines     int
+	targetWidth         int
 	offset              int
 }
 
-const maxScrollBytes = 4 << 20
+const (
+	maxScrollBytes   = 4 << 20
+	maxScrollEntries = 10000
+)
+
+// renderCache is a pointer-backed per-model frame and stream cache that survives
+// Bubble Tea's value-receiver View() calls without triggering redundant wraps or screen() rebuilds.
+type renderCache struct {
+	mu sync.Mutex
+
+	frameWidth    int
+	frameHeight   int
+	frameTop      int
+	frameRows     []string
+	controlsLines int
+
+	liveKey   liveCacheKey
+	liveLines []string
+}
+
+type liveCacheKey struct {
+	width        int
+	height       int
+	streamLen    int
+	liveHash     uint64
+	withStream   bool
+	verbose      bool
+	color, light bool
+}
+
+func (c *renderCache) storeFrame(width, height, top, controlsLines int, rows []string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.frameWidth = width
+	c.frameHeight = height
+	c.frameTop = top
+	c.controlsLines = controlsLines
+	if cap(c.frameRows) < len(rows) {
+		c.frameRows = make([]string, len(rows))
+	} else {
+		c.frameRows = c.frameRows[:len(rows)]
+	}
+	copy(c.frameRows, rows)
+	c.mu.Unlock()
+}
+
+func (c *renderCache) cachedFrame(width, height int) (rows []string, top int, ok bool) {
+	if c == nil {
+		return nil, 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frameWidth != width || c.frameHeight != height || len(c.frameRows) == 0 {
+		return nil, 0, false
+	}
+	out := make([]string, len(c.frameRows))
+	copy(out, c.frameRows)
+	return out, c.frameTop, true
+}
+
+func (c *renderCache) cachedLive(key liveCacheKey) ([]string, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.liveKey != key || c.liveLines == nil {
+		return nil, false
+	}
+	return c.liveLines, true
+}
+
+func (c *renderCache) storeLive(key liveCacheKey, lines []string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.liveKey = key
+	c.liveLines = lines
+	c.mu.Unlock()
+}
 
 func appendRows(rows []string, size int, text string) ([]string, int) {
 	for row := range strings.SplitSeq(text, "\n") {
 		size += len(row) + 1
 		rows = append(rows, row)
-		for len(rows) > 10000 || size > maxScrollBytes {
+		for len(rows) > maxScrollEntries || size > maxScrollBytes {
 			size -= len(rows[0]) + 1
 			rows[0] = ""
 			rows = rows[1:]
@@ -40,8 +127,19 @@ func appendRows(rows []string, size int, text string) ([]string, int) {
 	return rows, size
 }
 
+func renderEntryRows(msg outputMsg, renderer *transcript.Renderer, width int) []string {
+	text := msg.text
+	if msg.item != nil && text == "" && renderer != nil {
+		text = renderer.Render(msg.item, width)
+	}
+	if text == "" {
+		return nil
+	}
+	return strings.Split(wrapLines(text, width), "\n")
+}
+
 func (b *transcriptBuffer) append(msg outputMsg, renderer *transcript.Renderer, width int) {
-	if msg.item != nil && msg.text == "" {
+	if msg.item != nil && msg.text == "" && renderer != nil {
 		msg.text = renderer.Render(msg.item, width)
 	}
 	if msg.text == "" {
@@ -54,30 +152,130 @@ func (b *transcriptBuffer) append(msg outputMsg, renderer *transcript.Renderer, 
 		msg.size = len(msg.text)
 	}
 	wrapped := wrapLines(msg.text, width)
+	rowCount := strings.Count(wrapped, "\n") + 1
 	if b.offset > 0 {
-		b.offset += strings.Count(wrapped, "\n") + 1
+		b.offset += rowCount
 	}
 	b.lines, b.lineBytes = appendRows(b.lines, b.lineBytes, wrapped)
-	b.offset = min(b.offset, max(0, len(b.lines)-1))
+	b.targetWidth = width
 	if msg.item != nil {
 		msg.text = ""
 	}
 	b.entries = append(b.entries, msg)
+	b.estLines = append(b.estLines, rowCount)
 	b.rawBytes += msg.size
-	for len(b.entries) > 10000 || b.rawBytes > maxScrollBytes {
+	for len(b.entries) > maxScrollEntries || b.rawBytes > maxScrollBytes {
 		b.rawBytes -= b.entries[0].size
 		b.entries[0] = outputMsg{}
 		b.entries = b.entries[1:]
+		evictedEst := 1
+		if len(b.estLines) > 0 {
+			evictedEst = b.estLines[0]
+			b.estLines = b.estLines[1:]
+		}
+		if b.renderedStart > 0 {
+			b.renderedStart--
+			b.unrenderedLines = max(0, b.unrenderedLines-evictedEst)
+		}
 	}
+	b.offset = min(b.offset, max(0, b.totalLines()-1))
 }
 
+func (b *transcriptBuffer) totalLines() int {
+	return len(b.lines) + b.unrenderedLines
+}
+
+// resize lazily re-renders only the visible viewport window for width instead of
+// synchronously re-rendering all scrollback entries.
 func (b *transcriptBuffer) resize(renderer *transcript.Renderer, width int) {
-	entries, offset := b.entries, b.offset
-	*b = transcriptBuffer{}
-	for _, msg := range entries {
-		b.append(msg, renderer, width)
+	b.resizeViewport(renderer, width, 64)
+}
+
+func (b *transcriptBuffer) resizeViewport(renderer *transcript.Renderer, width, viewportHeight int) {
+	if len(b.entries) == 0 {
+		b.targetWidth = width
+		return
 	}
-	b.offset = min(offset, max(0, len(b.lines)-1))
+	for len(b.estLines) < len(b.entries) {
+		b.estLines = append(b.estLines, 1)
+	}
+	unrendered := 0
+	for _, n := range b.estLines {
+		unrendered += max(n, 1)
+	}
+	b.targetWidth = width
+	b.lines = b.lines[:0]
+	b.lineBytes = 0
+	b.renderedStart = len(b.entries)
+	b.unrenderedLines = unrendered
+
+	needed := max(viewportHeight+b.offset+16, 64)
+	b.materializeWindow(renderer, width, needed)
+	b.offset = min(b.offset, max(0, b.totalLines()-1))
+}
+
+func (b *transcriptBuffer) ensureWindow(renderer *transcript.Renderer, width, viewportHeight, offset int) {
+	if b.renderedStart == 0 {
+		return
+	}
+	if width <= 0 {
+		width = b.targetWidth
+	}
+	b.materializeWindow(renderer, width, viewportHeight+offset+16)
+}
+
+func (b *transcriptBuffer) ensureAll(renderer *transcript.Renderer, width int) {
+	if b.renderedStart == 0 {
+		return
+	}
+	if width <= 0 {
+		width = b.targetWidth
+	}
+	b.materializeWindow(renderer, width, maxScrollEntries)
+}
+
+func (b *transcriptBuffer) materializeWindow(renderer *transcript.Renderer, width, neededLines int) {
+	if b.renderedStart <= 0 || len(b.lines) >= neededLines {
+		return
+	}
+	var chunks [][]string
+	addedRows := 0
+	addedBytes := 0
+	for b.renderedStart > 0 && len(b.lines)+addedRows < neededLines && len(b.lines)+addedRows < maxScrollEntries && b.lineBytes+addedBytes < maxScrollBytes {
+		idx := b.renderedStart - 1
+		rows := renderEntryRows(b.entries[idx], renderer, width)
+		b.renderedStart = idx
+		oldEst := 1
+		if idx < len(b.estLines) {
+			oldEst = max(b.estLines[idx], 1)
+			b.estLines[idx] = max(len(rows), 1)
+		}
+		b.unrenderedLines = max(0, b.unrenderedLines-oldEst)
+		if len(rows) == 0 {
+			continue
+		}
+		chunks = append(chunks, rows)
+		addedRows += len(rows)
+		for _, r := range rows {
+			addedBytes += len(r) + 1
+		}
+	}
+	if len(chunks) == 0 {
+		return
+	}
+	merged := make([]string, 0, addedRows+len(b.lines))
+	for i := len(chunks) - 1; i >= 0; i-- {
+		merged = append(merged, chunks[i]...)
+	}
+	merged = append(merged, b.lines...)
+	totalBytes := b.lineBytes + addedBytes
+	for len(merged) > maxScrollEntries || totalBytes > maxScrollBytes {
+		totalBytes -= len(merged[0]) + 1
+		merged[0] = ""
+		merged = merged[1:]
+	}
+	b.lines = merged
+	b.lineBytes = totalBytes
 }
 
 func (m *model) loadHistory(history []chat.HistoryMessage) {
@@ -87,7 +285,7 @@ func (m *model) loadHistory(history []chat.HistoryMessage) {
 			item = transcript.AnswerItem{Markdown: h.Body}
 		}
 		m.keep(item)
-		m.scrollback.append(outputMsg{item: item}, m.render, m.width)
+		m.scrollback.append(outputMsg{item: item}, m.render, m.mainWidth())
 	}
 }
 
@@ -105,7 +303,7 @@ func (m model) centered(body string, height int) []string {
 	for _, line := range lines {
 		width = max(width, ansi.StringWidth(line))
 	}
-	pad := strings.Repeat(" ", max(0, (m.width-width)/2))
+	pad := strings.Repeat(" ", max(0, (m.mainWidth()-width)/2))
 	out := make([]string, height)
 	top := (height - len(lines)) / 2
 	for i, line := range lines {
@@ -121,11 +319,11 @@ func (m model) transcriptRows(room int, live []string) []string {
 	if height <= 0 {
 		return live
 	}
-	lines := m.scrollback.lines
 	if m.showWelcome() {
 		rows, _ := m.welcome(height)
 		return rows
 	}
+	lines := m.scrollback.lines
 	end := max(min(len(lines), height), len(lines)-m.scrollback.offset)
 	rows := make([]string, room)
 	used := copy(rows, lines[max(0, end-height):end])
@@ -142,7 +340,12 @@ func (m model) screen() string {
 	if m.height < 1 || m.width < 1 {
 		return ""
 	}
+	mainW := m.mainWidth()
+	railW := m.fleetRailWidth()
+
 	var rows []string
+	top := 0
+	controlsCount := 0
 	switch {
 	case m.trust != nil:
 		lines, width := m.choiceBody(m.trust, true)
@@ -153,10 +356,12 @@ func (m model) screen() string {
 		rows = m.centered(body, m.height-1)
 	default:
 		bottom := strings.Split(m.controls(), "\n")
+		controlsCount = len(bottom)
 		if len(bottom) > m.height-1 {
 			bottom = bottom[:m.height-1]
 		}
 		room := m.height - 1 - len(bottom)
+		top = max(0, room)
 		var live []string
 		if s := m.liveView(!m.approvalOpen()); s != "" && m.scrollback.offset == 0 {
 			live = strings.Split(s, "\n")
@@ -171,9 +376,26 @@ func (m model) screen() string {
 	if m.pointer.text != "" && m.canPoint() {
 		m.pointer.selection(rows)
 	}
-	for i, line := range rows {
-		rows[i] = strings.TrimRight(ansi.Truncate(line, m.width, "…"), " ")
+
+	if railW > 0 {
+		rail := m.fleetRailLines(railW, len(rows))
+		sep := m.theme.Muted.Render("│")
+		for i, line := range rows {
+			left := ansi.Truncate(line, mainW, "…")
+			pad := strings.Repeat(" ", max(0, mainW-ansi.StringWidth(left)))
+			right := ""
+			if i < len(rail) {
+				right = rail[i]
+			}
+			rows[i] = strings.TrimRight(ansi.Truncate(left+pad+sep+right, m.width, "…"), " ")
+		}
+	} else {
+		for i, line := range rows {
+			rows[i] = strings.TrimRight(ansi.Truncate(line, m.width, "…"), " ")
+		}
 	}
+
+	m.cache.storeFrame(m.width, m.height, top, controlsCount, rows)
 	return strings.Join(rows, "\n")
 }
 
@@ -181,7 +403,11 @@ func (m model) scroll(n int) model {
 	page := max(1, m.height-1-len(strings.Split(m.controls(), "\n")))
 	step := max(1, page-1)
 	n = min(step, max(-step, n))
-	m.scrollback.offset = min(max(0, len(m.scrollback.lines)-page), max(0, m.scrollback.offset+n))
+	targetOffset := max(0, m.scrollback.offset+n)
+	if n > 0 {
+		m.scrollback.ensureWindow(m.render, m.mainWidth(), page, targetOffset)
+	}
+	m.scrollback.offset = min(max(0, len(m.scrollback.lines)-page), targetOffset)
 	return m
 }
 

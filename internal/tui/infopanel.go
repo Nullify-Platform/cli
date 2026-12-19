@@ -21,6 +21,8 @@ const (
 	infoList
 	infoModel
 	infoWork
+	// infoFleet shows the interactive multi-agent fleet dashboard.
+	infoFleet
 	// infoConfirm shows text and asks Yes or No. No is selected first.
 	infoConfirm
 )
@@ -101,7 +103,7 @@ func (m model) closeInfo() model {
 
 // infoWidth is the width of an info panel.
 func (m model) infoWidth() int {
-	return max(min(m.width, 120), 20)
+	return max(min(m.mainWidth(), 120), 20)
 }
 
 // infoWindow returns how many lines of text show at a time, and the largest first line.
@@ -120,8 +122,11 @@ func (m model) infoWindow() (window, maxTop int) {
 
 // infoView draws the open info panel.
 func (m model) infoView() string {
-	if m.info.kind == infoWork {
+	switch m.info.kind {
+	case infoWork:
 		return m.workView()
+	case infoFleet:
+		return m.fleetOverlayView()
 	}
 	p := m.info
 	width := m.infoWidth()
@@ -175,8 +180,11 @@ func (m model) infoView() string {
 func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	p := m.info
 	key := k.String()
-	if p.kind == infoWork {
+	switch p.kind {
+	case infoWork:
 		return m.workKey(key)
+	case infoFleet:
+		return m.fleetOverlayKey(key)
 	}
 	window, maxTop := m.infoWindow()
 	p.top = min(p.top, maxTop)

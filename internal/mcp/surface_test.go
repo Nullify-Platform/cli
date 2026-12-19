@@ -64,12 +64,12 @@ func TestToolAccess(t *testing.T) {
 		annotation string
 		sets       []string
 	}{
-		{tool: "list_organizations", annotation: "read-only", sets: []string{"admin", "all", "default", "default-write", "findings", "findings-write", "minimal"}},
-		{tool: "nullify_search_findings", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
-		{tool: "nullify_get_finding", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
-		{tool: "get_security_trends", annotation: "read-only", sets: []string{"admin", "all", "default", "default-write", "findings", "findings-write", "minimal"}},
-		{tool: "nullify_get_fix_status", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
-		{tool: "nullify_get_fix_diff", annotation: "read-only", sets: []string{"all", "default", "default-write", "findings", "findings-write"}},
+		{tool: "list_organizations", annotation: "read-only", sets: []string{"admin", "all", "default", "default-write", "dev", "findings", "findings-write", "minimal", "sec"}},
+		{tool: "nullify_search_findings", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "findings", "findings-write", "sec"}},
+		{tool: "nullify_get_finding", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "findings", "findings-write", "sec"}},
+		{tool: "get_security_trends", annotation: "read-only", sets: []string{"admin", "all", "default", "default-write", "findings", "findings-write", "minimal", "sec"}},
+		{tool: "nullify_get_fix_status", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "findings", "findings-write", "sec"}},
+		{tool: "nullify_get_fix_diff", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "findings", "findings-write", "sec"}},
 		{tool: "nullify_allowlist_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
 		{tool: "nullify_unallowlist_finding", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
 		{tool: "nullify_create_ticket", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
@@ -82,6 +82,9 @@ func TestToolAccess(t *testing.T) {
 		{tool: "nullify_delete_ticket", annotation: "destructive", sets: []string{"all", "default-write", "findings-write"}},
 		{tool: "nullify_start_cloud_scan", annotation: "destructive", sets: []string{"all", "default-write"}},
 		{tool: "nullify_create_threat_investigation", annotation: "destructive", sets: []string{"all", "default-write"}},
+		{tool: "nullify_save_memory", annotation: "destructive", sets: []string{"all", "default-write"}},
+		{tool: "nullify_retract_memory", annotation: "destructive", sets: []string{"all", "default-write"}},
+		{tool: "nullify_create_sandbox", annotation: "destructive", sets: []string{"all", "default-write"}},
 		{tool: "start_pentest", annotation: "destructive", sets: []string{"all"}},
 		{tool: "stop_pentest_scan", annotation: "destructive", sets: []string{"all"}},
 	}
@@ -102,6 +105,8 @@ func TestReadOnlyToolSetsHaveNoWrites(t *testing.T) {
 		set string
 	}{
 		{set: "default"},
+		{set: "dev"},
+		{set: "sec"},
 		{set: "findings"},
 		{set: "minimal"},
 	}

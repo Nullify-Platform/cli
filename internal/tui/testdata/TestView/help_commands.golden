@@ -25,6 +25,6 @@
 │ /rewind (/checkpoint)        Restore files to a checkpoint before Nullify changed them │
 │ /tasks (/bashes)             List local background shell commands                      │
 │                                                                                        │
-│ ↑ ↓ to scroll (1-22 of 41) · tab to switch · esc to close                              │
+│ ↑ ↓ to scroll (1-22 of 43) · tab to switch · esc to close                              │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
   Chat only · local tools off · /help commands                                 ● connected

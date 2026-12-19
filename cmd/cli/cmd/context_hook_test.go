@@ -1,0 +1,168 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRunSessionStartHookProducesCompactContextPack(t *testing.T) {
+	origClient := sessionStartClientFactory
+	origDetect := sessionStartRepoDetector
+	t.Cleanup(func() {
+		sessionStartClientFactory = origClient
+		sessionStartRepoDetector = origDetect
+	})
+
+	sessionStartRepoDetector = func(context.Context, string) string { return "acme/payments" }
+	sessionStartClientFactory = func(context.Context) (*api.Client, error) {
+		return api.NewClient("acme.nullify.ai", "tok", map[string]string{}, api.WithHTTPClient(&http.Client{
+			Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch r.URL.Path {
+				case "/admin/repositories":
+					body = `{"repositories":[{"owner":"acme","repository":"payments","repositoryId":"repo-1","isEnrolled":true}]}`
+				case "/context/repositories/repo-1":
+					body = `{"repository":{"description":"Core billing and checkout service","projects":[{"name":"payments-api","languages":["Go"]}]}}`
+				case "/context/repositories/repo-1/execution-recipes":
+					body = `{"recipes":[{"name":"payments-api","verified":true,"buildCommand":"go build ./...","testCommand":"go test -race ./..."}]}`
+				case "/context/memories/search":
+					body = `{"results":[{"memory":{"id":"m1","content":"All billing endpoints require idempotency keys"}}]}`
+				case "/admin/code-ownership":
+					body = `{"team":"Payments","lead":"alice","slackChannel":"#payments","ticketProject":"PAY","owners":["@acme/payments"]}`
+				case "/admin/findings":
+					body = `{"findings":[{"id":"f1","severity":"HIGH","aiTitle":"SQL injection in ledger query","filePath":"ledger/query.go","startLine":88}],"total":1}`
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			}),
+		})), nil
+	}
+
+	pack, err := runSessionStartHook(context.Background(), t.TempDir())
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(pack), maxContextPackBytes)
+	require.Contains(t, pack, "## Nullify Context Pack (acme/payments)")
+	require.Contains(t, pack, "Core billing and checkout service")
+	require.Contains(t, pack, "go test -race ./...")
+	require.Contains(t, pack, "All billing endpoints require idempotency keys")
+	require.Contains(t, pack, "Team: Payments")
+	require.Contains(t, pack, "#payments")
+	require.Contains(t, pack, "SQL injection in ledger query")
+	require.Contains(t, pack, "ledger/query.go:88")
+}
+
+func TestSessionStartHookFailOpenAndTimeout(t *testing.T) {
+	origClient := sessionStartClientFactory
+	origDetect := sessionStartRepoDetector
+	t.Cleanup(func() {
+		sessionStartClientFactory = origClient
+		sessionStartRepoDetector = origDetect
+	})
+
+	t.Run("unauthenticated fails open", func(t *testing.T) {
+		sessionStartRepoDetector = func(context.Context, string) string { return "acme/payments" }
+		sessionStartClientFactory = func(context.Context) (*api.Client, error) {
+			return nil, errors.New("not signed in")
+		}
+		pack, err := runSessionStartHook(context.Background(), t.TempDir())
+		require.NoError(t, err)
+		require.Empty(t, pack)
+	})
+
+	t.Run("slow backend respects timeout under 1.5s and fails open", func(t *testing.T) {
+		sessionStartRepoDetector = func(context.Context, string) string { return "acme/payments" }
+		sessionStartClientFactory = func(context.Context) (*api.Client, error) {
+			return api.NewClient("acme.nullify.ai", "tok", map[string]string{}, api.WithHTTPClient(&http.Client{
+				Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}),
+			})), nil
+		}
+		start := time.Now()
+		pack, err := runSessionStartHook(context.Background(), t.TempDir())
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.Empty(t, pack)
+		require.Less(t, elapsed, 2*time.Second)
+	})
+}
+
+func TestSessionStartHookCLIEnvelopesAndAttach(t *testing.T) {
+	origClient := sessionStartClientFactory
+	origDetect := sessionStartRepoDetector
+	t.Cleanup(func() {
+		sessionStartClientFactory = origClient
+		sessionStartRepoDetector = origDetect
+	})
+
+	sessionStartRepoDetector = func(context.Context, string) string { return "acme/api" }
+	sessionStartClientFactory = func(context.Context) (*api.Client, error) {
+		return api.NewClient("acme.nullify.ai", "tok", map[string]string{}, api.WithHTTPClient(&http.Client{
+			Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/context/memories/search" {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"results":[{"memory":{"id":"m1","content":"Use structured logging"}}]}`)),
+						Request:    r,
+					}, nil
+				}
+				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+			}),
+		})), nil
+	}
+
+	parent := &cobra.Command{Use: "hooks"}
+	attachContextHookCmd(parent)
+
+	for _, format := range []string{"claude-code", "codex"} {
+		t.Run(format, func(t *testing.T) {
+			var buf bytes.Buffer
+			parent.SetOut(&buf)
+			parent.SetArgs([]string{"session-start", "--hook", format})
+			require.NoError(t, parent.Execute())
+
+			var envelope struct {
+				HookSpecificOutput struct {
+					HookEventName     string `json:"hookEventName"`
+					AdditionalContext string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &envelope))
+			require.Equal(t, "SessionStart", envelope.HookSpecificOutput.HookEventName)
+			require.Contains(t, envelope.HookSpecificOutput.AdditionalContext, "Use structured logging")
+		})
+	}
+}
+
+func TestTruncateBytesAndParseRemote(t *testing.T) {
+	big := strings.Repeat("a", 5000)
+	trimmed := truncateBytes(big, maxContextPackBytes)
+	require.LessOrEqual(t, len(trimmed), maxContextPackBytes)
+	require.True(t, strings.HasSuffix(trimmed, "...[truncated]"))
+
+	require.Equal(t, "acme/payments", parseGitRemoteOwnerRepo("git@github.com:acme/payments.git"))
+	require.Equal(t, "acme/payments", parseGitRemoteOwnerRepo("https://github.com/acme/payments.git"))
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Empty(t, detectRepoFullNameInDir(canceledCtx, t.TempDir()))
+}

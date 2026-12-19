@@ -62,9 +62,9 @@ func runIDE(m model, args string) (model, tea.Cmd) {
 		}
 		return m, m.println("Disconnected from the editor.")
 	}
-	target := strings.TrimSpace(args)
+	target, parent := strings.TrimSpace(args), m.baseCtx()
 	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		text, err := ide.Connect(ctx, target)
 		return ideConnectedMsg{text: text, err: err}
@@ -83,9 +83,9 @@ func (m model) ideConnected(msg ideConnectedMsg) (tea.Model, tea.Cmd) {
 // watchIDE waits for the next change of the editor selection. Shutdown does not wait for it, because it only waits;
 // closing the bridge ends it.
 func (m model) watchIDE() tea.Cmd {
-	ide, watch := m.opts.IDE, m.ideWatch
+	ide, watch, parent := m.opts.IDE, m.ideWatch, m.baseCtx()
 	return func() tea.Msg {
-		return ideChangedMsg{watch: watch, err: ide.WaitChange(context.Background())}
+		return ideChangedMsg{watch: watch, err: ide.WaitChange(parent)}
 	}
 }
 
@@ -132,11 +132,11 @@ func ideBlock(c IDEContext) (block, notice string) {
 
 // editorContext reads the editor context for a prompt. It returns "" when no editor is connected or the context
 // cannot be read, with a notice that says why.
-func editorContext(ide IDEBridge) (block, notice string) {
+func editorContext(parent context.Context, ide IDEBridge) (block, notice string) {
 	if ide == nil || !ide.Connected() {
 		return "", ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ideContextTimeout)
+	ctx, cancel := context.WithTimeout(parent, ideContextTimeout)
 	defer cancel()
 	c, err := ide.Context(ctx)
 	if err != nil {
@@ -154,7 +154,7 @@ const editorWaitHint = "Waiting for your choice in the editor. Answer here to cl
 func (m model) reviewInEditor() (tea.Model, tea.Cmd) {
 	p := m.localPanel
 	change := p.prompt.Change
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(m.baseCtx())
 	p.reviewing, p.cancelReview = true, cancel
 	m.setHint(editorWaitHint)
 	// The editor puts "Nullify: <file>" before the title, so the title is the label alone.
@@ -189,5 +189,6 @@ func (m model) ideDiffDone(msg ideDiffMsg) (tea.Model, tea.Cmd) {
 		p.answer(localtools.Answer{Allow: false, Feedback: "The user rejected the change in the editor."})
 	}
 	m.localPanel = nil
+	m.openNextAskPanel()
 	return m, nil
 }

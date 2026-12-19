@@ -18,6 +18,9 @@ func DefensiveTools() []string {
 		"nullify_search_findings", "nullify_get_finding",
 		"nullify_get_finding_triage", "nullify_get_fix_status",
 		"get_security_posture_summary", "get_pentest_report",
+		"nullify_repository_context", "nullify_recall_memories",
+		"nullify_who_owns", "nullify_get_execution_recipe",
+		"nullify_list_telemetry_sources", "nullify_check_package",
 	}
 }
 
@@ -60,5 +63,11 @@ func NewDefensiveServer(c *api.Client, d Defaults) *server.MCPServer {
 				ScanID: getStringArg(req.GetArguments(), "scan_id"),
 			}))
 		})
+	registerRepositoryContextTool(s, c, d)
+	registerRecallMemoriesTool(s, c, d)
+	registerWhoOwnsTool(s, c, d)
+	registerExecutionRecipeTool(s, c, d)
+	registerListTelemetrySourcesTool(s, c)
+	registerCheckPackageTool(s, c)
 	return s
 }

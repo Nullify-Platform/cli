@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/oklog/ulid/v2"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/history"
 	"github.com/nullify-platform/cli/internal/localtools"
@@ -84,6 +85,7 @@ type model struct {
 	trust     *choicePanel
 
 	localPanel  *localApproval
+	askQueue    []askMsg
 	serverQueue []chat.PendingActionFrame
 	serverPanel *choicePanel
 
@@ -100,14 +102,15 @@ type model struct {
 	pointer         pointerState
 	nativeSelection bool
 
-	calls       []chat.LocalToolCallFrame
-	running     *runningCall
-	previews    map[string]localtools.Preview
-	progress    string
-	spinner     int
-	ticking     bool
-	userCommand string
-	userRun     *userRun
+	calls        []chat.LocalToolCallFrame
+	running      *runningCall
+	runningCalls []*runningCall
+	previews     map[string]localtools.Preview
+	progress     string
+	spinner      int
+	ticking      bool
+	userCommand  string
+	userRun      *userRun
 
 	hint      string
 	hintUntil time.Time
@@ -124,6 +127,7 @@ type model struct {
 	historyStore *history.Store
 	search       *historySearch
 	files        []string
+	filesLoading bool
 	// roots are the folders that @ completion lists, the working folder first.
 	roots    []string
 	quitting bool
@@ -136,6 +140,7 @@ type model struct {
 	edit editState
 
 	agentJobs  []*agentJob
+	fleet      fleetState
 	tasks      []*shellTask
 	nextTaskID int
 
@@ -155,8 +160,10 @@ type model struct {
 	externalID  int
 	submission  int
 
-	prefs  preferences
-	status statusLine
+	prefs       preferences
+	personaMode auth.PersonaMode
+	status      statusLine
+	cache       *renderCache
 	// writeClipboard copies text to the clipboard.
 	writeClipboard func(string) error
 
@@ -167,8 +174,45 @@ type model struct {
 }
 
 type runningCall struct {
-	call   chat.LocalToolCallFrame
-	cancel context.CancelFunc
+	call     chat.LocalToolCallFrame
+	cancel   context.CancelFunc
+	progress string
+}
+
+func (m model) baseCtx() context.Context {
+	if m.ctx != nil {
+		return m.ctx
+	}
+	return context.Background()
+}
+
+func (m model) hasRunningCalls() bool {
+	return len(m.runningCalls) > 0 || m.running != nil
+}
+
+func (m *model) syncRunningHead() {
+	if len(m.runningCalls) > 0 {
+		m.running = m.runningCalls[0]
+		m.progress = m.running.progress
+	} else {
+		m.running = nil
+		m.progress = ""
+	}
+}
+
+func (m *model) openNextAskPanel() {
+	if m.localPanel != nil || len(m.askQueue) == 0 {
+		return
+	}
+	next := m.askQueue[0]
+	m.askQueue = m.askQueue[1:]
+	m.localPanel = newLocalApproval(next.prompt, next.reply, m.opts.IDE)
+	m.lastKey, m.typingHeld = m.now(), false
+	if next.callID != "" {
+		m.previews[next.callID] = next.prompt.Preview
+	} else if m.running != nil {
+		m.previews[m.running.call.CallID] = next.prompt.Preview
+	}
 }
 
 // userRun is a command that the user typed after "!" and that still runs in the foreground.
@@ -212,16 +256,18 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	ta.Focus()
 
 	m := model{
-		ctx:     ctx,
-		opts:    opts,
-		log:     logger.L(ctx),
-		rt:      rt,
-		theme:   theme,
-		render:  &transcript.Renderer{Theme: theme},
-		now:     opts.Now,
-		session: opts.Session,
-		state:   newState(opts.Session),
-		input:   ta,
+		ctx:         ctx,
+		opts:        opts,
+		log:         logger.L(ctx),
+		rt:          rt,
+		theme:       theme,
+		render:      &transcript.Renderer{Theme: theme},
+		now:         opts.Now,
+		session:     opts.Session,
+		state:       newState(opts.Session),
+		input:       ta,
+		personaMode: opts.PersonaMode,
+		cache:       &renderCache{},
 
 		previews:  map[string]localtools.Preview{},
 		offReason: opts.Local.OffReason,
@@ -294,6 +340,7 @@ type (
 		line   string
 	}
 	askMsg struct {
+		callID string
 		prompt localtools.Prompt
 		reply  chan localtools.Answer
 	}
@@ -373,14 +420,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case outputMsg:
 		if msg.chatID == m.chatID && msg.generation == m.generation {
-			m.scrollback.append(msg, m.render, m.width)
+			m.scrollback.append(msg, m.render, m.mainWidth())
 		}
 		return m, nil
 	case tea.WindowSizeMsg:
-		if m.width != msg.Width {
-			m.scrollback.resize(m.render, msg.Width)
-		}
+		oldMain := m.mainWidth()
 		m.width, m.height = msg.Width, msg.Height
+		newMain := m.mainWidth()
+		if oldMain != newMain {
+			m.scrollback.resizeViewport(m.render, newMain, msg.Height)
+		}
 		if m.localPanel != nil {
 			m.localPanel.top = 0
 		}
@@ -453,14 +502,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case resultPostedMsg:
 		return m.reduce(transcript.ResultPosted{CallID: msg.callID, Ran: msg.ran, Err: msg.err})
 	case progressMsg:
+		line := chat.SafeLine(msg.line)
+		for _, rc := range m.runningCalls {
+			if rc.call.CallID == msg.callID {
+				rc.progress = line
+			}
+		}
 		if m.running != nil && m.running.call.CallID == msg.callID {
-			m.progress = chat.SafeLine(msg.line)
+			m.progress = line
 		}
 		return m, nil
 	case askMsg:
+		if m.localPanel != nil {
+			m.askQueue = append(m.askQueue, msg)
+			return m, nil
+		}
 		m.localPanel = newLocalApproval(msg.prompt, msg.reply, m.opts.IDE)
 		m.lastKey, m.typingHeld = m.now(), false
-		if m.running != nil {
+		if msg.callID != "" {
+			m.previews[msg.callID] = msg.prompt.Preview
+		} else if m.running != nil {
 			m.previews[m.running.call.CallID] = msg.prompt.Preview
 		}
 		return m, nil
@@ -470,6 +531,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.localPanel.cancelReview()
 			}
 			m.localPanel = nil
+			m.openNextAskPanel()
+		} else {
+			m.askQueue = slices.DeleteFunc(m.askQueue, func(a askMsg) bool { return a.reply == msg.reply })
 		}
 		return m, nil
 	case ideConnectedMsg:
@@ -481,12 +545,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case userCommandMsg:
 		return m.userCommandDone(msg)
 	case tickMsg:
-		if m.state.Turn == nil && m.running == nil {
+		if m.state.Turn == nil && !m.hasRunningCalls() {
 			m.ticking = false
 			return m, nil
 		}
 		m.spinner++
-		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.running != nil || m.waitsForApproval()})
+		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.hasRunningCalls() || m.waitsForApproval()})
 		return next, tea.Batch(cmd, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} }))
 	case printLineMsg:
 		return m, m.println(msg.text)
@@ -495,10 +559,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case historyPageMsg:
 		return m.historyPageLoaded(msg)
 	case homeLoadedMsg:
-		if msg.id == m.home.id {
+		if msg.id == m.home.id && msg.index >= 0 && msg.index < len(m.home.rows) {
 			m.home.rows[msg.index].summary = msg.summary
 		}
 		return m, nil
+	case homeWidgetsMsg:
+		if msg.id == m.home.id {
+			m.home.widgets = msg.widgets
+		}
+		return m, nil
+	case budgetMsg:
+		return m.budgetLoaded(msg)
+	case fleetLoadedMsg:
+		return m.fleetLoaded(msg)
+	case fleetActionMsg:
+		return m.fleetActionDone(msg)
+	case fleetAttachMsg:
+		return m.fleetAttached(msg)
+	case fleetDiffMsg:
+		return m.fleetDiffLoaded(msg)
 	case sessionsMsg:
 		return m.sessionsLoaded(msg)
 	case approvalsMsg:
@@ -517,6 +596,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor did not run: " + chat.SafeLine(msg.err.Error())}, m.width))
 	case filesMsg:
+		m.filesLoading = false
 		m.files = msg.files
 		return m, m.refreshCompletions()
 	case promptHookMsg:
@@ -683,6 +763,9 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		return m, m.cancelTurn(e.RequestID)
 	case transcript.StopLocal:
 		m.calls = nil
+		for _, rc := range m.runningCalls {
+			rc.cancel()
+		}
 		if m.running != nil {
 			m.running.cancel()
 		}
@@ -722,10 +805,10 @@ func (m model) probeHistory(e transcript.ProbeHistory) tea.Cmd {
 	if m.opts.API == nil || m.review != nil && m.review.requestID == e.RequestID {
 		return nil
 	}
-	api, chatID, sentAt, measured := m.opts.API, m.chatID, e.SentAt.Add(m.session.ClockOffset()), m.session.ClockMeasured()
+	api, chatID, sentAt, measured, parent := m.opts.API, m.chatID, e.SentAt.Add(m.session.ClockOffset()), m.session.ClockMeasured(), m.baseCtx()
 	m.log.Debug("no chat frame for a while; reading the chat history", logger.String("requestId", e.RequestID))
 	return m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		history, err := api.History(ctx, chatID, 20)
 		if err != nil {
@@ -874,14 +957,14 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 	next, cmd := m.reduce(transcript.Sent{RequestID: message.RequestID, Text: display, Body: message.Text, Declared: declared, At: m.now()})
 	nm := next.(model)
 	nm.progress = ""
-	session, ide := nm.session, nm.opts.IDE
+	session, ide, parent := nm.session, nm.opts.IDE, nm.baseCtx()
 	send := func() tea.Msg {
 		if runner != nil {
 			runner.BeginTurn(message.RequestID)
 		}
-		block, notice := editorContext(ide)
+		block, notice := editorContext(parent, ide)
 		message.Text += block
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		return sendDoneMsg{body: message.Text, requestID: message.RequestID, chatID: session.ChatID(), err: session.SendMessage(ctx, message), notice: notice}
 	}
@@ -897,9 +980,9 @@ func (m *model) startTicking() tea.Cmd {
 }
 
 func (m model) cancelTurn(requestID string) tea.Cmd {
-	session := m.session
+	session, parent := m.session, m.baseCtx()
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		if err := session.CancelTurn(ctx, requestID); err != nil {
 			return actionDoneMsg{label: "Could not stop the reply", err: err}
@@ -909,41 +992,79 @@ func (m model) cancelTurn(requestID string) tea.Cmd {
 }
 
 func (m model) postResult(e transcript.PostResult) tea.Cmd {
-	api, chatID := m.opts.API, m.chatID
+	api, chatID, parent := m.opts.API, m.chatID, m.baseCtx()
 	return m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		err := api.SubmitResult(ctx, chatID, e.CallID, e.Result)
 		return resultPostedMsg{callID: e.CallID, ran: e.Ran, err: err}
 	})
 }
 
-// startNextCall runs the next queued local tool call when none is running. Calls run one at a time, in order. A call
-// whose deadline is too near or has passed does not start.
+const maxParallelReadOnlyCalls = 16
+
+func isParallelReadOnlyTool(name string) bool {
+	switch name {
+	case "read", "glob", "grep":
+		return true
+	default:
+		return false
+	}
+}
+
+// startNextCall runs queued local tool calls. Consecutive read-only calls (read, glob, grep) run
+// concurrently in parallel; mutating calls (write, edit, shell, etc.) run strictly one at a time.
 func (m model) startNextCall() (model, tea.Cmd) {
+	for _, rc := range m.runningCalls {
+		if !isParallelReadOnlyTool(rc.call.ToolName) {
+			return m, nil
+		}
+	}
 	var skipped []tea.Cmd
-	for m.running == nil && len(m.calls) > 0 {
-		call := m.calls[0]
+	var started []tea.Cmd
+	for len(m.calls) > 0 && len(m.runningCalls) < maxParallelReadOnlyCalls {
+		nextCall := m.calls[0]
+		if len(m.runningCalls) > 0 && !isParallelReadOnlyTool(nextCall.ToolName) {
+			break
+		}
 		m.calls = m.calls[1:]
 
-		budget, err := chat.CallBudget(call.Deadline, m.now().Add(m.session.ClockOffset()))
+		budget, err := chat.CallBudget(nextCall.Deadline, m.now().Add(m.session.ClockOffset()))
 		if err != nil {
-			next, cmd := m.reduce(transcript.NotStarted{Call: call, Label: callLabel(call), Reason: err})
+			next, cmd := m.reduce(transcript.NotStarted{Call: nextCall, Label: callLabel(nextCall), Reason: err})
 			m = next.(model)
 			skipped = append(skipped, cmd)
 			continue
 		}
-		next, cmd := m.runCall(call, budget)
-		return next, tea.Sequence(append(skipped, cmd)...)
+		var cmd tea.Cmd
+		m, cmd = m.runCall(nextCall, budget)
+		started = append(started, cmd)
+		if !isParallelReadOnlyTool(nextCall.ToolName) {
+			break
+		}
 	}
-	return m, tea.Sequence(skipped...)
+	var all []tea.Cmd
+	if len(skipped) > 0 {
+		all = append(all, tea.Sequence(skipped...))
+	}
+	if len(started) > 0 {
+		all = append(all, tea.Batch(started...))
+	}
+	if len(all) == 0 {
+		return m, nil
+	}
+	if len(all) == 1 {
+		return m, all[0]
+	}
+	return m, tea.Sequence(all...)
 }
 
 // runCall starts call with the time limit budget. A review tool call of the review turn goes to the review tools.
 func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (model, tea.Cmd) {
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
-	m.running = &runningCall{call: call, cancel: cancel}
-	m.progress = ""
+	ctx, cancel := context.WithTimeout(m.baseCtx(), budget)
+	rc := &runningCall{call: call, cancel: cancel}
+	m.runningCalls = append(m.runningCalls, rc)
+	m.syncRunningHead()
 	m.stats.localCalls++
 
 	if m.review != nil && m.review.requestID == call.RequestID && m.review.tools.Handles(call.ToolName) {
@@ -965,7 +1086,7 @@ func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (mode
 	}
 
 	runner, rt := m.opts.Local.Runner, m.rt
-	ask := &asker{rt: rt, now: m.now}
+	ask := &asker{rt: rt, now: m.now, callID: call.CallID}
 	run := rt.track(func() tea.Msg {
 		defer cancel()
 		result := runner.Handle(ctx, localtools.Call{ID: call.CallID, Name: call.ToolName, Input: call.Input}, ask,
@@ -976,12 +1097,12 @@ func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (mode
 }
 
 func (m model) localDone(msg localDoneMsg) (tea.Model, tea.Cmd) {
-	if m.running != nil && m.running.call.CallID == msg.call.CallID {
-		m.running = nil
-	}
+	m.runningCalls = slices.DeleteFunc(m.runningCalls, func(rc *runningCall) bool {
+		return rc.call.CallID == msg.call.CallID
+	})
+	m.syncRunningHead()
 	preview := m.previews[msg.call.CallID]
 	delete(m.previews, msg.call.CallID)
-	m.progress = ""
 
 	label := preview.Label
 	if label == "" {
@@ -1015,7 +1136,7 @@ func (m model) runUserCommand(command string) (model, tea.Cmd) {
 		return m, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), userCommandTimeout)
+	ctx, cancel := context.WithTimeout(m.baseCtx(), userCommandTimeout)
 	m.nextTaskID++
 	id := m.nextTaskID
 	m.userRun = &userRun{id: id, command: command, cancel: cancel}
@@ -1114,6 +1235,9 @@ func (m model) offText() string {
 
 // shutdown stops the running turn and local work and closes the session. It runs after the program exits.
 func (m model) shutdown() {
+	for _, rc := range m.runningCalls {
+		rc.cancel()
+	}
 	if m.running != nil {
 		m.running.cancel()
 	}

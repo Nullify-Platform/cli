@@ -17,6 +17,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -83,6 +84,7 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
 		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", acts: true, run: runIDE},
 		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
+		{name: "mode", usage: "/mode [dev|sec]", description: "Switch between Developer and Security Engineer persona modes", run: runMode},
 		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
 		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", acts: true, run: runReconnect},
 		{name: "version", description: "Show the version of the Nullify CLI", run: runVersion},
@@ -239,17 +241,17 @@ func runClear(m model, args string) (model, tea.Cmd) {
 	}
 
 	m.startingChat = true
-	api := m.opts.API
+	api, parent := m.opts.API, m.baseCtx()
 	if m.opts.NewChats {
 		return m, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+			ctx, cancel := context.WithTimeout(parent, actionTimeout)
 			defer cancel()
 			chatID, err := api.NewChat(ctx)
 			return newChatMsg{chatID: chatID, err: err}
 		}
 	}
 	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		general, err := api.EnsureGeneral(ctx)
 		return generalMsg{general: general, err: err}
@@ -663,9 +665,9 @@ func runApprovals(m model, _ string) (model, tea.Cmd) {
 // loadApprovals reads the actions of the chat that wait for the user's approval. resumed is set when a resumed chat
 // opens them by itself, so it says nothing when none wait.
 func (m model) loadApprovals(resumed bool) tea.Cmd {
-	api, chatID := m.opts.API, m.chatID
+	api, chatID, parent := m.opts.API, m.chatID, m.baseCtx()
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		actions, err := api.PendingActions(ctx, chatID)
 		return approvalsMsg{chatID: chatID, actions: actions, err: err, resumed: resumed}
@@ -705,6 +707,7 @@ func runFind(m model, query string) (model, tea.Cmd) {
 		m.setHint("Type /find followed by text in this chat.")
 		return m, nil
 	}
+	m.scrollback.ensureAll(m.render, m.mainWidth())
 	var matches []string
 	for _, line := range m.scrollback.lines {
 		text := ansi.Strip(line)
@@ -717,6 +720,38 @@ func runFind(m model, query string) (model, tea.Cmd) {
 		return m, nil
 	}
 	return m.openInfo(newPager("Matching lines · "+chat.SafeLine(query), matches)), nil
+}
+
+func runMode(m model, args string) (model, tea.Cmd) {
+	if args == "" {
+		current := "default"
+		if m.personaMode != "" {
+			current = fmt.Sprintf("%s (%s)", m.personaMode.Label(), m.personaMode)
+		}
+		return m, m.println("Persona mode: " + current + ". Type /mode dev or /mode sec to switch.")
+	}
+	mode, err := auth.ParsePersonaMode(args)
+	if err != nil {
+		m.setHint("Type /mode dev or /mode sec.")
+		return m, nil
+	}
+	m.personaMode = mode
+	var persistErr error
+	switch {
+	case m.opts.OnModeChange != nil:
+		persistErr = m.opts.OnModeChange(mode)
+	case m.opts.StateDir != "":
+		persistErr = auth.SelectModeIn(m.opts.StateDir, mode)
+	}
+	m.setHint(fmt.Sprintf("Switched to %s mode (%s).", mode.Label(), mode.ShortLabel()))
+	var cmds []tea.Cmd
+	if m.home.open || len(m.scrollback.lines) == 0 {
+		cmds = append(cmds, m.refreshHome())
+	}
+	if persistErr != nil {
+		cmds = append(cmds, m.notice(transcript.NoticeError, "Persona mode applies to this session only: "+chat.SafeLine(persistErr.Error())))
+	}
+	return m, tea.Batch(cmds...)
 }
 
 func runStatus(m model, _ string) (model, tea.Cmd) {

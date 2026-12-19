@@ -35,15 +35,24 @@ func validApprovalID(id string) bool {
 // Resolve submits a request or consumes a matching approval. Submission always leaves the push blocked.
 func (a Approval) Resolve(ctx context.Context, client *api.Client, repo string, revision int64, updates []Update, result Decision) (string, error) {
 	if !result.Blocked || len(result.approvalRules) == 0 || len(updates) == 0 || len(updates) > 32 || repo == "" || revision <= 0 {
-		return "", errors.New("only author or committer email blocks on an eligible branch can receive an approval")
+		return "", errors.New("only overridable Git firewall blocks on an eligible ref can receive an approval")
+	}
+	for _, rule := range result.approvalRules {
+		if !approvableRule(rule) {
+			return "", errors.New("only overridable Git firewall blocks on an eligible ref can receive an approval")
+		}
 	}
 	consume := a.ID != ""
 	if consume == (a.Reason != "") || (consume && !validApprovalID(a.ID)) || len(a.Reason) > 512 {
 		return "", errors.New("provide a valid Git approval ID or a one-line reason")
 	}
 	body := approvalBody{Repository: repo, Revision: revision, Rules: result.approvalRules, RequestID: a.ID, Reason: a.Reason}
+	allowProtected := slices.Contains(result.approvalRules, "protectedRefs")
 	for _, update := range updates {
-		if update.Delete() || !strings.HasPrefix(update.Ref, "refs/heads/") || protected(update.Ref) {
+		if update.Delete() {
+			return "", errors.New("approval cannot cover a ref deletion")
+		}
+		if !allowProtected && (!strings.HasPrefix(update.Ref, "refs/heads/") || protected(update.Ref)) {
 			return "", errors.New("approval cannot cover a deletion, tag or protected branch")
 		}
 		body.Refs = append(body.Refs, update)

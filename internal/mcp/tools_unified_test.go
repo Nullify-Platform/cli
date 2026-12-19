@@ -286,5 +286,5 @@ func TestFindingsForRepo(t *testing.T) {
 }
 
 func TestValidToolSets(t *testing.T) {
-	require.ElementsMatch(t, []string{"default", "all", "minimal", "findings", "admin", "findings-write", "default-write", "selfhosted", "selfhosted-write"}, ValidToolSets())
+	require.ElementsMatch(t, []string{"default", "all", "minimal", "findings", "admin", "dev", "sec", "findings-write", "default-write", "selfhosted", "selfhosted-write"}, ValidToolSets())
 }

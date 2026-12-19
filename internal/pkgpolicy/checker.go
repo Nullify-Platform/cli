@@ -121,13 +121,15 @@ type Verdict struct {
 	Package Package
 	Status  Status
 	// Resolved says where the version came from when the command or manifest did not pin it.
-	Resolved    string
-	Action      string
-	Rule        string
-	Reason      string
-	RetryAfter  *time.Time
-	Requestable bool
-	OpenRequest *OpenRequest
+	Resolved        string
+	Action          string
+	Rule            string
+	Reason          string
+	RetryAfter      *time.Time
+	Requestable     bool
+	Overridable     bool
+	EnforcementTier EnforcementTier
+	OpenRequest     *OpenRequest
 	// Problem is why the package could not be checked.
 	Problem string
 }
@@ -299,7 +301,7 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 		v.Status, v.Problem, v.Rule = StatusUnchecked, "release time unavailable. The gateway must check the download", d.Rule
 		return v
 	}
-	if v.Package.Version == "" && d.Action == "allow" {
+	if v.Package.Version == "" && d.Action == "allow" && p.Ecosystem != EcosystemBrew {
 		v.Status, v.Problem = StatusUnchecked, "pin an exact version or use the managed gateway to check the download"
 		return v
 	}
@@ -309,11 +311,33 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 func decisionVerdict(v Verdict, d Decision) Verdict {
 	v.Action, v.Rule, v.Reason = d.Action, chat.SafeLine(d.Rule), chat.SafeLine(d.Reason)
 	v.RetryAfter, v.Requestable, v.OpenRequest = d.RetryAfter, d.Requestable, d.OpenRequest
+	v.Overridable, v.EnforcementTier = d.Overridable, d.EnforcementTier
 	if v.OpenRequest != nil {
 		v.OpenRequest.URL, v.OpenRequest.State = chat.SafeLine(v.OpenRequest.URL), chat.SafeLine(v.OpenRequest.State)
 	}
 	v.Status = StatusAllowed
-	if d.Action != "allow" {
+	switch d.Action {
+	case "allow":
+		v.Status = StatusAllowed
+	case "audit":
+		v.Status = StatusBlocked
+		if v.EnforcementTier == "" {
+			v.EnforcementTier = TierAudit
+		}
+	case "warn":
+		v.Status = StatusBlocked
+		if v.EnforcementTier == "" {
+			v.EnforcementTier = TierWarn
+		}
+	case "block_with_override":
+		v.Status = StatusBlocked
+		if v.EnforcementTier == "" {
+			v.EnforcementTier = TierBlockWithOverride
+		}
+		if !NonOverridableRule(v.Rule) {
+			v.Overridable = true
+		}
+	default:
 		v.Status = StatusBlocked
 	}
 	return v
@@ -399,7 +423,7 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 		return Decision{}, fmt.Errorf("%w: response does not match the requested package", ErrFirewall)
 	}
 	switch d.Action {
-	case "allow", "hide", "block":
+	case "allow", "hide", "block", "audit", "warn", "block_with_override":
 		return d, nil
 	}
 	return Decision{}, fmt.Errorf("%w: unknown action %q", ErrFirewall, d.Action)

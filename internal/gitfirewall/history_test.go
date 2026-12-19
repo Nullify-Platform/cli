@@ -16,7 +16,7 @@ func offPolicy() Policy {
 	return Policy{
 		Version: 1, Kind: "git-firewall-policy",
 		Destination: Off, Signatures: Off, Author: Off, Committer: Off,
-		ProtectedRefs: Off, Secrets: Off, Dependencies: Off, Packages: Off,
+		ProtectedRefs: Off, Secrets: Off, CodeVulns: Off, Dependencies: Off, Packages: Off,
 		Integrity: Off, Automation: Off, Incomplete: Off,
 	}
 }

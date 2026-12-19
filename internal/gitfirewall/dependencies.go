@@ -27,7 +27,7 @@ type occurrence struct {
 }
 
 func enabledDependencyRule(mode Mode) bool {
-	return mode == Block || mode == Monitor
+	return mode.Enabled()
 }
 
 // DependencyCheck checks the exact package versions in changed Git objects.
@@ -135,6 +135,44 @@ func sameCoordinate(c coordinate, r models.EndpointsBatchQueryDependencyResult) 
 
 func affirmative(b *bool) bool { return b != nil && *b }
 
+func vulnSeverity(v models.EndpointsBatchQueryVulnInfo) string {
+	if v.Severity != nil && *v.Severity != "" && *v.Severity != models.ModelsSeverityUnknown {
+		return string(*v.Severity)
+	}
+	if v.CvssScore != nil {
+		score := *v.CvssScore
+		switch {
+		case score >= 9.0:
+			return "critical"
+		case score >= 7.0:
+			return "high"
+		case score >= 4.0:
+			return "medium"
+		case score > 0:
+			return "low"
+		}
+	}
+	return ""
+}
+
+func hasMatchingVulnerability(vulns []models.EndpointsBatchQueryVulnInfo, minSeverity string) (matched bool, hasMalware bool) {
+	minRank := severityLevel(minSeverity)
+	for _, v := range vulns {
+		if affirmative(v.IsMalware) {
+			return true, true
+		}
+		if minRank == 0 {
+			matched = true
+			continue
+		}
+		rank := severityLevel(vulnSeverity(v))
+		if rank >= minRank {
+			matched = true
+		}
+	}
+	return matched, false
+}
+
 func artifactFindings(p Policy, a artifact, r models.EndpointsBatchQueryDependencyResult) []Finding {
 	var findings []Finding
 	if enabledDependencyRule(p.Dependencies) {
@@ -142,10 +180,11 @@ func artifactFindings(p Policy, a artifact, r models.EndpointsBatchQueryDependen
 		if r.MalwareVerdict != nil {
 			verdict = *r.MalwareVerdict
 		}
+		vulnMatched, vulnMalware := hasMatchingVulnerability(r.Vulnerabilities, p.VulnMinSeverity)
 		switch {
-		case affirmative(r.IsMalicious) || verdict == "confirmed_malicious" || verdict == "suspicious":
+		case affirmative(r.IsMalicious) || vulnMalware || verdict == "confirmed_malicious" || verdict == "suspicious":
 			findings = append(findings, Finding{Rule: "dependencies", Message: "has a malware warning"})
-		case len(r.Vulnerabilities) > 0:
+		case vulnMatched:
 			findings = append(findings, Finding{Rule: "dependencies", Message: "has a known security advisory"})
 		case !affirmative(r.Found) || r.IsMalicious == nil || r.AnalysisStatus == nil || *r.AnalysisStatus != "complete" || affirmative(r.AdvisoriesUnavailable) || r.Vulnerabilities == nil || (verdict != "" && verdict != "benign"):
 			findings = append(findings, Finding{Rule: "incomplete", Message: "lacks a complete malware and advisory assessment"})
@@ -160,6 +199,17 @@ func artifactFindings(p Policy, a artifact, r models.EndpointsBatchQueryDependen
 		}
 	}
 	return findings
+}
+
+func pkgPolicyEcosystem(eco string) pkgpolicy.Ecosystem {
+	switch eco {
+	case "crates.io":
+		return pkgpolicy.EcosystemCargo
+	case "rubygems":
+		return pkgpolicy.EcosystemGem
+	default:
+		return pkgpolicy.Ecosystem(eco)
+	}
 }
 
 type gitExplainer struct {
@@ -188,13 +238,20 @@ func checkPackageRules(ctx context.Context, client *api.Client, gateway string, 
 			return
 		}
 		var input []pkgpolicy.Package
+		coordByPkg := make(map[coordinate]coordinate, len(batch))
 		for _, c := range batch {
-			input = append(input, pkgpolicy.Package{Ecosystem: pkgpolicy.Ecosystem(c.ecosystem), Name: c.name, Version: c.version})
+			eco := pkgPolicyEcosystem(c.ecosystem)
+			input = append(input, pkgpolicy.Package{Ecosystem: eco, Name: c.name, Version: c.version})
+			coordByPkg[coordinate{string(eco), c.name, c.version}] = c
 			results[c] = []Finding{{Rule: "incomplete", Message: "has no verified package firewall decision"}}
 		}
 		report := checker.Check(ctx, input)
 		for _, v := range report.Verdicts {
-			c := coordinate{string(v.Package.Ecosystem), v.Package.Name, v.Package.Version}
+			key := coordinate{string(v.Package.Ecosystem), v.Package.Name, v.Package.Version}
+			c, ok := coordByPkg[key]
+			if !ok {
+				c = key
+			}
 			switch v.Status {
 			case pkgpolicy.StatusBlocked:
 				message := "is denied by the package firewall"
@@ -204,7 +261,7 @@ func checkPackageRules(ctx context.Context, client *api.Client, gateway string, 
 				}
 				results[c] = []Finding{{Rule: "packages", Message: message}}
 			case pkgpolicy.StatusAllowed:
-				if v.Rule == "" && v.Action == "allow" {
+				if v.Action == "allow" {
 					results[c] = nil
 				} else {
 					results[c] = []Finding{{Rule: "incomplete", Message: "requires a package decision independent of download exceptions and warnings"}}
