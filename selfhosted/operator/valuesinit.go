@@ -63,7 +63,7 @@ const scmCAMountPath = "/etc/nullify/ca/ca.crt"
 const aiProviderNullify = "nullify"
 
 var (
-	scaffoldProfiles = []string{"minimal", "production", "airgapped"}
+	scaffoldProfiles = []string{"minimal", "production", string(ConnectivityAirgapped)}
 	ingressModes     = []string{"ingress", "gateway"}
 	webhookModes     = []string{"direct", "relay"}
 	tlsModes         = []string{"certManager", "secret", "upstream"}
@@ -329,6 +329,14 @@ func (a *answers) alertReceiverSecret() (option, secret string, ok bool) {
 
 func (a *answers) external(mode string) bool { return mode == "external" }
 
+func (a *answers) usesInternalPostgres() bool {
+	return PostgresMode(a.postgresMode) == PostgresModeInternal
+}
+
+func (a *answers) usesExternalPostgres() bool {
+	return PostgresMode(a.postgresMode) == PostgresModeExternal
+}
+
 // externalStore reports an external object store that the questions write. The
 // values files of setup write the others (Google Cloud Storage, Azure Blob).
 func (a *answers) externalStore() bool {
@@ -566,7 +574,7 @@ func (a *answers) questions() []question {
 		question{field: &a.postgresMode, flag: "postgres-mode", prompt: "PostgreSQL" + a.dataStoreHint("database"), choices: dependencyModes, fallback: storeDefault,
 			usage: "internal (a PostgreSQL StatefulSet in the release) or external (your server)"},
 	)
-	if a.external(a.postgresMode) {
+	if a.usesExternalPostgres() {
 		qs = append(qs,
 			question{field: &a.postgresProvider, flag: "postgres-provider", prompt: "PostgreSQL provider", choices: postgresVendors, fallback: "generic"},
 		)
@@ -929,7 +937,7 @@ func (a *answers) secrets() []secretSpec {
 			{key: "tls.key", flag: "tls-key", prompt: "private key PEM file of the certificate", file: true},
 		}})
 	}
-	if a.external(a.postgresMode) && !a.postgresTokenAuth() {
+	if a.usesExternalPostgres() && !a.postgresTokenAuth() {
 		owned := a.postgresProvision != "false"
 		role := func(key, flag, prompt string) secretItem {
 			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned}
@@ -953,7 +961,7 @@ func (a *answers) secrets() []secretSpec {
 				generate: a.postgresMaster && !given},
 		}})
 	}
-	if a.external(a.postgresMode) && a.postgresCAFile != "" {
+	if a.usesExternalPostgres() && a.postgresCAFile != "" {
 		specs = append(specs, secretSpec{name: postgresCAConfigMap, configMap: true, keys: []secretItem{{key: "ca.crt", file: true, path: a.postgresCAFile}}})
 	}
 	if a.externalStore() && !a.storeWorkloadIdentity() {
@@ -1451,7 +1459,7 @@ func (a *answers) validate() error {
 			"Name the class of a private controller (on openshift, openshift-<name> of an IngressController with scope Internal), "+
 			"or set exposure.allowPublicApp: true in a -f values file to accept a public web app", a.ingressClass)
 	}
-	if a.external(a.postgresMode) && a.bundledPostgresCA() && a.postgresSSLMode != "verify-full" {
+	if a.usesExternalPostgres() && a.bundledPostgresCA() && a.postgresSSLMode != "verify-full" {
 		return invalid("--postgres-ssl-mode %s does not work with provider %s: the chart checks the server with the bundled CA of the provider, so use verify-full", a.postgresSSLMode, a.postgresProvider)
 	}
 	if a.ingressMode == "ingress" && a.tlsMode != "upstream" && a.usesALB() {
@@ -1646,10 +1654,10 @@ func (a *answers) values() map[string]any {
 		"observability": map[string]any{"mode": a.observabilityMode},
 		"advanced":      advanced,
 	}
-	if a.postgresMode == "internal" && a.postgresStorage != "" {
+	if a.usesInternalPostgres() && a.postgresStorage != "" {
 		setPath(values, "postgresql.internal.storage", a.postgresStorage)
 	}
-	if a.external(a.postgresMode) {
+	if a.usesExternalPostgres() {
 		external := map[string]any{
 			"provider":       a.postgresProvider,
 			"host":           a.postgresHost,
@@ -2036,7 +2044,7 @@ func (a *answers) writeValues() error {
 	}
 	header := fmt.Sprintf("# Nullify values (%s profile), written by nullify selfhosted.\n"+
 		"# Every option: the chart README and values.yaml. Check with nullify selfhosted doctor -f %s.\n", a.profile, a.output)
-	if a.postgresMode == "internal" && a.postgresStorageGuess {
+	if a.usesInternalPostgres() && a.postgresStorageGuess {
 		header += "# " + postgresSizeNote + "\n"
 	}
 	if err := os.WriteFile(a.output, append([]byte(header), data...), 0o600); err != nil {
@@ -2368,14 +2376,14 @@ func answerFlags(f *pflag.FlagSet, a *answers) {
 // a. It leaves the answers as they were.
 func (a *answers) allQuestions() []question {
 	saved := *a
-	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode = "eks", "airgapped", "gateway", "certManager", "oidc"
-	a.postgresMode, a.storeMode, a.storeProvider = "external", "external", "s3Compatible"
+	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode = "eks", string(ConnectivityAirgapped), "gateway", "certManager", "oidc"
+	a.postgresMode, a.storeMode, a.storeProvider = string(PostgresModeExternal), "external", "s3Compatible"
 	a.aiProviders, a.observabilityMode, a.createSecrets = "openaiCompatible", "otlp", false
 	a.imageRegistry = "registry.example.com"
 	all := a.questions()
 	a.postgresProvider, a.postgresAuth, a.storeProvider, a.aiProviders = "aurora", "rdsIam", "s3", "bedrock"
 	all = append(all, a.questions()...)
-	a.ingressMode, a.identityMode, a.postgresMode, a.storeMode = "ingress", "dex", "internal", "internal"
+	a.ingressMode, a.identityMode, a.postgresMode, a.storeMode = "ingress", "dex", string(PostgresModeInternal), "internal"
 	a.ingressClass = "alb"
 	all = append(all, a.questions()...)
 	a.ingressClass = "haproxy"
@@ -2409,7 +2417,7 @@ func presetIngressClass(platform string) string {
 // awsDatabase is true for a database on RDS or Aurora, which can take RDS IAM
 // sign-in.
 func (a *answers) awsDatabase() bool {
-	return a.external(a.postgresMode) && slices.Contains([]string{"rds", "aurora"}, a.postgresProvider)
+	return a.usesExternalPostgres() && slices.Contains([]string{"rds", "aurora"}, a.postgresProvider)
 }
 
 // postgresTokenAuth is true when the release signs in to PostgreSQL with an
@@ -2453,7 +2461,7 @@ func (a *answers) temporalSecretName() string {
 // postgresValuesAuth reports token sign-in that only the -f values files of
 // setup write: Cloud SQL IAM and Microsoft Entra ID.
 func (a *answers) postgresValuesAuth() bool {
-	return a.external(a.postgresMode) && slices.Contains([]string{"cloudSqlIam", "azureAd"}, a.valuesGiven["postgres-auth"])
+	return a.usesExternalPostgres() && slices.Contains([]string{"cloudSqlIam", "azureAd"}, a.valuesGiven["postgres-auth"])
 }
 
 // storeWorkloadIdentity is true when the release signs in to Amazon S3 with

@@ -65,13 +65,32 @@ func (c *aiChange) readRelease(ctx context.Context, k *kube, changes []string) e
 		return err
 	}
 	c.answers.platform = values.Platform
+	p := values.InstallProfile()
+	if p.BillingMode == "" {
+		if billing, _ := valuesAt(computed, "billing.mode"); billing != nil {
+			if mode, ok := billing.(string); ok {
+				p.BillingMode = BillingMode(mode)
+			}
+		}
+	}
+	if p.AIMode == "" {
+		if mode, _ := valuesAt(computed, "ai.mode"); mode != nil {
+			if aiMode, ok := mode.(string); ok {
+				p.AIMode = AIMode(aiMode)
+			}
+		}
+	}
 	if airGapped, _ := valuesAt(computed, "advanced.airGapped"); airGapped == true {
-		c.answers.profile = string(ConnectivityAirgapped)
+		p.Connectivity = ConnectivityAirgapped
+		p.BillingMode = BillingModeOffline
 	}
-	setsMode := slices.ContainsFunc(changes, func(change string) bool { return strings.HasPrefix(change, "ai.mode=") })
-	if mode, _ := valuesAt(computed, "ai.mode"); mode == string(AIModeNullifyGateway) && !setsMode {
-		c.answers.licenseAIMode = string(AIModeNullifyGateway)
+	for _, change := range changes {
+		if mode, ok := strings.CutPrefix(change, "ai.mode="); ok {
+			p.AIMode = AIMode(strings.TrimSpace(mode))
+			p.AISource = ""
+		}
 	}
+	c.answers.applyInstallProfile(p)
 	return nil
 }
 

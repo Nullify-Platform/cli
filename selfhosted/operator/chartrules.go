@@ -346,4 +346,6 @@ func (v valueTree) routed() bool {
 
 func (v valueTree) externalStore() bool { return v.text("objectStore.mode") == "external" }
 
-func (v valueTree) externalPostgres() bool { return v.text("postgresql.mode") == "external" }
+func (v valueTree) externalPostgres() bool {
+	return PostgresMode(v.text("postgresql.mode")) == PostgresModeExternal
+}

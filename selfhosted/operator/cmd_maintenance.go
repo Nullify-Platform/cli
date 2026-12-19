@@ -53,22 +53,14 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 		return src, nil
 	}
 
-	raw, err := licenseFile(ctx, s.g.license, k)
+	bundle, claims, p, err := s.installedLicense(ctx, k)
 	if err != nil {
-		if s.g.distURL == "" {
+		if !errors.Is(err, ErrLicenseInvalid) && s.g.distURL == "" {
 			return src, nil
 		}
 		return nil, err
 	}
-	bundle, err := parseLicenseBundle(raw)
-	if err != nil {
-		return nil, err
-	}
-	claims, err := bundle.claims()
-	if err != nil {
-		return nil, err
-	}
-	if !s.installProfileFor(claims).CanCallDistribution() {
+	if !p.CanCallDistribution() {
 		return src, nil
 	}
 	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {

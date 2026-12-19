@@ -3,7 +3,6 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 )
 
@@ -59,5 +58,5 @@ func licenseSyncSecret(k *kube, values *chartValues) (string, bool) {
 	if values.License.ExistingSecret != "" && values.License.ExistingSecret != secret {
 		return "", false
 	}
-	return secret, slices.Contains([]string{"local", "remote"}, values.facts.BillingMode)
+	return secret, values.InstallProfile().UsesCloudBilling()
 }
