@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -31,6 +32,7 @@ const (
 	recipeUsage      = "/recipe [owner/name]"
 	budgetUsage      = "/budget"
 	firewallUsage    = "/firewall"
+	overridesUsage   = "/overrides [git|packages]"
 )
 
 var hexTraceIDRe = regexp.MustCompile(`^[0-9a-fA-F]{16,64}$`)
@@ -883,6 +885,256 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 		}
 	}
 	return Result{Text: strings.TrimRight(b.String(), "\n")}, nil
+}
+
+// Overrides audits recent break-glass overrides across Git Firewall and Package Firewall.
+func (s *Service) Overrides(ctx context.Context, line string) (Result, error) {
+	words := strings.Fields(line)
+	if len(words) > 1 {
+		return Result{}, fmt.Errorf("%w: %s", ErrUsage, overridesUsage)
+	}
+
+	wantGit, wantPkg := true, true
+	scopeLabel := "all"
+	if len(words) == 1 {
+		switch strings.ToLower(words[0]) {
+		case "all":
+		case "git":
+			wantPkg = false
+			scopeLabel = "git"
+		case "packages", "package", "pkg":
+			wantGit = false
+			scopeLabel = "packages"
+		default:
+			return Result{}, fmt.Errorf("%w: %s", ErrUsage, overridesUsage)
+		}
+	}
+
+	c, err := s.deps.Client(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+
+	var (
+		gitData []byte
+		pkgData []byte
+		gitErr  error
+		pkgErr  error
+	)
+	if wantGit {
+		gitData, gitErr = doAPIGet(ctx, c, "/admin/git-firewall/events", url.Values{"action": {"override"}, "limit": {"20"}})
+	}
+	if wantPkg {
+		pkgData, pkgErr = doAPIGet(ctx, c, "/pkgfirewall/overrides", url.Values{"limit": {"20"}})
+	}
+
+	if (!wantGit || gitErr != nil) && (!wantPkg || pkgErr != nil) {
+		firstErr := gitErr
+		if firstErr == nil {
+			firstErr = pkgErr
+		}
+		return Result{}, fmt.Errorf("read firewall overrides: %w", firstErr)
+	}
+
+	var rows []overrideAuditRow
+	if wantGit && gitErr == nil {
+		rows = append(rows, parseGitOverrideRows(gitData)...)
+	}
+	if wantPkg && pkgErr == nil {
+		rows = append(rows, parsePackageOverrideRows(pkgData)...)
+	}
+
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].parsedAt.IsZero() != rows[j].parsedAt.IsZero() {
+			return !rows[i].parsedAt.IsZero()
+		}
+		if !rows[i].parsedAt.Equal(rows[j].parsedAt) {
+			return rows[i].parsedAt.After(rows[j].parsedAt)
+		}
+		return false
+	})
+
+	var b strings.Builder
+	if len(rows) == 0 {
+		if scopeLabel == "all" {
+			b.WriteString("No break-glass firewall overrides recorded.")
+		} else {
+			fmt.Fprintf(&b, "No %s firewall overrides recorded.", scopeLabel)
+		}
+	} else {
+		shown := rows[:min(len(rows), maxListRows)]
+		fmt.Fprintf(&b, "Break-glass Firewall Overrides (%d):\n", len(rows))
+		tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "  SOURCE\tTIME\tACTOR\tTARGET\tRULE\tREASON")
+		for _, r := range shown {
+			_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n",
+				safeCell(r.source, 12),
+				safeOrDash(r.timestamp, 24),
+				safeOrDash(r.actor, 28),
+				safeOrDash(r.target, 48),
+				safeOrDash(r.rule, 28),
+				safeOrDash(r.reason, 80),
+			)
+		}
+		_ = tw.Flush()
+	}
+
+	if wantGit && gitErr != nil {
+		fmt.Fprintf(&b, "\nNote: git firewall overrides unavailable (%v)", gitErr)
+	}
+	if wantPkg && pkgErr != nil {
+		fmt.Fprintf(&b, "\nNote: package firewall overrides unavailable (%v)", pkgErr)
+	}
+	return Result{Text: strings.TrimRight(b.String(), "\n")}, nil
+}
+
+type overrideAuditRow struct {
+	source    string
+	timestamp string
+	parsedAt  time.Time
+	actor     string
+	target    string
+	rule      string
+	reason    string
+}
+
+func parseGitOverrideRows(data []byte) []overrideAuditRow {
+	if len(data) == 0 {
+		return nil
+	}
+	type gitItem struct {
+		Rule           string   `json:"rule"`
+		Rules          []string `json:"rules"`
+		Repository     string   `json:"repository"`
+		Reason         string   `json:"reason"`
+		OverrideReason string   `json:"overrideReason"`
+		Actor          string   `json:"actor"`
+		UserID         string   `json:"userId"`
+		User           string   `json:"user"`
+		CreatedAt      string   `json:"createdAt"`
+		Timestamp      string   `json:"timestamp"`
+	}
+	var env struct {
+		Events []gitItem `json:"events"`
+		Items  []gitItem `json:"items"`
+	}
+	var items []gitItem
+	if json.Unmarshal(data, &env) == nil {
+		items = env.Events
+		if len(items) == 0 {
+			items = env.Items
+		}
+	}
+	if len(items) == 0 {
+		_ = json.Unmarshal(data, &items)
+	}
+
+	out := make([]overrideAuditRow, 0, len(items))
+	for _, e := range items {
+		rule := e.Rule
+		if rule == "" && len(e.Rules) > 0 {
+			rule = strings.Join(e.Rules, ",")
+		}
+		ts := cmp.Or(e.CreatedAt, e.Timestamp)
+		out = append(out, overrideAuditRow{
+			source:    "git",
+			timestamp: formatOverrideTime(ts),
+			parsedAt:  parseOverrideTime(ts),
+			actor:     cmp.Or(e.Actor, e.User, e.UserID),
+			target:    e.Repository,
+			rule:      rule,
+			reason:    cmp.Or(e.Reason, e.OverrideReason),
+		})
+	}
+	return out
+}
+
+func parsePackageOverrideRows(data []byte) []overrideAuditRow {
+	if len(data) == 0 {
+		return nil
+	}
+	type pkgItem struct {
+		Ecosystem      string `json:"ecosystem"`
+		Package        string `json:"package"`
+		Name           string `json:"name"`
+		PackageVersion string `json:"packageVersion"`
+		Version        string `json:"version"`
+		Rule           string `json:"rule"`
+		Reason         string `json:"reason"`
+		Actor          string `json:"actor"`
+		UserID         string `json:"userId"`
+		User           string `json:"user"`
+		CreatedAt      string `json:"createdAt"`
+		Timestamp      string `json:"timestamp"`
+	}
+	var env struct {
+		Overrides []pkgItem `json:"overrides"`
+		Items     []pkgItem `json:"items"`
+	}
+	var items []pkgItem
+	if json.Unmarshal(data, &env) == nil {
+		items = env.Overrides
+		if len(items) == 0 {
+			items = env.Items
+		}
+	}
+	if len(items) == 0 {
+		_ = json.Unmarshal(data, &items)
+	}
+
+	out := make([]overrideAuditRow, 0, len(items))
+	for _, o := range items {
+		pkg := cmp.Or(o.Package, o.Name)
+		ver := cmp.Or(o.PackageVersion, o.Version)
+		target := pkg
+		if o.Ecosystem != "" && pkg != "" {
+			target = o.Ecosystem + "/" + pkg
+		} else if o.Ecosystem != "" {
+			target = o.Ecosystem
+		}
+		if ver != "" && target != "" {
+			target += "@" + ver
+		}
+		ts := cmp.Or(o.CreatedAt, o.Timestamp)
+		out = append(out, overrideAuditRow{
+			source:    "pkg",
+			timestamp: formatOverrideTime(ts),
+			parsedAt:  parseOverrideTime(ts),
+			actor:     cmp.Or(o.Actor, o.User, o.UserID),
+			target:    target,
+			rule:      o.Rule,
+			reason:    o.Reason,
+		})
+	}
+	return out
+}
+
+func parseOverrideTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func formatOverrideTime(raw string) string {
+	if t := parseOverrideTime(raw); !t.IsZero() {
+		return t.Format("2006-01-02 15:04Z")
+	}
+	return strings.TrimSpace(raw)
+}
+
+func safeOrDash(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "-"
+	}
+	return safeCell(s, maxLen)
 }
 
 func collectFirewallOverrides(gitData, pkgData []byte) []string {

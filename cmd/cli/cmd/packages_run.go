@@ -151,7 +151,7 @@ func evaluateAndEnforcePackageRun(
 		for _, v := range eval.Blocked {
 			_, postErr := pkgpolicy.PostOverride(ctx, client, pkgpolicy.OverrideRequest{
 				Ecosystem:      string(v.Package.Ecosystem),
-				Name:           v.Package.Name,
+				PackageName:    v.Package.Name,
 				PackageVersion: v.Package.Version,
 				Rule:           v.Rule,
 				Reason:         cleanReason,

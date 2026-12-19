@@ -102,8 +102,8 @@ func (c *Client) Follow(
 				}
 			}
 		}
-		if resp.NextSeq > cursor {
-			cursor = resp.NextSeq
+		if next := resp.EffectiveLastSeq(); next > cursor {
+			cursor = next
 		}
 
 		if delivered > 0 || resp.HasMore {

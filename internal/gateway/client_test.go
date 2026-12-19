@@ -232,3 +232,99 @@ func TestClientBudgetAndRateLimitErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildGatewayEndpoint(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		gatewayURL string
+		path       string
+		want       string
+	}{
+		{
+			name:       "origin only anthropic",
+			gatewayURL: "https://example.com",
+			path:       anthropicMessagesPath,
+			want:       "https://example.com/ai/v1/anthropic/v1/messages",
+		},
+		{
+			name:       "origin with /ai/v1 anthropic",
+			gatewayURL: "https://example.com/ai/v1",
+			path:       anthropicMessagesPath,
+			want:       "https://example.com/ai/v1/anthropic/v1/messages",
+		},
+		{
+			name:       "origin with /ai/v1/ trailing slash openai",
+			gatewayURL: "https://example.com/ai/v1/",
+			path:       openaiResponsesPath,
+			want:       "https://example.com/ai/v1/openai/v1/responses",
+		},
+		{
+			name:       "origin with trailing slash openai",
+			gatewayURL: "https://example.com/",
+			path:       openaiResponsesPath,
+			want:       "https://example.com/ai/v1/openai/v1/responses",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := buildGatewayEndpoint(tt.gatewayURL, tt.path)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestClientNormalizesGatewayURL(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		suffix string
+	}{
+		{name: "origin only", suffix: ""},
+		{name: "with /ai/v1 suffix", suffix: "/ai/v1"},
+		{name: "with /ai/v1/ suffix", suffix: "/ai/v1/"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotPaths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case tokenMintEndpointPath:
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(GatewayToken{
+						Token:      "jwt-1",
+						ExpiresAt:  time.Now().Add(time.Hour),
+						GatewayURL: "http://" + r.Host + tt.suffix,
+					})
+				case anthropicMessagesPath:
+					gotPaths = append(gotPaths, r.URL.Path)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+				case openaiResponsesPath:
+					gotPaths = append(gotPaths, r.URL.Path)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"))
+				default:
+					t.Errorf("unexpected gateway request path: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			mgr, err := NewTokenManager(TokenManagerConfig{
+				BaseURL:    srv.URL,
+				AuthToken:  func(context.Context) (string, error) { return "user-tok", nil },
+				HTTPClient: srv.Client(),
+			})
+			require.NoError(t, err)
+
+			client, err := NewClient(ClientConfig{Tokens: mgr, HTTPClient: srv.Client()})
+			require.NoError(t, err)
+
+			_, err = client.StreamAnthropic(t.Context(), AnthropicRequest{Model: "claude-sonnet-4-5"}, nil)
+			require.NoError(t, err)
+
+			_, err = client.StreamOpenAI(t.Context(), OpenAIRequest{Model: "gpt-5"}, nil)
+			require.NoError(t, err)
+
+			require.Equal(t, []string{anthropicMessagesPath, openaiResponsesPath}, gotPaths)
+		})
+	}
+}

@@ -938,6 +938,8 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 			Description: "Check packages against your organisation's package policy", Run: textCommand(checker.Slash)},
 		tui.ExternalCommand{Name: "secrets",
 			Description: "Scan your uncommitted changes for secrets", Run: textCommand(scanfile.SecretsCommand(cwd))},
+		chatSandboxCommand(sandboxClientForSetup(setup), cwd),
+		chatDaemonCommand(defaultDaemonSlashDeps(cwd)),
 	)
 	w.statusLine, w.usage = sec.StatusLine, sec.Usage
 

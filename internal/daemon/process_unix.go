@@ -42,6 +42,7 @@ func terminateProcessGroup(pid int, force bool, grace time.Duration) error {
 	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
+	_ = syscall.Kill(-pid, syscall.SIGCONT)
 
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {

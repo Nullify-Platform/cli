@@ -322,11 +322,18 @@ func currentGitRepoCanonical(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	out, err := exec.CommandContext(ctx, bin, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return ""
+	if out, err := exec.CommandContext(ctx, bin, "remote", "get-url", "origin").Output(); err == nil {
+		if canonical := gitfirewall.Repository(strings.TrimSpace(string(out))); canonical != "" {
+			return canonical
+		}
 	}
-	return gitfirewall.Repository(strings.TrimSpace(string(out)))
+	if out, err := exec.CommandContext(ctx, bin, "rev-parse", "--show-toplevel").Output(); err == nil {
+		top := strings.TrimSpace(string(out))
+		if base := filepath.Base(top); base != "" && base != "." && base != string(filepath.Separator) {
+			return base
+		}
+	}
+	return ""
 }
 
 func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfirewall.Update) error {

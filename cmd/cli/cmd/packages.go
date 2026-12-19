@@ -111,6 +111,7 @@ func init() {
 		newPackagesExplainCommand(),
 		newPackagesRequestCommand(),
 		newPackagesOverridesCommand(),
+		newPackagesAuditCommand(),
 	)
 	rootCmd.AddCommand(packagesCmd)
 }

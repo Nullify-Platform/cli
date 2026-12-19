@@ -217,3 +217,154 @@ func TestFollowDedupeBackoffAndTerminalStop(t *testing.T) {
 	require.Equal(t, uint64(4), got[3].Seq)
 	require.NotEmpty(t, sleeps)
 }
+
+func TestMonorepoSandboxWireContracts(t *testing.T) {
+	created := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	started := created.Add(5 * time.Second)
+	expires := created.Add(time.Hour)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /manager/sandboxes", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"sessions": [{
+				"id": "sess-1",
+				"userId": "user-42",
+				"mode": "security",
+				"agentBackend": "claude-code",
+				"repoName": "acme/api",
+				"branch": "fix/auth",
+				"baseBranch": "main",
+				"prompt": "audit auth",
+				"runtimeKind": "k8s_pod",
+				"status": "awaiting_approval",
+				"statusReason": "waiting for shell approval",
+				"budgetLimitCents": 500,
+				"spentCents": 42,
+				"ttlSeconds": 3600,
+				"diffSummary": "2 files changed",
+				"diffFilesChanged": 2,
+				"lastSeq": 14,
+				"startedAt": "` + started.Format(time.RFC3339) + `",
+				"expiresAt": "` + expires.Format(time.RFC3339) + `",
+				"createdAt": "` + created.Format(time.RFC3339) + `",
+				"approvals": [
+					{"id": "app-done", "status": "approved", "title": "old"},
+					{"id": "app-2", "sessionId": "sess-1", "actionKind": "shell", "title": "Run db migration", "riskLevel": "high", "status": "pending", "createdAt": "` + created.Format(time.RFC3339) + `"}
+				]
+			}]
+		}`))
+	})
+
+	mux.HandleFunc("GET /manager/sandboxes/sess-1/events", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"events": [{
+				"id": "ev-1",
+				"sessionId": "sess-1",
+				"seq": 14,
+				"eventType": "tool_call",
+				"role": "assistant",
+				"content": "running tests",
+				"toolName": "bash",
+				"toolCallId": "tc-9",
+				"toolArgsSummary": "go test ./...",
+				"toolOk": true,
+				"inputTokens": 120,
+				"outputTokens": 45,
+				"costCents": 3,
+				"createdAt": "` + created.Format(time.RFC3339) + `"
+			}],
+			"lastSeq": 15
+		}`))
+	})
+
+	mux.HandleFunc("GET /manager/sandboxes/sess-1/diff", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"sessionId": "sess-1",
+			"branch": "fix/auth",
+			"baseBranch": "main",
+			"patch": "diff --git a/auth.go b/auth.go\n+ok\n",
+			"summary": "1 file changed",
+			"filesChanged": 1
+		}`))
+	})
+
+	mux.HandleFunc("POST /manager/sandboxes/sess-1/publish-pr", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"sessionId": "sess-1",
+			"prUrl": "https://github.com/acme/api/pull/99",
+			"prNumber": 99,
+			"branch": "fix/auth"
+		}`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	sc := NewClient(&client.NullifyClient{
+		BaseURL:    srv.URL,
+		Token:      "tok",
+		HttpClient: srv.Client(),
+	}, nil)
+
+	list, err := sc.List(t.Context(), ListParams{})
+	require.NoError(t, err)
+	require.Len(t, list.Sessions, 1)
+	require.Len(t, list.All(), 1)
+	sb := list.All()[0]
+	require.Equal(t, "sess-1", sb.EffectiveID())
+	require.Equal(t, "main", sb.BaseBranch)
+	require.Equal(t, "audit auth", sb.Prompt)
+	require.Equal(t, "waiting for shell approval", sb.StatusReason)
+	require.Equal(t, "2 files changed", sb.DiffSummary)
+	require.Equal(t, int32(2), sb.DiffFilesChanged)
+	require.Equal(t, int64(14), sb.LastSeq)
+	require.Equal(t, int32(3600), sb.TTLSeconds)
+	require.NotNil(t, sb.StartedAt)
+	require.NotNil(t, sb.ExpiresAt)
+	require.Equal(t, "2 files changed", sb.EffectiveSummary())
+
+	activeApp := sb.ActivePendingApproval()
+	require.NotNil(t, activeApp)
+	require.Equal(t, "app-2", activeApp.ID)
+	require.Equal(t, "Run db migration", activeApp.Summary)
+
+	evResp, err := sc.Events(t.Context(), "sess-1", 0, 50)
+	require.NoError(t, err)
+	require.Equal(t, int64(15), evResp.LastSeq)
+	require.Equal(t, uint64(15), evResp.EffectiveLastSeq())
+	require.Len(t, evResp.Events, 1)
+	ev := evResp.Events[0]
+	require.Equal(t, "ev-1", ev.ID)
+	require.Equal(t, "sess-1", ev.SessionID)
+	require.Equal(t, "tool_call", ev.EffectiveType())
+	require.Equal(t, "assistant", ev.Role)
+	require.Equal(t, "bash", ev.ToolName)
+	require.Equal(t, "tc-9", ev.ToolCallID)
+	require.Equal(t, "go test ./...", ev.ToolArgsSummary)
+	require.NotNil(t, ev.ToolOK)
+	require.True(t, *ev.ToolOK)
+	require.Equal(t, int64(120), ev.InputTokens)
+	require.Equal(t, int64(45), ev.OutputTokens)
+	require.Equal(t, int64(3), ev.CostCents)
+	require.NotNil(t, ev.EffectiveTime())
+	require.True(t, ev.EffectiveTime().Equal(created))
+
+	diff, err := sc.Diff(t.Context(), "sess-1")
+	require.NoError(t, err)
+	require.Equal(t, "sess-1", diff.SessionID)
+	require.Equal(t, "fix/auth", diff.EffectiveBranch())
+	require.Equal(t, int32(1), diff.FilesChanged)
+	require.Equal(t, "1 file changed", diff.Summary)
+	require.Contains(t, diff.Text(), "+ok")
+
+	pr, err := sc.PublishPR(t.Context(), "sess-1", PublishPRRequest{Title: "Fix auth"})
+	require.NoError(t, err)
+	require.Equal(t, "sess-1", pr.SessionID)
+	require.Equal(t, "https://github.com/acme/api/pull/99", pr.EffectiveURL())
+	require.Equal(t, 99, pr.EffectiveNumber())
+	require.Equal(t, "fix/auth", pr.Branch)
+}

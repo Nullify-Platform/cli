@@ -99,5 +99,6 @@ func (s *Service) Commands() []Command {
 		{Name: "recipe", Usage: recipeUsage, Description: "Display the verified build, test and run execution recipe for this repository", Run: s.Recipe},
 		{Name: "budget", Usage: budgetUsage, Description: "Show your personal AI billing usage and limits", Run: s.Budget},
 		{Name: "firewall", Usage: firewallUsage, Description: "Show active Package Firewall and Git Firewall policy status and recent overrides", Run: s.Firewall},
+		{Name: "overrides", Usage: overridesUsage, Description: "Show recent Git Firewall and Package Firewall break-glass overrides", Run: s.Overrides},
 	}
 }

@@ -32,6 +32,9 @@ const policyProbeName = "nullify-policy-probe"
 // maxPackages bounds the packages of one check.
 const maxPackages = 50
 
+// batchConcurrency bounds concurrent explainer requests during lockfile batch audits.
+const batchConcurrency = 8
+
 // Config configures a Checker.
 type Config struct {
 	// Gateway pins package checks to the system enrollment.
@@ -206,6 +209,58 @@ func (c *Checker) CheckManifest(ctx context.Context, path string, before, after 
 // Check checks the packages in one command or manifest change.
 func (c *Checker) Check(ctx context.Context, pkgs []Package) Report {
 	return c.CheckManager(ctx, pkgs, "")
+}
+
+// CheckBatch checks an arbitrarily large set of packages (such as a full lockfile audit),
+// deduplicating entries, chunking batches larger than maxPackages, and bounding concurrency.
+func (c *Checker) CheckBatch(ctx context.Context, pkgs []Package) Report {
+	rep := Report{DenyUnchecked: c.denyUnchecked}
+	if len(pkgs) == 0 {
+		return rep
+	}
+
+	unique := dedupePackages(slices.Clone(pkgs))
+	for i, p := range unique {
+		unique[i] = c.preparePackage(p)
+	}
+
+	verdicts := make([]Verdict, len(unique))
+	for start := 0; start < len(unique); start += maxPackages {
+		end := min(start+maxPackages, len(unique))
+		chunk := unique[start:end]
+
+		chunkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+		if c.gateway != "" {
+			chunkVerdicts := c.deviceChecks(chunkCtx, chunk, "")
+			copy(verdicts[start:end], chunkVerdicts)
+		} else {
+			g, gctx := errgroup.WithContext(chunkCtx)
+			g.SetLimit(batchConcurrency)
+			for i, p := range chunk {
+				idx := start + i
+				pkg := p
+				g.Go(func() error {
+					verdicts[idx] = c.checkOne(gctx, pkg)
+					return nil
+				})
+			}
+			_ = g.Wait()
+		}
+		cancel()
+	}
+
+	rep.Verdicts = verdicts
+	if c.gateway == "" {
+		c.markNoPolicy(ctx, rep.Verdicts)
+	}
+	sort.SliceStable(rep.Verdicts, func(i, j int) bool { return rep.Verdicts[i].Status > rep.Verdicts[j].Status })
+
+	for _, v := range rep.Verdicts {
+		if v.Status == StatusNoPolicy && c.noted.CompareAndSwap(false, true) {
+			rep.NoPolicyNote = true
+		}
+	}
+	return rep
 }
 
 // CheckManager checks packages and any device files required by the launcher.

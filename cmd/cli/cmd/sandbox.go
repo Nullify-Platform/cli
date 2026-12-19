@@ -9,12 +9,14 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/sandboxcli"
 	"github.com/spf13/cobra"
 )
@@ -36,6 +38,7 @@ func newSandboxCmd() *cobra.Command {
 
 	// create
 	var (
+		createTemplate   string
 		createMode       string
 		createAgent      string
 		createModel      string
@@ -53,10 +56,35 @@ func newSandboxCmd() *cobra.Command {
 		Short: "Launch a new cloud agent sandbox",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if createMode != sandboxcli.ModeCoding && createMode != sandboxcli.ModeSecurity {
+			mode := createMode
+			prompt := createPrompt
+			var budgetCents int64
+			if createBudgetUSD > 0 {
+				budgetCents = int64(math.Round(createBudgetUSD * 100))
+			}
+
+			if strings.TrimSpace(createTemplate) != "" {
+				tmpl, ok := sandboxcli.LookupTemplate(createTemplate)
+				if !ok {
+					return usageError("unknown --template %q: choose %s", createTemplate, strings.Join(sandboxcli.TemplateNames(), ", "))
+				}
+				if !cmd.Flags().Changed("mode") {
+					mode = tmpl.Mode
+				}
+				if !cmd.Flags().Changed("budget-usd") && budgetCents == 0 {
+					budgetCents = tmpl.DefaultBudgetCents
+				}
+				builtPrompt, err := tmpl.BuildPrompt(prompt)
+				if err != nil {
+					return usageError("%s", err.Error())
+				}
+				prompt = builtPrompt
+			}
+
+			if mode != sandboxcli.ModeCoding && mode != sandboxcli.ModeSecurity {
 				return usageError("--mode must be coding or security")
 			}
-			if strings.TrimSpace(createPrompt) == "" {
+			if strings.TrimSpace(prompt) == "" {
 				return usageError("--prompt is required")
 			}
 			if createAgent != "" {
@@ -68,29 +96,34 @@ func newSandboxCmd() *cobra.Command {
 			}
 			if createRuntime != "" {
 				switch createRuntime {
-				case "microvm", "kubejob", "firecracker":
+				case "k8s_pod", "microvm", "kubejob", "firecracker", "ecs_task", "local":
 				default:
-					return usageError("invalid --runtime %q: choose microvm, kubejob, or firecracker", createRuntime)
+					return usageError("invalid --runtime %q: choose k8s_pod, microvm, kubejob, firecracker, ecs_task, or local", createRuntime)
 				}
+			}
+
+			repo := strings.TrimSpace(createRepo)
+			if repo == "" && strings.TrimSpace(createRepoID) == "" && !cmd.Flags().Changed("repo") {
+				repo = lib.DetectRepoFullNameFromGit()
+			}
+			branch := strings.TrimSpace(createBranch)
+			if branch == "" && !cmd.Flags().Changed("branch") {
+				branch = detectCurrentGitBranch(cmd.Context())
 			}
 
 			sc, _, err := getSandboxClient(cmd.Context())
 			if err != nil {
 				return err
 			}
-			var budgetCents int64
-			if createBudgetUSD > 0 {
-				budgetCents = int64(math.Round(createBudgetUSD * 100))
-			}
 
 			sb, err := sc.Create(cmd.Context(), sandboxcli.CreateRequest{
-				Mode:             createMode,
+				Mode:             mode,
 				AgentBackend:     createAgent,
 				Model:            createModel,
 				RepositoryID:     createRepoID,
-				RepoName:         createRepo,
-				Branch:           createBranch,
-				Prompt:           createPrompt,
+				RepoName:         repo,
+				Branch:           branch,
+				Prompt:           prompt,
 				RuntimeKind:      createRuntime,
 				BudgetLimitCents: budgetCents,
 				TTLSeconds:       createTTLSeconds,
@@ -106,17 +139,40 @@ func newSandboxCmd() *cobra.Command {
 			return nil
 		},
 	}
+	createCmd.Flags().StringVar(&createTemplate, "template", "", "sandbox preset template ("+strings.Join(sandboxcli.TemplateNames(), ", ")+")")
 	createCmd.Flags().StringVar(&createMode, "mode", sandboxcli.ModeCoding, "sandbox mode (coding or security)")
 	createCmd.Flags().StringVar(&createAgent, "agent", "nullify", "agent backend (nullify, claude-code, codex, cursor-agent, antigravity)")
 	createCmd.Flags().StringVar(&createModel, "model", "", "LLM model override")
-	createCmd.Flags().StringVar(&createRepo, "repo", "", "repository name (owner/repo)")
+	createCmd.Flags().StringVar(&createRepo, "repo", "", "repository name (owner/repo; auto-detected from git origin when omitted)")
 	createCmd.Flags().StringVar(&createRepoID, "repository-id", "", "Nullify repository ID")
-	createCmd.Flags().StringVar(&createBranch, "branch", "", "git branch to check out")
-	createCmd.Flags().StringVar(&createRuntime, "runtime", "", "sandbox runtime (microvm, kubejob, firecracker)")
+	createCmd.Flags().StringVar(&createBranch, "branch", "", "git branch to check out (auto-detected from git HEAD when omitted)")
+	createCmd.Flags().StringVar(&createRuntime, "runtime", "", "sandbox runtime (k8s_pod, microvm, kubejob, firecracker, ecs_task, local)")
 	createCmd.Flags().Float64Var(&createBudgetUSD, "budget-usd", 0, "maximum AI spend in USD")
 	createCmd.Flags().Int64Var(&createTTLSeconds, "ttl", 0, "sandbox time-to-live in seconds")
 	createCmd.Flags().StringVar(&createPrompt, "prompt", "", "initial task prompt for the sandbox agent")
 	createCmd.Flags().BoolVar(&createJSON, "json", false, "output JSON")
+
+	// templates
+	var templatesJSON bool
+	templatesCmd := &cobra.Command{
+		Use:   "templates",
+		Short: "List built-in cloud agent sandbox templates",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			templates := sandboxcli.Templates()
+			if templatesJSON {
+				return writeIndentedJSON(cmd, templates)
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tMODE\tDEFAULT BUDGET\tDESCRIPTION")
+			for _, tmpl := range templates {
+				fmt.Fprintf(tw, "%s\t%s\t$%.2f\t%s\n",
+					tmpl.Name, tmpl.Mode, float64(tmpl.DefaultBudgetCents)/100.0, tmpl.Description)
+			}
+			return tw.Flush()
+		},
+	}
+	templatesCmd.Flags().BoolVar(&templatesJSON, "json", false, "output JSON")
 
 	// list
 	var (
@@ -213,6 +269,15 @@ func newSandboxCmd() *cobra.Command {
 			}
 			if sb.PRURL != "" {
 				fmt.Fprintf(tw, "PR URL:\t%s\n", sb.PRURL)
+			}
+			if sb.DiffSummary != "" {
+				fmt.Fprintf(tw, "Diff Summary:\t%s\n", sb.DiffSummary)
+			}
+			if sb.StatusReason != "" {
+				fmt.Fprintf(tw, "Status Reason:\t%s\n", sb.StatusReason)
+			}
+			if app := sb.ActivePendingApproval(); app != nil {
+				fmt.Fprintf(tw, "Pending Approval:\t%s (%s)\n", app.ID, app.EffectiveSummary())
 			}
 			if sb.Error != "" {
 				fmt.Fprintf(tw, "Error:\t%s\n", sb.Error)
@@ -453,7 +518,11 @@ func newSandboxCmd() *cobra.Command {
 			if prJSON {
 				return writeIndentedJSON(cmd, resp)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Published PR: %s\n", resp.EffectiveURL())
+			if num := resp.EffectiveNumber(); num > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "Published PR #%d: %s\n", num, resp.EffectiveURL())
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Published PR: %s\n", resp.EffectiveURL())
+			}
 			return nil
 		},
 	}
@@ -572,8 +641,20 @@ func newSandboxCmd() *cobra.Command {
 	stopCmd.Flags().StringVar(&stopReason, "reason", "", "optional reason")
 	stopCmd.Flags().BoolVar(&stopKill, "kill", false, "force kill the sandbox immediately")
 
-	root.AddCommand(createCmd, listCmd, getCmd, logsCmd, attachCmd, steerCmd, diffCmd, prCmd, approveCmd, denyCmd, pauseCmd, resumeCmd, stopCmd)
+	root.AddCommand(createCmd, templatesCmd, listCmd, getCmd, logsCmd, attachCmd, steerCmd, diffCmd, prCmd, approveCmd, denyCmd, pauseCmd, resumeCmd, stopCmd)
 	return root
+}
+
+func detectCurrentGitBranch(ctx context.Context) string {
+	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--abbrev-ref", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	branch := strings.TrimSpace(string(out))
+	if branch == "" || branch == "HEAD" {
+		return ""
+	}
+	return branch
 }
 
 type syncWriter struct {

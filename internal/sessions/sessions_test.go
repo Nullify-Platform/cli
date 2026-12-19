@@ -24,7 +24,7 @@ func TestRemoteOperations(t *testing.T) {
 		require.Equal(t, "ssh", exe)
 		require.Equal(t, []string{"--", "user@builder"}, args[len(args)-3:len(args)-1])
 		calls = append(calls, args[len(args)-1])
-		if strings.HasPrefix(args[len(args)-1], "exec 'nullify' session attach ") {
+		if strings.HasPrefix(args[len(args)-1], "exec nullify session attach ") {
 			require.Equal(t, []string{"-t", "-o", "ControlMaster=no", "-o", "ControlPath=none"}, args[:5])
 			require.Contains(t, args, "ServerAliveInterval=10")
 			require.Contains(t, args, "ServerAliveCountMax=3")
@@ -44,10 +44,10 @@ func TestRemoteOperations(t *testing.T) {
 	require.NoError(t, c.Do(t.Context(), Request{Action: "attach", Name: "feature"}))
 	require.NoError(t, c.Do(t.Context(), Request{Action: "stop", Name: "feature"}))
 	require.Equal(t, []string{
-		"exec 'nullify' session new feature --agent claude-code --dir 'src/my demo' --detach",
-		"exec 'nullify' session attach feature",
-		"exec 'nullify' session attach feature",
-		"exec 'nullify' session stop feature --yes",
+		"exec nullify session new feature --agent claude-code --dir 'src/my demo' --detach",
+		"exec nullify session attach feature",
+		"exec nullify session attach feature",
+		"exec nullify session stop feature --yes",
 	}, calls)
 }
 

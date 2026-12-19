@@ -291,11 +291,11 @@ func runPackagesOverrides(ctx context.Context, out io.Writer, client *api.Client
 		if !ev.CreatedAt.IsZero() {
 			ts = ev.CreatedAt.UTC().Format(time.RFC3339)
 		}
-		actor := chat.SafeLine(ev.Actor)
+		actor := chat.SafeLine(ev.EffectiveActor())
 		if actor == "" {
 			actor = "-"
 		}
-		pkgLabel := chat.SafeLine(ev.Ecosystem + ":" + ev.Name)
+		pkgLabel := chat.SafeLine(ev.Ecosystem + ":" + ev.EffectivePackageName())
 		if ev.PackageVersion != "" {
 			pkgLabel += "@" + chat.SafeLine(ev.PackageVersion)
 		}

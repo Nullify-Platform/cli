@@ -94,7 +94,35 @@ func newDecisionBuilder(p Policy, approval bool) *decisionBuilder {
 	}
 }
 
-func (b *decisionBuilder) add(f Finding, required bool) {
+func modeRank(m Mode) int {
+	switch m.Effective() {
+	case Audit:
+		return 1
+	case Warn:
+		return 2
+	case BlockWithOverride:
+		return 3
+	case Block:
+		return 4
+	default:
+		return 0
+	}
+}
+
+func strictestBlockingMode(modes ...Mode) Mode {
+	out := Off
+	for _, m := range modes {
+		switch m.Effective() {
+		case Block:
+			return Block
+		case BlockWithOverride:
+			out = BlockWithOverride
+		}
+	}
+	return out
+}
+
+func (b *decisionBuilder) add(f Finding, fallback Mode) {
 	f.Rule = canonicalRuleName(f.Rule)
 	mode, ok := b.modes[f.Rule]
 	if !ok {
@@ -102,8 +130,12 @@ func (b *decisionBuilder) add(f Finding, required bool) {
 		mode = b.incompleteMode
 	}
 	eff := mode.Effective()
-	if f.Rule == "incomplete" && (required || b.approval) {
-		eff = Block
+	if f.Rule == "incomplete" {
+		if b.approval {
+			eff = Block
+		} else if fb := fallback.Effective(); modeRank(fb) > modeRank(eff) {
+			eff = fb
+		}
 	}
 	switch eff {
 	case Off:
@@ -156,7 +188,7 @@ func (b *decisionBuilder) finish() Decision {
 func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update, secrets, dependencies Check, approval, receive bool) Decision {
 	b := newDecisionBuilder(p, approval)
 	if p.Destination.Enabled() && !approved(repo, p.Owners) {
-		b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, false)
+		b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, Off)
 	}
 	hasTip := false
 	for _, u := range updates {
@@ -164,7 +196,7 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 			hasTip = true
 		}
 		if protectedWithPatterns(u.Ref, p.ProtectedRefPatterns) {
-			b.add(Finding{"protectedRefs", "The push changes a protected branch or tag."}, false)
+			b.add(Finding{"protectedRefs", "The push changes a protected branch or tag."}, Off)
 		}
 	}
 	if b.hasHardBlock || !hasTip {
@@ -175,8 +207,8 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		return b.finish()
 	}
 
-	requireDeps := p.Dependencies.Blocking() || p.Packages.Blocking() || p.Integrity.Blocking()
-	requireHistory := requireDeps || p.Secrets.Blocking() || p.CodeVulns.Blocking() || p.Signatures.Blocking() || p.Author.Blocking() || p.Committer.Blocking() || p.Automation.Blocking()
+	requireDeps := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity)
+	requireHistory := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Signatures, p.Author, p.Committer, p.Automation)
 	opts, err := gitsafe.OptionsWithGit(ctx, dir, gitExecutable(ctx))
 	if err != nil {
 		b.add(Finding{"incomplete", "Cannot safely inspect this Git repository."}, requireHistory)
@@ -191,30 +223,30 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		b.add(Finding{"incomplete", err.Error()}, requireHistory)
 		return b.finish()
 	}
-	run := func(check Check, required bool, message string) {
+	run := func(check Check, fallback Mode, message string) {
 		if b.hasHardBlock || len(changes) == 0 {
 			return
 		}
 		if check == nil || ctx.Err() != nil {
-			b.add(Finding{"incomplete", message}, required)
+			b.add(Finding{"incomplete", message}, fallback)
 			return
 		}
 		found, err := check(ctx, changes)
 		for _, f := range found {
-			b.add(f, required)
+			b.add(f, fallback)
 		}
 		if err != nil || ctx.Err() != nil {
-			b.add(Finding{"incomplete", message}, required)
+			b.add(Finding{"incomplete", message}, fallback)
 		}
 	}
 	if deps {
 		run(dependencies, requireDeps, "Dependency or package checks did not complete.")
 	}
 	if p.CodeVulns.Enabled() {
-		run(CodeVulnCheck(p), p.CodeVulns.Blocking(), "Static security checks did not complete.")
+		run(CodeVulnCheck(p), strictestBlockingMode(p.CodeVulns), "Static security checks did not complete.")
 	}
 	if p.Secrets.Enabled() {
-		run(secrets, p.Secrets.Blocking(), "Secret detection or triage did not complete.")
+		run(secrets, strictestBlockingMode(p.Secrets), "Secret detection or triage did not complete.")
 	}
 	return b.finish()
 }

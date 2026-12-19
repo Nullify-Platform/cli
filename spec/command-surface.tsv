@@ -1167,6 +1167,7 @@ nullify org list				active
 nullify org use	<name|id>			active
 nullify packages				active
 nullify packages aliases	[manager...]		powershell	active
+nullify packages audit	[dir]		fail-on,json,lockfile	active
 nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
 nullify packages docker				active
 nullify packages docker build	<context-directory>		dockerfile-sha256,ecosystem,file,gateway,tag	active
@@ -1266,7 +1267,7 @@ nullify review			base,fail-on,head,no-context,paths,staged	active
 nullify sandbox				active
 nullify sandbox approve	<id> <approval-id>		reason	active
 nullify sandbox attach	<id>		since-seq	active
-nullify sandbox create			agent,branch,budget-usd,json,mode,model,prompt,repo,repository-id,runtime,ttl	active
+nullify sandbox create			agent,branch,budget-usd,json,mode,model,prompt,repo,repository-id,runtime,template,ttl	active
 nullify sandbox deny	<id> <approval-id>		reason	active
 nullify sandbox diff	<id>		json	active
 nullify sandbox get	<id>		json	active
@@ -1277,6 +1278,7 @@ nullify sandbox pr	<id>		base,body,draft,json,title	active
 nullify sandbox resume	<id>		reason	active
 nullify sandbox steer	<id> <message>			active
 nullify sandbox stop	<id>		kill,reason	active
+nullify sandbox templates			json	active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active

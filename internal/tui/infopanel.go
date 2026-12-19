@@ -71,8 +71,15 @@ func newConfirm(title string, lines []string, yes, no string, onYes tea.Cmd) *in
 // openInfo opens p in place of the input. A typed key does not answer it until keyGuard passes.
 func (m model) openInfo(p *infoPanel) model {
 	m = m.closePicker()
+	wasFleet := m.info != nil && m.info.kind == infoFleet
 	m.info, m.completions = p, nil
 	m.lastKey = m.now()
+	if wasFleet && (p == nil || p.kind != infoFleet) {
+		m.fleet.clearPrompt()
+		if !m.fleetAutoRefreshActive() {
+			m.stopFleetTick()
+		}
+	}
 	return m
 }
 
@@ -92,13 +99,23 @@ func (m model) closeInfo() model {
 	if m.info != nil && m.info.work != nil && m.info.work.cancel != nil {
 		m.info.work.cancel()
 	}
+	if m.info != nil && m.info.kind == infoFleet {
+		m.fleet.clearPrompt()
+	}
 	m.info = nil
 	if len(m.waitingInfo) == 0 {
+		if !m.fleetAutoRefreshActive() {
+			m.stopFleetTick()
+		}
 		return m
 	}
 	next := m.waitingInfo[0]
 	m.waitingInfo = m.waitingInfo[1:]
-	return m.openInfo(next)
+	m = m.openInfo(next)
+	if !m.fleetAutoRefreshActive() {
+		m.stopFleetTick()
+	}
+	return m
 }
 
 // infoWidth is the width of an info panel.
@@ -184,7 +201,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	case infoWork:
 		return m.workKey(key)
 	case infoFleet:
-		return m.fleetOverlayKey(key)
+		return m.fleetOverlayKeyMsg(k)
 	}
 	window, maxTop := m.infoWindow()
 	p.top = min(p.top, maxTop)
@@ -278,10 +295,103 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+type diffFileStat struct {
+	path      string
+	additions int
+	deletions int
+}
+
+func summarizeUnifiedDiff(rawLines []string) []diffFileStat {
+	var stats []diffFileStat
+	var pendingMinus string
+	inGitSection := false
+
+	for _, line := range rawLines {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			path := parseGitDiffPath(line)
+			stats = append(stats, diffFileStat{path: path})
+			inGitSection = true
+			pendingMinus = ""
+		case strings.HasPrefix(line, "--- "):
+			path := parseUnifiedDiffHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
+			if inGitSection && len(stats) > 0 {
+				if stats[len(stats)-1].path == "" && path != "" && path != "/dev/null" {
+					stats[len(stats)-1].path = path
+				}
+			} else {
+				pendingMinus = path
+			}
+		case strings.HasPrefix(line, "+++ "):
+			path := parseUnifiedDiffHeaderPath(strings.TrimPrefix(line, "+++ "), "b/")
+			if path == "" || path == "/dev/null" {
+				path = pendingMinus
+			}
+			if inGitSection && len(stats) > 0 {
+				if path != "" && path != "/dev/null" {
+					stats[len(stats)-1].path = path
+				}
+				inGitSection = false
+			} else if path != "" && path != "/dev/null" {
+				stats = append(stats, diffFileStat{path: path})
+			}
+			pendingMinus = ""
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			if len(stats) > 0 {
+				stats[len(stats)-1].additions++
+			}
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+			if len(stats) > 0 {
+				stats[len(stats)-1].deletions++
+			}
+		}
+	}
+	return stats
+}
+
+func parseGitDiffPath(line string) string {
+	rest := strings.TrimSpace(strings.TrimPrefix(line, "diff --git "))
+	if _, bPart, ok := strings.Cut(rest, " b/"); ok {
+		return strings.Trim(strings.TrimSpace(bPart), `"`)
+	}
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(strings.Trim(fields[len(fields)-1], `"`), "b/")
+}
+
+func parseUnifiedDiffHeaderPath(raw, prefix string) string {
+	path, _, _ := strings.Cut(strings.TrimSpace(raw), "\t")
+	path = strings.Trim(strings.TrimSpace(path), `"`)
+	if path == "/dev/null" {
+		return path
+	}
+	return strings.TrimPrefix(path, prefix)
+}
+
 // diffText returns the lines of a unified diff, made safe and coloured, inner cells wide.
 func (m model) diffText(diff string, inner int) []string {
+	rawLines := strings.Split(strings.TrimRight(chat.SafeText(diff), "\n"), "\n")
+	stats := summarizeUnifiedDiff(rawLines)
+
 	var lines []string
-	for _, line := range strings.Split(strings.TrimRight(chat.SafeText(diff), "\n"), "\n") {
+	if len(stats) > 0 {
+		var totalAdd, totalDel int
+		for _, st := range stats {
+			totalAdd += st.additions
+			totalDel += st.deletions
+		}
+		summary := fmt.Sprintf("Files changed (%d · +%d/-%d):", len(stats), totalAdd, totalDel)
+		lines = append(lines, m.theme.Bold.Render(transcript.TruncateCells(summary, inner)))
+		for _, st := range stats {
+			statLine := fmt.Sprintf("  %s (+%d/-%d)", st.path, st.additions, st.deletions)
+			lines = append(lines, m.theme.Muted.Render(transcript.TruncateCells(statLine, inner)))
+		}
+		lines = append(lines, "")
+	}
+
+	for _, line := range rawLines {
 		switch {
 		case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"), strings.HasPrefix(line, "diff "):
 			lines = append(lines, m.theme.Bold.Render(transcript.TruncateCells(line, inner)))

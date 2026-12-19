@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -241,4 +243,278 @@ func TestChatHomeWidgetsForDevAndSec(t *testing.T) {
 	require.Equal(t, "firewall", secSections[0].Command)
 	require.Equal(t, "agents", secSections[1].Command)
 	require.Contains(t, secSections[1].Summary, "1 needs approval")
+}
+
+func TestChatFleetProviderRichAttachAndSandboxApprovals(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/manager/sandboxes":
+			_ = json.NewEncoder(w).Encode(sandboxcli.ListResponse{
+				Sessions: []sandboxcli.Sandbox{{
+					SessionID:   "sbx-9",
+					RepoName:    "acme/payments",
+					Status:      "waiting_approval",
+					DiffSummary: "2 files +14/-3",
+					Approvals: []sandboxcli.PendingApproval{
+						{ID: "apr-old", Status: "approved", Title: "Already approved"},
+						{ID: "apr-pending", Status: "pending", Title: "Push branch fix/sqli"},
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/manager/sandboxes/sbx-9":
+			_ = json.NewEncoder(w).Encode(sandboxcli.Sandbox{
+				SessionID:   "sbx-9",
+				RepoName:    "acme/payments",
+				Status:      "running",
+				Summary:     "Running test suite",
+				DiffSummary: "2 files +14/-3",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/manager/sandboxes/sbx-9/events":
+			_ = json.NewEncoder(w).Encode(sandboxcli.EventsResponse{
+				Events: []sandboxcli.Event{
+					{Seq: 1, EventType: "tool", ToolName: "bash", ToolArgsSummary: "go test ./..."},
+					{Seq: 2, EventType: "assistant", Content: "All 42 unit tests passed."},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Spin up an in-process local daemon in a short /tmp dir to stay under the macOS 104-byte Unix socket path limit.
+	daemonDir, err := os.MkdirTemp("/tmp", "dmn-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(daemonDir) })
+	workDir := t.TempDir()
+	dSrv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: daemonDir})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() {
+		srvDone <- dSrv.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-srvDone
+	})
+
+	sock := daemon.SocketPath(daemonDir)
+	require.Eventually(t, func() bool {
+		select {
+		case sErr := <-srvDone:
+			t.Fatalf("daemon server exited early: %v", sErr)
+		default:
+		}
+		_, statErr := os.Stat(sock)
+		return statErr == nil
+	}, 2*time.Second, 10*time.Millisecond)
+
+	dc := daemon.NewLocalClient(sock, daemonDir)
+	sess, err := dc.CreateSession(ctx, daemon.CreateSessionRequest{
+		Name:    "local-check",
+		Agent:   "shell",
+		Args:    []string{"-c", "sleep 2"},
+		WorkDir: workDir,
+	})
+	require.NoError(t, err)
+
+	sc := &sandboxcli.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	fleet := chatFleetProvider(func() (*daemon.Client, error) { return dc, nil }, sc)
+
+	agents, err := fleet.List(ctx)
+	require.NoError(t, err)
+	var foundSandbox bool
+	for _, a := range agents {
+		if a.ID == "sandbox:sbx-9" {
+			foundSandbox = true
+			require.Equal(t, "2 files +14/-3", a.DiffSummary)
+			require.NotNil(t, a.PendingApproval)
+			require.Equal(t, "apr-pending", a.PendingApproval.ID)
+			require.Equal(t, "Push branch fix/sqli", a.PendingApproval.Summary)
+		}
+	}
+	require.True(t, foundSandbox)
+
+	// Sandbox Attach enriches Output with recent events.
+	attachedSB, err := fleet.Attach(ctx, "sandbox:sbx-9")
+	require.NoError(t, err)
+	require.Contains(t, attachedSB.Output, "Running test suite")
+	require.Contains(t, attachedSB.Output, "Recent events:")
+	require.Contains(t, attachedSB.Output, "[#1] [tool] bash go test ./...")
+	require.Contains(t, attachedSB.Output, "[#2] [assistant] All 42 unit tests passed.")
+
+	// Daemon Attach includes status, agent, and workdir.
+	attachedDmn, err := fleet.Attach(ctx, "daemon:"+sess.ID)
+	require.NoError(t, err)
+	require.Contains(t, attachedDmn.Output, "Status:")
+	require.Contains(t, attachedDmn.Output, "Agent: shell")
+	require.Contains(t, attachedDmn.Output, "WorkDir: ")
+}
+
+func TestChatSandboxSlashCommand(t *testing.T) {
+	var createdReq sandboxcli.CreateRequest
+	var publishedPR sandboxcli.PublishPRRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/manager/sandboxes":
+			_ = json.NewEncoder(w).Encode(sandboxcli.ListResponse{
+				Sessions: []sandboxcli.Sandbox{{
+					SessionID:    "sbx-1",
+					Mode:         sandboxcli.ModeCoding,
+					AgentBackend: "claude-code",
+					Status:       "running",
+					RepoName:     "acme/api",
+					Branch:       "main",
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/manager/sandboxes":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&createdReq))
+			_ = json.NewEncoder(w).Encode(sandboxcli.Sandbox{
+				SessionID: "sbx-new",
+				Mode:      createdReq.Mode,
+				Status:    "starting",
+				RepoName:  createdReq.RepoName,
+				Branch:    createdReq.Branch,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/manager/sandboxes/sbx-1/diff":
+			_ = json.NewEncoder(w).Encode(sandboxcli.DiffResponse{
+				Diff: "diff --git a/auth.go b/auth.go\n--- a/auth.go\n+++ b/auth.go\n@@ -1 +1 @@\n-bad\n+good\n",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/manager/sandboxes/sbx-1/publish-pr":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&publishedPR))
+			_ = json.NewEncoder(w).Encode(sandboxcli.PublishPRResponse{
+				PRURL:    "https://github.com/acme/api/pull/77",
+				PRNumber: 77,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Create a fake git repository dir to verify auto-detection of repo and branch.
+	repoDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repoDir, ".git"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".git", "HEAD"), []byte("ref: refs/heads/feat/factory\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".git", "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/acme/payments.git\n"), 0o600))
+
+	sc := &sandboxcli.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	cmd := chatSandboxCommand(sc, repoDir)
+	require.Equal(t, "sandbox", cmd.Name)
+
+	// List
+	res, err := cmd.Run(context.Background(), "")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Cloud Sandboxes (1):")
+	require.Contains(t, res.Text, "sbx-1")
+
+	// New with self-contained security template & auto-detected repo/branch
+	res, err = cmd.Run(context.Background(), "new --template security-audit")
+	require.NoError(t, err)
+	require.Equal(t, sandboxcli.ModeSecurity, createdReq.Mode)
+	require.Equal(t, "acme/payments", createdReq.RepoName)
+	require.Equal(t, "feat/factory", createdReq.Branch)
+	require.Contains(t, createdReq.Prompt, "security audit")
+	require.Equal(t, int64(500), createdReq.BudgetLimitCents)
+	require.Contains(t, res.Text, "Created sandbox sbx-new")
+	require.Contains(t, res.Text, "template=security-audit")
+
+	// New with explicit flags and prompt
+	res, err = cmd.Run(context.Background(), "new --template bugfix --repo acme/api --branch release/v2 fix null deref")
+	require.NoError(t, err)
+	require.Equal(t, sandboxcli.ModeCoding, createdReq.Mode)
+	require.Equal(t, "acme/api", createdReq.RepoName)
+	require.Equal(t, "release/v2", createdReq.Branch)
+	require.Contains(t, createdReq.Prompt, "fix null deref")
+
+	// Diff
+	res, err = cmd.Run(context.Background(), "diff sbx-1")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "1 file (+1/-1): auth.go")
+	require.Contains(t, res.Text, "+good")
+
+	// Publish PR
+	res, err = cmd.Run(context.Background(), "pr sbx-1 Fix SQL injection in auth")
+	require.NoError(t, err)
+	require.Equal(t, "Fix SQL injection in auth", publishedPR.Title)
+	require.Contains(t, res.Text, "https://github.com/acme/api/pull/77")
+
+	// Usage validation
+	_, err = cmd.Run(context.Background(), "new --template nonexistent fix bug")
+	require.ErrorContains(t, err, "unknown template")
+	_, err = cmd.Run(context.Background(), "pr sbx-1")
+	require.ErrorContains(t, err, "usage:")
+}
+
+func TestChatDaemonSlashCommand(t *testing.T) {
+	daemonDir, err := os.MkdirTemp("/tmp", "dmn-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(daemonDir) })
+	workDir := t.TempDir()
+	dSrv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: daemonDir})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() {
+		srvDone <- dSrv.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-srvDone
+	})
+
+	sock := daemon.SocketPath(daemonDir)
+	require.Eventually(t, func() bool {
+		_, statErr := os.Stat(sock)
+		return statErr == nil
+	}, 2*time.Second, 10*time.Millisecond)
+
+	var started bool
+	cmd := chatDaemonCommand(daemonSlashDeps{
+		cwd:     workDir,
+		baseDir: daemonDir,
+		client: func() (*daemon.Client, error) {
+			return daemon.NewLocalClient(sock, daemonDir), nil
+		},
+		checkStatus: daemon.CheckStatus,
+		startDaemon: func(_ context.Context, _, baseDir string) (daemon.DaemonStatus, error) {
+			started = true
+			return daemon.CheckStatus(ctx, baseDir)
+		},
+	})
+	require.Equal(t, "daemon", cmd.Name)
+
+	// Status
+	res, err := cmd.Run(ctx, "status")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Daemon running")
+
+	// Start
+	res, err = cmd.Run(ctx, "start")
+	require.NoError(t, err)
+	require.True(t, started)
+	require.Contains(t, res.Text, "Daemon running")
+
+	// New session
+	res, err = cmd.Run(ctx, "new build-watch --agent shell -- -c 'sleep 2'")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Started daemon session")
+	require.Contains(t, res.Text, "name=build-watch")
+	require.Contains(t, res.Text, "agent=shell")
+
+	// Sessions list
+	res, err = cmd.Run(ctx, "sessions")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "Daemon Sessions (1):")
+	require.Contains(t, res.Text, "build-watch")
+
+	// Usage validation
+	_, err = cmd.Run(ctx, "new")
+	require.ErrorContains(t, err, "session name is required")
+	_, err = cmd.Run(ctx, "bogus")
+	require.ErrorContains(t, err, "unknown subcommand")
 }

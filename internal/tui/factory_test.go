@@ -283,6 +283,8 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 
 	screen := ansi.Strip(m.screen())
 	require.Contains(t, screen, "Fleet (3)")
+	require.Contains(t, screen, "[dmn]")
+	require.Contains(t, screen, "[vm]")
 	require.Contains(t, screen, "office2-build")
 	require.Contains(t, screen, "APPROVE: Run git push")
 	require.Contains(t, ansi.Strip(m.footerView()), "1 agent approval")
@@ -497,4 +499,338 @@ func TestMouseClickReadsCachedFrameLines(t *testing.T) {
 	next := m.mouse(tea.MouseClickMsg{X: 10, Y: 5, Button: tea.MouseLeft})
 	require.True(t, next.pointer.dragging)
 	require.NotEmpty(t, next.pointer.rows)
+}
+
+func TestFleetLiveAutoRefreshTickAndCancellation(t *testing.T) {
+	var listCalls int
+	provider := FleetCallbacks{
+		ListFn: func(context.Context) ([]FleetAgent, error) {
+			listCalls++
+			return []FleetAgent{{
+				ID:     "sandbox:sbx-1",
+				Name:   "acme/api",
+				Target: FleetTargetSandbox,
+				Status: FleetStatusRunning,
+			}}, nil
+		},
+	}
+
+	t.Run("rail open ticks and close cancels in-flight timer with zero leak", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		opts := chatOnly(t)
+		opts.Fleet = provider
+		rt := &backgroundWork{}
+		m := newModel(ctx, opts, rt)
+		m.width, m.height = 130, 30
+		m.fleet.tickInterval = 15 * time.Millisecond
+
+		// Open Fleet Rail via F5 -> refreshFleet -> fleetLoaded schedules tick.
+		next, refreshCmd := m.handleKey(tea.KeyPressMsg{Code: tea.KeyF5})
+		m = next.(model)
+		require.True(t, m.fleetRailVisible())
+		require.NotNil(t, refreshCmd)
+
+		loadedMsg := refreshCmd()
+		next, tickCmd := m.Update(loadedMsg)
+		m = next.(model)
+		require.NotNil(t, tickCmd)
+		activeGen := m.fleet.tickGen
+
+		// Execute tick cmd: returns fleetTickMsg with matching generation.
+		tickMsg := tickCmd()
+		ft, ok := tickMsg.(fleetTickMsg)
+		require.True(t, ok)
+		require.Equal(t, activeGen, ft.gen)
+
+		// Matching tick triggers another refresh.
+		next, nextRefreshCmd := m.Update(ft)
+		m = next.(model)
+		require.NotNil(t, nextRefreshCmd)
+
+		// Stale tick generation is ignored.
+		next, staleCmd := m.Update(fleetTickMsg{gen: activeGen - 1})
+		m = next.(model)
+		require.Nil(t, staleCmd)
+
+		// Arm a long timer and verify closing the rail cancels it immediately.
+		m.fleet.tickInterval = 5 * time.Second
+		next, longTickCmd := m.Update(nextRefreshCmd())
+		m = next.(model)
+		require.NotNil(t, longTickCmd)
+
+		done := make(chan tea.Msg, 1)
+		go func() {
+			done <- longTickCmd()
+		}()
+
+		// Close Fleet Rail via F5.
+		next, closeCmd := m.handleKey(tea.KeyPressMsg{Code: tea.KeyF5})
+		m = next.(model)
+		require.False(t, m.fleetRailVisible())
+		require.Nil(t, closeCmd)
+
+		select {
+		case msg := <-done:
+			require.Nil(t, msg)
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("fleet tick timer did not cancel immediately when rail closed")
+		}
+
+		// A late fleetLoadedMsg after close schedules no further ticks.
+		_, afterCloseCmd := m.Update(fleetLoadedMsg{})
+		require.Nil(t, afterCloseCmd)
+		m.shutdown()
+		rt.wait(time.Second)
+	})
+
+	t.Run("overlay ticks and esc cancels immediately", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		opts := chatOnly(t)
+		opts.Fleet = provider
+		rt := &backgroundWork{}
+		m := newModel(ctx, opts, rt)
+		m.width, m.height = 100, 30
+		m.fleet.tickInterval = 5 * time.Second
+
+		m, refreshCmd := m.openFleetOverlay()
+		require.NotNil(t, refreshCmd)
+		next, tickCmd := m.Update(refreshCmd())
+		m = next.(model)
+		require.NotNil(t, tickCmd)
+
+		done := make(chan tea.Msg, 1)
+		go func() {
+			done <- tickCmd()
+		}()
+
+		next, _ = m.fleetOverlayKey("esc")
+		m = next.(model)
+		require.Nil(t, m.info)
+
+		select {
+		case msg := <-done:
+			require.Nil(t, msg)
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("fleet tick timer did not cancel immediately when overlay closed")
+		}
+		m.shutdown()
+		rt.wait(time.Second)
+	})
+
+	t.Run("no fleet provider never schedules ticks", func(t *testing.T) {
+		opts := chatOnly(t)
+		m := newModel(t.Context(), opts, &backgroundWork{})
+		m.width, m.height = 130, 30
+		next, cmd := m.handleKey(tea.KeyPressMsg{Code: tea.KeyF5})
+		m = next.(model)
+		require.Nil(t, cmd)
+		_, after := m.Update(fleetLoadedMsg{})
+		require.Nil(t, after)
+	})
+
+	t.Run("sandbox and daemon slash completion triggers fleet refresh", func(t *testing.T) {
+		before := listCalls
+		opts := chatOnly(t)
+		opts.Fleet = provider
+		m := newModel(t.Context(), opts, &backgroundWork{})
+		m.width, m.height = 130, 30
+
+		next, cmd := m.Update(externalDoneMsg{name: "sandbox", result: CommandResult{Text: "Created sandbox sbx-2"}})
+		m = next.(model)
+		require.NotNil(t, cmd)
+		for _, msg := range drain(cmd) {
+			next, _ = m.Update(msg)
+			m = next.(model)
+		}
+		require.Greater(t, listCalls, before)
+	})
+}
+
+func TestFleetOverlayInlineSteerAndBroadcast(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		steered  []string
+		active   int
+		peak     int
+		failOnID string
+	)
+
+	remote := []FleetAgent{
+		{ID: "sandbox:sbx-1", Name: "fix-sqli", Target: FleetTargetSandbox, Status: FleetStatusRunning},
+		{ID: "daemon:dmn-1", Name: "api-worker", Target: FleetTargetDaemon, Status: FleetStatusRunning},
+		{ID: "sandbox:sbx-2", Name: "paused-job", Target: FleetTargetSandbox, Status: FleetStatusPaused},
+	}
+
+	provider := FleetCallbacks{
+		ListFn: func(context.Context) ([]FleetAgent, error) { return remote, nil },
+		SteerFn: func(_ context.Context, id, message string) error {
+			mu.Lock()
+			active++
+			if active > peak {
+				peak = active
+			}
+			fail := failOnID == id
+			mu.Unlock()
+
+			time.Sleep(15 * time.Millisecond)
+
+			mu.Lock()
+			active--
+			steered = append(steered, id+"="+message)
+			mu.Unlock()
+			if fail {
+				return fmt.Errorf("agent %s rejected steer", id)
+			}
+			return nil
+		},
+	}
+
+	opts := chatOnly(t)
+	opts.Fleet = provider
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	m.width, m.height = 140, 30
+
+	m, refreshCmd := m.openFleetOverlay()
+	next, _ := m.Update(refreshCmd())
+	m = next.(model)
+
+	// Help footer documents s steer and b broadcast.
+	overlayText := ansi.Strip(m.fleetOverlayView())
+	require.Contains(t, overlayText, "s steer")
+	require.Contains(t, overlayText, "b broadcast")
+
+	// Open inline steer prompt on selected agent (daemon:dmn-1 or sandbox:sbx-1, first in sorted order).
+	firstTarget := m.filteredFleetAgents()[0]
+	next, _ = m.fleetOverlayKey("s")
+	m = next.(model)
+	require.Equal(t, fleetPromptSteer, m.fleet.promptMode)
+	require.Contains(t, ansi.Strip(m.fleetOverlayView()), "Steer "+firstTarget.Name+":  · Enter send · Esc cancel")
+
+	// Type, backspace, paste, then cancel with Esc.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	m = next.(model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m = next.(model)
+	next, _ = m.Update(tea.PasteMsg{Content: "old on"})
+	m = next.(model)
+	require.Equal(t, "hold on", m.fleet.promptText)
+	next, _ = m.fleetOverlayKey("esc")
+	m = next.(model)
+	require.Equal(t, fleetPromptNone, m.fleet.promptMode)
+	require.NotNil(t, m.info)
+	require.Empty(t, steered)
+
+	// Steer for real and press Enter.
+	next, _ = m.fleetOverlayKey("s")
+	m = next.(model)
+	next, _ = m.Update(tea.PasteMsg{Content: "add regression tests"})
+	m = next.(model)
+	require.Contains(t, ansi.Strip(m.fleetOverlayView()), "Steer "+firstTarget.Name+": add regression tests · Enter send · Esc cancel")
+	next, steerCmd := m.fleetOverlayKey("enter")
+	m = next.(model)
+	require.Equal(t, fleetPromptNone, m.fleet.promptMode)
+	require.NotNil(t, steerCmd)
+
+	actionMsg := steerCmd()
+	next, postRefreshCmd := m.Update(actionMsg)
+	m = next.(model)
+	require.Contains(t, m.hint, "Steered "+firstTarget.Name)
+	require.NotNil(t, postRefreshCmd)
+	require.Equal(t, []string{firstTarget.ID + "=add regression tests"}, steered)
+
+	// Broadcast to all 2 running remote agents concurrently (paused agent excluded).
+	steered = nil
+	peak = 0
+	next, _ = m.fleetOverlayKey("b")
+	m = next.(model)
+	require.Equal(t, fleetPromptBroadcast, m.fleet.promptMode)
+	require.Contains(t, ansi.Strip(m.fleetOverlayView()), "Broadcast to 2 running agents:  · Enter send · Esc cancel")
+
+	next, _ = m.Update(tea.PasteMsg{Content: "focus on auth"})
+	m = next.(model)
+	next, bcastCmd := m.fleetOverlayKey("enter")
+	m = next.(model)
+	require.NotNil(t, bcastCmd)
+
+	bcastMsg := bcastCmd()
+	next, _ = m.Update(bcastMsg)
+	m = next.(model)
+	require.Equal(t, "Broadcast sent to 2/2 running agents", m.hint)
+	require.GreaterOrEqual(t, peak, 2, "broadcast should steer running agents concurrently")
+	require.ElementsMatch(t, []string{
+		"sandbox:sbx-1=focus on auth",
+		"daemon:dmn-1=focus on auth",
+	}, steered)
+
+	// Partial failure reporting.
+	steered = nil
+	failOnID = "daemon:dmn-1"
+	next, _ = m.fleetOverlayKey("b")
+	m = next.(model)
+	next, _ = m.Update(tea.PasteMsg{Content: "wrap up"})
+	m = next.(model)
+	next, bcastCmd = m.fleetOverlayKey("enter")
+	m = next.(model)
+	next, _ = m.Update(bcastCmd())
+	m = next.(model)
+	require.Equal(t, "Broadcast sent to 1/2 running agents (1 failed)", m.hint)
+
+	m.shutdown()
+}
+
+func TestDiffTextPrependsPerFileSummaryHeader(t *testing.T) {
+	m := newModel(t.Context(), chatOnly(t), &backgroundWork{})
+
+	t.Run("git unified diff prepends per-file diffstat header", func(t *testing.T) {
+		diff := strings.Join([]string{
+			"diff --git a/pkg/auth.go b/pkg/auth.go",
+			"index 1111111..2222222 100644",
+			"--- a/pkg/auth.go",
+			"+++ b/pkg/auth.go",
+			"@@ -1,3 +1,4 @@",
+			" package auth",
+			"-oldLine()",
+			"+newLine1()",
+			"+newLine2()",
+			"diff --git a/pkg/db.go b/pkg/db.go",
+			"--- a/pkg/db.go",
+			"+++ b/pkg/db.go",
+			"@@ -10,2 +10,2 @@",
+			"-unsafeSQL()",
+			"+safeSQL()",
+		}, "\n")
+
+		lines := m.diffText(diff, 90)
+		plain := make([]string, len(lines))
+		for i, l := range lines {
+			plain[i] = ansi.Strip(l)
+		}
+		require.GreaterOrEqual(t, len(plain), 6)
+		require.Equal(t, "Files changed (2 · +3/-2):", plain[0])
+		require.Equal(t, "  pkg/auth.go (+2/-1)", plain[1])
+		require.Equal(t, "  pkg/db.go (+1/-1)", plain[2])
+		require.Equal(t, "", plain[3])
+		require.Equal(t, "diff --git a/pkg/auth.go b/pkg/auth.go", plain[4])
+	})
+
+	t.Run("plain unified diff with --- and +++ headers only", func(t *testing.T) {
+		diff := "--- /dev/null\n+++ b/newfile.go\n@@ -0,0 +1,2 @@\n+package p\n+var x = 1\n--- a/deleted.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+		lines := m.diffText(diff, 90)
+		joined := ansi.Strip(strings.Join(lines, "\n"))
+		require.Contains(t, joined, "Files changed (2 · +2/-1):")
+		require.Contains(t, joined, "  newfile.go (+2/-0)")
+		require.Contains(t, joined, "  deleted.go (+0/-1)")
+	})
+
+	t.Run("non-diff text has no diffstat header", func(t *testing.T) {
+		lines := m.diffText("plain text\nsecond line", 90)
+		require.Len(t, lines, 2)
+		require.NotContains(t, ansi.Strip(lines[0]), "Files changed")
+	})
 }

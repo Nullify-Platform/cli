@@ -151,7 +151,7 @@ func (p *Proxy) newHandler(transport http.RoundTripper) http.Handler {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			ut := pr.In.Context().Value(upstreamCtxKey{}).(upstreamTarget)
 			pr.SetURL(ut.targetURL)
-			pr.Out.URL.Path = singleJoiningSlash(ut.targetURL.Path, ut.path)
+			pr.Out.URL.Path = joinGatewayPath(ut.targetURL.Path, ut.path)
 			pr.Out.URL.RawPath = ""
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Header.Del("Authorization")
@@ -204,7 +204,7 @@ func (p *Proxy) newHandler(transport http.RoundTripper) http.Handler {
 			return
 		}
 
-		targetURL, err := url.Parse(tok.GatewayURL)
+		targetURL, err := url.Parse(strings.TrimSpace(tok.GatewayURL))
 		if err != nil || targetURL.Scheme == "" || targetURL.Host == "" {
 			http.Error(w, "invalid gateway url", http.StatusBadGateway)
 			return
@@ -255,6 +255,20 @@ func validateLoopbackAddr(addr string) error {
 		return fmt.Errorf("%w: %q", ErrNonLoopbackListen, addr)
 	}
 	return nil
+}
+
+func joinGatewayPath(basePath, targetPath string) string {
+	base := strings.TrimRight(basePath, "/")
+	if strings.HasSuffix(base, "/ai/v1") && strings.HasPrefix(targetPath, "/ai/v1/") {
+		targetPath = strings.TrimPrefix(targetPath, "/ai/v1")
+	}
+	if base == "" {
+		if strings.HasPrefix(targetPath, "/") {
+			return targetPath
+		}
+		return "/" + targetPath
+	}
+	return singleJoiningSlash(base, targetPath)
 }
 
 func singleJoiningSlash(a, b string) string {

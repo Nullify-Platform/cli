@@ -1,13 +1,16 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -18,8 +21,10 @@ import (
 
 const (
 	// fleetRailMinWidth is the minimum terminal width at which the collapsible right-hand Fleet Rail renders.
-	fleetRailMinWidth = 116
-	fleetActionLimit  = 30 * time.Second
+	fleetRailMinWidth    = 116
+	fleetActionLimit     = 30 * time.Second
+	fleetRefreshInterval = 3 * time.Second
+	fleetOverlayHelp     = "Enter inspect · s steer · b broadcast · a/d approve/deny · p pause · x stop · v diff · i insert · 1-5 · Esc"
 )
 
 // ErrFleetActionUnsupported is returned by FleetCallbacks when a callback is not configured.
@@ -172,20 +177,46 @@ const (
 	fleetFilterWorkflow
 )
 
+type fleetPromptMode int
+
+const (
+	fleetPromptNone fleetPromptMode = iota
+	fleetPromptSteer
+	fleetPromptBroadcast
+)
+
 type fleetState struct {
-	railOpen bool
-	filter   fleetFilter
-	selected int
-	first    int
-	remote   []FleetAgent
-	lastErr  string
-	loading  bool
+	railOpen     bool
+	filter       fleetFilter
+	selected     int
+	first        int
+	remote       []FleetAgent
+	lastErr      string
+	loading      bool
+	tickGen      int
+	tickInterval time.Duration
+	cancelTick   context.CancelFunc
+
+	promptMode     fleetPromptMode
+	promptTargetID string
+	promptTarget   string
+	promptText     string
+}
+
+func (f *fleetState) clearPrompt() {
+	f.promptMode = fleetPromptNone
+	f.promptTargetID = ""
+	f.promptTarget = ""
+	f.promptText = ""
 }
 
 type (
 	fleetLoadedMsg struct {
 		agents []FleetAgent
 		err    error
+	}
+	fleetTickMsg struct {
+		gen int
 	}
 	fleetActionMsg struct {
 		label string
@@ -239,6 +270,49 @@ func (m model) fleetRailVisible() bool {
 	return m.fleet.railOpen && m.width >= fleetRailMinWidth && m.trust == nil && m.opts.Connect == nil
 }
 
+func (m model) fleetAutoRefreshActive() bool {
+	return m.opts.Fleet != nil && (m.fleetRailVisible() || (m.info != nil && m.info.kind == infoFleet))
+}
+
+func (m *model) stopFleetTick() {
+	m.fleet.tickGen++
+	if m.fleet.cancelTick != nil {
+		m.fleet.cancelTick()
+		m.fleet.cancelTick = nil
+	}
+}
+
+func (m *model) scheduleFleetTick() tea.Cmd {
+	if !m.fleetAutoRefreshActive() {
+		m.stopFleetTick()
+		return nil
+	}
+	m.stopFleetTick()
+	gen := m.fleet.tickGen
+	interval := cmp.Or(m.fleet.tickInterval, fleetRefreshInterval)
+	tickCtx, cancel := context.WithCancel(m.baseCtx())
+	m.fleet.cancelTick = cancel
+	return m.rt.track(func() tea.Msg {
+		defer cancel()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		select {
+		case <-tickCtx.Done():
+			return nil
+		case <-timer.C:
+			return fleetTickMsg{gen: gen}
+		}
+	})
+}
+
+func (m model) fleetTick(msg fleetTickMsg) (tea.Model, tea.Cmd) {
+	if msg.gen != m.fleet.tickGen || !m.fleetAutoRefreshActive() {
+		return m, nil
+	}
+	m.fleet.cancelTick = nil
+	return m, m.refreshFleet()
+}
+
 func (m model) fleetRailWidth() int {
 	if !m.fleetRailVisible() {
 		return 0
@@ -259,7 +333,11 @@ func (m model) toggleFleet() (tea.Model, tea.Cmd) {
 		m.fleet.railOpen = !m.fleet.railOpen
 		m.resizeInput()
 		if m.fleet.railOpen {
+			m.stopFleetTick()
 			return m, m.refreshFleet()
+		}
+		if !m.fleetAutoRefreshActive() {
+			m.stopFleetTick()
 		}
 		return m, nil
 	}
@@ -272,12 +350,14 @@ func (m model) openFleetOverlay() (model, tea.Cmd) {
 		m.setHint("No jobs yet. Type /agent or /workflow to start one.")
 		return m, nil
 	}
+	m.fleet.clearPrompt()
 	m.fleet.selected = min(m.fleet.selected, max(0, len(m.filteredFleetAgents())-1))
 	m = m.openInfo(&infoPanel{
 		kind:  infoFleet,
 		title: agentListTitle,
-		help:  "Enter inspect · a approve · d deny · p pause · x stop · v diff · i insert · 1-5 filter · Esc close",
+		help:  fleetOverlayHelp,
 	})
+	m.stopFleetTick()
 	return m, m.refreshFleet()
 }
 
@@ -299,16 +379,20 @@ func (m model) fleetLoaded(msg fleetLoadedMsg) (tea.Model, tea.Cmd) {
 	m.fleet.loading = false
 	if msg.err != nil {
 		m.fleet.lastErr = chat.SafeLine(msg.err.Error())
-		return m, nil
-	}
-	m.fleet.lastErr = ""
-	m.fleet.remote = slices.Clone(msg.agents)
-	filtered := m.filteredFleetAgents()
-	if len(filtered) == 0 {
-		m.fleet.selected = 0
 	} else {
-		m.fleet.selected = min(m.fleet.selected, len(filtered)-1)
+		m.fleet.lastErr = ""
+		m.fleet.remote = slices.Clone(msg.agents)
+		filtered := m.filteredFleetAgents()
+		if len(filtered) == 0 {
+			m.fleet.selected = 0
+		} else {
+			m.fleet.selected = min(m.fleet.selected, len(filtered)-1)
+		}
 	}
+	if m.fleetAutoRefreshActive() {
+		return m, m.scheduleFleetTick()
+	}
+	m.stopFleetTick()
 	return m, nil
 }
 
@@ -403,7 +487,7 @@ func fleetTargetTag(target FleetTarget) string {
 	case FleetTargetLocal:
 		return "loc"
 	case FleetTargetDaemon:
-		return "ssh"
+		return "dmn"
 	case FleetTargetSandbox:
 		return "vm"
 	case FleetTargetWorkflow:
@@ -538,12 +622,25 @@ func (m model) fleetOverlayView() string {
 		}
 	}
 
-	help := "Enter inspect · a approve · d deny · p pause/resume · x stop · v diff · i insert · 1-5 filter · Esc close"
-	if m.info != nil && m.info.help != "" && m.info.help != "Enter inspect · a approve · d deny · p pause · x stop · v diff · i insert · 1-5 filter · Esc close" {
+	if m.fleet.promptMode != fleetPromptNone {
+		var prompt string
+		switch m.fleet.promptMode {
+		case fleetPromptSteer:
+			prompt = fmt.Sprintf("Steer %s: %s · Enter send · Esc cancel", m.fleet.promptTarget, chat.SafeLine(m.fleet.promptText))
+		case fleetPromptBroadcast:
+			n := len(m.runningRemoteFleetAgents())
+			prompt = fmt.Sprintf("Broadcast to %d running %s: %s · Enter send · Esc cancel", n, plural(n, "agent"), chat.SafeLine(m.fleet.promptText))
+		}
+		body = append(body, "", m.theme.Accent.Render(ansi.Truncate(prompt, inner, "…")))
+		return box(body, width, m.theme)
+	}
+
+	help := fleetOverlayHelp
+	if m.info != nil && m.info.help != "" && m.info.help != fleetOverlayHelp {
 		help = m.info.help
 	}
 	if ansi.StringWidth(help) > inner {
-		help = "Enter view · a/d approve/deny · p pause · x stop · v diff · i insert · 1-5 · Esc"
+		help = "Enter · s steer · b broadcast · a/d · p · x · v diff · 1-5 · Esc"
 	}
 	body = append(body, "", m.theme.Muted.Render(ansi.Truncate(help, inner, "…")))
 	return box(body, width, m.theme)
@@ -582,10 +679,100 @@ func (m model) formatFleetRow(a FleetAgent, width int) string {
 	return ansi.Truncate(line, width, "…")
 }
 
+func (m model) runningRemoteFleetAgents() []FleetAgent {
+	out := make([]FleetAgent, 0, len(m.fleet.remote))
+	for _, a := range m.fleet.remote {
+		if a.Status == FleetStatusRunning {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (m model) fleetOverlayKeyMsg(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.fleet.promptMode != fleetPromptNone {
+		switch k.String() {
+		case "esc", "enter", "backspace", "ctrl+u", "space":
+			return m.fleetPromptKey(k.String(), "")
+		default:
+			if k.Text != "" {
+				return m.fleetPromptKey("", k.Text)
+			}
+			return m, nil
+		}
+	}
+	return m.fleetOverlayKey(k.String())
+}
+
+func (m model) fleetPromptKey(key, text string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.fleet.clearPrompt()
+		return m, nil
+	case "enter":
+		message := strings.TrimSpace(m.fleet.promptText)
+		mode := m.fleet.promptMode
+		targetID := m.fleet.promptTargetID
+		targetName := m.fleet.promptTarget
+		m.fleet.clearPrompt()
+		if message == "" {
+			if m.info != nil {
+				m.info.help = "Empty steer message cancelled · Esc close"
+			}
+			return m, nil
+		}
+		if mode == fleetPromptBroadcast {
+			return m.broadcastRemoteAgents(message)
+		}
+		return m.steerRemoteAgent(targetID, targetName, message)
+	case "backspace":
+		if m.fleet.promptText != "" {
+			runes := []rune(m.fleet.promptText)
+			m.fleet.promptText = string(runes[:len(runes)-1])
+		}
+		return m, nil
+	case "ctrl+u":
+		m.fleet.promptText = ""
+		return m, nil
+	case "space", " ":
+		m.fleet.promptText += " "
+		return m, nil
+	}
+	if text != "" {
+		m.fleet.promptText += chat.SafeLine(text)
+		return m, nil
+	}
+	if isPrintableFleetPromptKey(key) {
+		m.fleet.promptText += chat.SafeLine(key)
+	}
+	return m, nil
+}
+
+func isPrintableFleetPromptKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	switch key {
+	case "up", "down", "left", "right", "tab", "shift+tab", "home", "end", "pgup", "pgdown", "delete", "insert":
+		return false
+	}
+	if strings.HasPrefix(key, "ctrl+") || strings.HasPrefix(key, "alt+") || strings.HasPrefix(key, "shift+") {
+		return false
+	}
+	if len(key) >= 2 && (key[0] == 'f' || key[0] == 'F') && key[1] >= '0' && key[1] <= '9' {
+		return false
+	}
+	return utf8.ValidString(key)
+}
+
 func (m model) fleetOverlayKey(key string) (tea.Model, tea.Cmd) {
+	if m.fleet.promptMode != fleetPromptNone {
+		return m.fleetPromptKey(key, "")
+	}
 	agents := m.filteredFleetAgents()
 	switch key {
 	case "esc", "q":
+		m.fleet.clearPrompt()
 		return m.closeInfo(), nil
 	case "1":
 		m.fleet.filter, m.fleet.selected, m.fleet.first = fleetFilterAll, 0, 0
@@ -605,6 +792,19 @@ func (m model) fleetOverlayKey(key string) (tea.Model, tea.Cmd) {
 	case "r":
 		m.fleet.loading = true
 		return m, m.refreshFleet()
+	case "b":
+		running := m.runningRemoteFleetAgents()
+		if m.opts.Fleet == nil || len(running) == 0 {
+			if m.info != nil {
+				m.info.help = "No running remote agents to broadcast to · Esc close"
+			}
+			return m, nil
+		}
+		m.fleet.promptMode = fleetPromptBroadcast
+		m.fleet.promptTargetID = ""
+		m.fleet.promptTarget = ""
+		m.fleet.promptText = ""
+		return m, nil
 	case "up", "k":
 		if len(agents) > 0 {
 			m.fleet.selected = max(0, m.fleet.selected-1)
@@ -636,6 +836,24 @@ func (m model) fleetOverlayKey(key string) (tea.Model, tea.Cmd) {
 			return showAgentJob(m, localIdx)
 		}
 		return m.inspectRemoteAgent(selected)
+	case "s":
+		if localJob != nil {
+			if m.info != nil {
+				m.info.help = "Local analyze-only agents cannot be steered · Esc close"
+			}
+			return m, nil
+		}
+		if m.opts.Fleet == nil {
+			if m.info != nil {
+				m.info.help = "Remote fleet provider is not configured · Esc close"
+			}
+			return m, nil
+		}
+		m.fleet.promptMode = fleetPromptSteer
+		m.fleet.promptTargetID = selected.ID
+		m.fleet.promptTarget = chat.SafeLine(selected.Name)
+		m.fleet.promptText = ""
+		return m, nil
 	case "a":
 		return m.approveFleetAgent(selected)
 	case "d":
@@ -663,6 +881,78 @@ func (m model) fleetOverlayKey(key string) (tea.Model, tea.Cmd) {
 		return m.insertRemoteOutput(selected)
 	}
 	return m, nil
+}
+
+func (m model) steerRemoteAgent(id, name, message string) (model, tea.Cmd) {
+	if m.opts.Fleet == nil {
+		return m, nil
+	}
+	provider, parent := m.opts.Fleet, m.baseCtx()
+	return m, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, fleetActionLimit)
+		defer cancel()
+		return fleetActionMsg{
+			label: "Steered " + chat.SafeLine(name),
+			err:   provider.Steer(ctx, id, message),
+		}
+	})
+}
+
+func (m model) broadcastRemoteAgents(message string) (model, tea.Cmd) {
+	if m.opts.Fleet == nil {
+		return m, nil
+	}
+	targets := m.runningRemoteFleetAgents()
+	if len(targets) == 0 {
+		if m.info != nil {
+			m.info.help = "No running remote agents to broadcast to · Esc close"
+		}
+		return m, nil
+	}
+	provider, parent := m.opts.Fleet, m.baseCtx()
+	return m, m.rt.track(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, fleetActionLimit)
+		defer cancel()
+
+		var (
+			wg        sync.WaitGroup
+			mu        sync.Mutex
+			succeeded int
+			failed    int
+			firstErr  error
+		)
+		for _, target := range targets {
+			wg.Add(1)
+			go func(a FleetAgent) {
+				defer wg.Done()
+				err := provider.Steer(ctx, a.ID, message)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					failed++
+					if firstErr == nil {
+						firstErr = err
+					}
+					return
+				}
+				succeeded++
+			}(target)
+		}
+		wg.Wait()
+
+		total := len(targets)
+		if succeeded == 0 && firstErr != nil {
+			return fleetActionMsg{
+				label: fmt.Sprintf("Broadcast failed for all %d running %s", total, plural(total, "agent")),
+				err:   firstErr,
+			}
+		}
+		label := fmt.Sprintf("Broadcast sent to %d/%d running %s", succeeded, total, plural(total, "agent"))
+		if failed > 0 {
+			label += fmt.Sprintf(" (%d failed)", failed)
+		}
+		return fleetActionMsg{label: label}
+	})
 }
 
 func (m model) inspectRemoteAgent(a FleetAgent) (model, tea.Cmd) {

@@ -106,17 +106,23 @@ func TestFiveTierEvaluationAndProtectedRefPatterns(t *testing.T) {
 func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 	var mu sync.Mutex
 	var received []Event
+	var rawBodies []map[string]any
 	statusCode := http.StatusOK
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "/admin/git-firewall/events", r.URL.Path)
 		require.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+		var raw map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&raw))
+		b, err := json.Marshal(raw)
+		require.NoError(t, err)
 		var ev Event
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&ev))
+		require.NoError(t, json.Unmarshal(b, &ev))
 		mu.Lock()
 		code := statusCode
 		received = append(received, ev)
+		rawBodies = append(rawBodies, raw)
 		mu.Unlock()
 		w.WriteHeader(code)
 	}))
@@ -127,27 +133,78 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 	policy.Revision = 5
 	policy.OverrideNotifySecurity = true
 
-	// 1. Audit + warn + override succeeds and posts all 3 events.
+	// 1. Audit + warn + multi-rule override succeeds and posts one event per violated rule matching RecordGitFirewallEventInput.
 	decision := Decision{
-		Blocked:          true,
-		OverridableOnly:  true,
-		AuditFindings:    []Finding{{"automation", "audit note"}},
-		WarnFindings:     []Finding{{"dependencies", "warn note"}},
-		BlockedFindings:  []Finding{{"codeVulns", "eval detected"}},
-		BlockedRules:     []string{"codeVulns"},
-		OverridableRules: []string{"codeVulns"},
+		Blocked:         true,
+		OverridableOnly: true,
+		AuditFindings:   []Finding{{"automation", "audit note"}},
+		WarnFindings:    []Finding{{"dependencies", "warn note"}},
+		BlockedFindings: []Finding{
+			{"codeVulns", "eval detected"},
+			{"secrets", "possible token"},
+		},
+		BlockedRules:     []string{"codeVulns", "secrets"},
+		OverridableRules: []string{"codeVulns", "secrets"},
 	}
-	overridden, err := ReportDecisionEvents(t.Context(), client, policy, "commit", "github.com/acme/app", nil, decision, "emergency hotfix INC-42")
+	updates := []Update{{Old: "0000000000000000000000000000000000000000", New: "abcdef1234567890abcdef1234567890abcdef12", Ref: "refs/heads/main"}}
+	overridden, err := ReportDecisionEvents(t.Context(), client, policy, "push", "github.com/acme/app", updates, decision, "emergency hotfix INC-42")
 	require.NoError(t, err)
 	require.True(t, overridden)
 
 	mu.Lock()
-	require.Len(t, received, 3)
+	require.Len(t, received, 4)
 	require.Equal(t, "audit", received[0].Action)
+	require.Equal(t, "automation", received[0].Rule)
+	require.Equal(t, "push", received[0].Command)
+	require.Equal(t, "github.com/acme/app", received[0].Repository)
+	require.Equal(t, "refs/heads/main", received[0].RefName)
+	require.Equal(t, "abcdef1234567890abcdef1234567890abcdef12", received[0].CommitSHA)
+	require.Equal(t, "audit note", received[0].Summary)
+
 	require.Equal(t, "warn", received[1].Action)
+	require.Equal(t, "dependencies", received[1].Rule)
+	require.Equal(t, "warn note", received[1].Summary)
+
 	require.Equal(t, "override", received[2].Action)
+	require.Equal(t, "codeVulns", received[2].Rule)
 	require.Equal(t, "emergency hotfix INC-42", received[2].OverrideReason)
+	require.Equal(t, "eval detected", received[2].Summary)
+
+	require.Equal(t, "override", received[3].Action)
+	require.Equal(t, "secrets", received[3].Rule)
+	require.Equal(t, "emergency hotfix INC-42", received[3].OverrideReason)
+	require.Equal(t, "possible token", received[3].Summary)
+
+	// Verify wire keys match monorepo RecordGitFirewallEventInput (no legacy phase/rules fields).
+	for _, body := range rawBodies {
+		require.Contains(t, body, "repository")
+		require.Contains(t, body, "command")
+		require.Contains(t, body, "rule")
+		require.Contains(t, body, "action")
+		require.NotContains(t, body, "phase")
+		require.NotContains(t, body, "rules")
+	}
 	received = nil
+	rawBodies = nil
+	mu.Unlock()
+
+	// 1b. Empty repository falls back to a non-empty local repository name.
+	blockDecision := Decision{
+		Blocked:         true,
+		BlockedFindings: []Finding{{"secrets", "token found"}},
+		BlockedRules:    []string{"secrets"},
+	}
+	overridden, err = ReportDecisionEvents(t.Context(), client, policy, "commit", "", nil, blockDecision, "")
+	require.NoError(t, err)
+	require.False(t, overridden)
+	mu.Lock()
+	require.Len(t, received, 1)
+	require.NotEmpty(t, received[0].Repository)
+	require.Equal(t, "commit", received[0].Command)
+	require.Equal(t, "secrets", received[0].Rule)
+	require.Equal(t, "block", received[0].Action)
+	received = nil
+	rawBodies = nil
 	statusCode = http.StatusInternalServerError
 	mu.Unlock()
 
@@ -223,4 +280,84 @@ func TestApprovalWidenedToAllOverridableRules(t *testing.T) {
 	}
 	require.False(t, approvableRule("incomplete"))
 	require.False(t, approvableRule("unknown"))
+}
+
+func TestSecretTriageUnavailableRespectsBlockWithOverride(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	git("init", "-q")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "app.env"), []byte("API_KEY=not-triaged\n"), 0600))
+	git("add", "app.env")
+
+	triageUnavailableCheck := func(context.Context, []Change) ([]Finding, error) {
+		return []Finding{
+			{Rule: "secrets", Message: "possible api-key credential"},
+			{Rule: "incomplete", Message: "Secret triage is unavailable. Review the reported credentials and retry."},
+		}, nil
+	}
+
+	for _, incompleteMode := range []Mode{Off, Audit, Warn, BlockWithOverride} {
+		t.Run("staged secrets=block_with_override incomplete="+string(incompleteMode), func(t *testing.T) {
+			p := offPolicy()
+			p.Secrets = BlockWithOverride
+			p.Incomplete = incompleteMode
+
+			res := p.EvaluateStaged(t.Context(), dir, triageUnavailableCheck, nil)
+			require.True(t, res.Blocked)
+			require.True(t, res.OverridableOnly, "secret triage fallback must remain overridable when Secrets=block_with_override and Incomplete=%s", incompleteMode)
+			require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.BlockedRules)
+			require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.OverridableRules)
+
+			// Commit message check with nil secrets check also remains overridable.
+			msgRes := p.EvaluateCommitMessage(t.Context(), []byte("test message"), nil)
+			require.True(t, msgRes.Blocked)
+			require.True(t, msgRes.OverridableOnly)
+			require.Equal(t, []string{"incomplete"}, msgRes.OverridableRules)
+		})
+	}
+
+	t.Run("staged secrets=block_with_override incomplete=block remains hard block", func(t *testing.T) {
+		p := offPolicy()
+		p.Secrets = BlockWithOverride
+		p.Incomplete = Block
+
+		res := p.EvaluateStaged(t.Context(), dir, triageUnavailableCheck, nil)
+		require.True(t, res.Blocked)
+		require.False(t, res.OverridableOnly)
+		require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.BlockedRules)
+		require.Equal(t, []string{"secrets"}, res.OverridableRules)
+	})
+
+	t.Run("push evaluate secrets=block_with_override incomplete=off remains overridable", func(t *testing.T) {
+		pushDir, base, _, tip := historyFixture(t)
+		updates := []Update{{Old: base, New: tip, Ref: "refs/heads/feature/triage"}}
+
+		p := offPolicy()
+		p.Secrets = BlockWithOverride
+		p.Incomplete = Off
+
+		res := p.Evaluate(t.Context(), pushDir, "", updates, triageUnavailableCheck, nil)
+		require.True(t, res.Blocked)
+		require.True(t, res.OverridableOnly)
+		require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.OverridableRules)
+	})
+
+	t.Run("push evaluate secrets=block incomplete=off stays hard block", func(t *testing.T) {
+		pushDir, base, _, tip := historyFixture(t)
+		updates := []Update{{Old: base, New: tip, Ref: "refs/heads/feature/triage"}}
+
+		p := offPolicy()
+		p.Secrets = Block
+		p.Incomplete = Off
+
+		res := p.Evaluate(t.Context(), pushDir, "", updates, triageUnavailableCheck, nil)
+		require.True(t, res.Blocked)
+		require.False(t, res.OverridableOnly)
+	})
 }

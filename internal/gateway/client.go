@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -309,7 +310,10 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 			return nil, err
 		}
 
-		endpoint := strings.TrimRight(tok.GatewayURL, "/") + path
+		endpoint, err := buildGatewayEndpoint(tok.GatewayURL, path)
+		if err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return nil, fmt.Errorf("create gateway request: %w", err)
@@ -343,6 +347,16 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 		return resp, nil
 	}
 	return nil, ErrUnauthorized
+}
+
+func buildGatewayEndpoint(gatewayURL, targetPath string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(gatewayURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("invalid gateway url %q", gatewayURL)
+	}
+	u.Path = joinGatewayPath(u.Path, targetPath)
+	u.RawPath = ""
+	return u.String(), nil
 }
 
 type sseFrame struct {

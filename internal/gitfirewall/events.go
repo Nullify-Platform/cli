@@ -9,9 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nullify-platform/cli/internal/api"
 )
@@ -22,7 +26,14 @@ const (
 	// MaxOverrideReasonLen is the maximum allowed length for a break-glass override justification.
 	MaxOverrideReasonLen = 512
 
-	eventPostTimeout = 5 * time.Second
+	eventPostTimeout       = 5 * time.Second
+	maxEventRepoLen        = 512
+	maxEventCommandLen     = 128
+	maxEventRefNameLen     = 256
+	maxEventCommitSHALen   = 128
+	maxEventApprovalIDLen  = 128
+	maxEventSummaryLen     = 1024
+	defaultEventRepository = "local-repo"
 )
 
 // ErrInvalidOverrideReason is returned when a break-glass override reason is missing or malformed.
@@ -31,17 +42,32 @@ var ErrInvalidOverrideReason = errors.New("override reason must be a single line
 // ErrOverrideNotificationRequired is returned when break-glass override telemetry cannot be recorded.
 var ErrOverrideNotificationRequired = errors.New("cannot notify Nullify security telemetry of this break-glass override")
 
-// Event is recorded on POST /admin/git-firewall/events.
+var validEventRules = []string{
+	"destination",
+	"signatures",
+	"author",
+	"committer",
+	"protectedRefs",
+	"secrets",
+	"codeVulns",
+	"dependencies",
+	"packages",
+	"integrity",
+	"automation",
+	"incomplete",
+}
+
+// Event matches the RecordGitFirewallEventInput payload for POST /admin/git-firewall/events.
 type Event struct {
-	Action         string    `json:"action"`
-	Phase          string    `json:"phase"`
-	Repository     string    `json:"repository,omitempty"`
-	PolicyRevision int64     `json:"policyRevision"`
-	Rules          []string  `json:"rules"`
-	Findings       []Finding `json:"findings,omitempty"`
-	OverrideReason string    `json:"overrideReason,omitempty"`
-	Refs           []Update  `json:"refs,omitempty"`
-	Timestamp      time.Time `json:"timestamp"`
+	Repository     string `json:"repository"`
+	Command        string `json:"command"`
+	RefName        string `json:"refName,omitempty"`
+	CommitSHA      string `json:"commitSha,omitempty"`
+	Rule           string `json:"rule"`
+	Action         string `json:"action"`
+	OverrideReason string `json:"overrideReason,omitempty"`
+	ApprovalID     string `json:"approvalId,omitempty"`
+	Summary        string `json:"summary,omitempty"`
 }
 
 // ValidateOverrideReason checks that a break-glass override justification meets length and format rules.
@@ -61,9 +87,8 @@ func PostEvent(ctx context.Context, client *api.Client, event Event) error {
 	if client == nil || client.BaseURL == "" {
 		return errors.New("missing Nullify API client")
 	}
-	if event.Timestamp.IsZero() {
-		event.Timestamp = time.Now().UTC()
-	}
+
+	event = normalizeEvent(event)
 	body, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("encode git firewall event: %w", err)
@@ -102,6 +127,69 @@ func PostEvent(ctx context.Context, client *api.Client, event Event) error {
 	return nil
 }
 
+func normalizeEvent(ev Event) Event {
+	ev.Repository = fallbackEventRepository(ev.Repository)
+	ev.Command = sanitizeEventField(ev.Command, maxEventCommandLen)
+	if ev.Command == "" {
+		ev.Command = "push"
+	}
+	ev.RefName = sanitizeEventField(ev.RefName, maxEventRefNameLen)
+	ev.CommitSHA = sanitizeEventField(ev.CommitSHA, maxEventCommitSHALen)
+	ev.Rule = normalizeEventRule(ev.Rule)
+	ev.Action = sanitizeEventField(ev.Action, 32)
+	ev.OverrideReason = sanitizeEventField(ev.OverrideReason, MaxOverrideReasonLen)
+	ev.ApprovalID = sanitizeEventField(ev.ApprovalID, maxEventApprovalIDLen)
+	ev.Summary = sanitizeEventField(ev.Summary, maxEventSummaryLen)
+	return ev
+}
+
+func normalizeEventRule(rule string) string {
+	canonical := canonicalRuleName(strings.TrimSpace(rule))
+	if slices.Contains(validEventRules, canonical) {
+		return canonical
+	}
+	return "incomplete"
+}
+
+func fallbackEventRepository(repo string) string {
+	if clean := sanitizeEventField(repo, maxEventRepoLen); clean != "" {
+		return clean
+	}
+	if wd, err := os.Getwd(); err == nil {
+		base := sanitizeEventField(filepath.Base(wd), maxEventRepoLen)
+		if base != "" && base != "." && base != string(filepath.Separator) && base != "/" {
+			return base
+		}
+	}
+	return defaultEventRepository
+}
+
+func sanitizeEventField(s string, maxBytes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		lastSpace = unicode.IsSpace(r)
+		b.WriteRune(r)
+	}
+	clean := strings.TrimSpace(b.String())
+	if maxBytes <= 0 || len(clean) <= maxBytes {
+		return clean
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(clean[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(clean[:cut])
+}
+
 func buildClientURL(client *api.Client, endpointPath string) string {
 	base := strings.TrimRight(client.BaseURL, "/")
 	if len(client.DefaultParams) == 0 {
@@ -117,50 +205,85 @@ func buildClientURL(client *api.Client, endpointPath string) string {
 func rulesOfFindings(findings []Finding) []string {
 	var rules []string
 	for _, f := range findings {
-		if !slices.Contains(rules, f.Rule) {
-			rules = append(rules, f.Rule)
+		rule := normalizeEventRule(f.Rule)
+		if !slices.Contains(rules, rule) {
+			rules = append(rules, rule)
 		}
 	}
 	slices.Sort(rules)
 	return rules
 }
 
-// ReportDecisionEvents posts audit, warn, block, and override events for a firewall decision.
+func summarizeRuleFindings(findings []Finding, rule string) string {
+	var parts []string
+	for _, f := range findings {
+		if normalizeEventRule(f.Rule) != rule {
+			continue
+		}
+		if msg := sanitizeEventField(f.Message, maxEventSummaryLen); msg != "" {
+			parts = append(parts, msg)
+		}
+	}
+	return sanitizeEventField(strings.Join(parts, "; "), maxEventSummaryLen)
+}
+
+func eventRefAndCommit(updates []Update) (refName, commitSHA string) {
+	if len(updates) == 0 {
+		return "", ""
+	}
+	chosen := updates[0]
+	for _, u := range updates {
+		if !u.Delete() {
+			chosen = u
+			break
+		}
+	}
+	refName = chosen.Ref
+	if !chosen.Delete() && chosen.New != "" {
+		commitSHA = chosen.New
+	} else {
+		commitSHA = chosen.Old
+	}
+	return refName, commitSHA
+}
+
+// ReportDecisionEvents posts audit, warn, block, and override events for a firewall decision,
+// emitting one event per violated rule to match the RecordGitFirewallEventInput wire contract.
 // Telemetry errors for audit, warn, and block are fail-open. When overrideReason is supplied
 // for an overridable block, override telemetry fails closed if policy.OverrideNotifySecurity is true.
 func ReportDecisionEvents(
 	ctx context.Context,
 	client *api.Client,
 	policy Policy,
-	phase string,
+	command string,
 	repo string,
 	updates []Update,
 	decision Decision,
 	overrideReason string,
 ) (overridden bool, err error) {
-	now := time.Now().UTC()
-	if len(decision.AuditFindings) > 0 {
+	repository := fallbackEventRepository(repo)
+	refName, commitSHA := eventRefAndCommit(updates)
+
+	for _, rule := range rulesOfFindings(decision.AuditFindings) {
 		_ = PostEvent(ctx, client, Event{
-			Action:         "audit",
-			Phase:          phase,
-			Repository:     repo,
-			PolicyRevision: policy.Revision,
-			Rules:          rulesOfFindings(decision.AuditFindings),
-			Findings:       decision.AuditFindings,
-			Refs:           updates,
-			Timestamp:      now,
+			Repository: repository,
+			Command:    command,
+			RefName:    refName,
+			CommitSHA:  commitSHA,
+			Rule:       rule,
+			Action:     "audit",
+			Summary:    summarizeRuleFindings(decision.AuditFindings, rule),
 		})
 	}
-	if len(decision.WarnFindings) > 0 {
+	for _, rule := range rulesOfFindings(decision.WarnFindings) {
 		_ = PostEvent(ctx, client, Event{
-			Action:         "warn",
-			Phase:          phase,
-			Repository:     repo,
-			PolicyRevision: policy.Revision,
-			Rules:          rulesOfFindings(decision.WarnFindings),
-			Findings:       decision.WarnFindings,
-			Refs:           updates,
-			Timestamp:      now,
+			Repository: repository,
+			Command:    command,
+			RefName:    refName,
+			CommitSHA:  commitSHA,
+			Rule:       rule,
+			Action:     "warn",
+			Summary:    summarizeRuleFindings(decision.WarnFindings, rule),
 		})
 	}
 	if !decision.Blocked {
@@ -172,32 +295,42 @@ func ReportDecisionEvents(
 		if verr != nil {
 			return false, verr
 		}
-		postErr := PostEvent(ctx, client, Event{
-			Action:         "override",
-			Phase:          phase,
-			Repository:     repo,
-			PolicyRevision: policy.Revision,
-			Rules:          decision.OverridableRules,
-			Findings:       decision.BlockedFindings,
-			OverrideReason: cleanReason,
-			Refs:           updates,
-			Timestamp:      now,
-		})
-		if postErr != nil && policy.OverrideNotifySecurity {
-			return false, fmt.Errorf("%w: %w", ErrOverrideNotificationRequired, postErr)
+		rules := decision.OverridableRules
+		if len(rules) == 0 {
+			rules = rulesOfFindings(decision.BlockedFindings)
+		}
+		for _, rule := range rules {
+			postErr := PostEvent(ctx, client, Event{
+				Repository:     repository,
+				Command:        command,
+				RefName:        refName,
+				CommitSHA:      commitSHA,
+				Rule:           rule,
+				Action:         "override",
+				OverrideReason: cleanReason,
+				Summary:        summarizeRuleFindings(decision.BlockedFindings, rule),
+			})
+			if postErr != nil && policy.OverrideNotifySecurity {
+				return false, fmt.Errorf("%w: %w", ErrOverrideNotificationRequired, postErr)
+			}
 		}
 		return true, nil
 	}
 
-	_ = PostEvent(ctx, client, Event{
-		Action:         "block",
-		Phase:          phase,
-		Repository:     repo,
-		PolicyRevision: policy.Revision,
-		Rules:          decision.BlockedRules,
-		Findings:       decision.BlockedFindings,
-		Refs:           updates,
-		Timestamp:      now,
-	})
+	rules := decision.BlockedRules
+	if len(rules) == 0 {
+		rules = rulesOfFindings(decision.BlockedFindings)
+	}
+	for _, rule := range rules {
+		_ = PostEvent(ctx, client, Event{
+			Repository: repository,
+			Command:    command,
+			RefName:    refName,
+			CommitSHA:  commitSHA,
+			Rule:       rule,
+			Action:     "block",
+			Summary:    summarizeRuleFindings(decision.BlockedFindings, rule),
+		})
+	}
 	return false, nil
 }

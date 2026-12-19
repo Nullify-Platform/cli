@@ -425,8 +425,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.WindowSizeMsg:
 		oldMain := m.mainWidth()
+		wasFleetActive := m.fleetAutoRefreshActive()
 		m.width, m.height = msg.Width, msg.Height
 		newMain := m.mainWidth()
+		nowFleetActive := m.fleetAutoRefreshActive()
 		if oldMain != newMain {
 			m.scrollback.resizeViewport(m.render, newMain, msg.Height)
 		}
@@ -437,10 +439,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.serverPanel.top = 0
 		}
 		m.resizeInput()
-		if !m.welcomed && m.trust == nil {
-			return m.start()
+		var fleetCmd tea.Cmd
+		switch {
+		case wasFleetActive && !nowFleetActive:
+			m.stopFleetTick()
+		case !wasFleetActive && nowFleetActive:
+			m.stopFleetTick()
+			fleetCmd = m.refreshFleet()
 		}
-		return m, nil
+		if !m.welcomed && m.trust == nil {
+			next, startCmd := m.start()
+			if fleetCmd != nil {
+				return next, tea.Batch(startCmd, fleetCmd)
+			}
+			return next, startCmd
+		}
+		return m, fleetCmd
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
@@ -448,6 +462,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.hint = ""
 		m.lastKey = m.now()
 		switch {
+		case m.info != nil && m.info.kind == infoFleet && m.fleet.promptMode != fleetPromptNone:
+			m.fleet.promptText += chat.SafeLine(msg.Content)
+			return m, nil
 		case m.trust != nil || m.localPanel != nil || m.serverPanel != nil || m.info != nil:
 			return m, nil
 		case m.overlay == overlayHelp:
@@ -572,6 +589,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.budgetLoaded(msg)
 	case fleetLoadedMsg:
 		return m.fleetLoaded(msg)
+	case fleetTickMsg:
+		return m.fleetTick(msg)
 	case fleetActionMsg:
 		return m.fleetActionDone(msg)
 	case fleetAttachMsg:
@@ -614,7 +633,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case externalUpdateMsg:
 		return m.externalUpdated(msg), nil
 	case externalDoneMsg:
-		return m.externalDone(msg)
+		next, cmd := m.externalDone(msg)
+		nm := next.(model)
+		if msg.err == nil && nm.opts.Fleet != nil && (msg.name == "sandbox" || msg.name == "daemon") {
+			return nm, tea.Batch(cmd, nm.refreshFleet())
+		}
+		return nm, cmd
 	case textDoneMsg:
 		return m.textDone(msg)
 	case diffMsg:
@@ -1235,6 +1259,7 @@ func (m model) offText() string {
 
 // shutdown stops the running turn and local work and closes the session. It runs after the program exits.
 func (m model) shutdown() {
+	m.stopFleetTick()
 	for _, rc := range m.runningCalls {
 		rc.cancel()
 	}

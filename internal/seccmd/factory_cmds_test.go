@@ -15,7 +15,7 @@ func TestFactorySlashCommandsRegistered(t *testing.T) {
 	}
 	for _, want := range []string{
 		"owners", "logs", "traces", "docs", "blast-radius",
-		"rules", "remember", "recipe", "budget", "firewall",
+		"rules", "remember", "recipe", "budget", "firewall", "overrides",
 	} {
 		require.True(t, names[want], "missing command /%s", want)
 	}
@@ -166,4 +166,75 @@ func TestRecipeBudgetAndFirewallCommands(t *testing.T) {
 	require.Contains(t, res.Text, "block_with_override")
 	require.Contains(t, res.Text, "hotfix release")
 	require.Contains(t, res.Text, "npm/left-pad")
+}
+
+func TestOverridesCommand(t *testing.T) {
+	t.Run("combined git and packages audit table sorted newest first", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/admin/git-firewall/events", `{"events":[{"rules":["protectedRefs"],"repository":"acme/api","overrideReason":"hotfix release","actor":"alice","timestamp":"2026-12-19T02:00:00Z"}]}`),
+			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"npm","name":"left-pad","packageVersion":"1.3.0","rule":"vuln","reason":"legacy build","actor":"bob","createdAt":"2026-12-19T03:30:00Z"}]}`),
+		}}
+		svc := f.service("acme/api", "")
+
+		res, err := svc.Overrides(context.Background(), "")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "Break-glass Firewall Overrides (2):")
+		require.Contains(t, res.Text, "SOURCE")
+		require.Contains(t, res.Text, "ACTOR")
+		require.Contains(t, res.Text, "npm/left-pad@1.3.0")
+		require.Contains(t, res.Text, "acme/api")
+		require.Contains(t, res.Text, "protectedRefs")
+		require.Contains(t, res.Text, "hotfix release")
+		require.Contains(t, res.Text, "legacy build")
+		require.Contains(t, res.Text, "alice")
+		require.Contains(t, res.Text, "bob")
+		// Newer package override should appear before older git override.
+		require.Less(t,
+			indexOfString(res.Text, "npm/left-pad@1.3.0"),
+			indexOfString(res.Text, "acme/api"),
+		)
+	})
+
+	t.Run("filter git only", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/admin/git-firewall/events", `{"events":[{"rule":"secrets","repository":"acme/web","reason":"test fixture","actor":"carol","createdAt":"2026-12-19T01:00:00Z"}]}`),
+		}}
+		svc := f.service("acme/web", "")
+
+		res, err := svc.Overrides(context.Background(), "git")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "acme/web")
+		require.Contains(t, res.Text, "test fixture")
+		require.NotContains(t, res.Text, "pkg")
+	})
+
+	t.Run("filter packages only", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"pypi","package":"requests","reason":"pinned mirror","actor":"dave"}]}`),
+		}}
+		svc := f.service("acme/api", "")
+
+		res, err := svc.Overrides(context.Background(), "packages")
+		require.NoError(t, err)
+		require.Contains(t, res.Text, "pypi/requests")
+		require.Contains(t, res.Text, "pinned mirror")
+	})
+
+	t.Run("invalid usage returns ErrUsage", func(t *testing.T) {
+		svc := (&fakeAPI{}).service("acme/api", "")
+		_, err := svc.Overrides(context.Background(), "invalid")
+		require.ErrorIs(t, err, ErrUsage)
+
+		_, err = svc.Overrides(context.Background(), "git packages")
+		require.ErrorIs(t, err, ErrUsage)
+	})
+}
+
+func indexOfString(haystack, needle string) int {
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if haystack[i:i+len(needle)] == needle {
+			return i
+		}
+	}
+	return -1
 }

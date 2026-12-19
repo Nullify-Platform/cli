@@ -91,7 +91,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 			client, []string{"npm", "install", "fresh-pkg@1.0.0"}, "npm install fresh-pkg@1.0.0", "needed for urgent hotfix",
 		)
 		require.NoError(t, err)
-		require.Equal(t, "fresh-pkg", posted.Name)
+		require.Equal(t, "fresh-pkg", posted.PackageName)
 		require.Equal(t, "needed for urgent hotfix", posted.Reason)
 		require.Contains(t, errOut.String(), "break-glass override recorded")
 	})
@@ -208,15 +208,17 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/overrides":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"overrides": []pkgpolicy.OverrideEvent{{
-					ID:             "ovr_1",
-					Ecosystem:      "brew",
-					Name:           "jq",
-					PackageVersion: "1.7.1",
-					Rule:           "cooldown",
-					Reason:         "CI tooling update",
-					Actor:          "alice@acme.com",
-					CreatedAt:      now,
+				"overrides": []map[string]any{{
+					"id":              "ovr_1",
+					"userId":          "alice@acme.com",
+					"deviceId":        "mac-01",
+					"ecosystem":       "brew",
+					"packageName":     "jq",
+					"packageVersion":  "1.7.1",
+					"rule":            "cooldown",
+					"reason":          "CI tooling update",
+					"enforcementTier": "block_with_override",
+					"createdAt":       now,
 				}},
 			})
 		default:

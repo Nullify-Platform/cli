@@ -1,0 +1,92 @@
+package sandboxcli
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
+	templates := Templates()
+	require.Len(t, templates, 5)
+	require.Equal(t, []string{"bugfix", "feature", "security-audit", "pr-review", "dep-upgrade"}, TemplateNames())
+
+	for _, tt := range []struct {
+		name          string
+		lookup        string
+		userPrompt    string
+		wantMode      string
+		wantMinBudget int64
+		wantErr       error
+		wantContains  string
+	}{
+		{
+			name:          "bugfix requires user prompt",
+			lookup:        "bugfix",
+			userPrompt:    "",
+			wantMode:      ModeCoding,
+			wantMinBudget: 100,
+			wantErr:       ErrInvalidRequest,
+		},
+		{
+			name:          "bugfix combines prefix and user prompt",
+			lookup:        "BUGFIX",
+			userPrompt:    "panic on nil token",
+			wantMode:      ModeCoding,
+			wantMinBudget: 100,
+			wantContains:  "panic on nil token",
+		},
+		{
+			name:          "feature requires user prompt",
+			lookup:        "feature",
+			userPrompt:    "",
+			wantMode:      ModeCoding,
+			wantMinBudget: 100,
+			wantErr:       ErrInvalidRequest,
+		},
+		{
+			name:          "security-audit allows empty prompt",
+			lookup:        "security-audit",
+			userPrompt:    "",
+			wantMode:      ModeSecurity,
+			wantMinBudget: 100,
+			wantContains:  "security audit",
+		},
+		{
+			name:          "pr-review allows empty prompt",
+			lookup:        "pr-review",
+			userPrompt:    "",
+			wantMode:      ModeSecurity,
+			wantMinBudget: 100,
+			wantContains:  "Review the changes",
+		},
+		{
+			name:          "dep-upgrade allows empty prompt",
+			lookup:        "dep-upgrade",
+			userPrompt:    "",
+			wantMode:      ModeCoding,
+			wantMinBudget: 100,
+			wantContains:  "vulnerable dependencies",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpl, ok := LookupTemplate(tt.lookup)
+			require.True(t, ok)
+			require.Equal(t, tt.wantMode, tmpl.Mode)
+			require.GreaterOrEqual(t, tmpl.DefaultBudgetCents, tt.wantMinBudget)
+			require.NotEmpty(t, tmpl.Description)
+			require.NotEmpty(t, tmpl.PromptPrefix)
+
+			prompt, err := tmpl.BuildPrompt(tt.userPrompt)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, prompt, tt.wantContains)
+		})
+	}
+
+	_, ok := LookupTemplate("nonexistent")
+	require.False(t, ok)
+}

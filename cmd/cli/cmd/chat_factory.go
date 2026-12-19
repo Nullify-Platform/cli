@@ -3,15 +3,18 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"text/tabwriter"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
@@ -167,7 +170,29 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 				if err != nil {
 					return tui.FleetAgent{}, err
 				}
-				return daemonSessionToFleetAgent(info), nil
+				agent := daemonSessionToFleetAgent(info)
+				details := []string{
+					fmt.Sprintf("Status: %s", cmp.Or(info.Status, "unknown")),
+				}
+				if info.Agent != "" {
+					details = append(details, fmt.Sprintf("Agent: %s", info.Agent))
+				}
+				if info.WorkDir != "" {
+					details = append(details, fmt.Sprintf("WorkDir: %s", info.WorkDir))
+				}
+				if info.PID > 0 {
+					details = append(details, fmt.Sprintf("PID: %d", info.PID))
+				}
+				if info.LastSeq > 0 {
+					details = append(details, fmt.Sprintf("Events: %d", info.LastSeq))
+				}
+				if diffResp, diffErr := dc.SessionDiff(ctx, rawID); diffErr == nil && strings.TrimSpace(diffResp.Diff) != "" {
+					summary := summarizeDiffBrief(diffResp.Diff)
+					agent.DiffSummary = summary
+					details = append(details, "", "Diff summary:", summary)
+				}
+				agent.Output = strings.Join(details, "\n")
+				return agent, nil
 			case "sandbox":
 				if sc == nil {
 					return tui.FleetAgent{}, tui.ErrFleetActionUnsupported
@@ -176,7 +201,24 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 				if err != nil {
 					return tui.FleetAgent{}, err
 				}
-				return sandboxToFleetAgent(sb), nil
+				agent := sandboxToFleetAgent(sb)
+				if evResp, evErr := sc.Events(ctx, rawID, 0, 30); evErr == nil && len(evResp.Events) > 0 {
+					lines := make([]string, 0, len(evResp.Events))
+					for _, ev := range evResp.Events {
+						if line := formatSandboxEventLine(ev); line != "" {
+							lines = append(lines, line)
+						}
+					}
+					if len(lines) > 0 {
+						block := "Recent events:\n" + strings.Join(lines, "\n")
+						if strings.TrimSpace(agent.Output) != "" {
+							agent.Output = strings.TrimRight(agent.Output, "\n") + "\n\n" + block
+						} else {
+							agent.Output = block
+						}
+					}
+				}
+				return agent, nil
 			default:
 				return tui.FleetAgent{}, tui.ErrFleetActionUnsupported
 			}
@@ -393,22 +435,23 @@ func mapDaemonStatus(status string) tui.FleetStatus {
 func sandboxToFleetAgent(sb sandboxcli.Sandbox) tui.FleetAgent {
 	id := sb.EffectiveID()
 	agent := tui.FleetAgent{
-		ID:         fleetSandboxPrefix + id,
-		Name:       cmp.Or(sb.RepoName, id),
-		Target:     tui.FleetTargetSandbox,
-		Host:       cmp.Or(sb.RuntimeKind, "cloud"),
-		Backend:    sb.AgentBackend,
-		Model:      sb.Model,
-		Status:     mapSandboxStatus(sb.Status),
-		SpentCents: sb.SpentCents,
-		LiveLine:   cmp.Or(sb.Summary, sb.Error, sb.Branch),
-		PRURL:      sb.PRURL,
-		Output:     sb.Summary,
+		ID:          fleetSandboxPrefix + id,
+		Name:        cmp.Or(sb.RepoName, id),
+		Target:      tui.FleetTargetSandbox,
+		Host:        cmp.Or(sb.RuntimeKind, "cloud"),
+		Backend:     sb.AgentBackend,
+		Model:       sb.Model,
+		Status:      mapSandboxStatus(sb.Status),
+		SpentCents:  sb.SpentCents,
+		LiveLine:    sb.EffectiveSummary(),
+		DiffSummary: sb.DiffSummary,
+		PRURL:       sb.PRURL,
+		Output:      cmp.Or(sb.Summary, sb.DiffSummary, sb.Error),
 	}
-	if sb.PendingApproval != nil && sb.PendingApproval.ID != "" {
+	if pending := sb.ActivePendingApproval(); pending != nil && pending.ID != "" {
 		agent.PendingApproval = &tui.FleetApproval{
-			ID:      sb.PendingApproval.ID,
-			Summary: sb.PendingApproval.Summary,
+			ID:      pending.ID,
+			Summary: pending.EffectiveSummary(),
 		}
 	}
 	if sb.CreatedAt != nil {
@@ -420,6 +463,86 @@ func sandboxToFleetAgent(sb sandboxcli.Sandbox) tui.FleetAgent {
 		agent.UpdatedAt = agent.StartedAt
 	}
 	return agent
+}
+
+func formatSandboxEventLine(ev sandboxcli.Event) string {
+	evType := ev.EffectiveType()
+	text := strings.TrimSpace(ev.Text())
+	if text == "" && ev.Status != "" {
+		text = "status=" + ev.Status
+	}
+	if text == "" && ev.ApprovalID == "" && evType == "" {
+		return ""
+	}
+	if ev.ApprovalID != "" {
+		return fmt.Sprintf("[#%d] [approval:%s] %s", ev.Seq, ev.ApprovalID, text)
+	}
+	if evType != "" {
+		if text != "" {
+			return fmt.Sprintf("[#%d] [%s] %s", ev.Seq, evType, text)
+		}
+		return fmt.Sprintf("[#%d] [%s]", ev.Seq, evType)
+	}
+	return fmt.Sprintf("[#%d] %s", ev.Seq, text)
+}
+
+func summarizeDiffBrief(diff string) string {
+	var (
+		files     []string
+		additions int
+		deletions int
+		pending   string
+		inGit     bool
+	)
+	for _, line := range strings.Split(strings.TrimRight(diff, "\n"), "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "diff --git "))
+			path := ""
+			if _, bPart, ok := strings.Cut(rest, " b/"); ok {
+				path = strings.Trim(strings.TrimSpace(bPart), `"`)
+			}
+			if path != "" {
+				files = append(files, path)
+			}
+			inGit = true
+			pending = ""
+		case strings.HasPrefix(line, "--- "):
+			if !inGit {
+				p, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "--- ")), "\t")
+				pending = strings.TrimPrefix(strings.Trim(p, `"`), "a/")
+			}
+		case strings.HasPrefix(line, "+++ "):
+			p, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "+++ ")), "\t")
+			p = strings.TrimPrefix(strings.Trim(p, `"`), "b/")
+			if p == "" || p == "/dev/null" {
+				p = pending
+			}
+			if !inGit && p != "" && p != "/dev/null" {
+				files = append(files, p)
+			}
+			inGit = false
+			pending = ""
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			additions++
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+			deletions++
+		}
+	}
+	if len(files) == 0 {
+		return fmt.Sprintf("+%d/-%d lines", additions, deletions)
+	}
+	shown := files
+	suffix := ""
+	if len(shown) > 4 {
+		suffix = fmt.Sprintf(", +%d more", len(shown)-4)
+		shown = shown[:4]
+	}
+	unit := "files"
+	if len(files) == 1 {
+		unit = "file"
+	}
+	return fmt.Sprintf("%d %s (+%d/-%d): %s%s", len(files), unit, additions, deletions, strings.Join(shown, ", "), suffix)
 }
 
 func mapSandboxStatus(status string) tui.FleetStatus {
@@ -610,4 +733,448 @@ func remoteFirewallPolicySummary(ctx context.Context, clientFn func(context.Cont
 	default:
 		return "Run /firewall to inspect policy"
 	}
+}
+
+const (
+	sandboxSlashUsage = "/sandbox [list | new [--template <t>] [--mode coding|security] [--repo <r>] [--branch <b>] <prompt> | diff <id> | pr <id> <title>]"
+	daemonSlashUsage  = "/daemon [status | start | new <name> [--agent <agent>] | sessions]"
+)
+
+func detectRepoAndBranch(cwd string) (repoName, branch string) {
+	if strings.TrimSpace(cwd) == "" {
+		return "", ""
+	}
+	repo := chat.ReadRepo(cwd)
+	if repo.Remote != "" {
+		if _, rest, ok := strings.Cut(repo.Remote, "/"); ok && rest != "" {
+			repoName = rest
+		} else {
+			repoName = repo.Remote
+		}
+	}
+	return repoName, repo.Branch
+}
+
+func chatSandboxCommand(sc *sandboxcli.Client, cwd string) tui.ExternalCommand {
+	return tui.ExternalCommand{
+		Name:        "sandbox",
+		Usage:       sandboxSlashUsage,
+		Description: "Launch, list, inspect diffs, or publish PRs for cloud agent sandboxes",
+		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
+			if sc == nil {
+				return tui.CommandResult{}, errors.New("cloud sandbox client is not configured for this session")
+			}
+
+			trimmed := strings.TrimSpace(args)
+			if trimmed == "" || trimmed == "list" {
+				return runSandboxSlashList(ctx, sc)
+			}
+			sub, rest, _ := strings.Cut(trimmed, " ")
+			rest = strings.TrimSpace(rest)
+
+			switch strings.ToLower(sub) {
+			case "list":
+				if rest != "" {
+					return tui.CommandResult{}, fmt.Errorf("usage: %s", sandboxSlashUsage)
+				}
+				return runSandboxSlashList(ctx, sc)
+			case "new", "create":
+				return runSandboxSlashNew(ctx, sc, cwd, rest)
+			case "diff":
+				return runSandboxSlashDiff(ctx, sc, rest)
+			case "pr":
+				return runSandboxSlashPR(ctx, sc, rest)
+			default:
+				return tui.CommandResult{}, fmt.Errorf("unknown subcommand %q; usage: %s", sub, sandboxSlashUsage)
+			}
+		},
+	}
+}
+
+func runSandboxSlashList(ctx context.Context, sc *sandboxcli.Client) (tui.CommandResult, error) {
+	resp, err := sc.List(ctx, sandboxcli.ListParams{Limit: 30})
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("list sandboxes: %w", err)
+	}
+	items := resp.All()
+	if len(items) == 0 {
+		return tui.CommandResult{Text: "No active cloud sandboxes. Start one with /sandbox new <prompt>."}, nil
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Cloud Sandboxes (%d):\n", len(items))
+	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "  ID\tSTATUS\tMODE\tAGENT\tREPO\tBRANCH")
+	for _, sb := range items {
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n",
+			sb.EffectiveID(),
+			cmp.Or(sb.Status, "-"),
+			cmp.Or(sb.Mode, "-"),
+			cmp.Or(sb.AgentBackend, "-"),
+			cmp.Or(sb.RepoName, "-"),
+			cmp.Or(sb.Branch, "-"),
+		)
+	}
+	_ = tw.Flush()
+	b.WriteString("Press F5 or run /agents to inspect, steer, approve, or view diffs.")
+	return tui.CommandResult{Text: strings.TrimRight(b.String(), "\n")}, nil
+}
+
+func runSandboxSlashNew(ctx context.Context, sc *sandboxcli.Client, cwd, rest string) (tui.CommandResult, error) {
+	var (
+		template  string
+		mode      string
+		modeSet   bool
+		repo      string
+		branch    string
+		agentName string
+		modelName string
+	)
+	for strings.HasPrefix(rest, "-") {
+		flag, after, _ := strings.Cut(rest, " ")
+		if flag == "--" {
+			rest = strings.TrimSpace(after)
+			break
+		}
+		key, val, inline := strings.Cut(flag, "=")
+		if !inline {
+			val, after, _ = strings.Cut(strings.TrimSpace(after), " ")
+		}
+		switch key {
+		case "--template", "-t":
+			if val == "" {
+				return tui.CommandResult{}, fmt.Errorf("missing value for %s; usage: %s", key, sandboxSlashUsage)
+			}
+			template = val
+		case "--mode", "-m":
+			if val != sandboxcli.ModeCoding && val != sandboxcli.ModeSecurity {
+				return tui.CommandResult{}, fmt.Errorf("--mode must be coding or security; usage: %s", sandboxSlashUsage)
+			}
+			mode = val
+			modeSet = true
+		case "--repo", "-r":
+			if val == "" {
+				return tui.CommandResult{}, fmt.Errorf("missing value for %s; usage: %s", key, sandboxSlashUsage)
+			}
+			repo = val
+		case "--branch", "-b":
+			if val == "" {
+				return tui.CommandResult{}, fmt.Errorf("missing value for %s; usage: %s", key, sandboxSlashUsage)
+			}
+			branch = val
+		case "--agent":
+			if val == "" {
+				return tui.CommandResult{}, fmt.Errorf("missing value for %s; usage: %s", key, sandboxSlashUsage)
+			}
+			agentName = val
+		case "--model":
+			if val == "" {
+				return tui.CommandResult{}, fmt.Errorf("missing value for %s; usage: %s", key, sandboxSlashUsage)
+			}
+			modelName = val
+		default:
+			return tui.CommandResult{}, fmt.Errorf("unknown flag %s; usage: %s", key, sandboxSlashUsage)
+		}
+		rest = strings.TrimSpace(after)
+	}
+
+	prompt := strings.TrimSpace(rest)
+	var budgetCents int64
+	if template != "" {
+		tpl, ok := sandboxcli.LookupTemplate(template)
+		if !ok {
+			return tui.CommandResult{}, fmt.Errorf("unknown template %q (available: %s)", template, strings.Join(sandboxcli.TemplateNames(), ", "))
+		}
+		builtPrompt, err := tpl.BuildPrompt(prompt)
+		if err != nil {
+			return tui.CommandResult{}, err
+		}
+		prompt = builtPrompt
+		if !modeSet {
+			mode = tpl.Mode
+			modeSet = true
+		}
+		budgetCents = tpl.DefaultBudgetCents
+		template = tpl.Name
+	}
+	if prompt == "" {
+		return tui.CommandResult{}, fmt.Errorf("prompt is required; usage: %s", sandboxSlashUsage)
+	}
+	if !modeSet {
+		mode = sandboxcli.ModeCoding
+	}
+
+	detectedRepo, detectedBranch := detectRepoAndBranch(cwd)
+	if repo == "" {
+		repo = detectedRepo
+	}
+	if branch == "" {
+		branch = detectedBranch
+	}
+
+	req := sandboxcli.CreateRequest{
+		Mode:             mode,
+		AgentBackend:     agentName,
+		Model:            modelName,
+		RepoName:         repo,
+		Branch:           branch,
+		Prompt:           prompt,
+		BudgetLimitCents: budgetCents,
+	}
+
+	sb, err := sc.Create(ctx, req)
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("create sandbox: %w", err)
+	}
+
+	parts := []string{"mode=" + cmp.Or(sb.Mode, mode)}
+	if template != "" {
+		parts = append(parts, "template="+template)
+	}
+	if r := cmp.Or(sb.RepoName, repo); r != "" {
+		parts = append(parts, "repo="+r)
+	}
+	if br := cmp.Or(sb.Branch, branch); br != "" {
+		parts = append(parts, "branch="+br)
+	}
+	parts = append(parts, "status="+cmp.Or(sb.Status, "starting"))
+	text := fmt.Sprintf("Created sandbox %s (%s).\nPress F5 or run /agents to monitor.", sb.EffectiveID(), strings.Join(parts, ", "))
+	return tui.CommandResult{Text: text}, nil
+}
+
+func runSandboxSlashDiff(ctx context.Context, sc *sandboxcli.Client, rest string) (tui.CommandResult, error) {
+	fields := strings.Fields(rest)
+	if len(fields) != 1 {
+		return tui.CommandResult{}, fmt.Errorf("usage: /sandbox diff <id>")
+	}
+	id := fields[0]
+	diff, err := sc.Diff(ctx, id)
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("read sandbox diff: %w", err)
+	}
+	body := strings.TrimRight(diff.Text(), "\n")
+	if strings.TrimSpace(body) == "" {
+		return tui.CommandResult{Text: fmt.Sprintf("No diff yet for sandbox %s.", id)}, nil
+	}
+	const maxBody = 32 << 10
+	truncated := ""
+	if len(body) > maxBody {
+		body = body[:maxBody]
+		truncated = "\n[diff truncated; run 'nullify sandbox diff " + id + "' for full output]"
+	}
+	text := fmt.Sprintf("Sandbox %s diff (%s):\n\n%s%s", id, summarizeDiffBrief(body), body, truncated)
+	return tui.CommandResult{Text: text}, nil
+}
+
+func runSandboxSlashPR(ctx context.Context, sc *sandboxcli.Client, rest string) (tui.CommandResult, error) {
+	id, title, ok := strings.Cut(strings.TrimSpace(rest), " ")
+	title = strings.TrimSpace(title)
+	if !ok || id == "" || title == "" {
+		return tui.CommandResult{}, fmt.Errorf("usage: /sandbox pr <id> <title>")
+	}
+	resp, err := sc.PublishPR(ctx, id, sandboxcli.PublishPRRequest{Title: title})
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("publish sandbox PR: %w", err)
+	}
+	if prURL := resp.EffectiveURL(); prURL != "" {
+		return tui.CommandResult{Text: fmt.Sprintf("Published PR for sandbox %s: %s", id, prURL)}, nil
+	}
+	if num := resp.EffectiveNumber(); num > 0 {
+		return tui.CommandResult{Text: fmt.Sprintf("Published PR #%d for sandbox %s (%s).", num, id, title)}, nil
+	}
+	return tui.CommandResult{Text: fmt.Sprintf("Published PR for sandbox %s (%s).", id, title)}, nil
+}
+
+type daemonSlashDeps struct {
+	cwd         string
+	baseDir     string
+	client      func() (*daemon.Client, error)
+	checkStatus func(ctx context.Context, baseDir string) (daemon.DaemonStatus, error)
+	startDaemon func(ctx context.Context, binPath, baseDir string) (daemon.DaemonStatus, error)
+}
+
+func defaultDaemonSlashDeps(cwd string) daemonSlashDeps {
+	return daemonSlashDeps{
+		cwd:         cwd,
+		client:      defaultLocalDaemonClient,
+		checkStatus: daemon.CheckStatus,
+		startDaemon: daemon.StartBackground,
+	}
+}
+
+func chatDaemonCommand(deps daemonSlashDeps) tui.ExternalCommand {
+	return tui.ExternalCommand{
+		Name:        "daemon",
+		Usage:       daemonSlashUsage,
+		Description: "Start the local agent daemon or spawn and list persistent daemon sessions",
+		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
+			trimmed := strings.TrimSpace(args)
+			if trimmed == "" || trimmed == "status" {
+				return runDaemonSlashStatus(ctx, deps)
+			}
+			sub, rest, _ := strings.Cut(trimmed, " ")
+			rest = strings.TrimSpace(rest)
+
+			switch strings.ToLower(sub) {
+			case "status":
+				if rest != "" {
+					return tui.CommandResult{}, fmt.Errorf("usage: %s", daemonSlashUsage)
+				}
+				return runDaemonSlashStatus(ctx, deps)
+			case "start":
+				if rest != "" {
+					return tui.CommandResult{}, fmt.Errorf("usage: %s", daemonSlashUsage)
+				}
+				if deps.startDaemon == nil {
+					return tui.CommandResult{}, errors.New("daemon start is not configured")
+				}
+				st, err := deps.startDaemon(ctx, "", deps.baseDir)
+				if err != nil {
+					return tui.CommandResult{}, fmt.Errorf("start daemon: %w", err)
+				}
+				return tui.CommandResult{
+					Text: fmt.Sprintf("Daemon running (pid=%d, epoch=%s, sessions=%d, socket=%s).", st.PID, st.Epoch, st.Sessions, st.SocketPath),
+				}, nil
+			case "sessions", "list":
+				if rest != "" {
+					return tui.CommandResult{}, fmt.Errorf("usage: %s", daemonSlashUsage)
+				}
+				return runDaemonSlashSessions(ctx, deps)
+			case "new", "create":
+				return runDaemonSlashNew(ctx, deps, rest)
+			default:
+				return tui.CommandResult{}, fmt.Errorf("unknown subcommand %q; usage: %s", sub, daemonSlashUsage)
+			}
+		},
+	}
+}
+
+func runDaemonSlashStatus(ctx context.Context, deps daemonSlashDeps) (tui.CommandResult, error) {
+	if deps.checkStatus == nil {
+		return tui.CommandResult{}, errors.New("daemon status check is not configured")
+	}
+	st, err := deps.checkStatus(ctx, deps.baseDir)
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("check daemon status: %w", err)
+	}
+	if st.Running {
+		return tui.CommandResult{
+			Text: fmt.Sprintf("Daemon running (pid=%d, epoch=%s, sessions=%d, socket=%s).", st.PID, st.Epoch, st.Sessions, st.SocketPath),
+		}, nil
+	}
+	return tui.CommandResult{
+		Text: fmt.Sprintf("Daemon stopped (socket=%s). Run /daemon start to launch it.", st.SocketPath),
+	}, nil
+}
+
+func runDaemonSlashSessions(ctx context.Context, deps daemonSlashDeps) (tui.CommandResult, error) {
+	if deps.client == nil {
+		return tui.CommandResult{}, errors.New("daemon client is not configured")
+	}
+	dc, err := deps.client()
+	if errors.Is(err, daemon.ErrDaemonNotRunning) {
+		return tui.CommandResult{Text: "Daemon is not running. Run /daemon start first."}, nil
+	}
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("connect daemon: %w", err)
+	}
+	sessions, err := dc.ListSessions(ctx)
+	if errors.Is(err, daemon.ErrDaemonNotRunning) {
+		return tui.CommandResult{Text: "Daemon is not running. Run /daemon start first."}, nil
+	}
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("list daemon sessions: %w", err)
+	}
+	if len(sessions) == 0 {
+		return tui.CommandResult{Text: "No daemon sessions. Run /daemon new <name> to spawn one."}, nil
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Daemon Sessions (%d):\n", len(sessions))
+	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "  ID\tNAME\tAGENT\tSTATUS\tSEQ\tWORKDIR")
+	for _, s := range sessions {
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%d\t%s\n",
+			s.ID,
+			cmp.Or(s.Name, s.ID),
+			cmp.Or(s.Agent, "-"),
+			cmp.Or(s.Status, "-"),
+			s.LastSeq,
+			cmp.Or(s.WorkDir, "-"),
+		)
+	}
+	_ = tw.Flush()
+	b.WriteString("Press F5 or run /agents to inspect, steer, pause, or stop sessions.")
+	return tui.CommandResult{Text: strings.TrimRight(b.String(), "\n")}, nil
+}
+
+func runDaemonSlashNew(ctx context.Context, deps daemonSlashDeps, rest string) (tui.CommandResult, error) {
+	tokens := strings.Fields(rest)
+	var (
+		name      string
+		agentName string
+		workDir   = deps.cwd
+		extraArgs []string
+	)
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "--" {
+			extraArgs = append(extraArgs, tokens[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(tok, "-") {
+			key, val, inline := strings.Cut(tok, "=")
+			if !inline {
+				if i+1 >= len(tokens) {
+					return tui.CommandResult{}, fmt.Errorf("missing value for %s; usage: %s", key, daemonSlashUsage)
+				}
+				i++
+				val = tokens[i]
+			}
+			switch key {
+			case "--agent", "-a":
+				agentName = val
+			case "--dir", "--workdir":
+				workDir = val
+			default:
+				return tui.CommandResult{}, fmt.Errorf("unknown flag %s; usage: %s", key, daemonSlashUsage)
+			}
+			continue
+		}
+		if name == "" {
+			name = tok
+		} else {
+			extraArgs = append(extraArgs, tok)
+		}
+	}
+	if name == "" {
+		return tui.CommandResult{}, fmt.Errorf("session name is required; usage: %s", daemonSlashUsage)
+	}
+	if deps.client == nil {
+		return tui.CommandResult{}, errors.New("daemon client is not configured")
+	}
+
+	dc, err := deps.client()
+	if errors.Is(err, daemon.ErrDaemonNotRunning) && deps.startDaemon != nil {
+		if _, startErr := deps.startDaemon(ctx, "", deps.baseDir); startErr != nil {
+			return tui.CommandResult{}, fmt.Errorf("auto-start daemon: %w", startErr)
+		}
+		dc, err = deps.client()
+	}
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("connect daemon: %w", err)
+	}
+
+	info, err := dc.CreateSession(ctx, daemon.CreateSessionRequest{
+		Name:    name,
+		Agent:   agentName,
+		Args:    extraArgs,
+		WorkDir: workDir,
+	})
+	if err != nil {
+		return tui.CommandResult{}, fmt.Errorf("create daemon session: %w", err)
+	}
+	text := fmt.Sprintf("Started daemon session %s (name=%s, agent=%s, status=%s, workdir=%s).\nPress F5 or run /agents to monitor.",
+		info.ID, cmp.Or(info.Name, info.ID), cmp.Or(info.Agent, "default"), cmp.Or(info.Status, "running"), cmp.Or(info.WorkDir, workDir))
+	return tui.CommandResult{Text: text}, nil
 }

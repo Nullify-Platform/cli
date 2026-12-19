@@ -174,36 +174,60 @@ func TestEnforcementTiersAndNonOverridableRules(t *testing.T) {
 
 func TestOverridesAndPolicySettingsAPI(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	var posted OverrideRequest
+	var postedRaw map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "Bearer secret-tok", r.Header.Get("Authorization"))
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/pkgfirewall/overrides":
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
-			_ = json.NewEncoder(w).Encode(OverrideEvent{
-				ID:             "ovr_123",
-				Ecosystem:      posted.Ecosystem,
-				Name:           posted.Name,
-				PackageVersion: posted.PackageVersion,
-				Rule:           posted.Rule,
-				Reason:         posted.Reason,
-				Actor:          "dev@acme.com",
-				CreatedAt:      now,
+			postedRaw = nil
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&postedRaw))
+			if postedRaw["packageName"] == "fail-pkg" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"message":"rule is not overridable"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"override": map[string]any{
+					"id":              "ovr_123",
+					"userId":          "user_dev_42",
+					"deviceId":        "dev_9",
+					"ecosystem":       postedRaw["ecosystem"],
+					"packageName":     postedRaw["packageName"],
+					"packageVersion":  postedRaw["packageVersion"],
+					"rule":            postedRaw["rule"],
+					"reason":          postedRaw["reason"],
+					"enforcementTier": "block_with_override",
+					"createdAt":       now,
+				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/overrides":
 			require.Equal(t, "10", r.URL.Query().Get("limit"))
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"overrides": []OverrideEvent{{
-					ID:             "ovr_123",
-					Ecosystem:      "npm",
-					Name:           "fresh-pkg",
-					PackageVersion: "1.0.0",
-					Rule:           "cooldown",
-					Reason:         "Emergency prod patch",
-					Actor:          "dev@acme.com",
-					CreatedAt:      now,
-				}},
+				"overrides": []map[string]any{
+					{
+						"id":              "ovr_123",
+						"userId":          "user_dev_42",
+						"deviceId":        "dev_9",
+						"ecosystem":       "npm",
+						"packageName":     "fresh-pkg",
+						"packageVersion":  "1.0.0",
+						"rule":            "cooldown",
+						"reason":          "Emergency prod patch",
+						"enforcementTier": "block_with_override",
+						"createdAt":       now,
+					},
+					{
+						"id":             "ovr_legacy",
+						"ecosystem":      "pypi",
+						"name":           "legacy-pkg",
+						"packageVersion": "2.0.0",
+						"rule":           "license",
+						"reason":         "Legacy record",
+						"actor":          "legacy@acme.com",
+						"createdAt":      now,
+					},
+				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/policy":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -224,31 +248,52 @@ func TestOverridesAndPolicySettingsAPI(t *testing.T) {
 
 	client := &api.Client{BaseURL: srv.URL, Token: "secret-tok", HTTPClient: srv.Client()}
 
-	// Non-overridable malware rule refused client-side before POST.
+	// Non-overridable malware rule refused client-side before POST with ErrOverride (not ErrFirewall).
 	_, err := PostOverride(t.Context(), client, OverrideRequest{
-		Ecosystem: "npm", Name: "evil", PackageVersion: "1.0.0", Rule: "malware", Reason: "valid length reason",
+		Ecosystem: "npm", PackageName: "evil", PackageVersion: "1.0.0", Rule: "malware", Reason: "valid length reason",
 	})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrOverride)
+	require.NotErrorIs(t, err, ErrFirewall)
 
 	// Short reason refused.
 	_, err = PostOverride(t.Context(), client, OverrideRequest{
-		Ecosystem: "npm", Name: "fresh-pkg", PackageVersion: "1.0.0", Rule: "cooldown", Reason: "short",
+		Ecosystem: "npm", PackageName: "fresh-pkg", PackageVersion: "1.0.0", Rule: "cooldown", Reason: "short",
 	})
 	require.ErrorIs(t, err, ErrInvalidOverrideReason)
 
-	// Valid override succeeds.
+	// Server error returns ErrOverride with detail (NOT ErrFirewall "the package policy could not be read").
+	_, err = PostOverride(t.Context(), client, OverrideRequest{
+		Ecosystem: "npm", PackageName: "fail-pkg", PackageVersion: "1.0.0", Rule: "cooldown", Reason: "Emergency prod patch",
+	})
+	require.ErrorIs(t, err, ErrOverride)
+	require.NotErrorIs(t, err, ErrFirewall)
+	require.ErrorContains(t, err, "rule is not overridable")
+
+	// Valid override sends packageName (not legacy name) and unwraps {"override": {...}}.
 	ev, err := PostOverride(t.Context(), client, OverrideRequest{
-		Ecosystem: "npm", Name: "fresh-pkg", PackageVersion: "1.0.0", Rule: "cooldown", Reason: "Emergency prod patch", Command: "npm install fresh-pkg@1.0.0",
+		Ecosystem: "npm", PackageName: "fresh-pkg", PackageVersion: "1.0.0", Rule: "cooldown", Reason: "Emergency prod patch", Command: "npm install fresh-pkg@1.0.0",
 	})
 	require.NoError(t, err)
 	require.Equal(t, "ovr_123", ev.ID)
-	require.Equal(t, "Emergency prod patch", posted.Reason)
+	require.Equal(t, "fresh-pkg", postedRaw["packageName"])
+	require.NotContains(t, postedRaw, "name")
+	require.Equal(t, "Emergency prod patch", postedRaw["reason"])
+	require.Equal(t, "user_dev_42", ev.UserID)
+	require.Equal(t, "dev_9", ev.DeviceID)
+	require.Equal(t, "block_with_override", ev.EnforcementTier)
+	require.Equal(t, "fresh-pkg", ev.EffectivePackageName())
+	require.Equal(t, "user_dev_42", ev.EffectiveActor())
 
-	// List overrides succeeds.
+	// List overrides decodes both monorepo schema (packageName, userId) and legacy fallback (name, actor).
 	list, err := ListOverrides(t.Context(), client, 10)
 	require.NoError(t, err)
-	require.Len(t, list, 1)
-	require.Equal(t, "fresh-pkg", list[0].Name)
+	require.Len(t, list, 2)
+	require.Equal(t, "fresh-pkg", list[0].EffectivePackageName())
+	require.Equal(t, "user_dev_42", list[0].EffectiveActor())
+	require.Equal(t, "dev_9", list[0].DeviceID)
+	require.Equal(t, "block_with_override", list[0].EnforcementTier)
+	require.Equal(t, "legacy-pkg", list[1].EffectivePackageName())
+	require.Equal(t, "legacy@acme.com", list[1].EffectiveActor())
 
 	// FetchPolicySettings succeeds.
 	settings, err := FetchPolicySettings(t.Context(), client)

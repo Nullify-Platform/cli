@@ -194,12 +194,12 @@ func (p Policy) CheckDestinations(ctx context.Context, dir, target string, singl
 	}
 	b := newDecisionBuilder(p, false)
 	if err != nil {
-		b.add(Finding{"destination", "Cannot verify every Git push destination."}, false)
+		b.add(Finding{"destination", "Cannot verify every Git push destination."}, Off)
 		return b.finish()
 	}
 	for _, raw := range urls {
 		if !approved(Repository(raw), p.Owners) {
-			b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, false)
+			b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, Off)
 			return b.finish()
 		}
 	}

@@ -208,3 +208,89 @@ func TestProxyStripsLocalSecretAttachesJWTAndStreams(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.JSONEq(t, `{"id":"chatcmpl_ok"}`, string(body))
 }
+
+func TestProxyNormalizesGatewayURL(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		gatewayURLFn func(host string) string
+		wantPrefix   string
+	}{
+		{
+			name:         "origin only",
+			gatewayURLFn: func(host string) string { return "http://" + host },
+			wantPrefix:   "",
+		},
+		{
+			name:         "origin with /ai/v1",
+			gatewayURLFn: func(host string) string { return "http://" + host + "/ai/v1" },
+			wantPrefix:   "",
+		},
+		{
+			name:         "origin with trailing slash /ai/v1/",
+			gatewayURLFn: func(host string) string { return "http://" + host + "/ai/v1/" },
+			wantPrefix:   "",
+		},
+		{
+			name:         "custom mount prefix ending in /ai/v1",
+			gatewayURLFn: func(host string) string { return "http://" + host + "/tenant/ai/v1" },
+			wantPrefix:   "/tenant",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotPaths []string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tokenMintEndpointPath {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(GatewayToken{
+						Token:      "upstream-jwt",
+						ExpiresAt:  time.Now().Add(time.Hour),
+						GatewayURL: tt.gatewayURLFn(r.Host),
+					})
+					return
+				}
+				gotPaths = append(gotPaths, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			defer upstream.Close()
+
+			mgr, err := NewTokenManager(TokenManagerConfig{
+				BaseURL:    upstream.URL,
+				AuthToken:  func(context.Context) (string, error) { return "user-tok", nil },
+				HTTPClient: upstream.Client(),
+			})
+			require.NoError(t, err)
+
+			proxy, err := StartProxy(t.Context(), ProxyConfig{
+				Tokens:    mgr,
+				Transport: upstream.Client().Transport,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, proxy.Close()) })
+
+			httpClient := &http.Client{Timeout: 5 * time.Second}
+			for _, route := range []string{
+				"/v1/messages",
+				"/v1/messages/count_tokens",
+				"/v1/responses",
+				"/v1/chat/completions",
+			} {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.BaseURL()+route, strings.NewReader(`{}`))
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "Bearer "+proxy.Secret())
+				resp, err := httpClient.Do(req)
+				require.NoError(t, err)
+				_, _ = io.Copy(io.Discard, resp.Body)
+				require.NoError(t, resp.Body.Close())
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+			}
+
+			require.Equal(t, []string{
+				tt.wantPrefix + "/ai/v1/anthropic/v1/messages",
+				tt.wantPrefix + "/ai/v1/anthropic/v1/messages/count_tokens",
+				tt.wantPrefix + "/ai/v1/openai/v1/responses",
+				tt.wantPrefix + "/ai/v1/openai/v1/chat/completions",
+			}, gotPaths)
+		})
+	}
+}
