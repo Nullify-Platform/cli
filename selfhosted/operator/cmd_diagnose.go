@@ -428,11 +428,7 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace bool) 
 	} else {
 		plan.Keeps = append(plan.Keeps, data...)
 		if installed {
-			values, _, err := installedValues(cmd.Context(), k)
-			if err != nil {
-				return err
-			}
-			kept, deleted, err := releaseClusters(cmd.Context(), k, values)
+			kept, deleted, err := releaseClusters(cmd.Context(), k)
 			if warning := deletedClusterWarning(deleted, err); warning != "" {
 				_, _ = fmt.Fprintln(k.stderr, warning)
 			}

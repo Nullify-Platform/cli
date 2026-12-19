@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
+	"gopkg.in/yaml.v3"
 )
 
 // releaseOptions are the install and upgrade inputs.
@@ -579,6 +581,7 @@ type uninstallOptions struct {
 	jobsNamespace   string
 	yes             bool
 	confirmRelease  string
+	deleteDatabase  bool
 }
 
 // uninstall removes the release. With purge it also deletes what the chart
@@ -601,10 +604,13 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 		jobsNamespace = values.jobsNamespace(k.namespace)
 	}
-	var deletedClusters []string
+	var keptClusters, deletedClusters []string
 	if !o.purge {
 		var clustersErr error
-		_, deletedClusters, clustersErr = releaseClusters(ctx, k, values)
+		keptClusters, deletedClusters, clustersErr = releaseClusters(ctx, k)
+		if err := refuseDatabaseDeletion(deletedClusters, clustersErr, o.deleteDatabase); err != nil {
+			return err
+		}
 		if warning := deletedClusterWarning(deletedClusters, clustersErr); warning != "" {
 			_, _ = fmt.Fprintln(k.stderr, warning)
 		}
@@ -648,7 +654,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
 			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s with any task Jobs that still run. "+
 			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
-		noteClusters(ctx, k, values, deletedClusters)
+		noteClusters(k, keptClusters, deletedClusters)
 		return nil
 	}
 	if o.deleteNamespace {
@@ -784,38 +790,65 @@ func confirm(in io.Reader, want string) error {
 // keepPolicy is the annotation that makes helm keep an object at an uninstall.
 const keepPolicy = "helm.sh/resource-policy"
 
-// releaseClusters names the CloudNativePG clusters of the release: those that
-// an uninstall keeps, and those that it deletes with their volumes because the
-// chart does not set the keep policy. A cluster in deletion is in neither list.
-func releaseClusters(ctx context.Context, k *kube, values *chartValues) (kept, deleted []string, err error) {
-	if !values.UsesCNPG() {
-		return nil, nil, nil
-	}
-	var list struct {
-		Items []struct {
-			Metadata objectMeta `json:"metadata"`
-		} `json:"items"`
-	}
-	if err := k.getJSON(ctx, &list, "clusters.postgresql.cnpg.io", "--selector", ownedSelector(k.release)); err != nil {
-		return nil, nil, fmt.Errorf("read the CloudNativePG clusters of release %s: %w", k.release, err)
+// releaseClusters names the CloudNativePG clusters in the stored manifest of
+// the release: those that an uninstall keeps and those that it deletes. Helm
+// reads the keep policy from the stored manifest, not from the live object.
+func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err error) {
+	out, err := k.helm(ctx, "get", "manifest", k.release)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the manifest of release %s: %w", k.release, err)
 	}
 
-	for _, item := range list.Items {
-		switch {
-		case item.Metadata.DeletionTimestamp != "":
-		case item.Metadata.Annotations[keepPolicy] == "keep":
-			kept = append(kept, item.Metadata.Name)
-		default:
-			deleted = append(deleted, item.Metadata.Name)
+	decoder := yaml.NewDecoder(bytes.NewReader(out))
+	for {
+		var object struct {
+			APIVersion string `yaml:"apiVersion"`
+			Kind       string `yaml:"kind"`
+			Metadata   struct {
+				Name        string            `yaml:"name"`
+				Annotations map[string]string `yaml:"annotations"`
+			} `yaml:"metadata"`
+		}
+		err := decoder.Decode(&object)
+		if errors.Is(err, io.EOF) {
+			return kept, deleted, nil
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("decode the manifest of release %s: %w", k.release, err)
+		}
+		if object.Kind != "Cluster" || !strings.HasPrefix(object.APIVersion, "postgresql.cnpg.io/") {
+			continue
+		}
+		if object.Metadata.Annotations[keepPolicy] == "keep" {
+			kept = append(kept, object.Metadata.Name)
+		} else {
+			deleted = append(deleted, object.Metadata.Name)
 		}
 	}
-	return kept, deleted, nil
+}
+
+// refuseDatabaseDeletion stops an uninstall before it changes anything when
+// the uninstall deletes a CloudNativePG database, or when that is not known.
+// deleteDatabase is the explicit consent of --delete-database.
+func refuseDatabaseDeletion(deleted []string, err error, deleteDatabase bool) error {
+	const wayOut = "Nothing changed. Upgrade to a chart version that keeps the database at an uninstall, or take a backup with " +
+		"nullify selfhosted backup and run the same command with --delete-database"
+	switch {
+	case deleteDatabase:
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: it is not known whether the uninstall keeps the database: %w. %s", ErrDatabaseNotKept, err, wayOut)
+	case len(deleted) > 0:
+		return fmt.Errorf("%w: the uninstall of this chart version deletes the CloudNativePG database %s and its volumes. %s",
+			ErrDatabaseNotKept, strings.Join(deleted, ", "), wayOut)
+	}
+	return nil
 }
 
 // deletedClusterWarning says before an uninstall that it deletes the database.
 // It is empty when the uninstall keeps the database.
 func deletedClusterWarning(deleted []string, err error) string {
-	const advice = "Take a backup with nullify selfhosted backup first"
+	const advice = "Take a backup with nullify selfhosted backup first. uninstall --apply stops unless you give --delete-database"
 	switch {
 	case err != nil:
 		return fmt.Sprintf("WARNING: it is not known whether the uninstall keeps the database: %v. Some chart versions delete it with its volumes. %s", err, advice)
@@ -827,11 +860,11 @@ func deletedClusterWarning(deleted []string, err error) string {
 
 // noteClusters says after an uninstall which databases it deleted, and which
 // it kept, because the Pods of a kept database still run.
-func noteClusters(ctx context.Context, k *kube, values *chartValues, deleted []string) {
+func noteClusters(k *kube, kept, deleted []string) {
 	if len(deleted) > 0 {
 		_, _ = fmt.Fprintf(k.stdout, "Not kept: the database %s and its volumes. This chart version deletes them at an uninstall\n", strings.Join(deleted, ", "))
 	}
-	if kept, _, err := releaseClusters(ctx, k, values); err == nil && len(kept) > 0 {
+	if len(kept) > 0 {
 		_, _ = fmt.Fprintf(k.stdout, "The database %s is also kept, and its Pods still run. A new install of release %s uses it again\n", strings.Join(kept, ", "), k.release)
 	}
 }
