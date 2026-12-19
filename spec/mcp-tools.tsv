@@ -32,9 +32,12 @@ nullify_create_threat_investigation	destructive	all,default-write
 nullify_create_ticket	destructive	all,default-write,findings-write
 nullify_delete_ticket	destructive	all,default-write,findings-write
 nullify_fix_finding	destructive	all,default-write,findings-write
+nullify_get_app_schema	read-only	all,dev,sec
 nullify_get_asset_neighbourhood	read-only	all,sec
 nullify_get_asset_reachability	read-only	all,sec
 nullify_get_attack_paths	read-only	all,sec
+nullify_get_cloud_exposures	read-only	all,sec
+nullify_get_cloud_iam_posture	read-only	all,sec
 nullify_get_cloud_scan_status	read-only	all,default,default-write,sec
 nullify_get_execution_recipe	read-only	all,dev,sec
 nullify_get_finding	read-only	all,default,default-write,dev,findings,findings-write,sec
@@ -43,12 +46,14 @@ nullify_get_finding_feedback	read-only	all,default,default-write,dev,findings,fi
 nullify_get_finding_triage	read-only	all,default,default-write,dev,findings,findings-write,sec
 nullify_get_fix_diff	read-only	all,default,default-write,dev,findings,findings-write,sec
 nullify_get_fix_status	read-only	all,default,default-write,dev,findings,findings-write,sec
+nullify_get_ground_rules	read-only	all,dev,sec
 nullify_get_sandbox_diff	read-only	all,dev,sec
 nullify_get_team	read-only	all,dev,sec
 nullify_get_threat_investigation	read-only	all,default,default-write,sec
 nullify_get_trace	read-only	all,dev,sec
 nullify_get_ways_of_working	read-only	all,dev,sec
 nullify_grep_memories	read-only	all,dev,sec
+nullify_list_artifact_deployments	read-only	all,dev,sec
 nullify_list_integrations	read-only	admin,all,sec
 nullify_list_linear_teams	read-only	admin,all,sec
 nullify_list_sandboxes	read-only	all,dev,sec

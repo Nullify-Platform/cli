@@ -40,7 +40,7 @@ func newPackagesExplainCommand() *cobra.Command {
   nullify packages explain brew:jq`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, stop := withStopSignals(cmd.Context())
+			ctx, stop := withStopSignals(packagesContext(cmd))
 			defer stop()
 
 			spec := args[0]
@@ -56,7 +56,10 @@ func newPackagesExplainCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			asJSON := jsonOut || (cmd.Flags().Changed("output") && outputFmt == "json")
+			asJSON, err := wantsPackagesJSON(cmd, jsonOut)
+			if err != nil {
+				return err
+			}
 			return runPackagesExplain(ctx, cmd.OutOrStdout(), client, pkg, asJSON)
 		},
 	}
@@ -71,7 +74,7 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 		return networkError("%w", err)
 	}
 
-	settings, settingsErr := pkgpolicy.FetchPolicySettings(ctx, client)
+	settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client)
 	tier := pkgpolicy.TierHardBlock
 	if settingsErr == nil && settings.EnforcementTier != "" {
 		tier = settings.EnforcementTier
@@ -175,7 +178,7 @@ func newPackagesRequestCommand() *cobra.Command {
   nullify packages request pypi requests@2.32.3 --reason "Required for auth SDK" --days 30`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, stop := withStopSignals(cmd.Context())
+			ctx, stop := withStopSignals(packagesContext(cmd))
 			defer stop()
 
 			spec := args[0]
@@ -198,7 +201,10 @@ func newPackagesRequestCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			asJSON := jsonOut || (cmd.Flags().Changed("output") && outputFmt == "json")
+			asJSON, err := wantsPackagesJSON(cmd, jsonOut)
+			if err != nil {
+				return err
+			}
 			return runPackagesRequest(ctx, cmd.OutOrStdout(), client, pkg, cleanReason, days, asJSON)
 		},
 	}
@@ -252,7 +258,7 @@ func newPackagesOverridesCommand() *cobra.Command {
 		Example: `  nullify packages overrides --limit 20`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, stop := withStopSignals(cmd.Context())
+			ctx, stop := withStopSignals(packagesContext(cmd))
 			defer stop()
 
 			if limit <= 0 || limit > 200 {
@@ -262,7 +268,10 @@ func newPackagesOverridesCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			asJSON := jsonOut || (cmd.Flags().Changed("output") && outputFmt == "json")
+			asJSON, err := wantsPackagesJSON(cmd, jsonOut)
+			if err != nil {
+				return err
+			}
 			return runPackagesOverrides(ctx, cmd.OutOrStdout(), client, limit, asJSON)
 		},
 	}

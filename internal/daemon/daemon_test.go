@@ -237,6 +237,13 @@ func TestServerUnixSocketRoundtrip(t *testing.T) {
 	require.Equal(t, ProtocolName, hello.Protocol)
 	require.Equal(t, srv.Epoch(), hello.Epoch)
 
+	// Provide a stub nullify wrapper on PATH so ViaGateway=true exercises real
+	// `nullify gateway exec --provider <provider> -- <cmd>` wrapping.
+	stubDir := t.TempDir()
+	stubNullify := filepath.Join(stubDir, "nullify")
+	require.NoError(t, os.WriteFile(stubNullify, []byte("#!/bin/sh\nif [ \"$1\" = \"gateway\" ] && [ \"$2\" = \"exec\" ]; then\n  shift 2\n  while [ $# -gt 0 ]; do\n    if [ \"$1\" = \"--\" ]; then shift; break; fi\n    shift\n  done\n  exec \"$@\"\nfi\nexec \"$@\"\n"), 0o700))
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	// Start an interactive shell process that echoes stdin lines.
 	info, err := client.CreateSession(ctx, CreateSessionRequest{
 		ID:         "work-1",
@@ -681,13 +688,16 @@ func TestServiceInstallRenderAndWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Written)
 	require.True(t, res.Enabled)
+	require.True(t, res.LingerEnabled)
 	require.Equal(t, filepath.Join(home, ".config", "systemd", "user", "nullify-daemon.service"), res.Path)
 	require.Contains(t, res.Content, `ExecStart="/usr/local/bin/nullify" daemon serve --dir "`+filepath.Join(home, ".nullify", "daemon")+`"`)
-	require.Len(t, ran, 2)
+	require.Len(t, ran, 3)
+	require.Equal(t, "loginctl", ran[2][0])
+	require.Equal(t, "enable-linger", ran[2][1])
 	_, err = os.Stat(res.Path)
 	require.NoError(t, err)
 
-	// macOS launchd plist (dry run).
+	// macOS launchd plist (dry run) and never falls back to /tmp/nullify-daemon.
 	macRes, err := InstallService(t.Context(), ServiceInstallOptions{
 		BinaryPath: "/opt/homebrew/bin/nullify",
 		BaseDir:    filepath.Join(home, ".nullify", "daemon"),
@@ -700,6 +710,27 @@ func TestServiceInstallRenderAndWrite(t *testing.T) {
 	require.Equal(t, filepath.Join(home, "Library", "LaunchAgents", "ai.nullify.daemon.plist"), macRes.Path)
 	require.Contains(t, macRes.Content, "<string>ai.nullify.daemon</string>")
 	require.Contains(t, macRes.Content, "<string>/opt/homebrew/bin/nullify</string>")
+	require.NotContains(t, macRes.Content, "/tmp/nullify-daemon")
+	require.NotContains(t, RenderLaunchdPlist("/opt/homebrew/bin/nullify", ""), "/tmp/nullify-daemon")
+
+	// macOS launchctl prefers bootstrap/bootout.
+	var macRan [][]string
+	macEnabled, err := InstallService(t.Context(), ServiceInstallOptions{
+		BinaryPath: "/opt/homebrew/bin/nullify",
+		BaseDir:    filepath.Join(home, ".nullify", "daemon"),
+		HomeDir:    home,
+		GOOS:       "darwin",
+		Enable:     true,
+		RunCommand: func(_ context.Context, name string, args ...string) error {
+			macRan = append(macRan, append([]string{name}, args...))
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, macEnabled.Enabled)
+	require.Len(t, macRan, 2)
+	require.Equal(t, "bootout", macRan[0][1])
+	require.Equal(t, "bootstrap", macRan[1][1])
 
 	// Unsupported OS.
 	_, err = InstallService(t.Context(), ServiceInstallOptions{
@@ -768,7 +799,7 @@ func TestBuildSessionEnvStripsNullifyAndDeduplicates(t *testing.T) {
 		"FOO=older",
 		"KEEP=1",
 	}
-	got := buildSessionEnv(base, true, map[string]string{
+	got := buildSessionEnv(base, map[string]string{
 		"FOO": "new",
 		"BAR": "baz",
 	})
@@ -785,7 +816,7 @@ func TestBuildSessionEnvStripsNullifyAndDeduplicates(t *testing.T) {
 	require.NotContains(t, values, "NULLIFY_TOKEN")
 	require.NotContains(t, values, "nullify_api_key")
 	require.NotContains(t, values, "Nullify_Refresh_Token")
-	require.Equal(t, "1", values["NULLIFY_AI_GATEWAY"])
+	require.NotContains(t, values, "NULLIFY_AI_GATEWAY")
 	require.Equal(t, "new", values["FOO"])
 	require.Equal(t, 1, envMap["FOO"])
 	require.Equal(t, "baz", values["BAR"])
@@ -806,6 +837,7 @@ func TestServerCreateSessionAfterStopAndSocketDirPerms(t *testing.T) {
 	srv, err := NewServer(ServerOptions{BaseDir: baseDir, SocketPath: sockPath})
 	require.NoError(t, err)
 	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Stop() })
 
 	dirInfo, err := os.Stat(sockParent)
 	require.NoError(t, err)
@@ -1065,4 +1097,360 @@ func shortTempDir(t *testing.T) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
+}
+
+func TestHandshakeSkipsPingBeforeHelloOK(t *testing.T) {
+	clientR, serverW := io.Pipe()
+	serverR, clientW := io.Pipe()
+
+	var gotPong atomic.Bool
+	go func() {
+		defer func() {
+			_ = serverW.Close()
+			_ = serverR.Close()
+		}()
+		r := NewReader(serverR, MaxLine)
+		w := NewWriter(serverW)
+
+		req, err := r.Next()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(serverW, "MOTD banner line\n")
+		_ = w.Write(Envelope{V: ProtocolVersion, ID: "hb-1", Type: TypePing})
+		pong, err := r.Next()
+		if err == nil && pong.Type == TypePong && pong.ID == "hb-1" {
+			gotPong.Store(true)
+		}
+		okEnv, _ := NewOK(req.ID, HelloResponse{
+			Protocol:  ProtocolName,
+			DaemonPID: 9999,
+			Epoch:     "ep-ping-test",
+		})
+		_ = w.Write(okEnv)
+	}()
+
+	tr := &singleStreamTransport{stream: &rwPair{r: clientR, w: clientW}}
+	c := &Client{Transport: tr}
+	hello, err := c.Hello(t.Context())
+	require.NoError(t, err)
+	require.True(t, gotPong.Load())
+	require.Equal(t, "ep-ping-test", hello.Epoch)
+	require.Equal(t, 9999, hello.DaemonPID)
+}
+
+type singleStreamTransport struct {
+	stream io.ReadWriteCloser
+}
+
+func (s *singleStreamTransport) Dial(context.Context) (io.ReadWriteCloser, error) {
+	return s.stream, nil
+}
+func (s *singleStreamTransport) HostKey() string { return "single" }
+
+type rwPair struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func (p *rwPair) Read(b []byte) (int, error)  { return p.r.Read(b) }
+func (p *rwPair) Write(b []byte) (int, error) { return p.w.Write(b) }
+func (p *rwPair) Close() error {
+	_ = p.w.Close()
+	return p.r.Close()
+}
+
+func TestSessionIDReuseRejectedAndMaxSessionsEnforced(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires unix")
+	}
+	baseDir := shortTempDir(t)
+	srv, err := NewServer(ServerOptions{BaseDir: baseDir, MaxSessions: 2})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	workDir := t.TempDir()
+	_, err = srv.CreateSession(CreateSessionRequest{
+		ID:      "reuse-1",
+		Command: "/bin/sh",
+		Args:    []string{"-c", "echo done"},
+		WorkDir: workDir,
+	})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		info, gErr := srv.GetSession("reuse-1")
+		return gErr == nil && info.Status == StatusCompleted
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// Reusing an existing stopped/completed session ID must fail with ErrSessionExists.
+	_, err = srv.CreateSession(CreateSessionRequest{
+		ID:      "reuse-1",
+		Command: "/bin/sh",
+		Args:    []string{"-c", "echo again"},
+		WorkDir: workDir,
+	})
+	require.ErrorIs(t, err, ErrSessionExists)
+
+	// MaxSessions=2 caps active concurrent sessions.
+	for _, id := range []string{"active-1", "active-2"} {
+		_, err = srv.CreateSession(CreateSessionRequest{
+			ID:      id,
+			Command: "/bin/sh",
+			Args:    []string{"-c", "sleep 30"},
+			WorkDir: workDir,
+		})
+		require.NoError(t, err)
+	}
+	_, err = srv.CreateSession(CreateSessionRequest{
+		ID:      "active-3",
+		Command: "/bin/sh",
+		Args:    []string{"-c", "sleep 30"},
+		WorkDir: workDir,
+	})
+	require.ErrorIs(t, err, ErrTooManySessions)
+}
+
+func TestLargeDiffTruncatedAndFitsWireLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires unix")
+	}
+	baseDir := shortTempDir(t)
+	srv, err := NewServer(ServerOptions{BaseDir: baseDir})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	gitDir := t.TempDir()
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", gitDir}, args...)...)
+		out, gErr := cmd.CombinedOutput()
+		require.NoError(t, gErr, string(out))
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@nullify.ai")
+	runGit("config", "user.name", "Test")
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "big.txt"), []byte("start\n"), 0o600))
+	runGit("add", "big.txt")
+	runGit("commit", "-m", "init")
+	// Write >1.2 MiB change so raw diff exceeds MaxLine.
+	bigContent := strings.Repeat("0123456789abcdef0123456789abcdef\n", 40000)
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "big.txt"), []byte(bigContent), 0o600))
+
+	client := NewLocalClient(srv.SocketPath(), baseDir)
+	_, err = client.CreateSession(t.Context(), CreateSessionRequest{
+		ID:      "big-diff",
+		Command: "/bin/sh",
+		Args:    []string{"-c", "sleep 30"},
+		WorkDir: gitDir,
+	})
+	require.NoError(t, err)
+
+	diffResp, err := client.SessionDiff(t.Context(), "big-diff")
+	require.NoError(t, err)
+	require.True(t, diffResp.Truncated)
+	require.Contains(t, diffResp.Diff, "[diff truncated:")
+	require.Less(t, len(diffResp.Diff), MaxLine)
+}
+
+func TestJournalRedactsSecretsAndStreamsLargeStartup(t *testing.T) {
+	baseDir := t.TempDir()
+	j, err := OpenJournal(baseDir, "redact-1", "ep1", 32)
+	require.NoError(t, err)
+
+	secret := "ghp_1234567890abcdef1234567890abcdef1234"
+	ev, err := j.Append(JournalEvent{
+		Kind:   EventKindStdout,
+		Stream: "stdout",
+		Data:   "token=" + secret + "\n",
+	})
+	require.NoError(t, err)
+	require.NotContains(t, ev.Data, secret)
+	require.Contains(t, ev.Data, "[secret withheld:")
+	require.NoError(t, j.Close())
+
+	raw, err := os.ReadFile(filepath.Join(baseDir, "sessions", "redact-1", "events.jsonl"))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), secret)
+	require.Contains(t, string(raw), "[secret withheld:")
+}
+
+func TestPTYSpawnResizeSignalAndTildeWorkDir(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("PTY test requires linux or darwin")
+	}
+
+	home := t.TempDir()
+	subDir := filepath.Join(home, "proj")
+	require.NoError(t, os.MkdirAll(subDir, 0o700))
+	t.Setenv("HOME", home)
+
+	baseDir := shortTempDir(t)
+	srv, err := NewServer(ServerOptions{BaseDir: baseDir})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	c := NewLocalClient(srv.SocketPath(), baseDir)
+	ctx := t.Context()
+
+	info, err := c.CreateSession(ctx, CreateSessionRequest{
+		ID:      "pty-1",
+		Command: "/bin/sh",
+		Args:    []string{"-c", `trap 'echo caught-int; exit 0' INT; echo pty-ready; while sleep 0.05; do :; done`},
+		WorkDir: "~/proj",
+		PTY:     true,
+		Cols:    100,
+		Rows:    30,
+	})
+	require.NoError(t, err)
+	require.Equal(t, subDir, info.WorkDir)
+
+	require.NoError(t, c.ResizeSession(ctx, "pty-1", 120, 40))
+
+	// Wait briefly for trap to install, then forward SIGINT.
+	require.Eventually(t, func() bool {
+		_, evs, rErr := srv.sessions["pty-1"].journal.Replay(Cursor{})
+		if rErr != nil {
+			return false
+		}
+		for _, ev := range evs {
+			if strings.Contains(ev.Data, "pty-ready") {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 20*time.Millisecond)
+
+	require.NoError(t, c.SignalSession(ctx, "pty-1", "SIGINT"))
+
+	require.Eventually(t, func() bool {
+		got, gErr := c.GetSession(ctx, "pty-1")
+		return gErr == nil && got.Status == StatusCompleted
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestAttachUnaryCommandErrorDoesNotDisconnect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires unix")
+	}
+	baseDir := shortTempDir(t)
+	srv, err := NewServer(ServerOptions{BaseDir: baseDir})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	_, err = srv.CreateSession(CreateSessionRequest{
+		ID:      "cmderr-1",
+		Command: "/bin/sh",
+		Args:    []string{"-c", "echo first; read -r line; echo ok:$line"},
+		WorkDir: t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	tr := &flakyStdioTransport{socketPath: srv.SocketPath(), baseDir: baseDir}
+	c := &Client{Transport: tr}
+
+	var (
+		cmdErrCount atomic.Int32
+		disconnects atomic.Int32
+		gotEcho     atomic.Bool
+		as          *AttachSession
+	)
+	as = c.NewAttachSession("cmderr-1", AttachCallbacks{
+		StopOnExit: true,
+		OnReplayDone: func(_ uint64) {
+			// Invalid approval decision produces a unary TypeError; must NOT drop the stream.
+			_ = as.QueueApprove(ApproveRequest{ApprovalID: "a1", Decision: "invalid"})
+			_ = as.QueueSend("after-error")
+		},
+		OnCommandError: func(method string, err error) {
+			if method == MethodSessionApprove && err != nil {
+				cmdErrCount.Add(1)
+			}
+		},
+		OnDisconnect: func(_ error, _ time.Duration) {
+			disconnects.Add(1)
+		},
+		OnEvent: func(ev JournalEvent) {
+			if strings.Contains(ev.Data, "ok:after-error") {
+				gotEcho.Store(true)
+			}
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, as.Run(ctx))
+	require.Equal(t, int32(1), cmdErrCount.Load())
+	require.Equal(t, int32(0), disconnects.Load())
+	require.Equal(t, 1, tr.Dials())
+	require.True(t, gotEcho.Load())
+}
+
+func TestSessionMuxAndPersistentPoolSingleDial(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires unix")
+	}
+	defer goleak.VerifyNone(t)
+
+	baseDir := shortTempDir(t)
+	srv, err := NewServer(ServerOptions{BaseDir: baseDir})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	defer func() { _ = srv.Stop() }()
+
+	tr := &flakyStdioTransport{socketPath: srv.SocketPath(), baseDir: baseDir}
+	c := &Client{Transport: tr, Persistent: true}
+	defer func() { _ = c.Close() }()
+
+	ctx := t.Context()
+	_, err = c.CreateSession(ctx, CreateSessionRequest{
+		ID:      "mux-1",
+		Command: "/bin/sh",
+		Args:    []string{"-c", "while read -r line; do echo $line; done"},
+		WorkDir: t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	for i := 0; i < 5; i++ {
+		sessions, lErr := c.ListSessions(ctx)
+		require.NoError(t, lErr)
+		require.Len(t, sessions, 1)
+		_, gErr := c.GetSession(ctx, "mux-1")
+		require.NoError(t, gErr)
+		require.NoError(t, c.SendInput(ctx, "mux-1", fmt.Sprintf("msg-%d", i)))
+	}
+	require.Equal(t, 1, tr.Dials(), "persistent client must reuse one connection across repeated RPCs")
+	require.NoError(t, c.StopSession(ctx, "mux-1", false))
+}
+
+func TestResolveAgentCommandViaGatewayAndGatewayAgent(t *testing.T) {
+	srv := &Server{nullifyBin: "/usr/local/bin/nullify"}
+
+	prog, args, label, err := srv.resolveAgentCommand(CreateSessionRequest{
+		Agent:      "claude-code",
+		Args:       []string{"--verbose"},
+		ViaGateway: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/bin/nullify", prog)
+	require.Equal(t, []string{"gateway", "exec", "--provider", "anthropic", "--", "claude", "--verbose"}, args)
+	require.Equal(t, "claude-code", label)
+
+	prog, args, label, err = srv.resolveAgentCommand(CreateSessionRequest{
+		Agent: "gateway",
+		Args:  []string{"--model", "claude"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/bin/nullify", prog)
+	require.Equal(t, []string{"chat", "--backend", "gateway", "--model", "claude"}, args)
+	require.Equal(t, "gateway", label)
+}
+
+func TestPrepareSocketNeverChmodsSharedSystemDirs(t *testing.T) {
+	require.True(t, isSharedSystemDir("/tmp"))
+	require.True(t, isSharedSystemDir("/"))
+	require.True(t, isSharedSystemDir(os.TempDir()))
+	require.False(t, isSharedSystemDir(t.TempDir()))
 }

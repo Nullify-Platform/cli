@@ -9,10 +9,18 @@ import (
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 )
 
-// guard runs the checks of x.guards on a call that the engine did not deny: the package policy and the PreToolUse
-// hooks. A check can refuse the call (stop is true), or make it ask the user by changing d.
+// guard runs the checks of x.guards on a call that the engine did not deny: the git hook-bypass check,
+// the package policy and the PreToolUse hooks. A check can refuse the call (stop is true), or make it ask the user by changing d.
 func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Request, d *permissions.Decision,
 	p preparedCall) (r Result, stop bool) {
+	if req.Tool == permissions.ToolBash {
+		if err := CheckGitHookBypass(req.Command); err != nil {
+			return deniedResult(
+				"Skipping or disabling Git hooks is blocked ("+err.Error()+"). Run Git commands without bypassing hooks, or ask the user to run it in their own terminal.",
+				"Blocked: git hook bypass",
+			), true
+		}
+	}
 	if req.Tool == permissions.ToolSelfhosted && req.Change {
 		forceAsk(d, "")
 	}
@@ -142,4 +150,302 @@ func (x *executorImpl) wroteCheckpoint(id string, data []byte) {
 	if x.guards.Checkpoints != nil && id != "" {
 		x.guards.Checkpoints.Written(id, data)
 	}
+}
+
+// CheckGitHookBypass reports an error when command attempts to bypass Git hooks
+// via --no-verify, commit -n, core.hooksPath overrides, or hook-disabling env vars.
+func CheckGitHookBypass(command string) error {
+	for _, seg := range splitShellSegments(command) {
+		tokens := tokenizeShellSegment(seg)
+		if len(tokens) == 0 {
+			continue
+		}
+		if err := checkGitSegmentTokens(tokens); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkGitSegmentTokens(tokens []string) error {
+	var envAssigns []string
+	idx := 0
+	for idx < len(tokens) {
+		tok := tokens[idx]
+		if isEnvAssignment(tok) {
+			envAssigns = append(envAssigns, tok)
+			idx++
+			continue
+		}
+		if tok == "env" || tok == "command" || tok == "sudo" {
+			idx++
+			for idx < len(tokens) && strings.HasPrefix(tokens[idx], "-") {
+				idx++
+			}
+			continue
+		}
+		break
+	}
+	if idx >= len(tokens) {
+		return nil
+	}
+	cmd := tokens[idx]
+	if cmd != "git" && !strings.HasSuffix(cmd, "/git") {
+		return nil
+	}
+
+	for _, assign := range envAssigns {
+		k, v, _ := strings.Cut(assign, "=")
+		switch k {
+		case "HUSKY":
+			if v == "0" || strings.EqualFold(v, "false") {
+				return fmt.Errorf("HUSKY=%s disables Git hooks", v)
+			}
+		case "HUSKY_SKIP_HOOKS":
+			if v == "1" || strings.EqualFold(v, "true") {
+				return fmt.Errorf("HUSKY_SKIP_HOOKS=%s disables Git hooks", v)
+			}
+		case "LEFTHOOK":
+			if v == "0" || strings.EqualFold(v, "false") {
+				return fmt.Errorf("LEFTHOOK=%s disables Git hooks", v)
+			}
+		case "GIT_CONFIG_PARAMETERS":
+			if strings.Contains(strings.ToLower(v), "core.hookspath") {
+				return fmt.Errorf("GIT_CONFIG_PARAMETERS overrides core.hooksPath")
+			}
+		default:
+			if strings.HasPrefix(k, "GIT_CONFIG_KEY_") && strings.EqualFold(strings.TrimSpace(v), "core.hookspath") {
+				return fmt.Errorf("%s overrides core.hooksPath", k)
+			}
+		}
+	}
+
+	args := tokens[idx+1:]
+	subcmdIdx := -1
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "-c" {
+			if i+1 < len(args) {
+				if overridesHooksPath(args[i+1]) {
+					return fmt.Errorf("git -c core.hooksPath overrides Git hooks")
+				}
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-c") && len(arg) > 2 {
+			val := strings.TrimPrefix(arg[2:], "=")
+			if overridesHooksPath(val) {
+				return fmt.Errorf("git -c core.hooksPath overrides Git hooks")
+			}
+			continue
+		}
+		if arg == "--config-env" {
+			if i+1 < len(args) {
+				if overridesHooksPath(args[i+1]) {
+					return fmt.Errorf("git --config-env overrides core.hooksPath")
+				}
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "--config-env=") {
+			if overridesHooksPath(strings.TrimPrefix(arg, "--config-env=")) {
+				return fmt.Errorf("git --config-env overrides core.hooksPath")
+			}
+			continue
+		}
+		if arg == "-C" || arg == "--git-dir" || arg == "--work-tree" || arg == "--namespace" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		subcmdIdx = i
+		break
+	}
+	if subcmdIdx < 0 {
+		return nil
+	}
+
+	subcmd := args[subcmdIdx]
+	subArgs := args[subcmdIdx+1:]
+	if subcmd == "config" {
+		for _, a := range subArgs {
+			if a == "--" {
+				break
+			}
+			if strings.EqualFold(a, "core.hookspath") {
+				return fmt.Errorf("git config core.hooksPath modifies Git hooks path")
+			}
+		}
+		return nil
+	}
+
+	skipNext := false
+	for _, a := range subArgs {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if a == "--" {
+			break
+		}
+		if a == "--no-verify" {
+			return fmt.Errorf("git %s --no-verify skips Git hooks", subcmd)
+		}
+		if subcmd == "commit" {
+			if a == "-m" || a == "-F" || a == "-C" || a == "-c" || a == "-t" || a == "-u" || a == "--message" || a == "--file" || a == "--author" || a == "--date" {
+				skipNext = true
+				continue
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1 {
+				for _, ch := range a[1:] {
+					if ch == 'n' {
+						return fmt.Errorf("git commit -n skips Git hooks")
+					}
+					if ch == 'm' || ch == 'F' || ch == 'C' || ch == 'c' || ch == 't' || ch == 'u' {
+						break
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func overridesHooksPath(spec string) bool {
+	key, _, _ := strings.Cut(spec, "=")
+	return strings.EqualFold(strings.TrimSpace(key), "core.hookspath")
+}
+
+func isEnvAssignment(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := tok[i]
+		isLetter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9' && i > 0
+		if !isLetter && !isDigit && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func splitShellSegments(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			cur.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case ';', '\n':
+			flush()
+		case '&':
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				flush()
+				i++
+			} else {
+				cur.WriteByte(c)
+			}
+		case '|':
+			flush()
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+			}
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return segs
+}
+
+func tokenizeShellSegment(seg string) []string {
+	var tokens []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+	inToken := false
+
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			inToken = true
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			inToken = true
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\r' {
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteByte(c)
+		inToken = true
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
 }

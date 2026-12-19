@@ -268,3 +268,55 @@ func TestTypedCommandEnforcesPackagePolicy(t *testing.T) {
 	got := x.RunUserCommand(t.Context(), "npm install lodash@4.17.21")
 	require.Contains(t, got.Output, "fake npm install lodash@4.17.21")
 }
+
+func TestGitHookBypassGuard(t *testing.T) {
+	blocked := []struct {
+		name    string
+		command string
+	}{
+		{"git commit --no-verify", `git commit --no-verify -m "wip"`},
+		{"git commit -n", `git commit -n -m "wip"`},
+		{"git commit combined -nm", `git commit -nm "wip"`},
+		{"git commit combined -anm", `git commit -anm "wip"`},
+		{"git push --no-verify", `git push --no-verify origin main`},
+		{"git -c core.hooksPath", `git -c core.hooksPath=/dev/null commit -m "wip"`},
+		{"git -c=core.hooksPath", `git -c=core.hooksPath=/tmp/empty push`},
+		{"git --config-env core.hooksPath", `git --config-env=core.hooksPath=EMPTY commit -m "wip"`},
+		{"git config core.hooksPath", `git config core.hooksPath /dev/null`},
+		{"HUSKY=0 git commit", `HUSKY=0 git commit -m "wip"`},
+		{"HUSKY_SKIP_HOOKS=1", `HUSKY_SKIP_HOOKS=1 git push`},
+		{"LEFTHOOK=0", `LEFTHOOK=0 git commit -m "wip"`},
+		{"chained command bypass", `echo hi && git commit --no-verify -m "wip"`},
+	}
+	for _, tt := range blocked {
+		t.Run("blocks "+tt.name, func(t *testing.T) {
+			require.Error(t, CheckGitHookBypass(tt.command))
+
+			x, _ := newTestExecutor(t, fixture{user: map[string][]string{"allow": {"Bash(*)"}}})
+			input, err := json.Marshal(map[string]string{"command": tt.command})
+			require.NoError(t, err)
+			res := x.Handle(t.Context(), Call{ID: "git-1", Name: "shell", Input: input}, nil, nil)
+			require.Equal(t, OutcomeDenied, res.Outcome)
+			require.Equal(t, "Blocked: git hook bypass", res.Summary)
+			require.False(t, res.Ran)
+		})
+	}
+
+	allowed := []struct {
+		name    string
+		command string
+	}{
+		{"normal commit", `git commit -m "feat: add feature"`},
+		{"commit message mentioning --no-verify", `git commit -m "block --no-verify in guard"`},
+		{"commit message mentioning -n", `git commit -m "handle -n flag"`},
+		{"git push dry-run -n", `git push -n origin main`},
+		{"echo mentioning --no-verify", `echo "git commit --no-verify"`},
+		{"grep for --no-verify", `grep --no-verify guard.go`},
+		{"git -c user.name", `git -c user.name="Test" commit -m "ok"`},
+	}
+	for _, tt := range allowed {
+		t.Run("allows "+tt.name, func(t *testing.T) {
+			require.NoError(t, CheckGitHookBypass(tt.command))
+		})
+	}
+}

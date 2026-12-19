@@ -356,7 +356,7 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 		v.Status, v.Problem, v.Rule = StatusUnchecked, "release time unavailable. The gateway must check the download", d.Rule
 		return v
 	}
-	if v.Package.Version == "" && d.Action == "allow" && p.Ecosystem != EcosystemBrew {
+	if v.Package.Version == "" && d.Action == "allow" && p.Ecosystem != EcosystemBrew && c.denyUnchecked {
 		v.Status, v.Problem = StatusUnchecked, "pin an exact version or use the managed gateway to check the download"
 		return v
 	}

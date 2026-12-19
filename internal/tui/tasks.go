@@ -149,8 +149,9 @@ func (m model) checklistView() string {
 		}
 		lines = append(lines, mark+item.description)
 	}
+	width := m.mainWidth()
 	for i := range lines {
-		lines[i] = ansi.Truncate(lines[i], m.width, "…")
+		lines[i] = ansi.Truncate(lines[i], width, "…")
 	}
 	return strings.Join(lines, "\n")
 }

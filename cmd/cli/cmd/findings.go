@@ -68,6 +68,7 @@ func runFindingsList(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 
 	severity, _ := cmd.Flags().GetString("severity")
+	priority, _ := cmd.Flags().GetString("priority")
 	status, _ := cmd.Flags().GetString("status")
 	findingType, _ := cmd.Flags().GetString("type")
 	repo, _ := cmd.Flags().GetString("repo")
@@ -78,6 +79,7 @@ func runFindingsList(cmd *cobra.Command, _ []string) error {
 
 	opts := findings.SearchOptions{
 		Severity: severity,
+		Priority: priority,
 		Status:   status,
 		From:     from,
 		To:       to,
@@ -85,7 +87,7 @@ func runFindingsList(cmd *cobra.Command, _ []string) error {
 	}
 
 	if findingType != "" {
-		apiTypes, err := findings.APITypesFor(findingType)
+		apiTypes, err := parseFindingsTypes(findingType)
 		if err != nil {
 			return err
 		}
@@ -188,13 +190,40 @@ func findingsRepository(flag string, apiTypes []string, detect func() string) st
 	return detect()
 }
 
+func parseFindingsTypes(raw string) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]bool)
+	var out []string
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		types, err := findings.APITypesFor(name)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range types {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return findings.APITypesFor(raw)
+	}
+	return out, nil
+}
+
 // findingsError sets the exit code for a failed finding operation: 1 for invalid
 // input and 3 for an API failure, access failures included.
 func findingsError(err error) error {
 	for _, invalid := range []error{
 		findings.ErrUnknownType, findings.ErrUnsupported, findings.ErrFindingIDRequired,
 		findings.ErrReasonRequired, findings.ErrInvalidAllowlistType, findings.ErrInvalidVerdict,
-		findings.ErrInvalidLimit, findings.ErrInvalidStatus, findings.ErrInvalidSeverity, findings.ErrInvalidTime, findings.ErrInvalidTimeout,
+		findings.ErrInvalidLimit, findings.ErrInvalidStatus, findings.ErrInvalidSeverity,
+		findings.ErrInvalidPriority, findings.ErrInvalidTime, findings.ErrInvalidTimeout,
 	} {
 		if errors.Is(err, invalid) {
 			return err
@@ -205,8 +234,9 @@ func findingsError(err error) error {
 
 func addFindingsListFlags(cmd *cobra.Command) {
 	cmd.Flags().String("severity", "", "Filter by severity ("+strings.Join(findings.Severities, ", ")+")")
+	cmd.Flags().String("priority", "", "Filter by priority ("+strings.Join(findings.Priorities, ", ")+")")
 	cmd.Flags().String("status", "", "Filter by status ("+strings.Join(findings.Statuses, ", ")+")")
-	cmd.Flags().String("type", "", "Filter by type ("+strings.Join(findings.Names(), ", ")+")")
+	cmd.Flags().String("type", "", "Filter by type, comma-separated for multiple ("+strings.Join(findings.Names(), ", ")+")")
 	cmd.Flags().String("repo", "", "Exact repository name, owner/name preferred (auto-detected from git if not set, except for cspm and bughunt)")
 	cmd.Flags().Bool("all", false, "Search the organisation without the git repository filter")
 	cmd.MarkFlagsMutuallyExclusive("repo", "all")

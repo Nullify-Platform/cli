@@ -72,7 +72,7 @@ func (m model) agentRunner() func(context.Context, string) (string, error) {
 		return session.SubagentRunner()
 	}
 	opts := m.opts
-	if isAgent(m.session) || opts.Backend != "" || !opts.NewChats || opts.Reopen == nil || opts.API == nil {
+	if isAgent(m.session) || m.isExternalCLI() || !opts.NewChats || opts.Reopen == nil || opts.API == nil {
 		return nil
 	}
 	return func(ctx context.Context, task string) (string, error) {
@@ -175,6 +175,7 @@ func (m model) delegate(command, args string) (model, tea.Cmd) {
 		run:          runner,
 	}
 	m.agentJobs = append(m.agentJobs, job)
+	m.bumpFleetVersion()
 	notice := fmt.Sprintf("Agent #%d started · %s · /agents", id, workflows.FormatStages(stages))
 	return m, tea.Batch(m.notice(transcript.NoticeDim, notice), m.startAgentStage(job))
 }
@@ -307,9 +308,9 @@ func (m model) startAgentStage(job *agentJob) tea.Cmd {
 	}
 	st := job.stages[job.stageIdx]
 	priorLimit := job.stageOffset
-	job.stagePending = len(st.Roles)
 	job.stageCompleted = 0
 	if st.Parallel && len(st.Roles) > 1 {
+		job.stagePending = len(st.Roles)
 		job.liveLine = "Running " + strings.Join(st.Roles, " ∥ ")
 		cmds := make([]tea.Cmd, 0, len(st.Roles))
 		for i := range st.Roles {
@@ -318,6 +319,7 @@ func (m model) startAgentStage(job *agentJob) tea.Cmd {
 		}
 		return tea.Batch(cmds...)
 	}
+	job.stagePending = 1
 	roleIdx := job.stageOffset
 	job.liveLine = fmt.Sprintf("Step %d/%d %s", roleIdx+1, len(job.roles), job.roles[roleIdx])
 	return m.runAgentRole(job, roleIdx, priorLimit)
@@ -390,6 +392,7 @@ func (m model) agentStepDone(msg agentStepMsg) (model, tea.Cmd) {
 		}
 		if j.stageCompleted < j.stagePending {
 			j.liveLine = fmt.Sprintf("Completed %d/%d in stage", j.stageCompleted, j.stagePending)
+			m.bumpFleetVersion()
 			m.refreshAgentList()
 			return m, nil
 		}
@@ -399,6 +402,7 @@ func (m model) agentStepDone(msg agentStepMsg) (model, tea.Cmd) {
 			if j.paused {
 				j.state = "paused"
 				j.liveLine = "Paused before " + workflows.FormatStages(j.stages[j.stageIdx:j.stageIdx+1])
+				m.bumpFleetVersion()
 				m.refreshAgentList()
 				return m, nil
 			}
@@ -408,6 +412,7 @@ func (m model) agentStepDone(msg agentStepMsg) (model, tea.Cmd) {
 			j.liveLine = "Completed"
 		}
 	}
+	m.bumpFleetVersion()
 	m.refreshAgentList()
 	if next != nil {
 		return m, next
@@ -427,6 +432,7 @@ func (m model) togglePauseLocalJob(j *agentJob) (model, tea.Cmd) {
 		j.paused = false
 		j.state = "running"
 		j.updatedAt = m.now()
+		m.bumpFleetVersion()
 		if j.stageIdx < len(j.stages) && j.stageCompleted >= j.stagePending {
 			return m, m.startAgentStage(j)
 		}
@@ -437,6 +443,7 @@ func (m model) togglePauseLocalJob(j *agentJob) (model, tea.Cmd) {
 		j.state = "paused"
 		j.updatedAt = m.now()
 		j.liveLine = "Paused"
+		m.bumpFleetVersion()
 	}
 	return m, nil
 }
@@ -455,7 +462,11 @@ func (m model) refreshAgentList() {
 	}
 }
 
-func showAgentJob(m model, i int) (model, tea.Cmd) {
+func showAgentJobFromFleet(m model, i int) (model, tea.Cmd) {
+	return showAgentJobWithBack(m, i, true)
+}
+
+func showAgentJobWithBack(m model, i int, returnToFleet bool) (model, tea.Cmd) {
 	j := m.agentJobs[i]
 	inner := m.infoWidth() - 4
 	lines := wrapText(j.provider+" · "+chat.SafeLine(j.task), inner)
@@ -469,7 +480,12 @@ func showAgentJob(m model, i int) (model, tea.Cmd) {
 			lines = append(lines, j.state)
 		}
 	}
-	return m.openInfo(newPager(fmt.Sprintf("Agent #%d · %s · %s", j.id, j.name, j.state), lines)), nil
+	pager := newPager(fmt.Sprintf("Agent #%d · %s · %s", j.id, j.name, j.state), lines)
+	if returnToFleet {
+		pager.returnToFleet = true
+		pager.help = "Esc back to Agent Fleet"
+	}
+	return m.openInfo(pager), nil
 }
 
 func agentKey(m model, key string, i int) (model, tea.Cmd) {
@@ -485,6 +501,7 @@ func agentKey(m model, key string, i int) (model, tea.Cmd) {
 			j.liveLine = "Stopping…"
 			j.updatedAt = m.now()
 			j.cancel()
+			m.bumpFleetVersion()
 			m.refreshAgentList()
 		}
 	case "i":

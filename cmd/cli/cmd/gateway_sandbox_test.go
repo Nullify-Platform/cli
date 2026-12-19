@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/sandboxcli"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,4 +122,67 @@ func TestTokenManagerForAuthPrefersAuthHost(t *testing.T) {
 	require.Equal(t, "gw-jwt-live", tok.Token)
 	require.Equal(t, int32(1), authHits.Load())
 	require.Equal(t, int32(0), dataHits.Load())
+}
+
+func TestMapSandboxErrorExitCodes(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{name: "nil", err: nil, wantCode: ExitSuccess},
+		{name: "401 unauthorized", err: &sandboxcli.APIError{StatusCode: http.StatusUnauthorized, Route: "/manager/sandboxes"}, wantCode: ExitAuthError},
+		{name: "403 forbidden", err: &sandboxcli.APIError{StatusCode: http.StatusForbidden, Route: "/manager/sandboxes"}, wantCode: ExitAuthError},
+		{name: "500 server error", err: &sandboxcli.APIError{StatusCode: http.StatusInternalServerError, Route: "/manager/sandboxes"}, wantCode: ExitNetworkError},
+		{name: "503 unavailable", err: &sandboxcli.APIError{StatusCode: http.StatusServiceUnavailable, Route: "/manager/sandboxes"}, wantCode: ExitNetworkError},
+		{name: "url network error", err: &url.Error{Op: "Get", URL: "https://api.acme.nullify.ai", Err: errors.New("dial tcp: connection refused")}, wantCode: ExitNetworkError},
+		{name: "400 bad request", err: &sandboxcli.APIError{StatusCode: http.StatusBadRequest, Route: "/manager/sandboxes"}, wantCode: ExitUsageError},
+		{name: "404 not found", err: &sandboxcli.APIError{StatusCode: http.StatusNotFound, Route: "/manager/sandboxes/x"}, wantCode: ExitFindings},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mapped := mapSandboxError(tt.err)
+			require.Equal(t, tt.wantCode, ExitCodeForError(mapped))
+		})
+	}
+}
+
+func TestStructuredOutputFormatsAndSandboxEventSanitization(t *testing.T) {
+	newCmd := func(outFlag string) (*cobra.Command, *bytes.Buffer) {
+		var buf bytes.Buffer
+		c := &cobra.Command{Use: "test"}
+		c.Flags().StringP("output", "o", "table", "output format")
+		c.SetOut(&buf)
+		if outFlag != "" {
+			require.NoError(t, c.Flags().Set("output", outFlag))
+		}
+		return c, &buf
+	}
+
+	// Non-TTY buffer auto-selects JSON when --output is not set.
+	cPipe, pipeBuf := newCmd("")
+	require.Equal(t, "json", resolvedOutputFormat(cPipe, false))
+	require.NoError(t, printStructuredData(cPipe, "json", map[string]string{"id": "sb-1"}))
+	require.Contains(t, pipeBuf.String(), `"id": "sb-1"`)
+
+	// Explicit -o yaml renders YAML.
+	cYAML, yamlBuf := newCmd("yaml")
+	require.Equal(t, "yaml", resolvedOutputFormat(cYAML, false))
+	require.NoError(t, printStructuredData(cYAML, "yaml", map[string]string{"id": "sb-1"}))
+	require.Contains(t, yamlBuf.String(), "id: sb-1")
+
+	// --json overrides explicit -o table.
+	cJSONAlias, _ := newCmd("table")
+	require.Equal(t, "table", resolvedOutputFormat(cJSONAlias, false))
+	require.Equal(t, "json", resolvedOutputFormat(cJSONAlias, true))
+
+	// formatSandboxEvent strips OSC/CSI while keeping SGR.
+	var evBuf bytes.Buffer
+	formatSandboxEvent(&evBuf, sandboxcli.Event{
+		Seq:     7,
+		Type:    "stdout",
+		Content: "\x1b]0;evil\x07\x1b[32mok\x1b[0m\x1b[2J",
+	})
+	require.Equal(t, "[#7] [stdout] \x1b[32mok\x1b[0m\n", evBuf.String())
 }

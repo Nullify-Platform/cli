@@ -16,6 +16,7 @@ import (
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/remotehosts"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 )
 
 func TestRemoteOperations(t *testing.T) {
@@ -235,11 +236,16 @@ func TestDaemonTransportAutoSelectFromHostsRegistry(t *testing.T) {
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() { _ = srv.Stop() })
 
-	// Create a fake "codex" binary on PATH so the daemon can spawn it cleanly.
+	// Create fake "codex" and "nullify" binaries on PATH so ViaGateway wrapping executes cleanly.
 	binDir := t.TempDir()
 	require.NoError(t, os.WriteFile(
 		filepath.Join(binDir, "codex"),
 		[]byte("#!/bin/sh\necho daemon-hello\nsleep 30\n"),
+		0o700,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(binDir, "nullify"),
+		[]byte("#!/bin/sh\nif [ \"$1\" = \"gateway\" ] && [ \"$2\" = \"exec\" ]; then\n  shift 2\n  while [ $# -gt 0 ]; do\n    if [ \"$1\" = \"--\" ]; then shift; break; fi\n    shift\n  done\n  exec \"$@\"\nfi\nexec \"$@\"\n"),
 		0o700,
 	))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -272,4 +278,125 @@ func TestDaemonTransportAutoSelectFromHostsRegistry(t *testing.T) {
 	require.Contains(t, out.String(), "work-1")
 
 	require.NoError(t, c.Do(t.Context(), Request{Action: "stop", Name: "work-1"}))
+}
+
+func TestRemoteTmuxEnvAndTildeExpansion(t *testing.T) {
+	store := remotehosts.NewStore(filepath.Join(t.TempDir(), "hosts.json"))
+	_, err := store.Add(remotehosts.HostConfig{
+		Name:       "box",
+		SSH:        "dev@box",
+		Transport:  remotehosts.TransportTmux,
+		DefaultDir: "~/my repo",
+		Env: map[string]string{
+			"FOO":           "bar baz",
+			"NULLIFY_TOKEN": "must-not-leak",
+		},
+	})
+	require.NoError(t, err)
+
+	var remoteCmd string
+	c := Client{
+		Server: "box",
+		Hosts:  store,
+		Err:    io.Discard,
+		run: func(_ context.Context, _ string, args ...string) error {
+			remoteCmd = args[len(args)-1]
+			return nil
+		},
+	}
+	require.NoError(t, c.Do(t.Context(), Request{Action: "new", Name: "s1", Agent: "codex"}))
+	require.Contains(t, remoteCmd, "exec env FOO='bar baz' nullify session new s1")
+	require.NotContains(t, remoteCmd, "NULLIFY_TOKEN")
+	require.Contains(t, remoteCmd, "--dir ~/'my repo'")
+
+	if runtime.GOOS != "windows" {
+		// Verify POSIX sh actually expands ~/'my repo' to $HOME/my repo.
+		home := t.TempDir()
+		cmd := exec.Command("/bin/sh", "-c", "printf '%s' "+quoteRemoteDir("~/my repo"))
+		cmd.Env = []string{"HOME=" + home}
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(home, "my repo"), string(out))
+	}
+}
+
+func TestLocalGatewayWrappingAndGatewayAgentArgs(t *testing.T) {
+	bin, extra, err := resolveLocalAgentBin("gateway")
+	require.NoError(t, err)
+	require.Equal(t, "nullify", bin)
+	require.Equal(t, []string{"chat", "--backend", "gateway"}, extra)
+
+	binDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\n"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "nullify"), []byte("#!/bin/sh\n"), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var captured []string
+	c := Client{
+		Server:    "local",
+		Transport: TransportTmux,
+		Env:       map[string]string{"CUSTOM_KEY": "val"},
+		run: func(_ context.Context, _ string, args ...string) error {
+			captured = append([]string(nil), args...)
+			return nil
+		},
+	}
+	require.NoError(t, c.Do(t.Context(), Request{
+		Action:     "new",
+		Name:       "gw-local",
+		Agent:      "claude-code",
+		Directory:  t.TempDir(),
+		ViaGateway: true,
+	}))
+	joined := strings.Join(captured, " ")
+	require.Contains(t, joined, "gateway exec --provider anthropic -- claude")
+	require.Contains(t, joined, "-e CUSTOM_KEY=val")
+	require.NotContains(t, joined, "NULLIFY_AI_GATEWAY")
+}
+
+func TestDaemonAttachSanitizesOutputShowsApprovalAndNoStdinLeak(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires unix")
+	}
+	defer goleak.VerifyNone(t)
+
+	baseDir, err := os.MkdirTemp("/tmp", "nf-sess-att-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(baseDir) })
+
+	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	defer func() { _ = srv.Stop() }()
+
+	dc := daemon.NewLocalClient(srv.SocketPath(), baseDir)
+	_, err = dc.CreateSession(t.Context(), daemon.CreateSessionRequest{
+		ID:      "safe-1",
+		Command: "/bin/sh",
+		Args:    []string{"-c", `printf '\033]0;evil-title\007\033[31mred\033[0m\n'`},
+		WorkDir: t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	// Open a pipe as stdin that stays open (never sends EOF) to verify no goroutine leak.
+	inR, inW := io.Pipe()
+	defer func() { _ = inW.Close() }()
+
+	var outBuf, errBuf bytes.Buffer
+	c := Client{
+		Server:       "local",
+		Transport:    TransportDaemon,
+		DaemonClient: dc,
+		In:           inR,
+		Out:          &outBuf,
+		Err:          &errBuf,
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, c.Do(ctx, Request{Action: "attach", Name: "safe-1"}))
+
+	// OSC title injection must be stripped while safe SGR color is preserved.
+	require.NotContains(t, outBuf.String(), "evil-title")
+	require.Contains(t, outBuf.String(), "\x1b[31mred\x1b[0m")
 }

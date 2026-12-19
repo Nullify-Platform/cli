@@ -80,6 +80,8 @@ func (s *scan) installInputs(in install) []Package {
 			files = []string{"Cargo.toml"}
 		case EcosystemGem:
 			files = []string{"Gemfile"}
+		case EcosystemBrew:
+			files = []string{"Brewfile"}
 		default:
 			return []Package{unknown}
 		}
@@ -90,7 +92,8 @@ func (s *scan) installInputs(in install) []Package {
 			return append(out, unknown)
 		}
 		if len(in.files) > 0 && (in.eco == EcosystemPyPI && kindOf(file) != manifestRequirements ||
-			in.eco == EcosystemConda && kindOf(file) != manifestEnvironment) {
+			in.eco == EcosystemConda && kindOf(file) != manifestEnvironment ||
+			in.eco == EcosystemBrew && kindOf(file) != manifestBrewfile) {
 			return append(out, unknown)
 		}
 		data, ok := s.readInput(root, filepath.Join(rel, file))

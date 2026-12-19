@@ -51,6 +51,8 @@ type infoPanel struct {
 	choice int
 	// onYes runs when the user answers Yes.
 	onYes tea.Cmd
+	// returnToFleet re-opens the Fleet Overlay when this panel closes.
+	returnToFleet bool
 }
 
 const (
@@ -96,14 +98,22 @@ func (m model) showInfo(p *infoPanel) model {
 
 // closeInfo closes the open panel and opens the next panel that waits, if any.
 func (m model) closeInfo() model {
-	if m.info != nil && m.info.work != nil && m.info.work.cancel != nil {
-		m.info.work.cancel()
-	}
-	if m.info != nil && m.info.kind == infoFleet {
-		m.fleet.clearPrompt()
+	returnToFleet := false
+	if m.info != nil {
+		if m.info.work != nil && m.info.work.cancel != nil {
+			m.info.work.cancel()
+		}
+		if m.info.kind == infoFleet {
+			m.fleet.clearPrompt()
+			m.fleet.clearConfirm()
+		}
+		returnToFleet = m.info.returnToFleet
 	}
 	m.info = nil
 	if len(m.waitingInfo) == 0 {
+		if returnToFleet {
+			return m.openFleetOverlayPanel()
+		}
 		if !m.fleetAutoRefreshActive() {
 			m.stopFleetTick()
 		}
@@ -201,7 +211,7 @@ func (m model) infoKey(k tea.KeyPressMsg, quiet bool) (tea.Model, tea.Cmd) {
 	case infoWork:
 		return m.workKey(key)
 	case infoFleet:
-		return m.fleetOverlayKeyMsg(k)
+		return m.fleetOverlayKeyMsg(k, quiet)
 	}
 	window, maxTop := m.infoWindow()
 	p.top = min(p.top, maxTop)

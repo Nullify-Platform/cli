@@ -6,7 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
+	"time"
+)
+
+const (
+	officialInstallScriptURL = "https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.sh"
+	minRecommendedDiskFreeKB = 512 * 1024
 )
 
 // SSHRunner executes an SSH command and returns stdout, stderr, and any error.
@@ -25,12 +32,22 @@ type DoctorReport struct {
 	SSH            string          `json:"ssh"`
 	Transport      string          `json:"transport"`
 	SSHReachable   bool            `json:"sshReachable"`
+	LatencyMs      int64           `json:"latencyMs,omitempty"`
+	OS             string          `json:"os,omitempty"`
 	RemoteBinFound bool            `json:"remoteBinFound"`
 	RemoteVersion  string          `json:"remoteVersion,omitempty"`
 	DaemonRunning  bool            `json:"daemonRunning"`
 	TmuxAvailable  bool            `json:"tmuxAvailable"`
+	DiskFreeKB     int64           `json:"diskFreeKb,omitempty"`
+	LingerEnabled  *bool           `json:"lingerEnabled,omitempty"`
 	InstalledCLIs  map[string]bool `json:"installedClis"`
 	Checks         []CheckResult   `json:"checks"`
+}
+
+// InstallDaemonOptions controls remote daemon and CLI installation behavior.
+type InstallDaemonOptions struct {
+	InstallService bool
+	InstallCLI     bool
 }
 
 // DefaultSSHRunner runs OpenSSH locally.
@@ -62,8 +79,75 @@ func runRemote(ctx context.Context, runner SSHRunner, dest, script string) (stri
 	return runner(ctx, args)
 }
 
-// Doctor checks SSH reachability, remote nullify binary, daemon status, tmux
-// availability, and installed coding CLIs on cfg.
+func buildDoctorProbeScript(remoteBin string) string {
+	qBin := shellQuote(remoteBin)
+	return fmt.Sprintf(`
+printf '===NULLIFY_SECTION:OS===\n'
+uname -s 2>/dev/null || true
+printf '===NULLIFY_SECTION:NULLIFY===\n'
+if bin_path=$(command -v %s 2>/dev/null); then
+  printf '%%s\n' "$bin_path"
+  %s version 2>/dev/null || true
+fi
+printf '===NULLIFY_SECTION:DAEMON===\n'
+if command -v %s >/dev/null 2>&1; then
+  %s daemon status --json 2>/dev/null || true
+fi
+printf '===NULLIFY_SECTION:TMUX===\n'
+if tmux_path=$(command -v tmux 2>/dev/null); then
+  printf '%%s\n' "$tmux_path"
+  tmux -V 2>/dev/null || true
+fi
+printf '===NULLIFY_SECTION:CLIS===\n'
+for tool in claude codex cursor-agent agy antigravity; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    printf '%%s=1\n' "$tool"
+  else
+    printf '%%s=0\n' "$tool"
+  fi
+done
+printf '===NULLIFY_SECTION:DISK===\n'
+df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}' || true
+printf '===NULLIFY_SECTION:LINGER===\n'
+if command -v loginctl >/dev/null 2>&1; then
+  u="${USER:-$(id -un 2>/dev/null)}"
+  loginctl show-user "$u" -p Linger 2>/dev/null || true
+fi
+`, qBin, qBin, qBin, qBin)
+}
+
+func parseDoctorSections(out string) map[string]string {
+	sections := make(map[string]string)
+	const prefix = "===NULLIFY_SECTION:"
+	const suffix = "==="
+
+	var current string
+	var buf []string
+	flush := func() {
+		if current != "" {
+			sections[current] = strings.TrimSpace(strings.Join(buf, "\n"))
+		}
+	}
+
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, prefix) && strings.HasSuffix(trimmed, suffix) {
+			flush()
+			current = strings.TrimSuffix(strings.TrimPrefix(trimmed, prefix), suffix)
+			buf = nil
+			continue
+		}
+		if current != "" {
+			buf = append(buf, line)
+		}
+	}
+	flush()
+	return sections
+}
+
+// Doctor checks SSH reachability, latency, remote nullify binary, daemon
+// status, tmux availability, installed coding CLIs, disk space, and Linux
+// systemd linger state in a single SSH round-trip.
 func Doctor(ctx context.Context, cfg HostConfig, runner SSHRunner) DoctorReport {
 	remoteBin := cfg.RemoteBin
 	if remoteBin == "" {
@@ -77,8 +161,9 @@ func Doctor(ctx context.Context, cfg HostConfig, runner SSHRunner) DoctorReport 
 		InstalledCLIs: make(map[string]bool),
 	}
 
-	// 1. SSH reachability.
-	_, stderr, err := runRemote(ctx, runner, cfg.SSH, "true")
+	start := time.Now()
+	out, stderr, err := runRemote(ctx, runner, cfg.SSH, buildDoctorProbeScript(remoteBin))
+	report.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {
 		detail := err.Error()
 		if stderr != "" {
@@ -87,36 +172,44 @@ func Doctor(ctx context.Context, cfg HostConfig, runner SSHRunner) DoctorReport 
 		report.Checks = append(report.Checks, CheckResult{Name: "ssh", OK: false, Detail: detail})
 		return report
 	}
-	report.SSHReachable = true
-	report.Checks = append(report.Checks, CheckResult{Name: "ssh", OK: true, Detail: "reachable"})
 
-	// 2. Remote nullify binary.
-	out, stderr, err := runRemote(ctx, runner, cfg.SSH, fmt.Sprintf("command -v %s && %s version 2>/dev/null || true", shellQuote(remoteBin), shellQuote(remoteBin)))
-	if err == nil && out != "" {
-		lines := strings.Split(out, "\n")
+	report.SSHReachable = true
+	report.Checks = append(report.Checks, CheckResult{
+		Name:   "ssh",
+		OK:     true,
+		Detail: fmt.Sprintf("reachable (%dms)", report.LatencyMs),
+	})
+
+	sections := parseDoctorSections(out)
+	report.OS = strings.TrimSpace(sections["OS"])
+
+	// Remote nullify binary.
+	nullifyOut := sections["NULLIFY"]
+	if nullifyOut != "" {
+		lines := strings.Split(nullifyOut, "\n")
 		report.RemoteBinFound = true
-		detail := lines[0]
+		detail := strings.TrimSpace(lines[0])
 		if len(lines) > 1 && strings.TrimSpace(lines[1]) != "" {
 			report.RemoteVersion = strings.TrimSpace(lines[1])
-			detail = fmt.Sprintf("%s (%s)", lines[0], report.RemoteVersion)
+			detail = fmt.Sprintf("%s (%s)", detail, report.RemoteVersion)
 		}
 		report.Checks = append(report.Checks, CheckResult{Name: "nullify", OK: true, Detail: detail})
 	} else {
-		detail := "not found on PATH"
-		if stderr != "" {
-			detail = stderr
-		}
-		report.Checks = append(report.Checks, CheckResult{Name: "nullify", OK: false, Detail: detail})
+		report.Checks = append(report.Checks, CheckResult{
+			Name:   "nullify",
+			OK:     false,
+			Detail: "not found on PATH (run 'nullify hosts install-daemon --install-cli " + cfg.Name + "')",
+		})
 	}
 
-	// 3. Remote daemon status.
+	// Remote daemon status.
 	if report.RemoteBinFound {
-		statusOut, _, sErr := runRemote(ctx, runner, cfg.SSH, fmt.Sprintf("%s daemon status --json 2>/dev/null || true", shellQuote(remoteBin)))
+		statusOut := sections["DAEMON"]
 		var parsed struct {
 			Running bool `json:"running"`
 			PID     int  `json:"pid"`
 		}
-		if sErr == nil && json.Unmarshal([]byte(statusOut), &parsed) == nil && parsed.Running {
+		if statusOut != "" && json.Unmarshal([]byte(statusOut), &parsed) == nil && parsed.Running {
 			report.DaemonRunning = true
 			report.Checks = append(report.Checks, CheckResult{
 				Name:   "daemon",
@@ -138,9 +231,9 @@ func Doctor(ctx context.Context, cfg HostConfig, runner SSHRunner) DoctorReport 
 		})
 	}
 
-	// 4. tmux availability.
-	tmuxOut, _, tErr := runRemote(ctx, runner, cfg.SSH, "command -v tmux && tmux -V 2>/dev/null || true")
-	if tErr == nil && tmuxOut != "" {
+	// tmux availability.
+	tmuxOut := sections["TMUX"]
+	if tmuxOut != "" {
 		report.TmuxAvailable = true
 		report.Checks = append(report.Checks, CheckResult{
 			Name:   "tmux",
@@ -155,11 +248,9 @@ func Doctor(ctx context.Context, cfg HostConfig, runner SSHRunner) DoctorReport 
 		})
 	}
 
-	// 5. Installed coding CLIs.
-	probeScript := `for tool in claude codex cursor-agent agy antigravity; do if command -v "$tool" >/dev/null 2>&1; then echo "$tool=1"; else echo "$tool=0"; fi; done`
-	cliOut, _, _ := runRemote(ctx, runner, cfg.SSH, probeScript)
+	// Installed coding CLIs.
 	var found []string
-	for _, line := range strings.Split(cliOut, "\n") {
+	for _, line := range strings.Split(sections["CLIS"], "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
@@ -184,24 +275,98 @@ func Doctor(ctx context.Context, cfg HostConfig, runner SSHRunner) DoctorReport 
 		})
 	}
 
+	// Free disk space on remote $HOME.
+	if diskRaw := strings.TrimSpace(sections["DISK"]); diskRaw != "" {
+		if kb, pErr := strconv.ParseInt(diskRaw, 10, 64); pErr == nil && kb >= 0 {
+			report.DiskFreeKB = kb
+			report.Checks = append(report.Checks, CheckResult{
+				Name:   "disk",
+				OK:     kb >= minRecommendedDiskFreeKB,
+				Detail: formatDiskFree(kb),
+			})
+		}
+	}
+
+	// Linux systemd linger state.
+	if strings.EqualFold(report.OS, "linux") {
+		lingerRaw := strings.ToLower(strings.TrimSpace(sections["LINGER"]))
+		switch {
+		case strings.Contains(lingerRaw, "yes"):
+			enabled := true
+			report.LingerEnabled = &enabled
+			report.Checks = append(report.Checks, CheckResult{
+				Name:   "linger",
+				OK:     true,
+				Detail: "enabled (daemon survives SSH disconnect)",
+			})
+		case strings.Contains(lingerRaw, "no"):
+			enabled := false
+			report.LingerEnabled = &enabled
+			report.Checks = append(report.Checks, CheckResult{
+				Name:   "linger",
+				OK:     false,
+				Detail: "disabled (run 'loginctl enable-linger $USER' so systemd user daemon survives SSH disconnect)",
+			})
+		default:
+			report.Checks = append(report.Checks, CheckResult{
+				Name:   "linger",
+				OK:     false,
+				Detail: "unknown (loginctl unavailable; ensure daemon persists after SSH logout)",
+			})
+		}
+	}
+
 	return report
+}
+
+func formatDiskFree(kb int64) string {
+	switch {
+	case kb >= 1024*1024:
+		return fmt.Sprintf("%.1f GiB free", float64(kb)/(1024*1024))
+	case kb >= 1024:
+		return fmt.Sprintf("%.1f MiB free", float64(kb)/1024)
+	default:
+		return fmt.Sprintf("%d KiB free", kb)
+	}
 }
 
 // InstallDaemon starts the remote daemon over SSH and optionally installs the
 // persistent user service (systemd/launchd).
 func InstallDaemon(ctx context.Context, cfg HostConfig, installService bool, runner SSHRunner) (string, error) {
+	return InstallDaemonWithOptions(ctx, cfg, InstallDaemonOptions{
+		InstallService: installService,
+	}, runner)
+}
+
+// InstallDaemonWithOptions bootstraps the Nullify CLI (when InstallCLI is set),
+// installs the user service (when InstallService is set), and ensures the
+// remote daemon is running without racing systemd/launchd activation.
+func InstallDaemonWithOptions(ctx context.Context, cfg HostConfig, opts InstallDaemonOptions, runner SSHRunner) (string, error) {
 	remoteBin := cfg.RemoteBin
 	if remoteBin == "" {
 		remoteBin = "nullify"
 	}
+	qBin := shellQuote(remoteBin)
 
-	var remoteCmd string
-	if installService {
-		remoteCmd = fmt.Sprintf("%s daemon install-service && %s daemon start", shellQuote(remoteBin), shellQuote(remoteBin))
+	var steps []string
+	if opts.InstallCLI {
+		steps = append(steps, fmt.Sprintf(
+			`if ! command -v %s >/dev/null 2>&1; then curl -sSfL %s | sh; fi`,
+			qBin, shellQuote(officialInstallScriptURL),
+		))
+	}
+	if opts.InstallService {
+		// install-service activates systemd (--now) or launchd (RunAtLoad), so only
+		// call daemon start if the daemon is not already running.
+		steps = append(steps, fmt.Sprintf(
+			`%s daemon install-service && (%s daemon status --json 2>/dev/null | grep -q '"running":[[:space:]]*true' || %s daemon start)`,
+			qBin, qBin, qBin,
+		))
 	} else {
-		remoteCmd = fmt.Sprintf("%s daemon start", shellQuote(remoteBin))
+		steps = append(steps, fmt.Sprintf("%s daemon start", qBin))
 	}
 
+	remoteCmd := strings.Join(steps, " && ")
 	stdout, stderr, err := runRemote(ctx, runner, cfg.SSH, remoteCmd)
 	if err != nil {
 		msg := strings.TrimSpace(stderr)

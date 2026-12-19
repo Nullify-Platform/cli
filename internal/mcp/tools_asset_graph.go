@@ -3,9 +3,6 @@ package mcp
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -29,26 +26,11 @@ func registerAssetGraphTools(s *server.MCPServer, c *api.Client) {
 			if nodeID == "" {
 				return toolError(errors.New("node_id is required")), nil
 			}
-			params := url.Values{}
-			if depth := getIntArg(args, "depth", 0); depth > 0 {
-				params.Set("depth", strconv.Itoa(depth))
-			}
-			if limit := getIntArg(args, "limit", 0); limit > 0 {
-				params.Set("limit", strconv.Itoa(limit))
-			}
-
-			data, err := doAPIGet(ctx, c, "/context/asset-graph/nodes/"+url.PathEscape(nodeID)+"/neighbourhood", params)
-			if err != nil && isHTTPStatus(err, http.StatusNotFound) {
-				out, fallbackErr := c.ListContextAssetGraphSubgraph(ctx, api.ListContextAssetGraphSubgraphInput{
-					RootNodeID: &nodeID,
-					Depth:      optionalPositive(getIntArg(args, "depth", 0)),
-					MaxNodes:   optionalPositive(getIntArg(args, "limit", 0)),
-				})
-				if fallbackErr == nil {
-					return wrapTyped(out, nil)
-				}
-			}
-			return wrapRaw(data, err)
+			return wrapTyped(c.ListContextAssetGraphSubgraph(ctx, api.ListContextAssetGraphSubgraphInput{
+				RootNodeID: &nodeID,
+				Depth:      optionalPositive(getIntArg(args, "depth", 0)),
+				MaxNodes:   optionalPositive(getIntArg(args, "limit", 0)),
+			}))
 		},
 	)
 
@@ -65,26 +47,11 @@ func registerAssetGraphTools(s *server.MCPServer, c *api.Client) {
 			if nodeID == "" {
 				return toolError(errors.New("node_id is required")), nil
 			}
-			params := url.Values{}
-			if port := getIntArg(args, "port", 0); port > 0 {
-				params.Set("port", strconv.Itoa(port))
-			}
-			if proto := strings.TrimSpace(getStringArg(args, "protocol")); proto != "" {
-				params.Set("protocol", proto)
-			}
-
-			data, err := doAPIGet(ctx, c, "/context/asset-graph/nodes/"+url.PathEscape(nodeID)+"/reachability", params)
-			if err != nil && isHTTPStatus(err, http.StatusNotFound) {
-				out, fallbackErr := c.ListContextAssetGraphReachability(ctx, api.ListContextAssetGraphReachabilityInput{
-					NodeID:   &nodeID,
-					Port:     optionalPositive(getIntArg(args, "port", 0)),
-					Protocol: optionalString(getStringArg(args, "protocol")),
-				})
-				if fallbackErr == nil {
-					return wrapTyped(out, nil)
-				}
-			}
-			return wrapRaw(data, err)
+			return wrapTyped(c.ListContextAssetGraphReachability(ctx, api.ListContextAssetGraphReachabilityInput{
+				NodeID:   &nodeID,
+				Port:     optionalPositive(getIntArg(args, "port", 0)),
+				Protocol: optionalString(getStringArg(args, "protocol")),
+			}))
 		},
 	)
 

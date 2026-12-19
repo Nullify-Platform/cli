@@ -177,3 +177,79 @@ func BenchmarkModelInit(b *testing.B) {
 		_ = m.Init()
 	}
 }
+
+func BenchmarkFleet16LocalAgents(b *testing.B) {
+	opts := Options{
+		Org:         "acme",
+		Host:        "acme.nullify.ai",
+		Version:     "1.2.3",
+		Cwd:         "/work/payments",
+		PersonaMode: auth.ModeSec,
+		Color:       true,
+		Now:         func() time.Time { return viewNow },
+	}
+	m := newModel(context.Background(), opts, &backgroundWork{})
+	m.width, m.height = 140, 40
+	m.fleet.railOpen = true
+
+	report := strings.Repeat("### Security Finding\nChecked SQL query builders and auth guards across handler paths.\n\n", 12)
+	for i := range 16 {
+		m.agentJobs = append(m.agentJobs, &agentJob{
+			id:        i + 1,
+			name:      fmt.Sprintf("audit-%02d", i+1),
+			task:      "Audit payments service endpoints",
+			target:    FleetTargetLocal,
+			provider:  "gateway",
+			roles:     []string{"explorer", "reviewer", "tester"},
+			results:   []string{report, report, ""},
+			completed: []bool{true, true, false},
+			state:     "running",
+			startedAt: viewNow.Add(-time.Duration(i+1) * time.Minute),
+			updatedAt: viewNow.Add(-time.Duration(i) * time.Second),
+			liveLine:  fmt.Sprintf("Step 3/3 tester (%d)", i+1),
+		})
+	}
+	m.bumpFleetVersion()
+	_ = m.View()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = m.View()
+	}
+}
+
+func BenchmarkStreaming64KBChunk(b *testing.B) {
+	opts := Options{
+		Org:     "acme",
+		Host:    "acme.nullify.ai",
+		Version: "1.2.3",
+		Cwd:     "/work/payments",
+		Color:   true,
+		Now:     func() time.Time { return viewNow },
+	}
+	m := newModel(context.Background(), opts, &backgroundWork{})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	m = next.(model)
+
+	base := strings.Repeat("## Analysis\n\nChecking `auth/middleware.go` for SQL injection, CSRF, and missing authz checks in handler pipelines.\n\n", 560)
+	m.state.Turn = &transcript.Turn{
+		RequestID:     "bench-64k",
+		Started:       viewNow,
+		Stream:        base,
+		StreamVersion: 1,
+	}
+	_ = m.View()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%4 == 0 {
+			m.state.Turn.Stream = base + fmt.Sprintf("\nchunk-%d", i)
+			m.state.Turn.StreamVersion++
+		} else {
+			m.spinner++
+		}
+		_ = m.View()
+	}
+}

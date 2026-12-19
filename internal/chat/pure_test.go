@@ -438,3 +438,17 @@ func TestFindReply(t *testing.T) {
 		})
 	}
 }
+
+func TestExtraSystemPromptPersonaMode(t *testing.T) {
+	dev := ExtraSystemPrompt(PromptContext{Cwd: "/repo", OS: "darwin", Mode: "default", PersonaMode: "dev", LocalTools: true})
+	require.Contains(t, dev, "Persona: Developer")
+	require.LessOrEqual(t, len(dev), maxExtraPromptBytes)
+
+	sec := ExtraSystemPrompt(PromptContext{Cwd: "/repo", OS: "darwin", Mode: "default", PersonaMode: "sec", LocalTools: true})
+	require.Contains(t, sec, "Persona: Security Engineer")
+	require.LessOrEqual(t, len(sec), maxExtraPromptBytes)
+
+	require.Contains(t, PersonaSystemPrompt("dev"), "Developer Mode")
+	require.Contains(t, PersonaSystemPrompt("sec"), "Security Engineer Mode")
+	require.NotEqual(t, PersonaSystemPrompt("dev"), PersonaSystemPrompt("sec"))
+}

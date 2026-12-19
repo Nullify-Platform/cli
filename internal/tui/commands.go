@@ -105,10 +105,12 @@ const keptContextNotice = "The screen is clear. Nullify keeps this chat's contex
 // describe returns the description of c in this chat. A custom command says where it comes from.
 func (m model) describe(c slashCommand) string {
 	switch {
-	case c.name == "context" && m.opts.Backend != "":
+	case c.name == "context" && m.isExternalCLI():
 		return "Show conversation size and the request limit"
-	case c.name == "clear" && m.opts.Backend != "":
+	case c.name == "clear" && m.isExternalCLI():
 		return "Clear this conversation and keep the current provider"
+	case c.name == "clear" && m.isGateway():
+		return "Clear this conversation and keep the AI Gateway session"
 	case c.name == "clear" && !m.opts.NewChats:
 		return clearOnlyDescription
 	case c.source != "":
@@ -240,8 +242,12 @@ func runClear(m model, args string) (model, tea.Cmd) {
 		return m, tea.Sequence(tea.ClearScreen, m.println("Conversation cleared. Still using "+m.opts.Backend+"."))
 	}
 
-	m.startingChat = true
 	api, parent := m.opts.API, m.baseCtx()
+	if api == nil {
+		m.setHint("Starting a new chat is unavailable on this backend.")
+		return m, nil
+	}
+	m.startingChat = true
 	if m.opts.NewChats {
 		return m, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(parent, actionTimeout)
@@ -263,13 +269,13 @@ func runClear(m model, args string) (model, tea.Cmd) {
 func (m model) generalLoaded(msg generalMsg) (tea.Model, tea.Cmd) {
 	m.startingChat = false
 	if msg.err != nil {
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.mainWidth()))
 	}
 	if msg.general.ChatID == m.chatID {
 		m.resetTranscript()
 		m = m.restoreQueue()
 		return m, tea.Sequence(tea.ClearScreen,
-			m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: keptContextNotice}, m.width)))
+			m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: keptContextNotice}, m.mainWidth())))
 	}
 	return m.reopen(msg.general.ChatID, false, true)
 }
@@ -300,7 +306,7 @@ func (m model) newChatStarted(msg newChatMsg) (tea.Model, tea.Cmd) {
 		m.refreshChatLocation()
 	}
 	if msg.err != nil {
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.mainWidth()))
 	}
 	if msg.chatID == "" {
 		return m, nil
@@ -351,6 +357,15 @@ func (m model) loadSessions(tokens []string) tea.Cmd {
 
 	api, recent, folder, log := m.opts.API, m.opts.Recent, m.opts.Folder, m.log
 	msg := sessionsMsg{picker: p, tokens: tokens, here: p.here}
+	if api == nil {
+		p.loading = false
+		cancel()
+		return func() tea.Msg {
+			msg.Err = errors.New("saved sessions are unavailable on this backend")
+			msg.done = true
+			return msg
+		}
+	}
 	return m.rt.track(func() tea.Msg {
 		if msg.here == nil && recent != nil {
 			ids, err := recent.In(folder)
@@ -403,7 +418,7 @@ type sessionPicker struct {
 
 func (m model) sessionsLoaded(msg sessionsMsg) (tea.Model, tea.Cmd) {
 	p := msg.picker
-	if p != m.picker {
+	if p == nil || p != m.picker {
 		return m, nil
 	}
 	p.show(msg)
@@ -535,7 +550,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 		if m.conn == connReconnecting {
 			m.conn = connDisconnected
 		}
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.mainWidth()))
 	}
 
 	if msg.clear || msg.resumed || msg.session.ChatID() != m.chatID || msg.history != nil {
@@ -556,7 +571,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	m.loadHistory(msg.history)
 	if msg.err != nil {
-		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width)))
+		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.mainWidth())))
 	}
 	if msg.resumed && m.opts.API != nil {
 		cmds = append(cmds, m.loadApprovals(true))
@@ -610,7 +625,7 @@ func runInit(m model, args string) (model, tea.Cmd) {
 	case errors.Is(err, chat.ErrMemoryFileExists):
 		return m, m.println(homeRelative(path) + " already exists. Type /memory to edit it, or /init force to replace it with the template.")
 	case err != nil:
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(chat.SafeLine(err.Error()))}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(chat.SafeLine(err.Error()))}, m.mainWidth()))
 	}
 	lines := []string{
 		"Created " + homeRelative(path) + ". Fill in the build and test commands and the security conventions.",
@@ -659,6 +674,10 @@ func runMemory(m model, _ string) (model, tea.Cmd) {
 }
 
 func runApprovals(m model, _ string) (model, tea.Cmd) {
+	if m.opts.API == nil {
+		m.setHint("No server approvals available on this backend.")
+		return m, nil
+	}
 	return m, m.loadApprovals(false)
 }
 
@@ -666,6 +685,9 @@ func runApprovals(m model, _ string) (model, tea.Cmd) {
 // opens them by itself, so it says nothing when none wait.
 func (m model) loadApprovals(resumed bool) tea.Cmd {
 	api, chatID, parent := m.opts.API, m.chatID, m.baseCtx()
+	if api == nil {
+		return nil
+	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
@@ -679,7 +701,7 @@ func (m model) approvalsLoaded(msg approvalsMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.err != nil {
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.Sentence(msg.err.Error())}, m.mainWidth()))
 	}
 	if len(msg.actions) == 0 && msg.resumed {
 		return m, nil
@@ -722,6 +744,8 @@ func runFind(m model, query string) (model, tea.Cmd) {
 	return m.openInfo(newPager("Matching lines · "+chat.SafeLine(query), matches)), nil
 }
 
+type modeSavedMsg struct{ err error }
+
 func runMode(m model, args string) (model, tea.Cmd) {
 	if args == "" {
 		current := "default"
@@ -736,20 +760,21 @@ func runMode(m model, args string) (model, tea.Cmd) {
 		return m, nil
 	}
 	m.personaMode = mode
-	var persistErr error
-	switch {
-	case m.opts.OnModeChange != nil:
-		persistErr = m.opts.OnModeChange(mode)
-	case m.opts.StateDir != "":
-		persistErr = auth.SelectModeIn(m.opts.StateDir, mode)
-	}
 	m.setHint(fmt.Sprintf("Switched to %s mode (%s).", mode.Label(), mode.ShortLabel()))
 	var cmds []tea.Cmd
+	if m.opts.OnModeChange != nil {
+		onChange := m.opts.OnModeChange
+		cmds = append(cmds, m.rt.track(func() tea.Msg {
+			return modeSavedMsg{err: onChange(mode)}
+		}))
+	} else if m.opts.StateDir != "" {
+		stateDir := m.opts.StateDir
+		cmds = append(cmds, m.rt.track(func() tea.Msg {
+			return modeSavedMsg{err: auth.SelectModeIn(stateDir, mode)}
+		}))
+	}
 	if m.home.open || len(m.scrollback.lines) == 0 {
 		cmds = append(cmds, m.refreshHome())
-	}
-	if persistErr != nil {
-		cmds = append(cmds, m.notice(transcript.NoticeError, "Persona mode applies to this session only: "+chat.SafeLine(persistErr.Error())))
 	}
 	return m, tea.Batch(cmds...)
 }
@@ -780,15 +805,18 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 		"Chat            "+title+" · "+m.chatID,
 		"Connection      "+connection,
 	)
-	if m.opts.Backend != "" {
+	switch {
+	case m.isGateway():
+		lines = append(lines, "Backend         gateway (direct Nullify AI Gateway)", "Chat model      "+m.modelLabel())
+	case m.isExternalCLI():
 		lines = append(lines, "Backend         "+chat.SafeLine(m.opts.Backend)+" (provider default model)")
-	} else {
+	default:
 		lines = append(lines, "Chat model      "+m.modelLabel())
 	}
 	switch {
-	case m.opts.Backend != "":
+	case m.isExternalCLI():
 		lines = append(lines, "Tools           Read-only Nullify tools", "Local tools     off")
-	case isAgent(m.session):
+	case isAgent(m.session) && !m.isGateway():
 		lines = append(lines, "Tools           Managed by the coding agent", "Client folder   "+homeRelative(m.opts.Cwd))
 	default:
 		lines = append(lines, "Local tools     "+local, "Mode            "+modeName(m.mode()), "Folder          "+homeRelative(m.opts.Cwd))
@@ -798,7 +826,7 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 }
 
 func runPermissions(m model, _ string) (model, tea.Cmd) {
-	if isAgent(m.session) {
+	if isAgent(m.session) && !m.isGateway() {
 		return m, m.println("The coding agent manages its tools and permissions. Review approval requests in this chat.")
 	}
 	if m.opts.Local.Engine == nil || !m.localOn {

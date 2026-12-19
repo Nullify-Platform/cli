@@ -185,45 +185,26 @@ func buildSessionStartContextPack(ctx context.Context, c *api.Client, repo, _ st
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			data, err := doCmdAPIGet(ctx, c, "/context/repositories/"+url.PathEscape(repoID)+"/execution-recipes", nil)
-			if err != nil {
-				return
-			}
-			var resp struct {
-				Recipes []struct {
-					Name         string `json:"name"`
-					Verified     bool   `json:"verified"`
-					BuildCommand string `json:"buildCommand"`
-					TestCommand  string `json:"testCommand"`
-					RunCommand   string `json:"runCommand"`
-				} `json:"recipes"`
-			}
-			if json.Unmarshal(data, &resp) != nil || len(resp.Recipes) == 0 {
-				return
-			}
-			rec := resp.Recipes[0]
-			var parts []string
-			if rec.BuildCommand != "" {
-				parts = append(parts, "build: `"+output.Cell(rec.BuildCommand, 120)+"`")
-			}
-			if rec.TestCommand != "" {
-				parts = append(parts, "test: `"+output.Cell(rec.TestCommand, 120)+"`")
-			}
-			if rec.RunCommand != "" {
-				parts = append(parts, "run: `"+output.Cell(rec.RunCommand, 120)+"`")
-			}
-			if len(parts) > 0 {
-				recipeBlock = strings.Join(parts, " | ")
-			}
+			recipeBlock = fetchContextHookRecipe(ctx, c, repoID)
 		}()
 	}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		var lines []string
+		if grOut, grErr := c.ListManagerGroundrules(ctx, api.ListManagerGroundrulesInput{}); grErr == nil && grOut != nil {
+			for _, rule := range formatHookGroundRules(grOut.GroundRules) {
+				lines = append(lines, "- "+output.Cell(rule, 160))
+			}
+		}
+
 		procedural := models.ModelsMemoryMemoryClassProcedural
 		var anchors []string
-		if repo != "" {
+		if repoID != "" {
+			anchors = append(anchors, "repo:"+repoID)
+		}
+		if repo != "" && repo != repoID {
 			anchors = append(anchors, "repo:"+repo)
 		}
 		out, err := c.CreateContextMemoriesSearch(ctx, api.CreateContextMemoriesSearchInput{
@@ -233,19 +214,17 @@ func buildSessionStartContextPack(ctx context.Context, c *api.Client, repo, _ st
 			IncludeOrgWide: new(true),
 			Limit:          new(5),
 		})
-		if err != nil || out == nil || len(out.Results) == 0 {
-			return
-		}
-		var lines []string
-		for _, r := range out.Results[:min(len(out.Results), 5)] {
-			content := ""
-			if r.Memory.Content != nil {
-				content = *r.Memory.Content
+		if err == nil && out != nil {
+			for _, r := range out.Results[:min(len(out.Results), 5)] {
+				content := ""
+				if r.Memory.Content != nil {
+					content = *r.Memory.Content
+				}
+				if content == "" {
+					continue
+				}
+				lines = append(lines, "- "+output.Cell(content, 160))
 			}
-			if content == "" {
-				continue
-			}
-			lines = append(lines, "- "+output.Cell(content, 160))
 		}
 		rulesBlock = strings.Join(lines, "\n")
 	}()
@@ -259,33 +238,7 @@ func buildSessionStartContextPack(ctx context.Context, c *api.Client, repo, _ st
 			if err != nil {
 				return
 			}
-			var own struct {
-				Team          string   `json:"team"`
-				Lead          string   `json:"lead"`
-				SlackChannel  string   `json:"slackChannel"`
-				TicketProject string   `json:"ticketProject"`
-				Owners        []string `json:"owners"`
-			}
-			if json.Unmarshal(data, &own) != nil {
-				return
-			}
-			var parts []string
-			if own.Team != "" {
-				parts = append(parts, "Team: "+output.Cell(own.Team, 60))
-			}
-			if own.Lead != "" {
-				parts = append(parts, "Lead: "+output.Cell(own.Lead, 60))
-			}
-			if own.SlackChannel != "" {
-				parts = append(parts, "Slack: "+output.Cell(own.SlackChannel, 60))
-			}
-			if own.TicketProject != "" {
-				parts = append(parts, "Tickets: "+output.Cell(own.TicketProject, 40))
-			}
-			if len(own.Owners) > 0 {
-				parts = append(parts, "CODEOWNERS: "+output.Cell(strings.Join(own.Owners, ", "), 100))
-			}
-			ownerBlock = strings.Join(parts, " · ")
+			ownerBlock = formatHookCodeOwnership(data)
 		}()
 	}
 
@@ -452,4 +405,201 @@ func truncateBytes(s string, maxBytes int) string {
 		out = out[:len(out)-1]
 	}
 	return out + suffix
+}
+
+type hookCodeOwnerEntry struct {
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Username string `json:"username"`
+}
+
+func (e *hookCodeOwnerEntry) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		e.Name = strings.TrimSpace(s)
+		return nil
+	}
+	type alias hookCodeOwnerEntry
+	var raw alias
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*e = hookCodeOwnerEntry(raw)
+	return nil
+}
+
+func (e hookCodeOwnerEntry) label() string {
+	name := strings.TrimSpace(e.Name)
+	user := strings.TrimSpace(e.Username)
+	email := strings.TrimSpace(e.Email)
+	if name != "" && user != "" && !strings.EqualFold(name, user) {
+		return fmt.Sprintf("%s (@%s)", name, strings.TrimPrefix(user, "@"))
+	}
+	if name != "" {
+		return name
+	}
+	if user != "" {
+		if strings.HasPrefix(user, "@") {
+			return user
+		}
+		return "@" + user
+	}
+	return email
+}
+
+func formatHookCodeOwnership(data []byte) string {
+	var own struct {
+		Team          string               `json:"team"`
+		Lead          *hookCodeOwnerEntry  `json:"lead"`
+		SlackChannel  string               `json:"slackChannel"`
+		TicketProject string               `json:"ticketProject"`
+		Owners        []hookCodeOwnerEntry `json:"owners"`
+		Reviewers     []hookCodeOwnerEntry `json:"reviewers"`
+	}
+	if json.Unmarshal(data, &own) != nil {
+		return ""
+	}
+	var parts []string
+	if own.Team != "" {
+		parts = append(parts, "Team: "+output.Cell(own.Team, 60))
+	}
+	if own.Lead != nil {
+		if lead := own.Lead.label(); lead != "" {
+			parts = append(parts, "Lead: "+output.Cell(lead, 60))
+		}
+	}
+	if own.SlackChannel != "" {
+		parts = append(parts, "Slack: "+output.Cell(own.SlackChannel, 60))
+	}
+	if own.TicketProject != "" {
+		parts = append(parts, "Tickets: "+output.Cell(own.TicketProject, 40))
+	}
+	if len(own.Owners) > 0 {
+		var labels []string
+		for _, o := range own.Owners {
+			if l := o.label(); l != "" {
+				labels = append(labels, l)
+			}
+		}
+		if len(labels) > 0 {
+			parts = append(parts, "CODEOWNERS: "+output.Cell(strings.Join(labels, ", "), 100))
+		}
+	}
+	if len(own.Reviewers) > 0 {
+		var labels []string
+		for _, r := range own.Reviewers {
+			if l := r.label(); l != "" {
+				labels = append(labels, l)
+			}
+		}
+		if len(labels) > 0 {
+			parts = append(parts, "Reviewers: "+output.Cell(strings.Join(labels, ", "), 100))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func fetchContextHookRecipe(ctx context.Context, c *api.Client, repoID string) string {
+	var buildCmd, testCmd, runCmd string
+
+	if data, err := doCmdAPIGet(ctx, c, "/context/repositories/"+url.PathEscape(repoID)+"/execution-recipes", nil); err == nil {
+		var resp struct {
+			Recipes []struct {
+				BuildCommand string `json:"buildCommand"`
+				TestCommand  string `json:"testCommand"`
+				RunCommand   string `json:"runCommand"`
+			} `json:"recipes"`
+		}
+		if json.Unmarshal(data, &resp) == nil && len(resp.Recipes) > 0 {
+			buildCmd = resp.Recipes[0].BuildCommand
+			testCmd = resp.Recipes[0].TestCommand
+			runCmd = resp.Recipes[0].RunCommand
+		}
+	}
+
+	if buildCmd == "" && testCmd == "" && runCmd == "" {
+		if repoOut, err := c.GetContextRepositoriesRepositoryId(ctx, api.GetContextRepositoriesRepositoryIdInput{
+			RepositoryID: repoID,
+		}); err == nil && repoOut != nil {
+			for _, p := range repoOut.Repository.Projects {
+				if p.ID == nil || strings.TrimSpace(*p.ID) == "" {
+					continue
+				}
+				res, resErr := c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
+					RepositoryID: repoID,
+					ProjectID:    strings.TrimSpace(*p.ID),
+				})
+				if resErr != nil || res == nil || res.Resolution.Recipe == nil {
+					continue
+				}
+				for _, step := range res.Resolution.Recipe.Steps {
+					cmd := strings.TrimSpace(step.Command)
+					if cmd == "" {
+						continue
+					}
+					switch strings.ToLower(strings.TrimSpace(step.Phase)) {
+					case "build", "compile":
+						if buildCmd == "" {
+							buildCmd = cmd
+						}
+					case "test", "verify", "check":
+						if testCmd == "" {
+							testCmd = cmd
+						}
+					case "run", "start", "serve":
+						if runCmd == "" {
+							runCmd = cmd
+						}
+					}
+				}
+				if buildCmd != "" || testCmd != "" || runCmd != "" {
+					break
+				}
+			}
+		}
+	}
+
+	var parts []string
+	if buildCmd != "" {
+		parts = append(parts, "build: `"+output.Cell(buildCmd, 120)+"`")
+	}
+	if testCmd != "" {
+		parts = append(parts, "test: `"+output.Cell(testCmd, 120)+"`")
+	}
+	if runCmd != "" {
+		parts = append(parts, "run: `"+output.Cell(runCmd, 120)+"`")
+	}
+	return strings.Join(parts, " | ")
+}
+
+func formatHookGroundRules(gr *models.ModelsManagerGroundRules) []string {
+	if gr == nil {
+		return nil
+	}
+	var out []string
+	if gr.DisablePRCreation {
+		out = append(out, "Automated PR creation is disabled")
+	}
+	if gr.DisablePRComments {
+		out = append(out, "Automated PR comments are disabled")
+	}
+	if gr.DisablePRClosure {
+		out = append(out, "Automated PR closure is disabled")
+	}
+	if gr.DisableTicketCreation {
+		out = append(out, "Automated ticket creation is disabled")
+	}
+	if gr.DisableTicketComments {
+		out = append(out, "Automated ticket comments are disabled")
+	}
+	if gr.DisableTicketClosure {
+		out = append(out, "Automated ticket closure is disabled")
+	}
+	if gr.DisableChannelMessages {
+		out = append(out, "Automated channel messages are disabled")
+	}
+	if gr.DisableDirectMessages {
+		out = append(out, "Automated direct messages are disabled")
+	}
+	return out
 }

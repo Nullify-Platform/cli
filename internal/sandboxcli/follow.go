@@ -87,7 +87,11 @@ func (c *Client) Follow(
 
 		delivered := 0
 		terminalEvent := false
+		var maxEventSeq uint64
 		for _, ev := range resp.Events {
+			if ev.Seq > maxEventSeq {
+				maxEventSeq = ev.Seq
+			}
 			if ev.Seq <= cursor {
 				continue
 			}
@@ -102,8 +106,8 @@ func (c *Client) Follow(
 				}
 			}
 		}
-		if next := resp.EffectiveLastSeq(); next > cursor {
-			cursor = next
+		if maxEventSeq > cursor {
+			cursor = maxEventSeq
 		}
 
 		if delivered > 0 || resp.HasMore {

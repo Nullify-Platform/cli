@@ -153,7 +153,7 @@ func (m model) reviewPrepared(msg reviewPreparedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case msg.err != nil:
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
-			Text: "Could not prepare the review: " + chat.SafeLine(msg.err.Error())}, m.width))
+			Text: "Could not prepare the review: " + chat.SafeLine(msg.err.Error())}, m.mainWidth()))
 	case m.state.Turn != nil || m.review != nil:
 		m.setHint("Wait for this reply to finish, or press esc to stop it.")
 		return m, nil
@@ -181,10 +181,10 @@ func (m model) finishReview() (model, tea.Cmd) {
 	switch {
 	case errors.Is(err, review.ErrReviewIncomplete):
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
-			Text: "The review did not finish: Nullify did not send its summary, so the findings may be incomplete. Type /review to run it again."}, m.width))
+			Text: "The review did not finish: Nullify did not send its summary, so the findings may be incomplete. Type /review to run it again."}, m.mainWidth()))
 	case err != nil:
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
-			Text: "Could not show the review: " + chat.SafeLine(err.Error())}, m.width))
+			Text: "Could not show the review: " + chat.SafeLine(err.Error())}, m.mainWidth()))
 	}
 	return m, m.println(strings.TrimRight(chat.SafeText(report), "\n"))
 }

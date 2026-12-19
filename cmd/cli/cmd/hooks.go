@@ -38,9 +38,9 @@ type gitHook struct {
 }
 
 const preCommitScript = `if command -v nullify >/dev/null 2>&1; then
-  nullify secrets scan-staged || exit $?
+  nullify git check-commit --hook || exit $?
 else
-  echo "nullify: the Nullify CLI is not on PATH, so the staged changes were not scanned for secrets. Install it, or run 'nullify hooks uninstall'." >&2
+  echo "nullify: the Nullify CLI is not on PATH, so the staged changes were not checked. Install it, or run 'nullify hooks uninstall'." >&2
   exit 1
 fi`
 
@@ -51,7 +51,7 @@ else
   exit 1
 fi`
 
-const prePushScript = `nullify_refs=$(mktemp "${TMPDIR:-/tmp}/nullify-refs.XXXXXXXX") || exit 1
+const prePushCoreScript = `nullify_refs=$(mktemp "${TMPDIR:-/tmp}/nullify-refs.XXXXXXXX") || exit 1
 trap 'rm -f -- "$nullify_refs"' EXIT
 trap 'exit 1' HUP INT TERM
 cat >"$nullify_refs" || exit 1
@@ -60,6 +60,13 @@ exec <"$nullify_refs" || exit 1
 rm -f -- "$nullify_refs" || exit 1
 trap - EXIT HUP INT TERM
 unset nullify_refs`
+
+const prePushScript = `if command -v nullify >/dev/null 2>&1; then
+` + prePushCoreScript + `
+else
+  echo "nullify: the Nullify CLI is not on PATH, so the outgoing push was not checked. Install it, or run 'nullify hooks uninstall'." >&2
+  exit 1
+fi`
 
 var (
 	preCommitHook = gitHook{name: "pre-commit", script: preCommitScript}
@@ -74,7 +81,7 @@ func (h gitHook) end() string   { return "# <<< nullify " + h.name + " <<<" }
 func (h gitHook) block() string {
 	if h.name == "pre-push" && managedPush() {
 		if self, err := os.Executable(); err == nil {
-			h.script = strings.Replace(h.script, "nullify git check-push --hook", shellPath(filepath.ToSlash(self))+" git check-push --hook", 1)
+			h.script = strings.Replace(prePushCoreScript, "nullify git check-push --hook", shellPath(filepath.ToSlash(self))+" git check-push --hook", 1)
 		} else {
 			h.script = "echo 'Cannot locate the managed Nullify CLI.' >&2; exit 1"
 		}
@@ -277,7 +284,11 @@ func gitHooksDir(ctx context.Context) (string, error) {
 func gitRevParse(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"rev-parse"}, args...)...)
+	bin, err := checkedGitBinary()
+	if err != nil {
+		bin = "git"
+	}
+	cmd := exec.CommandContext(ctx, bin, append([]string{"rev-parse"}, args...)...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

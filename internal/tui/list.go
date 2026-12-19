@@ -16,7 +16,7 @@ func (m model) listWindow(header, width, first, selected, total int) listWindow 
 }
 
 func (m model) sessionRows() listWindow {
-	return m.listWindow(2, max(20, min(m.width, 110)), m.picker.first, m.picker.selected, len(m.picker.sessions))
+	return m.listWindow(2, max(20, min(m.mainWidth(), 110)), m.picker.first, m.picker.selected, len(m.picker.sessions))
 }
 
 func (m model) modelRows() listWindow {
@@ -30,18 +30,24 @@ func (m model) canPointList() bool {
 		return false
 	}
 	if m.info != nil {
+		if m.info.kind == infoFleet {
+			return !m.fleetOverlayModalActive()
+		}
 		return m.info.kind == infoModel || m.info.kind == infoWork
 	}
 	return m.overlay == overlayPicker && m.picker != nil
 }
 
-func (m model) pointList(msg tea.MouseMsg) {
+func (m model) pointList(msg tea.MouseMsg) model {
+	if p := m.info; p != nil && p.kind == infoFleet {
+		return m.pointFleetList(msg)
+	}
 	var rows listWindow
 	var selected *int
 	var count int
 	if p := m.info; p != nil && p.kind == infoWork {
 		if p.work.cancel != nil {
-			return
+			return m
 		}
 		if p.work.detail != "" {
 			if wheel, ok := msg.(tea.MouseWheelMsg); ok {
@@ -52,7 +58,7 @@ func (m model) pointList(msg tea.MouseMsg) {
 					m.scrollWork("down")
 				}
 			}
-			return
+			return m
 		}
 		rows = m.workRows()
 		selected, count = &p.selected, len(p.work.page.Items)
@@ -69,7 +75,7 @@ func (m model) pointList(msg tea.MouseMsg) {
 	e := msg.Mouse()
 	index := rows.first + e.Y - rows.top
 	if e.Y >= m.height-1 || index < rows.first || index >= rows.last || e.X < 1 || e.X >= rows.width-1 {
-		return
+		return m
 	}
 	switch msg.(type) {
 	case tea.MouseClickMsg:
@@ -84,4 +90,5 @@ func (m model) pointList(msg tea.MouseMsg) {
 			*selected = min(count-1, *selected+1)
 		}
 	}
+	return m
 }

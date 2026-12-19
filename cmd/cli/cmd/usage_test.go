@@ -4,14 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/gateway"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
+
+func attachOutputFlag(cmd *cobra.Command) {
+	cmd.PersistentFlags().StringP("output", "o", "json", "Output format")
+}
 
 func TestUsageStatusCommand(t *testing.T) {
 	payload := `{
@@ -38,6 +47,10 @@ func TestUsageStatusCommand(t *testing.T) {
 		]
 	}`
 
+	origNow := usageNow
+	t.Cleanup(func() { usageNow = origNow })
+	usageNow = func() time.Time { return time.Date(2026, 12, 19, 19, 48, 0, 0, time.UTC) }
+
 	var capturedPath string
 	origFactory := usageClientFactory
 	t.Cleanup(func() { usageClientFactory = origFactory })
@@ -55,11 +68,12 @@ func TestUsageStatusCommand(t *testing.T) {
 		})), nil
 	}
 
-	t.Run("human output with progress bars and breakdown", func(t *testing.T) {
+	t.Run("human table output with progress bars, relative reset countdown, and breakdown", func(t *testing.T) {
 		cmd := newUsageCmd()
+		attachOutputFlag(cmd)
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
-		cmd.SetArgs([]string{"status"})
+		cmd.SetArgs([]string{"status", "-o", "table"})
 		require.NoError(t, cmd.Execute())
 
 		out := buf.String()
@@ -69,7 +83,8 @@ func TestUsageStatusCommand(t *testing.T) {
 		require.Contains(t, out, "75%")
 		require.Contains(t, out, "$420.00 / $1000.00")
 		require.Contains(t, out, "42%")
-		require.Contains(t, out, "2026-12-20T00:00:00Z")
+		require.Contains(t, out, "2026-12-20T00:00:00Z (resets in 4h 12m)")
+		require.Contains(t, out, "2027-01-01T00:00:00Z (resets in 12d 4h)")
 		require.Contains(t, out, "claude-sonnet-4-6")
 		require.Contains(t, out, "cli_chat")
 		require.Contains(t, out, "ai_gateway")
@@ -77,8 +92,22 @@ func TestUsageStatusCommand(t *testing.T) {
 		require.Contains(t, out, "cli_proxy")
 	})
 
+	t.Run("bare nullify usage defaults to status", func(t *testing.T) {
+		capturedPath = ""
+		cmd := newUsageCmd()
+		attachOutputFlag(cmd)
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"-o", "table"})
+		require.NoError(t, cmd.Execute())
+
+		require.Equal(t, "/admin/ai-limits/me", capturedPath)
+		require.Contains(t, buf.String(), "AI Usage & Limits")
+	})
+
 	t.Run("json flag outputs valid JSON", func(t *testing.T) {
 		cmd := newUsageCmd()
+		attachOutputFlag(cmd)
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
 		cmd.SetArgs([]string{"status", "--json"})
@@ -88,13 +117,286 @@ func TestUsageStatusCommand(t *testing.T) {
 		require.NoError(t, json.Unmarshal(buf.Bytes(), &decoded))
 		require.Equal(t, "user-42", decoded.UserID)
 		require.Equal(t, int64(3750), decoded.DailySpentCents)
+		require.NotNil(t, decoded.DailyLimitCentsPtr)
+		require.Equal(t, int64(5000), *decoded.DailyLimitCentsPtr)
+		require.Equal(t, int64(5000), decoded.DailyLimitCents)
 		require.Len(t, decoded.BySource, 4)
+	})
+
+	t.Run("yaml output format supported", func(t *testing.T) {
+		cmd := newUsageCmd()
+		attachOutputFlag(cmd)
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"status", "-o", "yaml"})
+		require.NoError(t, cmd.Execute())
+
+		out := buf.String()
+		require.Contains(t, out, "userId: user-42")
+		require.Contains(t, out, "dailySpentCents: 3750")
+	})
+}
+
+func TestUsageZeroHardCapVsUnlimited(t *testing.T) {
+	payload := `{
+		"userId": "user-cap",
+		"dailySpentCents": 0,
+		"dailyLimitCents": 0,
+		"monthlySpentCents": 1200,
+		"monthlyLimitCents": null,
+		"enforcementMode": "hard_block",
+		"hardBlocked": true
+	}`
+
+	origFactory := usageClientFactory
+	t.Cleanup(func() { usageClientFactory = origFactory })
+	usageClientFactory = func(context.Context) (*api.Client, error) {
+		return api.NewClient("acme.nullify.ai", "tok", nil, api.WithHTTPClient(&http.Client{
+			Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(payload)),
+					Request:    r,
+				}, nil
+			}),
+		})), nil
+	}
+
+	cmd := newUsageCmd()
+	attachOutputFlag(cmd)
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"-o", "table"})
+	require.NoError(t, cmd.Execute())
+
+	out := buf.String()
+	require.Contains(t, out, "$0.00 / $0.00")
+	require.Contains(t, out, "$12.00 / unlimited")
+}
+
+func TestUsageAdminDefaultsAndUsersAndExitCodes(t *testing.T) {
+	t.Run("defaults subcommand", func(t *testing.T) {
+		var gotPath string
+		origFactory := usageClientFactory
+		t.Cleanup(func() { usageClientFactory = origFactory })
+		usageClientFactory = func(context.Context) (*api.Client, error) {
+			return api.NewClient("acme.nullify.ai", "tok", nil, api.WithHTTPClient(&http.Client{
+				Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					gotPath = r.URL.Path
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(strings.NewReader(`{
+							"defaults": {
+								"enabled": true,
+								"dailyLimitCents": 0,
+								"monthlyLimitCents": null,
+								"softWarningPct": 80,
+								"enforcementMode": "hard_block",
+								"allowedModels": ["claude-sonnet-4-6"],
+								"updatedBy": "admin@acme.test",
+								"updatedAt": "2026-12-19T10:00:00Z"
+							}
+						}`)),
+						Request: r,
+					}, nil
+				}),
+			})), nil
+		}
+
+		cmd := newUsageCmd()
+		attachOutputFlag(cmd)
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"defaults", "-o", "table"})
+		require.NoError(t, cmd.Execute())
+
+		out := buf.String()
+		require.Equal(t, "/admin/settings/ai-limits/defaults", gotPath)
+		require.Contains(t, out, "Organization AI Limit Defaults")
+		require.Contains(t, out, "Daily limit:   $0.00")
+		require.Contains(t, out, "Monthly limit: unlimited")
+		require.Contains(t, out, "claude-sonnet-4-6")
+	})
+
+	t.Run("users subcommand with search and limit", func(t *testing.T) {
+		var gotPath, gotQuery string
+		origFactory := usageClientFactory
+		t.Cleanup(func() { usageClientFactory = origFactory })
+		usageClientFactory = func(context.Context) (*api.Client, error) {
+			return api.NewClient("acme.nullify.ai", "tok", nil, api.WithHTTPClient(&http.Client{
+				Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					gotPath = r.URL.Path
+					gotQuery = r.URL.RawQuery
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(strings.NewReader(`{
+							"users": [
+								{
+									"userId": "u-1",
+									"username": "alice",
+									"dailySpentCents": 500,
+									"dailyLimitCents": 0,
+									"monthlySpentCents": 1500,
+									"monthlyLimitCents": null,
+									"hardBlocked": true,
+									"hasOverride": false
+								}
+							]
+						}`)),
+						Request: r,
+					}, nil
+				}),
+			})), nil
+		}
+
+		cmd := newUsageCmd()
+		attachOutputFlag(cmd)
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"users", "--search", "alice", "--limit", "10", "-o", "table"})
+		require.NoError(t, cmd.Execute())
+
+		out := buf.String()
+		require.Equal(t, "/admin/settings/ai-limits/users", gotPath)
+		require.Contains(t, gotQuery, "search=alice")
+		require.Contains(t, gotQuery, "limit=10")
+		require.Contains(t, out, "alice")
+		require.Contains(t, out, "HARD BLOCKED")
+		require.Contains(t, out, "$5.00 / $0.00")
+		require.Contains(t, out, "$15.00 / unlimited")
+	})
+
+	t.Run("usage exit codes map 401/403 to authError (2) and 500/network to networkError (3)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			status   int
+			netErr   error
+			wantCode int
+		}{
+			{"401 unauthorized", http.StatusUnauthorized, nil, ExitAuthError},
+			{"403 forbidden", http.StatusForbidden, nil, ExitAuthError},
+			{"500 internal error", http.StatusInternalServerError, nil, ExitNetworkError},
+			{"network dial error", 0, errors.New("connection refused"), ExitNetworkError},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				origFactory := usageClientFactory
+				t.Cleanup(func() { usageClientFactory = origFactory })
+				usageClientFactory = func(context.Context) (*api.Client, error) {
+					return api.NewClient("acme.nullify.ai", "tok", nil, api.WithHTTPClient(&http.Client{
+						Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+							if tc.netErr != nil {
+								return nil, tc.netErr
+							}
+							return &http.Response{
+								StatusCode: tc.status,
+								Header:     http.Header{"Content-Type": []string{"application/json"}},
+								Body:       io.NopCloser(strings.NewReader(`{"error":"denied"}`)),
+								Request:    r,
+							}, nil
+						}),
+					})), nil
+				}
+
+				cmd := newUsageCmd()
+				attachOutputFlag(cmd)
+				cmd.SilenceErrors = true
+				cmd.SilenceUsage = true
+				cmd.SetArgs([]string{"status"})
+				err := cmd.Execute()
+				require.Error(t, err)
+				require.Equal(t, tc.wantCode, ExitCodeForError(err))
+			})
+		}
+	})
+}
+
+func TestGatewayStatusOutputFormatsAndExitCodes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer forbidden":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"blocked by policy"}`))
+		case "Bearer server-err":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"message":"upstream down"}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(gateway.GatewayToken{
+				Token:         "gw-jwt",
+				ExpiresAt:     time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC),
+				GatewayURL:    "https://gw.acme.test",
+				UserID:        "u-1",
+				TenantID:      "t-1",
+				AllowedModels: []string{"claude-sonnet-4-5"},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	setFactory := func(authTok string) {
+		orig := gatewayTokenManagerFactory
+		t.Cleanup(func() { gatewayTokenManagerFactory = orig })
+		gatewayTokenManagerFactory = func(context.Context) (*gateway.TokenManager, error) {
+			return gateway.NewTokenManager(gateway.TokenManagerConfig{
+				BaseURL:    srv.URL,
+				AuthToken:  func(context.Context) (string, error) { return authTok, nil },
+				HTTPClient: srv.Client(),
+			})
+		}
+	}
+
+	t.Run("table, json, and yaml formats", func(t *testing.T) {
+		setFactory("ok")
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"status", "-o", "table"}, "AI Gateway:     connected"},
+			{[]string{"status", "--json"}, `"gatewayUrl": "https://gw.acme.test"`},
+			{[]string{"status", "-o", "yaml"}, "gatewayUrl: https://gw.acme.test"},
+		} {
+			cmd := newGatewayCmd()
+			attachOutputFlag(cmd)
+			var buf bytes.Buffer
+			cmd.SetOut(&buf)
+			cmd.SetArgs(tc.args)
+			require.NoError(t, cmd.Execute())
+			require.Contains(t, buf.String(), tc.want)
+		}
+	})
+
+	t.Run("403 maps to ExitAuthError and 502 maps to ExitNetworkError", func(t *testing.T) {
+		setFactory("forbidden")
+		cmd := newGatewayCmd()
+		attachOutputFlag(cmd)
+		cmd.SilenceErrors = true
+		cmd.SilenceUsage = true
+		cmd.SetArgs([]string{"status"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		require.Equal(t, ExitAuthError, ExitCodeForError(err))
+
+		setFactory("server-err")
+		cmd2 := newGatewayCmd()
+		attachOutputFlag(cmd2)
+		cmd2.SilenceErrors = true
+		cmd2.SilenceUsage = true
+		cmd2.SetArgs([]string{"status"})
+		err = cmd2.Execute()
+		require.Error(t, err)
+		require.Equal(t, ExitNetworkError, ExitCodeForError(err))
 	})
 }
 
 func TestUsageProgressBarEdgeCases(t *testing.T) {
-	require.Contains(t, usageProgressBar(0, 0, 10), "n/a")
-	require.Equal(t, "[##########] 100%", usageProgressBar(100, 100, 10))
-	require.Equal(t, "[##########] 150%", usageProgressBar(150, 100, 10))
-	require.Equal(t, "[----------]   0%", usageProgressBar(0, 100, 10))
+	zero := int64(0)
+	hundred := int64(100)
+	require.Contains(t, usageProgressBar(0, nil, 10), "n/a")
+	require.Equal(t, "[##########] 100%", usageProgressBar(0, &zero, 10))
+	require.Equal(t, "[##########] 100%", usageProgressBar(100, &hundred, 10))
+	require.Equal(t, "[##########] 150%", usageProgressBar(150, &hundred, 10))
+	require.Equal(t, "[----------]   0%", usageProgressBar(0, &hundred, 10))
 }

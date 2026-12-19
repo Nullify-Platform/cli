@@ -34,6 +34,13 @@ func TestProfilePaths(t *testing.T) {
 	if _, err := Profile("relative", "sh"); err == nil {
 		t.Error("accepted relative home")
 	}
+	zshProfiles, err := Profiles(home, "zsh")
+	if err != nil || len(zshProfiles) != 2 || zshProfiles[0] != filepath.Join(home, ".zshrc") || zshProfiles[1] != filepath.Join(home, ".zshenv") {
+		t.Fatalf("Profiles(zsh) = %v, %v", zshProfiles, err)
+	}
+	if cmd, err := Activation(filepath.Join(home, ".zshenv"), filepath.Join(home, "bin")); err != nil || !strings.Contains(cmd, "export PATH=") {
+		t.Fatalf("Activation(.zshenv) = %q, %v", cmd, err)
+	}
 	if runtime.GOOS == "darwin" {
 		for _, name := range []string{".profile", ".bash_login", ".bash_profile"} {
 			writeTestProfile(t, filepath.Join(home, name), "")

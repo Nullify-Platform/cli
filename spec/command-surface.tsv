@@ -1111,7 +1111,7 @@ nullify daemon stop				active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
 nullify doctor			firewall,managed,report,shell	active
-nullify findings			all,debug,from,limit,repo,severity,status,to,type	active
+nullify findings			all,debug,from,limit,priority,repo,severity,status,to,type	active
 nullify findings allowlist	<finding-id>		allowlist-type,reason,type	active
 nullify findings archive	<finding-id>		type	active
 nullify findings create-ticket	<finding-id>		type	active
@@ -1121,22 +1121,24 @@ nullify findings fix-diff	<finding-id>		type	active
 nullify findings fix-status	<finding-id>		type	active
 nullify findings get	<finding-id>		type	active
 nullify findings get-feedback	<finding-id>			active
-nullify findings list			all,debug,from,limit,repo,severity,status,to,type	active
+nullify findings list			all,debug,from,limit,priority,repo,severity,status,to,type	active
 nullify findings mark-false-positive	<finding-id>		reason,type	active
 nullify findings triage	<finding-id>		type	active
 nullify findings unallowlist	<finding-id>		reason,type	active
 nullify findings unarchive	<finding-id>		type	active
 nullify findings unmark-false-positive	<finding-id>		type	active
 nullify firewall				active
-nullify firewall doctor			shell	active
+nullify firewall doctor			json,no-cache,shell	active
 nullify firewall setup			dry-run,shell,yes	active
+nullify firewall status			json,no-cache,shell	active
+nullify firewall test			json,no-cache,shell	active
 nullify firewall uninstall			dry-run,shell,yes	active
-nullify fix	<finding-id>		create-pr,no-wait,timeout,type,wait-for-pr	active
+nullify fix	<finding-id>		batch,confirm,create-pr,dry-run,limit,no-wait,priority,repo,severity,timeout,type,wait-for-pr	active
 nullify gateway				active
 nullify gateway exec	[--provider anthropic|openai|all] -- <cmd> [args...]		provider	active
 nullify gateway proxy			json,port,provider	active
 nullify gateway status			json	active
-nullify git	<command> [arguments...]		approval,directory,override-reason,request-approval	active
+nullify git	<command> [arguments...]		approval,directory,no-cache,override-reason,request-approval	active
 nullify hooks				active
 nullify hooks approve				active
 nullify hooks install			commit-msg,pre-commit,pre-push,yes	active
@@ -1146,7 +1148,7 @@ nullify hooks uninstall			commit-msg,pre-commit,pre-push	active
 nullify hosts				active
 nullify hosts add	<name>		agent,dir,env,remote-bin,ssh,transport	active
 nullify hosts doctor	<name>		json	active
-nullify hosts install-daemon	<name>		service	active
+nullify hosts install-daemon	<name>		install-cli,service	active
 nullify hosts list			json	active
 nullify hosts remove	<name>			active
 nullify init				active
@@ -1165,16 +1167,21 @@ nullify open				active
 nullify org				active
 nullify org list				active
 nullify org use	<name|id>			active
-nullify packages				active
+nullify packages			no-cache	active
 nullify packages aliases	[manager...]		powershell	active
 nullify packages audit	[dir]		fail-on,json,lockfile	active
 nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
 nullify packages docker				active
 nullify packages docker build	<context-directory>		dockerfile-sha256,ecosystem,file,gateway,tag	active
 nullify packages docker plan			ecosystem	active
+nullify packages exceptions			json,limit,state	active
 nullify packages explain	<ecosystem>:<name>[@version]		json	active
 nullify packages overrides			json,limit	active
+nullify packages policy			json	active
 nullify packages request	<ecosystem>:<name>[@version]		days,json,reason	active
+nullify packages requests			json,limit,state	active
+nullify packages requests approve	<request-id>		days,json,note,override,scope-kind,scope-value	active
+nullify packages requests deny	<request-id>		json,note	active
 nullify packages run	-- <manager> [arguments...]		managed,override-reason	active
 nullify packages shims	<new-directory>			active
 nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
@@ -1371,7 +1378,7 @@ nullify selfhosted vulndata import	<bundle>		apply,bucket-prefix,db-snapshot,des
 nullify selfhosted vulndata status				active
 nullify session			server,transport	active
 nullify session attach	<name>			active
-nullify session list				active
+nullify session list			json	active
 nullify session new	<name>		agent,detach,dir,via-gateway	active
 nullify session stop	<name>		yes	active
 nullify status				active
@@ -1386,8 +1393,10 @@ nullify tools list				active
 nullify tools run	-- <tool> [arguments...]			active
 nullify tools sync				active
 nullify update			background,check	active
-nullify usage				active
-nullify usage status			json	active
+nullify usage			json	active
+nullify usage defaults				active
+nullify usage status				active
+nullify usage users			limit,offset,search	active
 nullify version				active
 nullify vuln	<CVE id>			active
 nullify whoami				active

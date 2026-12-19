@@ -2,16 +2,17 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/api/models"
 )
 
 func registerExecutionRecipeTool(s *server.MCPServer, c *api.Client, d Defaults) {
@@ -34,16 +35,64 @@ func registerExecutionRecipeTool(s *server.MCPServer, c *api.Client, d Defaults)
 			}
 			projectID := strings.TrimSpace(getStringArg(args, "project_id"))
 			if projectID != "" {
-				return wrapTyped(c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
+				return redactToolResult(wrapTyped(c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
 					RepositoryID: repoID,
 					ProjectID:    projectID,
-				}))
+				})))
 			}
 
 			data, err := doAPIGet(ctx, c, "/context/repositories/"+url.PathEscape(repoID)+"/execution-recipes", nil)
-			return wrapRaw(data, err)
+			if err == nil && hasExecutionRecipePayload(data) {
+				return redactToolResult(wrapRaw(data, nil))
+			}
+			if err == nil || isHTTPStatus(err, http.StatusNotFound) || isHTTPStatus(err, http.StatusMethodNotAllowed) {
+				if fallback, fbErr := fetchPerProjectExecutionRecipes(ctx, c, repoID); fbErr == nil && len(fallback) > 0 {
+					return redactToolResult(wrapTyped(&struct {
+						RepositoryID string                                            `json:"repositoryId"`
+						Resolutions  []models.EndpointsGetProjectExecutionRecipeOutput `json:"resolutions"`
+					}{
+						RepositoryID: repoID,
+						Resolutions:  fallback,
+					}, nil))
+				}
+			}
+			return redactToolResult(wrapRaw(data, err))
 		},
 	)
+}
+
+func hasExecutionRecipePayload(data []byte) bool {
+	var env struct {
+		Recipes    []json.RawMessage `json:"recipes"`
+		Resolution json.RawMessage   `json:"resolution"`
+	}
+	if json.Unmarshal(data, &env) != nil {
+		return false
+	}
+	return len(env.Recipes) > 0 || (len(env.Resolution) > 0 && string(env.Resolution) != "null")
+}
+
+func fetchPerProjectExecutionRecipes(ctx context.Context, c *api.Client, repoID string) ([]models.EndpointsGetProjectExecutionRecipeOutput, error) {
+	repoOut, err := c.GetContextRepositoriesRepositoryId(ctx, api.GetContextRepositoriesRepositoryIdInput{
+		RepositoryID: repoID,
+	})
+	if err != nil || repoOut == nil {
+		return nil, err
+	}
+	var out []models.EndpointsGetProjectExecutionRecipeOutput
+	for _, p := range repoOut.Repository.Projects {
+		if p.ID == nil || strings.TrimSpace(*p.ID) == "" {
+			continue
+		}
+		res, resErr := c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
+			RepositoryID: repoID,
+			ProjectID:    strings.TrimSpace(*p.ID),
+		})
+		if resErr == nil && res != nil {
+			out = append(out, *res)
+		}
+	}
+	return out, nil
 }
 
 func registerVaultAndRecipeTools(s *server.MCPServer, c *api.Client, d Defaults) {
@@ -58,29 +107,15 @@ func registerVaultAndRecipeTools(s *server.MCPServer, c *api.Client, d Defaults)
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args := req.GetArguments()
-			params := url.Values{}
-			if search := strings.TrimSpace(getStringArg(args, "search")); search != "" {
-				params.Set("search", search)
+			search := getStringArg(args, "search")
+			if err := checkSecretInput("search", search); err != nil {
+				return toolError(err), nil
 			}
-			if limit := getIntArg(args, "limit", 0); limit > 0 {
-				params.Set("limit", strconv.Itoa(limit))
-			}
-			if offset := getIntArg(args, "offset", 0); offset > 0 {
-				params.Set("offset", strconv.Itoa(offset))
-			}
-
-			data, err := doAPIGet(ctx, c, "/context/vault/file", params)
-			if err != nil && (isHTTPStatus(err, http.StatusNotFound) || isHTTPStatus(err, http.StatusMethodNotAllowed)) {
-				out, fallbackErr := c.ListContextVaultFiles(ctx, api.ListContextVaultFilesInput{
-					Search: optionalString(getStringArg(args, "search")),
-					Limit:  optionalPositive(getIntArg(args, "limit", 0)),
-					Offset: optionalPositive(getIntArg(args, "offset", 0)),
-				})
-				if fallbackErr == nil {
-					return wrapTyped(out, nil)
-				}
-			}
-			return wrapRaw(data, err)
+			return redactToolResult(wrapTyped(c.ListContextVaultFiles(ctx, api.ListContextVaultFilesInput{
+				Search: optionalString(search),
+				Limit:  optionalPositive(getIntArg(args, "limit", 0)),
+				Offset: optionalPositive(getIntArg(args, "offset", 0)),
+			})))
 		},
 	)
 
@@ -99,13 +134,13 @@ func registerVaultAndRecipeTools(s *server.MCPServer, c *api.Client, d Defaults)
 			if docID == "" {
 				return toolError(errors.New("document_id is required")), nil
 			}
-			return wrapTyped(c.ListContextVaultDocumentDocumentIdText(ctx, api.ListContextVaultDocumentDocumentIdTextInput{
+			return redactToolResult(wrapTyped(c.ListContextVaultDocumentDocumentIdText(ctx, api.ListContextVaultDocumentDocumentIdTextInput{
 				DocumentID: docID,
 				StartPage:  optionalPositive(getIntArg(args, "start_page", 0)),
 				EndPage:    optionalPositive(getIntArg(args, "end_page", 0)),
 				MaxChars:   optionalPositive(getIntArg(args, "max_chars", 0)),
 				NextToken:  optionalString(getStringArg(args, "next_token")),
-			}))
+			})))
 		},
 	)
 }

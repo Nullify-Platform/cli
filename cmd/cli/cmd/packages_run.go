@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,17 +13,85 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/toolchain"
 	"github.com/spf13/cobra"
 )
 
-var packageManagers = map[string]pkgpolicy.Ecosystem{
-	"npm": "npm", "npx": "npm", "pnpm": "npm", "pnpx": "npm", "yarn": "npm", "bun": "npm", "bunx": "npm",
-	"pip": "pypi", "pip3": "pypi", "uv": "pypi", "uvx": "pypi", "pipx": "pypi", "poetry": "pypi", "pdm": "pypi", "pipenv": "pypi",
-	"conda": "conda", "mamba": "conda", "micromamba": "conda", "pixi": "conda",
-	"deno": "npm", "volta": "npm", "cargo": pkgpolicy.EcosystemCargo, "go": pkgpolicy.EcosystemGo,
-	"gem": pkgpolicy.EcosystemGem, "bundle": pkgpolicy.EcosystemGem, "brew": pkgpolicy.EcosystemBrew,
+var packageManagers = buildPackageManagers()
+
+func buildPackageManagers() map[string]pkgpolicy.Ecosystem {
+	raw := localfirewall.ManagerEcosystems()
+	out := make(map[string]pkgpolicy.Ecosystem, len(raw))
+	for name, eco := range raw {
+		out[name] = pkgpolicy.Ecosystem(eco)
+	}
+	return out
+}
+
+func packageOverrideReason(cmd *cobra.Command) string {
+	if cmd != nil && cmd.Flags().Lookup("override-reason") != nil {
+		if reason, _ := cmd.Flags().GetString("override-reason"); reason != "" {
+			return reason
+		}
+	}
+	return os.Getenv("NULLIFY_PKG_OVERRIDE_REASON")
+}
+
+func isPythonPackageManagerArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+			return false
+		}
+		if a == "-c" || strings.HasPrefix(a, "-c") {
+			return false
+		}
+		if a == "-W" || a == "-X" || a == "--check-hash-based-pycs" {
+			i++
+			continue
+		}
+		var mod string
+		switch {
+		case a == "-m":
+			if i+1 >= len(args) {
+				return false
+			}
+			mod = strings.ToLower(args[i+1])
+		case strings.HasPrefix(a, "-m") && len(a) > 2:
+			mod = strings.ToLower(a[2:])
+		case !strings.HasPrefix(a, "--") && len(a) > 2 && strings.HasSuffix(a, "m"):
+			if i+1 >= len(args) {
+				return false
+			}
+			mod = strings.ToLower(args[i+1])
+		default:
+			continue
+		}
+		return mod == "pip" || strings.HasPrefix(mod, "pip3") || mod == "uv" || mod == "pipx" || mod == "poetry" || mod == "pdm" || mod == "pipenv"
+	}
+	return false
+}
+
+func isRubyPackageManagerArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+			return false
+		}
+		if a == "-S" {
+			if i+1 >= len(args) {
+				return false
+			}
+			sub := strings.ToLower(filepath.Base(args[i+1]))
+			return sub == "gem" || sub == "bundle" || sub == "bundler"
+		}
+		if a == "-e" || a == "-E" || a == "-I" || a == "-r" || a == "-C" {
+			i++
+		}
+	}
+	return false
 }
 
 var packagesRunCmd = &cobra.Command{
@@ -35,7 +104,7 @@ var packagesRunCmd = &cobra.Command{
 			return usageError("use packages run -- followed by a supported manager and its arguments")
 		}
 		required, _ := cmd.Flags().GetBool("managed")
-		overrideReason, _ := cmd.Flags().GetString("override-reason")
+		overrideReason := packageOverrideReason(cmd)
 		return runCheckedPackageWithOverride(cmd, args, required, overrideReason)
 	},
 }
@@ -45,6 +114,15 @@ func runCheckedPackage(cmd *cobra.Command, args []string, required bool) error {
 }
 
 func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required bool, overrideReason string) error {
+	ctx := packagesContext(cmd)
+	if !required && managedGateway() == "" {
+		if (args[0] == "python" || args[0] == "python3") && !isPythonPackageManagerArgs(args[1:]) {
+			return runNativeManager(ctx, args)
+		}
+		if args[0] == "ruby" && !isRubyPackageManagerArgs(args[1:]) {
+			return runNativeManager(ctx, args)
+		}
+	}
 	eco := launchEcosystem(args[0])
 	if err := validateManagedRun(managedSettings, args, required, os.Environ()); err != nil {
 		return err
@@ -64,12 +142,11 @@ func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required b
 	if err != nil {
 		return err
 	}
-	ctx := cmd.Context()
 	pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
 	if install {
 		report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).CheckManager(ctx, pkgs, args[0])
-		report.DenyUnchecked = true
-		if err := enforcePackageRunReport(ctx, cmd.ErrOrStderr(), report, args, command, overrideReason); err != nil {
+		report.DenyUnchecked = required || managedGateway() != "" || managedDenyUnchecked(managedSettings)
+		if err := enforcePackageRunReport(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), stdinIsTTY(), report, args, command, overrideReason); err != nil {
 			return err
 		}
 	}
@@ -97,25 +174,40 @@ func resolvePackagePolicySettings(ctx context.Context) (pkgpolicy.PolicySettings
 	if err != nil {
 		return defaults, nil
 	}
-	settings, err := pkgpolicy.FetchPolicySettings(ctx, c)
+	settings, err := pkgpolicy.FetchPolicySettingsCached(ctx, c)
 	if err != nil {
 		return defaults, c
 	}
 	return settings, c
 }
 
-func enforcePackageRunReport(ctx context.Context, errOut io.Writer, report pkgpolicy.Report, args []string, command, overrideReason string) error {
+func enforcePackageRunReport(ctx context.Context, in io.Reader, errOut io.Writer, interactive bool, report pkgpolicy.Report, args []string, command, overrideReason string) error {
 	var settings pkgpolicy.PolicySettings
 	var client *api.Client
 	if report.Outcome() != pkgpolicy.OutcomeAllowed {
 		settings, client = resolvePackagePolicySettings(ctx)
 	}
-	return evaluateAndEnforcePackageRun(ctx, errOut, report, settings, client, args, command, overrideReason)
+	return evaluateAndEnforcePackageRunWithInput(ctx, in, errOut, interactive, report, settings, client, args, command, overrideReason)
 }
 
 func evaluateAndEnforcePackageRun(
 	ctx context.Context,
 	errOut io.Writer,
+	report pkgpolicy.Report,
+	settings pkgpolicy.PolicySettings,
+	client *api.Client,
+	args []string,
+	command string,
+	overrideReason string,
+) error {
+	return evaluateAndEnforcePackageRunWithInput(ctx, nil, errOut, false, report, settings, client, args, command, overrideReason)
+}
+
+func evaluateAndEnforcePackageRunWithInput(
+	ctx context.Context,
+	in io.Reader,
+	errOut io.Writer,
+	interactive bool,
 	report pkgpolicy.Report,
 	settings pkgpolicy.PolicySettings,
 	client *api.Client,
@@ -139,10 +231,31 @@ func evaluateAndEnforcePackageRun(
 		return nil
 	}
 
+	if overrideReason == "" && eval.Overridable && interactive && in != nil {
+		fmt.Fprint(errOut, report.Text())
+		reader := bufio.NewReader(in)
+		ok, confirmErr := confirm(reader, errOut, "Override this block? [y/N] ")
+		if confirmErr == nil && ok {
+			fmt.Fprint(errOut, "Override reason (8-512 chars): ")
+			line, readErr := reader.ReadString('\n')
+			if readErr == nil || errors.Is(readErr, io.EOF) {
+				overrideReason = strings.TrimSpace(line)
+			}
+		}
+		if overrideReason == "" {
+			for _, v := range eval.Blocked {
+				if v.Requestable {
+					fmt.Fprintf(errOut, "  To request an exception: %s\n", pkgpolicy.ExceptionRequestHint(v.Package))
+				}
+			}
+			return packagesExit(report)
+		}
+	}
+
 	if overrideReason != "" {
 		if !eval.Overridable {
 			fmt.Fprint(errOut, report.Text())
-			return withExitCode(ExitFindings, errors.New("this package block cannot be overridden (hard block or non-overridable rule such as malware, canary, tenant_deny, or disallowed license rule)"))
+			return withExitCode(ExitFindings, errors.New("this package block cannot be overridden (hard block or non-overridable rule such as malware, canary, tenant_deny, reserved_name, private_namespace, cooldown_unknown, or disallowed license rule)"))
 		}
 		cleanReason, err := pkgpolicy.ValidateOverrideReason(overrideReason)
 		if err != nil {
@@ -157,17 +270,25 @@ func evaluateAndEnforcePackageRun(
 				Reason:         cleanReason,
 				Command:        command,
 			})
-			if postErr != nil && settings.OverrideNotifySecurity {
-				return withExitCode(ExitFindings, fmt.Errorf("cannot notify security team of package override: %w", postErr))
+			if postErr != nil {
+				return withExitCode(ExitFindings, fmt.Errorf("cannot record package firewall override: %w", postErr))
 			}
 		}
-		fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s) and security team notified.\n", chat.SafeLine(cleanReason))
+		if settings.OverrideNotifySecurity {
+			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s) and security team notified.\n", chat.SafeLine(cleanReason))
+		} else {
+			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s).\n", chat.SafeLine(cleanReason))
+		}
 		return nil
 	}
 
 	fmt.Fprint(errOut, report.Text())
 	if eval.Overridable {
-		fmt.Fprintf(errOut, "  To override (notifies security team): %s\n", pkgpolicy.OverrideCommandHint(args))
+		if settings.OverrideNotifySecurity {
+			fmt.Fprintf(errOut, "  To override (notifies security team): %s\n", pkgpolicy.OverrideCommandHint(args))
+		} else {
+			fmt.Fprintf(errOut, "  To override (recorded in audit log): %s\n", pkgpolicy.OverrideCommandHint(args))
+		}
 	}
 	for _, v := range eval.Blocked {
 		if v.Requestable {

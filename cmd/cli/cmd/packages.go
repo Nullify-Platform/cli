@@ -18,6 +18,7 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/managed"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/syntax"
@@ -40,6 +41,26 @@ var packagesFlags struct {
 	manifest string
 	hook     string
 	json     bool
+	noCache  bool
+}
+
+func packagesContext(cmd *cobra.Command) context.Context {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if packagesFlags.noCache {
+		ctx = pkgpolicy.WithNoCache(ctx)
+	}
+	return ctx
+}
+
+func wantsPackagesJSON(cmd *cobra.Command, jsonFlag bool) (bool, error) {
+	fmtName := output.Format(cmd)
+	if cmd != nil && cmd.Flags().Lookup("output") != nil && cmd.Flags().Changed("output") && fmtName != "json" && fmtName != "table" {
+		return false, usageError("this command writes table or json, not %q", fmtName)
+	}
+	return jsonFlag || fmtName == "json", nil
 }
 
 var packagesCmd = &cobra.Command{
@@ -72,15 +93,15 @@ Exit codes: 0 allowed or warned, 1 a package is blocked, 3 a package could not b
   nullify packages check --manifest package.json -o json
   nullify packages check --hook claude-code < hook-input.json`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, stop := withStopSignals(cmd.Context())
+		ctx, stop := withStopSignals(packagesContext(cmd))
 		defer stop()
 		if packagesFlags.hook != "" {
 			return runPackagesHook(ctx, cmd, packagesFlags.hook)
 		}
 
-		jsonOut := packagesFlags.json || (cmd.Flags().Changed("output") && outputFmt == "json")
-		if cmd.Flags().Changed("output") && outputFmt != "json" && outputFmt != "text" && outputFmt != "table" {
-			return usageError("nullify packages check writes text or json, not %q", outputFmt)
+		jsonOut, err := wantsPackagesJSON(cmd, packagesFlags.json)
+		if err != nil {
+			return err
 		}
 		rep, err := packagesReport(ctx, cmd, args)
 		if err != nil {
@@ -98,10 +119,11 @@ func init() {
 	fs.StringVar(&packagesFlags.manifest, "manifest", "", "Check the dependencies that this manifest adds or changes since the last commit")
 	fs.StringVar(&packagesFlags.hook, "hook", "", "Read an agent hook call on stdin and answer in its contract: claude-code, codex or cursor")
 	fs.BoolVar(&packagesFlags.json, "json", false, "Write the result as JSON (the same as -o json)")
+	packagesCmd.PersistentFlags().BoolVar(&packagesFlags.noCache, "no-cache", false, "Bypass the local 60s firewall policy cache")
 	packagesCheckCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%w", err) })
 	packagesAliasesCmd.Flags().Bool("powershell", false, "Print PowerShell functions")
 	packagesRunCmd.Flags().Bool("managed", false, "Require machine settings, a pinned executable and a live gateway")
-	packagesRunCmd.Flags().String("override-reason", "", "Break-glass justification (min 8 chars) for block_with_override policy tier; notifies security team")
+	packagesRunCmd.Flags().String("override-reason", "", "Break-glass justification (min 8 chars) for block_with_override policy tier")
 	packagesCmd.AddCommand(
 		packagesCheckCmd,
 		packagesRunCmd,
@@ -112,6 +134,9 @@ func init() {
 		newPackagesRequestCommand(),
 		newPackagesOverridesCommand(),
 		newPackagesAuditCommand(),
+		newPackagesPolicyCommand(),
+		newPackagesExceptionsCommand(),
+		newPackagesRequestsCommand(),
 	)
 	rootCmd.AddCommand(packagesCmd)
 }
@@ -226,7 +251,11 @@ func manifestVersions(ctx context.Context, path string) (before, after []byte, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", filepath.Dir(abs), "show", "HEAD:./"+filepath.Base(abs)).Output()
+	gitBin, err := checkedGitBinary()
+	if err != nil {
+		gitBin = "git"
+	}
+	out, err := exec.CommandContext(ctx, gitBin, "-C", filepath.Dir(abs), "show", "HEAD:./"+filepath.Base(abs)).Output()
 	if err != nil {
 		return nil, after, nil
 	}
@@ -338,16 +367,46 @@ func runPackagesHook(ctx context.Context, cmd *cobra.Command, kind string) error
 	}
 	unavailable := managedUnavailable(managedSettings)
 	rep.DenyUnchecked = unavailable == pkgpolicy.UnavailableDeny
-	gate := rep.HookGate(unavailable)
-	text := rep.Summary()
-	if gate == pkgpolicy.GateDeny {
-		text = rep.Denial()
+
+	var settings pkgpolicy.PolicySettings
+	if rep.Outcome() != pkgpolicy.OutcomeAllowed {
+		settings, _ = resolvePackagePolicySettings(ctx)
 	}
+	gate, text := hookGateForReport(rep, unavailable, settings)
 	finalGate, finalText := managedHookGate(gate, text)
 	if gate == pkgpolicy.GateWarn && finalGate == pkgpolicy.GateWarn {
 		finalText += " Nullify let the command run."
 	}
 	return answer.write(finalGate, finalText)
+}
+
+func hookGateForReport(rep pkgpolicy.Report, unavailable pkgpolicy.Unavailable, settings pkgpolicy.PolicySettings) (pkgpolicy.Gate, string) {
+	if rep.Ruling() == pkgpolicy.RulingDeny || settings.EnforcementTier != "" {
+		eval := rep.EvaluateTier(settings.EnforcementTier, settings.AllowLicenseOverride)
+		if eval.Allow && eval.Silent {
+			return pkgpolicy.GateAllow, ""
+		}
+		if eval.Allow && len(eval.Warned) > 0 && rep.Ruling() == pkgpolicy.RulingDeny {
+			var lines []string
+			for _, v := range eval.Warned {
+				lines = append(lines, v.Line())
+			}
+			return pkgpolicy.GateWarn, "Package policy warning: " + strings.Join(lines, "; ")
+		}
+		if !eval.Allow {
+			text := rep.Denial()
+			if eval.Overridable {
+				text += " This rule is in block_with_override tier; developers can override with --override-reason or request an exception."
+			}
+			return pkgpolicy.GateDeny, text
+		}
+	}
+	gate := rep.HookGate(unavailable)
+	text := rep.Summary()
+	if gate == pkgpolicy.GateDeny {
+		text = rep.Denial()
+	}
+	return gate, text
 }
 
 func managedHookGate(gate pkgpolicy.Gate, text string) (pkgpolicy.Gate, string) {

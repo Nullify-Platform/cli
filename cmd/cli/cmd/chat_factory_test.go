@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -239,10 +240,11 @@ func TestChatHomeWidgetsForDevAndSec(t *testing.T) {
 
 	secSections, err := widgets(context.Background(), auth.ModeSec)
 	require.NoError(t, err)
-	require.Len(t, secSections, 2)
+	require.Len(t, secSections, 3)
 	require.Equal(t, "firewall", secSections[0].Command)
-	require.Equal(t, "agents", secSections[1].Command)
-	require.Contains(t, secSections[1].Summary, "1 needs approval")
+	require.Equal(t, "overrides", secSections[1].Command)
+	require.Equal(t, "agents", secSections[2].Command)
+	require.Contains(t, secSections[2].Summary, "1 needs approval")
 }
 
 func TestChatFleetProviderRichAttachAndSandboxApprovals(t *testing.T) {
@@ -517,4 +519,87 @@ func TestChatDaemonSlashCommand(t *testing.T) {
 	require.ErrorContains(t, err, "session name is required")
 	_, err = cmd.Run(ctx, "bogus")
 	require.ErrorContains(t, err, "unknown subcommand")
+}
+
+func TestChatFleetProviderRemoteHostsAndJournalTail(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	remoteDir, err := os.MkdirTemp("/tmp", "dmn-r-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(remoteDir) })
+	workDir := t.TempDir()
+	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: remoteDir})
+	require.NoError(t, err)
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-srvDone
+	})
+
+	sock := daemon.SocketPath(remoteDir)
+	require.Eventually(t, func() bool {
+		_, statErr := os.Stat(sock)
+		return statErr == nil
+	}, 2*time.Second, 10*time.Millisecond)
+
+	remoteClient := daemon.NewLocalClient(sock, remoteDir)
+	info, err := remoteClient.CreateSession(ctx, daemon.CreateSessionRequest{
+		Name:    "remote-tests",
+		Agent:   "shell",
+		WorkDir: workDir,
+		Args:    []string{"-c", "echo remote-journal-hello; sleep 2"},
+	})
+	require.NoError(t, err)
+
+	fleet := chatFleetProviderWithHosts(
+		nil,
+		func() []remoteDaemonHost {
+			return []remoteDaemonHost{{
+				Name:   "office2",
+				Client: func() (*daemon.Client, error) { return remoteClient, nil },
+			}}
+		},
+		nil,
+	)
+
+	agents, err := fleet.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, agents, 1)
+	require.Equal(t, "daemon@office2:"+info.ID, agents[0].ID)
+	require.Equal(t, "office2", agents[0].Host)
+	require.Equal(t, tui.FleetTargetDaemon, agents[0].Target)
+
+	require.Eventually(t, func() bool {
+		attached, aErr := fleet.Attach(ctx, agents[0].ID)
+		return aErr == nil && strings.Contains(attached.Output, "remote-journal-hello")
+	}, 3*time.Second, 50*time.Millisecond)
+}
+
+func TestSandboxSlashDefaultsModeByPersona(t *testing.T) {
+	var createdModes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req sandboxcli.CreateRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		createdModes = append(createdModes, req.Mode)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sandboxcli.Sandbox{SessionID: "sbx-1", Mode: req.Mode, Status: "starting"})
+	}))
+	defer srv.Close()
+
+	sc := &sandboxcli.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	persona := auth.ModeSec
+	cmd := chatSandboxCommandForPersona(sc, t.TempDir(), func() auth.PersonaMode { return persona })
+
+	res, err := cmd.Run(t.Context(), "new audit auth middleware")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "mode=security")
+
+	persona = auth.ModeDev
+	res, err = cmd.Run(t.Context(), "new refactor handler")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "mode=coding")
+
+	require.Equal(t, []string{sandboxcli.ModeSecurity, sandboxcli.ModeCoding}, createdModes)
 }

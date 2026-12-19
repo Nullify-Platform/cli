@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -58,6 +57,9 @@ func newHostsCmd() *cobra.Command {
 			if err != nil {
 				return usageError("%v", err)
 			}
+			if format := resolvedOutputFormat(cmd, false); format != "table" {
+				return printStructuredData(cmd, format, cfg)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Saved host %s (%s, transport=%s)\n", cfg.Name, cfg.SSH, cfg.Transport)
 			return nil
 		},
@@ -83,10 +85,11 @@ func newHostsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if listJSON {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(hosts)
+			if hosts == nil {
+				hosts = []remotehosts.HostConfig{}
+			}
+			if format := resolvedOutputFormat(cmd, listJSON); format != "table" {
+				return printStructuredData(cmd, format, hosts)
 			}
 			if len(hosts) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No remote hosts configured. Run 'nullify hosts add <name> --ssh <user@host>'.")
@@ -117,10 +120,8 @@ func newHostsCmd() *cobra.Command {
 				return err
 			}
 			report := remotehosts.Doctor(cmd.Context(), cfg, nil)
-			if doctorJSON {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(report)
+			if format := resolvedOutputFormat(cmd, doctorJSON); format != "table" {
+				return printStructuredData(cmd, format, report)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintf(tw, "Host: %s (%s, transport=%s)\n\n", report.Host, report.SSH, report.Transport)
@@ -137,7 +138,7 @@ func newHostsCmd() *cobra.Command {
 	}
 	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "output doctor report as JSON")
 
-	var installService bool
+	var installService, installCLI bool
 	installDaemonCmd := &cobra.Command{
 		Use:   "install-daemon <name>",
 		Short: "Start the Nullify daemon on a remote host over SSH",
@@ -151,7 +152,10 @@ func newHostsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := remotehosts.InstallDaemon(cmd.Context(), cfg, installService, nil)
+			out, err := remotehosts.InstallDaemonWithOptions(cmd.Context(), cfg, remotehosts.InstallDaemonOptions{
+				InstallService: installService,
+				InstallCLI:     installCLI,
+			}, nil)
 			if err != nil {
 				return err
 			}
@@ -164,6 +168,7 @@ func newHostsCmd() *cobra.Command {
 		},
 	}
 	installDaemonCmd.Flags().BoolVar(&installService, "service", false, "also install and enable systemd/launchd user service on the remote host")
+	installDaemonCmd.Flags().BoolVar(&installCLI, "install-cli", false, "install the Nullify CLI on the remote host if missing")
 
 	removeCmd := &cobra.Command{
 		Use:   "remove <name>",

@@ -28,7 +28,7 @@ const (
 	docsUsage        = "/docs [query | read <doc-id>]"
 	blastRadiusUsage = "/blast-radius [repo|node]"
 	rulesUsage       = "/rules"
-	rememberUsage    = "/remember [--scope org|repo] [--class procedural|semantic] <fact>"
+	rememberUsage    = "/remember [--scope org|repo|team|personal|cloud] [--class procedural|semantic] <fact>"
 	recipeUsage      = "/recipe [owner/name]"
 	budgetUsage      = "/budget"
 	firewallUsage    = "/firewall"
@@ -37,13 +37,68 @@ const (
 
 var hexTraceIDRe = regexp.MustCompile(`^[0-9a-fA-F]{16,64}$`)
 
+type codeOwnerEntry struct {
+	UserID   string `json:"userId,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Email    string `json:"email,omitempty"`
+	Username string `json:"username,omitempty"`
+	Role     string `json:"role,omitempty"`
+}
+
+func (e *codeOwnerEntry) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		e.Name = s
+		return nil
+	}
+	type alias codeOwnerEntry
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	*e = codeOwnerEntry(a)
+	return nil
+}
+
+func (e codeOwnerEntry) display() string {
+	switch {
+	case e.Name != "" && e.Username != "":
+		return fmt.Sprintf("%s (@%s)", e.Name, strings.TrimPrefix(e.Username, "@"))
+	case e.Name != "":
+		return e.Name
+	case e.Username != "":
+		return "@" + strings.TrimPrefix(e.Username, "@")
+	case e.Email != "":
+		return e.Email
+	default:
+		return e.UserID
+	}
+}
+
+func formatOwnerEntries(entries []codeOwnerEntry) string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if d := strings.TrimSpace(e.display()); d != "" {
+			out = append(out, safeCell(d, 80))
+		}
+	}
+	return listOrNone(out)
+}
+
 type codeOwnershipResp struct {
-	Owners        []string `json:"owners"`
-	Team          string   `json:"team"`
-	Lead          string   `json:"lead"`
-	SlackChannel  string   `json:"slackChannel"`
-	TicketProject string   `json:"ticketProject"`
-	Reviewers     []string `json:"reviewers"`
+	Owners        []codeOwnerEntry `json:"owners"`
+	Team          string           `json:"team"`
+	Lead          *codeOwnerEntry  `json:"lead"`
+	SlackChannel  string           `json:"slackChannel"`
+	TicketProject string           `json:"ticketProject"`
+	Reviewers     []codeOwnerEntry `json:"reviewers"`
 }
 
 // Owners shows the owning team, CODEOWNERS, lead, Slack channel, ticket project,
@@ -101,13 +156,17 @@ func (s *Service) Owners(ctx context.Context, line string) (Result, error) {
 	if filePath != "" {
 		scope += " (" + safeCell(filePath, 160) + ")"
 	}
+	leadStr := ""
+	if resp.Lead != nil {
+		leadStr = resp.Lead.display()
+	}
 	fmt.Fprintf(&b, "Ownership for %s\n", scope)
 	fmt.Fprintf(&b, "  Team:           %s\n", safeOrNone(resp.Team))
-	fmt.Fprintf(&b, "  Lead:           %s\n", safeOrNone(resp.Lead))
-	fmt.Fprintf(&b, "  CODEOWNERS:     %s\n", safeListOrNone(resp.Owners))
+	fmt.Fprintf(&b, "  Lead:           %s\n", safeOrNone(leadStr))
+	fmt.Fprintf(&b, "  CODEOWNERS:     %s\n", formatOwnerEntries(resp.Owners))
 	fmt.Fprintf(&b, "  Slack channel:  %s\n", safeOrNone(resp.SlackChannel))
 	fmt.Fprintf(&b, "  Ticket project: %s\n", safeOrNone(resp.TicketProject))
-	fmt.Fprintf(&b, "  Reviewers:      %s", safeListOrNone(resp.Reviewers))
+	fmt.Fprintf(&b, "  Reviewers:      %s", formatOwnerEntries(resp.Reviewers))
 	return Result{Text: b.String()}, nil
 }
 
@@ -143,9 +202,6 @@ func (s *Service) Traces(ctx context.Context, line string) (Result, error) {
 	}
 	if hexTraceIDRe.MatchString(query) {
 		query = "trace_id=" + query
-		if !strings.Contains(line, "--since") {
-			since = 24 * time.Hour
-		}
 	}
 	return s.runObservabilityCmd(ctx, "traces", connID, since, query)
 }
@@ -237,6 +293,10 @@ func discoverObservabilityConnection(ctx context.Context, c *api.Client, signal 
 	type src struct {
 		ConnectionID string   `json:"connectionId"`
 		ID           string   `json:"id"`
+		ProviderID   string   `json:"providerId"`
+		Provider     string   `json:"provider"`
+		InstanceKey  string   `json:"instanceKey"`
+		Name         string   `json:"name"`
 		Signals      []string `json:"signals"`
 	}
 	var env struct {
@@ -359,16 +419,13 @@ func (s *Service) Docs(ctx context.Context, line string) (Result, error) {
 }
 
 func listVaultDocs(ctx context.Context, c *api.Client) (Result, error) {
-	data, err := doAPIGet(ctx, c, "/context/vault/file", url.Values{"limit": {"20"}})
-	if err != nil && (isHTTPStatus(err, http.StatusNotFound) || isHTTPStatus(err, http.StatusMethodNotAllowed)) {
-		out, fallbackErr := c.ListContextVaultFiles(ctx, api.ListContextVaultFilesInput{Limit: new(20)})
-		if fallbackErr != nil {
-			return Result{}, fmt.Errorf("list vault documents: %w", fallbackErr)
-		}
-		data, err = json.Marshal(out)
-	}
+	out, err := c.ListContextVaultFiles(ctx, api.ListContextVaultFilesInput{Limit: new(20)})
 	if err != nil {
 		return Result{}, fmt.Errorf("list vault documents: %w", err)
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrUnreadableResponse, err)
 	}
 
 	var resp struct {
@@ -429,13 +486,12 @@ func (s *Service) BlastRadius(ctx context.Context, line string) (Result, error) 
 		}
 	}
 
-	reachData, reachErr := doAPIGet(ctx, c, "/context/asset-graph/nodes/"+url.PathEscape(nodeID)+"/reachability", nil)
-	if reachErr != nil && isHTTPStatus(reachErr, http.StatusNotFound) {
-		if out, err := c.ListContextAssetGraphReachability(ctx, api.ListContextAssetGraphReachabilityInput{
-			NodeID: &nodeID,
-		}); err == nil {
-			reachData, reachErr = json.Marshal(out)
-		}
+	var reachData []byte
+	reachOut, reachErr := c.ListContextAssetGraphReachability(ctx, api.ListContextAssetGraphReachabilityInput{
+		NodeID: &nodeID,
+	})
+	if reachErr == nil && reachOut != nil {
+		reachData, reachErr = json.Marshal(reachOut)
 	}
 
 	attackOut, attackErr := c.ListContextAssetGraphAttackPaths(ctx, api.ListContextAssetGraphAttackPathsInput{
@@ -497,6 +553,92 @@ func (s *Service) BlastRadius(ctx context.Context, line string) (Result, error) 
 	return Result{Text: strings.TrimRight(b.String(), "\n")}, nil
 }
 
+func resolveMemoryRepoAnchors(ctx context.Context, c *api.Client, repo string, includeLegacyName bool) []string {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return nil
+	}
+	if c != nil && strings.Contains(repo, "/") {
+		_, name, _ := strings.Cut(repo, "/")
+		var contextShortMatch string
+		if ctxRepos, err := c.ListContextRepositories(ctx, api.ListContextRepositoriesInput{Limit: new(200)}); err == nil && ctxRepos != nil {
+			for k, v := range ctxRepos.RepositoryIds {
+				if strings.EqualFold(k, repo) && strings.TrimSpace(v) != "" {
+					id := strings.TrimSpace(v)
+					if includeLegacyName {
+						return []string{"repo:" + id, "repo:" + repo}
+					}
+					return []string{"repo:" + id}
+				}
+			}
+			for _, r := range ctxRepos.Repositories {
+				rID := strings.TrimSpace(value(r.ID))
+				rName := strings.TrimSpace(value(r.Name))
+				if rID == "" {
+					continue
+				}
+				if strings.EqualFold(rName, repo) || strings.EqualFold(rID, repo) {
+					if includeLegacyName {
+						return []string{"repo:" + rID, "repo:" + repo}
+					}
+					return []string{"repo:" + rID}
+				}
+				if strings.EqualFold(rName, name) && contextShortMatch == "" {
+					contextShortMatch = rID
+				}
+			}
+		}
+		if r, found, err := monitoredRepository(ctx, c, repo); err == nil && found && r.RepositoryID != "" && r.RepositoryID != repo {
+			if includeLegacyName {
+				return []string{"repo:" + r.RepositoryID, "repo:" + repo}
+			}
+			return []string{"repo:" + r.RepositoryID}
+		}
+		if contextShortMatch != "" {
+			if includeLegacyName {
+				return []string{"repo:" + contextShortMatch, "repo:" + repo}
+			}
+			return []string{"repo:" + contextShortMatch}
+		}
+	}
+	return []string{"repo:" + repo}
+}
+
+func formatGroundRules(gr *models.ModelsManagerGroundRules) []string {
+	if gr == nil {
+		return nil
+	}
+	var rules []string
+	if gr.DisablePRCreation {
+		rules = append(rules, "Automated PR creation is disabled")
+	}
+	if gr.DisablePRComments {
+		rules = append(rules, "Automated PR comments are disabled")
+	}
+	if gr.DisablePRClosure {
+		rules = append(rules, "Automated PR closure is disabled")
+	}
+	if gr.DisableTicketCreation {
+		rules = append(rules, "Automated ticket creation is disabled")
+	}
+	if gr.DisableTicketComments {
+		rules = append(rules, "Automated ticket comments are disabled")
+	}
+	if gr.DisableTicketClosure {
+		rules = append(rules, "Automated ticket closure is disabled")
+	}
+	if gr.DisableChannelMessages {
+		rules = append(rules, "Automated channel messages are disabled")
+	}
+	if gr.DisableDirectMessages {
+		rules = append(rules, "Automated direct messages are disabled")
+	}
+	if gr.DisableReviewerCandidateSelection != nil && *gr.DisableReviewerCandidateSelection {
+		rules = append(rules, "Automated reviewer candidate selection is disabled")
+	}
+	return rules
+}
+
 // Rules displays company and team ways-of-working ground rules.
 func (s *Service) Rules(ctx context.Context, line string) (Result, error) {
 	if strings.TrimSpace(line) != "" {
@@ -509,10 +651,11 @@ func (s *Service) Rules(ctx context.Context, line string) (Result, error) {
 
 	var anchors []string
 	if repo := s.deps.Repo(); repo != "" {
-		anchors = append(anchors, "repo:"+repo)
+		anchors = resolveMemoryRepoAnchors(ctx, c, repo, true)
 	}
 
 	orgOut, orgErr := c.ListContextOrganization(ctx, api.ListContextOrganizationInput{})
+	grOut, grErr := c.ListManagerGroundrules(ctx, api.ListManagerGroundrulesInput{})
 	procedural := models.ModelsMemoryMemoryClassProcedural
 	memOut, memErr := c.CreateContextMemoriesSearch(ctx, api.CreateContextMemoriesSearchInput{
 		Query:          "ways of working engineering ground rules conventions standards",
@@ -521,7 +664,7 @@ func (s *Service) Rules(ctx context.Context, line string) (Result, error) {
 		IncludeOrgWide: new(true),
 		Limit:          new(maxListRows),
 	})
-	if orgErr != nil && memErr != nil {
+	if orgErr != nil && memErr != nil && grErr != nil {
 		return Result{}, fmt.Errorf("read ways of working: %w", memErr)
 	}
 
@@ -532,6 +675,15 @@ func (s *Service) Rules(ctx context.Context, line string) (Result, error) {
 		if reshape(orgOut, &org) == nil {
 			if summary, ok := org["summary"].(string); ok && summary != "" {
 				fmt.Fprintf(&b, "\nOrganization: %s\n", safeCell(summary, 300))
+			}
+		}
+	}
+
+	if grErr == nil && grOut != nil && grOut.GroundRules != nil {
+		if grLines := formatGroundRules(grOut.GroundRules); len(grLines) > 0 {
+			b.WriteString("\nManager ground rules:\n")
+			for _, line := range grLines {
+				fmt.Fprintf(&b, "- %s\n", line)
 			}
 		}
 	}
@@ -576,10 +728,14 @@ func (s *Service) Remember(ctx context.Context, line string) (Result, error) {
 				scope = models.ModelsMemoryScopeOrganization
 			case "repo", "repository":
 				scope = models.ModelsMemoryScopeRepository
+			case "team":
+				scope = models.ModelsMemoryScope("TEAM")
+			case "personal", "user":
+				scope = models.ModelsMemoryScope("PERSONAL")
 			case "cloud":
 				scope = models.ModelsMemoryScopeCloud
 			default:
-				return Result{}, fmt.Errorf("%w: --scope must be org, repo or cloud; %s", ErrUsage, rememberUsage)
+				return Result{}, fmt.Errorf("%w: --scope must be org, repo, team, personal or cloud; %s", ErrUsage, rememberUsage)
 			}
 		case "--class":
 			switch strings.ToLower(val) {
@@ -607,7 +763,7 @@ func (s *Service) Remember(ctx context.Context, line string) (Result, error) {
 
 	var anchors []string
 	if repo := s.deps.Repo(); repo != "" && scope == models.ModelsMemoryScopeRepository {
-		anchors = append(anchors, "repo:"+repo)
+		anchors = resolveMemoryRepoAnchors(ctx, c, repo, false)
 	}
 
 	fact := rest
@@ -643,6 +799,76 @@ func (s *Service) Remember(ctx context.Context, line string) (Result, error) {
 	}}, nil
 }
 
+type parsedRecipe struct {
+	Name         string `json:"name"`
+	ProjectID    string `json:"projectId"`
+	Status       string `json:"status"`
+	Verified     bool   `json:"verified"`
+	SetupCommand string `json:"setupCommand"`
+	BuildCommand string `json:"buildCommand"`
+	TestCommand  string `json:"testCommand"`
+	RunCommand   string `json:"runCommand"`
+}
+
+func recipeFromResolution(projectName, projectID string, res models.ModelsExecutionRecipeResolution) (parsedRecipe, bool) {
+	if res.Recipe == nil {
+		return parsedRecipe{}, false
+	}
+	rec := parsedRecipe{
+		Name:      cmp.Or(projectName, projectID, "default"),
+		ProjectID: projectID,
+		Status:    cmp.Or(res.Status, res.Recipe.Status),
+		Verified:  strings.EqualFold(res.Trust, "verified") || strings.EqualFold(res.Status, "verified"),
+	}
+	for _, st := range res.Recipe.Steps {
+		cmd := strings.TrimSpace(st.Command)
+		if cmd == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(st.Phase)) {
+		case "setup", "install", "bootstrap", "prepare":
+			if rec.SetupCommand == "" {
+				rec.SetupCommand = cmd
+			}
+		case "build", "compile":
+			if rec.BuildCommand == "" {
+				rec.BuildCommand = cmd
+			}
+		case "test", "verify", "check":
+			if rec.TestCommand == "" {
+				rec.TestCommand = cmd
+			}
+		case "run", "start", "serve":
+			if rec.RunCommand == "" {
+				rec.RunCommand = cmd
+			}
+		}
+	}
+	if rec.SetupCommand == "" && rec.BuildCommand == "" && rec.TestCommand == "" && rec.RunCommand == "" && len(res.Recipe.Steps) > 0 {
+		rec.RunCommand = res.Recipe.Steps[0].Command
+	}
+	return rec, true
+}
+
+func decodeRecipesResponse(data []byte) ([]parsedRecipe, error) {
+	var resp struct {
+		Recipes    []parsedRecipe                          `json:"recipes"`
+		Resolution *models.ModelsExecutionRecipeResolution `json:"resolution"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, err
+	}
+	if len(resp.Recipes) > 0 {
+		return resp.Recipes, nil
+	}
+	if resp.Resolution != nil {
+		if rec, ok := recipeFromResolution("", "", *resp.Resolution); ok {
+			return []parsedRecipe{rec}, nil
+		}
+	}
+	return nil, nil
+}
+
 // Recipe displays the verified build, test, and run execution recipe for the current repository.
 func (s *Service) Recipe(ctx context.Context, line string) (Result, error) {
 	words := strings.Fields(line)
@@ -670,33 +896,48 @@ func (s *Service) Recipe(ctx context.Context, line string) (Result, error) {
 		return Result{Text: notMonitored(output.Cell(repo, 0), "So there is no execution recipe for it.")}, nil
 	}
 
+	var recipes []parsedRecipe
 	data, err := doAPIGet(ctx, c, "/context/repositories/"+url.PathEscape(r.RepositoryID)+"/execution-recipes", nil)
+	if err == nil {
+		recipes, err = decodeRecipesResponse(data)
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %w", ErrUnreadableResponse, err)
+		}
+	}
+	if len(recipes) == 0 && (err == nil || isHTTPStatus(err, http.StatusNotFound) || isHTTPStatus(err, http.StatusMethodNotAllowed)) {
+		if repoOut, repoErr := c.GetContextRepositoriesRepositoryId(ctx, api.GetContextRepositoriesRepositoryIdInput{
+			RepositoryID: r.RepositoryID,
+		}); repoErr == nil && repoOut != nil {
+			for _, p := range repoOut.Repository.Projects {
+				pID := strings.TrimSpace(value(p.ID))
+				if pID == "" {
+					continue
+				}
+				res, resErr := c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
+					RepositoryID: r.RepositoryID,
+					ProjectID:    pID,
+				})
+				if resErr == nil && res != nil {
+					if rec, ok := recipeFromResolution(strings.TrimSpace(value(p.Name)), pID, res.Resolution); ok {
+						recipes = append(recipes, rec)
+					}
+				}
+			}
+			if len(recipes) > 0 {
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return Result{}, fmt.Errorf("read execution recipe: %w", err)
 	}
-
-	var resp struct {
-		Recipes []struct {
-			Name         string `json:"name"`
-			ProjectID    string `json:"projectId"`
-			Status       string `json:"status"`
-			Verified     bool   `json:"verified"`
-			SetupCommand string `json:"setupCommand"`
-			BuildCommand string `json:"buildCommand"`
-			TestCommand  string `json:"testCommand"`
-			RunCommand   string `json:"runCommand"`
-		} `json:"recipes"`
-	}
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return Result{}, fmt.Errorf("%w: %w", ErrUnreadableResponse, err)
-	}
-	if len(resp.Recipes) == 0 {
+	if len(recipes) == 0 {
 		return Result{Text: fmt.Sprintf("No execution recipe found for %s yet.", safeCell(repo, 120))}, nil
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Execution recipes for %s:\n", safeCell(repo, 120))
-	for _, rec := range resp.Recipes[:min(len(resp.Recipes), 5)] {
+	for _, rec := range recipes[:min(len(recipes), 5)] {
 		label := cmp.Or(rec.Name, rec.ProjectID, "default")
 		state := rec.Status
 		if state == "" {
@@ -828,26 +1069,80 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 	if gitErr != nil {
 		fmt.Fprintf(&b, "  Unavailable (%v)\n", gitErr)
 	} else {
-		var gp struct {
+		type gitPolicyBody struct {
 			Revision        int               `json:"revision"`
 			Rules           map[string]string `json:"rules"`
 			VulnMinSeverity string            `json:"vulnMinSeverity"`
+			Destination     string            `json:"destination"`
+			Signatures      string            `json:"signatures"`
+			Author          string            `json:"author"`
+			Committer       string            `json:"committer"`
+			ProtectedRefs   string            `json:"protectedRefs"`
+			Secrets         string            `json:"secrets"`
+			CodeVulns       string            `json:"codeVulns"`
+			Dependencies    string            `json:"dependencies"`
+			Packages        string            `json:"packages"`
+			Integrity       string            `json:"integrity"`
+			Automation      string            `json:"automation"`
+			Incomplete      string            `json:"incomplete"`
 		}
-		_ = json.Unmarshal(gitPolicyData, &gp)
+		var gpEnv struct {
+			gitPolicyBody
+			Policy *gitPolicyBody `json:"policy"`
+		}
+		_ = json.Unmarshal(gitPolicyData, &gpEnv)
+		gp := gpEnv.gitPolicyBody
+		if gpEnv.Policy != nil {
+			nested := *gpEnv.Policy
+			if nested.Revision == 0 {
+				nested.Revision = gp.Revision
+			}
+			if nested.VulnMinSeverity == "" {
+				nested.VulnMinSeverity = gp.VulnMinSeverity
+			}
+			if len(nested.Rules) == 0 {
+				nested.Rules = gp.Rules
+			}
+			gp = nested
+		}
+		rules := make(map[string]string, len(gp.Rules)+12)
+		for k, v := range gp.Rules {
+			if v != "" {
+				rules[k] = v
+			}
+		}
+		for k, v := range map[string]string{
+			"destination":   gp.Destination,
+			"signatures":    gp.Signatures,
+			"author":        gp.Author,
+			"committer":     gp.Committer,
+			"protectedRefs": gp.ProtectedRefs,
+			"secrets":       gp.Secrets,
+			"codeVulns":     gp.CodeVulns,
+			"dependencies":  gp.Dependencies,
+			"packages":      gp.Packages,
+			"integrity":     gp.Integrity,
+			"automation":    gp.Automation,
+			"incomplete":    gp.Incomplete,
+		} {
+			if v != "" {
+				rules[k] = v
+			}
+		}
 		fmt.Fprintf(&b, "  Revision: %d", gp.Revision)
 		if gp.VulnMinSeverity != "" {
 			fmt.Fprintf(&b, " · min vuln severity: %s", safeCell(gp.VulnMinSeverity, 20))
 		}
 		b.WriteByte('\n')
-		if len(gp.Rules) > 0 {
-			keys := make([]string, 0, len(gp.Rules))
-			for k := range gp.Rules {
+		if len(rules) > 0 {
+			keys := make([]string, 0, len(rules))
+			for k := range rules {
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
 			var summary []string
 			for _, k := range keys {
-				summary = append(summary, safeCell(k, 24)+"="+safeCell(gp.Rules[k], 24))
+				summary = append(summary, safeCell(k, 24)+"="+safeCell(rules[k], 24))
 			}
 			fmt.Fprintf(&b, "  Rules:    %s\n", strings.Join(summary, ", "))
 		}
@@ -857,13 +1152,21 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 	if pkgErr != nil {
 		fmt.Fprintf(&b, "  Unavailable (%v)\n", pkgErr)
 	} else {
-		var pp struct {
+		type pkgPolicyBody struct {
 			EnforcementTier   string   `json:"enforcementTier"`
 			Mode              string   `json:"mode"`
 			VulnBlockSeverity string   `json:"vulnBlockSeverity"`
 			Ecosystems        []string `json:"ecosystems"`
 		}
-		_ = json.Unmarshal(pkgPolicyData, &pp)
+		var ppEnv struct {
+			pkgPolicyBody
+			Policy *pkgPolicyBody `json:"policy"`
+		}
+		_ = json.Unmarshal(pkgPolicyData, &ppEnv)
+		pp := ppEnv.pkgPolicyBody
+		if ppEnv.Policy != nil {
+			pp = *ppEnv.Policy
+		}
 		tier := cmp.Or(pp.EnforcementTier, pp.Mode, "configured")
 		fmt.Fprintf(&b, "  Enforcement: %s", safeCell(tier, 30))
 		if pp.VulnBlockSeverity != "" {
@@ -1009,6 +1312,7 @@ func parseGitOverrideRows(data []byte) []overrideAuditRow {
 		Reason         string   `json:"reason"`
 		OverrideReason string   `json:"overrideReason"`
 		Actor          string   `json:"actor"`
+		UserEmail      string   `json:"userEmail"`
 		UserID         string   `json:"userId"`
 		User           string   `json:"user"`
 		CreatedAt      string   `json:"createdAt"`
@@ -1040,10 +1344,10 @@ func parseGitOverrideRows(data []byte) []overrideAuditRow {
 			source:    "git",
 			timestamp: formatOverrideTime(ts),
 			parsedAt:  parseOverrideTime(ts),
-			actor:     cmp.Or(e.Actor, e.User, e.UserID),
+			actor:     cmp.Or(e.Actor, e.UserEmail, e.User, e.UserID),
 			target:    e.Repository,
 			rule:      rule,
-			reason:    cmp.Or(e.Reason, e.OverrideReason),
+			reason:    cmp.Or(e.OverrideReason, e.Reason),
 		})
 	}
 	return out
@@ -1055,6 +1359,7 @@ func parsePackageOverrideRows(data []byte) []overrideAuditRow {
 	}
 	type pkgItem struct {
 		Ecosystem      string `json:"ecosystem"`
+		PackageName    string `json:"packageName"`
 		Package        string `json:"package"`
 		Name           string `json:"name"`
 		PackageVersion string `json:"packageVersion"`
@@ -1062,6 +1367,7 @@ func parsePackageOverrideRows(data []byte) []overrideAuditRow {
 		Rule           string `json:"rule"`
 		Reason         string `json:"reason"`
 		Actor          string `json:"actor"`
+		UserEmail      string `json:"userEmail"`
 		UserID         string `json:"userId"`
 		User           string `json:"user"`
 		CreatedAt      string `json:"createdAt"`
@@ -1084,7 +1390,7 @@ func parsePackageOverrideRows(data []byte) []overrideAuditRow {
 
 	out := make([]overrideAuditRow, 0, len(items))
 	for _, o := range items {
-		pkg := cmp.Or(o.Package, o.Name)
+		pkg := cmp.Or(o.PackageName, o.Package, o.Name)
 		ver := cmp.Or(o.PackageVersion, o.Version)
 		target := pkg
 		if o.Ecosystem != "" && pkg != "" {
@@ -1100,7 +1406,7 @@ func parsePackageOverrideRows(data []byte) []overrideAuditRow {
 			source:    "pkg",
 			timestamp: formatOverrideTime(ts),
 			parsedAt:  parseOverrideTime(ts),
-			actor:     cmp.Or(o.Actor, o.User, o.UserID),
+			actor:     cmp.Or(o.Actor, o.UserEmail, o.User, o.UserID),
 			target:    target,
 			rule:      o.Rule,
 			reason:    o.Reason,
@@ -1139,36 +1445,19 @@ func safeOrDash(s string, maxLen int) string {
 
 func collectFirewallOverrides(gitData, pkgData []byte) []string {
 	var out []string
-	if len(gitData) > 0 {
-		var ge struct {
-			Events []struct {
-				Rule       string `json:"rule"`
-				Repository string `json:"repository"`
-				Reason     string `json:"reason"`
-				CreatedAt  string `json:"createdAt"`
-			} `json:"events"`
+	for _, row := range parseGitOverrideRows(gitData) {
+		actor := ""
+		if row.actor != "" {
+			actor = " by " + safeCell(row.actor, 40)
 		}
-		if json.Unmarshal(gitData, &ge) == nil {
-			for _, e := range ge.Events {
-				out = append(out, fmt.Sprintf("[git] %s on %s: %s", safeOrNone(e.Rule), safeOrNone(e.Repository), safeOrNone(e.Reason)))
-			}
-		}
+		out = append(out, fmt.Sprintf("[git] %s on %s%s: %s", safeOrNone(row.rule), safeOrNone(row.target), actor, safeOrNone(row.reason)))
 	}
-	if len(pkgData) > 0 {
-		var pe struct {
-			Overrides []struct {
-				Ecosystem string `json:"ecosystem"`
-				Package   string `json:"package"`
-				Name      string `json:"name"`
-				Reason    string `json:"reason"`
-			} `json:"overrides"`
+	for _, row := range parsePackageOverrideRows(pkgData) {
+		actor := ""
+		if row.actor != "" {
+			actor = " by " + safeCell(row.actor, 40)
 		}
-		if json.Unmarshal(pkgData, &pe) == nil {
-			for _, o := range pe.Overrides {
-				pkg := cmp.Or(o.Package, o.Name)
-				out = append(out, fmt.Sprintf("[pkg] %s/%s: %s", safeOrNone(o.Ecosystem), safeOrNone(pkg), safeOrNone(o.Reason)))
-			}
-		}
+		out = append(out, fmt.Sprintf("[pkg] %s%s: %s", safeOrNone(row.target), actor, safeOrNone(row.reason)))
 	}
 	return out
 }

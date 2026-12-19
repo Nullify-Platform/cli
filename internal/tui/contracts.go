@@ -29,6 +29,8 @@ type CommandResult struct {
 	Posture  string
 	Text     string
 	Proposal *Proposal
+	// SwitchOptions replaces the active session and options when an external command switches backends live.
+	SwitchOptions *Options
 }
 
 // Proposal is a change that the user must approve before it is applied (for example an autofix patch or a ticket).

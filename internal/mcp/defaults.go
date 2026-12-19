@@ -12,6 +12,9 @@ type Defaults struct {
 	// from --repo or from the git remote of the working directory, and is
 	// empty when the server started for no repository.
 	Repository string
+	// WorkspaceDir is the trusted workspace root directory for local security tools
+	// such as nullify_scan_diff_security. When empty, the server falls back to cwd.
+	WorkspaceDir string
 }
 
 // allRepositories is the repository argument that searches every repository

@@ -86,9 +86,10 @@ func TestProxyStripsLocalSecretAttachesJWTAndStreams(t *testing.T) {
 			return
 		}
 
-		// Local secret must be stripped; X-Api-Key must be stripped; fresh JWT must be set.
+		// Local secret must be stripped; X-Api-Key must be stripped; fresh JWT and usage source must be set.
 		require.Empty(t, r.Header.Get("X-Api-Key"))
 		require.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-jwt-"))
+		require.Equal(t, defaultUsageSourceProxy, r.Header.Get(usageSourceHeader))
 
 		switch r.URL.Path {
 		case "/ai/v1/anthropic/v1/messages":
@@ -177,16 +178,8 @@ func TestProxyStripsLocalSecretAttachesJWTAndStreams(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.JSONEq(t, `{"input_tokens":12}`, string(body))
 
-	// Verify upstream 401 invalidates token cache so the next request mints jwt-2.
-	req, err = http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.BaseURL()+"/v1/responses", strings.NewReader(`{}`))
-	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+proxy.Secret())
-	resp, err = httpClient.Do(req)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-
-	req, err = http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.BaseURL()+"/v1/responses", strings.NewReader(`{}`))
+	// Verify upstream 401 transparently refreshes token and retries once, returning 200 immediately.
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.BaseURL()+"/v1/responses", strings.NewReader(`{"input":"hello"}`))
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer "+proxy.Secret())
 	resp, err = httpClient.Do(req)
@@ -293,4 +286,113 @@ func TestProxyNormalizesGatewayURL(t *testing.T) {
 			}, gotPaths)
 		})
 	}
+}
+
+func TestProxyModelsFireworksLocalhostAndStrippedEnvKeys(t *testing.T) {
+	var gotFireworksPath string
+	var gotRetryBody string
+	var attempts atomic.Int32
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == tokenMintEndpointPath {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(GatewayToken{
+				Token:         fmt.Sprintf("jwt-%d", attempts.Add(1)),
+				ExpiresAt:     time.Now().Add(time.Hour),
+				GatewayURL:    "http://" + r.Host,
+				AllowedModels: []string{"claude-sonnet-4-5", "gpt-5"},
+			})
+			return
+		}
+		if r.URL.Path == "/ai/v1/fireworks/v1/messages" {
+			gotFireworksPath = r.URL.Path
+			b, _ := io.ReadAll(r.Body)
+			if r.Header.Get("Authorization") == "Bearer jwt-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			gotRetryBody = string(b)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	mgr, err := NewTokenManager(TokenManagerConfig{
+		BaseURL:    upstream.URL,
+		AuthToken:  func(context.Context) (string, error) { return "user-tok", nil },
+		HTTPClient: upstream.Client(),
+	})
+	require.NoError(t, err)
+
+	proxy, err := StartProxy(t.Context(), ProxyConfig{
+		Tokens:    mgr,
+		Transport: upstream.Client().Transport,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, proxy.Close()) })
+
+	// EnvForChild strips all leaked direct provider keys.
+	env := proxy.EnvForChild("anthropic")
+	for _, key := range []string{
+		"ANTHROPIC_API_KEY",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"OPENAI_API_KEY",
+		"CURSOR_API_KEY",
+		"ANTIGRAVITY_API_KEY",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"FIREWORKS_API_KEY",
+	} {
+		val, exists := env[key]
+		require.True(t, exists, "expected key %s to be explicitly stripped", key)
+		require.Empty(t, val, "expected key %s to be empty", key)
+	}
+
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	// Accept localhost:<port> as well as 127.0.0.1:<port> for /v1/models.
+	_, port, ok := strings.Cut(proxy.Addr(), ":")
+	require.True(t, ok)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxy.BaseURL()+"/v1/models", nil)
+	require.NoError(t, err)
+	req.Host = "localhost:" + port
+	req.Header.Set("Authorization", "Bearer "+proxy.Secret())
+	resp, err := httpClient.Do(req)
+	require.NoError(t, err)
+	var modelsResp struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&modelsResp))
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "list", modelsResp.Object)
+	require.Len(t, modelsResp.Data, 2)
+	require.Equal(t, "claude-sonnet-4-5", modelsResp.Data[0].ID)
+
+	// Wrong port on localhost must still be rejected.
+	reqBadPort, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxy.BaseURL()+"/v1/models", nil)
+	require.NoError(t, err)
+	reqBadPort.Host = "localhost:1"
+	reqBadPort.Header.Set("Authorization", "Bearer "+proxy.Secret())
+	respBadPort, err := httpClient.Do(reqBadPort)
+	require.NoError(t, err)
+	require.NoError(t, respBadPort.Body.Close())
+	require.Equal(t, http.StatusForbidden, respBadPort.StatusCode)
+
+	// /fireworks/v1/messages preserves body across 401 refresh-and-retry.
+	reqFW, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.BaseURL()+"/fireworks/v1/messages", strings.NewReader(`{"model":"accounts/fireworks/models/deepseek-v3"}`))
+	require.NoError(t, err)
+	reqFW.Header.Set("Authorization", "Bearer "+proxy.Secret())
+	respFW, err := httpClient.Do(reqFW)
+	require.NoError(t, err)
+	require.NoError(t, respFW.Body.Close())
+	require.Equal(t, http.StatusOK, respFW.StatusCode)
+	require.Equal(t, "/ai/v1/fireworks/v1/messages", gotFireworksPath)
+	require.JSONEq(t, `{"model":"accounts/fireworks/models/deepseek-v3"}`, gotRetryBody)
 }

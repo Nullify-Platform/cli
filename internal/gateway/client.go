@@ -19,12 +19,25 @@ const (
 	ProviderAnthropic Provider = "anthropic"
 	// ProviderOpenAI routes requests to the OpenAI Responses endpoint on the AI Gateway.
 	ProviderOpenAI Provider = "openai"
+	// ProviderFireworks routes requests to the Fireworks Anthropic-compatible Messages endpoint on the AI Gateway.
+	ProviderFireworks Provider = "fireworks"
+	// ProviderGemini identifies Google Gemini models on the AI Gateway.
+	ProviderGemini Provider = "gemini"
 
 	anthropicMessagesPath = "/ai/v1/anthropic/v1/messages"
+	fireworksMessagesPath = "/ai/v1/fireworks/v1/messages"
 	openaiResponsesPath   = "/ai/v1/openai/v1/responses"
 	anthropicVersion      = "2023-06-01"
 	defaultMaxTokens      = 8192
 	maxErrorBodyBytes     = 256 << 10
+
+	defaultUsageSourceChat  = "cli_chat"
+	defaultUsageSourceProxy = "cli_proxy"
+	usageSourceHeader       = "X-Nullify-Usage-Source"
+
+	defaultMaxTransientRetries = 3
+	defaultRetryBaseDelay      = 500 * time.Millisecond
+	maxRetryAfterWait          = 10 * time.Second
 )
 
 // Provider identifies an upstream wire protocol exposed by the Nullify AI Gateway.
@@ -34,6 +47,13 @@ type Provider string
 func ProviderForModel(model string) Provider {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch {
+	case strings.HasPrefix(m, "accounts/fireworks/"),
+		strings.HasPrefix(m, "fireworks/"):
+		return ProviderFireworks
+	case strings.HasPrefix(m, "gemini-"),
+		strings.HasPrefix(m, "gemini/"),
+		strings.HasPrefix(m, "google/gemini-"):
+		return ProviderGemini
 	case strings.HasPrefix(m, "openai/"),
 		strings.HasPrefix(m, "gpt-"),
 		strings.HasPrefix(m, "o1"),
@@ -90,25 +110,43 @@ type ToolDefinition struct {
 
 // ToolCall is a completed model tool invocation.
 type ToolCall struct {
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Input      json.RawMessage `json:"input"`
+	InputError string          `json:"inputError,omitempty"`
 }
 
-// Usage tracks input and output token counts reported by the model.
+// ThinkingBlock captures an Anthropic thinking or redacted_thinking content block
+// so it can be round-tripped unmodified in assistant conversation history.
+type ThinkingBlock struct {
+	Type      string `json:"type"`
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	Data      string `json:"data,omitempty"`
+}
+
+// CacheControl marks an Anthropic content block or tool definition for ephemeral prompt caching.
+type CacheControl struct {
+	Type string `json:"type"`
+}
+
+// Usage tracks input, output, and prompt-cache token counts reported by the model.
 type Usage struct {
-	InputTokens  int `json:"inputTokens"`
-	OutputTokens int `json:"outputTokens"`
+	InputTokens              int `json:"inputTokens"`
+	OutputTokens             int `json:"outputTokens"`
+	CacheCreationInputTokens int `json:"cacheCreationInputTokens,omitempty"`
+	CacheReadInputTokens     int `json:"cacheReadInputTokens,omitempty"`
 }
 
 // StreamEventType classifies a streamed event emitted by Client.
 type StreamEventType string
 
 const (
-	EventTextDelta StreamEventType = "text_delta"
-	EventToolDelta StreamEventType = "tool_delta"
-	EventToolUse   StreamEventType = "tool_use"
-	EventDone      StreamEventType = "done"
+	EventTextDelta     StreamEventType = "text_delta"
+	EventThinkingDelta StreamEventType = "thinking_delta"
+	EventToolDelta     StreamEventType = "tool_delta"
+	EventToolUse       StreamEventType = "tool_use"
+	EventDone          StreamEventType = "done"
 )
 
 // StreamEvent is emitted incrementally as SSE frames arrive from the AI Gateway.
@@ -123,24 +161,29 @@ type StreamEvent struct {
 
 // TurnResult summarizes one completed streaming LLM call.
 type TurnResult struct {
-	Text       string
-	ToolCalls  []ToolCall
-	StopReason string
-	Usage      Usage
-	Budget     BudgetStatus
-	ResponseID string
+	Text           string
+	ThinkingBlocks []ThinkingBlock
+	ToolCalls      []ToolCall
+	StopReason     string
+	Usage          Usage
+	Budget         BudgetStatus
+	ResponseID     string
 }
 
 // AnthropicContentBlock is one block inside an Anthropic message.
 type AnthropicContentBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text,omitempty"`
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
-	IsError   bool            `json:"is_error,omitempty"`
+	Type         string          `json:"type"`
+	Text         string          `json:"text,omitempty"`
+	Thinking     string          `json:"thinking,omitempty"`
+	Signature    string          `json:"signature,omitempty"`
+	Data         string          `json:"data,omitempty"`
+	ID           string          `json:"id,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Input        json.RawMessage `json:"input,omitempty"`
+	ToolUseID    string          `json:"tool_use_id,omitempty"`
+	Content      string          `json:"content,omitempty"`
+	IsError      bool            `json:"is_error,omitempty"`
+	CacheControl *CacheControl   `json:"cache_control,omitempty"`
 }
 
 // AnthropicMessage is one message in an Anthropic Messages API request.
@@ -169,16 +212,24 @@ type OpenAIRequest struct {
 
 // ClientConfig configures an AI Gateway SSE client.
 type ClientConfig struct {
-	Tokens     *TokenManager
-	HTTPClient *http.Client
-	UserAgent  string
+	Tokens         *TokenManager
+	HTTPClient     *http.Client
+	UserAgent      string
+	UsageSource    string
+	MaxRetries     int
+	RetryBaseDelay time.Duration
+	sleep          func(context.Context, time.Duration) error
 }
 
 // Client streams Anthropic Messages and OpenAI Responses over the Nullify AI Gateway.
 type Client struct {
-	tokens     *TokenManager
-	httpClient *http.Client
-	userAgent  string
+	tokens         *TokenManager
+	httpClient     *http.Client
+	userAgent      string
+	usageSource    string
+	maxRetries     int
+	retryBaseDelay time.Duration
+	sleep          func(context.Context, time.Duration) error
 }
 
 // NewClient constructs a streaming AI Gateway client using HTTP/2 when supported.
@@ -195,41 +246,102 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		httpClient = &http.Client{Transport: transport}
 	}
 
+	usageSource := strings.TrimSpace(cfg.UsageSource)
+	if usageSource == "" {
+		usageSource = defaultUsageSourceChat
+	}
+	maxRetries := cfg.MaxRetries
+	if maxRetries <= 0 {
+		maxRetries = defaultMaxTransientRetries
+	}
+	baseDelay := cfg.RetryBaseDelay
+	if baseDelay <= 0 {
+		baseDelay = defaultRetryBaseDelay
+	}
+	sleepFn := cfg.sleep
+	if sleepFn == nil {
+		sleepFn = sleepContext
+	}
+
 	return &Client{
-		tokens:     cfg.Tokens,
-		httpClient: httpClient,
-		userAgent:  cfg.UserAgent,
+		tokens:         cfg.Tokens,
+		httpClient:     httpClient,
+		userAgent:      cfg.UserAgent,
+		usageSource:    usageSource,
+		maxRetries:     maxRetries,
+		retryBaseDelay: baseDelay,
+		sleep:          sleepFn,
 	}, nil
 }
 
-// StreamAnthropic streams a Messages API turn from /ai/v1/anthropic/v1/messages.
+// StreamAnthropic streams a Messages API turn from /ai/v1/anthropic/v1/messages,
+// or from /ai/v1/fireworks/v1/messages when req.Model selects Fireworks.
 func (c *Client) StreamAnthropic(ctx context.Context, req AnthropicRequest, onEvent func(StreamEvent)) (TurnResult, error) {
+	provider := ProviderForModel(req.Model)
+	targetPath := anthropicMessagesPath
+	enablePromptCache := true
+	if provider == ProviderFireworks {
+		targetPath = fireworksMessagesPath
+		enablePromptCache = false
+	}
+	return c.streamMessages(ctx, targetPath, enablePromptCache, req, onEvent)
+}
+
+// StreamFireworks streams an Anthropic-compatible Messages API turn from /ai/v1/fireworks/v1/messages.
+func (c *Client) StreamFireworks(ctx context.Context, req AnthropicRequest, onEvent func(StreamEvent)) (TurnResult, error) {
+	return c.streamMessages(ctx, fireworksMessagesPath, false, req, onEvent)
+}
+
+func (c *Client) streamMessages(
+	ctx context.Context,
+	targetPath string,
+	enablePromptCache bool,
+	req AnthropicRequest,
+	onEvent func(StreamEvent),
+) (TurnResult, error) {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
+	}
+
+	messages := req.Messages
+	if enablePromptCache {
+		messages = withAnthropicPromptCache(req.Messages)
 	}
 
 	payload := map[string]any{
 		"model":      req.Model,
 		"max_tokens": maxTokens,
 		"stream":     true,
-		"messages":   req.Messages,
+		"messages":   messages,
 	}
 	if req.System != "" {
-		payload["system"] = req.System
+		if enablePromptCache {
+			payload["system"] = []map[string]any{{
+				"type":          "text",
+				"text":          req.System,
+				"cache_control": map[string]string{"type": "ephemeral"},
+			}}
+		} else {
+			payload["system"] = req.System
+		}
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
-		for _, t := range req.Tools {
+		for i, t := range req.Tools {
 			schema := t.InputSchema
 			if len(schema) == 0 {
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
 			}
-			tools = append(tools, map[string]any{
+			toolDef := map[string]any{
 				"name":         t.Name,
 				"description":  t.Description,
 				"input_schema": schema,
-			})
+			}
+			if enablePromptCache && i == len(req.Tools)-1 {
+				toolDef["cache_control"] = map[string]string{"type": "ephemeral"}
+			}
+			tools = append(tools, toolDef)
 		}
 		payload["tools"] = tools
 	}
@@ -242,7 +354,7 @@ func (c *Client) StreamAnthropic(ctx context.Context, req AnthropicRequest, onEv
 	extraHeaders := map[string]string{
 		"anthropic-version": anthropicVersion,
 	}
-	resp, err := c.doStreamRequest(ctx, anthropicMessagesPath, body, extraHeaders)
+	resp, err := c.doStreamRequest(ctx, targetPath, body, extraHeaders)
 	if err != nil {
 		return TurnResult{}, err
 	}
@@ -250,6 +362,48 @@ func (c *Client) StreamAnthropic(ctx context.Context, req AnthropicRequest, onEv
 
 	budget := parseBudgetHeaders(resp.Header)
 	return parseAnthropicSSE(resp.Body, budget, onEvent)
+}
+
+func withAnthropicPromptCache(messages []AnthropicMessage) []AnthropicMessage {
+	if len(messages) == 0 {
+		return messages
+	}
+
+	var userIndices []int
+	for i, m := range messages {
+		if m.Role == "user" {
+			userIndices = append(userIndices, i)
+		}
+	}
+	if len(userIndices) < 2 {
+		return messages
+	}
+
+	targetMsgIdx := userIndices[len(userIndices)-2]
+	origBlocks := messages[targetMsgIdx].Content
+	targetBlockIdx := -1
+	for i := len(origBlocks) - 1; i >= 0; i-- {
+		b := origBlocks[i]
+		if b.Type == "thinking" || b.Type == "redacted_thinking" {
+			continue
+		}
+		if b.Type == "text" && strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		targetBlockIdx = i
+		break
+	}
+	if targetBlockIdx < 0 {
+		return messages
+	}
+
+	cloned := make([]AnthropicMessage, len(messages))
+	copy(cloned, messages)
+	blocksCopy := make([]AnthropicContentBlock, len(origBlocks))
+	copy(blocksCopy, origBlocks)
+	blocksCopy[targetBlockIdx].CacheControl = &CacheControl{Type: "ephemeral"}
+	cloned[targetMsgIdx].Content = blocksCopy
+	return cloned
 }
 
 // StreamOpenAI streams a Responses API turn from /ai/v1/openai/v1/responses.
@@ -298,13 +452,16 @@ func (c *Client) StreamOpenAI(ctx context.Context, req OpenAIRequest, onEvent fu
 }
 
 func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, extraHeaders map[string]string) (*http.Response, error) {
-	for attempt := range 2 {
+	refreshedAuth := false
+	transientRetries := 0
+
+	for {
 		var tok GatewayToken
 		var err error
-		if attempt == 0 {
-			tok, err = c.tokens.Token(ctx)
-		} else {
+		if refreshedAuth {
 			tok, err = c.tokens.Refresh(ctx)
+		} else {
+			tok, err = c.tokens.Token(ctx)
 		}
 		if err != nil {
 			return nil, err
@@ -321,6 +478,7 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 		req.Header.Set("Authorization", "Bearer "+tok.Token)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set(usageSourceHeader, c.usageSource)
 		if c.userAgent != "" {
 			req.Header.Set("User-Agent", c.userAgent)
 		}
@@ -333,20 +491,75 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 			return nil, fmt.Errorf("call ai gateway: %w", err)
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+		if resp.StatusCode == http.StatusUnauthorized && !refreshedAuth {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
 			_ = resp.Body.Close()
+			refreshedAuth = true
 			continue
 		}
 
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-			_ = resp.Body.Close()
-			return nil, classifyGatewayHTTPError(resp.StatusCode, resp.Header, errBody)
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp, nil
 		}
-		return resp, nil
+
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		_ = resp.Body.Close()
+		classified := classifyGatewayHTTPError(resp.StatusCode, resp.Header, errBody)
+
+		if shouldRetryTransientStatus(resp.StatusCode, classified) && transientRetries < c.maxRetries {
+			delay, ok := retryDelayForAttempt(transientRetries, resp.Header.Get("Retry-After"), c.retryBaseDelay)
+			if ok {
+				transientRetries++
+				refreshedAuth = false
+				if serr := c.sleep(ctx, delay); serr != nil {
+					return nil, serr
+				}
+				continue
+			}
+		}
+
+		return nil, classified
 	}
-	return nil, ErrUnauthorized
+}
+
+func shouldRetryTransientStatus(statusCode int, classified error) bool {
+	if errors.Is(classified, ErrBudgetExceeded) {
+		return false
+	}
+	switch statusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, 529:
+		return true
+	default:
+		return false
+	}
+}
+
+func retryDelayForAttempt(attempt int, retryAfterHeader string, baseDelay time.Duration) (time.Duration, bool) {
+	if ra := parseRetryAfter(retryAfterHeader); ra > 0 {
+		if ra > maxRetryAfterWait {
+			return 0, false
+		}
+		return ra, true
+	}
+	delay := baseDelay << attempt
+	if delay > maxRetryAfterWait {
+		delay = maxRetryAfterWait
+	}
+	return delay, true
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func buildGatewayEndpoint(gatewayURL, targetPath string) (string, error) {
@@ -412,11 +625,34 @@ func readSSE(r io.Reader, handle func(sseFrame) error) error {
 	}
 }
 
+func finalizeToolCall(id, name, rawInput string) ToolCall {
+	raw := strings.TrimSpace(rawInput)
+	if raw == "" {
+		return ToolCall{ID: id, Name: name, Input: json.RawMessage("{}")}
+	}
+	var obj map[string]any
+	if !json.Valid([]byte(raw)) || json.Unmarshal([]byte(raw), &obj) != nil || obj == nil {
+		return ToolCall{
+			ID:         id,
+			Name:       name,
+			Input:      json.RawMessage("{}"),
+			InputError: fmt.Sprintf("truncated or invalid JSON tool arguments for %q", name),
+		}
+	}
+	return ToolCall{ID: id, Name: name, Input: json.RawMessage(raw)}
+}
+
 func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent)) (TurnResult, error) {
 	type activeTool struct {
 		id    string
 		name  string
 		input strings.Builder
+	}
+	type activeThinking struct {
+		blockType string
+		thinking  strings.Builder
+		signature strings.Builder
+		data      string
 	}
 
 	var result TurnResult
@@ -424,6 +660,8 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 	var text strings.Builder
 	activeTools := make(map[int]*activeTool)
 	toolOrder := make([]int, 0)
+	activeThink := make(map[int]*activeThinking)
+	thinkOrder := make([]int, 0)
 
 	emit := func(ev StreamEvent) {
 		if onEvent != nil {
@@ -444,25 +682,35 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 			Message struct {
 				ID    string `json:"id"`
 				Usage struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
+					InputTokens              int `json:"input_tokens"`
+					OutputTokens             int `json:"output_tokens"`
+					CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+					CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 				} `json:"usage"`
 			} `json:"message"`
 			ContentBlock struct {
-				Type  string          `json:"type"`
-				ID    string          `json:"id"`
-				Name  string          `json:"name"`
-				Text  string          `json:"text"`
-				Input json.RawMessage `json:"input"`
+				Type      string          `json:"type"`
+				ID        string          `json:"id"`
+				Name      string          `json:"name"`
+				Text      string          `json:"text"`
+				Thinking  string          `json:"thinking"`
+				Signature string          `json:"signature"`
+				Data      string          `json:"data"`
+				Input     json.RawMessage `json:"input"`
 			} `json:"content_block"`
 			Delta struct {
 				Type        string `json:"type"`
 				Text        string `json:"text"`
+				Thinking    string `json:"thinking"`
+				Signature   string `json:"signature"`
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage struct {
-				OutputTokens int `json:"output_tokens"`
+				InputTokens              int `json:"input_tokens"`
+				OutputTokens             int `json:"output_tokens"`
+				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			} `json:"usage"`
 			Error *struct {
 				Type    string `json:"type"`
@@ -483,6 +731,8 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 			result.ResponseID = env.Message.ID
 			result.Usage.InputTokens += env.Message.Usage.InputTokens
 			result.Usage.OutputTokens += env.Message.Usage.OutputTokens
+			result.Usage.CacheCreationInputTokens += env.Message.Usage.CacheCreationInputTokens
+			result.Usage.CacheReadInputTokens += env.Message.Usage.CacheReadInputTokens
 
 		case "content_block_start":
 			switch env.ContentBlock.Type {
@@ -491,6 +741,21 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 					text.WriteString(env.ContentBlock.Text)
 					emit(StreamEvent{Type: EventTextDelta, Text: env.ContentBlock.Text})
 				}
+			case "thinking":
+				at := &activeThinking{blockType: "thinking"}
+				if env.ContentBlock.Thinking != "" {
+					at.thinking.WriteString(env.ContentBlock.Thinking)
+					emit(StreamEvent{Type: EventThinkingDelta, Text: env.ContentBlock.Thinking})
+				}
+				if env.ContentBlock.Signature != "" {
+					at.signature.WriteString(env.ContentBlock.Signature)
+				}
+				activeThink[env.Index] = at
+				thinkOrder = append(thinkOrder, env.Index)
+			case "redacted_thinking":
+				at := &activeThinking{blockType: "redacted_thinking", data: env.ContentBlock.Data}
+				activeThink[env.Index] = at
+				thinkOrder = append(thinkOrder, env.Index)
 			case "tool_use":
 				at := &activeTool{id: env.ContentBlock.ID, name: env.ContentBlock.Name}
 				if len(env.ContentBlock.Input) > 0 && string(env.ContentBlock.Input) != "{}" {
@@ -507,6 +772,15 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 					text.WriteString(env.Delta.Text)
 					emit(StreamEvent{Type: EventTextDelta, Text: env.Delta.Text})
 				}
+			case "thinking_delta":
+				if at, ok := activeThink[env.Index]; ok && env.Delta.Thinking != "" {
+					at.thinking.WriteString(env.Delta.Thinking)
+					emit(StreamEvent{Type: EventThinkingDelta, Text: env.Delta.Thinking})
+				}
+			case "signature_delta":
+				if at, ok := activeThink[env.Index]; ok && env.Delta.Signature != "" {
+					at.signature.WriteString(env.Delta.Signature)
+				}
 			case "input_json_delta":
 				if at, ok := activeTools[env.Index]; ok && env.Delta.PartialJSON != "" {
 					at.input.WriteString(env.Delta.PartialJSON)
@@ -515,12 +789,17 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 			}
 
 		case "content_block_stop":
+			if at, ok := activeThink[env.Index]; ok {
+				result.ThinkingBlocks = append(result.ThinkingBlocks, ThinkingBlock{
+					Type:      at.blockType,
+					Thinking:  at.thinking.String(),
+					Signature: at.signature.String(),
+					Data:      at.data,
+				})
+				delete(activeThink, env.Index)
+			}
 			if at, ok := activeTools[env.Index]; ok {
-				raw := strings.TrimSpace(at.input.String())
-				if raw == "" {
-					raw = "{}"
-				}
-				tc := ToolCall{ID: at.id, Name: at.name, Input: json.RawMessage(raw)}
+				tc := finalizeToolCall(at.id, at.name, at.input.String())
 				result.ToolCalls = append(result.ToolCalls, tc)
 				delete(activeTools, env.Index)
 				emit(StreamEvent{Type: EventToolUse, ToolCall: &tc})
@@ -530,8 +809,17 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 			if env.Delta.StopReason != "" {
 				result.StopReason = env.Delta.StopReason
 			}
+			if env.Usage.InputTokens > 0 {
+				result.Usage.InputTokens = env.Usage.InputTokens
+			}
 			if env.Usage.OutputTokens > 0 {
 				result.Usage.OutputTokens = env.Usage.OutputTokens
+			}
+			if env.Usage.CacheCreationInputTokens > 0 {
+				result.Usage.CacheCreationInputTokens = env.Usage.CacheCreationInputTokens
+			}
+			if env.Usage.CacheReadInputTokens > 0 {
+				result.Usage.CacheReadInputTokens = env.Usage.CacheReadInputTokens
 			}
 
 		case "message_stop":
@@ -553,13 +841,20 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 		return TurnResult{}, err
 	}
 
+	for _, idx := range thinkOrder {
+		if at, ok := activeThink[idx]; ok {
+			result.ThinkingBlocks = append(result.ThinkingBlocks, ThinkingBlock{
+				Type:      at.blockType,
+				Thinking:  at.thinking.String(),
+				Signature: at.signature.String(),
+				Data:      at.data,
+			})
+		}
+	}
+
 	for _, idx := range toolOrder {
 		if at, ok := activeTools[idx]; ok {
-			raw := strings.TrimSpace(at.input.String())
-			if raw == "" {
-				raw = "{}"
-			}
-			tc := ToolCall{ID: at.id, Name: at.name, Input: json.RawMessage(raw)}
+			tc := finalizeToolCall(at.id, at.name, at.input.String())
 			result.ToolCalls = append(result.ToolCalls, tc)
 			emit(StreamEvent{Type: EventToolUse, ToolCall: &tc})
 		}
@@ -600,10 +895,7 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 		if raw == "" {
 			raw = strings.TrimSpace(ac.args.String())
 		}
-		if raw == "" {
-			raw = "{}"
-		}
-		tc := ToolCall{ID: ac.id, Name: ac.name, Input: json.RawMessage(raw)}
+		tc := finalizeToolCall(ac.id, ac.name, raw)
 		result.ToolCalls = append(result.ToolCalls, tc)
 		emit(StreamEvent{Type: EventToolUse, ToolCall: &tc})
 	}
@@ -634,8 +926,11 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 				ID     string `json:"id"`
 				Status string `json:"status"`
 				Usage  struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
+					InputTokens        int `json:"input_tokens"`
+					OutputTokens       int `json:"output_tokens"`
+					InputTokensDetails struct {
+						CachedTokens int `json:"cached_tokens"`
+					} `json:"input_tokens_details"`
 				} `json:"usage"`
 				Error *struct {
 					Code    string `json:"code"`
@@ -736,6 +1031,7 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 			result.StopReason = env.Response.Status
 			result.Usage.InputTokens = env.Response.Usage.InputTokens
 			result.Usage.OutputTokens = env.Response.Usage.OutputTokens
+			result.Usage.CacheReadInputTokens = env.Response.Usage.InputTokensDetails.CachedTokens
 			for _, ac := range callOrder {
 				finalizeCall(ac, "")
 			}

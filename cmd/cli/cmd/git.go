@@ -17,6 +17,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/spf13/cobra"
 )
 
@@ -36,9 +37,35 @@ and a server-owned nullify.repository URL set in the local Git configuration.`,
 	git.Flags().Bool("version", false, "Print the native Git version")
 	git.Flags().Bool("request-approval", false, "Request a Git firewall approval for this push. Read a one-line reason from stdin")
 	git.Flags().String("approval", "", "Consume an approved exception for this exact push")
-	git.Flags().String("override-reason", "", "Supply a break-glass justification (min 8 chars) for block_with_override rules; notifies security team")
+	git.Flags().String("override-reason", "", "Supply a break-glass justification (min 8 chars) for block_with_override rules")
+	git.Flags().Bool("no-cache", false, "Bypass the local 60s firewall policy cache")
 	git.MarkFlagsMutuallyExclusive("request-approval", "approval", "override-reason")
 	rootCmd.AddCommand(git)
+}
+
+func gitNoCache(cmd *cobra.Command) bool {
+	if cmd != nil && cmd.Flags().Lookup("no-cache") != nil {
+		if v, _ := cmd.Flags().GetBool("no-cache"); v {
+			return true
+		}
+	}
+	return os.Getenv("NULLIFY_FIREWALL_NO_CACHE") == "1"
+}
+
+func printGitOverrideRecorded(errOut io.Writer, notifySecurity bool) {
+	if notifySecurity {
+		fmt.Fprintln(errOut, "Git firewall: break-glass override recorded and security team notified.")
+		return
+	}
+	fmt.Fprintln(errOut, "Git firewall: break-glass override recorded.")
+}
+
+func printGitOverrideHint(errOut io.Writer, verb string, notifySecurity bool) {
+	if notifySecurity {
+		fmt.Fprintf(errOut, "Git firewall: to override (notifies security team), run: nullify git --override-reason \"<reason>\" %s ...\n", verb)
+		return
+	}
+	fmt.Fprintf(errOut, "Git firewall: to override (recorded in audit log), run: nullify git --override-reason \"<reason>\" %s ...\n", verb)
 }
 
 func managedPush() bool {
@@ -67,13 +94,23 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 	if cmd.ArgsLenAtDash() != 0 && len(args) > 0 {
 		internal = args[0]
 	}
+	if gitNoCache(cmd) {
+		ctx = gitfirewall.WithNoCache(ctx)
+		ctx = pkgpolicy.WithNoCache(ctx)
+	}
 	switch internal {
-	case "check-push", "check-commit", "check-destination", "check-receive":
+	case "check-push", "check-commit", "check-destination", "check-receive", "check-hook":
 		bin, err := checkedGitBinary()
 		if err != nil {
 			return err
 		}
 		ctx = gitfirewall.WithNativeGit(ctx, bin)
+	}
+	if internal == "check-hook" {
+		if len(dirs) > 0 {
+			return usageError("use nullify git check-hook --hook <claude-code|codex|cursor>")
+		}
+		return runGitPreToolHook(ctx, cmd, args[1:])
 	}
 	if internal == "check-commit" {
 		if len(dirs) > 0 {
@@ -90,8 +127,8 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 	if (cmd.Flags().Changed("request-approval") || cmd.Flags().Changed("approval")) && (len(args) == 0 || args[0] != "push") {
 		return usageError("Git approvals apply only to pushes")
 	}
-	if cmd.Flags().Changed("override-reason") && (len(args) == 0 || (args[0] != "push" && args[0] != "commit")) {
-		return usageError("Git --override-reason applies only to commit or push")
+	if cmd.Flags().Changed("override-reason") && (len(args) == 0 || !overrideSupportedGitCommand(args[0])) {
+		return usageError("Git --override-reason applies only to commit, merge, cherry-pick, rebase, am, or push")
 	}
 	if internal == "check-destination" {
 		if len(dirs) != 0 || len(args) > 2 || (len(args) == 2 && args[1] != "--one") {
@@ -145,13 +182,48 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 	if err != nil {
 		return err
 	}
-	if hook && !managedPush() {
-		return reviewGitUpdates(ctx, cmd, updates)
-	}
 	if len(updates) == 0 {
 		return nil
 	}
+	if hook && !managedPush() {
+		handled, err := tryPersonalGitPushPolicy(ctx, cmd, gitfirewall.Repository(destination), updates)
+		if handled {
+			return err
+		}
+		return reviewGitUpdates(ctx, cmd, updates)
+	}
 	return enforceGitUpdates(ctx, cmd, gitfirewall.Repository(destination), updates, approval, false)
+}
+
+func overrideSupportedGitCommand(name string) bool {
+	switch name {
+	case "push", "commit", "merge", "cherry-pick", "rebase", "am", "lfs", "subtree", "check-destination", "check-commit", "check-push":
+		return true
+	default:
+		return false
+	}
+}
+
+func tryPersonalGitPushPolicy(ctx context.Context, cmd *cobra.Command, repo string, updates []gitfirewall.Update) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	authCtx, err := resolveCommandAuth(checkCtx)
+	if err != nil {
+		return false, nil
+	}
+	client := authCtx.APIClient()
+	p, err := gitfirewall.FetchPolicyCached(checkCtx, client)
+	if err != nil {
+		if errors.Is(err, gitfirewall.ErrUnavailable) {
+			return false, nil
+		}
+		return false, nil
+	}
+	blocked, monitored := p.RuleCounts()
+	if blocked == 0 && monitored == 0 {
+		return false, nil
+	}
+	return true, enforceGitUpdatesWithPolicy(checkCtx, cmd, authCtx, p, repo, updates, gitfirewall.Approval{}, false)
 }
 
 func checkGitReceive(ctx context.Context, cmd *cobra.Command) error {
@@ -183,10 +255,20 @@ func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, upd
 		return authError("cannot authenticate the Git firewall. Check your workspace and run 'nullify auth login'")
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicy(ctx, client)
+	var p gitfirewall.Policy
+	if receive {
+		p, err = gitfirewall.FetchPolicy(ctx, client)
+	} else {
+		p, err = gitfirewall.FetchPolicyCached(ctx, client)
+	}
 	if err != nil {
 		return networkError("%w", err)
 	}
+	return enforceGitUpdatesWithPolicy(ctx, cmd, authCtx, p, repo, updates, approval, receive)
+}
+
+func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCtx *commandAuthContext, p gitfirewall.Policy, repo string, updates []gitfirewall.Update, approval gitfirewall.Approval, receive bool) error {
+	client := authCtx.APIClient()
 	submit, id := approval.Reason != "", approval.ID
 	evaluate := p.Evaluate
 	if receive {
@@ -223,12 +305,12 @@ func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, upd
 		return withExitCode(ExitFindings, evErr)
 	}
 	if overridden {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Git firewall: break-glass override recorded and security team notified.")
+		printGitOverrideRecorded(cmd.ErrOrStderr(), p.OverrideNotifySecurity)
 		return nil
 	}
 	if result.Blocked {
 		if !receive && result.OverridableOnly {
-			fmt.Fprintln(cmd.ErrOrStderr(), `Git firewall: to override (notifies security team), run: nullify git --override-reason "<reason>" push ...`)
+			printGitOverrideHint(cmd.ErrOrStderr(), "push", p.OverrideNotifySecurity)
 		}
 		return withExitCode(ExitFindings, errors.New("the Git firewall blocked this push"))
 	}
@@ -271,7 +353,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		return authError("cannot authenticate the Git firewall. Check your workspace and run 'nullify auth login'")
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicy(ctx, client)
+	p, err := gitfirewall.FetchPolicyCached(ctx, client)
 	if err != nil {
 		if hook && !managedCommit() && errors.Is(err, gitfirewall.ErrUnavailable) {
 			return nil
@@ -300,21 +382,44 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 	}
 
 	overrideReason := gitOverrideReason(cmd)
-	overridden, evErr := gitfirewall.ReportDecisionEvents(ctx, client, p, "commit", repo, nil, result, overrideReason)
+	headUpdates := currentGitHeadUpdates(ctx)
+	overridden, evErr := gitfirewall.ReportDecisionEvents(ctx, client, p, "commit", repo, headUpdates, result, overrideReason)
 	if evErr != nil {
 		return withExitCode(ExitFindings, evErr)
 	}
 	if overridden {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Git firewall: break-glass override recorded and security team notified.")
+		printGitOverrideRecorded(cmd.ErrOrStderr(), p.OverrideNotifySecurity)
 		return nil
 	}
 	if result.Blocked {
 		if result.OverridableOnly {
-			fmt.Fprintln(cmd.ErrOrStderr(), `Git firewall: to override (notifies security team), run: nullify git --override-reason "<reason>" commit ...`)
+			printGitOverrideHint(cmd.ErrOrStderr(), "commit", p.OverrideNotifySecurity)
 		}
 		return withExitCode(ExitFindings, errors.New("the Git firewall blocked this commit"))
 	}
 	return nil
+}
+
+func currentGitHeadUpdates(ctx context.Context) []gitfirewall.Update {
+	bin, err := checkedGitBinary()
+	if err != nil {
+		return nil
+	}
+	refName := ""
+	if out, err := exec.CommandContext(ctx, bin, "symbolic-ref", "--quiet", "HEAD").Output(); err == nil {
+		refName = strings.TrimSpace(string(out))
+	}
+	commitSHA := ""
+	if out, err := exec.CommandContext(ctx, bin, "rev-parse", "--verify", "--quiet", "HEAD").Output(); err == nil {
+		commitSHA = strings.TrimSpace(string(out))
+	}
+	if refName == "" && commitSHA != "" {
+		refName = "HEAD"
+	}
+	if refName == "" && commitSHA == "" {
+		return nil
+	}
+	return []gitfirewall.Update{{Ref: refName, New: commitSHA}}
 }
 
 func currentGitRepoCanonical(ctx context.Context) string {
@@ -431,6 +536,26 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		defer func() { _ = os.RemoveAll(hooks) }()
 		args = append(call.commitFlags, "-c", "core.hooksPath="+filepath.ToSlash(hooks), "-c", "hook.pre-commit.enabled=true", "-c", "hook.commit-msg.enabled=true", "commit")
 		args = append(args, call.args...)
+	case "merge", "cherry-pick", "rebase", "am":
+		dir = call.pushDir
+		if err := parseNoVerifyOnly(call.command, call.args); err != nil {
+			return err
+		}
+		hooks, err := prepareCommitHooks(ctx, bin, self, dir, call.commitFlags, overrideReason)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(hooks) }()
+		args = append(call.commitFlags,
+			"-c", "core.hooksPath="+filepath.ToSlash(hooks),
+			"-c", "hook.pre-commit.enabled=true",
+			"-c", "hook.commit-msg.enabled=true",
+			"-c", "hook.pre-merge-commit.enabled=true",
+			"-c", "hook.pre-applypatch.enabled=true",
+			"-c", "hook.applypatch-msg.enabled=true",
+			call.command,
+		)
+		args = append(args, call.args...)
 	case "push":
 		dir = call.pushDir
 		options, err := parsePushOptions(call.args)
@@ -447,7 +572,7 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		if err != nil {
 			return err
 		}
-		if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != ""); err != nil {
+		if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != "", overrideReason); err != nil {
 			return err
 		}
 		hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, approval, overrideReason)
@@ -457,11 +582,29 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		defer func() { _ = os.RemoveAll(hooks) }()
 		args = append(call.pushFlags, "-c", "core.hooksPath="+filepath.ToSlash(hooks), "-c", "hook.pre-push.enabled=true", "-c", "http.followRedirects=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false", "push")
 		args = append(args, call.args...)
+	case "lfs", "subtree":
+		if gitSubcommand(call.args) == "push" {
+			dir = call.pushDir
+			if usesMachineToken() {
+				return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
+			}
+			target := extractSubcommandPushTarget(call.command, call.args)
+			if err := preflightGitPush(ctx, cmd, self, dir, target, false, overrideReason); err != nil {
+				return err
+			}
+			hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, gitfirewall.Approval{}, overrideReason)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(hooks) }()
+			args = append(call.pushFlags, "-c", "core.hooksPath="+filepath.ToSlash(hooks), "-c", "hook.pre-push.enabled=true", "-c", "http.followRedirects=false", call.command)
+			args = append(args, call.args...)
+		}
 	case "send-pack", "http-push", "remote-ext":
 		return usageError("use nullify git push for checked writes")
 	case "":
 	default:
-		if strings.HasPrefix(call.command, "remote-") || gitAlias(ctx, bin, call.prefix, call.command) {
+		if strings.HasPrefix(call.command, "remote-") || (!builtinGitCommands[call.command] && gitAlias(ctx, bin, call.prefix, call.command)) {
 			return usageError("use the native Git command name. Aliases and remote helpers cannot run through this launcher")
 		}
 	}
@@ -478,17 +621,45 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	return err
 }
 
+// builtinGitCommands lists standard Git commands that Git itself never overrides with aliases.
+// Skipping gitAlias() for these avoids spawning an extra `git config --get` subprocess per call.
+var builtinGitCommands = map[string]bool{
+	"add": true, "apply": true, "archive": true, "bisect": true, "blame": true, "branch": true,
+	"cat-file": true, "check-attr": true, "check-ignore": true, "checkout": true, "clean": true,
+	"clone": true, "config": true, "count-objects": true, "describe": true, "diff": true,
+	"diff-files": true, "diff-index": true, "diff-tree": true, "fetch": true, "for-each-ref": true,
+	"format-patch": true, "fsck": true, "gc": true, "grep": true, "hash-object": true, "help": true,
+	"init": true, "log": true, "ls-files": true, "ls-remote": true, "ls-tree": true,
+	"merge-base": true, "mv": true, "notes": true, "pack-objects": true, "prune": true, "pull": true,
+	"reflog": true, "remote": true, "reset": true, "restore": true, "rev-list": true,
+	"rev-parse": true, "revert": true, "rm": true, "shortlog": true, "show": true, "show-ref": true,
+	"stash": true, "status": true, "submodule": true, "switch": true, "symbolic-ref": true,
+	"tag": true, "version": true, "worktree": true,
+}
+
 func gitAlias(ctx context.Context, bin string, prefix []string, name string) bool {
 	args := append(slices.Clone(prefix), "--no-pager", "config", "--get", "alias."+name)
 	query := exec.CommandContext(ctx, bin, args...)
-	query.Env = slices.DeleteFunc(gitChildEnv(), func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "GIT_CONFIG=") })
+	query.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		upper := strings.ToUpper(v)
+		return strings.HasPrefix(upper, "NULLIFY_") || strings.HasPrefix(upper, "GIT_CONFIG=")
+	})
 	err := query.Run()
 	var exit *exec.ExitError
 	return !errors.As(err, &exit) || exit.ExitCode() != 1
 }
 
 func gitChildEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "NULLIFY_") })
+	return slices.DeleteFunc(os.Environ(), func(v string) bool {
+		key, _, _ := strings.Cut(v, "=")
+		upper := strings.ToUpper(key)
+		return strings.HasPrefix(upper, "NULLIFY_") ||
+			upper == "GIT_CONFIG_PARAMETERS" ||
+			upper == "GIT_CONFIG_COUNT" ||
+			strings.HasPrefix(upper, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(upper, "GIT_CONFIG_VALUE_") ||
+			upper == "GIT_EXEC_PATH"
+	})
 }
 
 func shellPath(s string) string {
@@ -603,7 +774,7 @@ func writePushHooksWithOverride(hooks, original, self string, approval gitfirewa
 	} else if overrideReason != "" {
 		command += " --override-reason=" + shellPath(overrideReason)
 	}
-	block := strings.NewReplacer(`"$2" && cat`, destination, "nullify git check-push --hook", command+" check-push --launcher").Replace(prePushScript)
+	block := strings.NewReplacer(`"$2" && cat`, destination, "nullify git check-push --hook", command+" check-push --launcher").Replace(prePushCoreScript)
 	script := "#!/bin/sh\n" + block + "\n"
 	oldPath := filepath.Join(original, "pre-push")
 	old := shellPath(filepath.ToSlash(oldPath))
@@ -691,7 +862,16 @@ func writeCommitHooks(hooks, original, self, overrideReason string) error {
 	if err := writeChained("pre-commit", command+" check-commit --launcher", preCommitHook); err != nil {
 		return err
 	}
+	if err := writeChained("pre-merge-commit", command+" check-commit --launcher", preCommitHook); err != nil {
+		return err
+	}
+	if err := writeChained("pre-applypatch", command+" check-commit --launcher", preCommitHook); err != nil {
+		return err
+	}
 	if err := writeChained("commit-msg", command+` check-commit --launcher --commit-msg "$1"`, commitMsgHook); err != nil {
+		return err
+	}
+	if err := writeChained("applypatch-msg", command+` check-commit --launcher --commit-msg "$1"`, commitMsgHook); err != nil {
 		return err
 	}
 	for _, name := range []string{"prepare-commit-msg", "post-commit", "post-rewrite", "reference-transaction", "post-index-change"} {

@@ -126,7 +126,11 @@ func SecretCheck(scope string, classify Classifier) Check {
 					}
 				}
 				ev := evidenceFor(key, scope, match)
-				f := Finding{Rule: "secrets", Message: fmt.Sprintf("possible %s credential in commit %.12s, object %d, line %d", ev.Family, change.Commit, i+1, match.StartLine)}
+				location := change.Path
+				if location == "" {
+					location = fmt.Sprintf("object %d", i+1)
+				}
+				f := Finding{Rule: "secrets", Message: fmt.Sprintf("possible %s credential in commit %.12s, %s, line %d", ev.Family, change.Commit, location, match.StartLine)}
 				if ev.Checksum == "pass" || ev.Family == "private-key" {
 					confirmed = append(confirmed, f)
 					if len(confirmed) >= maxCandidates {

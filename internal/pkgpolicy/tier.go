@@ -20,9 +20,9 @@ func ParseEnforcementTier(s string) (EnforcementTier, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "hard_block", "enforce", "block":
 		return TierHardBlock, true
-	case "audit":
+	case "audit", "monitor":
 		return TierAudit, true
-	case "warn", "monitor":
+	case "warn":
 		return TierWarn, true
 	case "block_with_override":
 		return TierBlockWithOverride, true
@@ -43,7 +43,7 @@ func (t EnforcementTier) Normalized() EnforcementTier {
 // NonOverridableRule reports whether a package firewall rule cannot be bypassed with a break-glass override.
 func NonOverridableRule(rule string) bool {
 	switch strings.ToLower(strings.TrimSpace(rule)) {
-	case "malware", "canary", "tenant_deny":
+	case "malware", "canary", "tenant_deny", "reserved_name", "private_namespace", "cooldown_unknown":
 		return true
 	default:
 		return false
@@ -120,6 +120,14 @@ func (r Report) EvaluateTier(tier EnforcementTier, allowLicenseOverride bool) Ti
 	for _, v := range r.Verdicts {
 		isDenied := v.Status == StatusBlocked || (r.DenyUnchecked && v.Ruling() != RulingAllow)
 		if !isDenied {
+			if v.Status == StatusUnchecked || v.Status == StatusUnverified {
+				eff := effectiveVerdictTier(v, tier)
+				if eff == TierAudit {
+					eval.Audited = append(eval.Audited, v)
+				} else {
+					eval.Warned = append(eval.Warned, v)
+				}
+			}
 			continue
 		}
 		eff := effectiveVerdictTier(v, tier)
@@ -134,7 +142,7 @@ func (r Report) EvaluateTier(tier EnforcementTier, allowLicenseOverride bool) Ti
 		case TierBlockWithOverride:
 			eval.Allow = false
 			eval.Blocked = append(eval.Blocked, v)
-			if !CanOverrideRule(v.Rule, allowLicenseOverride) || v.Status != StatusBlocked {
+			if !CanOverrideRule(v.Rule, allowLicenseOverride) {
 				eval.HardBlocked = append(eval.HardBlocked, v)
 			}
 		default:

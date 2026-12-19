@@ -135,3 +135,105 @@ func deliverTo(server *httptest.Server) http.RoundTripper {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestClientDoRawAndDoJSON_QueryAndAuthSafety(t *testing.T) {
+	var (
+		gotAuth  string
+		gotTags  []string
+		gotOrgID []string
+		gotCT    string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotTags = r.URL.Query()["tag"]
+		gotOrgID = r.URL.Query()["orgId"]
+		gotCT = r.Header.Get("Content-Type")
+		w.Header().Set("X-Trace", "trace-1")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	c := NewClient("acme.nullify.ai", "secret-tok", map[string]string{"orgId": "org-default"})
+	c.HTTPClient = &http.Client{Transport: deliverTo(server)}
+
+	q := url.Values{}
+	q.Add("tag", "alpha")
+	q.Add("tag", "beta")
+	q.Add("orgId", "org-override-attempt")
+
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	err := c.DoJSON(context.Background(), http.MethodPost, "/manager/sandboxes", q, map[string]string{"a": "b"}, &out)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !out.OK {
+		t.Fatal("expected decoded ok=true")
+	}
+	if gotAuth != "Bearer secret-tok" {
+		t.Errorf("Authorization = %q, want Bearer secret-tok", gotAuth)
+	}
+	if len(gotTags) != 2 || gotTags[0] != "alpha" || gotTags[1] != "beta" {
+		t.Errorf("tag query = %v, want [alpha beta]", gotTags)
+	}
+	if len(gotOrgID) != 1 || gotOrgID[0] != "org-default" {
+		t.Errorf("orgId query = %v, want [org-default]", gotOrgID)
+	}
+	if gotCT != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", gotCT)
+	}
+
+	// Plain HTTP base URL must NOT receive bearer token.
+	gotAuth = ""
+	plainClient := &Client{
+		BaseURL:    server.URL,
+		Token:      "secret-tok",
+		HTTPClient: server.Client(),
+	}
+	status, body, hdr, err := plainClient.DoRaw(context.Background(), http.MethodGet, "/test", nil, nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if status != http.StatusCreated || string(body) != `{"ok":true}` || hdr.Get("X-Trace") != "trace-1" {
+		t.Fatalf("unexpected DoRaw response: status=%d body=%q trace=%q", status, string(body), hdr.Get("X-Trace"))
+	}
+	if gotAuth != "" {
+		t.Errorf("plain HTTP request leaked Authorization header: %q", gotAuth)
+	}
+}
+
+func TestClientDoRaw_DoesNotFollowRedirects(t *testing.T) {
+	redirectHits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/landed", http.StatusFound)
+			return
+		}
+		redirectHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	c := NewClient("acme.nullify.ai", "secret-tok", nil)
+	c.HTTPClient = &http.Client{Transport: deliverTo(server)}
+
+	status, _, hdr, err := c.DoRaw(context.Background(), http.MethodGet, "/start", nil, nil, "")
+	if err == nil {
+		t.Fatal("expected error for 302 redirect")
+	}
+	if status != http.StatusFound {
+		t.Errorf("status = %d, want 302", status)
+	}
+	if hdr.Get("Location") != "/landed" {
+		t.Errorf("Location = %q, want /landed", hdr.Get("Location"))
+	}
+	if redirectHits != 0 {
+		t.Errorf("redirect target was hit %d times, want 0", redirectHits)
+	}
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusFound {
+		t.Fatalf("expected *apierror.APIError(302), got %T: %v", err, err)
+	}
+}

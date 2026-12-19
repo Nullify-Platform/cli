@@ -263,9 +263,11 @@ func (r *Renderer) tool(it ToolItem, width int) string {
 	return b.String()
 }
 
+var detailLineReplacer = strings.NewReplacer("\t", "    ", "\n", " ", "\r", " ")
+
 // DetailLine renders one detail line, such as a diff line, for width columns.
 func (r *Renderer) DetailLine(line DetailLine, width int) string {
-	text := strings.NewReplacer("\t", "    ", "\n", " ", "\r", " ").Replace(chat.SafeText(line.Text))
+	text := detailLineReplacer.Replace(chat.SafeText(line.Text))
 	number := ""
 	if line.Line > 0 {
 		number = fmt.Sprintf("%4d ", line.Line)

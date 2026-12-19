@@ -99,3 +99,15 @@ func TestNoteUnmonitoredRepository(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFindingsTypesAndPriorityFlag(t *testing.T) {
+	types, err := parseFindingsTypes("sast,sca,sast")
+	require.NoError(t, err)
+	require.Equal(t, []string{"Code", "Dependencies", "Containers"}, types)
+
+	_, err = parseFindingsTypes("sast,bogus")
+	require.Error(t, err)
+
+	require.NotNil(t, findingsCmd.Flags().Lookup("priority"))
+	require.NotNil(t, findingsListCmd.Flags().Lookup("priority"))
+}

@@ -99,6 +99,8 @@ func TestDependencyPackageDecision(t *testing.T) {
 		{"allow", "tenant_allow", "demo", ""},
 		{"allow", "cooldown", "demo", ""},
 		{"allow", "not_approved", "demo", ""},
+		{"audit", "cooldown", "demo", ""},
+		{"warn", "cooldown", "demo", ""},
 		{"allow", "cooldown_unknown", "demo", "incomplete"},
 		{"allow", "", "other", "incomplete"},
 		{"block", "cooldown", "demo", "packages"},

@@ -49,7 +49,7 @@ func runIDE(m model, args string) (model, tea.Cmd) {
 	case "list":
 		text, err := ide.List()
 		if err != nil {
-			return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editors could not be listed: " + chat.SafeLine(err.Error())}, m.width))
+			return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editors could not be listed: " + chat.SafeLine(err.Error())}, m.mainWidth()))
 		}
 		return m, m.println(chat.SafeText(text))
 	case "off":
@@ -58,7 +58,7 @@ func runIDE(m model, args string) (model, tea.Cmd) {
 		}
 		m.ideWatch++
 		if err := ide.Close(); err != nil {
-			return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor connection did not close cleanly: " + chat.SafeLine(err.Error())}, m.width))
+			return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor connection did not close cleanly: " + chat.SafeLine(err.Error())}, m.mainWidth()))
 		}
 		return m, m.println("Disconnected from the editor.")
 	}
@@ -74,7 +74,7 @@ func runIDE(m model, args string) (model, tea.Cmd) {
 // ideConnected prints the result of /ide and starts to watch the selection.
 func (m model) ideConnected(msg ideConnectedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor did not connect: " + chat.SafeLine(msg.err.Error())}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor did not connect: " + chat.SafeLine(msg.err.Error())}, m.mainWidth()))
 	}
 	m.ideWatch++
 	return m, tea.Batch(m.println(chat.SafeLine(msg.text)), m.watchIDE())
@@ -98,7 +98,7 @@ func (m model) ideChanged(msg ideChangedMsg) (tea.Model, tea.Cmd) {
 	case msg.err == nil:
 		return m, m.watchIDE()
 	}
-	return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: "The editor connection closed. Run /ide to connect again."}, m.width))
+	return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: "The editor connection closed. Run /ide to connect again."}, m.mainWidth()))
 }
 
 // editorTag matches an editor-context tag in any case and spacing, so editor text cannot close its block.
@@ -181,7 +181,7 @@ func (m model) ideDiffDone(msg ideDiffMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case msg.err != nil:
 		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
-			Text: "The editor could not show the change: " + chat.SafeLine(msg.err.Error()) + ". Answer here instead."}, m.width))
+			Text: "The editor could not show the change: " + chat.SafeLine(msg.err.Error()) + ". Answer here instead."}, m.mainWidth()))
 	case msg.accepted:
 		content := msg.content
 		p.answer(localtools.Answer{Allow: true, Content: &content})

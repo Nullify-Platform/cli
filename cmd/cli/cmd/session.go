@@ -15,7 +15,7 @@ func init() { rootCmd.AddCommand(sessionCommand()) }
 
 func sessionCommand() *cobra.Command {
 	var server, transport, agent, directory string
-	var detach, yes, viaGateway bool
+	var detach, yes, viaGateway, listJSON bool
 	root := &cobra.Command{
 		Use:   "session",
 		Short: "Manage native coding agent sessions locally or over SSH (daemon or tmux)",
@@ -77,6 +77,18 @@ func sessionCommand() *cobra.Command {
 			Out:       cmd.OutOrStdout(),
 			Err:       cmd.ErrOrStderr(),
 		}
+		if r.Action == "list" {
+			if format := resolvedOutputFormat(cmd, listJSON); format != "table" {
+				items, err := c.ListStructured(ctx)
+				if err != nil {
+					return err
+				}
+				if items == nil {
+					items = []sessions.SessionSummary{}
+				}
+				return printStructuredData(cmd, format, items)
+			}
+		}
 		if err := c.Do(ctx, r); err != nil {
 			return err
 		}
@@ -100,10 +112,13 @@ func sessionCommand() *cobra.Command {
 	stop := &cobra.Command{Use: "stop <name>", Short: "Terminate a session and its running work", Args: cobra.ExactArgs(1), RunE: run}
 	stop.Flags().BoolVar(&yes, "yes", false, "confirm termination")
 
+	listCmd := &cobra.Command{Use: "list", Short: "List native sessions", Args: cobra.NoArgs, RunE: run}
+	listCmd.Flags().BoolVar(&listJSON, "json", false, "output sessions as JSON")
+
 	root.AddCommand(
 		start,
 		stop,
-		&cobra.Command{Use: "list", Short: "List native sessions", Args: cobra.NoArgs, RunE: run},
+		listCmd,
 		&cobra.Command{Use: "attach <name>", Short: "Open a running session and reconnect automatically after an SSH interruption", Args: cobra.ExactArgs(1), RunE: run},
 	)
 	return root

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -10,6 +11,36 @@ import (
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/findings"
 )
+
+var blockedScopeOverrideKeys = map[string]bool{
+	"org":                    true,
+	"tenant":                 true,
+	"tenantid":               true,
+	"tenant_id":              true,
+	"installationid":         true,
+	"installation_id":        true,
+	"githubinstallationid":   true,
+	"github_installation_id": true,
+	"githubownerid":          true,
+	"github_owner_id":        true,
+	"gitlabgroupid":          true,
+	"gitlab_group_id":        true,
+	"azureorganizationid":    true,
+	"azure_organization_id":  true,
+	"bitbucketworkspaceid":   true,
+	"bitbucket_workspace_id": true,
+	"host":                   true,
+	"url":                    true,
+}
+
+func hasScopeOverrideArg(args map[string]any) bool {
+	for k := range args {
+		if blockedScopeOverrideKeys[strings.ToLower(strings.TrimSpace(k))] {
+			return true
+		}
+	}
+	return false
+}
 
 // DefensiveTools is the complete external-agent allowlist. Adding a tool to
 // another registry or marking it read-only never grants external access.
@@ -39,10 +70,8 @@ func NewDefensiveServer(c *api.Client, d Defaults) *server.MCPServer {
 				if !allowed[req.Params.Name] {
 					return toolError(fmt.Errorf("tool is not allowed")), nil
 				}
-				for _, key := range []string{"org", "tenant", "tenantId", "installationId", "host", "url"} {
-					if _, ok := req.GetArguments()[key]; ok {
-						return toolError(fmt.Errorf("scope overrides are not allowed")), nil
-					}
+				if hasScopeOverrideArg(req.GetArguments()) {
+					return toolError(fmt.Errorf("scope overrides are not allowed")), nil
 				}
 				return next(ctx, req)
 			}

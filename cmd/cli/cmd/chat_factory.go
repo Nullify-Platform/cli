@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -20,18 +21,22 @@ import (
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/nullify-platform/cli/internal/remotehosts"
 	"github.com/nullify-platform/cli/internal/sandboxcli"
 	"github.com/nullify-platform/cli/internal/tui"
 )
 
 const (
-	fleetDaemonPrefix  = "daemon:"
-	fleetSandboxPrefix = "sandbox:"
+	fleetDaemonPrefix       = "daemon:"
+	fleetRemoteDaemonPrefix = "daemon@"
+	fleetSandboxPrefix      = "sandbox:"
 
-	budgetFetchTimeout  = 2 * time.Second
-	fleetDaemonTimeout  = 2 * time.Second
-	fleetSandboxTimeout = 3 * time.Second
-	homeWidgetTimeout   = 2 * time.Second
+	budgetFetchTimeout       = 2 * time.Second
+	fleetDaemonTimeout       = 2 * time.Second
+	fleetRemoteDaemonTimeout = 3 * time.Second
+	fleetSandboxTimeout      = 3 * time.Second
+	fleetJournalTailTimeout  = 2 * time.Second
+	homeWidgetTimeout        = 2 * time.Second
 )
 
 func sandboxClientForSetup(setup chatSetup) *sandboxcli.Client {
@@ -87,24 +92,100 @@ func chatBudgetFetcher(clientFn func(context.Context) (*api.Client, error)) func
 	}
 }
 
-// chatFleetProvider unifies local daemon sessions and cloud sandbox sessions for the TUI Fleet Rail and Overlay.
+type remoteDaemonHost struct {
+	Name   string
+	Client func() (*daemon.Client, error)
+}
+
+func defaultRemoteDaemonHosts() []remoteDaemonHost {
+	store, err := remotehosts.DefaultStore()
+	if err != nil {
+		return nil
+	}
+	hosts, err := store.List()
+	if err != nil || len(hosts) == 0 {
+		return nil
+	}
+	baseDir, _ := daemon.DefaultBaseDir()
+	out := make([]remoteDaemonHost, 0, len(hosts))
+	for _, h := range hosts {
+		hostCfg := h
+		out = append(out, remoteDaemonHost{
+			Name: hostCfg.Name,
+			Client: func() (*daemon.Client, error) {
+				return daemon.NewSSHClient(hostCfg.SSH, hostCfg.RemoteBin, baseDir), nil
+			},
+		})
+	}
+	return out
+}
+
+// chatFleetProvider unifies local daemon sessions, registered remote SSH daemon sessions, and cloud sandbox sessions for the TUI Fleet Rail and Overlay.
 func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandboxcli.Client) tui.FleetCallbacks {
-	parseTarget := func(id string) (kind, rawID string) {
-		switch {
-		case strings.HasPrefix(id, fleetDaemonPrefix):
-			return "daemon", strings.TrimPrefix(id, fleetDaemonPrefix)
-		case strings.HasPrefix(id, fleetSandboxPrefix):
-			return "sandbox", strings.TrimPrefix(id, fleetSandboxPrefix)
-		default:
-			return "", id
+	return chatFleetProviderWithHosts(daemonFactory, defaultRemoteDaemonHosts, sc)
+}
+
+func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), remoteHostsFn func() []remoteDaemonHost, sc *sandboxcli.Client) tui.FleetCallbacks {
+	var (
+		remoteMu      sync.RWMutex
+		remoteClients = make(map[string]func() (*daemon.Client, error))
+	)
+	lookupRemote := func(host string) (*daemon.Client, error) {
+		remoteMu.RLock()
+		fn := remoteClients[host]
+		remoteMu.RUnlock()
+		if fn == nil && remoteHostsFn != nil {
+			for _, rh := range remoteHostsFn() {
+				if rh.Name == host {
+					fn = rh.Client
+					remoteMu.Lock()
+					remoteClients[host] = fn
+					remoteMu.Unlock()
+					break
+				}
+			}
 		}
+		if fn == nil {
+			return nil, tui.ErrFleetActionUnsupported
+		}
+		return fn()
+	}
+
+	parseTarget := func(id string) (kind, hostName, rawID string) {
+		switch {
+		case strings.HasPrefix(id, fleetRemoteDaemonPrefix):
+			rest := strings.TrimPrefix(id, fleetRemoteDaemonPrefix)
+			h, sid, ok := strings.Cut(rest, ":")
+			if ok && h != "" && sid != "" {
+				return "remote-daemon", h, sid
+			}
+			return "", "", id
+		case strings.HasPrefix(id, fleetDaemonPrefix):
+			return "daemon", "local", strings.TrimPrefix(id, fleetDaemonPrefix)
+		case strings.HasPrefix(id, fleetSandboxPrefix):
+			return "sandbox", "", strings.TrimPrefix(id, fleetSandboxPrefix)
+		default:
+			return "", "", id
+		}
+	}
+
+	resolveDaemonClient := func(kind, hostName string) (*daemon.Client, error) {
+		if kind == "remote-daemon" {
+			return lookupRemote(hostName)
+		}
+		if daemonFactory == nil {
+			return nil, tui.ErrFleetActionUnsupported
+		}
+		return daemonFactory()
 	}
 
 	return tui.FleetCallbacks{
 		ListFn: func(ctx context.Context) ([]tui.FleetAgent, error) {
 			var (
 				wg           sync.WaitGroup
+				mu           sync.Mutex
 				daemonAgents []tui.FleetAgent
+				remoteAgents []tui.FleetAgent
 				sbAgents     []tui.FleetAgent
 			)
 
@@ -130,6 +211,38 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 				}()
 			}
 
+			if remoteHostsFn != nil {
+				hosts := remoteHostsFn()
+				for _, rh := range hosts {
+					if rh.Name == "" || rh.Client == nil {
+						continue
+					}
+					remoteMu.Lock()
+					remoteClients[rh.Name] = rh.Client
+					remoteMu.Unlock()
+					host := rh
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						rCtx, cancel := context.WithTimeout(ctx, fleetRemoteDaemonTimeout)
+						defer cancel()
+						dc, err := host.Client()
+						if err != nil || dc == nil {
+							return
+						}
+						sessions, err := dc.ListSessions(rCtx)
+						if err != nil {
+							return
+						}
+						mu.Lock()
+						for _, s := range sessions {
+							remoteAgents = append(remoteAgents, remoteDaemonSessionToFleetAgent(host.Name, s))
+						}
+						mu.Unlock()
+					}()
+				}
+			}
+
 			if sc != nil {
 				wg.Add(1)
 				go func() {
@@ -150,19 +263,17 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 
 			wg.Wait()
-			agents := make([]tui.FleetAgent, 0, len(daemonAgents)+len(sbAgents))
+			agents := make([]tui.FleetAgent, 0, len(daemonAgents)+len(remoteAgents)+len(sbAgents))
 			agents = append(agents, daemonAgents...)
+			agents = append(agents, remoteAgents...)
 			agents = append(agents, sbAgents...)
 			return agents, nil
 		},
 		AttachFn: func(ctx context.Context, id string) (tui.FleetAgent, error) {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.FleetAgent{}, tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return tui.FleetAgent{}, err
 				}
@@ -170,9 +281,15 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 				if err != nil {
 					return tui.FleetAgent{}, err
 				}
-				agent := daemonSessionToFleetAgent(info)
+				var agent tui.FleetAgent
+				if kind == "remote-daemon" {
+					agent = remoteDaemonSessionToFleetAgent(hostName, info)
+				} else {
+					agent = daemonSessionToFleetAgent(info)
+				}
 				details := []string{
 					fmt.Sprintf("Status: %s", cmp.Or(info.Status, "unknown")),
+					fmt.Sprintf("Host: %s", cmp.Or(agent.Host, "local")),
 				}
 				if info.Agent != "" {
 					details = append(details, fmt.Sprintf("Agent: %s", info.Agent))
@@ -185,6 +302,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 				}
 				if info.LastSeq > 0 {
 					details = append(details, fmt.Sprintf("Events: %d", info.LastSeq))
+				}
+				if tailLines := fetchDaemonJournalTail(ctx, dc, rawID, 25); len(tailLines) > 0 {
+					details = append(details, "", "Recent output:")
+					details = append(details, tailLines...)
 				}
 				if diffResp, diffErr := dc.SessionDiff(ctx, rawID); diffErr == nil && strings.TrimSpace(diffResp.Diff) != "" {
 					summary := summarizeDiffBrief(diffResp.Diff)
@@ -224,13 +345,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		ApproveFn: func(ctx context.Context, id, approvalID string) error {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return err
 				}
@@ -250,13 +368,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		DenyFn: func(ctx context.Context, id, approvalID string) error {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return err
 				}
@@ -276,13 +391,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		SteerFn: func(ctx context.Context, id, message string) error {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return err
 				}
@@ -300,13 +412,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		PauseFn: func(ctx context.Context, id string) error {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return err
 				}
@@ -321,13 +430,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		ResumeFn: func(ctx context.Context, id string) error {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return err
 				}
@@ -342,13 +448,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		StopFn: func(ctx context.Context, id string) error {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return err
 				}
@@ -363,13 +466,10 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 		DiffFn: func(ctx context.Context, id string) (string, error) {
-			kind, rawID := parseTarget(id)
+			kind, hostName, rawID := parseTarget(id)
 			switch kind {
-			case "daemon":
-				if daemonFactory == nil {
-					return "", tui.ErrFleetActionUnsupported
-				}
-				dc, err := daemonFactory()
+			case "daemon", "remote-daemon":
+				dc, err := resolveDaemonClient(kind, hostName)
 				if err != nil {
 					return "", err
 				}
@@ -392,6 +492,83 @@ func chatFleetProvider(daemonFactory func() (*daemon.Client, error), sc *sandbox
 			}
 		},
 	}
+}
+
+func remoteDaemonSessionToFleetAgent(hostName string, s daemon.SessionInfo) tui.FleetAgent {
+	agent := daemonSessionToFleetAgent(s)
+	agent.ID = fleetRemoteDaemonPrefix + hostName + ":" + s.ID
+	agent.Host = hostName
+	return agent
+}
+
+func fetchDaemonJournalTail(ctx context.Context, dc *daemon.Client, sessionID string, maxLines int) []string {
+	if dc == nil || sessionID == "" || maxLines <= 0 {
+		return nil
+	}
+	tailCtx, cancel := context.WithTimeout(ctx, fleetJournalTailTimeout)
+	defer cancel()
+
+	var (
+		mu    sync.Mutex
+		lines []string
+	)
+	appendLine := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		mu.Lock()
+		lines = append(lines, s)
+		if len(lines) > maxLines {
+			lines = lines[len(lines)-maxLines:]
+		}
+		mu.Unlock()
+	}
+
+	as := dc.NewAttachSession(sessionID, daemon.AttachCallbacks{
+		InitialCursor: &daemon.Cursor{},
+		StopOnExit:    true,
+		OnEvent: func(ev daemon.JournalEvent) {
+			for _, line := range formatDaemonJournalEvent(ev) {
+				appendLine(line)
+			}
+		},
+		OnReplayDone: func(uint64) { cancel() },
+		OnDisconnect: func(error, time.Duration) { cancel() },
+	})
+	_ = as.Run(tailCtx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]string(nil), lines...)
+}
+
+func formatDaemonJournalEvent(ev daemon.JournalEvent) []string {
+	if text := strings.TrimSpace(ev.Data); text != "" {
+		raw := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		out := make([]string, 0, len(raw))
+		for _, line := range raw {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if ev.Stream != "" && ev.Stream != "stdout" {
+				out = append(out, fmt.Sprintf("[#%d %s] %s", ev.Seq, ev.Stream, line))
+			} else {
+				out = append(out, fmt.Sprintf("[#%d] %s", ev.Seq, line))
+			}
+		}
+		return out
+	}
+	switch {
+	case ev.ApprovalID != "":
+		return []string{fmt.Sprintf("[#%d approval:%s] %s", ev.Seq, ev.ApprovalID, cmp.Or(ev.Reason, ev.Decision, ev.Kind))}
+	case ev.ExitCode != nil:
+		return []string{fmt.Sprintf("[#%d exit] code=%d", ev.Seq, *ev.ExitCode)}
+	case ev.Status != "":
+		return []string{fmt.Sprintf("[#%d status] %s", ev.Seq, ev.Status)}
+	}
+	return nil
 }
 
 func daemonSessionToFleetAgent(s daemon.SessionInfo) tui.FleetAgent {
@@ -600,6 +777,11 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 					Label:   "Firewall policy",
 					Summary: remoteFirewallPolicySummary(wCtx, clientFn),
 				},
+				{
+					Command: "overrides",
+					Label:   "Firewall overrides",
+					Summary: remoteOverridesSummary(wCtx, clientFn),
+				},
 			}
 			if fleetSummary != "" {
 				sections = append(sections, tui.HomeSection{
@@ -735,6 +917,61 @@ func remoteFirewallPolicySummary(ctx context.Context, clientFn func(context.Cont
 	}
 }
 
+func remoteOverridesSummary(ctx context.Context, clientFn func(context.Context) (*api.Client, error)) string {
+	if clientFn == nil {
+		return "Run /overrides to inspect break-glass events"
+	}
+	c, err := clientFn(ctx)
+	if err != nil || c == nil {
+		return "Run /overrides to inspect break-glass events"
+	}
+	var (
+		wg       sync.WaitGroup
+		gitCount int
+		pkgCount int
+		gitOK    bool
+		pkgOK    bool
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		data, err := doCmdAPIGet(ctx, c, "/admin/git-firewall/events", nil)
+		if err != nil {
+			return
+		}
+		var resp struct {
+			Events []json.RawMessage `json:"events"`
+		}
+		if json.Unmarshal(data, &resp) == nil {
+			gitCount = len(resp.Events)
+			gitOK = true
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		data, err := doCmdAPIGet(ctx, c, "/pkgfirewall/overrides", nil)
+		if err != nil {
+			return
+		}
+		var resp struct {
+			Overrides []json.RawMessage `json:"overrides"`
+		}
+		if json.Unmarshal(data, &resp) == nil {
+			pkgCount = len(resp.Overrides)
+			pkgOK = true
+		}
+	}()
+	wg.Wait()
+	if !gitOK && !pkgOK {
+		return "Run /overrides to inspect break-glass events"
+	}
+	total := gitCount + pkgCount
+	if total == 0 {
+		return "0 recent overrides"
+	}
+	return fmt.Sprintf("%d recent (%d git · %d package)", total, gitCount, pkgCount)
+}
+
 const (
 	sandboxSlashUsage = "/sandbox [list | new [--template <t>] [--mode coding|security] [--repo <r>] [--branch <b>] <prompt> | diff <id> | pr <id> <title>]"
 	daemonSlashUsage  = "/daemon [status | start | new <name> [--agent <agent>] | sessions]"
@@ -756,6 +993,10 @@ func detectRepoAndBranch(cwd string) (repoName, branch string) {
 }
 
 func chatSandboxCommand(sc *sandboxcli.Client, cwd string) tui.ExternalCommand {
+	return chatSandboxCommandForPersona(sc, cwd, nil)
+}
+
+func chatSandboxCommandForPersona(sc *sandboxcli.Client, cwd string, personaFn func() auth.PersonaMode) tui.ExternalCommand {
 	return tui.ExternalCommand{
 		Name:        "sandbox",
 		Usage:       sandboxSlashUsage,
@@ -779,7 +1020,11 @@ func chatSandboxCommand(sc *sandboxcli.Client, cwd string) tui.ExternalCommand {
 				}
 				return runSandboxSlashList(ctx, sc)
 			case "new", "create":
-				return runSandboxSlashNew(ctx, sc, cwd, rest)
+				var persona auth.PersonaMode
+				if personaFn != nil {
+					persona = personaFn()
+				}
+				return runSandboxSlashNew(ctx, sc, cwd, persona, rest)
 			case "diff":
 				return runSandboxSlashDiff(ctx, sc, rest)
 			case "pr":
@@ -820,7 +1065,7 @@ func runSandboxSlashList(ctx context.Context, sc *sandboxcli.Client) (tui.Comman
 	return tui.CommandResult{Text: strings.TrimRight(b.String(), "\n")}, nil
 }
 
-func runSandboxSlashNew(ctx context.Context, sc *sandboxcli.Client, cwd, rest string) (tui.CommandResult, error) {
+func runSandboxSlashNew(ctx context.Context, sc *sandboxcli.Client, cwd string, persona auth.PersonaMode, rest string) (tui.CommandResult, error) {
 	var (
 		template  string
 		mode      string
@@ -901,7 +1146,11 @@ func runSandboxSlashNew(ctx context.Context, sc *sandboxcli.Client, cwd, rest st
 		return tui.CommandResult{}, fmt.Errorf("prompt is required; usage: %s", sandboxSlashUsage)
 	}
 	if !modeSet {
-		mode = sandboxcli.ModeCoding
+		if persona == auth.ModeSec {
+			mode = sandboxcli.ModeSecurity
+		} else {
+			mode = sandboxcli.ModeCoding
+		}
 	}
 
 	detectedRepo, detectedBranch := detectRepoAndBranch(cwd)

@@ -38,10 +38,10 @@ func (m Mode) Valid() bool {
 	return false
 }
 
-// Effective normalizes backward-compatible mode aliases (monitor -> warn).
+// Effective normalizes backward-compatible mode aliases (monitor -> audit).
 func (m Mode) Effective() Mode {
 	if m == Monitor {
-		return Warn
+		return Audit
 	}
 	if m == "" {
 		return Off
@@ -84,9 +84,14 @@ type Policy struct {
 	Integrity              Mode     `json:"integrity"`
 	Automation             Mode     `json:"automation"`
 	Incomplete             Mode     `json:"incomplete"`
+	ForcePush              Mode     `json:"forcePush,omitempty"`
+	LargeFiles             Mode     `json:"largeFiles,omitempty"`
+	MaxFileSizeBytes       int64    `json:"maxFileSizeBytes,omitempty"`
 	VulnMinSeverity        string   `json:"vulnMinSeverity,omitempty"`
 	ProtectedRefPatterns   []string `json:"protectedRefPatterns,omitempty"`
 	OverrideNotifySecurity bool     `json:"overrideNotifySecurity,omitempty"`
+	AllowSecretOverride    bool     `json:"allowSecretOverride,omitempty"`
+	AllowIntegrityOverride bool     `json:"allowIntegrityOverride,omitempty"`
 }
 
 // Change holds one path at one outgoing commit. Empty object IDs mean absent files.
@@ -108,11 +113,20 @@ func (p Policy) modes() map[string]Mode {
 	if codeVulns == "" {
 		codeVulns = Off
 	}
+	forcePush := p.ForcePush
+	if forcePush == "" {
+		forcePush = Off
+	}
+	largeFiles := p.LargeFiles
+	if largeFiles == "" {
+		largeFiles = Off
+	}
 	return map[string]Mode{
 		"destination": p.Destination, "signatures": p.Signatures, "author": p.Author,
 		"committer": p.Committer, "protectedRefs": p.ProtectedRefs, "secrets": p.Secrets,
 		"codeVulns": codeVulns, "dependencies": p.Dependencies, "packages": p.Packages,
 		"integrity": p.Integrity, "automation": p.Automation, "incomplete": p.Incomplete,
+		"forcePush": forcePush, "largeFiles": largeFiles,
 	}
 }
 
@@ -122,6 +136,10 @@ func canonicalRuleName(rule string) string {
 		return "codeVulns"
 	case "protected_refs":
 		return "protectedRefs"
+	case "force_push":
+		return "forcePush"
+	case "large_files":
+		return "largeFiles"
 	default:
 		return rule
 	}
@@ -189,27 +207,16 @@ func decodePolicy(data []byte) (Policy, error) {
 		"destination", "signatures", "author", "committer", "protectedRefs",
 		"secrets", "dependencies", "packages", "integrity", "automation", "incomplete",
 	}
-	optionalKeys := map[string]bool{
-		"codeVulns":              true,
-		"vulnMinSeverity":        true,
-		"protectedRefPatterns":   true,
-		"overrideNotifySecurity": true,
-	}
 	if !ok {
 		return Policy{}, errPolicy
 	}
-	requiredSet := make(map[string]bool, len(requiredKeys))
 	for _, key := range requiredKeys {
-		requiredSet[key] = true
 		if fields[key] == nil || bytes.Equal(fields[key], []byte("null")) {
 			return Policy{}, errPolicy
 		}
 	}
-	for key, val := range fields {
-		if !requiredSet[key] && !optionalKeys[key] {
-			return Policy{}, errPolicy
-		}
-		if key == "codeVulns" && bytes.Equal(val, []byte("null")) {
+	for _, key := range []string{"codeVulns", "forcePush", "largeFiles"} {
+		if val, exists := fields[key]; exists && bytes.Equal(val, []byte("null")) {
 			return Policy{}, errPolicy
 		}
 	}
@@ -218,6 +225,15 @@ func decodePolicy(data []byte) (Policy, error) {
 	}
 	if p.CodeVulns == "" {
 		p.CodeVulns = Off
+	}
+	if p.ForcePush == "" {
+		p.ForcePush = Off
+	}
+	if p.LargeFiles == "" {
+		p.LargeFiles = Off
+	}
+	if p.MaxFileSizeBytes < 0 {
+		return Policy{}, errPolicy
 	}
 	if p.Kind != "git-firewall-policy" || p.Version != 1 || len(p.Owners) > 4096 || len(p.Domains) > 2048 {
 		return Policy{}, errPolicy

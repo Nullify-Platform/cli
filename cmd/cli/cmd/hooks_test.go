@@ -200,4 +200,8 @@ func TestCommitMsgHookInstallAndUninstall(t *testing.T) {
 	require.True(t, removed)
 	require.True(t, deleted)
 	require.Equal(t, "not installed", hookStatus(plan.path, commitMsgHook))
+
+	// Pre-commit hook invokes nullify git check-commit --hook, and pre-push guards command -v nullify.
+	require.Contains(t, preCommitHook.block(), "nullify git check-commit --hook")
+	require.Contains(t, prePushHook.block(), "command -v nullify")
 }

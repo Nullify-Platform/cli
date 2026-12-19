@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,4 +137,69 @@ func TestGitDestination(t *testing.T) {
 	require.False(t, approved("github.com.evil.example/acme/repo", "github.com/acme"))
 	require.True(t, employee("user@EXAMPLE.org", "example.org"))
 	require.False(t, employee("user@external.example.org", "example.org"))
+}
+
+func TestGitPolicyForwardCompatibleUnknownFields(t *testing.T) {
+	raw := []byte(`{"revision":4,"policy":{"version":1,"kind":"git-firewall-policy","owners":"","domains":"","destination":"off","signatures":"off","author":"off","committer":"off","protectedRefs":"off","secrets":"block","dependencies":"off","packages":"off","integrity":"off","automation":"off","incomplete":"off","futureRule":"block","nestedMeta":{"enabled":true}}}`)
+	decoded, err := decodePolicy(raw)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), decoded.Revision)
+	require.Equal(t, Block, decoded.Secrets)
+}
+
+func TestGitPolicyCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "")
+
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		p := offPolicy()
+		p.Secrets = Block
+		_ = json.NewEncoder(w).Encode(map[string]any{"revision": n, "policy": p})
+	}))
+	defer srv.Close()
+
+	c1 := api.NewClient(strings.TrimPrefix(srv.URL, "https://")+"/", "tok", map[string]string{"githubOwnerId": "111"}, api.WithHTTPClient(srv.Client()))
+	c2 := api.NewClient(strings.TrimPrefix(srv.URL, "https://")+"/", "tok", map[string]string{"githubOwnerId": "222"}, api.WithHTTPClient(srv.Client()))
+
+	// First fetch misses cache and writes 0600 cache file.
+	got1, err := FetchPolicyCached(t.Context(), c1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), got1.Revision)
+	require.Equal(t, int32(1), requests.Load())
+
+	// Second fetch for same tenant hits cache without a network request.
+	got2, err := FetchPolicyCached(t.Context(), c1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), got2.Revision)
+	require.Equal(t, int32(1), requests.Load())
+
+	// Cache file has mode 0600.
+	cachePath, err := policyCachePath(c1)
+	require.NoError(t, err)
+	info, err := os.Stat(cachePath)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	// Different tenant uses a separate cache key.
+	gotOther, err := FetchPolicyCached(t.Context(), c2)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), gotOther.Revision)
+	require.Equal(t, int32(2), requests.Load())
+
+	// WithNoCache bypasses cache.
+	gotFresh, err := FetchPolicyCached(WithNoCache(t.Context()), c1)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), gotFresh.Revision)
+	require.Equal(t, int32(3), requests.Load())
+
+	// NULLIFY_FIREWALL_NO_CACHE=1 bypasses cache.
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "1")
+	gotEnvFresh, err := FetchPolicyCached(t.Context(), c1)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), gotEnvFresh.Revision)
+	require.Equal(t, int32(4), requests.Load())
 }

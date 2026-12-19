@@ -38,6 +38,7 @@ const (
 	manifestGoMod
 	manifestCargo
 	manifestGemfile
+	manifestBrewfile
 )
 
 var requirementsName = regexp.MustCompile(`^requirements.*\.txt$`)
@@ -65,6 +66,8 @@ func kindOf(path string) manifestKind {
 		return manifestCargo
 	case base == "gemfile":
 		return manifestGemfile
+	case base == "brewfile" || strings.HasPrefix(base, "brewfile."):
+		return manifestBrewfile
 	}
 	return notManifest
 }
@@ -225,7 +228,7 @@ func changedDependencies(old, cur []Package) []Package {
 // manifestEcosystem is the ecosystem of the registry, index or channel of a manifest.
 var manifestEcosystem = map[manifestKind]Ecosystem{manifestNPMLock: EcosystemNPM, manifestPackageJSON: EcosystemNPM, manifestRequirements: EcosystemPyPI,
 	manifestPyproject: EcosystemPyPI, manifestPipfile: EcosystemPyPI, manifestEnvironment: EcosystemConda, manifestPixi: EcosystemConda,
-	manifestGoMod: EcosystemGo, manifestCargo: EcosystemCargo, manifestGemfile: EcosystemGem}
+	manifestGoMod: EcosystemGo, manifestCargo: EcosystemCargo, manifestGemfile: EcosystemGem, manifestBrewfile: EcosystemBrew}
 
 // tomlSourceTables are the TOML tables of a manifest that name a registry, index or channel.
 var tomlSourceTables = []string{"tool.uv.index", "tool.uv.sources", "tool.poetry.source", "tool.pdm.source", "source",
@@ -324,6 +327,8 @@ func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
 		return goModDeps(data)
 	case manifestGemfile:
 		return gemfileDeps(string(data)), nil
+	case manifestBrewfile:
+		return brewfileDeps(string(data)), nil
 	}
 	return nil, nil
 }
@@ -616,7 +621,10 @@ func goModDeps(data []byte) ([]Package, error) {
 	return out, nil
 }
 
-var gemLine = regexp.MustCompile(`^\s*gem\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?`)
+var (
+	gemLine      = regexp.MustCompile(`^\s*gem\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?`)
+	brewfileLine = regexp.MustCompile(`^\s*(brew|cask|tap)\s+["']([^"']+)["']`)
+)
 
 func gemfileDeps(text string) []Package {
 	var out []Package
@@ -625,6 +633,34 @@ func gemfileDeps(text string) []Package {
 			p := Package{Ecosystem: EcosystemGem, Name: m[1], Spec: m[2]}
 			p.Version, _ = exactVersion(EcosystemGem, m[2])
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func brewfileDeps(text string) []Package {
+	var out []Package
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		m := brewfileLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		kind, name := m[1], strings.TrimSpace(m[2])
+		if name == "" {
+			continue
+		}
+		switch kind {
+		case "brew", "cask":
+			out = append(out, parseBrewArg(name))
+		case "tap":
+			lower := strings.ToLower(name)
+			if lower != "homebrew/core" && lower != "homebrew/cask" && lower != "homebrew/bundle" && lower != "homebrew/services" {
+				out = append(out, Package{Ecosystem: EcosystemBrew, Name: name, Problem: problemOtherSource})
+			}
 		}
 	}
 	return out

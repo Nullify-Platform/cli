@@ -600,3 +600,22 @@ func TestTurnActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamVersionAndNoopTickFastPath(t *testing.T) {
+	state, _ := Reduce(State{ActionNames: map[string]string{}}, sent())
+	require.Equal(t, uint64(0), state.Turn.StreamVersion)
+
+	state, _ = Reduce(state, recv(chat.ResponseFrame{RequestID: "r1", Status: chat.StatusInProgress, Message: "hello"}))
+	require.Equal(t, uint64(1), state.Turn.StreamVersion)
+
+	state, _ = Reduce(state, recv(chat.ResponseFrame{RequestID: "r1", Status: chat.StatusInProgress, Message: "hello"}))
+	require.Equal(t, uint64(1), state.Turn.StreamVersion)
+
+	state, _ = Reduce(state, recv(chat.ResponseFrame{RequestID: "r1", Status: chat.StatusInProgress, Message: "hello world"}))
+	require.Equal(t, uint64(2), state.Turn.StreamVersion)
+
+	beforeTurn := state.Turn
+	next, effects := Reduce(state, Tick{At: t0.Add(time.Second)})
+	require.Empty(t, effects)
+	require.Same(t, beforeTurn, next.Turn)
+}

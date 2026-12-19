@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,7 +115,7 @@ func TestEnforcementTiersAndNonOverridableRules(t *testing.T) {
 	require.True(t, bwoEval.Overridable)
 	require.Empty(t, bwoEval.HardBlocked)
 
-	for _, hardRule := range []string{"malware", "canary", "tenant_deny"} {
+	for _, hardRule := range []string{"malware", "canary", "tenant_deny", "reserved_name", "private_namespace", "cooldown_unknown"} {
 		require.True(t, NonOverridableRule(hardRule))
 		require.False(t, CanOverrideRule(hardRule, true))
 		r := Report{Verdicts: []Verdict{{
@@ -159,13 +161,46 @@ func TestEnforcementTiersAndNonOverridableRules(t *testing.T) {
 	require.False(t, hardEval.Overridable)
 	require.Len(t, hardEval.HardBlocked, 1)
 
-	// Legacy tier parsing.
+	// Legacy tier parsing (monitor -> audit, enforce -> hard_block).
 	tier, ok := ParseEnforcementTier("monitor")
 	require.True(t, ok)
-	require.Equal(t, TierWarn, tier)
+	require.Equal(t, TierAudit, tier)
 	tier, ok = ParseEnforcementTier("enforce")
 	require.True(t, ok)
 	require.Equal(t, TierHardBlock, tier)
+
+	// Unpinned / unchecked packages on non-managed developer machines are NOT non-overridable HardBlocked.
+	unpinnedReport := Report{
+		DenyUnchecked: false,
+		Verdicts: []Verdict{{
+			Package: Package{Ecosystem: EcosystemNPM, Name: "lodash"},
+			Status:  StatusUnchecked,
+			Problem: "pin an exact version",
+		}},
+	}
+	unpinnedBWO := unpinnedReport.EvaluateTier(TierBlockWithOverride, false)
+	require.True(t, unpinnedBWO.Allow)
+	require.Empty(t, unpinnedBWO.HardBlocked)
+	require.Len(t, unpinnedBWO.Warned, 1)
+
+	unpinnedAudit := unpinnedReport.EvaluateTier(TierAudit, false)
+	require.True(t, unpinnedAudit.Allow)
+	require.True(t, unpinnedAudit.Silent)
+	require.Len(t, unpinnedAudit.Audited, 1)
+
+	// Managed DenyUnchecked with TierBlockWithOverride allows override (not HardBlocked) unless rule is non-overridable.
+	managedUnpinned := Report{
+		DenyUnchecked: true,
+		Verdicts: []Verdict{{
+			Package: Package{Ecosystem: EcosystemNPM, Name: "lodash"},
+			Status:  StatusUnchecked,
+			Problem: "pin an exact version",
+		}},
+	}
+	managedEval := managedUnpinned.EvaluateTier(TierBlockWithOverride, false)
+	require.False(t, managedEval.Allow)
+	require.True(t, managedEval.Overridable)
+	require.Empty(t, managedEval.HardBlocked)
 
 	// Malware verdict check.
 	require.False(t, malwareReport.Verdicts[0].CanOverride(TierBlockWithOverride, true))
@@ -176,7 +211,7 @@ func TestOverridesAndPolicySettingsAPI(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	var postedRaw map[string]any
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "Bearer secret-tok", r.Header.Get("Authorization"))
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/pkgfirewall/overrides":
@@ -269,13 +304,14 @@ func TestOverridesAndPolicySettingsAPI(t *testing.T) {
 	require.NotErrorIs(t, err, ErrFirewall)
 	require.ErrorContains(t, err, "rule is not overridable")
 
-	// Valid override sends packageName (not legacy name) and unwraps {"override": {...}}.
+	// Valid override sends packageName and command (not legacy name) and unwraps {"override": {...}}.
 	ev, err := PostOverride(t.Context(), client, OverrideRequest{
 		Ecosystem: "npm", PackageName: "fresh-pkg", PackageVersion: "1.0.0", Rule: "cooldown", Reason: "Emergency prod patch", Command: "npm install fresh-pkg@1.0.0",
 	})
 	require.NoError(t, err)
 	require.Equal(t, "ovr_123", ev.ID)
 	require.Equal(t, "fresh-pkg", postedRaw["packageName"])
+	require.Equal(t, "npm install fresh-pkg@1.0.0", postedRaw["command"])
 	require.NotContains(t, postedRaw, "name")
 	require.Equal(t, "Emergency prod patch", postedRaw["reason"])
 	require.Equal(t, "user_dev_42", ev.UserID)
@@ -303,4 +339,124 @@ func TestOverridesAndPolicySettingsAPI(t *testing.T) {
 	require.True(t, settings.OverrideNotifySecurity)
 	require.Equal(t, "high", settings.VulnBlockSeverity)
 	require.Equal(t, int64(9), settings.PolicyRevision)
+
+	// Plain HTTP server must NOT receive the Bearer token (client.BearerAllowed enforced).
+	var gotAuth string
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer plainSrv.Close()
+	plainClient := &api.Client{BaseURL: plainSrv.URL, Token: "secret-tok", HTTPClient: plainSrv.Client()}
+	_, err = FetchPolicySettings(t.Context(), plainClient)
+	require.Error(t, err)
+	require.Empty(t, gotAuth, "Bearer token must never be sent over plain HTTP")
+}
+
+func TestNewPackageManagerInterceptionsAndBrewfile(t *testing.T) {
+	// Third-party brew tap flagged as unverified (problemOtherSource).
+	pkgs, ok := ParseCommand("brew install evil/tap/backdoor")
+	require.True(t, ok)
+	require.Len(t, pkgs, 1)
+	require.Equal(t, EcosystemBrew, pkgs[0].Ecosystem)
+	require.Equal(t, problemOtherSource, pkgs[0].Problem)
+
+	// Python flag variations before -m pip and flags before install.
+	for _, cmd := range []string{
+		"python3 -u -m pip install requests==2.32.3",
+		"python3 -m pip --quiet install requests==2.32.3",
+		"python3 -B -u -m pip --no-cache-dir install requests==2.32.3",
+		"python3 -m uv pip install requests==2.32.3",
+	} {
+		pkgs, ok := ParseCommand(cmd)
+		require.True(t, ok, cmd)
+		require.Len(t, pkgs, 1, cmd)
+		require.Equal(t, EcosystemPyPI, pkgs[0].Ecosystem)
+		require.Equal(t, "requests", pkgs[0].Name)
+		require.Equal(t, "2.32.3", pkgs[0].Version)
+	}
+
+	// go mod tidy, cargo update, brew bundle read project manifests.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/app\n\ngo 1.24\n\nrequire golang.org/x/text v0.20.0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Cargo.toml"), []byte("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"=1.0.200\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Brewfile"), []byte("# comment\ntap \"homebrew/core\"\ntap \"evil/tap\"\nbrew \"jq\"\ncask \"firefox\"\nbrew \"owner/custom/tool\"\n"), 0o600))
+
+	goPkgs, ok := InstallPackages("go mod tidy", dir, false)
+	require.True(t, ok)
+	require.Len(t, goPkgs, 1)
+	require.Equal(t, EcosystemGo, goPkgs[0].Ecosystem)
+	require.Equal(t, "golang.org/x/text", goPkgs[0].Name)
+	require.Equal(t, "v0.20.0", goPkgs[0].Version)
+
+	cargoPkgs, ok := InstallPackages("cargo update", dir, false)
+	require.True(t, ok)
+	require.Len(t, cargoPkgs, 1)
+	require.Equal(t, EcosystemCargo, cargoPkgs[0].Ecosystem)
+	require.Equal(t, "serde", cargoPkgs[0].Name)
+	require.Equal(t, "1.0.200", cargoPkgs[0].Version)
+
+	brewPkgs, ok := InstallPackages("brew bundle", dir, false)
+	require.True(t, ok)
+	require.Len(t, brewPkgs, 4)
+	names := make(map[string]string)
+	for _, p := range brewPkgs {
+		names[p.Name] = p.Problem
+	}
+	require.Equal(t, "", names["jq"])
+	require.Equal(t, "", names["firefox"])
+	require.Equal(t, problemOtherSource, names["evil/tap"])
+	require.Equal(t, problemOtherSource, names["owner/custom/tool"])
+
+	// Unpinned npm/pip installs allowed on non-managed checker when backend returns allow.
+	var calls atomic.Int32
+	fw := newFirewall(t, map[string]string{
+		"lodash@":   `{"ecosystem":"npm","name":"lodash","packageVersion":"","action":"allow","rule":"","reason":"","requestable":false}`,
+		"requests@": `{"ecosystem":"pypi","name":"requests","packageVersion":"","action":"allow","rule":"","reason":"","requestable":false}`,
+	}, nil, &calls)
+	checker := NewChecker(Config{Explainer: explainerFor(fw)})
+	rep1, ok := checker.CheckCommand(context.Background(), "npm install lodash", "")
+	require.True(t, ok)
+	require.Equal(t, OutcomeAllowed, rep1.Outcome())
+	rep2, ok := checker.CheckCommand(context.Background(), "pip install requests", "")
+	require.True(t, ok)
+	require.Equal(t, OutcomeAllowed, rep2.Outcome())
+}
+
+func TestPkgPolicySettingsCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "")
+
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"policyRevision": n,
+			"policy": map[string]any{
+				"enforcementTier":        "block_with_override",
+				"overrideNotifySecurity": true,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := &api.Client{BaseURL: srv.URL, Token: "tok", DefaultParams: map[string]string{"githubOwnerId": "1"}, HTTPClient: srv.Client()}
+	s1, err := FetchPolicySettingsCached(t.Context(), c)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), s1.PolicyRevision)
+	require.Equal(t, int32(1), hits.Load())
+
+	// Second call hits 60s disk cache.
+	s2, err := FetchPolicySettingsCached(t.Context(), c)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), s2.PolicyRevision)
+	require.Equal(t, int32(1), hits.Load())
+
+	// WithNoCache bypasses disk cache.
+	s3, err := FetchPolicySettingsCached(WithNoCache(t.Context()), c)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), s3.PolicyRevision)
+	require.Equal(t, int32(2), hits.Load())
 }

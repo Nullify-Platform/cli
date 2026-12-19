@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	defaultRefreshSkew    = 2 * time.Minute
-	defaultMintTimeout    = 30 * time.Second
-	maxMintResponseBytes  = 1 << 20
-	tokenMintEndpointPath = "/auth/ai-gateway/token"
+	defaultRefreshSkew      = 2 * time.Minute
+	defaultFallbackTokenTTL = 5 * time.Minute
+	defaultMintTimeout      = 30 * time.Second
+	maxMintResponseBytes    = 1 << 20
+	tokenMintEndpointPath   = "/auth/ai-gateway/token"
 )
 
 // GatewayToken is the short-lived token minted by POST /auth/ai-gateway/token.
@@ -35,13 +36,10 @@ type GatewayToken struct {
 	TenantID      string    `json:"tenantId"`
 }
 
-// ValidAt reports whether the token is non-empty and has at least skew remaining before expiry.
+// ValidAt reports whether the token is non-empty, has an expiry, and has at least skew remaining before expiry.
 func (t GatewayToken) ValidAt(now time.Time, skew time.Duration) bool {
-	if t.Token == "" {
+	if t.Token == "" || t.ExpiresAt.IsZero() {
 		return false
-	}
-	if t.ExpiresAt.IsZero() {
-		return true
 	}
 	return now.Add(skew).Before(t.ExpiresAt)
 }
@@ -199,7 +197,7 @@ func (m *TokenManager) mintSingleflight(ctx context.Context, force bool) (Gatewa
 		if err == nil {
 			return v.(GatewayToken), nil
 		}
-		if shared && attempt == 0 && errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		if shared && attempt == 0 && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && ctx.Err() == nil {
 			continue
 		}
 		return GatewayToken{}, err
@@ -262,6 +260,9 @@ func (m *TokenManager) mint(ctx context.Context) (GatewayToken, error) {
 	if strings.TrimSpace(tok.Token) == "" {
 		return GatewayToken{}, fmt.Errorf("ai gateway token response missing token")
 	}
+	if tok.ExpiresAt.IsZero() {
+		tok.ExpiresAt = m.now().Add(defaultFallbackTokenTTL)
+	}
 	tok.GatewayURL = strings.TrimRight(strings.TrimSpace(tok.GatewayURL), "/")
 	if tok.GatewayURL == "" {
 		tok.GatewayURL = m.baseURL
@@ -271,14 +272,25 @@ func (m *TokenManager) mint(ctx context.Context) (GatewayToken, error) {
 
 func classifyGatewayHTTPError(statusCode int, hdr http.Header, body []byte) error {
 	budget := parseBudgetHeaders(hdr)
-	msg, resetAt, isBudget := parseErrorPayload(body)
+	msg, code, resetAt, isBudget := parseErrorPayload(body)
 
 	switch statusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
 		if msg != "" {
 			return fmt.Errorf("%w (HTTP %d): %s", ErrUnauthorized, statusCode, msg)
 		}
 		return fmt.Errorf("%w (HTTP %d)", ErrUnauthorized, statusCode)
+	case http.StatusForbidden:
+		if isModelNotAllowedError(msg, code) {
+			if msg != "" {
+				return fmt.Errorf("%w: %w (HTTP %d): %s", ErrForbidden, ErrModelNotAllowed, statusCode, msg)
+			}
+			return fmt.Errorf("%w: %w (HTTP %d)", ErrForbidden, ErrModelNotAllowed, statusCode)
+		}
+		if msg != "" {
+			return fmt.Errorf("%w (HTTP %d): %s", ErrForbidden, statusCode, msg)
+		}
+		return fmt.Errorf("%w (HTTP %d)", ErrForbidden, statusCode)
 	case http.StatusPaymentRequired, http.StatusTooManyRequests:
 		retryAfter := parseRetryAfter(hdr.Get("Retry-After"))
 		return &BudgetError{
@@ -298,9 +310,26 @@ func classifyGatewayHTTPError(statusCode int, hdr http.Header, body []byte) erro
 	}
 }
 
-func parseErrorPayload(body []byte) (msg string, resetAt time.Time, isBudget bool) {
+func isModelNotAllowedError(msg, code string) bool {
+	lowerCode := strings.ToLower(strings.TrimSpace(code))
+	if lowerCode == "model_not_allowed" || lowerCode == "model_forbidden" || lowerCode == "disallowed_model" {
+		return true
+	}
+	lowerMsg := strings.ToLower(msg)
+	if !strings.Contains(lowerMsg, "model") {
+		return false
+	}
+	for _, needle := range []string{"not allowed", "disallowed", "forbidden", "not permitted", "blocked", "denied"} {
+		if strings.Contains(lowerMsg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseErrorPayload(body []byte) (msg, code string, resetAt time.Time, isBudget bool) {
 	if len(body) == 0 {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
 
 	var raw struct {
@@ -316,7 +345,7 @@ func parseErrorPayload(body []byte) (msg string, resetAt time.Time, isBudget boo
 		if len(trimmed) > 256 {
 			trimmed = trimmed[:256]
 		}
-		return trimmed, time.Time{}, strings.Contains(strings.ToLower(trimmed), "budget")
+		return trimmed, "", time.Time{}, strings.Contains(strings.ToLower(trimmed), "budget")
 	}
 
 	msg = raw.Message
@@ -330,6 +359,9 @@ func parseErrorPayload(body []byte) (msg string, resetAt time.Time, isBudget boo
 			}
 			if c, ok := v["code"].(string); ok && raw.Code == "" {
 				raw.Code = c
+			}
+			if t, ok := v["type"].(string); ok && raw.Code == "" {
+				raw.Code = t
 			}
 			if r, ok := v["resetAt"].(string); ok && raw.ResetAt == "" {
 				raw.ResetAt = r
@@ -353,7 +385,7 @@ func parseErrorPayload(body []byte) (msg string, resetAt time.Time, isBudget boo
 
 	lower := strings.ToLower(msg + " " + raw.Code)
 	isBudget = strings.Contains(lower, "budget") || strings.Contains(lower, "quota") || strings.Contains(lower, "spending")
-	return msg, resetAt, isBudget
+	return msg, raw.Code, resetAt, isBudget
 }
 
 func parseRetryAfter(val string) time.Duration {

@@ -10,12 +10,23 @@ import (
 	"strings"
 )
 
+// ToolEvent describes a structured tool invocation or completion parsed from an external CLI stream.
+type ToolEvent struct {
+	ID      string
+	Name    string
+	Input   map[string]any
+	Done    bool
+	Success bool
+	Summary string
+}
+
 // StreamUpdate carries an incremental output update parsed from an external CLI stream.
 type StreamUpdate struct {
 	TextDelta string
 	FullText  string
 	Status    string
 	SessionID string
+	Tool      *ToolEvent
 }
 
 // RunResult holds the final answer and optional session continuity ID returned by a provider.
@@ -94,6 +105,8 @@ type claudeStreamParser struct {
 	sessionID      string
 	sawValidJSON   bool
 	parseErr       error
+	toolNames      map[string]string
+	startedTools   map[string]bool
 }
 
 func (p *claudeStreamParser) APIErrorStatus() int { return p.apiErrorStatus }
@@ -102,6 +115,34 @@ func (p *claudeStreamParser) emit(u StreamUpdate) {
 	if p.onUpdate != nil {
 		p.onUpdate(u)
 	}
+}
+
+func (p *claudeStreamParser) recordToolStart(id, name string, input map[string]any) {
+	if name == "" {
+		return
+	}
+	if p.toolNames == nil {
+		p.toolNames = make(map[string]string)
+	}
+	if p.startedTools == nil {
+		p.startedTools = make(map[string]bool)
+	}
+	if id != "" {
+		p.toolNames[id] = name
+		if p.startedTools[id] {
+			return
+		}
+		p.startedTools[id] = true
+	}
+	p.emit(StreamUpdate{
+		Status:    "Running " + name + "…",
+		SessionID: p.sessionID,
+		Tool: &ToolEvent{
+			ID:    id,
+			Name:  name,
+			Input: input,
+		},
+	})
 }
 
 func (p *claudeStreamParser) FeedLine(line string) error {
@@ -116,6 +157,7 @@ func (p *claudeStreamParser) FeedLine(line string) error {
 		Result         string `json:"result"`
 		IsError        bool   `json:"is_error"`
 		APIErrorStatus int    `json:"api_error_status"`
+		StatusCode     int    `json:"status_code"`
 		SessionID      string `json:"session_id"`
 		Delta          struct {
 			Type string `json:"type"`
@@ -129,14 +171,20 @@ func (p *claudeStreamParser) FeedLine(line string) error {
 			} `json:"delta"`
 			ContentBlock struct {
 				Type string `json:"type"`
+				ID   string `json:"id"`
 				Name string `json:"name"`
 			} `json:"content_block"`
 		} `json:"event"`
 		Message struct {
 			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-				Name string `json:"name"`
+				Type      string          `json:"type"`
+				ID        string          `json:"id"`
+				Text      string          `json:"text"`
+				Name      string          `json:"name"`
+				Input     map[string]any  `json:"input"`
+				ToolUseID string          `json:"tool_use_id"`
+				Content   json.RawMessage `json:"content"`
+				IsError   bool            `json:"is_error"`
 			} `json:"content"`
 		} `json:"message"`
 	}
@@ -154,6 +202,8 @@ func (p *claudeStreamParser) FeedLine(line string) error {
 	}
 	if frame.APIErrorStatus != 0 {
 		p.apiErrorStatus = frame.APIErrorStatus
+	} else if frame.StatusCode != 0 {
+		p.apiErrorStatus = frame.StatusCode
 	}
 
 	switch frame.Type {
@@ -171,10 +221,7 @@ func (p *claudeStreamParser) FeedLine(line string) error {
 			}
 		case "content_block_start":
 			if frame.Event.ContentBlock.Type == "tool_use" && frame.Event.ContentBlock.Name != "" {
-				p.emit(StreamUpdate{
-					Status:    "Running " + frame.Event.ContentBlock.Name + "…",
-					SessionID: p.sessionID,
-				})
+				p.recordToolStart(frame.Event.ContentBlock.ID, frame.Event.ContentBlock.Name, nil)
 			}
 		}
 
@@ -196,9 +243,7 @@ func (p *claudeStreamParser) FeedLine(line string) error {
 			case "text":
 				msgText.WriteString(block.Text)
 			case "tool_use":
-				if block.Name != "" {
-					p.emit(StreamUpdate{Status: "Running " + block.Name + "…", SessionID: p.sessionID})
-				}
+				p.recordToolStart(block.ID, block.Name, block.Input)
 			}
 		}
 		if !p.streamedDeltas && msgText.Len() > 0 {
@@ -213,11 +258,37 @@ func (p *claudeStreamParser) FeedLine(line string) error {
 			})
 		}
 
+	case "user":
+		for _, block := range frame.Message.Content {
+			if block.Type == "tool_result" {
+				name := p.toolNames[block.ToolUseID]
+				summary := "Completed"
+				if block.IsError {
+					summary = "Failed"
+				}
+				p.emit(StreamUpdate{
+					SessionID: p.sessionID,
+					Tool: &ToolEvent{
+						ID:      block.ToolUseID,
+						Name:    name,
+						Done:    true,
+						Success: !block.IsError,
+						Summary: summary,
+					},
+				})
+			}
+		}
+
 	case "result":
 		p.sawResult = true
 		p.isError = frame.IsError
 		if frame.Result != "" {
 			p.resultText = frame.Result
+			if frame.IsError && p.apiErrorStatus == 0 {
+				if inferred := inferAPIStatusFromText(frame.Result); inferred != 0 {
+					p.apiErrorStatus = inferred
+				}
+			}
 		}
 	}
 
@@ -240,15 +311,16 @@ func (p *claudeStreamParser) Finalize() (RunResult, error) {
 
 // codexStreamParser parses JSONL frames from `codex exec --json`.
 type codexStreamParser struct {
-	onUpdate  func(StreamUpdate)
-	text      strings.Builder
-	answer    string
-	completed bool
-	failed    bool
-	sessionID string
+	onUpdate       func(StreamUpdate)
+	text           strings.Builder
+	answer         string
+	completed      bool
+	failed         bool
+	apiErrorStatus int
+	sessionID      string
 }
 
-func (p *codexStreamParser) APIErrorStatus() int { return 0 }
+func (p *codexStreamParser) APIErrorStatus() int { return p.apiErrorStatus }
 
 func (p *codexStreamParser) emit(u StreamUpdate) {
 	if p.onUpdate != nil {
@@ -263,15 +335,26 @@ func (p *codexStreamParser) FeedLine(line string) error {
 	}
 
 	var event struct {
-		Type     string `json:"type"`
-		ThreadID string `json:"thread_id"`
-		Delta    string `json:"delta"`
-		Text     string `json:"text"`
-		Item     struct {
-			Type    string `json:"type"`
-			Text    string `json:"text"`
-			Command string `json:"command"`
-			Tool    string `json:"tool"`
+		Type       string `json:"type"`
+		ThreadID   string `json:"thread_id"`
+		Delta      string `json:"delta"`
+		Text       string `json:"text"`
+		Message    string `json:"message"`
+		StatusCode int    `json:"status_code"`
+		Error      *struct {
+			Message    string `json:"message"`
+			StatusCode int    `json:"status_code"`
+			Status     int    `json:"status"`
+		} `json:"error"`
+		Item struct {
+			ID       string         `json:"id"`
+			Type     string         `json:"type"`
+			Text     string         `json:"text"`
+			Command  string         `json:"command"`
+			Tool     string         `json:"tool"`
+			Status   string         `json:"status"`
+			ExitCode *int           `json:"exit_code"`
+			Args     map[string]any `json:"arguments"`
 		} `json:"item"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &event); err != nil {
@@ -286,6 +369,21 @@ func (p *codexStreamParser) FeedLine(line string) error {
 	switch event.Type {
 	case "turn.failed", "error":
 		p.failed = true
+		if event.StatusCode != 0 {
+			p.apiErrorStatus = event.StatusCode
+		} else if event.Error != nil && event.Error.StatusCode != 0 {
+			p.apiErrorStatus = event.Error.StatusCode
+		} else if event.Error != nil && event.Error.Status != 0 {
+			p.apiErrorStatus = event.Error.Status
+		} else {
+			errMsg := event.Message
+			if event.Error != nil && event.Error.Message != "" {
+				errMsg = event.Error.Message
+			}
+			if inferred := inferAPIStatusFromText(errMsg); inferred != 0 {
+				p.apiErrorStatus = inferred
+			}
+		}
 		return fmt.Errorf("codex reported a failed turn")
 
 	case "turn.completed":
@@ -313,24 +411,82 @@ func (p *codexStreamParser) FeedLine(line string) error {
 		switch event.Item.Type {
 		case "command_execution":
 			if event.Item.Command != "" {
-				p.emit(StreamUpdate{Status: "Running command…", SessionID: p.sessionID})
+				p.emit(StreamUpdate{
+					Status:    "Running command…",
+					SessionID: p.sessionID,
+					Tool: &ToolEvent{
+						ID:    event.Item.ID,
+						Name:  "shell",
+						Input: map[string]any{"command": event.Item.Command},
+					},
+				})
 			}
 		case "mcp_tool_call":
+			toolName := event.Item.Tool
 			label := "Running MCP tool…"
-			if event.Item.Tool != "" {
-				label = "Running " + event.Item.Tool + "…"
+			if toolName != "" {
+				label = "Running " + toolName + "…"
+			} else {
+				toolName = "mcp_tool"
 			}
-			p.emit(StreamUpdate{Status: label, SessionID: p.sessionID})
+			p.emit(StreamUpdate{
+				Status:    label,
+				SessionID: p.sessionID,
+				Tool: &ToolEvent{
+					ID:    event.Item.ID,
+					Name:  toolName,
+					Input: event.Item.Args,
+				},
+			})
 		}
 
 	case "item.completed":
-		if event.Item.Type == "agent_message" && event.Item.Text != "" {
-			p.answer = event.Item.Text
-			p.text.Reset()
-			p.text.WriteString(event.Item.Text)
+		switch event.Item.Type {
+		case "agent_message":
+			if event.Item.Text != "" {
+				p.answer = event.Item.Text
+				p.text.Reset()
+				p.text.WriteString(event.Item.Text)
+				p.emit(StreamUpdate{
+					FullText:  p.answer,
+					SessionID: p.sessionID,
+				})
+			}
+		case "command_execution":
+			ok := event.Item.Status != "failed" && (event.Item.ExitCode == nil || *event.Item.ExitCode == 0)
+			summary := "Completed"
+			if !ok {
+				summary = "Failed"
+			}
 			p.emit(StreamUpdate{
-				FullText:  p.answer,
 				SessionID: p.sessionID,
+				Tool: &ToolEvent{
+					ID:      event.Item.ID,
+					Name:    "shell",
+					Done:    true,
+					Success: ok,
+					Summary: summary,
+				},
+			})
+		case "mcp_tool_call":
+			toolName := event.Item.Tool
+			if toolName == "" {
+				toolName = "mcp_tool"
+			}
+			ok := event.Item.Status != "failed"
+			summary := "Completed"
+			if !ok {
+				summary = "Failed"
+			}
+			p.emit(StreamUpdate{
+				SessionID: p.sessionID,
+				Tool: &ToolEvent{
+					ID:      event.Item.ID,
+					Name:    toolName,
+					Done:    true,
+					Success: ok,
+					Summary: summary,
+				},
 			})
 		}
 	}
@@ -358,11 +514,12 @@ type cursorStreamParser struct {
 	resultText     string
 	sawResult      bool
 	isError        bool
+	apiErrorStatus int
 	sawValidJSON   bool
 	sessionID      string
 }
 
-func (p *cursorStreamParser) APIErrorStatus() int { return 0 }
+func (p *cursorStreamParser) APIErrorStatus() int { return p.apiErrorStatus }
 
 func (p *cursorStreamParser) emit(u StreamUpdate) {
 	if p.onUpdate != nil {
@@ -377,15 +534,21 @@ func (p *cursorStreamParser) FeedLine(line string) error {
 	}
 
 	var frame struct {
-		Type      string `json:"type"`
-		Subtype   string `json:"subtype"`
-		Result    string `json:"result"`
-		Text      string `json:"text"`
-		Delta     string `json:"delta"`
-		IsError   bool   `json:"is_error"`
-		SessionID string `json:"session_id"`
-		ToolCall  struct {
-			Name string `json:"name"`
+		Type           string `json:"type"`
+		Subtype        string `json:"subtype"`
+		Result         string `json:"result"`
+		Text           string `json:"text"`
+		Delta          string `json:"delta"`
+		IsError        bool   `json:"is_error"`
+		APIErrorStatus int    `json:"api_error_status"`
+		StatusCode     int    `json:"status_code"`
+		SessionID      string `json:"session_id"`
+		Error          any    `json:"error"`
+		ToolCall       struct {
+			ID      string         `json:"id"`
+			Name    string         `json:"name"`
+			Input   map[string]any `json:"input"`
+			Success *bool          `json:"success"`
 		} `json:"tool_call"`
 		Event struct {
 			Type  string `json:"type"`
@@ -410,10 +573,18 @@ func (p *cursorStreamParser) FeedLine(line string) error {
 		p.sessionID = frame.SessionID
 		p.emit(StreamUpdate{SessionID: frame.SessionID})
 	}
+	if frame.APIErrorStatus != 0 {
+		p.apiErrorStatus = frame.APIErrorStatus
+	} else if frame.StatusCode != 0 {
+		p.apiErrorStatus = frame.StatusCode
+	}
 
 	switch frame.Type {
 	case "error":
 		p.isError = true
+		if p.apiErrorStatus == 0 {
+			p.apiErrorStatus = inferAPIStatusFromText(fmt.Sprint(frame.Error) + " " + frame.Text + " " + frame.Result)
+		}
 		return fmt.Errorf("cursor-agent reported a failed turn")
 
 	case "stream_event":
@@ -435,11 +606,59 @@ func (p *cursorStreamParser) FeedLine(line string) error {
 		}
 
 	case "tool_call":
-		label := "Running tool…"
-		if frame.ToolCall.Name != "" {
-			label = "Running " + frame.ToolCall.Name + "…"
+		name := frame.ToolCall.Name
+		if name == "" {
+			name = "tool"
 		}
-		p.emit(StreamUpdate{Status: label, SessionID: p.sessionID})
+		if frame.Subtype == "completed" || frame.Subtype == "result" {
+			ok := frame.ToolCall.Success == nil || *frame.ToolCall.Success
+			summary := "Completed"
+			if !ok {
+				summary = "Failed"
+			}
+			p.emit(StreamUpdate{
+				SessionID: p.sessionID,
+				Tool: &ToolEvent{
+					ID:      frame.ToolCall.ID,
+					Name:    name,
+					Done:    true,
+					Success: ok,
+					Summary: summary,
+				},
+			})
+		} else {
+			label := "Running " + name + "…"
+			p.emit(StreamUpdate{
+				Status:    label,
+				SessionID: p.sessionID,
+				Tool: &ToolEvent{
+					ID:    frame.ToolCall.ID,
+					Name:  name,
+					Input: frame.ToolCall.Input,
+				},
+			})
+		}
+
+	case "tool_result":
+		name := frame.ToolCall.Name
+		if name == "" {
+			name = "tool"
+		}
+		ok := !frame.IsError && (frame.ToolCall.Success == nil || *frame.ToolCall.Success)
+		summary := "Completed"
+		if !ok {
+			summary = "Failed"
+		}
+		p.emit(StreamUpdate{
+			SessionID: p.sessionID,
+			Tool: &ToolEvent{
+				ID:      frame.ToolCall.ID,
+				Name:    name,
+				Done:    true,
+				Success: ok,
+				Summary: summary,
+			},
+		})
 
 	case "assistant":
 		var msg strings.Builder
@@ -461,6 +680,9 @@ func (p *cursorStreamParser) FeedLine(line string) error {
 		p.isError = frame.IsError
 		if frame.Result != "" {
 			p.resultText = frame.Result
+			if frame.IsError && p.apiErrorStatus == 0 {
+				p.apiErrorStatus = inferAPIStatusFromText(frame.Result)
+			}
 		}
 	}
 	return nil
@@ -487,10 +709,11 @@ type antigravityStreamParser struct {
 	streamedDeltas bool
 	resultText     string
 	isError        bool
+	apiErrorStatus int
 	sessionID      string
 }
 
-func (p *antigravityStreamParser) APIErrorStatus() int { return 0 }
+func (p *antigravityStreamParser) APIErrorStatus() int { return p.apiErrorStatus }
 
 func (p *antigravityStreamParser) emit(u StreamUpdate) {
 	if p.onUpdate != nil {
@@ -514,16 +737,21 @@ func (p *antigravityStreamParser) FeedLine(line string) error {
 	}
 
 	var frame struct {
-		Type           string `json:"type"`
-		Result         string `json:"result"`
-		Text           string `json:"text"`
-		Delta          string `json:"delta"`
-		Status         string `json:"status"`
-		MessageText    string `json:"message"`
-		IsError        bool   `json:"is_error"`
-		SessionID      string `json:"session_id"`
-		ConversationID string `json:"conversation_id"`
-		ToolName       string `json:"tool_name"`
+		Type           string         `json:"type"`
+		Result         string         `json:"result"`
+		Text           string         `json:"text"`
+		Delta          string         `json:"delta"`
+		Status         string         `json:"status"`
+		MessageText    string         `json:"message"`
+		IsError        bool           `json:"is_error"`
+		APIErrorStatus int            `json:"api_error_status"`
+		StatusCode     int            `json:"status_code"`
+		SessionID      string         `json:"session_id"`
+		ConversationID string         `json:"conversation_id"`
+		ToolID         string         `json:"tool_id"`
+		ToolName       string         `json:"tool_name"`
+		ToolInput      map[string]any `json:"input"`
+		Error          any            `json:"error"`
 		Event          struct {
 			Type  string `json:"type"`
 			Delta struct {
@@ -553,10 +781,18 @@ func (p *antigravityStreamParser) FeedLine(line string) error {
 		p.sessionID = sid
 		p.emit(StreamUpdate{SessionID: sid})
 	}
+	if frame.APIErrorStatus != 0 {
+		p.apiErrorStatus = frame.APIErrorStatus
+	} else if frame.StatusCode != 0 {
+		p.apiErrorStatus = frame.StatusCode
+	}
 
 	switch frame.Type {
 	case "error":
 		p.isError = true
+		if p.apiErrorStatus == 0 {
+			p.apiErrorStatus = inferAPIStatusFromText(fmt.Sprint(frame.Error) + " " + frame.MessageText + " " + frame.Result)
+		}
 		return fmt.Errorf("antigravity reported a failed turn")
 
 	case "stream_event":
@@ -587,11 +823,40 @@ func (p *antigravityStreamParser) FeedLine(line string) error {
 		}
 
 	case "tool_call":
-		label := "Running tool…"
-		if frame.ToolName != "" {
-			label = "Running " + frame.ToolName + "…"
+		name := frame.ToolName
+		if name == "" {
+			name = "tool"
 		}
-		p.emit(StreamUpdate{Status: label, SessionID: p.sessionID})
+		p.emit(StreamUpdate{
+			Status:    "Running " + name + "…",
+			SessionID: p.sessionID,
+			Tool: &ToolEvent{
+				ID:    frame.ToolID,
+				Name:  name,
+				Input: frame.ToolInput,
+			},
+		})
+
+	case "tool_result":
+		name := frame.ToolName
+		if name == "" {
+			name = "tool"
+		}
+		ok := !frame.IsError
+		summary := "Completed"
+		if !ok {
+			summary = "Failed"
+		}
+		p.emit(StreamUpdate{
+			SessionID: p.sessionID,
+			Tool: &ToolEvent{
+				ID:      frame.ToolID,
+				Name:    name,
+				Done:    true,
+				Success: ok,
+				Summary: summary,
+			},
+		})
 
 	case "assistant":
 		var msg strings.Builder
@@ -612,6 +877,9 @@ func (p *antigravityStreamParser) FeedLine(line string) error {
 		p.isError = frame.IsError
 		if frame.Result != "" {
 			p.resultText = frame.Result
+			if frame.IsError && p.apiErrorStatus == 0 {
+				p.apiErrorStatus = inferAPIStatusFromText(frame.Result)
+			}
 		}
 	}
 	return nil

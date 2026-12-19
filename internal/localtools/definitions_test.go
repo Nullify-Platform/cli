@@ -161,3 +161,18 @@ func TestSchemaProblemsCatchesForbiddenKeywords(t *testing.T) {
 		})
 	}
 }
+
+func TestDefinitionsWithPrefixBareNames(t *testing.T) {
+	defs := DefinitionsWithPrefix(goldenEnv, "")
+	require.Len(t, defs, 6)
+	for _, d := range defs {
+		require.NotContains(t, d.Description, "local_", "bare definitions for %s must not reference local_* names", d.Name)
+	}
+	require.Contains(t, defs[0].Description, "edit's old_string")
+	require.Contains(t, defs[0].Description, "Use glob to list files.")
+	require.Contains(t, defs[1].Description, "read all of it with read")
+	require.Contains(t, defs[2].Description, "Read the file with read")
+	require.Contains(t, defs[3].Description, "Use grep to search file contents.")
+	require.Contains(t, defs[4].Description, "Do not run grep or rg with shell.")
+	require.Contains(t, defs[5].Description, "read, not cat")
+}

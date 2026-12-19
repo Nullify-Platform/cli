@@ -57,5 +57,16 @@ func TestGitDestinationPreflight(t *testing.T) {
 	p.Destination = Monitor
 	monitor := p.CheckDestinations(t.Context(), dir, "origin", false)
 	require.False(t, monitor.Blocked)
-	require.Len(t, monitor.Findings, 1)
+	require.Empty(t, monitor.Findings)
+	require.Len(t, monitor.AuditFindings, 1)
+
+	p.Destination = Warn
+	warned := p.CheckDestinations(t.Context(), dir, "origin", false)
+	require.False(t, warned.Blocked)
+	require.Len(t, warned.Findings, 1)
+
+	p.Destination = BlockWithOverride
+	overridable := p.CheckDestinations(t.Context(), dir, "origin", false)
+	require.True(t, overridable.Blocked)
+	require.True(t, overridable.OverridableOnly)
 }

@@ -6,17 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 const (
-	defaultRingCapacity = 2048
-	journalDirPerm      = 0o700
-	journalFilePerm     = 0o600
+	defaultRingCapacity    = 2048
+	defaultMaxJournalBytes = 64 << 20
+	batchSyncInterval      = 1 * time.Second
+	batchSyncBytes         = 64 << 10
+	journalDirPerm         = 0o700
+	journalFilePerm        = 0o600
 )
 
 var validSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -47,6 +53,11 @@ type Journal struct {
 	ringCap      int
 	ringStart    int
 	ringCount    int
+
+	maxBytes   int64
+	fileSize   int64
+	dirtyBytes int
+	lastSync   time.Time
 }
 
 // OpenJournal opens or creates the durable journal for a session under
@@ -72,6 +83,8 @@ func OpenJournal(baseDir, sessionID, currentEpoch string, ringCap int) (*Journal
 		currentEpoch: currentEpoch,
 		ring:         make([]JournalEvent, ringCap),
 		ringCap:      ringCap,
+		maxBytes:     defaultMaxJournalBytes,
+		lastSync:     time.Now(),
 	}
 
 	if err := j.loadExisting(); err != nil {
@@ -98,12 +111,24 @@ func (j *Journal) loadExisting() error {
 		return fmt.Errorf("read session state: %w", err)
 	}
 
-	data, err := os.ReadFile(j.eventsPath)
+	f, err := os.Open(j.eventsPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read events log: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var reader io.Reader = f
+	discardFirstLine := false
+	if st, sErr := f.Stat(); sErr == nil {
+		j.fileSize = st.Size()
+		if j.maxBytes > 0 && st.Size() > j.maxBytes {
+			if _, seekErr := f.Seek(st.Size()-j.maxBytes, io.SeekStart); seekErr == nil {
+				discardFirstLine = true
+			}
+		}
 	}
 
 	seenEpochs := make(map[string]bool, len(j.state.Epochs))
@@ -112,8 +137,11 @@ func (j *Journal) loadExisting() error {
 	}
 
 	var maxSeq uint64
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), MaxLine+1024)
+	if discardFirstLine {
+		scanner.Scan()
+	}
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
@@ -242,6 +270,13 @@ func (j *Journal) Append(ev JournalEvent) (JournalEvent, error) {
 		}
 	}
 
+	if ev.Data != "" {
+		ev.Data, _ = scanfile.Redact(ev.Data)
+	}
+	if ev.Reason != "" {
+		ev.Reason, _ = scanfile.Redact(ev.Reason)
+	}
+
 	line, err := json.Marshal(ev)
 	if err != nil {
 		j.state.Info.LastSeq--
@@ -253,13 +288,26 @@ func (j *Journal) Append(ev JournalEvent) (JournalEvent, error) {
 		j.state.Info.LastSeq--
 		return JournalEvent{}, fmt.Errorf("append journal event: %w", err)
 	}
-	if err := j.file.Sync(); err != nil {
-		return JournalEvent{}, fmt.Errorf("sync journal event: %w", err)
+	j.fileSize += int64(len(line))
+	j.dirtyBytes += len(line)
+
+	now := time.Now()
+	if isDurableEventKind(ev.Kind) || j.dirtyBytes >= batchSyncBytes || now.Sub(j.lastSync) >= batchSyncInterval {
+		if err := j.file.Sync(); err != nil {
+			return JournalEvent{}, fmt.Errorf("sync journal event: %w", err)
+		}
+		j.dirtyBytes = 0
+		j.lastSync = now
 	}
 
 	j.pushRingLocked(ev)
 	j.state.Info.Epoch = j.currentEpoch
 	j.state.Info.UpdatedAt = ev.Timestamp
+
+	if j.maxBytes > 0 && j.fileSize >= j.maxBytes {
+		_ = j.compactLocked()
+	}
+
 	if newEpoch {
 		if err := j.writeStateLocked(); err != nil {
 			return ev, err
@@ -267,6 +315,51 @@ func (j *Journal) Append(ev JournalEvent) (JournalEvent, error) {
 	}
 
 	return ev, nil
+}
+
+func isDurableEventKind(kind string) bool {
+	switch kind {
+	case EventKindStatus, EventKindExit, EventKindApprovalRequest, EventKindApprovalResponse, "error":
+		return true
+	default:
+		return false
+	}
+}
+
+func (j *Journal) compactLocked() error {
+	var buf bytes.Buffer
+	for i := 0; i < j.ringCount; i++ {
+		ev := j.ring[(j.ringStart+i)%j.ringCap]
+		line, err := json.Marshal(ev)
+		if err != nil {
+			continue
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+
+	if j.file != nil {
+		_ = j.file.Sync()
+		_ = j.file.Close()
+		j.file = nil
+	}
+	if err := writeFileAtomic(j.eventsPath, buf.Bytes(), journalFilePerm); err != nil {
+		f, reopenErr := os.OpenFile(j.eventsPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, journalFilePerm)
+		if reopenErr == nil {
+			j.file = f
+		}
+		return err
+	}
+	f, err := os.OpenFile(j.eventsPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, journalFilePerm)
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(j.eventsPath, journalFilePerm)
+	j.file = f
+	j.fileSize = int64(buf.Len())
+	j.dirtyBytes = 0
+	j.lastSync = time.Now()
+	return nil
 }
 
 // Replay computes the rollback-safe resume sequence for cursor and returns all
@@ -299,6 +392,30 @@ func (j *Journal) Replay(cursor Cursor) (uint64, []JournalEvent, error) {
 		return 0, nil, err
 	}
 	return resumeAfter, events, nil
+}
+
+// ReplayAfterSeq returns all persisted events with seq > afterSeq in order.
+func (j *Journal) ReplayAfterSeq(afterSeq uint64) ([]JournalEvent, error) {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+
+	if afterSeq >= j.state.Info.LastSeq {
+		return nil, nil
+	}
+	if j.ringCount > 0 {
+		oldest := j.ring[j.ringStart]
+		if oldest.Seq <= afterSeq+1 {
+			var out []JournalEvent
+			for i := 0; i < j.ringCount; i++ {
+				ev := j.ring[(j.ringStart+i)%j.ringCap]
+				if ev.Seq > afterSeq {
+					out = append(out, ev)
+				}
+			}
+			return out, nil
+		}
+	}
+	return j.readDiskAfterLocked(afterSeq)
 }
 
 func (j *Journal) readDiskAfterLocked(afterSeq uint64) ([]JournalEvent, error) {
@@ -344,6 +461,10 @@ func (j *Journal) Close() error {
 	}
 	var closeErr error
 	if j.file != nil {
+		if j.dirtyBytes > 0 {
+			_ = j.file.Sync()
+			j.dirtyBytes = 0
+		}
 		closeErr = j.file.Close()
 		j.file = nil
 	}

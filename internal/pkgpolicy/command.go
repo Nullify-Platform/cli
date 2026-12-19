@@ -870,7 +870,7 @@ var (
 	// manifestFile matches a manifest or lock file in a word.
 	manifestFile = regexp.MustCompile(`(?i)(^|[^\w.-])(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|` +
 		`requirements[\w.-]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pdm\.lock|pipfile(\.lock)?|environment\.ya?ml|pixi\.toml|` +
-		`gemfile(\.lock)?|cargo\.(toml|lock)|go\.(mod|sum))($|[^\w.-])`)
+		`gemfile(\.lock)?|cargo\.(toml|lock)|go\.(mod|sum)|brewfile(\.[\w.-]+)?)($|[^\w.-])`)
 	// sourceFile matches a package manager configuration file that can name a registry, index or channel.
 	sourceFile = regexp.MustCompile(`(?i)(^|[^\w.-])(\.npmrc|\.yarnrc(\.ya?ml)?|\.pnpmrc|bunfig\.toml|pip\.conf|pip\.ini|uv\.toml|` +
 		`\.condarc|condarc|poetry\.toml|\.gemrc|\.cargo[/\\]config(\.toml)?|\.bundle[/\\]config)($|[^\w.-])`)
@@ -900,8 +900,10 @@ var configWrites = map[string]bool{"set": true, "add": true, "--add": true, "--s
 // config set registry, pip config set global.index-url, conda config --add channels or gem sources --add.
 func setsSource(words []string) bool {
 	words = stripWrappers(words)
-	if len(words) > 2 && isPython(toolName(words[0])) && words[1] == "-m" {
-		words = words[2:]
+	if len(words) > 2 && isPython(toolName(words[0])) {
+		if mod, rest, ok := pythonModuleArgs(words[1:]); ok {
+			words = append([]string{mod}, rest...)
+		}
 	}
 	if len(words) < 2 {
 		return false
@@ -1041,7 +1043,7 @@ func findInstalls(words []string) []install {
 var installTools = map[string]bool{"npm": true, "npx": true, "pnpm": true, "pnpx": true, "yarn": true, "bun": true,
 	"bunx": true, "volta": true, "uv": true, "uvx": true, "poetry": true, "pipenv": true, "pipx": true, "pdm": true,
 	"conda": true, "mamba": true, "micromamba": true, "pixi": true, "go": true, "cargo": true, "gem": true,
-	"bundle": true, "deno": true, "brew": true}
+	"bundle": true, "bundler": true, "ruby": true, "deno": true, "brew": true}
 
 // installer describes one install command.
 type installer struct {
@@ -1116,12 +1118,12 @@ var (
 		"doctor": true, "prune": true, "dedupe": true, "rebuild": true, "fund": true, "whoami": true, "login": true,
 		"logout": true, "completion": true, "shell": true, "source": true, "sources": true, "export": true,
 		"venv": true, "wheel": true, "hash": true, "debug": true, "inspect": true, "index": true, "fetch": true,
-		"ci": true, "clean-install": true}
+		"ci": true, "clean-install": true, "mod": true, "tidy": true, "bundle": true}
 )
 
 var (
-	installWord = regexp.MustCompile(`\b(install|reinstall|add|get|i|it|ci|dlx|exec|create|sync|run|update|up|upgrade|inject|runpip)\b`)
-	installTool = regexp.MustCompile(`\b(npm|pnpm|yarn|bun|pip3?|uv|poetry|pipenv|pipx|pdm|conda|mamba|micromamba|pixi|volta|go|cargo|gem|bundle|deno|brew)\b`)
+	installWord = regexp.MustCompile(`\b(install|reinstall|add|get|i|it|ci|dlx|exec|create|sync|run|update|up|upgrade|inject|runpip|tidy|bundle)\b`)
+	installTool = regexp.MustCompile(`\b(npm|pnpm|yarn|bun|pip3?|python3?|uv|poetry|pipenv|pipx|pdm|conda|mamba|micromamba|pixi|volta|go|cargo|gem|bundle|bundler|ruby|deno|brew)\b`)
 	runnerTool  = regexp.MustCompile(`\b(npx|pnpx|bunx|uvx)\b`)
 	pipTool     = regexp.MustCompile(`^pip(3(\.\d+)?)?$`)
 	pythonTool  = regexp.MustCompile(`^(python(3(\.\d+)?)?|py)$`)
@@ -1142,7 +1144,7 @@ var verbTools = map[string]struct {
 	"pdm": {EcosystemPyPI, pipValued}, "conda": {EcosystemConda, condaValued}, "mamba": {EcosystemConda, condaValued},
 	"micromamba": {EcosystemConda, condaValued}, "pixi": {EcosystemConda, condaValued}, "go": {EcosystemGo, goValued},
 	"cargo": {EcosystemCargo, cargoValued}, "gem": {EcosystemGem, gemValued}, "bundle": {EcosystemGem, gemValued},
-	"deno": {EcosystemNPM, denoValued}, "brew": {EcosystemBrew, brewValued},
+	"bundler": {EcosystemGem, gemValued}, "deno": {EcosystemNPM, denoValued}, "brew": {EcosystemBrew, brewValued},
 }
 
 // dropFlagValue removes the value of a flag that the check does not know before the verb, such as the silent of
@@ -1238,8 +1240,15 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	switch {
 	case isPip(tool) && verb == "install":
 		return pip, args, true
-	case isPython(tool) && len(args) >= 3 && args[0] == "-m" && isPip(args[1]) && args[2] == "install":
-		return pip, args[2:], true
+	case isPython(tool):
+		if mod, modArgs, ok := pythonModuleArgs(args); ok {
+			switch {
+			case isPip(mod) && firstArg(modArgs, pipValued) == "install":
+				return pip, modArgs, true
+			case mod == "uv" || mod == "pipx" || mod == "poetry" || mod == "pdm" || mod == "pipenv":
+				return selectInstaller(mod, modArgs)
+			}
+		}
 	case tool == "uv" && verb == "pip" && firstArg(dropWord(args, "pip"), pipValued) == "install":
 		return pip, dropWord(args, "pip"), true
 	case tool == "uv" && verb == "pip" && firstArg(dropWord(args, "pip"), pipValued) == "sync":
@@ -1307,18 +1316,25 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	case tool == "pixi" && (verb == "install" || verb == "update" || verb == "upgrade"):
 		conda.manifest = true
 		return conda, args, true
-	case tool == "go" && firstArg(args, goValued) == "mod" && firstArg(dropWord(args, "mod"), goValued) == "download":
-		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg}, dropWord(args, "mod"), true
+	case tool == "go" && firstArg(args, goValued) == "mod" && (firstArg(dropWord(args, "mod"), goValued) == "download" || firstArg(dropWord(args, "mod"), goValued) == "tidy"):
+		sub := firstArg(dropWord(args, "mod"), goValued)
+		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg, manifest: sub == "tidy"}, dropWord(args, "mod"), true
 	case tool == "go" && firstArg(args, goValued) == "run" && strings.Contains(firstArg(dropWord(args, "run"), goValued), "@"):
 		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg, runner: true}, args, true
 	case tool == "go" && (firstArg(args, goValued) == "get" || firstArg(args, goValued) == "install"):
 		return installer{eco: EcosystemGo, valued: goValued, parse: parseGoArg}, args, true
-	case tool == "cargo" && firstArg(args, cargoValued) == "fetch":
+	case tool == "cargo" && (firstArg(args, cargoValued) == "fetch" || firstArg(args, cargoValued) == "update"):
 		return installer{eco: EcosystemCargo, valued: cargoValued, sources: cargoSources, parse: parseAtArg(EcosystemCargo), manifest: true}, args, true
 	case tool == "cargo" && (firstArg(args, cargoValued) == "add" || firstArg(args, cargoValued) == "install"):
 		return installer{eco: EcosystemCargo, valued: cargoValued, sources: cargoSources, parse: parseAtArg(EcosystemCargo)}, args, true
 	case tool == "gem" && (firstArg(args, gemValued) == "install" || firstArg(args, gemValued) == "update"):
 		return installer{eco: EcosystemGem, valued: gemValued, sources: gemSources, parse: parseAtArg(EcosystemGem)}, args, true
+	case tool == "bundler":
+		return selectInstaller("bundle", args)
+	case tool == "ruby":
+		if sub, subArgs, ok := rubyScriptArgs(args); ok {
+			return selectInstaller(sub, subArgs)
+		}
 	case tool == "bundle" && firstArg(args, gemValued) == "add":
 		return installer{eco: EcosystemGem, valued: gemValued, sources: gemSources, parse: parseAtArg(EcosystemGem)}, args, true
 	case tool == "bundle" && (len(args) == 0 || firstArg(args, gemValued) == "install" || firstArg(args, gemValued) == "update"):
@@ -1371,7 +1387,7 @@ func parseInstall(words []string) (install, bool) {
 		return install{}, false
 	}
 	tool := toolName(words[0])
-	if len(words) < 2 && tool != "yarn" && tool != "bundle" {
+	if len(words) < 2 && tool != "yarn" && tool != "bundle" && tool != "bundler" {
 		return install{}, false
 	}
 	in, args, ok := selectInstaller(tool, words[1:])
@@ -1458,7 +1474,8 @@ func parseInstall(words []string) (install, bool) {
 					out.fromManifest = true
 				}
 			case in.eco == EcosystemPyPI && (name == "-r" || name == "--requirement"),
-				in.eco == EcosystemConda && (name == "-f" || name == "--file"):
+				in.eco == EcosystemConda && (name == "-f" || name == "--file"),
+				in.eco == EcosystemBrew && name == "--file":
 				out.fromManifest = true
 				out.files = append(out.files, value)
 			case contains(in.pkgFlags, name) && hasValue:
@@ -1661,6 +1678,63 @@ func isPython(tool string) bool {
 	return pythonTool.MatchString(tool)
 }
 
+// pythonModuleArgs parses python interpreter flags before -m <module>, returning the module name and trailing arguments.
+func pythonModuleArgs(args []string) (string, []string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+			return "", nil, false
+		}
+		if a == "-m" {
+			if i+1 < len(args) {
+				return strings.ToLower(args[i+1]), args[i+2:], true
+			}
+			return "", nil, false
+		}
+		if strings.HasPrefix(a, "-m") && len(a) > 2 {
+			return strings.ToLower(a[2:]), args[i+1:], true
+		}
+		if a == "-c" || strings.HasPrefix(a, "-c") {
+			return "", nil, false
+		}
+		if a == "-W" || a == "-X" || a == "--check-hash-based-pycs" {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(a, "--") && len(a) > 2 && strings.HasSuffix(a, "m") {
+			if i+1 < len(args) {
+				return strings.ToLower(args[i+1]), args[i+2:], true
+			}
+			return "", nil, false
+		}
+	}
+	return "", nil, false
+}
+
+// rubyScriptArgs parses ruby interpreter flags before -S <script> for gem/bundle/bundler invocations.
+func rubyScriptArgs(args []string) (string, []string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+			return "", nil, false
+		}
+		if a == "-S" {
+			if i+1 < len(args) {
+				sub := toolName(args[i+1])
+				if sub == "gem" || sub == "bundle" || sub == "bundler" {
+					return sub, args[i+2:], true
+				}
+			}
+			return "", nil, false
+		}
+		if a == "-e" || a == "-E" || a == "-I" || a == "-r" || a == "-C" {
+			i++
+			continue
+		}
+	}
+	return "", nil, false
+}
+
 // localPath reports whether an argument names a local folder or file, such as ./vendor/app or ./dist/app.whl.
 func localPath(arg string) bool {
 	return arg == "." || arg == ".." || strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") ||
@@ -1822,6 +1896,9 @@ func parseBrewArg(arg string) Package {
 			trimmed = trimmed[len(prefix):]
 			break
 		}
+	}
+	if strings.Contains(trimmed, "/") {
+		return Package{Ecosystem: EcosystemBrew, Name: arg, Problem: problemOtherSource}
 	}
 	name, spec, _ := strings.Cut(trimmed, "@")
 	p := Package{Ecosystem: EcosystemBrew, Name: name, Spec: spec}

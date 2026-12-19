@@ -93,13 +93,31 @@ func Profile(home, shell string) (string, error) {
 	return filepath.Join(home, path), nil
 }
 
+// CompanionProfiles returns any companion startup files that should also carry PATH activation
+// for non-interactive shells (for example ~/.zshenv alongside ~/.zshrc for IDEs and AI agents).
+func CompanionProfiles(profile string) []string {
+	if filepath.Base(profile) == ".zshrc" {
+		return []string{filepath.Join(filepath.Dir(profile), ".zshenv")}
+	}
+	return nil
+}
+
+// Profiles returns the primary startup file and any companion files for the selected shell.
+func Profiles(home, shell string) ([]string, error) {
+	primary, err := Profile(home, shell)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{primary}, CompanionProfiles(primary)...), nil
+}
+
 // Activation returns a command for the current shell. It does not run the command.
 func Activation(profile, bin string) (string, error) {
 	if !validProfilePath(profile) || !validProfilePath(bin) || strings.ContainsRune(bin, os.PathListSeparator) {
 		return "", errors.New("use absolute profile and bin paths without control characters or PATH delimiters")
 	}
 	switch filepath.Base(profile) {
-	case ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc":
+	case ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv":
 		path := "'" + strings.ReplaceAll(bin, "'", "'\\''") + "'"
 		return fmt.Sprintf(`case "${PATH-}" in %[1]s|%[1]s:*) ;; *) export PATH=%[1]s"${PATH:+:$PATH}" ;; esac`, path), nil
 	case "config.fish":

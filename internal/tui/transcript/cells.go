@@ -43,6 +43,12 @@ func HardWrapCells(text string, width int) []string {
 // FitCells cuts a line that can hold escape sequences to at most width cells, counted as Cells counts them, and ends
 // a cut line with "…".
 func FitCells(line string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if Cells(line) <= width {
+		return line
+	}
 	for n := width; n > 0; n-- {
 		cut := ansi.TruncateWc(line, n, "…")
 		if Cells(cut) <= width {

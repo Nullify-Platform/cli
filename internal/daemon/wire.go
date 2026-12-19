@@ -49,6 +49,11 @@ const (
 	MethodSessionResume  = "session.resume"
 	MethodSessionStop    = "session.stop"
 	MethodSessionDiff    = "session.diff"
+	MethodSessionResize  = "session.resize"
+	MethodSessionSignal  = "session.signal"
+
+	TypeSessionResize = MethodSessionResize
+	TypeSessionSignal = MethodSessionSignal
 )
 
 // Session status values tracked by the daemon.
@@ -310,6 +315,9 @@ type CreateSessionRequest struct {
 	Env        map[string]string `json:"env,omitempty"`
 	Prompt     string            `json:"prompt,omitempty"`
 	ViaGateway bool              `json:"viaGateway,omitempty"`
+	PTY        bool              `json:"pty,omitempty"`
+	Cols       uint16            `json:"cols,omitempty"`
+	Rows       uint16            `json:"rows,omitempty"`
 }
 
 // PendingApproval describes an approval gate waiting on a user decision.
@@ -377,10 +385,22 @@ type StopRequest struct {
 	Force bool `json:"force,omitempty"`
 }
 
+// ResizeRequest updates the PTY dimensions of a running session.
+type ResizeRequest struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// SignalRequest delivers a POSIX signal to a running session process group.
+type SignalRequest struct {
+	Signal string `json:"signal"`
+}
+
 // DiffResponse returns the git diff output for a session's working directory.
 type DiffResponse struct {
-	WorkDir string `json:"workDir"`
-	Diff    string `json:"diff"`
+	WorkDir   string `json:"workDir"`
+	Diff      string `json:"diff"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // JournalEvent is one persisted event in a session's append-only log.

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api/models"
@@ -25,10 +27,34 @@ type repoSnapshot struct {
 	} `json:"metadata"`
 }
 
+func isBlockedSnapshotHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return true
+		}
+		// Explicitly block cloud metadata 169.254.0.0/16 and 127.0.0.0/8.
+		if addr.Is4() {
+			b := addr.As4()
+			if b[0] == 127 || b[0] == 0 || (b[0] == 169 && b[1] == 254) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // validSnapshotURL reports whether the CLI downloads a snapshot from u. Nullify Cloud gives signed Amazon S3 links
-// only. A self-hosted install has its own object store, so any https host is valid there.
+// only. A self-hosted install has its own object store, so any non-loopback/non-metadata https host is valid there.
 func validSnapshotURL(u *url.URL, selfHosted bool) bool {
 	if u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return false
+	}
+	if isBlockedSnapshotHost(u.Hostname()) {
 		return false
 	}
 	return selfHosted || snapshotHost.MatchString(u.Host) && u.Query().Get("X-Amz-Signature") != ""

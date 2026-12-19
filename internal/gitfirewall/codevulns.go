@@ -36,11 +36,10 @@ type codeVulnRule struct {
 	fixHint       string
 	alwaysInTests bool
 	langs         map[string]bool
-	match         func(line string) bool
+	match         func(line, lang string) bool
 }
 
 var (
-	reSQLStmt       = regexp.MustCompile(`(?i)\b(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM)\b`)
 	reSQLGoFmt      = regexp.MustCompile(`fmt\.Sprintf\s*\([^)]*(?i:\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b)[^)]*%[svqdx]`)
 	reSQLTemplateJS = regexp.MustCompile("`[^`]*(?i:\\b(?:SELECT|INSERT\\s+INTO|UPDATE|DELETE\\s+FROM)\\b)[^`]*\\$\\{[^}]+\\}")
 	reSQLPyFString  = regexp.MustCompile(`(?i)\bf(?:"[^"]*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^"]*\{[^}]+\}|'[^']*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^']*\{[^}]+\})`)
@@ -66,12 +65,18 @@ var (
 	reNodeInsecureTLS = regexp.MustCompile(`NODE_TLS_REJECT_UNAUTHORIZED\s*[:=]\s*['"]?0['"]?`)
 	rePySSLUnverified = regexp.MustCompile(`\bssl\._create_unverified_context\b`)
 
-	rePrivateKeyHeader = regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----`)
-	reHardcodedSecret  = regexp.MustCompile(`(?i)\b(?:jwt_secret|jwtSecret|hmac_secret|hmacSecret|signing_secret|signingSecret|token_secret|tokenSecret)\b\s*(?::=|=|:)\s*["']([^"'\r\n]{10,})["']`)
-	reWeakCrypto       = regexp.MustCompile(`(?:"crypto/(?:md5|sha1|des|rc4)"|\b(?:md5|sha1)\.New\s*\(|\bhashlib\.(?:md5|sha1)\s*\(|\bcreateHash\s*\(\s*['"](?:md5|sha1)['"]\s*\)|\bMessageDigest\.getInstance\s*\(\s*['"](?:MD5|SHA-?1)['"]\s*\))`)
+	rePrivateKeyHeader       = regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----`)
+	reHardcodedSecret        = regexp.MustCompile(`(?i)\b(?:jwt_secret|jwtSecret|hmac_secret|hmacSecret|signing_secret|signingSecret|token_secret|tokenSecret)\b\s*(?::=|=|:)\s*["']([^"'\r\n]{10,})["']`)
+	reBrokenCipher           = regexp.MustCompile(`(?:"crypto/(?:des|rc4)"|\b(?:des|rc4)\.New)`)
+	reWeakHash               = regexp.MustCompile(`(?:\b(?:md5|sha1)\.(?:New|Sum)\b|\bhashlib\.(?:md5|sha1)\s*\(|\bcreateHash\s*\(\s*['"](?:md5|sha1)['"]\s*\)|\bMessageDigest\.getInstance\s*\(\s*['"](?:MD5|SHA-?1)['"]\s*\))`)
+	reCryptoSensitiveContext = regexp.MustCompile(`(?i)(?:pass(?:word|wd|phrase)?|pwd|secret|token|hmac|sign(?:ing|ature)?|auth|cred(?:ential)?|session|jwt|api[_-]?key|kdf|derive|salt)`)
 
-	reSSRFMetadata = regexp.MustCompile(`(?:169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)`)
-	rePathSink     = regexp.MustCompile(`(?:\b(?:os\.ReadFile|os\.Open|ioutil\.ReadFile|http\.ServeFile|fs\.readFile(?:Sync)?|res\.sendFile|send_file)\s*\(|\bopen\s*\()`)
+	reSSRFMetadata      = regexp.MustCompile(`(?:169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)`)
+	reDefensiveMetadata = regexp.MustCompile(`(?i)(?:(?:block(?:ed|list)?|deny(?:list)?|allow(?:list)?|forbid(?:den)?|reject(?:ed)?|disallow(?:ed)?|ban(?:ned)?|ssrf|isMetadata|isPrivate|reserved|privateIP|cidr|filter|exempt)|(?:==|!=)\s*["'](?:169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)["']|\bcase\s+["'](?:169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)["'])`)
+	reOutboundHTTP      = regexp.MustCompile(`(?i)(?:https?://(?:169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200)|\b(?:http\.(?:Get|Post|Do|NewRequest)|requests\.(?:get|post|request)|fetch|axios\.|urllib|curl)\b)`)
+
+	rePathSink     = regexp.MustCompile(`\b(?:os\.ReadFile|os\.Open|ioutil\.ReadFile|http\.ServeFile|fs\.readFile(?:Sync)?|res\.sendFile|send_file)\s*\(`)
+	reBareOpenSink = regexp.MustCompile(`(?:^|[^.\w])open\s*\(`)
 	reUserInput    = regexp.MustCompile(`(?:\br\.(?:URL|FormValue|PathValue|Header)|req\.(?:query|params|body|url|path)|request\.(?:args|form|values|GET|POST|path)|c\.(?:Param|Query)|params\[|filepath\.Join\s*\([^)]*(?:r\.URL|req\.|request\.|user|input)|\+\s*(?:file|filename|filepath|path|userPath|req\.|r\.))`)
 	reDotDotSink   = regexp.MustCompile(`\b(?:os\.ReadFile|os\.Open|fs\.readFile(?:Sync)?|http\.ServeFile|send_file)\s*\([^)]*\.\./`)
 )
@@ -85,7 +90,7 @@ var codeVulnRules = []codeVulnRule{
 		message:       "private key material embedded in source code",
 		fixHint:       "load the private key from a secret manager or runtime environment variable instead of committing it",
 		alwaysInTests: true,
-		match:         rePrivateKeyHeader.MatchString,
+		match:         func(line, _ string) bool { return rePrivateKeyHeader.MatchString(line) },
 	},
 	{
 		id:            "hardcoded-signing-secret",
@@ -95,7 +100,7 @@ var codeVulnRules = []codeVulnRule{
 		message:       "hardcoded JWT or HMAC signing secret literal",
 		fixHint:       "read signing secrets from a secrets manager or environment variable at runtime",
 		alwaysInTests: true,
-		match:         matchesHardcodedSecret,
+		match:         func(line, _ string) bool { return matchesHardcodedSecret(line) },
 	},
 	{
 		id:       "sql-injection",
@@ -105,7 +110,7 @@ var codeVulnRules = []codeVulnRule{
 		message:  "dynamic SQL query constructed via string concatenation or interpolation",
 		fixHint:  "use parameterized queries or prepared statements with bind placeholders",
 		langs:    langSet("go", "js", "ts", "py", "java", "rb", "php", "sql"),
-		match:    matchesSQLInjection,
+		match:    func(line, _ string) bool { return matchesSQLInjection(line) },
 	},
 	{
 		id:       "os-command-injection",
@@ -115,7 +120,7 @@ var codeVulnRules = []codeVulnRule{
 		message:  "shell command execution with dynamic or interpolated input",
 		fixHint:  "pass executable and arguments as an argv slice without invoking a shell",
 		langs:    langSet("go", "js", "ts", "py", "rb", "php"),
-		match:    matchesCommandInjection,
+		match:    func(line, _ string) bool { return matchesCommandInjection(line) },
 	},
 	{
 		id:       "dangerous-eval",
@@ -125,7 +130,7 @@ var codeVulnRules = []codeVulnRule{
 		message:  "dynamic code execution via eval or Function constructor",
 		fixHint:  "replace dynamic evaluation with structured parsing or an explicit dispatch map",
 		langs:    langSet("js", "ts", "py", "rb", "php"),
-		match: func(line string) bool {
+		match: func(line, _ string) bool {
 			return reEvalCall.MatchString(line) || reNewFunction.MatchString(line)
 		},
 	},
@@ -137,7 +142,7 @@ var codeVulnRules = []codeVulnRule{
 		message:  "unsafe deserialization via pickle, marshal, or unguarded yaml.load",
 		fixHint:  "use json or yaml.safe_load instead of pickle or yaml.load without SafeLoader",
 		langs:    langSet("py"),
-		match: func(line string) bool {
+		match: func(line, _ string) bool {
 			if rePickleLoad.MatchString(line) {
 				return true
 			}
@@ -151,7 +156,7 @@ var codeVulnRules = []codeVulnRule{
 		cwe:      "CWE-295",
 		message:  "TLS certificate verification is disabled",
 		fixHint:  "enable certificate verification and configure a trusted CA bundle instead",
-		match: func(line string) bool {
+		match: func(line, _ string) bool {
 			return reGoInsecureTLS.MatchString(line) ||
 				reJSInsecureTLS.MatchString(line) ||
 				rePyInsecureTLS.MatchString(line) ||
@@ -166,7 +171,7 @@ var codeVulnRules = []codeVulnRule{
 		cwe:      "CWE-918",
 		message:  "direct reference to cloud instance metadata endpoint",
 		fixHint:  "use official cloud SDK credential providers and block link-local metadata IPs in outbound HTTP clients",
-		match:    reSSRFMetadata.MatchString,
+		match:    func(line, _ string) bool { return matchesSSRFMetadata(line) },
 	},
 	{
 		id:       "path-traversal",
@@ -176,12 +181,7 @@ var codeVulnRules = []codeVulnRule{
 		message:  "file system access using unsanitized request or concatenated path input",
 		fixHint:  "validate resolved paths stay under an allowed root directory (for example with os.OpenRoot or filepath.Rel)",
 		langs:    langSet("go", "js", "ts", "py", "java", "rb", "php"),
-		match: func(line string) bool {
-			if reDotDotSink.MatchString(line) {
-				return true
-			}
-			return rePathSink.MatchString(line) && reUserInput.MatchString(line)
-		},
+		match:    matchesPathTraversal,
 	},
 	{
 		id:       "weak-crypto",
@@ -189,9 +189,9 @@ var codeVulnRules = []codeVulnRule{
 		severity: "medium",
 		cwe:      "CWE-327",
 		message:  "use of cryptographically broken hash or cipher (MD5, SHA-1, DES, or RC4)",
-		fixHint:  "use SHA-256/SHA-512 for digests and AES-GCM or ChaCha20-Poly1305 for encryption",
+		fixHint:  "use SHA-256/SHA-512 for digests, Argon2/bcrypt for passwords, and AES-GCM or ChaCha20-Poly1305 for encryption",
 		langs:    langSet("go", "js", "ts", "py", "java", "rb", "php"),
-		match:    reWeakCrypto.MatchString,
+		match:    func(line, _ string) bool { return matchesWeakCrypto(line) },
 	},
 }
 
@@ -224,10 +224,45 @@ func matchesSQLInjection(line string) bool {
 	if reSQLGoFmt.MatchString(line) || reSQLTemplateJS.MatchString(line) || reSQLPyFString.MatchString(line) || reSQLRubyInterp.MatchString(line) {
 		return true
 	}
-	if reSQLConcat.MatchString(line) || reSQLConcatLeft.MatchString(line) {
+	return reSQLConcat.MatchString(line) || reSQLConcatLeft.MatchString(line)
+}
+
+func matchesPathTraversal(line, lang string) bool {
+	if reDotDotSink.MatchString(line) {
 		return true
 	}
-	return reSQLStmt.MatchString(line) && strings.Contains(line, "+") && (strings.Contains(line, `"`) || strings.Contains(line, `'`))
+	if rePathSink.MatchString(line) && reUserInput.MatchString(line) {
+		return true
+	}
+	if lang != "js" && lang != "ts" && reBareOpenSink.MatchString(line) && reUserInput.MatchString(line) {
+		return true
+	}
+	return false
+}
+
+func matchesSSRFMetadata(line string) bool {
+	loc := reSSRFMetadata.FindStringIndex(line)
+	if loc == nil {
+		return false
+	}
+	prefix := line[:loc[0]]
+	if idx := strings.Index(prefix, "//"); idx >= 0 && (idx == 0 || prefix[idx-1] != ':') {
+		return false
+	}
+	if strings.Contains(prefix, "#") {
+		return false
+	}
+	if reDefensiveMetadata.MatchString(line) && !reOutboundHTTP.MatchString(line) {
+		return false
+	}
+	return true
+}
+
+func matchesWeakCrypto(line string) bool {
+	if reBrokenCipher.MatchString(line) {
+		return true
+	}
+	return reWeakHash.MatchString(line) && reCryptoSensitiveContext.MatchString(line)
 }
 
 func matchesCommandInjection(line string) bool {
@@ -340,7 +375,7 @@ func ScanCodeVulns(changes []Change, minSeverity string) []CodeVuln {
 				if rule.langs != nil && lang == "" {
 					continue
 				}
-				if !rule.match(line.text) {
+				if !rule.match(line.text, lang) {
 					continue
 				}
 				out = append(out, CodeVuln{
@@ -434,40 +469,57 @@ func diffAddedLines(before, after []byte) []addedLine {
 		return out
 	}
 
-	if int64(len(aMid))*int64(len(bMid)) <= 2_000_000 {
+	if int64(len(aMid))*int64(len(bMid)) <= 65_536 {
 		return lcsAddedLines(aMid, bMid, prefix)
 	}
 
-	// Large diff fallback: multiset subtraction preserves line numbers cleanly.
-	counts := make(map[string]int, len(aMid))
-	for _, l := range aMid {
-		counts[l]++
+	return boundedWindowAddedLines(aMid, bMid, prefix)
+}
+
+func boundedWindowAddedLines(a, b []string, offset int) []addedLine {
+	const window = 64
+	positions := make(map[string][]int, len(a))
+	for i, l := range a {
+		positions[l] = append(positions[l], i)
 	}
 	var out []addedLine
-	for i, l := range bMid {
-		if counts[l] > 0 {
-			counts[l]--
-			continue
+	cursor := 0
+	for j, l := range b {
+		idxs := positions[l]
+		matched := false
+		for k, pos := range idxs {
+			if pos < cursor {
+				continue
+			}
+			if pos-cursor <= window || pos-j <= window {
+				cursor = pos + 1
+				positions[l] = idxs[k+1:]
+				matched = true
+				break
+			}
+			break
 		}
-		out = append(out, addedLine{number: prefix + i + 1, text: l})
+		if !matched {
+			out = append(out, addedLine{number: offset + j + 1, text: l})
+		}
 	}
 	return out
 }
 
 func lcsAddedLines(a, b []string, offset int) []addedLine {
 	m, n := len(a), len(b)
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
+	stride := n + 1
+	dp := make([]int32, (m+1)*stride)
 	for i := m - 1; i >= 0; i-- {
+		row := i * stride
+		nextRow := (i + 1) * stride
 		for j := n - 1; j >= 0; j-- {
 			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
+				dp[row+j] = dp[nextRow+j+1] + 1
+			} else if dp[nextRow+j] >= dp[row+j+1] {
+				dp[row+j] = dp[nextRow+j]
 			} else {
-				dp[i][j] = dp[i][j+1]
+				dp[row+j] = dp[row+j+1]
 			}
 		}
 	}
@@ -478,7 +530,7 @@ func lcsAddedLines(a, b []string, offset int) []addedLine {
 		case a[i] == b[j]:
 			i++
 			j++
-		case dp[i+1][j] >= dp[i][j+1]:
+		case dp[(i+1)*stride+j] >= dp[i*stride+j+1]:
 			i++
 		default:
 			out = append(out, addedLine{number: offset + j + 1, text: b[j]})

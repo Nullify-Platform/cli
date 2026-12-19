@@ -152,9 +152,25 @@ func TestScanCodeVulnsDetection(t *testing.T) {
 			wantSev:  "critical",
 		},
 		{
-			name:     "Weak crypto md5",
-			file:     "pkg/hash.go",
-			code:     "h := md5.New()\n",
+			name:     "Weak crypto md5 for password hashing",
+			file:     "pkg/auth.go",
+			code:     "passwordHash := md5.New()\n",
+			wantRule: "weak-crypto",
+			wantCWE:  "CWE-327",
+			wantSev:  "medium",
+		},
+		{
+			name:     "Weak crypto sha1 for HMAC token signing",
+			file:     "pkg/token.go",
+			code:     "mac := hmac.New(sha1.New, signingKey)\n",
+			wantRule: "weak-crypto",
+			wantCWE:  "CWE-327",
+			wantSev:  "medium",
+		},
+		{
+			name:     "Weak crypto DES import",
+			file:     "pkg/cipher.go",
+			code:     "import \"crypto/des\"\n",
 			wantRule: "weak-crypto",
 			wantCWE:  "CWE-327",
 			wantSev:  "medium",
@@ -194,11 +210,16 @@ func TestScanCodeVulnsDetection(t *testing.T) {
 func TestScanCodeVulnsPrecisionAndSafeCode(t *testing.T) {
 	safeChanges := []Change{
 		{Path: "api/users.go", NewOID: "n1", After: []byte("db.Query(\"SELECT * FROM users WHERE id = $1\", id)\n")},
+		{Path: "api/counter.go", NewOID: "n1b", After: []byte("db.Exec(\"UPDATE items SET count = count + 1 WHERE id = $1\", id)\n")},
 		{Path: "ml/model.py", NewOID: "n2", After: []byte("model.eval()\n")},
 		{Path: "app/config.py", NewOID: "n3", After: []byte("cfg = yaml.load(stream, Loader=yaml.SafeLoader)\n")},
 		{Path: "auth/jwt.ts", NewOID: "n4", After: []byte("const jwtSecret = \"${JWT_SECRET}\";\nconst hmacSecret = \"changeme-example-value\";\n")},
 		{Path: "pkg/run.go", NewOID: "n5", After: []byte("cmd := exec.Command(\"sh\", \"-c\", \"echo hello\")\n")},
 		{Path: "pkg/comment.go", NewOID: "n6", After: []byte("// InsecureSkipVerify: true is dangerous\n")},
+		{Path: "web/nav.ts", NewOID: "n7", After: []byte("window.open(req.url, '_blank');\n")},
+		{Path: "net/ssrf_guard.go", NewOID: "n8", After: []byte("var blockedSSRFHosts = []string{\"169.254.169.254\", \"metadata.google.internal\"}\n")},
+		{Path: "net/ssrf_comment.go", NewOID: "n9", After: []byte("ip := net.ParseIP(host) // reject 169.254.169.254\n")},
+		{Path: "pkg/etag.go", NewOID: "n10", After: []byte("etag := md5.New()\ncacheHash := sha1.New()\n")},
 	}
 	vulns := ScanCodeVulns(safeChanges, "")
 	require.Empty(t, vulns)
@@ -226,10 +247,26 @@ func TestScanCodeVulnsTestFixturesAndMinSeverity(t *testing.T) {
 	require.Equal(t, "hardcoded-signing-secret", specVulns[0].RuleID)
 
 	// Min severity filtering.
-	mixed := []byte("package main\nvar _ = md5.New()\nvar _ = &tls.Config{InsecureSkipVerify: true}\n")
+	mixed := []byte("package main\nvar passwordHash = md5.New()\nvar _ = &tls.Config{InsecureSkipVerify: true}\n")
 	require.Len(t, ScanCodeVulns([]Change{{Path: "main.go", NewOID: "n", After: mixed}}, "medium"), 2)
 	highOnly := ScanCodeVulns([]Change{{Path: "main.go", NewOID: "n", After: mixed}}, "high")
 	require.Len(t, highOnly, 1)
 	require.Equal(t, "insecure-tls", highOnly[0].RuleID)
 	require.Empty(t, ScanCodeVulns([]Change{{Path: "main.go", NewOID: "n", After: mixed}}, "critical"))
+}
+
+func TestDiffAddedLinesBoundedWindowLargeDiff(t *testing.T) {
+	// Exercise bounded-window path (>65,536 cell product) without large allocations.
+	var before, after []byte
+	for i := range 300 {
+		before = append(before, []byte("line-before-"+string(rune('a'+(i%26)))+"\n")...)
+	}
+	after = append(after, []byte("inserted-top\n")...)
+	for i := range 300 {
+		after = append(after, []byte("line-after-"+string(rune('a'+(i%26)))+"\n")...)
+	}
+	added := diffAddedLines(before, after)
+	require.NotEmpty(t, added)
+	require.Equal(t, 1, added[0].number)
+	require.Equal(t, "inserted-top", added[0].text)
 }

@@ -44,18 +44,24 @@ func (m model) moveChoice(key string) model {
 	return m
 }
 
-func (m model) mouse(msg tea.MouseMsg) model {
+func (m model) mouse(msg tea.MouseMsg) (model, tea.Cmd) {
 	if m.nativeSelection {
-		return m
+		return m, nil
 	}
 	if m.canPointList() {
-		m.pointList(msg)
-		return m
+		return m.pointList(msg), nil
 	}
 	if !m.canPoint() {
-		return m
+		return m, nil
 	}
 	event := msg.Mouse()
+	mainW := m.mainWidth()
+	if m.fleetRailVisible() && event.X >= mainW {
+		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && event.X > mainW {
+			return m.openFleetOverlay()
+		}
+		return m, nil
+	}
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
 		m.pointer = pointerState{}
 		step := 3
@@ -64,22 +70,25 @@ func (m model) mouse(msg tea.MouseMsg) model {
 			step = -3
 		case tea.MouseWheelUp:
 		default:
-			return m
+			return m, nil
 		}
 		if len(m.completions) > 0 {
 			if step > 0 {
-				return m.moveChoice("up")
+				return m.moveChoice("up"), nil
 			}
-			return m.moveChoice("down")
+			return m.moveChoice("down"), nil
 		}
-		return m.scroll(step)
+		return m.scroll(step), nil
 	}
-	top := max(0, m.height-1-len(strings.Split(m.controls(), "\n")))
+	top, ok := m.cache.cachedTop(m.width, m.height)
+	if !ok {
+		top = max(0, m.height-1-len(strings.Split(m.controls(), "\n")))
+	}
 	y := event.Y - top - 1
 	switch msg.(type) {
 	case tea.MouseClickMsg:
 		if event.Button != tea.MouseLeft {
-			return m
+			return m, nil
 		}
 		m.pointer = pointerState{}
 		m.input.ClearSelection()
@@ -90,7 +99,8 @@ func (m model) mouse(msg tea.MouseMsg) model {
 		} else if event.Y >= 0 && event.Y < top {
 			rows, _, hasCached := m.cache.cachedFrame(m.width, m.height)
 			if !hasCached || len(rows) < top {
-				rows = strings.Split(m.screen(), "\n")
+				_ = m.screen()
+				rows, _, _ = m.cache.cachedFrame(m.width, m.height)
 			}
 			m.pointer = pointerState{start: event, dragging: true, rows: rows[:min(top, len(rows))]}
 		} else if len(m.completions) > 0 {
@@ -108,7 +118,7 @@ func (m model) mouse(msg tea.MouseMsg) model {
 		_, done := msg.(tea.MouseReleaseMsg)
 		switch {
 		case m.pointer.input:
-			m.input.ExtendSelection(event.X-2, y)
+			m.input.ExtendSelection(min(event.X, mainW)-2, y)
 			if done {
 				m.input.EndSelection()
 				m.pointer.input = false
@@ -116,7 +126,7 @@ func (m model) mouse(msg tea.MouseMsg) model {
 		case m.pointer.dragging:
 			m.pointer.dragging = !done
 			event.Y = max(0, min(event.Y, len(m.pointer.rows)-1))
-			event.X = max(0, min(event.X, m.width))
+			event.X = max(0, min(event.X, mainW))
 			m.pointer.end = event
 			m.pointer.text = m.pointer.selection(nil)
 			if done && event.Button == tea.MouseLeft && event.X == m.pointer.start.X && event.Y == m.pointer.start.Y {
@@ -124,7 +134,7 @@ func (m model) mouse(msg tea.MouseMsg) model {
 			}
 		}
 	}
-	return m
+	return m, nil
 }
 
 func (p pointerState) selection(view []string) string {

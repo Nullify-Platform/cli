@@ -6,6 +6,9 @@ import (
 
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/managed"
+	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
+	"github.com/nullify-platform/cli/internal/tui"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,9 +60,43 @@ func TestReadCommands(t *testing.T) {
 	require.Subset(t, names, []string{
 		"reviews", "tickets", "inbox", "repo", "findings", "integrations", "activity", "campaigns", "search",
 		"owners", "logs", "traces", "docs", "blast-radius", "rules", "recipe", "budget", "firewall",
+		"overrides", "pentest", "exposure", "remember",
 	})
 	require.NotContains(t, names, "fix")
 	require.NotContains(t, names, "allowlist")
 	require.NotContains(t, names, "ticket")
-	require.NotContains(t, names, "remember")
+}
+
+func TestBackendGatewayAllowedWithPackagePolicyAndLiveSwitch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	origManaged := managedSettings
+	t.Cleanup(func() { managedSettings = origManaged })
+
+	managedSettings = &managed.Settings{
+		Files:              []string{"/etc/nullify/managed.json"},
+		RequiredGuardrails: managed.Guardrails{PackagePolicy: true},
+	}
+
+	var switched BackendSwitchRequest
+	fakeOpts := &tui.Options{Backend: auth.BackendGateway}
+	cmd := backendCommandWithSwitch(auth.BackendWebSocket, func(_ context.Context, req BackendSwitchRequest) (*tui.Options, error) {
+		switched = req
+		return fakeOpts, nil
+	})
+
+	res, err := cmd.Run(context.Background(), auth.BackendGateway)
+	require.NoError(t, err)
+	require.Equal(t, auth.BackendGateway, switched.Backend)
+	require.Same(t, fakeOpts, res.SwitchOptions)
+
+	cfg, err := interactiveBackend()
+	require.NoError(t, err)
+	require.Equal(t, auth.BackendGateway, cfg.Backend)
+
+	_, err = connectExternalChat(context.Background(), &auth.Config{Backend: "codex"}, "", chatOptions{}, "", chat.Repo{}, "")
+	require.ErrorContains(t, err, "websocket or gateway")
+
+	require.Equal(t, nullifymcp.ToolSetDev, gatewayToolSetForPersona(auth.ModeDev))
+	require.Equal(t, nullifymcp.ToolSetSec, gatewayToolSetForPersona(auth.ModeSec))
+	require.Equal(t, "acme/api", repoFullName(chat.Repo{Remote: "github.com/acme/api"}))
 }

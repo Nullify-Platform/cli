@@ -413,11 +413,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return runInit(m, msg.args)
 	case tea.MouseMsg:
 		editing := m.pointer.input
-		m = m.mouse(msg)
+		var mouseCmd tea.Cmd
+		m, mouseCmd = m.mouse(msg)
 		if _, released := msg.(tea.MouseReleaseMsg); released && editing {
-			return m, m.refreshCompletions()
+			return m, tea.Batch(mouseCmd, m.refreshCompletions())
 		}
-		return m, nil
+		return m, mouseCmd
 	case outputMsg:
 		if msg.chatID == m.chatID && msg.generation == m.generation {
 			m.scrollback.append(msg, m.render, m.mainWidth())
@@ -463,7 +464,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastKey = m.now()
 		switch {
 		case m.info != nil && m.info.kind == infoFleet && m.fleet.promptMode != fleetPromptNone:
-			m.fleet.promptText += chat.SafeLine(msg.Content)
+			m.insertFleetPromptText(msg.Content)
 			return m, nil
 		case m.trust != nil || m.localPanel != nil || m.serverPanel != nil || m.info != nil:
 			return m, nil
@@ -503,7 +504,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var notice tea.Cmd
 		if msg.notice != "" {
-			notice = m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: msg.notice}, m.width))
+			notice = m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: msg.notice}, m.mainWidth()))
 		}
 		if msg.err == nil {
 			return m, tea.Batch(notice, m.recordChat(msg.chatID))
@@ -513,7 +514,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			return m, nil
 		}
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: msg.label + ": " + msg.err.Error()}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: msg.label + ": " + msg.err.Error()}, m.mainWidth()))
 	case localDoneMsg:
 		return m.localDone(msg)
 	case resultPostedMsg:
@@ -613,7 +614,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			return m, nil
 		}
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor did not run: " + chat.SafeLine(msg.err.Error())}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: "The editor did not run: " + chat.SafeLine(msg.err.Error())}, m.mainWidth()))
+	case modeSavedMsg:
+		if msg.err != nil {
+			return m, m.notice(transcript.NoticeError, "Persona mode applies to this session only: "+chat.SafeLine(msg.err.Error()))
+		}
+		return m, nil
+	case prefsSavedMsg:
+		if msg.err != nil {
+			return m, m.notice(transcript.NoticeError, msg.context+": "+chat.SafeLine(msg.err.Error()))
+		}
+		return m, nil
 	case filesMsg:
 		m.filesLoading = false
 		m.files = msg.files
@@ -669,14 +680,14 @@ func (m model) start() (tea.Model, tea.Cmd) {
 	m.opts.History = nil
 	var home tea.Cmd
 	if !m.opts.Resumed && len(m.scrollback.lines) == 0 && m.opts.Prompt == "" {
-		home = m.refreshHome()
+		home = m.refreshHomeWithExtras(false)
 	}
 	var cmds []tea.Cmd
 	for _, info := range m.opts.Info {
-		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.width)))
+		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeDim, Text: chat.SafeLine(info)}, m.mainWidth())))
 	}
 	for _, notice := range m.prefs.notices {
-		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: notice}, m.width)))
+		cmds = append(cmds, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: notice}, m.mainWidth())))
 	}
 	m.prefs.notices = nil
 	if m.opts.Resumed {
@@ -733,10 +744,10 @@ func (m model) handleSessionEvent(ev chat.Event) (model, tea.Cmd) {
 		return nm, tea.Batch(cmd, nm.println(nm.render.Render(transcript.NoticeItem{
 			Kind: transcript.NoticeError,
 			Text: chat.Sentence(ev.Err.Error()) + ". Type /reconnect to connect again.",
-		}, nm.width)))
+		}, nm.mainWidth())))
 	case chat.ClockSkew:
 		m.log.Warn("local clock differs from the server clock", logger.String("offset", ev.Offset.String()))
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.ClockSkewNotice}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: chat.ClockSkewNotice}, m.mainWidth()))
 	case chat.FrameEvent:
 		m.trackSubtasks(ev.Frame)
 		next, cmd := m.reduce(transcript.Received{Frame: ev.Frame, At: m.now()})
@@ -776,7 +787,7 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 	switch e := effect.(type) {
 	case transcript.Print:
 		m.keep(e.Item)
-		msg := outputMsg{chatID: m.chatID, generation: m.generation, item: e.Item, text: m.render.Render(e.Item, m.width)}
+		msg := outputMsg{chatID: m.chatID, generation: m.generation, item: e.Item, text: m.render.Render(e.Item, m.mainWidth())}
 		return m, func() tea.Msg { return msg }
 	case transcript.RunLocal:
 		m.calls = append(m.calls, e.Call)
@@ -813,7 +824,7 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		m.log.Warn("no chat frame during a reply for too long; the reply was stopped",
 			logger.String("chatId", m.chatID), logger.String("requestId", e.RequestID))
 		text := fmt.Sprintf("%s Chat %s, request %s. Details are in %s.", transcript.StalledText, m.chatID, e.RequestID, homeRelative(m.opts.LogPath))
-		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: text}, m.width))
+		return m, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError, Text: text}, m.mainWidth()))
 	case transcript.ProbeHistory:
 		return m, m.probeHistory(e)
 	case transcript.Debug:
@@ -922,13 +933,13 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 		m.userCommand = ""
 	}
 	var notices []tea.Cmd
-	if m.localOn && !m.memorySent && !isAgent(m.session) {
+	if m.localOn && !m.memorySent && (!isAgent(m.session) || m.isGateway()) {
 		m.memorySent = true
 		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
 		if err != nil {
 			m.log.Warn("project instructions not read", logger.Err(err))
 			notices = append(notices, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
-				Text: "Some project instructions could not be read: " + chat.SafeLine(err.Error())}, m.width)))
+				Text: "Some project instructions could not be read: " + chat.SafeLine(err.Error())}, m.mainWidth())))
 		}
 		block := memory.Block()
 		m.stats.memoryFiles, m.stats.memoryBytes = len(memory.Files), len(block)
@@ -970,12 +981,13 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 	}
 	message.LocalRepository = m.opts.LocalRepository
 	message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
-		Cwd:        m.opts.Cwd,
-		Repo:       m.opts.Repo,
-		OS:         m.opts.OS,
-		Mode:       string(m.mode()),
-		LocalTools: m.localOn,
-		RepoSent:   message.LocalRepository != nil,
+		Cwd:         m.opts.Cwd,
+		Repo:        m.opts.Repo,
+		OS:          m.opts.OS,
+		Mode:        string(m.mode()),
+		PersonaMode: string(m.personaMode),
+		LocalTools:  m.localOn,
+		RepoSent:    message.LocalRepository != nil,
 	})
 
 	next, cmd := m.reduce(transcript.Sent{RequestID: message.RequestID, Text: display, Body: message.Text, Declared: declared, At: m.now()})
@@ -1017,6 +1029,9 @@ func (m model) cancelTurn(requestID string) tea.Cmd {
 
 func (m model) postResult(e transcript.PostResult) tea.Cmd {
 	api, chatID, parent := m.opts.API, m.chatID, m.baseCtx()
+	if api == nil {
+		return nil
+	}
 	return m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
@@ -1179,7 +1194,7 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 	if m.userRun != nil && m.userRun.id == msg.id {
 		m.userRun = nil
 	}
-	echo := m.render.Render(transcript.UserItem{Text: "! " + msg.command}, m.width)
+	echo := m.render.Render(transcript.UserItem{Text: "! " + msg.command}, m.mainWidth())
 	output := chat.SafeText(msg.result.Output)
 	var detail []transcript.DetailLine
 	for _, line := range strings.Split(strings.TrimRight(output, "\n"), "\n") {
@@ -1199,7 +1214,7 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 	}
 	command := escapeLocalCommand(strings.ReplaceAll(msg.command, `"`, "'"))
 	m.userCommand = "<local-command cmd=\"" + command + "\">\n" + escapeLocalCommand(kept) + "\n</local-command>"
-	return m, m.println(echo + "\n" + m.render.Render(item, m.width))
+	return m, m.println(echo + "\n" + m.render.Render(item, m.mainWidth()))
 }
 
 // localCommandTag finds the start of a local-command or hook-context tag in any case, with spaces after the "<" or

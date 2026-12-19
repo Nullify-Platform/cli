@@ -77,7 +77,7 @@ every pinned dependency against your organisation's package policy.`,
   nullify packages audit --json`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, stop := withStopSignals(cmd.Context())
+			ctx, stop := withStopSignals(packagesContext(cmd))
 			defer stop()
 
 			dir := "."
@@ -92,9 +92,9 @@ every pinned dependency against your organisation's package policy.`,
 				return usageError("invalid --fail-on %q: choose deny or warn", failOn)
 			}
 
-			asJSON := jsonOut || (cmd.Flags().Changed("output") && outputFmt == "json")
-			if cmd.Flags().Changed("output") && outputFmt != "json" && outputFmt != "text" && outputFmt != "table" {
-				return usageError("nullify packages audit writes text or json, not %q", outputFmt)
+			asJSON, err := wantsPackagesJSON(cmd, jsonOut)
+			if err != nil {
+				return err
 			}
 
 			checker := newPackageChecker(ctx, cmd.ErrOrStderr(), 0)

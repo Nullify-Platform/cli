@@ -4,21 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/client"
 )
 
-const maxResponseBytes = 10 << 20
-
 // Client communicates with Nullify's /manager/sandboxes endpoints.
 type Client struct {
+	Host          string
 	BaseURL       string
 	Token         string
 	DefaultParams map[string]string
@@ -29,8 +30,9 @@ type Client struct {
 // NewClient constructs a sandbox API client from a NullifyClient and default query parameters.
 func NewClient(nc *client.NullifyClient, defaultParams map[string]string) *Client {
 	var httpClient client.HTTPClient
-	var baseURL, token string
+	var host, baseURL, token string
 	if nc != nil {
+		host = nc.Host
 		baseURL = strings.TrimRight(nc.BaseURL, "/")
 		token = nc.Token
 		httpClient = nc.HttpClient
@@ -39,6 +41,7 @@ func NewClient(nc *client.NullifyClient, defaultParams map[string]string) *Clien
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &Client{
+		Host:          host,
 		BaseURL:       baseURL,
 		Token:         token,
 		DefaultParams: defaultParams,
@@ -231,70 +234,62 @@ func (c *Client) doJSON(ctx context.Context, method, route string, query url.Val
 	return nil
 }
 
+func (c *Client) apiClient() *api.Client {
+	var hc *http.Client
+	switch existing := c.HTTPClient.(type) {
+	case *http.Client:
+		cp := *existing
+		hc = &cp
+	case nil:
+		hc = &http.Client{Timeout: 30 * time.Second}
+	default:
+		hc = &http.Client{
+			Transport: roundTripFunc(existing.Do),
+		}
+	}
+
+	if c.Host != "" {
+		ac := api.NewClient(c.Host, c.Token, c.DefaultParams, api.WithHTTPClient(hc))
+		if c.BaseURL != "" {
+			ac.BaseURL = strings.TrimRight(c.BaseURL, "/")
+		}
+		return ac
+	}
+	return &api.Client{
+		BaseURL:       strings.TrimRight(c.BaseURL, "/"),
+		Token:         c.Token,
+		DefaultParams: c.DefaultParams,
+		HTTPClient:    hc,
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func (c *Client) doRaw(ctx context.Context, method, route string, query url.Values, body any) ([]byte, error) {
-	if c.HTTPClient == nil {
-		c.HTTPClient = &http.Client{Timeout: 30 * time.Second}
-	}
-
-	fullQuery := url.Values{}
-	for k, v := range c.DefaultParams {
-		if v != "" {
-			fullQuery.Set(k, v)
-		}
-	}
-	for k, vals := range query {
-		for _, v := range vals {
-			fullQuery.Set(k, v)
-		}
-	}
-
-	endpoint := strings.TrimRight(c.BaseURL, "/") + route
-	if encoded := fullQuery.Encode(); encoded != "" {
-		endpoint += "?" + encoded
-	}
-
-	var bodyReader io.Reader
+	var bodyBytes []byte
+	var contentType string
 	if body != nil {
-		data, err := json.Marshal(body)
+		var err error
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("encode request for %s: %w", route, err)
 		}
-		bodyReader = bytes.NewReader(data)
+		contentType = "application/json"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+	_, respBody, _, err := c.apiClient().DoRaw(ctx, method, route, query, bodyBytes, contentType)
 	if err != nil {
-		return nil, fmt.Errorf("build request for %s: %w", route, err)
-	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-	if c.UserAgent != "" {
-		req.Header.Set("User-Agent", c.UserAgent)
-	}
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request %s: %w", route, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return nil, fmt.Errorf("read response from %s: %w", route, err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := extractErrorMessage(respBody)
-		return nil, &APIError{
-			StatusCode: resp.StatusCode,
-			Route:      route,
-			Message:    msg,
+		var apiErr *apierror.APIError
+		if errors.As(err, &apiErr) {
+			return nil, &APIError{
+				StatusCode: apiErr.StatusCode,
+				Route:      route,
+				Message:    extractErrorMessage([]byte(apiErr.Message)),
+			}
 		}
+		return nil, fmt.Errorf("request %s: %w", route, err)
 	}
 	return respBody, nil
 }

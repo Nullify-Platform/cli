@@ -328,3 +328,209 @@ func TestClientNormalizesGatewayURL(t *testing.T) {
 		})
 	}
 }
+
+func TestClientPromptCachingThinkingTruncatedJSONFireworksAndRetries(t *testing.T) {
+	t.Run("ProviderForModel routes fireworks, gemini, openai, and anthropic", func(t *testing.T) {
+		require.Equal(t, ProviderFireworks, ProviderForModel("accounts/fireworks/models/deepseek-v3"))
+		require.Equal(t, ProviderFireworks, ProviderForModel("fireworks/llama-v3p3-70b"))
+		require.Equal(t, ProviderGemini, ProviderForModel("gemini-2.5-pro"))
+		require.Equal(t, ProviderGemini, ProviderForModel("google/gemini-2.5-flash"))
+		require.Equal(t, ProviderOpenAI, ProviderForModel("gpt-5"))
+		require.Equal(t, ProviderOpenAI, ProviderForModel("o3-mini"))
+		require.Equal(t, ProviderAnthropic, ProviderForModel("claude-sonnet-4-5"))
+	})
+
+	t.Run("Anthropic prompt caching, cache tokens, thinking blocks, truncated JSON, and usage source", func(t *testing.T) {
+		var capturedReq map[string]any
+		var gotUsageSource string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == tokenMintEndpointPath {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(GatewayToken{
+					Token:      "jwt-cache",
+					ExpiresAt:  time.Now().Add(time.Hour),
+					GatewayURL: "http://" + r.Host,
+				})
+				return
+			}
+			gotUsageSource = r.Header.Get(usageSourceHeader)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&capturedReq))
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			frames := []string{
+				`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_cache","usage":{"input_tokens":100,"cache_creation_input_tokens":500,"cache_read_input_tokens":2000}}}` + "\n\n",
+				`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}` + "\n\n",
+				`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1"}}` + "\n\n",
+				`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}` + "\n\n",
+				`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}` + "\n\n",
+				`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque-data"}}` + "\n\n",
+				`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":1}` + "\n\n",
+				`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tool_bad","name":"read"}}` + "\n\n",
+				`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"unterminated"}}` + "\n\n",
+				`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":2}` + "\n\n",
+				`event: message_delta` + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":33}}` + "\n\n",
+				`event: message_stop` + "\n" + `data: {"type":"message_stop"}` + "\n\n",
+			}
+			_, _ = w.Write([]byte(strings.Join(frames, "")))
+		}))
+		defer srv.Close()
+
+		mgr, err := NewTokenManager(TokenManagerConfig{
+			BaseURL:    srv.URL,
+			AuthToken:  func(context.Context) (string, error) { return "user-tok", nil },
+			HTTPClient: srv.Client(),
+		})
+		require.NoError(t, err)
+		client, err := NewClient(ClientConfig{Tokens: mgr, HTTPClient: srv.Client()})
+		require.NoError(t, err)
+
+		origMsgs := []AnthropicMessage{
+			{Role: "user", Content: []AnthropicContentBlock{{Type: "text", Text: "first"}}},
+			{Role: "assistant", Content: []AnthropicContentBlock{{Type: "text", Text: "reply"}}},
+			{Role: "user", Content: []AnthropicContentBlock{{Type: "text", Text: "second"}}},
+		}
+		res, err := client.StreamAnthropic(t.Context(), AnthropicRequest{
+			Model:    "claude-sonnet-4-5",
+			System:   "You are helpful.",
+			Messages: origMsgs,
+			Tools: []ToolDefinition{
+				{Name: "read", Description: "Read file"},
+				{Name: "grep", Description: "Search files"},
+			},
+		}, nil)
+		require.NoError(t, err)
+		require.Equal(t, "cli_chat", gotUsageSource)
+
+		// Verify caller slice was not mutated.
+		require.Nil(t, origMsgs[0].Content[0].CacheControl)
+
+		// Verify system block has ephemeral cache_control.
+		sysBlocks, ok := capturedReq["system"].([]any)
+		require.True(t, ok)
+		require.Len(t, sysBlocks, 1)
+		sysBlock := sysBlocks[0].(map[string]any)
+		require.Equal(t, map[string]any{"type": "ephemeral"}, sysBlock["cache_control"])
+
+		// Verify last tool definition has ephemeral cache_control (not first).
+		tools := capturedReq["tools"].([]any)
+		require.Len(t, tools, 2)
+		require.Nil(t, tools[0].(map[string]any)["cache_control"])
+		require.Equal(t, map[string]any{"type": "ephemeral"}, tools[1].(map[string]any)["cache_control"])
+
+		// Verify second-to-last user turn block has ephemeral cache_control.
+		msgs := capturedReq["messages"].([]any)
+		firstUser := msgs[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+		require.Equal(t, map[string]any{"type": "ephemeral"}, firstUser["cache_control"])
+		lastUser := msgs[2].(map[string]any)["content"].([]any)[0].(map[string]any)
+		require.Nil(t, lastUser["cache_control"])
+
+		// Verify cache token tracking.
+		require.Equal(t, Usage{
+			InputTokens:              100,
+			OutputTokens:             33,
+			CacheCreationInputTokens: 500,
+			CacheReadInputTokens:     2000,
+		}, res.Usage)
+
+		// Verify thinking and redacted_thinking blocks.
+		require.Len(t, res.ThinkingBlocks, 2)
+		require.Equal(t, ThinkingBlock{Type: "thinking", Thinking: "step 1", Signature: "sig-abc"}, res.ThinkingBlocks[0])
+		require.Equal(t, ThinkingBlock{Type: "redacted_thinking", Data: "opaque-data"}, res.ThinkingBlocks[1])
+
+		// Verify truncated tool JSON yields InputError and safe empty JSON object.
+		require.Len(t, res.ToolCalls, 1)
+		require.Equal(t, "tool_bad", res.ToolCalls[0].ID)
+		require.NotEmpty(t, res.ToolCalls[0].InputError)
+		require.True(t, json.Valid(res.ToolCalls[0].Input))
+	})
+
+	t.Run("Fireworks routes to /ai/v1/fireworks/v1/messages", func(t *testing.T) {
+		var gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == tokenMintEndpointPath {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(GatewayToken{
+					Token:      "jwt-fw",
+					ExpiresAt:  time.Now().Add(time.Hour),
+					GatewayURL: "http://" + r.Host,
+				})
+				return
+			}
+			gotPath = r.URL.Path
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"fw ok\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+		}))
+		defer srv.Close()
+
+		mgr, err := NewTokenManager(TokenManagerConfig{
+			BaseURL:    srv.URL,
+			AuthToken:  func(context.Context) (string, error) { return "user-tok", nil },
+			HTTPClient: srv.Client(),
+		})
+		require.NoError(t, err)
+		client, err := NewClient(ClientConfig{Tokens: mgr, HTTPClient: srv.Client()})
+		require.NoError(t, err)
+
+		res, err := client.StreamAnthropic(t.Context(), AnthropicRequest{Model: "accounts/fireworks/models/deepseek-v3"}, nil)
+		require.NoError(t, err)
+		require.Equal(t, fireworksMessagesPath, gotPath)
+		require.Equal(t, "fw ok", res.Text)
+	})
+
+	t.Run("transient 429/503/529 retries with Retry-After and stops at max retries", func(t *testing.T) {
+		var attempts atomic.Int32
+		var slept []time.Duration
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == tokenMintEndpointPath {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(GatewayToken{
+					Token:      "jwt-retry",
+					ExpiresAt:  time.Now().Add(time.Hour),
+					GatewayURL: "http://" + r.Host,
+				})
+				return
+			}
+			switch attempts.Add(1) {
+			case 1:
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"message":"slow down"}`))
+			case 2:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"message":"upstream busy"}`))
+			case 3:
+				w.WriteHeader(529)
+				_, _ = w.Write([]byte(`{"message":"overloaded"}`))
+			default:
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"recovered\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+			}
+		}))
+		defer srv.Close()
+
+		mgr, err := NewTokenManager(TokenManagerConfig{
+			BaseURL:    srv.URL,
+			AuthToken:  func(context.Context) (string, error) { return "user-tok", nil },
+			HTTPClient: srv.Client(),
+		})
+		require.NoError(t, err)
+		client, err := NewClient(ClientConfig{
+			Tokens:         mgr,
+			HTTPClient:     srv.Client(),
+			RetryBaseDelay: 100 * time.Millisecond,
+			sleep: func(_ context.Context, d time.Duration) error {
+				slept = append(slept, d)
+				return nil
+			},
+		})
+		require.NoError(t, err)
+
+		res, err := client.StreamAnthropic(t.Context(), AnthropicRequest{Model: "claude-sonnet-4-5"}, nil)
+		require.NoError(t, err)
+		require.Equal(t, "recovered", res.Text)
+		require.Equal(t, int32(4), attempts.Load())
+		require.Equal(t, []time.Duration{2 * time.Second, 200 * time.Millisecond, 400 * time.Millisecond}, slept)
+	})
+}
