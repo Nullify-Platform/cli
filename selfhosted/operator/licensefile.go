@@ -255,32 +255,17 @@ func (s licenseSetting) option() string {
 	return strings.Join(s.path, ".")
 }
 
-// Values of the AI source claim.
-const (
-	aiSourceGateway = "nullify-gateway"
-	aiSourceBYOK    = "byok"
-)
-
-// aiModeCustomerGateway is the ai.mode that allows only the gateways of the
-// customer.
-const aiModeCustomerGateway = "customerGateway"
-
 // licenseSettings returns the chart values that the claims decide: the
 // billing mode, the billing region and origin, and the AI mode. The chart
 // accepts billing.cloud.region or billing.cloud.url, not both: a licence
 // whose billing URL is not the origin of its region (a Nullify test stack)
 // sets the URL and clears the region.
 func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
+	p := InstallProfileFromLicense(claims)
+
 	var settings []licenseSetting
-	switch {
-	case claims.ConnectivityValue() == "airgapped":
-		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: "offline"})
-	case len(claims.BillingModes) == 1:
-		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: claims.BillingModes[0]})
-	case len(claims.BillingModes) == 0 && claims.AISourceValue() == aiSourceGateway && len(claims.LocalCredits) == 0:
-		// The chart default is local billing, and the install refuses the
-		// Nullify gateway with local billing without signed credit prices.
-		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: "remote"})
+	if p.BillingMode != "" {
+		settings = append(settings, licenseSetting{path: []string{"billing", "mode"}, value: string(p.BillingMode)})
 	}
 
 	endpoints, err := claims.Endpoints()
@@ -305,8 +290,8 @@ func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 		}
 	}
 
-	if mode := licenseAIMode(claims); mode != "" {
-		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: mode})
+	if p.AIMode != "" {
+		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: string(p.AIMode)})
 	}
 	return settings, nil
 }
@@ -314,13 +299,7 @@ func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 // licenseAIMode returns the ai.mode that the licence decides, or empty when
 // the licence permits more than one mode.
 func licenseAIMode(claims LicenseClaims) string {
-	switch source := claims.AISourceValue(); {
-	case source == aiSourceGateway:
-		return aiModeGateway
-	case source == "" && len(claims.AIModes) == 1:
-		return claims.AIModes[0]
-	}
-	return ""
+	return string(InstallProfileFromLicense(claims).AIMode)
 }
 
 // licenseValues returns a values document with the settings.

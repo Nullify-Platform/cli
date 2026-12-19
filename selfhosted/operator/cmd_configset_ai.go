@@ -66,11 +66,11 @@ func (c *aiChange) readRelease(ctx context.Context, k *kube, changes []string) e
 	}
 	c.answers.platform = values.Platform
 	if airGapped, _ := valuesAt(computed, "advanced.airGapped"); airGapped == true {
-		c.answers.profile = "airgapped"
+		c.answers.profile = string(ConnectivityAirgapped)
 	}
 	setsMode := slices.ContainsFunc(changes, func(change string) bool { return strings.HasPrefix(change, "ai.mode=") })
-	if mode, _ := valuesAt(computed, "ai.mode"); mode == aiModeGateway && !setsMode {
-		c.answers.licenseAIMode = aiModeGateway
+	if mode, _ := valuesAt(computed, "ai.mode"); mode == string(AIModeNullifyGateway) && !setsMode {
+		c.answers.licenseAIMode = string(AIModeNullifyGateway)
 	}
 	return nil
 }

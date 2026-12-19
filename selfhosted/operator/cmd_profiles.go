@@ -132,7 +132,8 @@ func profileFromLicense(p *profile.Install) error {
 	if err != nil {
 		return err
 	}
-	if r := claims.RegionValue(); r != "" {
+	lp := InstallProfileFromLicense(claims)
+	if r := lp.Region; r != "" {
 		if _, err := region.Parse(r); err != nil {
 			return fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
 		}
@@ -141,7 +142,7 @@ func profileFromLicense(p *profile.Install) error {
 		}
 		p.Region = r
 	}
-	if c := claims.ConnectivityValue(); c != "" {
+	if c := string(lp.Connectivity); c != "" {
 		if p.Connectivity != "" && p.Connectivity != c {
 			return fmt.Errorf("%w: --connectivity %s, the licence connectivity is %s", ErrLicenseConflict, p.Connectivity, c)
 		}
@@ -178,7 +179,7 @@ func profileListCommand() *cobra.Command {
 					if p.Name == list.Current {
 						current = "*"
 					}
-					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", current, p.Name, p.KubeContext, p.Namespace, p.Release, p.Host, p.Region, firstNonEmpty(p.Connectivity, profile.Connected))
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", current, p.Name, p.KubeContext, p.Namespace, p.Release, p.Host, p.Region, InstallProfileFrom(p, true, "", nil).EffectiveConnectivity())
 				}
 				return tw.Flush()
 			})

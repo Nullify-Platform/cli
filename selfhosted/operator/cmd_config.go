@@ -49,16 +49,16 @@ func configInitCommand(s *settings) *cobra.Command {
 			"profile or licence (--license) refuses GitHub.com, GitLab.com and Bitbucket Cloud.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			a.licenseAirgapped = s.airgapped()
+			var claims *LicenseClaims
 			if s.g.license != "" {
-				_, claims, err := s.licenseClaims()
+				_, c, err := s.licenseClaims()
 				if err != nil {
 					return err
 				}
-				a.licenseAirgapped = s.offline(claims)
-				a.licenseAIMode = licenseAIMode(claims)
-				a.licensePentests = slices.Contains(claims.Products, productPentest)
+				claims = &c
+				a.licensePentests = slices.Contains(c.Products, productPentest)
 			}
+			a.applyInstallProfile(s.installProfileWith(claims))
 			var cluster *kube
 			if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
 				if k, err := s.kube(cmd); err == nil {

@@ -329,21 +329,6 @@ func (s *settings) applyProfile() error {
 	return nil
 }
 
-// airgapped reports whether the selected install has no connection to
-// Nullify: an air-gapped install profile, or an air-gapped licence of
-// --license or the profile. Such an install never calls the distribution
-// service.
-func (s *settings) airgapped() bool {
-	if s.g.hasProfile && s.g.profile.Airgapped() {
-		return true
-	}
-	if s.g.license == "" {
-		return false
-	}
-	_, claims, err := s.licenseClaims()
-	return err == nil && claims.ConnectivityValue() == profile.Airgapped
-}
-
 // errAirgapped is returned when a command needs Nullify and the install
 // profile or the licence is air-gapped.
 var errAirgapped = errors.New("the install is air-gapped: this command calls Nullify; use the offline bundle (nullify selfhosted bundle import) instead, or nullify selfhosted release download --bundle on a connected machine")

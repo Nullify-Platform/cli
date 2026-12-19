@@ -55,7 +55,7 @@ func updateCheckCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result := UpdateCheck{Installed: strings.TrimPrefix(installed, "v")}
 			var index *release.Index
-			if offline || s.airgapped() {
+			if offline || !s.installProfile().CanCallDistribution() {
 				keys, err := s.releaseKeys()
 				if err != nil {
 					return err
@@ -185,7 +185,7 @@ func updateNotesCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			from, to = strings.TrimPrefix(from, "v"), strings.TrimPrefix(to, "v")
-			offline = offline || s.airgapped()
+			offline = offline || !s.installProfile().CanCallDistribution()
 			keys, err := s.releaseKeys()
 			if err != nil {
 				return err

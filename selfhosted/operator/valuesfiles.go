@@ -232,7 +232,7 @@ func parentRef(path string) func(map[string]any) (string, bool) {
 
 func airGappedProfile(values map[string]any) (string, bool) {
 	if value, _ := valuesAt(values, "advanced.airGapped"); value == true {
-		return "airgapped", true
+		return string(ConnectivityAirgapped), true
 	}
 	return "", false
 }
@@ -331,7 +331,7 @@ func aiProviders(values map[string]any) (string, bool) {
 	value, _ := valuesAt(values, "ai.providers")
 	providers, _ := value.([]any)
 	if len(providers) == 0 {
-		if mode, _ := valuesAt(values, "ai.mode"); mode == aiModeGateway {
+		if mode, _ := valuesAt(values, "ai.mode"); mode == string(AIModeNullifyGateway) {
 			return aiProviderNullify, true
 		}
 		return "", false

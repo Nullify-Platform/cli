@@ -47,8 +47,7 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			s.connectedDownload = true
-			ch, _, err := s.channel(ctx)
+			ch, _, err := s.downloadChannel(ctx)
 			if err != nil {
 				return err
 			}

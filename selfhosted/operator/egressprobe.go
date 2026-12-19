@@ -84,10 +84,11 @@ func withNamespacePolicies(result checkResult, namespace string, policies []stri
 // probePlannedIssuer tests the OIDC issuer.
 func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 	var targets []clusterEgressTarget
-	if !c.s.offline(c.lic.claims) {
+	p := c.s.installProfileFor(c.lic.claims)
+	if !p.IsAirgapped() {
 		if endpoints, err := c.lic.claims.Endpoints(); err == nil {
 			targets = append(targets, clusterEgressTarget{name: "billing", url: endpoints.BillingURL, source: "the licence region"})
-			if c.lic.claims.AISourceValue() == "nullify-gateway" && endpoints.GatewayURL != "" {
+			if p.UsesNullifyGateway() && endpoints.GatewayURL != "" {
 				targets = append(targets, clusterEgressTarget{name: "ai gateway", url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)"})
 			}
 		}

@@ -36,7 +36,7 @@ type aiKeyRequest struct {
 // from this machine with the key of its Secret. It catches a rejected key,
 // which the TCP probe of --in-cluster does not.
 func checkAIKeys(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if values.facts.AIMode == aiModeGateway {
+	if values.InstallProfile().UsesNullifyGateway() {
 		if values.AI.Enabled {
 			r.skip("ai provider key", "the Nullify gateway has no free authenticated endpoint; nullify selfhosted health checks its token vendor")
 		}

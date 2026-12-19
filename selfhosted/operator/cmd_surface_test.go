@@ -553,6 +553,9 @@ func TestDistributionURL(t *testing.T) {
 		{name: "unknown licence region", claims: LicenseClaims{Region: "mars"}, wantErr: ErrLicenseInvalid},
 		{name: "no region", wantErr: ErrInvalidOption},
 		{name: "flag wins", g: globalOptions{distURL: "https://flag.example"}, claims: LicenseClaims{Region: "eu"}, want: "https://flag.example"},
+		{name: "profile distURL wins over licence region", g: globalOptions{hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "eu"}, want: "https://profile.example"},
+		{name: "profile distURL wins over unknown licence region", g: globalOptions{hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "mars"}, want: "https://profile.example"},
+		{name: "flag distURL wins over profile distURL", g: globalOptions{distURL: "https://flag.example", hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "eu"}, want: "https://flag.example"},
 		{name: "profile region", g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}, want: "https://distribution.au.nullify.ai"},
 	}
 	for _, tt := range tests {

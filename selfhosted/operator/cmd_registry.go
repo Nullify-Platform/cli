@@ -97,7 +97,7 @@ func registryStatusCommand(s *settings) *cobra.Command {
 			defer r.flush()
 
 			switch {
-			case s.airgapped():
+			case s.installProfile().IsAirgapped():
 				r.skip("registry login", "the install is air-gapped")
 			case s.g.license == "":
 				r.skip("registry login", "no --license and no licence in the install profile")

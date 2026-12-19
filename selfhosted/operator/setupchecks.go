@@ -74,8 +74,9 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 
 func (c *setupCheck) checkLicense(r *report) {
 	claims := c.lic.claims
+	lp := InstallProfileFromLicense(claims)
 	detail := fmt.Sprintf("%s for %s: %s, region %s, products %s", claims.ID, claims.Customer,
-		firstNonEmpty(claims.ConnectivityValue(), "connected"), firstNonEmpty(claims.RegionValue(), "au"), strings.Join(claims.Products, ", "))
+		lp.EffectiveConnectivity(), firstNonEmpty(lp.Region, "au"), strings.Join(claims.Products, ", "))
 	if !claims.ExpiresAt.IsZero() {
 		grace := claims.ExpiresAt.AddDate(0, 0, claims.GraceDays)
 		switch {
@@ -152,7 +153,7 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 // checkRegistry checks that the licence credential pulls the images of the
 // release. The chart was already pulled by digest with it.
 func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
-	if c.s.offline(c.lic.claims) {
+	if c.s.installProfileFor(c.lic.claims).IsAirgapped() {
 		r.skip("registry pull", "air-gapped: the chart and the images come from the offline bundle and your registry")
 		return
 	}
@@ -197,7 +198,8 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 // checkEgress checks the HTTPS addresses of Nullify that a connected
 // install calls, from this machine.
 func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
-	if c.s.offline(c.lic.claims) {
+	p := c.s.installProfileFor(c.lic.claims)
+	if p.IsAirgapped() {
 		r.skip("egress to Nullify", "air-gapped: the cluster never calls Nullify")
 		return
 	}
@@ -212,7 +214,7 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 		targets = append(targets, dist)
 		machine[dist] = true
 	}
-	if c.lic.claims.AISourceValue() == "nullify-gateway" && endpoints.GatewayURL != "" {
+	if p.UsesNullifyGateway() && endpoints.GatewayURL != "" {
 		targets = append(targets, endpoints.GatewayURL)
 	}
 	for _, target := range slices.Compact(targets) {
@@ -329,7 +331,7 @@ func exposedRole(role string, a *answers) bool {
 // saasWebhooks reports whether a source control service on the internet
 // sends webhooks to the install.
 func (a *answers) saasWebhooks() bool {
-	if a.webhooks == "relay" || a.ingressMode == "none" || a.profile == "airgapped" || a.licenseAirgapped {
+	if a.webhooks == "relay" || a.ingressMode == "none" || a.airgapped() {
 		return false
 	}
 	switch a.scm {

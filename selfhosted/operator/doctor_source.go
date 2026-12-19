@@ -490,20 +490,12 @@ func sourceSecretKeys(values *chartValues) []sourceSecretKey {
 	return keys
 }
 
-// Billing and AI modes of the chart facts.
-const (
-	billingModeLocal   = "local"
-	billingModeRemote  = "remote"
-	billingModeOffline = "offline"
-	aiModeGateway      = "nullifyGateway"
-)
-
 func checkLicenseOptions(lic LicenseSummary, values *chartValues, r *report) {
-	facts := values.facts
+	p := values.InstallProfile()
 	if lic.TenantLimit > 0 && len(values.Advanced.Tenants) > lic.TenantLimit {
 		r.fail("license tenants", fmt.Sprintf("%d configured organizations exceed the licence limit of %d", len(values.Advanced.Tenants), lic.TenantLimit))
 	}
-	if facts.BillingMode == "" {
+	if p.BillingMode == "" {
 		r.warn("license options", "this chart does not report its effective billing and product settings")
 		return
 	}
@@ -511,17 +503,17 @@ func checkLicenseOptions(lic LicenseSummary, values *chartValues, r *report) {
 	for _, problem := range lic.Problems {
 		r.fail(problem.Check, problem.Detail)
 	}
-	if facts.AIMode != aiModeGateway && lic.InstallPublicKey == "" {
-		switch facts.BillingMode {
-		case billingModeRemote:
+	if !p.UsesNullifyGateway() && lic.InstallPublicKey == "" {
+		switch p.BillingMode {
+		case BillingModeRemote:
 			r.fail("license signing", "remote billing requires the installation public key")
-		case billingModeLocal:
+		case BillingModeLocal:
 			r.warn("license signing", "usage reporting requires the installation public key")
 		}
 	}
 
 	var excluded []string
-	for _, name := range facts.Products {
+	for _, name := range values.facts.Products {
 		if !slices.Contains(lic.Products, name) {
 			excluded = append(excluded, name)
 		}
