@@ -793,7 +793,8 @@ const keepPolicy = "helm.sh/resource-policy"
 // releaseClusters names the CloudNativePG clusters in the stored manifest of
 // the release: those that an uninstall keeps and those that it deletes. It
 // reads the keep policy as helm does: from the stored manifest, not from the
-// live object, and for a List only from the metadata of the List. Helm deletes
+// live object, and for a List (any kind that ends in List) only from the
+// metadata of the List. Helm deletes
 // no object whose policy annotation has another value than keep.
 func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err error) {
 	out, err := k.helm(ctx, "get", "manifest", k.release)
@@ -814,7 +815,7 @@ func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err 
 
 		_, policy := object.Metadata.Annotations[keepPolicy]
 		items := []manifestCluster{object}
-		if object.Kind == "List" {
+		if strings.HasSuffix(object.Kind, "List") {
 			items = object.Items
 		}
 		for _, item := range items {

@@ -821,6 +821,8 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
 		{name: "in a List without the policy, whose item policy helm ignores", manifest: response{out: service + list + items},
 			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
+		{name: "in a ClusterList without the policy", manifest: response{out: strings.Replace(list, "kind: List", "kind: ClusterList", 1) + items},
+			wantErr: ErrDatabaseNotKept, wantStderr: "deletes the CloudNativePG database nullify-pg and its volumes", previewStops: true},
 		{name: "in a List with the policy", manifest: response{out: list + fmt.Sprintf(policy, "keep") + items},
 			wantWrites: true, wantOut: "The database nullify-pg is also kept", previewKeeps: true},
 		{name: "not kept by the chart, with --delete-database", manifest: response{out: service + cluster}, args: []string{"--delete-database"},
