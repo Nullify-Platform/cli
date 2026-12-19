@@ -323,7 +323,7 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 			args:           []string{"update", "notes", "--from", "1.0.0", "--output", "json"},
 			license:        renewalFile,
 			wantSecretRead: true,
-			wantRequests:   1,
+			wantRequests:   3,
 			checkJSON: func(t *testing.T, out string) {
 				var notes UpdateNotes
 				dataOf(t, decodeEnvelope(t, out), &notes)
