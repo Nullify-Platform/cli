@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -270,13 +271,14 @@ func resolveGatewayTokenManager(ctx context.Context) (*gateway.TokenManager, err
 }
 
 func tokenManagerForAuth(ctx context.Context, authCtx *commandAuthContext, query map[string]string) (*gateway.TokenManager, error) {
-	getToken, refreshToken := mcpTokenProviders(authCtx.AuthHost)
-	httpClient, err := client.NewRefreshingHTTPClientWithContext(ctx, authCtx.DataHost, getToken, refreshToken)
+	authHost := cmp.Or(strings.TrimSpace(authCtx.AuthHost), strings.TrimSpace(authCtx.DataHost))
+	getToken, refreshToken := mcpTokenProviders(authHost)
+	httpClient, err := client.NewRefreshingHTTPClientWithContext(ctx, authHost, getToken, refreshToken)
 	if err != nil {
 		return nil, authError("%w", err)
 	}
 	return gateway.NewTokenManager(gateway.TokenManagerConfig{
-		BaseURL:     instance.BaseURL(authCtx.DataHost),
+		BaseURL:     instance.BaseURL(authHost),
 		AuthToken:   getToken,
 		QueryParams: query,
 		HTTPClient:  httpClient,
