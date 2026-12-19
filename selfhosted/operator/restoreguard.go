@@ -159,7 +159,7 @@ func (s restoreTargetState) checkContent(contents []databaseContent) error {
 // before anything changes, whether another installation uses them. The
 // databases in the cluster belong to the release.
 func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o restoreOptions, installed bool, installArgs []string, secrets []savedSecret) error {
-	if values.PostgreSQL.Mode != "external" {
+	if !values.UsesExternalPostgres() {
 		return nil
 	}
 
@@ -245,7 +245,7 @@ func otherSessionsError(host, sessions, state string) error {
 // are gone from the external databases, and refuses when a session stays.
 // checkTemporalStopped checks the Temporal databases.
 func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) error {
-	if values.PostgreSQL.Mode != "external" || len(values.facts.Databases) == 0 {
+	if !values.UsesExternalPostgres() || len(values.facts.Databases) == 0 {
 		return nil
 	}
 	box, err := startToolbox(ctx, k, values)
@@ -409,7 +409,7 @@ func checkPodReferences(ctx context.Context, k *kube, pod map[string]any, object
 // postgresArchive returns the path of the PostgreSQL archive of the release,
 // which is empty when CloudNativePG archives nothing.
 func (v *chartValues) postgresArchive() string {
-	if v.PostgreSQL.Mode != "cloudnativepg" {
+	if !v.UsesCNPG() {
 		return ""
 	}
 	return strings.TrimRight(v.PostgreSQL.CloudNativePG.Backup.DestinationPath, "/")
@@ -438,7 +438,7 @@ func sharedBackupWarning(k *kube, target *chartValues) string {
 // database on the same server is not enough: the migrations set the passwords
 // of roles, which databases share.
 func checkRehearsal(target, backup *chartValues) error {
-	if target.PostgreSQL.Mode == "external" && backup.PostgreSQL.Mode == "external" {
+	if target.UsesExternalPostgres() && backup.UsesExternalPostgres() {
 		for _, server := range databaseServers(target) {
 			host := firstNonEmpty(server.host, target.facts.PostgresHost)
 			for _, production := range databaseServers(backup) {

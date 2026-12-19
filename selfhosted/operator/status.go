@@ -55,7 +55,7 @@ func status(ctx context.Context, k *kube) error {
 			return err
 		}
 	}
-	if valuesErr == nil && (values.Advanced.Backup.Enabled || values.PostgreSQL.Mode == "cloudnativepg") {
+	if valuesErr == nil && (values.Advanced.Backup.Enabled || values.UsesCNPG()) {
 		_, _ = fmt.Fprintln(k.stdout)
 		checkBackups(ctx, k, values, false, time.Now(), r)
 	}

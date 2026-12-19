@@ -102,7 +102,7 @@ func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 // dataStoreTargets are the external database and object store.
 func (c *setupCheck) dataStoreTargets() []clusterEgressTarget {
 	var targets []clusterEgressTarget
-	if external := c.values.PostgreSQL.External; c.values.PostgreSQL.Mode == "external" && external.Host != "" {
+	if external := c.values.PostgreSQL.External; c.values.UsesExternalPostgres() && external.Host != "" {
 		address := net.JoinHostPort(external.Host, firstNonEmpty(string(external.Port), "5432"))
 		targets = append(targets, clusterEgressTarget{name: "postgresql", url: "postgresql://" + address, source: "postgresql.external.host", direct: true})
 	}

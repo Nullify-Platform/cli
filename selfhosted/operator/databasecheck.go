@@ -57,7 +57,7 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		r.fail(plannedCheck, err.Error())
 		return
 	}
-	if pod == nil && values.PostgreSQL.Mode != "external" {
+	if pod == nil && !values.UsesExternalPostgres() {
 		return
 	}
 	if pod == nil {

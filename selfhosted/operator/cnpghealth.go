@@ -91,7 +91,7 @@ func cnpgNotReadyInstances(byState map[string][]string) []string {
 // (postgresql.mode cloudnativepg). Its instances are Pods of the operator, not
 // of a StatefulSet, so the rollout check does not see a dead replica.
 func checkPostgresCluster(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if values.PostgreSQL.Mode != "cloudnativepg" {
+	if !values.UsesCNPG() {
 		return
 	}
 	clusterName := name(k.release, "pg")

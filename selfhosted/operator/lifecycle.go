@@ -302,7 +302,7 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 	} else {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, run.values, r)
-		if run.values.PostgreSQL.Mode == "external" {
+		if run.values.UsesExternalPostgres() {
 			r.notChecked(plannedCheck, "its Pod needs the namespace and the Secrets of the install; a preview writes nothing", "install --apply runs the check after it makes them and before helm")
 		}
 		plan.Preflight = "pass"
@@ -788,7 +788,7 @@ const keepPolicy = "helm.sh/resource-policy"
 // an uninstall keeps, and those that it deletes with their volumes because the
 // chart does not set the keep policy. A cluster in deletion is in neither list.
 func releaseClusters(ctx context.Context, k *kube, values *chartValues) (kept, deleted []string, err error) {
-	if values.PostgreSQL.Mode != "cloudnativepg" {
+	if !values.UsesCNPG() {
 		return nil, nil, nil
 	}
 	var list struct {

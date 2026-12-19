@@ -494,3 +494,198 @@ func TestMountedSecretKeys(t *testing.T) {
 		})
 	}
 }
+
+func postgresTestValues(mode, externalAuth string, internalTLS bool) *chartValues {
+	v := &chartValues{}
+	v.PostgreSQL.Mode = mode
+	v.PostgreSQL.External.Auth = externalAuth
+	v.PostgreSQL.Internal.TLS.Enabled = internalTLS
+	return v
+}
+
+func TestPostgresModeHelpers(t *testing.T) {
+	type want struct {
+		mode       PostgresMode
+		external   bool
+		cnpg       bool
+		bundled    bool
+		inCluster  bool
+		rdsIAM     bool
+		bundledTLS bool
+	}
+	tests := []struct {
+		name   string
+		values *chartValues
+		want   want
+	}{
+		{
+			name:   "nil values",
+			values: nil,
+			want:   want{},
+		},
+		{
+			name:   "empty mode",
+			values: &chartValues{},
+			want:   want{},
+		},
+		{
+			name:   "internal mode",
+			values: postgresTestValues("internal", "", false),
+			want:   want{mode: PostgresModeInternal, bundled: true, inCluster: true},
+		},
+		{
+			name:   "internal mode with TLS",
+			values: postgresTestValues("internal", "", true),
+			want:   want{mode: PostgresModeInternal, bundled: true, inCluster: true, bundledTLS: true},
+		},
+		{
+			name:   "internal mode ignores external rdsIam auth",
+			values: postgresTestValues("internal", "rdsIam", false),
+			want:   want{mode: PostgresModeInternal, bundled: true, inCluster: true},
+		},
+		{
+			name:   "cloudnativepg mode",
+			values: postgresTestValues("cloudnativepg", "", false),
+			want:   want{mode: PostgresModeCNPG, cnpg: true, inCluster: true},
+		},
+		{
+			name:   "cloudnativepg mode ignores internal TLS and external rdsIam auth",
+			values: postgresTestValues("cloudnativepg", "rdsIam", true),
+			want:   want{mode: PostgresModeCNPG, cnpg: true, inCluster: true},
+		},
+		{
+			name:   "external mode with password auth",
+			values: postgresTestValues("external", "password", false),
+			want:   want{mode: PostgresModeExternal, external: true},
+		},
+		{
+			name:   "external mode with rdsIam auth",
+			values: postgresTestValues("external", "rdsIam", false),
+			want:   want{mode: PostgresModeExternal, external: true, rdsIAM: true},
+		},
+		{
+			name:   "external mode ignores internal TLS",
+			values: postgresTestValues("external", "password", true),
+			want:   want{mode: PostgresModeExternal, external: true},
+		},
+		{
+			name:   "unknown mode",
+			values: postgresTestValues("custom", "rdsIam", true),
+			want:   want{mode: PostgresMode("custom")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := want{
+				mode:       tt.values.PostgresMode(),
+				external:   tt.values.UsesExternalPostgres(),
+				cnpg:       tt.values.UsesCNPG(),
+				bundled:    tt.values.UsesBundledPostgres(),
+				inCluster:  tt.values.UsesInClusterPostgres(),
+				rdsIAM:     tt.values.UsesRDSIAM(),
+				bundledTLS: tt.values.bundledPostgresTLS(),
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestNeedsPersistentVolumes(t *testing.T) {
+	makeValues := func(pgMode, storeMode, obsMode string) *chartValues {
+		v := &chartValues{}
+		v.PostgreSQL.Mode = pgMode
+		v.ObjectStore.Mode = storeMode
+		v.Observability.Mode = obsMode
+		return v
+	}
+	tests := []struct {
+		name   string
+		values *chartValues
+		want   bool
+	}{
+		{name: "nil values", values: nil, want: false},
+		{name: "all external", values: makeValues("external", "external", "otlp"), want: false},
+		{name: "internal postgres", values: makeValues("internal", "external", "otlp"), want: true},
+		{name: "cloudnativepg", values: makeValues("cloudnativepg", "external", "otlp"), want: true},
+		{name: "empty postgres mode requires a volume", values: makeValues("", "external", "otlp"), want: true},
+		{name: "unknown postgres mode requires a volume", values: makeValues("custom", "external", "otlp"), want: true},
+		{name: "external postgres with internal object store", values: makeValues("external", "internal", "otlp"), want: true},
+		{name: "external postgres with bundled observability", values: makeValues("external", "external", "bundled"), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.values.NeedsPersistentVolumes())
+		})
+	}
+}
+
+func TestReferencedPostgresSecretsAndConfigMaps(t *testing.T) {
+	tests := []struct {
+		name           string
+		mode           string
+		wantSecrets    map[string]string
+		wantConfigMaps map[string]string
+	}{
+		{
+			name: "internal",
+			mode: "internal",
+			wantSecrets: map[string]string{
+				"postgresql.internal.existingSecret":     "pg-internal",
+				"postgresql.internal.tls.existingSecret": "pg-internal-tls",
+			},
+			wantConfigMaps: map[string]string{},
+		},
+		{
+			name: "cloudnativepg",
+			mode: "cloudnativepg",
+			wantSecrets: map[string]string{
+				"postgresql.cloudnativepg.existingSecret": "pg-cnpg",
+			},
+			wantConfigMaps: map[string]string{},
+		},
+		{
+			name: "external",
+			mode: "external",
+			wantSecrets: map[string]string{
+				"postgresql.external.existingSecret":   "pg-external",
+				"postgresql.external.clientCertSecret": "pg-external-cert",
+			},
+			wantConfigMaps: map[string]string{
+				"postgresql.external.caConfigMap": "pg-external-ca",
+			},
+		},
+		{
+			name: "empty mode keeps external secret default without external configmap",
+			mode: "",
+			wantSecrets: map[string]string{
+				"postgresql.external.existingSecret":   "pg-external",
+				"postgresql.external.clientCertSecret": "pg-external-cert",
+			},
+			wantConfigMaps: map[string]string{},
+		},
+		{
+			name: "unknown mode keeps external secret default without external configmap",
+			mode: "custom",
+			wantSecrets: map[string]string{
+				"postgresql.external.existingSecret":   "pg-external",
+				"postgresql.external.clientCertSecret": "pg-external-cert",
+			},
+			wantConfigMaps: map[string]string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := &chartValues{}
+			v.PostgreSQL.Mode = tt.mode
+			v.PostgreSQL.Internal.ExistingSecret = "pg-internal"
+			v.PostgreSQL.Internal.TLS.ExistingSecret = "pg-internal-tls"
+			v.PostgreSQL.CloudNativePG.ExistingSecret = "pg-cnpg"
+			v.PostgreSQL.External.ExistingSecret = "pg-external"
+			v.PostgreSQL.External.ClientCertSecret = "pg-external-cert"
+			v.PostgreSQL.External.CAConfigMap = "pg-external-ca"
+
+			require.Equal(t, tt.wantSecrets, nonEmpty(v.referencedSecrets()))
+			require.Equal(t, tt.wantConfigMaps, nonEmpty(v.referencedConfigMaps()))
+		})
+	}
+}

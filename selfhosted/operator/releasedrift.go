@@ -9,82 +9,126 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// gitOpsOwner returns the controller that keeps the release as a Git
-// repository describes it, or empty. Argo CD renders the chart itself, so
-// helm then knows no release.
-func gitOpsOwner(ctx context.Context, k *kube) string {
+// DeliveryMode identifies the controller that manages a Kubernetes release.
+type DeliveryMode string
+
+const (
+	// DeliveryCLI indicates a release managed directly with Helm and the CLI.
+	DeliveryCLI DeliveryMode = "cli"
+	// DeliveryFlux indicates a release managed by a Flux HelmRelease.
+	DeliveryFlux DeliveryMode = "flux"
+	// DeliveryArgoCD indicates a release managed by an Argo CD application.
+	DeliveryArgoCD DeliveryMode = "argocd"
+)
+
+// ReleaseOwner describes the controller that manages a Kubernetes release.
+type ReleaseOwner struct {
+	Mode      DeliveryMode
+	Namespace string
+	Name      string
+}
+
+// IsGitOps reports whether a GitOps controller manages the release.
+func (o ReleaseOwner) IsGitOps() bool {
+	return o.Mode == DeliveryFlux || o.Mode == DeliveryArgoCD
+}
+
+// String formats the release owner for operator messages.
+func (o ReleaseOwner) String() string {
+	switch o.Mode {
+	case DeliveryFlux:
+		return "Flux (HelmRelease " + o.Namespace + "/" + o.Name + ")"
+	case DeliveryArgoCD:
+		return "Argo CD (application " + o.Name + ")"
+	case DeliveryCLI:
+		return "Helm"
+	default:
+		return ""
+	}
+}
+
+func (o ReleaseOwner) checkMutation(k *kube) error {
+	if !o.IsGitOps() {
+		return nil
+	}
+	return fmt.Errorf("%w: %s manages release %s from Git and would undo this change. Change the values or the chart version in the Git repository. Nothing changed", ErrInvalidOption, o, k.release)
+}
+
+func (o ReleaseOwner) checkRecovery(ctx context.Context, k *kube) error {
+	switch o.Mode {
+	case DeliveryFlux:
+		var state struct {
+			Spec struct {
+				Suspend bool `json:"suspend"`
+			} `json:"spec"`
+		}
+		data, err := k.kubectl(ctx, "get", "helmreleases.helm.toolkit.fluxcd.io", o.Name, "--namespace", o.Namespace, "-o", "json")
+		if err != nil {
+			return fmt.Errorf("read whether %s is suspended: %w. Nothing changed", o, err)
+		}
+		if err := json.Unmarshal(data, &state); err != nil {
+			return fmt.Errorf("decode HelmRelease %s/%s: %w", o.Namespace, o.Name, err)
+		}
+		if state.Spec.Suspend {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s is suspended. Before you resume it, set the chart version and the values of the recovered release in the Git repository: Flux applies what Git has\n", o)
+			return nil
+		}
+		return fmt.Errorf("%w: %s manages release %s and would undo this change. Suspend it and run this command again: flux suspend helmrelease %s --namespace %s. Nothing changed", ErrInvalidOption, o, k.release, o.Name, o.Namespace)
+	case DeliveryArgoCD:
+		return fmt.Errorf("%w: %s manages release %s, and helm knows no such release, so this command cannot change it. Turn off the automatic sync of the application, restore the databases with the tools of your database provider, and set the chart version of the backup in the Git repository. Nothing changed", ErrInvalidOption, o, k.release)
+	default:
+		return nil
+	}
+}
+
+type deploymentOwnershipMetadata struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+func releaseOwnerFromMetadata(labels, annotations map[string]string) ReleaseOwner {
+	if name := labels["helm.toolkit.fluxcd.io/name"]; name != "" {
+		return ReleaseOwner{
+			Mode:      DeliveryFlux,
+			Namespace: labels["helm.toolkit.fluxcd.io/namespace"],
+			Name:      name,
+		}
+	}
+	if tracking := annotations["argocd.argoproj.io/tracking-id"]; tracking != "" {
+		application, _, _ := strings.Cut(tracking, ":")
+		return ReleaseOwner{
+			Mode: DeliveryArgoCD,
+			Name: application,
+		}
+	}
+	if application := labels["argocd.argoproj.io/instance"]; application != "" {
+		return ReleaseOwner{
+			Mode: DeliveryArgoCD,
+			Name: application,
+		}
+	}
+	return ReleaseOwner{Mode: DeliveryCLI}
+}
+
+func detectReleaseOwner(ctx context.Context, k *kube) ReleaseOwner {
 	var list struct {
 		Items []struct {
-			Metadata struct {
-				Labels      map[string]string `json:"labels"`
-				Annotations map[string]string `json:"annotations"`
-			} `json:"metadata"`
+			Metadata deploymentOwnershipMetadata `json:"metadata"`
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &list, "deployment", "--selector", releaseSelector(k.release)); err != nil {
-		return ""
+		return ReleaseOwner{Mode: DeliveryCLI}
 	}
 	for _, item := range list.Items {
-		if name := item.Metadata.Labels["helm.toolkit.fluxcd.io/name"]; name != "" {
-			return "Flux (HelmRelease " + item.Metadata.Labels["helm.toolkit.fluxcd.io/namespace"] + "/" + name + ")"
-		}
-		if tracking := item.Metadata.Annotations["argocd.argoproj.io/tracking-id"]; tracking != "" {
-			application, _, _ := strings.Cut(tracking, ":")
-			return "Argo CD (application " + application + ")"
-		}
-		if application := item.Metadata.Labels["argocd.argoproj.io/instance"]; application != "" {
-			return "Argo CD (application " + application + ")"
+		if owner := releaseOwnerFromMetadata(item.Metadata.Labels, item.Metadata.Annotations); owner.IsGitOps() {
+			return owner
 		}
 	}
-	return ""
+	return ReleaseOwner{Mode: DeliveryCLI}
 }
 
-// refuseGitOps refuses a change of a release that Argo CD or Flux manages.
-func refuseGitOps(ctx context.Context, k *kube) error {
-	owner := gitOpsOwner(ctx, k)
-	if owner == "" {
-		return nil
-	}
-	return fmt.Errorf("%w: %s manages release %s from Git and would undo this change. Change the values or the chart version in the Git repository. Nothing changed", ErrInvalidOption, owner, k.release)
-}
-
-// checkGitOpsRecovery refuses a rollback or a restore while Flux or Argo CD
-// can change the release: it would start the workloads during the restore, or
-// upgrade the release again after it. The operator suspends Flux first. helm
-// knows no release of Argo CD, so the CLI cannot change one.
-func checkGitOpsRecovery(ctx context.Context, k *kube) error {
-	owner := gitOpsOwner(ctx, k)
-	if owner == "" {
-		return nil
-	}
-	helmRelease, flux := strings.CutPrefix(owner, "Flux (HelmRelease ")
-	if !flux {
-		return fmt.Errorf("%w: %s manages release %s, and helm knows no such release, so this command cannot change it. Turn off the automatic sync of the application, restore the databases with the tools of your database provider, and set the chart version of the backup in the Git repository. Nothing changed", ErrInvalidOption, owner, k.release)
-	}
-	namespace, name, _ := strings.Cut(strings.TrimSuffix(helmRelease, ")"), "/")
-
-	var state struct {
-		Spec struct {
-			Suspend bool `json:"suspend"`
-		} `json:"spec"`
-	}
-	data, err := k.kubectl(ctx, "get", "helmreleases.helm.toolkit.fluxcd.io", name, "--namespace", namespace, "-o", "json")
-	if err != nil {
-		return fmt.Errorf("read whether %s is suspended: %w. Nothing changed", owner, err)
-	}
-	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("decode HelmRelease %s/%s: %w", namespace, name, err)
-	}
-	if state.Spec.Suspend {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s is suspended. Before you resume it, set the chart version and the values of the recovered release in the Git repository: Flux applies what Git has\n", owner)
-		return nil
-	}
-	return fmt.Errorf("%w: %s manages release %s and would undo this change. Suspend it and run this command again: flux suspend helmrelease %s --namespace %s. Nothing changed", ErrInvalidOption, owner, k.release, name, namespace)
-}
-
-// missingRelease explains why helm has no release.
 func missingRelease(ctx context.Context, k *kube, hint string) error {
-	if err := refuseGitOps(ctx, k); err != nil {
+	if err := detectReleaseOwner(ctx, k).checkMutation(k); err != nil {
 		return err
 	}
 	return fmt.Errorf("%w: %s in namespace %s%s", ErrReleaseMissing, k.release, k.namespace, hint)
