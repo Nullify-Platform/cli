@@ -252,6 +252,18 @@ func (s *Server) Serve(ctx context.Context) error {
 	return s.Stop()
 }
 
+// SessionIDs returns the sorted IDs of all sessions currently tracked by the daemon.
+func (s *Server) SessionIDs() []string {
+	s.mu.RLock()
+	ids := make([]string, 0, len(s.sessions))
+	for id := range s.sessions {
+		ids = append(ids, id)
+	}
+	s.mu.RUnlock()
+	sort.Strings(ids)
+	return ids
+}
+
 // Stop closes the listener, terminates running session processes, waits for all
 // tracked goroutines, and removes socket and PID files.
 func (s *Server) Stop() error {
