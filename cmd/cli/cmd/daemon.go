@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"text/tabwriter"
 
@@ -22,11 +24,15 @@ func newDaemonCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&baseDir, "dir", "", "daemon state directory (default ~/.nullify/daemon)")
 
 	var foreground bool
+	var background bool
 	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start the Nullify agent daemon",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if foreground && background {
+				return errors.New("--foreground and --background cannot be set together")
+			}
 			if foreground {
 				return runDaemonForeground(cmd, baseDir)
 			}
@@ -42,6 +48,7 @@ func newDaemonCmd() *cobra.Command {
 		},
 	}
 	startCmd.Flags().BoolVar(&foreground, "foreground", false, "run the daemon in the foreground instead of detaching")
+	startCmd.Flags().BoolVar(&background, "background", false, "detach the daemon into the background (default)")
 
 	stopCmd := &cobra.Command{
 		Use:   "stop",
@@ -185,5 +192,30 @@ func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
 	}
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	var desktopPaths daemon.DesktopIPCPaths
+	defaultBase, _ := daemon.DefaultBaseDir()
+	if baseDir == "" || (defaultBase != "" && filepath.Clean(baseDir) == filepath.Clean(defaultBase)) {
+		desktopPaths, err = daemon.DefaultDesktopIPCPaths()
+	} else {
+		desktopPaths = daemon.DesktopIPCPathsInDir(filepath.Join(baseDir, "desktop"))
+	}
+	if err == nil {
+		if desktopSrv, derr := daemon.NewDesktopIPCServer(desktopPaths, daemon.DesktopIPCOptions{
+			ListSessions: srv.SessionIDs,
+			OnShutdown:   cancel,
+		}); derr == nil {
+			desktopDone := make(chan struct{})
+			go func() {
+				defer close(desktopDone)
+				_ = desktopSrv.Run(ctx)
+			}()
+			defer func() {
+				cancel()
+				<-desktopDone
+			}()
+		}
+	}
+
 	return srv.Serve(ctx)
 }

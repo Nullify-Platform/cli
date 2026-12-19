@@ -1105,7 +1105,7 @@ nullify daemon			dir	active
 nullify daemon install-service			dry-run,no-enable	active
 nullify daemon serve			auto-start,stdio	active
 nullify daemon sessions			json	active
-nullify daemon start			foreground	active
+nullify daemon start			background,foreground	active
 nullify daemon status			json	active
 nullify daemon stop				active
 nullify deps				active
