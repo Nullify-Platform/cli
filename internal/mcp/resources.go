@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/seccmd"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -87,6 +88,102 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 			}, nil
 		},
 	)
+
+	s.AddResource(
+		mcplib.Resource{
+			URI:         "nullify://repo-context",
+			Name:        "Current Repository Context",
+			Description: "Stored summary, projects, languages, and linked cloud accounts for the server's default repository",
+			MIMEType:    "application/json",
+		},
+		func(ctx context.Context, _ mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
+			if d.Repository == "" {
+				return jsonResource("nullify://repo-context", map[string]string{
+					"status": "no default repository configured",
+				})
+			}
+			v, err := seccmd.RepositoryContext(ctx, c, d.Repository)
+			if err != nil {
+				return nil, err
+			}
+			return []mcplib.ResourceContents{
+				mcplib.TextResourceContents{URI: "nullify://repo-context", MIMEType: "application/json", Text: string(v.Data)},
+			}, nil
+		},
+	)
+
+	s.AddResource(
+		mcplib.Resource{
+			URI:         "nullify://standing-rules",
+			Name:        "Standing Rules and Ways of Working",
+			Description: "Company and team ground rules and standing procedural cognitive memories",
+			MIMEType:    "application/json",
+		},
+		func(ctx context.Context, _ mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
+			out, err := getWaysOfWorking(ctx, c, "", d.Repository)
+			if err != nil {
+				return nil, err
+			}
+			return jsonResource("nullify://standing-rules", out)
+		},
+	)
+
+	s.AddResource(
+		mcplib.Resource{
+			URI:         "nullify://org-context",
+			Name:        "Organization Context",
+			Description: "Organization profile, architecture context, and administrative details",
+			MIMEType:    "application/json",
+		},
+		func(ctx context.Context, _ mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
+			out := map[string]any{}
+			ctxOrg, ctxErr := c.ListContextOrganization(ctx, api.ListContextOrganizationInput{})
+			if ctxErr == nil {
+				out["context"] = ctxOrg
+			}
+			adminOrg, adminErr := c.ListAdminOrganization(ctx, api.ListAdminOrganizationInput{})
+			if adminErr == nil {
+				out["organization"] = adminOrg
+			}
+			if ctxErr != nil && adminErr != nil {
+				return nil, ctxErr
+			}
+			return jsonResource("nullify://org-context", out)
+		},
+	)
+
+	s.AddResource(
+		mcplib.Resource{
+			URI:         "nullify://ownership/current",
+			Name:        "Current Repository Ownership",
+			Description: "Owning team, CODEOWNERS, lead, Slack channel, ticket project, and suggested reviewers for the default repository",
+			MIMEType:    "application/json",
+		},
+		func(ctx context.Context, _ mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
+			if d.Repository == "" {
+				return jsonResource("nullify://ownership/current", map[string]string{
+					"status": "no default repository configured",
+				})
+			}
+			data, err := fetchCodeOwnership(ctx, c, d, "", d.Repository, "")
+			if err != nil {
+				return nil, err
+			}
+			return []mcplib.ResourceContents{
+				mcplib.TextResourceContents{URI: "nullify://ownership/current", MIMEType: "application/json", Text: string(data)},
+			}, nil
+		},
+	)
+}
+
+func jsonResource(uri string, v any) ([]mcplib.ResourceContents, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return []mcplib.ResourceContents{
+		mcplib.TextResourceContents{URI: uri, MIMEType: "application/json", Text: string(b)},
+	}, nil
 }
 
 // recentFindingsCount is how many findings of each type the recent-findings

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"hash/maphash"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,6 +13,8 @@ import (
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
+
+var liveHashSeed = maphash.MakeSeed()
 
 var spinnerFrames = []string{"·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"}
 
@@ -218,33 +221,123 @@ func (m model) approvalView() string {
 }
 
 // liveView returns the running turn: subtasks, tools, local work, the reply text when withStream is set, and the
-// spinner.
+// spinner. The static body and wrapped stream are memoized on m.cache so 100ms spinner ticks do not re-wrap text.
 func (m model) liveView(withStream bool) string {
 	t := m.state.Turn
-	if t == nil && m.running == nil && m.userRun == nil && len(m.external) == 0 {
+	running := m.activeRunningCalls()
+	if t == nil && len(running) == 0 && m.userRun == nil && len(m.external) == 0 {
 		return ""
 	}
 
+	width := m.mainWidth()
+	key := m.liveBodyCacheKey(t, running, withStream, width)
+	body, ok := m.cache.cachedLive(key)
+	if !ok {
+		body = m.buildLiveBody(t, running, withStream, width)
+		m.cache.storeLive(key, body)
+	}
+
+	if t == nil {
+		return strings.Join(body, "\n")
+	}
+	lines := make([]string, len(body)+2)
+	copy(lines, body)
+	lines[len(body)] = ""
+	lines[len(body)+1] = m.spinnerLine(t)
+	return strings.Join(lines, "\n")
+}
+
+func (m model) activeRunningCalls() []*runningCall {
+	if len(m.runningCalls) > 0 {
+		return m.runningCalls
+	}
+	if m.running != nil {
+		return []*runningCall{m.running}
+	}
+	return nil
+}
+
+func (m model) liveBodyCacheKey(t *transcript.Turn, running []*runningCall, withStream bool, width int) liveCacheKey {
+	var h maphash.Hash
+	h.SetSeed(liveHashSeed)
+	streamLen := 0
+	if t != nil {
+		for _, sub := range t.Subtasks {
+			_, _ = h.WriteString(sub.Description)
+			_ = h.WriteByte(0)
+			if m.render.Verbose {
+				_, _ = h.WriteString(sub.Thought)
+			}
+			_ = h.WriteByte(1)
+		}
+		for _, tool := range t.Tools {
+			_, _ = h.WriteString(tool.DisplayName)
+			_ = h.WriteByte(2)
+		}
+		if withStream && t.Stream != "" {
+			streamLen = len(t.Stream)
+			_, _ = h.WriteString(t.Stream)
+			_ = h.WriteByte(3)
+		}
+	}
+	for _, rc := range running {
+		_, _ = h.WriteString(rc.call.CallID)
+		_, _ = h.WriteString(rc.call.ToolName)
+		_, _ = h.Write(rc.call.Input)
+		_, _ = h.WriteString(rc.progress)
+		_ = h.WriteByte(4)
+	}
+	if m.progress != "" {
+		_, _ = h.WriteString(m.progress)
+		_ = h.WriteByte(5)
+	}
+	if m.userRun != nil {
+		_, _ = h.WriteString(m.userRun.command)
+		_ = h.WriteByte(6)
+	}
+	for _, run := range m.external {
+		_, _ = h.WriteString(run.name)
+		_ = h.WriteByte(7)
+		_, _ = h.WriteString(run.text)
+		_ = h.WriteByte(8)
+	}
+	return liveCacheKey{
+		width:      width,
+		height:     m.height,
+		streamLen:  streamLen,
+		liveHash:   h.Sum64(),
+		withStream: withStream,
+		verbose:    m.render != nil && m.render.Verbose,
+		color:      m.theme.Color,
+		light:      m.theme.Light,
+	}
+}
+
+func (m model) buildLiveBody(t *transcript.Turn, running []*runningCall, withStream bool, width int) []string {
 	var lines []string
 	if t != nil {
 		for _, sub := range t.Subtasks {
-			lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(sub.Description, m.width-2, "…"))
+			lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(sub.Description, width-2, "…"))
 			if m.render.Verbose && sub.Thought != "" {
-				lines = append(lines, m.theme.Muted.Render("  ⎿ "+ansi.Truncate(sub.Thought, m.width-4, "…")))
+				lines = append(lines, m.theme.Muted.Render("  ⎿ "+ansi.Truncate(sub.Thought, width-4, "…")))
 			}
 		}
 		for _, tool := range t.Tools {
-			lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(tool.DisplayName+"…", m.width-2, "…"))
+			lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(tool.DisplayName+"…", width-2, "…"))
 		}
 	}
-	if m.running != nil {
-		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(callLabel(m.running.call), m.width-2, "…"))
-		if m.progress != "" {
-			lines = append(lines, m.theme.Muted.Render("  ⎿ "+ansi.Truncate(m.progress, m.width-4, "…")))
+	for i, rc := range running {
+		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate(callLabel(rc.call), width-2, "…"))
+		prog := rc.progress
+		if prog == "" && i == 0 {
+			prog = m.progress
+		}
+		if prog != "" {
+			lines = append(lines, m.theme.Muted.Render("  ⎿ "+ansi.Truncate(prog, width-4, "…")))
 		}
 	}
 	if m.userRun != nil {
-		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", m.width-40, "…")+
+		lines = append(lines, m.theme.Accent.Render("● ")+ansi.Truncate("Bash("+chat.SafeLine(m.userRun.command)+")… ", width-40, "…")+
 			m.theme.Muted.Render("(esc to stop · ctrl+b to background)"))
 	}
 	for _, run := range m.external {
@@ -256,15 +349,12 @@ func (m model) liveView(withStream bool) string {
 	if t != nil && t.Stream != "" && withStream {
 		lines = append(lines, m.streamTail(t.Stream)...)
 	}
-	if t != nil {
-		lines = append(lines, "", m.spinnerLine(t))
-	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // streamTail returns the last lines of the reply text that fit on the screen.
 func (m model) streamTail(text string) []string {
-	wrapped := strings.Split(ansi.Wrap(chat.SafeText(text), min(96, max(m.width-2, 10)), " "), "\n")
+	wrapped := strings.Split(ansi.Wrap(chat.SafeText(text), min(96, max(m.mainWidth()-2, 10)), " "), "\n")
 	room := max(m.height-12, 3)
 	if len(wrapped) <= room {
 		return prefixLines(wrapped, "  ")
@@ -289,11 +379,12 @@ func (m model) spinnerLine(t *transcript.Turn) string {
 		suffix = fmt.Sprintf("(%s · waiting for you)", transcript.FormatElapsed(m.elapsed()))
 	}
 	line := m.theme.Accent.Render(frame+" "+t.Activity()) + " " + m.theme.Muted.Render(suffix)
-	return ansi.Truncate(line, m.width, "…")
+	return ansi.Truncate(line, m.mainWidth(), "…")
 }
 
 func (m model) inputView() string {
-	rule := strings.Repeat("─", max(m.width-2, 0))
+	width := m.mainWidth()
+	rule := strings.Repeat("─", max(width-2, 0))
 	muted := m.theme.Muted.Render
 	lines := strings.Split(m.input.View(), "\n")
 	for i, line := range lines {
@@ -301,7 +392,7 @@ func (m model) inputView() string {
 		if i == 0 {
 			prefix = m.theme.Accent.Render("❯ ")
 		}
-		space := strings.Repeat(" ", max(0, m.width-3-ansi.StringWidth(line)))
+		space := strings.Repeat(" ", max(0, width-3-ansi.StringWidth(line)))
 		lines[i] = prefix + line + space + muted("│")
 	}
 	return muted("╭"+rule+"╮") + "\n" + strings.Join(lines, "\n") + "\n" + muted("╰"+rule+"╯")
@@ -378,24 +469,28 @@ func (m model) shortcutsView() string {
 }
 
 func (m model) footerView() string {
+	width := m.mainWidth()
 	left := "? shortcuts · /help commands · /exit quit"
 	if m.canPoint() && m.opts.Backend == "" && m.state.Turn == nil {
 		left = "? shortcuts · /help · F3 Home · F4 Sessions"
 	}
-	if m.width < 56 {
+	if width < 56 {
 		left = "? shortcuts · /help"
 	}
+	fleetApprovals, fleetRunning, _ := m.fleetCounts()
 	switch {
 	case m.trust != nil:
 		left = "↑ ↓ select · Enter confirm · esc exit"
-	case m.runningAgents() > 0 && !m.localOn:
-		left = fmt.Sprintf("/agents · %d running", m.runningAgents())
+	case fleetApprovals > 0:
+		left = fmt.Sprintf("/agents · ! %d agent %s · F5", fleetApprovals, plural(fleetApprovals, "approval"))
+	case fleetRunning > 0 && !m.localOn:
+		left = fmt.Sprintf("/agents · %d running", fleetRunning)
 	case m.opts.Connect == nil && !m.localOn && !isAgent(m.session):
 		left = "Chat only · local tools off" + m.theme.Muted.Render(" · /help commands")
-		if m.width < 59 {
+		if width < 59 {
 			left = "Chat only · local tools off"
 		}
-		if m.width < 42 {
+		if width < 42 {
 			left = "Chat only"
 		}
 	case m.mode() == permissions.ModeAcceptEdits:
@@ -414,7 +509,7 @@ func (m model) footerView() string {
 			left = "↑↓ select · r refresh"
 			if next := m.info.work.page.NextState; next != "" {
 				left = "Tab " + next + " · r refresh"
-				if m.width >= 64 {
+				if width >= 64 {
 					left = "↑↓ select · " + left
 				}
 			}
@@ -438,7 +533,7 @@ func (m model) footerView() string {
 			action += " · Enter run"
 		}
 		left = fmt.Sprintf("%d/%d · ↑ ↓ select · Tab %s · Esc close", m.choice+1, len(m.completions), action)
-		if m.width < 64 {
+		if width < 64 {
 			if file {
 				action = "path"
 			}
@@ -450,12 +545,15 @@ func (m model) footerView() string {
 	if n := len(m.serverQueue); n > 0 {
 		left += m.theme.Muted.Render(fmt.Sprintf(" · %d more %s waiting for approval", n, plural(n, "action")))
 	}
+	if badge := m.fleetFooterBadge(); badge != "" && m.localOn && fleetApprovals == 0 {
+		left += m.theme.Muted.Render(" · ") + badge
+	}
 
 	if m.opts.Connect != nil {
 		if m.openErr != nil {
 			left = m.theme.Error.Render("Connection failed · Ctrl+R retry · Esc quit · " + chat.SafeLine(m.openErr.Error()))
 		}
-		return ansi.Truncate("  "+left, m.width, "…")
+		return ansi.Truncate("  "+left, width, "…")
 	}
 	right := m.theme.Success.Render("● ") + m.theme.Muted.Render("connected")
 	switch m.conn {
@@ -465,12 +563,12 @@ func (m model) footerView() string {
 		right = m.theme.Error.Render("✗ disconnected") + m.theme.Muted.Render(" · /reconnect")
 	}
 
-	gap := m.width - ansi.StringWidth(left) - ansi.StringWidth(right) - 2
+	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right) - 2
 	if gap < 1 {
-		if room := m.width - ansi.StringWidth(right) - 3; room > 8 {
+		if room := width - ansi.StringWidth(right) - 3; room > 8 {
 			return "  " + ansi.Truncate(left, room, "…") + " " + right
 		}
-		return ansi.Truncate("  "+left, m.width, "…")
+		return ansi.Truncate("  "+left, width, "…")
 	}
 	return "  " + left + strings.Repeat(" ", gap) + right
 }

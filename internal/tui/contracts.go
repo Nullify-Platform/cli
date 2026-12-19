@@ -149,3 +149,84 @@ type IDEDiagnostic struct {
 	Message  string
 	Source   string
 }
+
+// BudgetStatus describes the authenticated user's personal AI spend and limits for the status bar and Home dashboard.
+type BudgetStatus struct {
+	DailySpentCents   int64
+	DailyLimitCents   int64
+	MonthlySpentCents int64
+	MonthlyLimitCents int64
+	SoftWarning       bool
+	HardBlocked       bool
+	// Label overrides the formatted short status-bar indicator when non-empty.
+	Label string
+}
+
+// FormatShort returns a compact status bar summary such as "AI $4.20/$25" or "AI LIMIT".
+func (b BudgetStatus) FormatShort() string {
+	if b.Label != "" {
+		return b.Label
+	}
+	if b.HardBlocked {
+		return "AI LIMIT"
+	}
+	if b.DailyLimitCents > 0 {
+		pct := int((b.DailySpentCents * 100) / b.DailyLimitCents)
+		out := fmt.Sprintf("AI $%s/$%s (%d%%)", formatCents(b.DailySpentCents), formatCents(b.DailyLimitCents), pct)
+		if b.SoftWarning {
+			return out + " !"
+		}
+		return out
+	}
+	if b.MonthlyLimitCents > 0 {
+		pct := int((b.MonthlySpentCents * 100) / b.MonthlyLimitCents)
+		out := fmt.Sprintf("AI $%s/$%s/mo (%d%%)", formatCents(b.MonthlySpentCents), formatCents(b.MonthlyLimitCents), pct)
+		if b.SoftWarning {
+			return out + " !"
+		}
+		return out
+	}
+	if b.DailySpentCents > 0 {
+		return fmt.Sprintf("AI $%s today", formatCents(b.DailySpentCents))
+	}
+	return ""
+}
+
+// FormatMeter renders a compact bar meter for the Home dashboard.
+func (b BudgetStatus) FormatMeter() string {
+	spent, limit, period := b.DailySpentCents, b.DailyLimitCents, "daily"
+	if limit <= 0 && b.MonthlyLimitCents > 0 {
+		spent, limit, period = b.MonthlySpentCents, b.MonthlyLimitCents, "monthly"
+	}
+	if limit <= 0 {
+		return b.FormatShort()
+	}
+	pct := min(100, max(0, int((spent*100)/limit)))
+	filled := (pct + 5) / 10
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", 10-filled)
+	status := ""
+	switch {
+	case b.HardBlocked:
+		status = " · limit reached"
+	case b.SoftWarning:
+		status = " · warning"
+	}
+	return fmt.Sprintf("[%s] $%s/$%s %s (%d%%)%s", bar, formatCents(spent), formatCents(limit), period, pct, status)
+}
+
+func formatCents(cents int64) string {
+	if cents < 0 {
+		cents = 0
+	}
+	if cents%100 == 0 {
+		return fmt.Sprintf("%d", cents/100)
+	}
+	return fmt.Sprintf("%.2f", float64(cents)/100)
+}
+
+// HomeSection is a persona-scoped dashboard row shown in the Home view (F3).
+type HomeSection struct {
+	Command string
+	Label   string
+	Summary string
+}

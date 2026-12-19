@@ -31,7 +31,15 @@ func TestGitApprovalRequiresOtherChecks(t *testing.T) {
 	require.True(t, scanned)
 	require.True(t, result.Blocked)
 	require.Equal(t, []string{"author"}, result.approvalRules)
-	for _, rule := range []string{"secrets", "incomplete", "unknown"} {
+	// Widened approvals allow overridable rules like secrets alongside author.
+	secretBlock := func(context.Context, []Change) ([]Finding, error) {
+		return []Finding{{"secrets", "possible credential"}}, nil
+	}
+	result = p.EvaluateForApproval(t.Context(), dir, "", updates, secretBlock, nil)
+	require.True(t, result.Blocked)
+	require.Equal(t, []string{"author", "secrets"}, result.approvalRules)
+	// Incomplete and unknown checks still cannot be approved.
+	for _, rule := range []string{"incomplete", "unknown"} {
 		block := func(context.Context, []Change) ([]Finding, error) {
 			return []Finding{{rule, "cannot approve"}}, nil
 		}

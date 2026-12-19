@@ -182,23 +182,25 @@ func (g localGit) destinations(ctx context.Context, target string) ([]string, er
 
 // CheckDestinations resolves all push URLs without starting a transport.
 func (p Policy) CheckDestinations(ctx context.Context, dir, target string, single bool) Decision {
-	if p.Destination == Off && !single {
+	if !p.Destination.Enabled() && !single {
 		return Decision{}
 	}
 	urls, err := (localGit{dir: dir}).destinations(ctx, target)
 	if single && (err != nil || len(urls) != 1 || Repository(urls[0]) == "") {
-		return Decision{Blocked: true, Findings: []Finding{{"destination", "A Git approval requires one canonical push destination."}}}
+		return Decision{Blocked: true, Findings: []Finding{{"destination", "A Git approval requires one canonical push destination."}}, BlockedRules: []string{"destination"}}
 	}
-	if p.Destination == Off {
+	if !p.Destination.Enabled() {
 		return Decision{}
 	}
-	blocked := p.Destination == Block
+	b := newDecisionBuilder(p, false)
 	if err != nil {
-		return Decision{Blocked: blocked, Findings: []Finding{{"destination", "Cannot verify every Git push destination."}}}
+		b.add(Finding{"destination", "Cannot verify every Git push destination."}, Off)
+		return b.finish()
 	}
 	for _, raw := range urls {
 		if !approved(Repository(raw), p.Owners) {
-			return Decision{Blocked: blocked, Findings: []Finding{{"destination", "The push destination is outside the approved repository owners."}}}
+			b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, Off)
+			return b.finish()
 		}
 	}
 	return Decision{}

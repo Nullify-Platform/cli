@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,10 +27,18 @@ const (
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
-// Catalog maps agent names to instructions and workflow names to ordered agent names.
+// Stage is one execution stage in a workflow. When Parallel is true, all Roles in
+// the stage run concurrently before the workflow advances to the next stage.
+type Stage struct {
+	Roles    []string `json:"roles"`
+	Parallel bool     `json:"parallel,omitempty"`
+}
+
+// Catalog maps agent names to instructions and workflow names to ordered agent names and stages.
 type Catalog struct {
 	Agents    map[string]string
 	Workflows map[string][]string
+	Stages    map[string][]Stage
 }
 
 func builtins() Catalog {
@@ -43,8 +52,72 @@ func builtins() Catalog {
 		Workflows: map[string][]string{
 			"plan":   {"explorer", "planner"},
 			"review": {"explorer", "reviewer", "tester"},
+			"audit":  {"explorer", "reviewer", "tester"},
+		},
+		Stages: map[string][]Stage{
+			"plan": {
+				{Roles: []string{"explorer"}},
+				{Roles: []string{"planner"}},
+			},
+			"review": {
+				{Roles: []string{"explorer"}},
+				{Roles: []string{"reviewer"}},
+				{Roles: []string{"tester"}},
+			},
+			"audit": {
+				{Roles: []string{"explorer", "reviewer", "tester"}, Parallel: true},
+			},
 		},
 	}
+}
+
+// WorkflowStages returns the ordered execution stages for name.
+func (c Catalog) WorkflowStages(name string) ([]Stage, bool) {
+	if stages, ok := c.Stages[name]; ok && len(stages) > 0 {
+		out := make([]Stage, len(stages))
+		for i, s := range stages {
+			out[i] = Stage{Roles: slices.Clone(s.Roles), Parallel: s.Parallel}
+		}
+		return out, true
+	}
+	roles, ok := c.Workflows[name]
+	if !ok || len(roles) == 0 {
+		return nil, false
+	}
+	stages := make([]Stage, len(roles))
+	for i, role := range roles {
+		stages[i] = Stage{Roles: []string{role}}
+	}
+	return stages, true
+}
+
+// WorkflowSummary formats the stages of name for display, using "∥" for parallel fan-out and "→" for sequential steps.
+func (c Catalog) WorkflowSummary(name string) string {
+	stages, ok := c.WorkflowStages(name)
+	if !ok {
+		return ""
+	}
+	return FormatStages(stages)
+}
+
+// FormatStages formats stages for display, using "∥" for parallel fan-out and "→" for sequential steps.
+func FormatStages(stages []Stage) string {
+	if len(stages) == 0 {
+		return ""
+	}
+	parts := make([]string, len(stages))
+	for i, st := range stages {
+		if st.Parallel && len(st.Roles) > 1 {
+			joined := strings.Join(st.Roles, " ∥ ")
+			if len(stages) > 1 {
+				joined = "[" + joined + "]"
+			}
+			parts[i] = joined
+		} else {
+			parts[i] = strings.Join(st.Roles, " → ")
+		}
+	}
+	return strings.Join(parts, " → ")
 }
 
 // Load reads workflows.json from the user's state directory. An empty directory
@@ -69,7 +142,7 @@ func Load(stateDir string) (Catalog, error) {
 	return c, nil
 }
 
-func (c Catalog) addDefinitions(data []byte) error {
+func (c *Catalog) addDefinitions(data []byte) error {
 	if !utf8.Valid(data) {
 		return fmt.Errorf("expected UTF-8 JSON")
 	}
@@ -108,29 +181,177 @@ func (c Catalog) addDefinitions(data []byte) error {
 	}
 
 	if raw, ok := fields["workflows"]; ok {
-		workflows, err := object[[]string](raw)
+		wfRaw, err := object[json.RawMessage](raw)
 		if err != nil {
 			return fmt.Errorf("workflows: %w", err)
 		}
-		for name, steps := range workflows {
+		for name, def := range wfRaw {
 			if !validName.MatchString(name) {
 				return fmt.Errorf("invalid workflow name %q", name)
 			}
 			if _, exists := c.Workflows[name]; exists {
 				return fmt.Errorf("cannot replace built-in workflow %q", name)
 			}
-			if len(steps) == 0 || len(steps) > maxSteps {
-				return fmt.Errorf("workflow %q needs 1 to %d steps", name, maxSteps)
+			stages, flat, err := parseWorkflowDef(name, def, c.Agents)
+			if err != nil {
+				return err
 			}
-			for _, role := range steps {
-				if _, exists := c.Agents[role]; !exists {
-					return fmt.Errorf("workflow %q refers to unknown agent %q", name, role)
-				}
-			}
-			c.Workflows[name] = steps
+			c.Workflows[name] = flat
+			c.Stages[name] = stages
 		}
 	}
 	return nil
+}
+
+func parseWorkflowDef(name string, raw json.RawMessage, agents map[string]string) ([]Stage, []string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, nil, fmt.Errorf("workflow %q needs 1 to %d steps", name, maxSteps)
+	}
+
+	var stages []Stage
+	switch trimmed[0] {
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, nil, fmt.Errorf("workflow %q: %w", name, err)
+		}
+		for _, item := range items {
+			it := bytes.TrimSpace(item)
+			if len(it) == 0 {
+				return nil, nil, fmt.Errorf("workflow %q contains an empty step", name)
+			}
+			if it[0] == '"' {
+				var role string
+				if err := json.Unmarshal(it, &role); err != nil {
+					return nil, nil, fmt.Errorf("workflow %q: %w", name, err)
+				}
+				stages = append(stages, Stage{Roles: []string{role}})
+				continue
+			}
+			stage, err := parseStageObject(name, it)
+			if err != nil {
+				return nil, nil, err
+			}
+			stages = append(stages, stage)
+		}
+	case '{':
+		fields, err := object[json.RawMessage](trimmed)
+		if err != nil {
+			return nil, nil, fmt.Errorf("workflow %q: %w", name, err)
+		}
+		for k := range fields {
+			if k != "stages" && k != "steps" && k != "roles" && k != "parallel" {
+				return nil, nil, fmt.Errorf("workflow %q: unknown field %q", name, k)
+			}
+		}
+		var parallel bool
+		if rawPar, ok := fields["parallel"]; ok {
+			if err := json.Unmarshal(rawPar, &parallel); err != nil {
+				return nil, nil, fmt.Errorf("workflow %q: parallel: %w", name, err)
+			}
+		}
+		if rawStages, ok := fields["stages"]; ok {
+			if _, hasSteps := fields["steps"]; hasSteps {
+				return nil, nil, fmt.Errorf("workflow %q: cannot combine stages and steps", name)
+			}
+			if _, hasRoles := fields["roles"]; hasRoles {
+				return nil, nil, fmt.Errorf("workflow %q: cannot combine stages and roles", name)
+			}
+			var rawList []json.RawMessage
+			if err := json.Unmarshal(rawStages, &rawList); err != nil {
+				return nil, nil, fmt.Errorf("workflow %q: stages: %w", name, err)
+			}
+			for _, item := range rawList {
+				it := bytes.TrimSpace(item)
+				if len(it) > 0 && it[0] == '"' {
+					var role string
+					if err := json.Unmarshal(it, &role); err != nil {
+						return nil, nil, fmt.Errorf("workflow %q: %w", name, err)
+					}
+					stages = append(stages, Stage{Roles: []string{role}, Parallel: parallel})
+					continue
+				}
+				st, err := parseStageObject(name, it)
+				if err != nil {
+					return nil, nil, err
+				}
+				if parallel {
+					st.Parallel = true
+				}
+				stages = append(stages, st)
+			}
+		} else {
+			stepsKey := "steps"
+			rawSteps, ok := fields["steps"]
+			if !ok {
+				stepsKey = "roles"
+				rawSteps = fields["roles"]
+			}
+			if len(rawSteps) == 0 {
+				return nil, nil, fmt.Errorf("workflow %q needs 1 to %d steps", name, maxSteps)
+			}
+			var roles []string
+			if err := json.Unmarshal(rawSteps, &roles); err != nil {
+				return nil, nil, fmt.Errorf("workflow %q: %s: %w", name, stepsKey, err)
+			}
+			if parallel {
+				stages = []Stage{{Roles: roles, Parallel: true}}
+			} else {
+				for _, r := range roles {
+					stages = append(stages, Stage{Roles: []string{r}})
+				}
+			}
+		}
+	default:
+		return nil, nil, fmt.Errorf("workflow %q: expected an array of steps or a workflow object", name)
+	}
+
+	var flat []string
+	for _, st := range stages {
+		if len(st.Roles) == 0 {
+			return nil, nil, fmt.Errorf("workflow %q contains an empty stage", name)
+		}
+		for _, role := range st.Roles {
+			if _, exists := agents[role]; !exists {
+				return nil, nil, fmt.Errorf("workflow %q refers to unknown agent %q", name, role)
+			}
+			flat = append(flat, role)
+		}
+	}
+	if len(flat) == 0 || len(flat) > maxSteps {
+		return nil, nil, fmt.Errorf("workflow %q needs 1 to %d steps", name, maxSteps)
+	}
+	return stages, flat, nil
+}
+
+func parseStageObject(workflowName string, raw []byte) (Stage, error) {
+	fields, err := object[json.RawMessage](raw)
+	if err != nil {
+		return Stage{}, fmt.Errorf("workflow %q stage: %w", workflowName, err)
+	}
+	for k := range fields {
+		if k != "roles" && k != "steps" && k != "parallel" {
+			return Stage{}, fmt.Errorf("workflow %q stage: unknown field %q", workflowName, k)
+		}
+	}
+	var st Stage
+	if rawPar, ok := fields["parallel"]; ok {
+		if err := json.Unmarshal(rawPar, &st.Parallel); err != nil {
+			return Stage{}, fmt.Errorf("workflow %q stage parallel: %w", workflowName, err)
+		}
+	}
+	rawRoles, ok := fields["roles"]
+	if !ok {
+		rawRoles = fields["steps"]
+	}
+	if len(rawRoles) == 0 {
+		return Stage{}, fmt.Errorf("workflow %q stage needs roles", workflowName)
+	}
+	if err := json.Unmarshal(rawRoles, &st.Roles); err != nil {
+		return Stage{}, fmt.Errorf("workflow %q stage roles: %w", workflowName, err)
+	}
+	return st, nil
 }
 
 func object[T any](data []byte) (map[string]T, error) {

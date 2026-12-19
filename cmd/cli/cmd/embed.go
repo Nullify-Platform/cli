@@ -52,7 +52,7 @@ func Embed(e Embedding) *cobra.Command {
 
 // ExecuteContext runs the root command with ctx, as Execute does.
 func ExecuteContext(ctx context.Context) error {
-	return execute(ctx)
+	return executeWithFirewall(ctx)
 }
 
 // embeddedChat runs the chat hook of the embedding binary on opts. It closes the session of opts when the hook fails

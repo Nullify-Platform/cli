@@ -497,6 +497,10 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
+	personaMode, err := resolvePersonaMode()
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := withStopSignals(cmd.Context())
 	defer stop()
@@ -518,8 +522,15 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
 	repo := chat.ReadRepo(cwd)
-	initial := tui.Options{Cwd: cwd, Repo: repo, Color: !noColor, Version: logger.Version}
-	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() && cfg.Backend == "websocket" {
+	initial := tui.Options{
+		Cwd:          cwd,
+		Repo:         repo,
+		Color:        !noColor,
+		Version:      logger.Version,
+		PersonaMode:  personaMode,
+		OnModeChange: auth.SelectMode,
+	}
+	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() && (cfg.Backend == auth.BackendWebSocket || cfg.Backend == auth.BackendGateway) {
 		if st, err := permissions.CheckTrust(home, cwd); err == nil && !st.Trusted && st.Refused == "" {
 			initial.Local.TrustRoot = st.Root
 		}
@@ -527,10 +538,10 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	initial.Connect = func(ctx context.Context) (tui.Options, error) {
 		var connected tui.Options
 		var err error
-		if cfg.Backend != "websocket" {
-			connected, err = connectExternalChat(ctx, cfg, prompt, opts, cwd, repo, logPath)
+		if cfg.Backend == auth.BackendWebSocket || cfg.Backend == auth.BackendGateway {
+			connected, err = connectChat(ctx, cfg.Backend, prompt, opts, mode, personaMode, cwd, repo, logPath)
 		} else {
-			connected, err = connectChat(ctx, prompt, opts, mode, cwd, repo, logPath)
+			connected, err = connectExternalChat(ctx, cfg, prompt, opts, cwd, repo, logPath)
 		}
 		if err != nil {
 			return connected, err
@@ -540,7 +551,10 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	return tui.Run(ctx, initial)
 }
 
-func connectChat(ctx context.Context, prompt string, opts chatOptions, mode permissions.Mode, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+func connectChat(ctx context.Context, backend, prompt string, opts chatOptions, mode permissions.Mode, personaMode auth.PersonaMode, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+	if backend == auth.BackendGateway {
+		return connectGatewayChat(ctx, prompt, opts, mode, personaMode, cwd, repo, logPath)
+	}
 	setup, err := prepareChat(ctx)
 	if err != nil {
 		return tui.Options{}, err
@@ -566,6 +580,7 @@ func connectChat(ctx context.Context, prompt string, opts chatOptions, mode perm
 		logger.Any("reviewMode", setup.general.ReviewMode))
 
 	wiring := wireChat(ctx, setup, local, cwd, ulid.Make().String())
+	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))
 
 	tuiOpts := tui.Options{
 		Session: session,
@@ -604,12 +619,17 @@ func connectChat(ctx context.Context, prompt string, opts chatOptions, mode perm
 		Folder:          folder,
 		Resumed:         opened.resumed,
 		StateDir:        chatStateDir(),
-		Commands:        append(wiring.commands, backendCommand("websocket")),
+		Commands:        append(wiring.commands, backendCommandWithSwitch(auth.BackendWebSocket, nil)),
 		Hooks:           wiring.hooks,
 		Checkpoints:     wiring.checkpoints,
 		StatusLine:      wiring.statusLine,
 		Doctor:          wiring.doctor,
 		Usage:           wiring.usage,
+		PersonaMode:     personaMode,
+		OnModeChange:    auth.SelectMode,
+		Budget:          chatBudgetFetcher(wiring.clientFn),
+		Fleet:           fleet,
+		HomeWidgets:     chatHomeWidgets(wiring.clientFn, fleet),
 		Notices:         wiring.notices,
 		Info:            wiring.info,
 		IDE:             newIDEBridge(cwd, local.home, local.engine),
@@ -878,6 +898,7 @@ func chatExitError(err error) error {
 // chatWiring is what the chat adds around the local tools: the security commands, the guards, the checkpoints and
 // the checks of /doctor.
 type chatWiring struct {
+	clientFn    func(context.Context) (*api.Client, error)
 	commands    []tui.ExternalCommand
 	hooks       tui.PromptHooks
 	checkpoints tui.CheckpointStore
@@ -900,6 +921,7 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 		w.notices = append(w.notices, "Security commands and package checks cannot reach Nullify: "+chat.SafeLine(clientErr.Error()))
 	}
 	clientFn := func(context.Context) (*api.Client, error) { return c, clientErr }
+	w.clientFn = clientFn
 
 	sec := seccmd.New(seccmd.Deps{Client: clientFn, Dir: cwd})
 	checker := pkgpolicy.NewChecker(pkgpolicy.Config{
@@ -916,6 +938,8 @@ func wireChat(ctx context.Context, setup chatSetup, local localSetup, cwd, sessi
 			Description: "Check packages against your organisation's package policy", Run: textCommand(checker.Slash)},
 		tui.ExternalCommand{Name: "secrets",
 			Description: "Scan your uncommitted changes for secrets", Run: textCommand(scanfile.SecretsCommand(cwd))},
+		chatSandboxCommand(sandboxClientForSetup(setup), cwd),
+		chatDaemonCommand(defaultDaemonSlashDeps(cwd)),
 	)
 	w.statusLine, w.usage = sec.StatusLine, sec.Usage
 

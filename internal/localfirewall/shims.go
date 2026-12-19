@@ -17,6 +17,15 @@ func BinDir(home string) string {
 	return filepath.Join(home, ".nullify", "firewall", "bin")
 }
 
+// ShimmedManagers returns the default list of package manager executables supported by the local firewall shims.
+func ShimmedManagers() []string {
+	return []string{
+		"brew", "bun", "bundle", "bunx", "cargo", "conda", "deno", "gem", "go",
+		"mamba", "micromamba", "npm", "npx", "pdm", "pip", "pip3", "pipenv",
+		"pipx", "pixi", "pnpm", "pnpx", "poetry", "uv", "uvx", "volta", "yarn",
+	}
+}
+
 func launcher(name string) string {
 	if runtime.GOOS == "windows" {
 		return name + ".exe"

@@ -7,21 +7,26 @@ import (
 )
 
 type gitInvocation struct {
-	prefix    []string
-	command   string
-	args      []string
-	pushDir   string
-	pushFlags []string
+	prefix      []string
+	command     string
+	args        []string
+	pushDir     string
+	pushFlags   []string
+	commitFlags []string
 }
 
 func parseGitInvocation(args []string) (gitInvocation, error) {
 	var call gitInvocation
 	unsafePush := false
+	unsafeCommit := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "-") {
 			if arg == "push" && unsafePush {
 				return call, usageError("unsupported Git push configuration. Use -C to select the repository and remove command-line overrides")
+			}
+			if arg == "commit" && unsafeCommit {
+				return call, usageError("unsupported Git commit configuration. Remove core.hooksPath or hook overrides")
 			}
 			call.prefix, call.command, call.args = args[:i], arg, args[i+1:]
 			return call, nil
@@ -57,8 +62,16 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 				} else {
 					unsafePush = true
 				}
+				if key == "-c" && hasValue && !unsafeGitHookConfig(name) {
+					call.commitFlags = append(call.commitFlags, key, value)
+				} else if unsafeGitHookConfig(name) {
+					unsafeCommit = true
+				}
 			default:
 				unsafePush = true
+				if key == "--git-dir" || key == "--work-tree" {
+					call.commitFlags = append(call.commitFlags, key, value)
+				}
 			}
 		case "-p", "--paginate", "-P", "--no-pager", "--no-optional-locks", "--no-advice", "--no-lazy-fetch", "--no-replace-objects",
 			"--literal-pathspecs", "--no-literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs":
@@ -66,11 +79,13 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 				return call, usageError("Git %s takes no value", key)
 			}
 			call.pushFlags = append(call.pushFlags, arg)
+			call.commitFlags = append(call.commitFlags, arg)
 		case "--bare":
 			if attached {
 				return call, usageError("Git --bare takes no value")
 			}
 			unsafePush = true
+			unsafeCommit = true
 		case "-v", "--version", "-h", "--help", "--exec-path", "--html-path", "--man-path", "--info-path", "--list-cmds":
 			if attached && key != "--list-cmds" {
 				return call, usageError("unsupported Git global option")
@@ -81,6 +96,52 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 		}
 	}
 	return call, nil
+}
+
+func unsafeGitHookConfig(name string) bool {
+	return name == "core.hookspath" || strings.HasPrefix(name, "hook.") || name == "core.fsmonitor"
+}
+
+func parseCommitOptions(args []string) error {
+	valuedShort := map[byte]bool{'m': true, 'F': true, 'C': true, 'c': true, 't': true}
+	valuedLong := map[string]bool{
+		"--message": true, "--file": true, "--reuse-message": true, "--reedit-message": true,
+		"--fixup": true, "--squash": true, "--template": true, "--cleanup": true,
+		"--author": true, "--date": true, "--pathspec-from-file": true,
+		"--trailer": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return nil
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			continue
+		}
+		if strings.HasPrefix(a, "--") {
+			key, _, attached := strings.Cut(a, "=")
+			if key == "--no-verify" || (len(key) >= 6 && strings.HasPrefix("--no-verify", key)) {
+				return usageError("the Git firewall requires pre-commit verification (remove --no-verify / -n)")
+			}
+			if !attached && valuedLong[key] {
+				i++
+			}
+			continue
+		}
+		for j := 1; j < len(a); j++ {
+			ch := a[j]
+			if ch == 'n' {
+				return usageError("the Git firewall requires pre-commit verification (remove --no-verify / -n)")
+			}
+			if valuedShort[ch] {
+				if j == len(a)-1 {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func safeGitPushConfig(name, value string) bool {

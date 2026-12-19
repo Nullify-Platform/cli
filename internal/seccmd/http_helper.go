@@ -1,0 +1,102 @@
+package seccmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
+	"github.com/nullify-platform/cli/internal/client"
+)
+
+const maxRawResponseBytes = 10 << 20
+
+func apiHostFromBaseURL(baseURL string) string {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return strings.TrimPrefix(baseURL, "https://")
+	}
+	if u.Scheme == "https" && u.Path != "" && u.Path != "/" {
+		return baseURL
+	}
+	return u.Host
+}
+
+func doAPIRequest(ctx context.Context, c *api.Client, method, path string, query url.Values, body any) ([]byte, error) {
+	if c == nil {
+		return nil, errors.New("API client is not configured")
+	}
+
+	merged := url.Values{}
+	for k, v := range c.DefaultParams {
+		merged.Set(k, v)
+	}
+	for k, vals := range query {
+		for i, v := range vals {
+			if i == 0 {
+				merged.Set(k, v)
+			} else {
+				merged.Add(k, v)
+			}
+		}
+	}
+
+	fullURL := c.BaseURL + path
+	if len(merged) > 0 {
+		fullURL += "?" + merged.Encode()
+	}
+
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("marshal request body: %w", err)
+		}
+		reader = bytes.NewReader(payload)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.Token != "" && client.BearerAllowed(apiHostFromBaseURL(c.BaseURL), req) {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	req.Header.Set("User-Agent", "Nullify-CLI/"+api.Version)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	hc := c.HTTPClient
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, apierror.HandleErrorForRoute(resp, path)
+	}
+
+	return io.ReadAll(io.LimitReader(resp.Body, maxRawResponseBytes))
+}
+
+func doAPIGet(ctx context.Context, c *api.Client, path string, query url.Values) ([]byte, error) {
+	return doAPIRequest(ctx, c, http.MethodGet, path, query, nil)
+}
+
+func isHTTPStatus(err error, code int) bool {
+	var apiErr *apierror.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == code
+}

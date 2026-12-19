@@ -1041,7 +1041,7 @@ func findInstalls(words []string) []install {
 var installTools = map[string]bool{"npm": true, "npx": true, "pnpm": true, "pnpx": true, "yarn": true, "bun": true,
 	"bunx": true, "volta": true, "uv": true, "uvx": true, "poetry": true, "pipenv": true, "pipx": true, "pdm": true,
 	"conda": true, "mamba": true, "micromamba": true, "pixi": true, "go": true, "cargo": true, "gem": true,
-	"bundle": true, "deno": true}
+	"bundle": true, "deno": true, "brew": true}
 
 // installer describes one install command.
 type installer struct {
@@ -1093,6 +1093,7 @@ var (
 	gemValued    = []string{"-v", "--version", "-i", "--install-dir", "-n", "--bindir", "--source", "-s", "--platform", "--group", "--git", "--github", "--branch", "--path"}
 	denoValued   = []string{"-c", "--config", "--root", "-n", "--name", "--import-map", "--lock", "--cert", "--location", "--seed", "--v8-flags", "--env-file"}
 	goValued     = []string{"-C"}
+	brewValued   = []string{"--cc", "--file", "--appdir", "--fontdir", "--colorpickerdir", "--prefpanedir", "--qlplugindir", "--mdimporterdir", "--dictionarydir", "--servicedir", "--input-methoddir", "--internet-plugindir", "--audio-unit-plugindir", "--vst-plugindir", "--vst3-plugindir", "--screen-saverdir", "--language"}
 	npmSources   = []string{"--registry", "--userconfig", "--globalconfig", "--config", "--use-yarnrc"}
 	pipSources   = []string{"-i", "--index-url", "--extra-index-url", "-f", "--find-links", "--index", "--default-index", "--source", "--pypi-mirror", "--config-file"}
 	condaSources = []string{"-c", "--channel"}
@@ -1119,8 +1120,8 @@ var (
 )
 
 var (
-	installWord = regexp.MustCompile(`\b(install|add|get|i|it|ci|dlx|exec|create|sync|run|update|up|upgrade|inject|runpip)\b`)
-	installTool = regexp.MustCompile(`\b(npm|pnpm|yarn|bun|pip3?|uv|poetry|pipenv|pipx|pdm|conda|mamba|micromamba|pixi|volta|go|cargo|gem|bundle|deno)\b`)
+	installWord = regexp.MustCompile(`\b(install|reinstall|add|get|i|it|ci|dlx|exec|create|sync|run|update|up|upgrade|inject|runpip)\b`)
+	installTool = regexp.MustCompile(`\b(npm|pnpm|yarn|bun|pip3?|uv|poetry|pipenv|pipx|pdm|conda|mamba|micromamba|pixi|volta|go|cargo|gem|bundle|deno|brew)\b`)
 	runnerTool  = regexp.MustCompile(`\b(npx|pnpx|bunx|uvx)\b`)
 	pipTool     = regexp.MustCompile(`^pip(3(\.\d+)?)?$`)
 	pythonTool  = regexp.MustCompile(`^(python(3(\.\d+)?)?|py)$`)
@@ -1141,7 +1142,7 @@ var verbTools = map[string]struct {
 	"pdm": {EcosystemPyPI, pipValued}, "conda": {EcosystemConda, condaValued}, "mamba": {EcosystemConda, condaValued},
 	"micromamba": {EcosystemConda, condaValued}, "pixi": {EcosystemConda, condaValued}, "go": {EcosystemGo, goValued},
 	"cargo": {EcosystemCargo, cargoValued}, "gem": {EcosystemGem, gemValued}, "bundle": {EcosystemGem, gemValued},
-	"deno": {EcosystemNPM, denoValued},
+	"deno": {EcosystemNPM, denoValued}, "brew": {EcosystemBrew, brewValued},
 }
 
 // dropFlagValue removes the value of a flag that the check does not know before the verb, such as the silent of
@@ -1326,6 +1327,14 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 		return installer{eco: EcosystemNPM, valued: denoValued, parse: parseDenoArg}, args, true
 	case tool == "deno" && firstArg(args, denoValued) == "run" && registrySpecifier(firstArg(dropWord(args, "run"), denoValued)):
 		return installer{eco: EcosystemNPM, valued: denoValued, parse: parseDenoArg, runner: true}, args, true
+	case tool == "brew":
+		brewVerb := firstArg(args, brewValued)
+		switch brewVerb {
+		case "install", "reinstall", "upgrade":
+			return installer{eco: EcosystemBrew, valued: brewValued, parse: parseBrewArg}, args, true
+		case "bundle":
+			return installer{eco: EcosystemBrew, valued: brewValued, parse: parseBrewArg, manifest: true}, args, true
+		}
 	}
 	return installer{}, nil, false
 }
@@ -1799,6 +1808,24 @@ func parseGoArg(arg string) Package {
 	name, spec, _ := strings.Cut(arg, "@")
 	p := Package{Ecosystem: EcosystemGo, Name: name, Spec: spec}
 	p.Version, _ = exactVersion(EcosystemGo, spec)
+	return p
+}
+
+func parseBrewArg(arg string) Package {
+	if notRegistry(arg) || strings.HasSuffix(strings.ToLower(arg), ".rb") {
+		return Package{Ecosystem: EcosystemBrew, Name: arg, Problem: problemNotRegistry}
+	}
+	// Strip official core/cask tap prefixes (e.g. homebrew/core/jq -> jq).
+	trimmed := arg
+	for _, prefix := range []string{"homebrew/core/", "homebrew/cask/"} {
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			trimmed = trimmed[len(prefix):]
+			break
+		}
+	}
+	name, spec, _ := strings.Cut(trimmed, "@")
+	p := Package{Ecosystem: EcosystemBrew, Name: name, Spec: spec}
+	p.Version, _ = exactVersion(EcosystemBrew, spec)
 	return p
 }
 

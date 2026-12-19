@@ -116,7 +116,12 @@ func parseDeviceReply(eco Ecosystem, input []devicePackage, out []byte) ([]devic
 		return nil, ErrFirewall
 	}
 	for i, d := range replies {
-		if d.Ecosystem != string(eco) || d.Name != input[i].Name || d.Version != input[i].Version || (d.Action != "block" && d.Action != "hide" && d.Action != "allow") {
+		switch d.Action {
+		case "block", "hide", "allow", "audit", "warn", "block_with_override":
+		default:
+			return nil, ErrFirewall
+		}
+		if d.Ecosystem != string(eco) || d.Name != input[i].Name || d.Version != input[i].Version {
 			return nil, ErrFirewall
 		}
 	}

@@ -44,6 +44,13 @@ else
   exit 1
 fi`
 
+const commitMsgScript = `if command -v nullify >/dev/null 2>&1; then
+  nullify git check-commit --hook --commit-msg "$1" || exit $?
+else
+  echo "nullify: the Nullify CLI is not on PATH, so the commit message was not checked. Install it, or run 'nullify hooks uninstall'." >&2
+  exit 1
+fi`
+
 const prePushScript = `nullify_refs=$(mktemp "${TMPDIR:-/tmp}/nullify-refs.XXXXXXXX") || exit 1
 trap 'rm -f -- "$nullify_refs"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -56,6 +63,7 @@ unset nullify_refs`
 
 var (
 	preCommitHook = gitHook{name: "pre-commit", script: preCommitScript}
+	commitMsgHook = gitHook{name: "commit-msg", script: commitMsgScript}
 	prePushHook   = gitHook{name: "pre-push", script: prePushScript}
 )
 
@@ -87,6 +95,7 @@ type hookPlan struct {
 
 var hooksFlags struct {
 	preCommit bool
+	commitMsg bool
 	prePush   bool
 	yes       bool
 }
@@ -135,8 +144,8 @@ var hooksUninstallCmd = &cobra.Command{
 		if err != nil {
 			return usageError("%w", err)
 		}
-		hooks := []gitHook{preCommitHook, prePushHook}
-		if hooksFlags.preCommit || hooksFlags.prePush {
+		hooks := []gitHook{preCommitHook, commitMsgHook, prePushHook}
+		if hooksFlags.preCommit || hooksFlags.commitMsg || hooksFlags.prePush {
 			hooks = selectedHooks()
 		}
 		for _, h := range hooks {
@@ -173,7 +182,7 @@ var hooksStatusCmd = &cobra.Command{
 			return usageError("%w", err)
 		}
 		fmt.Fprintf(out, "Git hooks folder: %s\n", dir)
-		for _, h := range []gitHook{preCommitHook, prePushHook} {
+		for _, h := range []gitHook{preCommitHook, commitMsgHook, prePushHook} {
 			fmt.Fprintf(out, "  %s: %s\n", h.name, hookStatus(filepath.Join(dir, h.name), h))
 		}
 		return printProjectHooks(cmd)
@@ -235,6 +244,7 @@ Review each command and the list of project files included in its approval.`,
 func init() {
 	for _, c := range []*cobra.Command{hooksInstallCmd, hooksUninstallCmd} {
 		c.Flags().BoolVar(&hooksFlags.preCommit, "pre-commit", false, "The pre-commit hook: scan the staged changes for secrets")
+		c.Flags().BoolVar(&hooksFlags.commitMsg, "commit-msg", false, "The commit-msg hook: check the commit message against Git firewall policy")
 		c.Flags().BoolVar(&hooksFlags.prePush, "pre-push", false, "The pre-push hook: review the commits you push")
 	}
 	hooksInstallCmd.Flags().BoolVar(&hooksFlags.yes, "yes", false, "Write the hooks without asking")
@@ -244,8 +254,11 @@ func init() {
 
 func selectedHooks() []gitHook {
 	var out []gitHook
-	if hooksFlags.preCommit || !hooksFlags.prePush {
+	if hooksFlags.preCommit || (!hooksFlags.commitMsg && !hooksFlags.prePush) {
 		out = append(out, preCommitHook)
+	}
+	if hooksFlags.commitMsg {
+		out = append(out, commitMsgHook)
 	}
 	if hooksFlags.prePush {
 		out = append(out, prePushHook)
@@ -521,7 +534,7 @@ func installManagedGitHooks(ctx context.Context, settings *managed.Settings) (ad
 	if err != nil {
 		return nil, []error{fmt.Errorf("your organisation requires Nullify git hooks, and Nullify could not tell whether the hooks folder %s is in the repository: %w", dir, err)}
 	}
-	for _, h := range []gitHook{preCommitHook, prePushHook} {
+	for _, h := range []gitHook{preCommitHook, commitMsgHook, prePushHook} {
 		if !slices.Contains(settings.RequiredGuardrails.GitHooks, h.name) {
 			continue
 		}

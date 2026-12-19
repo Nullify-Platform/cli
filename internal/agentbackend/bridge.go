@@ -11,16 +11,59 @@ import (
 	"time"
 )
 
+// BridgeToolProvider supplies an HTTP MCP handler and the allowlisted tool names exposed on it.
+type BridgeToolProvider interface {
+	Handler() http.Handler
+	Tools() []string
+}
+
+// StaticToolProvider pairs an MCP HTTP handler with an explicit tool allowlist.
+type StaticToolProvider struct {
+	handler http.Handler
+	tools   []string
+}
+
+// NewStaticToolProvider constructs a BridgeToolProvider from a handler and tool names.
+func NewStaticToolProvider(handler http.Handler, tools []string) *StaticToolProvider {
+	return &StaticToolProvider{
+		handler: handler,
+		tools:   append([]string(nil), tools...),
+	}
+}
+
+// Handler returns the underlying MCP HTTP handler.
+func (p *StaticToolProvider) Handler() http.Handler { return p.handler }
+
+// Tools returns a copy of the allowlisted tool names.
+func (p *StaticToolProvider) Tools() []string { return append([]string(nil), p.tools...) }
+
 // Bridge is a turn-scoped loopback capability, never a Nullify access token.
 type Bridge struct {
 	URL    string
 	Token  string
+	Tools  []string
 	server *http.Server
 	done   chan struct{}
 }
 
 // StartBridge serves only the supplied defensive handler on loopback.
 func StartBridge(ctx context.Context, handler http.Handler) (*Bridge, error) {
+	return StartBridgeWithProvider(ctx, NewStaticToolProvider(handler, nil))
+}
+
+// StartBridgeWithProvider serves the supplied MCP tool provider on loopback with
+// constant-time bearer verification, host pinning, and Origin rejection.
+func StartBridgeWithProvider(ctx context.Context, provider BridgeToolProvider) (*Bridge, error) {
+	var handler http.Handler
+	var tools []string
+	if provider != nil {
+		handler = provider.Handler()
+		tools = provider.Tools()
+	}
+	if handler == nil {
+		handler = http.NotFoundHandler()
+	}
+
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -30,8 +73,12 @@ func StartBridge(ctx context.Context, handler http.Handler) (*Bridge, error) {
 		_ = listener.Close()
 		return nil, err
 	}
-	b := &Bridge{URL: "http://" + listener.Addr().String() + "/mcp",
-		Token: hex.EncodeToString(secret), done: make(chan struct{})}
+	b := &Bridge{
+		URL:   "http://" + listener.Addr().String() + "/mcp",
+		Token: hex.EncodeToString(secret),
+		Tools: tools,
+		done:  make(chan struct{}),
+	}
 	b.server = &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,

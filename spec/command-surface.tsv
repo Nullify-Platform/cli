@@ -1,4 +1,4 @@
-nullify			ca-bundle,continue,debug,github-token,host,ide,model,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
+nullify			ca-bundle,continue,debug,github-token,host,ide,mode,model,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
 nullify actions				active
 nullify actions get	<id>			active
 nullify actions list			limit,page,state,team	active
@@ -1101,6 +1101,13 @@ nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
+nullify daemon			dir	active
+nullify daemon install-service			dry-run,no-enable	active
+nullify daemon serve			auto-start,stdio	active
+nullify daemon sessions			json	active
+nullify daemon start			foreground	active
+nullify daemon status			json	active
+nullify daemon stop				active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
 nullify doctor			firewall,managed,report,shell	active
@@ -1125,12 +1132,23 @@ nullify firewall doctor			shell	active
 nullify firewall setup			dry-run,shell,yes	active
 nullify firewall uninstall			dry-run,shell,yes	active
 nullify fix	<finding-id>		create-pr,no-wait,timeout,type,wait-for-pr	active
-nullify git	<command> [arguments...]		approval,directory,request-approval	active
+nullify gateway				active
+nullify gateway exec	[--provider anthropic|openai|all] -- <cmd> [args...]		provider	active
+nullify gateway proxy			json,port,provider	active
+nullify gateway status			json	active
+nullify git	<command> [arguments...]		approval,directory,override-reason,request-approval	active
 nullify hooks				active
 nullify hooks approve				active
-nullify hooks install			pre-commit,pre-push,yes	active
+nullify hooks install			commit-msg,pre-commit,pre-push,yes	active
+nullify hooks session-start			dir,hook,repo	active
 nullify hooks status				active
-nullify hooks uninstall			pre-commit,pre-push	active
+nullify hooks uninstall			commit-msg,pre-commit,pre-push	active
+nullify hosts				active
+nullify hosts add	<name>		agent,dir,env,remote-bin,ssh,transport	active
+nullify hosts doctor	<name>		json	active
+nullify hosts install-daemon	<name>		service	active
+nullify hosts list			json	active
+nullify hosts remove	<name>			active
 nullify init				active
 nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
 nullify integrations				active
@@ -1149,11 +1167,15 @@ nullify org list				active
 nullify org use	<name|id>			active
 nullify packages				active
 nullify packages aliases	[manager...]		powershell	active
+nullify packages audit	[dir]		fail-on,json,lockfile	active
 nullify packages check	[<ecosystem>:<name>[@version]...] [-- <install command>]		hook,json,manifest	active
 nullify packages docker				active
 nullify packages docker build	<context-directory>		dockerfile-sha256,ecosystem,file,gateway,tag	active
 nullify packages docker plan			ecosystem	active
-nullify packages run	-- <manager> [arguments...]		managed	active
+nullify packages explain	<ecosystem>:<name>[@version]		json	active
+nullify packages overrides			json,limit	active
+nullify packages request	<ecosystem>:<name>[@version]		days,json,reason	active
+nullify packages run	-- <manager> [arguments...]		managed,override-reason	active
 nullify packages shims	<new-directory>			active
 nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
 nullify pentest create-allowlist-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
@@ -1242,6 +1264,21 @@ nullify posture			all	active
 nullify repos				active
 nullify repos context	[owner/name]			active
 nullify review			base,fail-on,head,no-context,paths,staged	active
+nullify sandbox				active
+nullify sandbox approve	<id> <approval-id>		reason	active
+nullify sandbox attach	<id>		since-seq	active
+nullify sandbox create			agent,branch,budget-usd,json,mode,model,prompt,repo,repository-id,runtime,template,ttl	active
+nullify sandbox deny	<id> <approval-id>		reason	active
+nullify sandbox diff	<id>		json	active
+nullify sandbox get	<id>		json	active
+nullify sandbox list			json,limit,mine,mode,offset,repository-id,status	active
+nullify sandbox logs	<id>		follow,json,limit,since-seq	active
+nullify sandbox pause	<id>		reason	active
+nullify sandbox pr	<id>		base,body,draft,json,title	active
+nullify sandbox resume	<id>		reason	active
+nullify sandbox steer	<id> <message>			active
+nullify sandbox stop	<id>		kill,reason	active
+nullify sandbox templates			json	active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active
@@ -1331,10 +1368,10 @@ nullify selfhosted vulndata				active
 nullify selfhosted vulndata download			db-snapshot,dir	active
 nullify selfhosted vulndata import	<bundle>		apply,bucket-prefix,db-snapshot,descriptor,descriptor-signature,release-version,signature	active
 nullify selfhosted vulndata status				active
-nullify session			server	active
+nullify session			server,transport	active
 nullify session attach	<name>			active
 nullify session list				active
-nullify session new	<name>		agent,detach,dir	active
+nullify session new	<name>		agent,detach,dir,via-gateway	active
 nullify session stop	<name>		yes	active
 nullify status				active
 nullify threat				active
@@ -1348,6 +1385,8 @@ nullify tools list				active
 nullify tools run	-- <tool> [arguments...]			active
 nullify tools sync				active
 nullify update			background,check	active
+nullify usage				active
+nullify usage status			json	active
 nullify version				active
 nullify vuln	<CVE id>			active
 nullify whoami				active

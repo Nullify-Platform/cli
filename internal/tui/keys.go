@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"bufio"
 	"context"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
@@ -90,6 +93,8 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return runResume(m, "")
+	case "f5", "ctrl+a":
+		return m.toggleFleet()
 	case "esc":
 		if m.home.open && m.input.Value() == "" {
 			m.home.open = false
@@ -112,7 +117,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+o":
 		m.render.Verbose = !m.render.Verbose
-		m.scrollback.resize(m.render, m.width)
+		m.scrollback.resizeViewport(m.render, m.mainWidth(), m.height)
 		m.setHint("Showing short details.")
 		if m.render.Verbose {
 			m.setHint("Showing full details.")
@@ -276,6 +281,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 	case m.localPanel != nil:
 		m.localPanel.answer(m.localPanel.options[localNo].answer)
 		m.localPanel = nil
+		m.openNextAskPanel()
 		return m, nil
 	case m.serverPanel != nil:
 		return m.serverPanelKey("3", true)
@@ -485,6 +491,7 @@ func (m *model) refreshCompletions() tea.Cmd {
 				}
 			}
 		}
+		m.orderCompletionsByMode(word)
 		return nil
 	}
 
@@ -494,7 +501,11 @@ func (m *model) refreshCompletions() tea.Cmd {
 	}
 	if m.files == nil {
 		m.files = []string{}
-		return loadFiles(m.roots, m.opts.Cwd)
+		if !m.filesLoading {
+			m.filesLoading = true
+			return m.loadFilesAsync()
+		}
+		return nil
 	}
 	query = strings.ToLower(query)
 	for _, f := range m.files {
@@ -503,6 +514,51 @@ func (m *model) refreshCompletions() tea.Cmd {
 		}
 	}
 	return nil
+}
+
+var (
+	devCompletionPriority = map[string]int{
+		"home": 1, "help": 2, "clear": 3,
+		"review": 4, "diff": 5, "rewind": 6, "reviews": 7, "tickets": 8,
+		"agent": 9, "workflow": 10, "agents": 11, "tasks": 12, "init": 13,
+		"firewall": 14, "sandbox": 15, "daemon": 16, "mode": 17, "model": 18,
+		"add-dir": 19, "ide": 20, "memory": 21, "status": 22,
+	}
+	secCompletionPriority = map[string]int{
+		"home": 1, "help": 2, "clear": 3,
+		"inbox": 4, "findings": 5, "campaigns": 6, "posture": 7, "pentests": 8,
+		"approvals": 9, "network": 10, "security-review": 11, "firewall": 12, "overrides": 13,
+		"agents": 14, "agent": 15, "workflow": 16, "mode": 17, "search": 18,
+		"status": 19, "review": 20,
+	}
+)
+
+func (m *model) orderCompletionsByMode(typed string) {
+	if len(m.completions) <= 1 || m.personaMode == "" {
+		return
+	}
+	var priority map[string]int
+	switch m.personaMode {
+	case auth.ModeDev:
+		priority = devCompletionPriority
+	case auth.ModeSec:
+		priority = secCompletionPriority
+	default:
+		return
+	}
+	start := 0
+	if m.completions[0] == typed {
+		start = 1
+	}
+	rest := m.completions[start:]
+	sort.SliceStable(rest, func(i, j int) bool {
+		pi, oki := priority[strings.TrimPrefix(rest[i], "/")]
+		pj, okj := priority[strings.TrimPrefix(rest[j], "/")]
+		if oki && okj {
+			return pi < pj
+		}
+		return oki && !okj
+	})
 }
 
 // unnamedChoice reports that the user typed no name of a command, and that the highlighted one only matches by its
@@ -541,38 +597,235 @@ func (m *model) complete() {
 	m.completions = nil
 }
 
+var skippedIndexDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	"vendor":       true,
+	"target":       true,
+	"dist":         true,
+	".venv":        true,
+	".next":        true,
+	"build":        true,
+	"__pycache__":  true,
+}
+
+type gitignoreRule struct {
+	base     string // slash-separated dir relative to root, "" for root
+	pattern  string
+	negate   bool
+	dirOnly  bool
+	hasSlash bool
+}
+
+func loadGitignoreRules(root, dir string) []gitignoreRule {
+	f, err := os.Open(filepath.Join(dir, ".gitignore"))
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	relBase, err := filepath.Rel(root, dir)
+	if err != nil || relBase == "." {
+		relBase = ""
+	} else {
+		relBase = filepath.ToSlash(relBase)
+	}
+
+	var rules []gitignoreRule
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		negate := false
+		if strings.HasPrefix(line, "!") {
+			negate = true
+			line = line[1:]
+		}
+		dirOnly := strings.HasSuffix(line, "/")
+		if dirOnly {
+			line = strings.TrimSuffix(line, "/")
+		}
+		anchored := strings.HasPrefix(line, "/")
+		if anchored {
+			line = strings.TrimPrefix(line, "/")
+		}
+		if line == "" {
+			continue
+		}
+		rules = append(rules, gitignoreRule{
+			base:     relBase,
+			pattern:  line,
+			negate:   negate,
+			dirOnly:  dirOnly,
+			hasSlash: anchored || strings.Contains(line, "/"),
+		})
+	}
+	return rules
+}
+
+func matchGitignore(rules []gitignoreRule, relSlash string, isDir bool) bool {
+	ignored := false
+	for _, r := range rules {
+		if r.dirOnly && !isDir {
+			continue
+		}
+		rel := relSlash
+		if r.base != "" {
+			prefix := r.base + "/"
+			if !strings.HasPrefix(relSlash, prefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(relSlash, prefix)
+		}
+		if gitignorePatternMatch(r.pattern, rel, r.hasSlash) {
+			ignored = !r.negate
+		}
+	}
+	return ignored
+}
+
+func gitignorePatternMatch(pattern, rel string, hasSlash bool) bool {
+	if !hasSlash {
+		base := path.Base(rel)
+		if ok, _ := path.Match(pattern, base); ok {
+			return true
+		}
+		return false
+	}
+	if strings.Contains(pattern, "**") {
+		return matchDoubleStar(pattern, rel)
+	}
+	ok, _ := path.Match(pattern, rel)
+	return ok
+}
+
+func matchDoubleStar(pattern, rel string) bool {
+	parts := strings.Split(pattern, "**")
+	if len(parts) == 2 {
+		prefix := strings.TrimSuffix(parts[0], "/")
+		suffix := strings.TrimPrefix(parts[1], "/")
+		if prefix != "" && !strings.HasPrefix(rel, prefix+"/") && rel != prefix {
+			return false
+		}
+		rest := rel
+		if prefix != "" {
+			rest = strings.TrimPrefix(strings.TrimPrefix(rel, prefix), "/")
+		}
+		if suffix == "" {
+			return true
+		}
+		if ok, _ := path.Match(suffix, rest); ok {
+			return true
+		}
+		if ok, _ := path.Match(suffix, path.Base(rest)); ok {
+			return true
+		}
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == '/' {
+				if ok, _ := path.Match(suffix, rest[i+1:]); ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	ok, _ := path.Match(strings.ReplaceAll(pattern, "**", "*"), rel)
+	return ok
+}
+
+func (m model) loadFilesAsync() tea.Cmd {
+	roots := append([]string(nil), m.roots...)
+	cwd := m.opts.Cwd
+	parent := m.baseCtx()
+	return m.rt.track(func() tea.Msg {
+		return walkFiles(parent, roots, cwd)
+	})
+}
+
 // loadFiles lists the files under roots for @ completion with a plain walk, so no git command runs before the user
-// trusts the folder. Paths are relative to cwd. It skips .git and node_modules and stops after 10,000 files.
+// trusts the folder. Paths are relative to cwd. It skips common build/vendor directories, respects .gitignore rules,
+// and stops after 10,000 files.
 func loadFiles(roots []string, cwd string) tea.Cmd {
 	return func() tea.Msg {
-		files := []string{}
-		for _, root := range roots {
-			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
+		return walkFiles(context.Background(), roots, cwd)
+	}
+}
+
+func walkFiles(ctx context.Context, roots []string, cwd string) tea.Msg {
+	files := []string{}
+	for _, root := range roots {
+		if ctx.Err() != nil {
+			break
+		}
+		rulesByDepth := map[string][]gitignoreRule{}
+		rootRules := loadGitignoreRules(root, root)
+		rulesByDepth[root] = rootRules
+
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return fs.SkipAll
+			}
+			if err != nil {
+				return nil
+			}
+			if p == root {
+				return nil
+			}
+			if d.IsDir() && skippedIndexDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			relRoot, relErr := filepath.Rel(root, p)
+			if relErr == nil {
+				relSlash := filepath.ToSlash(relRoot)
+				parentRules := rulesForDir(root, filepath.Dir(p), rulesByDepth)
+				if matchGitignore(parentRules, relSlash, d.IsDir()) {
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
 					return nil
 				}
-				if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
-					return filepath.SkipDir
-				}
-				if d.IsDir() {
-					return nil
-				}
-				rel, err := filepath.Rel(cwd, path)
-				if err != nil {
-					return nil
-				}
-				if !utf8.ValidString(rel) || strings.ContainsAny(rel, "\n\t") || strings.IndexFunc(rel, chat.IsUnsafeRune) >= 0 {
-					return nil
-				}
-				files = append(files, filepath.ToSlash(rel))
-				if len(files) >= maxWalkFiles {
-					return fs.SkipAll
+			}
+			if d.IsDir() {
+				if nested := loadGitignoreRules(root, p); len(nested) > 0 {
+					parentRules := rulesForDir(root, filepath.Dir(p), rulesByDepth)
+					combined := make([]gitignoreRule, 0, len(parentRules)+len(nested))
+					combined = append(combined, parentRules...)
+					combined = append(combined, nested...)
+					rulesByDepth[p] = combined
 				}
 				return nil
-			})
+			}
+			rel, err := filepath.Rel(cwd, p)
+			if err != nil {
+				return nil
+			}
+			if !utf8.ValidString(rel) || strings.ContainsAny(rel, "\n\t") || strings.IndexFunc(rel, chat.IsUnsafeRune) >= 0 {
+				return nil
+			}
+			files = append(files, filepath.ToSlash(rel))
+			if len(files) >= maxWalkFiles {
+				return fs.SkipAll
+			}
+			return nil
+		})
+	}
+	sort.Strings(files)
+	return filesMsg{files: files}
+}
+
+func rulesForDir(root, dir string, cache map[string][]gitignoreRule) []gitignoreRule {
+	cur := dir
+	for {
+		if rules, ok := cache[cur]; ok {
+			return rules
 		}
-		sort.Strings(files)
-		return filesMsg{files: files}
+		if cur == root || cur == filepath.Dir(cur) {
+			return cache[root]
+		}
+		cur = filepath.Dir(cur)
 	}
 }
 

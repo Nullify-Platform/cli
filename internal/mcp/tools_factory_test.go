@@ -1,0 +1,386 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/stretchr/testify/require"
+)
+
+func newTestMCPServer(c *api.Client, toolSet ToolSet, d Defaults) *server.MCPServer {
+	s := server.NewMCPServer("test", "1", server.WithToolCapabilities(true))
+	registerTools(s, c, toolSet, d)
+	return s
+}
+
+func TestObservabilityTools(t *testing.T) {
+	t.Run("list telemetry sources", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			require.Equal(t, http.MethodGet, req.method)
+			require.Equal(t, "/admin/observability/sources", req.path)
+			return 200, `{"sources":[{"connectionId":"conn-dd","provider":"datadog","signals":["logs","traces"]}]}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetDev, Defaults{})
+		res := callFindingTool(t, s, "nullify_list_telemetry_sources", nil)
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "conn-dd")
+	})
+
+	t.Run("search logs auto-discovers source and sets signal=logs", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			switch req.path {
+			case "/admin/observability/sources":
+				return 200, `{"sources":[{"connectionId":"conn-loki","provider":"loki","signals":["logs"]}]}`
+			case "/admin/integrations/connections/conn-loki/observability/search":
+				require.Contains(t, string(req.body), `"signal":"logs"`)
+				require.Contains(t, string(req.body), `"query":"level=error"`)
+				return 200, `{"limited":false,"rows":[{"excerpt":"boom","service":"api"}]}`
+			}
+			return 404, `{}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetDev, Defaults{})
+		res := callFindingTool(t, s, "nullify_search_logs", map[string]any{"query": "level=error"})
+		require.False(t, res.IsError, res.Content)
+		require.Len(t, ft.requests, 2)
+		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "boom")
+	})
+
+	t.Run("search traces and get trace", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			require.Equal(t, "/admin/integrations/connections/conn-tempo/observability/search", req.path)
+			require.Contains(t, string(req.body), `"signal":"traces"`)
+			return 200, `{"limited":false,"rows":[{"traceId":"abc123"}]}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetSec, Defaults{})
+
+		res := callFindingTool(t, s, "nullify_search_traces", map[string]any{
+			"connection_id": "conn-tempo",
+			"query":         "service.name=checkout",
+		})
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, string(ft.requests[0].body), `"query":"service.name=checkout"`)
+
+		res = callFindingTool(t, s, "nullify_get_trace", map[string]any{
+			"connection_id": "conn-tempo",
+			"trace_id":      "deadbeef00112233",
+		})
+		require.False(t, res.IsError, res.Content)
+		require.Contains(t, string(ft.requests[1].body), `"query":"trace_id=deadbeef00112233"`)
+	})
+}
+
+func TestMemoryAndWaysOfWorkingTools(t *testing.T) {
+	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+		switch req.path {
+		case "/context/memories/search":
+			return 200, `{"results":[{"memory":{"id":"mem-1","content":"Always run migrations first","memoryType":"KNOWLEDGE"}}]}`
+		case "/context/memories/grep":
+			return 200, `{"count":1,"memories":[{"id":"mem-2","content":"Use sqlc"}]}`
+		case "/context/memories":
+			return 200, `{"memory":{"id":"mem-3","content":"New fact"}}`
+		case "/context/memories/mem-3/retract":
+			return 200, `{"memory":{"id":"mem-3","status":"retracted"}}`
+		case "/context/organization":
+			return 200, `{"organization":{"name":"Acme Corp"}}`
+		}
+		return 404, `{}`
+	}}
+	s := newTestMCPServer(testClient(ft), ToolSetAll, Defaults{Repository: "acme/api"})
+
+	res := callFindingTool(t, s, "nullify_recall_memories", map[string]any{
+		"query":          "migrations",
+		"repository":     "acme/api",
+		"file_path":      "db/migrate.go",
+		"finding_id":     "f-9",
+		"anchors":        "custom:1",
+		"memory_class":   "procedural",
+		"min_trust_tier": 2,
+	})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, string(ft.requests[0].body), `"repo:acme/api"`)
+	require.Contains(t, string(ft.requests[0].body), `"file:db/migrate.go"`)
+	require.Contains(t, string(ft.requests[0].body), `"finding:f-9"`)
+	require.Contains(t, string(ft.requests[0].body), `"memoryClass":"procedural"`)
+	require.Contains(t, string(ft.requests[0].body), `"minTrustTier":2`)
+
+	res = callFindingTool(t, s, "nullify_grep_memories", map[string]any{"pattern": "sqlc"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "Use sqlc")
+
+	res = callFindingTool(t, s, "nullify_save_memory", map[string]any{
+		"content":      "All APIs enforce tenant scoping",
+		"memory_class": "procedural",
+		"scope":        "REPOSITORY",
+	})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "mem-3")
+
+	res = callFindingTool(t, s, "nullify_retract_memory", map[string]any{
+		"memory_id": "mem-3",
+		"reason":    "superseded",
+	})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, `"status":"retracted"`)
+
+	res = callFindingTool(t, s, "nullify_get_ways_of_working", map[string]any{"team": "platform"})
+	require.False(t, res.IsError, res.Content)
+	text := res.Content[0].(mcp.TextContent).Text
+	require.Contains(t, text, "Always run migrations first")
+	require.Contains(t, text, `"team":"platform"`)
+}
+
+func TestOrgOwnershipTools(t *testing.T) {
+	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+		switch req.path {
+		case "/admin/code-ownership":
+			return 200, `{"team":"Payments","lead":"alice","slackChannel":"#payments","ticketProject":"PAY"}`
+		case "/admin/teams/team-1":
+			return 200, `{"team":{"id":"team-1","name":"Payments"}}`
+		case "/admin/org-chart/search":
+			return 200, `{"people":[{"name":"Alice"}],"teams":[{"name":"Payments"}]}`
+		}
+		return 404, `{}`
+	}}
+	s := newTestMCPServer(testClient(ft), ToolSetDev, Defaults{Repository: "acme/payments"})
+
+	res := callFindingTool(t, s, "nullify_who_owns", map[string]any{
+		"repository_id": "repo-42",
+		"file_path":     "pkg/billing/charge.go",
+	})
+	require.False(t, res.IsError, res.Content)
+	require.Equal(t, "/admin/code-ownership", ft.requests[0].path)
+	require.Equal(t, "repo-42", ft.queries[0].Get("repositoryId"))
+	require.Equal(t, "pkg/billing/charge.go", ft.queries[0].Get("filePath"))
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "#payments")
+
+	res = callFindingTool(t, s, "nullify_get_team", map[string]any{"team_id": "team-1"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "Payments")
+
+	res = callFindingTool(t, s, "nullify_search_org_chart", map[string]any{"query": "Alice", "limit": 5})
+	require.False(t, res.IsError, res.Content)
+	require.Equal(t, "Alice", ft.queries[2].Get("q"))
+	require.Equal(t, "5", ft.queries[2].Get("limit"))
+}
+
+func TestAssetGraphVaultRecipeAndSandboxTools(t *testing.T) {
+	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+		switch req.path {
+		case "/context/asset-graph/nodes/node-1/neighbourhood":
+			return 200, `{"nodes":[{"id":"node-1"},{"id":"node-2"}]}`
+		case "/context/asset-graph/nodes/node-1/reachability":
+			return 200, `{"isInternetFacing":true,"path":[{"id":"internet"}]}`
+		case "/context/asset-graph/attack-paths":
+			return 200, `{"attackPaths":[{"id":"ap-1"}]}`
+		case "/context/vault/file":
+			return 200, `{"files":[{"documentId":"doc-1","fileName":"runbook.md"}]}`
+		case "/context/vault/document/doc-1/text":
+			return 200, `{"documentId":"doc-1","fileName":"runbook.md","text":"Restart procedure"}`
+		case "/context/repositories/repo-7/execution-recipes":
+			return 200, `{"recipes":[{"buildCommand":"go build ./...","testCommand":"go test ./..."}]}`
+		case "/pkgfirewall/exception-requests/explain":
+			return 200, `{"decision":"allow","ecosystem":"npm","name":"lodash"}`
+		case "/manager/sandboxes":
+			if req.method == http.MethodPost {
+				return 200, `{"sessionId":"sbx-99","status":"starting"}`
+			}
+			return 200, `{"sandboxes":[{"sessionId":"sbx-1","status":"running"}]}`
+		case "/manager/sandboxes/sbx-1/diff":
+			return 200, `{"diff":"--- a/main.go\n+++ b/main.go"}`
+		}
+		return 404, `{}`
+	}}
+	s := newTestMCPServer(testClient(ft), ToolSetAll, Defaults{Repository: "acme/api"})
+
+	res := callFindingTool(t, s, "nullify_get_asset_neighbourhood", map[string]any{"node_id": "node-1", "depth": 2})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "node-2")
+
+	res = callFindingTool(t, s, "nullify_get_asset_reachability", map[string]any{"node_id": "node-1", "port": 443})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, `"isInternetFacing":true`)
+
+	res = callFindingTool(t, s, "nullify_get_attack_paths", map[string]any{"node_id": "node-1", "has_critical_finding": true})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "ap-1")
+
+	res = callFindingTool(t, s, "nullify_list_vault_documents", map[string]any{"search": "runbook"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "runbook.md")
+
+	res = callFindingTool(t, s, "nullify_read_vault_document", map[string]any{"document_id": "doc-1"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "Restart procedure")
+
+	res = callFindingTool(t, s, "nullify_get_execution_recipe", map[string]any{"repository_id": "repo-7"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "go test ./...")
+
+	res = callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "npm", "name": "lodash", "version": "4.17.21"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "lodash")
+
+	res = callFindingTool(t, s, "nullify_list_sandboxes", map[string]any{"mode": "coding"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "sbx-1")
+
+	res = callFindingTool(t, s, "nullify_create_sandbox", map[string]any{"prompt": "fix failing tests", "mode": "coding"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "sbx-99")
+
+	res = callFindingTool(t, s, "nullify_get_sandbox_diff", map[string]any{"sandbox_id": "sbx-1"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "main.go")
+}
+
+func TestScanDiffSecurityTool(t *testing.T) {
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+
+	runGit("init")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "app.go"), []byte("package app\n"), 0o600))
+	runGit("add", "app.go")
+	runGit("commit", "-m", "initial")
+
+	vulnCode := "package app\n\nimport \"crypto/tls\"\n\nvar cfg = &tls.Config{InsecureSkipVerify: true}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "app.go"), []byte(vulnCode), 0o600))
+
+	s := newTestMCPServer(testClient(&fakeTransport{}), ToolSetDev, Defaults{})
+	res := callFindingTool(t, s, "nullify_scan_diff_security", map[string]any{"dir": dir})
+	require.False(t, res.IsError, res.Content)
+
+	var out diffSecurityResult
+	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &out))
+	require.Equal(t, 1, out.FilesScanned)
+	require.NotEmpty(t, out.SASTFindings)
+	require.Equal(t, "tls-insecure-skip-verify", out.SASTFindings[0].RuleID)
+
+	// Poisoned repo git config must not execute arbitrary commands during scanGitDiffSAST.
+	pwnFile := filepath.Join(dir, "pwned")
+	runGit("config", "diff.external", "sh -c 'touch "+pwnFile+"'")
+	runGit("config", "core.fsmonitor", "sh -c 'touch "+pwnFile+"'")
+	res2 := callFindingTool(t, s, "nullify_scan_diff_security", map[string]any{"dir": dir})
+	require.False(t, res2.IsError, res2.Content)
+	require.NoFileExists(t, pwnFile)
+}
+
+func TestWidenedDefensiveServer(t *testing.T) {
+	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+		switch req.path {
+		case "/admin/observability/sources":
+			return 200, `{"sources":[{"connectionId":"conn-1","provider":"datadog"}]}`
+		case "/admin/code-ownership":
+			return 200, `{"team":"Platform","slackChannel":"#platform"}`
+		case "/context/memories/search":
+			return 200, `{"results":[{"memory":{"id":"m1","content":"Use Postgres"}}]}`
+		case "/context/repositories/r1/execution-recipes":
+			return 200, `{"recipes":[{"testCommand":"make test"}]}`
+		case "/pkgfirewall/exception-requests/explain":
+			return 200, `{"decision":"allow"}`
+		}
+		return 200, `{}`
+	}}
+
+	s := NewDefensiveServer(testClient(ft), Defaults{Repository: "acme/app"})
+	registered := make([]string, 0, len(s.ListTools()))
+	for name := range s.ListTools() {
+		registered = append(registered, name)
+	}
+	require.ElementsMatch(t, DefensiveTools(), registered)
+	require.Len(t, DefensiveTools(), 12)
+
+	res := callFindingTool(t, s, "nullify_list_telemetry_sources", nil)
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "datadog")
+
+	res = callFindingTool(t, s, "nullify_who_owns", map[string]any{"repository_id": "r1"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "#platform")
+
+	res = callFindingTool(t, s, "nullify_recall_memories", map[string]any{"query": "database"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "Use Postgres")
+
+	res = callFindingTool(t, s, "nullify_get_execution_recipe", map[string]any{"repository_id": "r1"})
+	require.False(t, res.IsError, res.Content)
+	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "make test")
+
+	res = callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "pypi", "name": "requests"})
+	require.False(t, res.IsError, res.Content)
+
+	blocked := callFindingTool(t, s, "nullify_who_owns", map[string]any{"repository_id": "r1", "org": "other"})
+	require.True(t, blocked.IsError)
+	require.Contains(t, blocked.Content[0].(mcp.TextContent).Text, "scope overrides are not allowed")
+}
+
+func TestNewMCPResources(t *testing.T) {
+	ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+		switch req.path {
+		case "/admin/repositories":
+			return 200, `{"repositories":[{"owner":"acme","repository":"api","repositoryId":"r1","isEnrolled":true}]}`
+		case "/context/repositories/r1":
+			return 200, `{"repository":{"description":"Core API"}}`
+		case "/context/organization":
+			return 200, `{"organization":{"name":"Acme"}}`
+		case "/admin/organization":
+			return 200, `{"name":"Acme"}`
+		case "/context/memories/search":
+			return 200, `{"results":[{"memory":{"id":"m1","content":"Require PR reviews"}}]}`
+		case "/admin/code-ownership":
+			return 200, `{"team":"Core","slackChannel":"#core"}`
+		}
+		return 404, `{}`
+	}}
+
+	s := server.NewMCPServer("test", "1", server.WithResourceCapabilities(false, false))
+	registerResources(s, testClient(ft), Defaults{Repository: "acme/api"})
+
+	for _, tc := range []struct {
+		uri  string
+		want string
+	}{
+		{"nullify://repo-context", "Core API"},
+		{"nullify://standing-rules", "Require PR reviews"},
+		{"nullify://org-context", "Acme"},
+		{"nullify://ownership/current", "#core"},
+	} {
+		t.Run(tc.uri, func(t *testing.T) {
+			msg, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "resources/read",
+				"params":  map[string]any{"uri": tc.uri},
+			})
+			require.NoError(t, err)
+			out, err := json.Marshal(s.HandleMessage(context.Background(), msg))
+			require.NoError(t, err)
+			require.NotContains(t, string(out), `"error"`, string(out))
+			require.Contains(t, string(out), tc.want)
+		})
+	}
+}
+
+func TestToolSurfaceBackwardsCompatible(t *testing.T) {
+	content, err := os.ReadFile(toolSnapshot)
+	require.NoError(t, err)
+	base, err := ParseToolSurface(string(content))
+	require.NoError(t, err)
+	require.NoError(t, CheckToolSurface(base, ToolSurface(), Decisions))
+}

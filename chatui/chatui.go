@@ -10,6 +10,7 @@ package chatui
 import (
 	"context"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/tui"
 )
@@ -40,6 +41,44 @@ type ExternalCommand = tui.ExternalCommand
 
 // CommandResult is the output of an ExternalCommand.
 type CommandResult = tui.CommandResult
+
+// Persona mode types and constants.
+type PersonaMode = auth.PersonaMode
+
+const (
+	ModeDev = auth.ModeDev
+	ModeSec = auth.ModeSec
+)
+
+// Budget and Home dashboard types.
+type (
+	BudgetStatus = tui.BudgetStatus
+	HomeSection  = tui.HomeSection
+)
+
+// Multi-agent fleet types and constants.
+type (
+	FleetTarget    = tui.FleetTarget
+	FleetStatus    = tui.FleetStatus
+	FleetApproval  = tui.FleetApproval
+	FleetAgent     = tui.FleetAgent
+	FleetProvider  = tui.FleetProvider
+	FleetCallbacks = tui.FleetCallbacks
+)
+
+const (
+	FleetTargetLocal    = tui.FleetTargetLocal
+	FleetTargetDaemon   = tui.FleetTargetDaemon
+	FleetTargetSandbox  = tui.FleetTargetSandbox
+	FleetTargetWorkflow = tui.FleetTargetWorkflow
+
+	FleetStatusNeedsApproval = tui.FleetStatusNeedsApproval
+	FleetStatusRunning       = tui.FleetStatusRunning
+	FleetStatusPaused        = tui.FleetStatusPaused
+	FleetStatusCompleted     = tui.FleetStatusCompleted
+	FleetStatusFailed        = tui.FleetStatusFailed
+	FleetStatusStopped       = tui.FleetStatusStopped
+)
 
 // Session events.
 type (

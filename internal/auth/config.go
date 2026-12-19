@@ -13,7 +13,8 @@ type Config struct {
 	Host    string `json:"host"`
 	Backend string `json:"backend,omitempty"`
 	// Adapter is an executable and literal arguments, never a shell command.
-	Adapter []string `json:"adapter,omitempty"`
+	Adapter []string    `json:"adapter,omitempty"`
+	Mode    PersonaMode `json:"mode,omitempty"`
 }
 
 func configDir() (string, error) {

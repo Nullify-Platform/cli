@@ -22,6 +22,7 @@ const (
 	EcosystemGo      Ecosystem = "go"
 	EcosystemCargo   Ecosystem = "cargo"
 	EcosystemGem     Ecosystem = "gem"
+	EcosystemBrew    Ecosystem = "brew"
 	// EcosystemJSR is the JSR registry of Deno packages, which the package firewall does not cover.
 	EcosystemJSR Ecosystem = "jsr"
 )
@@ -29,7 +30,7 @@ const (
 // Covered reports whether the package firewall has policy for the ecosystem.
 func (e Ecosystem) Covered() bool {
 	switch e {
-	case EcosystemNPM, EcosystemPyPI, EcosystemConda, EcosystemPyTorch, EcosystemGo, EcosystemCargo, EcosystemGem:
+	case EcosystemNPM, EcosystemPyPI, EcosystemConda, EcosystemPyTorch, EcosystemGo, EcosystemCargo, EcosystemGem, EcosystemBrew:
 		return true
 	default:
 		return false
@@ -40,8 +41,8 @@ func (e Ecosystem) requiresPin() bool {
 	return e == EcosystemGo || e == EcosystemCargo || e == EcosystemGem
 }
 
-// ParseEcosystem parses an ecosystem name. It accepts pip and python as pypi, and crates and rubygems as cargo
-// and gem.
+// ParseEcosystem parses an ecosystem name. It accepts pip and python as pypi, crates and rubygems as cargo
+// and gem, and homebrew as brew.
 func ParseEcosystem(s string) (Ecosystem, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "npm", "node", "yarn", "pnpm":
@@ -58,8 +59,10 @@ func ParseEcosystem(s string) (Ecosystem, error) {
 		return EcosystemCargo, nil
 	case "gem", "rubygems", "ruby":
 		return EcosystemGem, nil
+	case "brew", "homebrew":
+		return EcosystemBrew, nil
 	}
-	return "", fmt.Errorf("%w %q: use npm, pypi, conda, pytorch, go, cargo or gem", ErrUnknownEcosystem, s)
+	return "", fmt.Errorf("%w %q: use npm, pypi, conda, pytorch, go, cargo, gem or brew", ErrUnknownEcosystem, s)
 }
 
 // Package is one package to check. Spec is the version or range as the command or manifest gives it; Version is
@@ -127,7 +130,10 @@ func splitAt(s string) (name, spec string) {
 	return s[:i], s[i+1:]
 }
 
-var gemVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+var (
+	gemVersion  = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	brewVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z_-]+)*$`)
+)
 
 // exactVersion returns the version that spec pins, if it pins one.
 func exactVersion(e Ecosystem, spec string) (string, bool) {
@@ -160,6 +166,11 @@ func exactVersion(e Ecosystem, spec string) (string, bool) {
 	case EcosystemGem:
 		v := strings.TrimSpace(strings.TrimPrefix(spec, "="))
 		if gemVersion.MatchString(v) {
+			return v, true
+		}
+	case EcosystemBrew:
+		v := strings.TrimSpace(strings.TrimPrefix(spec, "="))
+		if brewVersion.MatchString(v) {
 			return v, true
 		}
 	}

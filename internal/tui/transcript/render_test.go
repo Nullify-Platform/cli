@@ -89,3 +89,38 @@ func TestRender(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkdownRendererLRUBounded(t *testing.T) {
+	r := &Renderer{Theme: NewTheme(true)}
+	for _, w := range []int{60, 70, 80, 90, 100, 110, 80, 120} {
+		_ = r.Render(AnswerItem{Markdown: "**hello** `world`"}, w)
+		r.mu.Lock()
+		n := len(r.markdown)
+		r.mu.Unlock()
+		if n > maxMarkdownCache {
+			t.Fatalf("cache grew past %d entries: got %d", maxMarkdownCache, n)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.markdown) != maxMarkdownCache {
+		t.Fatalf("expected %d cached widths, got %d", maxMarkdownCache, len(r.markdown))
+	}
+	// Most recent widths should be 118, 78, 108, 98 (width-2 for plain markdown <= 98, or width-2 for AnswerItem).
+	// Specifically 120->98 (capped at 98 -> 96), 80->78, 110->96, 100->96 etc. Test with table markdown to avoid 98 cap.
+	r2 := &Renderer{Theme: NewTheme(true)}
+	for _, w := range []int{60, 70, 80, 90, 70, 100} {
+		_ = r2.Render(AnswerItem{Markdown: "| a | b |\n| - | - |\n| 1 | 2 |"}, w)
+	}
+	r2.mu.Lock()
+	defer r2.mu.Unlock()
+	want := []int{98, 68, 88, 78}
+	if len(r2.markdown) != len(want) {
+		t.Fatalf("expected %d entries, got %d", len(want), len(r2.markdown))
+	}
+	for i, w := range want {
+		if r2.markdown[i].width != w {
+			t.Fatalf("lru[%d] = %d, want %d", i, r2.markdown[i].width, w)
+		}
+	}
+}

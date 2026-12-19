@@ -18,6 +18,10 @@ var (
 	ErrAccessRefused = errors.New("refused access")
 	// ErrFirewall is returned when the package policy could not be read.
 	ErrFirewall = errors.New("the package policy could not be read")
+	// ErrOverride is returned when a package firewall break-glass override could not be recorded.
+	ErrOverride = errors.New("the package firewall override could not be recorded")
+	// ErrListOverrides is returned when package firewall break-glass overrides could not be read.
+	ErrListOverrides = errors.New("the package firewall overrides could not be read")
 	// ErrRegistry is returned when the public registry could not give a version.
 	ErrRegistry = errors.New("the public registry could not give a version")
 	// ErrNoMatchingVersion is returned when no published version matches the requested range.

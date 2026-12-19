@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/toolchain"
 	"github.com/spf13/cobra"
@@ -19,7 +22,7 @@ var packageManagers = map[string]pkgpolicy.Ecosystem{
 	"pip": "pypi", "pip3": "pypi", "uv": "pypi", "uvx": "pypi", "pipx": "pypi", "poetry": "pypi", "pdm": "pypi", "pipenv": "pypi",
 	"conda": "conda", "mamba": "conda", "micromamba": "conda", "pixi": "conda",
 	"deno": "npm", "volta": "npm", "cargo": pkgpolicy.EcosystemCargo, "go": pkgpolicy.EcosystemGo,
-	"gem": pkgpolicy.EcosystemGem, "bundle": pkgpolicy.EcosystemGem,
+	"gem": pkgpolicy.EcosystemGem, "bundle": pkgpolicy.EcosystemGem, "brew": pkgpolicy.EcosystemBrew,
 }
 
 var packagesRunCmd = &cobra.Command{
@@ -32,14 +35,26 @@ var packagesRunCmd = &cobra.Command{
 			return usageError("use packages run -- followed by a supported manager and its arguments")
 		}
 		required, _ := cmd.Flags().GetBool("managed")
-		return runCheckedPackage(cmd, args, required)
+		overrideReason, _ := cmd.Flags().GetString("override-reason")
+		return runCheckedPackageWithOverride(cmd, args, required, overrideReason)
 	},
 }
 
 func runCheckedPackage(cmd *cobra.Command, args []string, required bool) error {
+	return runCheckedPackageWithOverride(cmd, args, required, "")
+}
+
+func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required bool, overrideReason string) error {
 	eco := launchEcosystem(args[0])
 	if err := validateManagedRun(managedSettings, args, required, os.Environ()); err != nil {
 		return err
+	}
+	if overrideReason != "" {
+		clean, err := pkgpolicy.ValidateOverrideReason(overrideReason)
+		if err != nil {
+			return usageError("%w", err)
+		}
+		overrideReason = clean
 	}
 	command, err := shellJoin(args)
 	if err != nil {
@@ -54,14 +69,8 @@ func runCheckedPackage(cmd *cobra.Command, args []string, required bool) error {
 	if install {
 		report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).CheckManager(ctx, pkgs, args[0])
 		report.DenyUnchecked = true
-		if report.Outcome() != pkgpolicy.OutcomeAllowed {
-			fmt.Fprint(cmd.ErrOrStderr(), report.Text())
-			return packagesExit(report)
-		}
-		for _, v := range report.Verdicts {
-			if v.Reason != "" {
-				fmt.Fprintln(cmd.ErrOrStderr(), v.Line())
-			}
+		if err := enforcePackageRunReport(ctx, cmd.ErrOrStderr(), report, args, command, overrideReason); err != nil {
+			return err
 		}
 	}
 	if host := managedGateway(); host != "" && (!install || !slices.ContainsFunc(pkgs, func(p pkgpolicy.Package) bool { return p.Ecosystem == eco })) {
@@ -70,6 +79,102 @@ func runCheckedPackage(cmd *cobra.Command, args []string, required bool) error {
 		}
 	}
 	return runNativeManager(ctx, args)
+}
+
+func resolvePackagePolicySettings(ctx context.Context) (pkgpolicy.PolicySettings, *api.Client) {
+	defaults := pkgpolicy.PolicySettings{
+		EnforcementTier:        "",
+		OverrideNotifySecurity: true,
+	}
+	if managedGateway() != "" || managedHookState.loadErr != nil {
+		return defaults, nil
+	}
+	signedIn, err := resolveCommandAuth(ctx)
+	if err != nil {
+		return defaults, nil
+	}
+	c, err := orgAPIClient(ctx, signedIn, signedIn.QueryParams)
+	if err != nil {
+		return defaults, nil
+	}
+	settings, err := pkgpolicy.FetchPolicySettings(ctx, c)
+	if err != nil {
+		return defaults, c
+	}
+	return settings, c
+}
+
+func enforcePackageRunReport(ctx context.Context, errOut io.Writer, report pkgpolicy.Report, args []string, command, overrideReason string) error {
+	var settings pkgpolicy.PolicySettings
+	var client *api.Client
+	if report.Outcome() != pkgpolicy.OutcomeAllowed {
+		settings, client = resolvePackagePolicySettings(ctx)
+	}
+	return evaluateAndEnforcePackageRun(ctx, errOut, report, settings, client, args, command, overrideReason)
+}
+
+func evaluateAndEnforcePackageRun(
+	ctx context.Context,
+	errOut io.Writer,
+	report pkgpolicy.Report,
+	settings pkgpolicy.PolicySettings,
+	client *api.Client,
+	args []string,
+	command string,
+	overrideReason string,
+) error {
+	eval := report.EvaluateTier(settings.EnforcementTier, settings.AllowLicenseOverride)
+	if eval.Allow {
+		if eval.Silent {
+			return nil
+		}
+		for _, v := range eval.Warned {
+			fmt.Fprintf(errOut, "Warning: %s\n", v.Line())
+		}
+		for _, v := range report.Verdicts {
+			if v.Status == pkgpolicy.StatusAllowed && v.Reason != "" {
+				fmt.Fprintln(errOut, v.Line())
+			}
+		}
+		return nil
+	}
+
+	if overrideReason != "" {
+		if !eval.Overridable {
+			fmt.Fprint(errOut, report.Text())
+			return withExitCode(ExitFindings, errors.New("this package block cannot be overridden (hard block or non-overridable rule such as malware, canary, tenant_deny, or disallowed license rule)"))
+		}
+		cleanReason, err := pkgpolicy.ValidateOverrideReason(overrideReason)
+		if err != nil {
+			return usageError("%w", err)
+		}
+		for _, v := range eval.Blocked {
+			_, postErr := pkgpolicy.PostOverride(ctx, client, pkgpolicy.OverrideRequest{
+				Ecosystem:      string(v.Package.Ecosystem),
+				PackageName:    v.Package.Name,
+				PackageVersion: v.Package.Version,
+				Rule:           v.Rule,
+				Reason:         cleanReason,
+				Command:        command,
+			})
+			if postErr != nil && settings.OverrideNotifySecurity {
+				return withExitCode(ExitFindings, fmt.Errorf("cannot notify security team of package override: %w", postErr))
+			}
+		}
+		fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s) and security team notified.\n", chat.SafeLine(cleanReason))
+		return nil
+	}
+
+	fmt.Fprint(errOut, report.Text())
+	if eval.Overridable {
+		fmt.Fprintf(errOut, "  To override (notifies security team): %s\n", pkgpolicy.OverrideCommandHint(args))
+	}
+	for _, v := range eval.Blocked {
+		if v.Requestable {
+			fmt.Fprintf(errOut, "  To request an exception: %s\n", pkgpolicy.ExceptionRequestHint(v.Package))
+		}
+	}
+	return packagesExit(report)
 }
 
 func runNativeManager(ctx context.Context, args []string) error {

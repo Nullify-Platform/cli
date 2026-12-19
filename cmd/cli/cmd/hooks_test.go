@@ -185,3 +185,19 @@ func TestPrintProjectHooksQuotesCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestCommitMsgHookInstallAndUninstall(t *testing.T) {
+	dir := t.TempDir()
+	plan, err := planInstall(dir, commitMsgHook)
+	require.NoError(t, err)
+	require.Equal(t, "create", plan.action)
+	require.Contains(t, plan.content, `nullify git check-commit --hook --commit-msg "$1"`)
+	require.NoError(t, writeHook(plan.path, plan.content))
+	require.Equal(t, "installed", hookStatus(plan.path, commitMsgHook))
+
+	removed, deleted, err := uninstallHook(plan.path, commitMsgHook)
+	require.NoError(t, err)
+	require.True(t, removed)
+	require.True(t, deleted)
+	require.Equal(t, "not installed", hookStatus(plan.path, commitMsgHook))
+}

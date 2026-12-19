@@ -17,7 +17,7 @@ func TestBackendConfigAcrossRestarts(t *testing.T) {
 	cfg, err = BackendConfig()
 	require.NoError(t, err)
 	require.Equal(t, "websocket", cfg.Backend, "old host-only config")
-	for _, name := range []string{"claude-code", "codex", "websocket"} {
+	for _, name := range []string{"gateway", "claude-code", "codex", "cursor-agent", "antigravity", "websocket"} {
 		require.NoError(t, SelectBackend(name))
 		cfg, err = BackendConfig()
 		require.NoError(t, err)
@@ -119,4 +119,58 @@ func TestOrgRecommendation(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestBackendOptionsPersistenceAndFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	opts, err := LoadBackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, BackendOptions{}, opts)
+
+	require.NoError(t, SelectBackendWithOptions(BackendClaudeCode, new(true), new(true)))
+	cfg, opts, err := ResolveBackendWithOptions("", "")
+	require.NoError(t, err)
+	require.Equal(t, BackendClaudeCode, cfg.Backend)
+	require.True(t, opts.ViaGateway)
+	require.True(t, opts.CodingMode)
+
+	require.NoError(t, saveLogin("acme.nullify.ai", func(Credentials, Hosts) {}))
+	cfg, opts, err = ResolveBackendWithOptions("", "")
+	require.NoError(t, err)
+	require.Equal(t, "acme.nullify.ai", cfg.Host)
+	require.Equal(t, BackendClaudeCode, cfg.Backend)
+	require.True(t, opts.ViaGateway)
+	require.True(t, opts.CodingMode)
+
+	require.NoError(t, SelectBackendWithOptions("", new(false), nil))
+	opts, err = LoadBackendOptions()
+	require.NoError(t, err)
+	require.False(t, opts.ViaGateway)
+	require.True(t, opts.CodingMode)
+
+	require.Error(t, SelectBackendWithOptions("nonexistent", new(true), new(false)))
+	opts, err = LoadBackendOptions()
+	require.NoError(t, err)
+	require.False(t, opts.ViaGateway)
+	require.True(t, opts.CodingMode)
+
+	backendPath := filepath.Join(os.Getenv("HOME"), ".nullify", "backend.json")
+	info, err := os.Stat(backendPath)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+}
+
+func TestBackendOptionsFallbackFromConfigJSON(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(os.Getenv("HOME"), ".nullify")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	cfgPath := filepath.Join(dir, "config.json")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`{"host":"acme.nullify.ai","backend":"cursor-agent","viaGateway":true,"codingMode":true}`), 0600))
+
+	cfg, opts, err := ResolveBackendWithOptions("", "")
+	require.NoError(t, err)
+	require.Equal(t, BackendCursorAgent, cfg.Backend)
+	require.True(t, opts.ViaGateway)
+	require.True(t, opts.CodingMode)
 }

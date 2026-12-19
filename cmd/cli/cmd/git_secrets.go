@@ -32,7 +32,7 @@ type pushReply struct {
 }
 
 func gitSecretCheck(authCtx *commandAuthContext, repo string, policy gitfirewall.Policy) gitfirewall.Check {
-	if policy.Secrets == gitfirewall.Off {
+	if !policy.Secrets.Enabled() {
 		return nil
 	}
 	tenant, err := chat.TenantFromQuery(authCtx.QueryParams)

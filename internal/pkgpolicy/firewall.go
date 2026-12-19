@@ -27,15 +27,17 @@ type Explainer interface {
 
 // Decision is the policy decision for one package version.
 type Decision struct {
-	Ecosystem      string       `json:"ecosystem"`
-	Name           string       `json:"name"`
-	PackageVersion string       `json:"packageVersion"`
-	Action         string       `json:"action"`
-	Rule           string       `json:"rule"`
-	Reason         string       `json:"reason"`
-	RetryAfter     *time.Time   `json:"retryAfter"`
-	Requestable    bool         `json:"requestable"`
-	OpenRequest    *OpenRequest `json:"openRequest"`
+	Ecosystem       string          `json:"ecosystem"`
+	Name            string          `json:"name"`
+	PackageVersion  string          `json:"packageVersion"`
+	Action          string          `json:"action"`
+	Rule            string          `json:"rule"`
+	Reason          string          `json:"reason"`
+	RetryAfter      *time.Time      `json:"retryAfter"`
+	Requestable     bool            `json:"requestable"`
+	Overridable     bool            `json:"overridable,omitempty"`
+	EnforcementTier EnforcementTier `json:"enforcementTier,omitempty"`
+	OpenRequest     *OpenRequest    `json:"openRequest"`
 }
 
 // APIExplainer reads the policy decision for one package version from GET /pkgfirewall/exception-requests/explain.

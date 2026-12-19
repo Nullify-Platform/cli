@@ -146,7 +146,14 @@ type Renderer struct {
 	Verbose bool
 
 	mu       sync.Mutex
-	markdown map[int]*glamour.TermRenderer
+	markdown []markdownCacheEntry
+}
+
+const maxMarkdownCache = 4
+
+type markdownCacheEntry struct {
+	width    int
+	renderer *glamour.TermRenderer
 }
 
 const (
@@ -448,8 +455,14 @@ func (r *Renderer) markdownRenderer(width int) (*glamour.TermRenderer, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if tr, ok := r.markdown[width]; ok {
-		return tr, nil
+	for i, entry := range r.markdown {
+		if entry.width == width {
+			if i > 0 {
+				copy(r.markdown[1:i+1], r.markdown[0:i])
+				r.markdown[0] = entry
+			}
+			return entry.renderer, nil
+		}
 	}
 	style := styles.NoTTYStyleConfig
 	switch {
@@ -468,10 +481,12 @@ func (r *Renderer) markdownRenderer(width int) (*glamour.TermRenderer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.markdown == nil {
-		r.markdown = map[int]*glamour.TermRenderer{}
+	entry := markdownCacheEntry{width: width, renderer: tr}
+	if len(r.markdown) < maxMarkdownCache {
+		r.markdown = append(r.markdown, markdownCacheEntry{})
 	}
-	r.markdown[width] = tr
+	copy(r.markdown[1:], r.markdown[:len(r.markdown)-1])
+	r.markdown[0] = entry
 	return tr, nil
 }
 

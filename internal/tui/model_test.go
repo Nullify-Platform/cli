@@ -223,14 +223,14 @@ func TestQueuedCallsStartOnlyBeforeTheirDeadline(t *testing.T) {
 			opts := trusted(permissions.ModeDefault)(t)
 			opts.Session = session
 			opts.Now = func() time.Time { return now }
-			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "read"}}
+			opts.Local.Declarations = []chat.LocalToolDeclaration{{Name: "edit"}, {Name: "read"}}
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
 			m, _ = m.Update(tea.PasteMsg{Content: "read main.go"})
 			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			requestID := m.(model).state.Turn.RequestID
 			serverNow := now.Add(tt.offset)
-			first := chat.LocalToolCallFrame{RequestID: requestID, CallID: "c1", ToolName: "read", Deadline: serverNow.Add(10 * time.Minute).Format(time.RFC3339)}
+			first := chat.LocalToolCallFrame{RequestID: requestID, CallID: "c1", ToolName: "edit", Deadline: serverNow.Add(10 * time.Minute).Format(time.RFC3339)}
 			second := chat.LocalToolCallFrame{RequestID: requestID, CallID: "c2", ToolName: "read", Deadline: serverNow.Add(tt.deadline).Format(time.RFC3339)}
 			m, _ = m.Update(sessionEventMsg{session: session, event: chat.FrameEvent{Frame: first}})
 			m, _ = m.Update(sessionEventMsg{session: session, event: chat.FrameEvent{Frame: second}})

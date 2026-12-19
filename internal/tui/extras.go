@@ -96,9 +96,9 @@ func externalCommand(c ExternalCommand) slashCommand {
 		if run == nil {
 			run = func(ctx context.Context, args string, _ func(string)) (CommandResult, error) { return c.Run(ctx, args) }
 		}
-		generation, submission := m.generation, m.submission
+		generation, submission, parent := m.generation, m.submission, m.baseCtx()
 		return m, m.rt.track(func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), externalTimeout)
+			ctx, cancel := context.WithTimeout(parent, externalTimeout)
 			defer cancel()
 			result, err := run(ctx, args, func(text string) { rt.post(externalUpdateMsg{id: id, text: text}) })
 			return externalDoneMsg{id: id, name: name, result: result, err: err, generation: generation, submission: submission}
@@ -154,9 +154,9 @@ func (m model) proposalPanel(p *Proposal) *infoPanel {
 		lines = append(lines, "")
 		lines = append(lines, m.diffText(p.Diff, inner)...)
 	}
-	apply := p.Apply
+	apply, parent := p.Apply, m.baseCtx()
 	onYes := m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), externalTimeout)
+		ctx, cancel := context.WithTimeout(parent, externalTimeout)
 		defer cancel()
 		text, err := apply(ctx)
 		return textDoneMsg{label: "The change was not applied", text: text, err: err}
@@ -239,9 +239,9 @@ func byteSize(n int) string {
 }
 
 func runUsage(m model, _ string) (model, tea.Cmd) {
-	usage, chatID, since := m.opts.Usage, m.chatID, m.stats.started
+	usage, chatID, since, parent := m.opts.Usage, m.chatID, m.stats.started, m.baseCtx()
 	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()
 		text, err := usage(ctx, chatID, since)
 		return textDoneMsg{label: "Usage is not available", text: text, err: err}
@@ -377,17 +377,17 @@ func runDiff(m model, _ string) (model, tea.Cmd) {
 	if !m.localOn {
 		return m, m.println("/diff needs local tools, which are off: " + m.offText() + ".")
 	}
-	cwd := m.opts.Cwd
+	cwd, parent := m.opts.Cwd, m.baseCtx()
 	return m, m.rt.track(func() tea.Msg {
-		diff, err := gitDiff(cwd)
+		diff, err := gitDiff(parent, cwd)
 		return diffMsg{diff: diff, err: err}
 	})
 }
 
 // gitDiff returns the changes of the working tree against HEAD. External diff, textconv, fsmonitor and the filter
 // programs of the repository's configuration do not run.
-func gitDiff(dir string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func gitDiff(parent context.Context, dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	opts, err := gitsafe.Options(ctx, dir)
 	if err != nil {
@@ -472,7 +472,7 @@ func (m model) confirmRewind(c Checkpoint) (model, tea.Cmd) {
 
 // busy reports whether a reply, a prompt hook or a local tool call runs, which can still change files.
 func (m model) busy() bool {
-	return m.state.Turn != nil || m.hookPending || m.running != nil
+	return m.state.Turn != nil || m.hookPending || m.hasRunningCalls()
 }
 
 // confirmRestore returns the command of the Yes answer to a restore question. The restore starts in restoreConfirmed, which
@@ -493,9 +493,9 @@ func (m model) restoreConfirmed(msg restoreMsg) (tea.Model, tea.Cmd) {
 // restoreCheckpoint restores the files of c. Without force, files that changed after Nullify wrote them stop the
 // restore, and the user is asked whether to replace them.
 func (m model) restoreCheckpoint(c Checkpoint, force bool) tea.Cmd {
-	store := m.opts.Checkpoints
+	store, parent := m.opts.Checkpoints, m.baseCtx()
 	return m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		defer cancel()
 		paths, err := store.Restore(ctx, c.ID, force)
 		return rewoundMsg{checkpoint: c, paths: paths, err: err}
@@ -537,10 +537,10 @@ func runBtw(m model, question string) (model, tea.Cmd) {
 	if isAgent(m.session) {
 		return m, m.println("Side questions are not supported in an agent chat. Ask the agent in this chat, or type /model to choose a Nullify model.")
 	}
-	api, reopen := m.opts.API, m.opts.Reopen
+	api, reopen, parent := m.opts.API, m.opts.Reopen, m.baseCtx()
 	m.setHint("Asking your side question…")
 	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), btwTimeout)
+		ctx, cancel := context.WithTimeout(parent, btwTimeout)
 		defer cancel()
 		answer, err := askAside(ctx, api, reopen, question, m.opts.ModelID)
 		return btwMsg{question: question, answer: answer, err: err}
@@ -652,10 +652,10 @@ func runDoctor(m model, _ string) (model, tea.Cmd) {
 	if m.opts.Doctor == nil {
 		return m, m.println("The checks of /doctor are not available in this session.")
 	}
-	doctor := m.opts.Doctor
+	doctor, parent := m.opts.Doctor, m.baseCtx()
 	m.setHint("Checking…")
 	return m, m.rt.track(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(parent, time.Minute)
 		defer cancel()
 		return doctorMsg{checks: doctor(ctx)}
 	})
