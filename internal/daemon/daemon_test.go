@@ -926,14 +926,30 @@ func TestSlowConsumerErrorFrameAndReconnect(t *testing.T) {
 		}
 	}
 
-	// Pause reading on conn while appending enough events to overflow sub.ch.
-	for i := 0; i < subscriberBufferSize+64; i++ {
+	// Pause reading on conn while appending enough large events (>1.5 MiB) to fill
+	// both the kernel Unix socket send buffer (up to ~208 KiB on Linux) and sub.ch
+	// so the server reliably detects the slow consumer on every OS.
+	pad := strings.Repeat("x", 4096)
+	overflowed := false
+	for i := 0; i < subscriberBufferSize+512; i++ {
 		_, aErr := sess.appendAndBroadcast(JournalEvent{
 			Kind:   EventKindStdout,
 			Stream: "stdout",
-			Data:   fmt.Sprintf("line-%d\n", i),
+			Data:   fmt.Sprintf("line-%d-%s\n", i, pad),
 		})
 		require.NoError(t, aErr)
+		sess.mu.Lock()
+		nSubs := len(sess.subs)
+		sess.mu.Unlock()
+		if nSubs == 0 {
+			overflowed = true
+			break
+		}
+	}
+	require.True(t, overflowed, "expected subscriber to overflow and detach")
+
+	if deadlineConn, ok := conn.(interface{ SetReadDeadline(time.Time) error }); ok {
+		require.NoError(t, deadlineConn.SetReadDeadline(time.Now().Add(10*time.Second)))
 	}
 
 	// Drain frames until we receive the slow_consumer error frame followed by EOF.
